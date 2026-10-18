@@ -26,17 +26,17 @@
     {
       "id": "PRETRADE_DATA_CHAIN",
       "status": "PARTIAL",
-      "result": "读取、能力和身份校验已回归；实际当前连接代次17与风控预算代次0/不同profile仍错配，已明确阻止且未自动迁移。资金/报价同步/锁竞争未由完整计划或交易证明全部消除。"
+      "result": "合并后代码防线5项分别回归；10:01实测Runner代次18/Risk0且不同profile，未自动激活或迁移。实际页面更新A/B于10:36精确QUOTE_MISSING并保留原参考；完整当前资金/同步报价/可确认计划仍未通过。"
     },
     {
       "id": "PRICING",
       "status": "PARTIAL",
-      "result": "S10精度已有回放回归；S18旧1.10>1.00组合仍无效，未重新得到有效0DTE组合。"
+      "result": "S10原生冻结小数腿2.009的计算已验证，不能替代原始1分钱SL/TP精度实测；该低价样本仍缺。S18旧1.10>1.00仍无效，待有效0DTE会话重选。"
     },
     {
       "id": "S14_S17_IMPLEMENTATION",
       "status": "IMPLEMENTED",
-      "result": "四模板已实现并发布；S14条件看多/看空实际保留239/637候选，各评估保存并本地接受草案。S15-S17仍缺独立事件/波动/曲面证据，已先读现有券商接口确认边界。"
+      "result": "四模板已实现并发布，S14两条件组合已实际评估保存并接受本地草案。S15-S17现已券商优先查询、补预登记正式事件/独立经验条件与302/302 READY快照；原生筛选评估保存仍在继续，不称已完成。"
     },
     {
       "id": "SEVEN_TRADING_TEMPLATES",
@@ -56,7 +56,7 @@
     {
       "id": "ALL_PAGES_AND_CONTROLS",
       "status": "PARTIAL_FINITE_AUDIT_DONE",
-      "result": "有限路由/控件矩阵持续补验：375/760收件箱与导入弹窗实际无整页溢出；归档原始确认快照、限额错误留存/重读、回执实际下载通过；历史推荐嵌套来源白屏已修复并原路径通过。仍不声明所有错误态/交易态逐像素一比一。 MCP已保存长周期快照可固定只读打开；原生报价/详情、翻页与到期切换重置、缺模型说明实际通过。 新补齐归档可见入口、研究NY/DST时间及状态指南；实际17条归档、原始v2、DRAFT/ARCHIVED/CLOSED/轮次列表说明均通过有限只读验收。"
+      "result": "有限路由/控件矩阵持续补验：375/760收件箱与导入弹窗实际无整页溢出；归档原始确认快照、限额错误留存/重读、回执实际下载通过；历史推荐嵌套来源白屏已修复并原路径通过。仍不声明所有错误态/交易态逐像素一比一。 MCP已保存长周期快照可固定只读打开；原生报价/详情、翻页与到期切换重置、缺模型说明实际通过。 新补齐归档可见入口、研究NY/DST时间及状态指南；实际17条归档、原始v2、DRAFT/ARCHIVED/CLOSED/轮次列表说明均通过有限只读验收。 main合并后新增6组真实组件恢复回归、完整构建，以及7页面×390/760共14实际布局病例通过；绩效长审计ID溢出已修，已有轮次事实明细正常。仍不宣称全部157控件及交易态逐像素通过。"
     }
   ],
   "goals": {
@@ -74,14 +74,18 @@
     "cloud/data/options/acceptance/broker-native-evidence-audit-20261018.json",
     "cloud/data/options/acceptance/studio-pinned-snapshot-view-20261018.json",
     "cloud/data/options/acceptance/s19-term-horizon-audit-20261018.json",
-    "data/options/acceptance/local-three-prototype-gaps-20261018.json"
+    "data/options/acceptance/local-three-prototype-gaps-20261018.json",
+    "data/options/acceptance/local-preflight-task-closure-20261018.json",
+    "data/options/acceptance/local-main-merge-readonly-ui-20261018.json",
+    "cloud/data/options/acceptance/studio-finite-responsive-ui-20261018.json",
+    "data/options/acceptance/main-sync-20261018.json"
   ],
   "remaining_research_coverage": [
-    "S15:event identity/time and independent expected move",
-    "S16:event realization and independent forward volatility hypothesis",
-    "S17:independent per-contract reference IV surface",
-    "S18:valid0DTE snapshot/combination",
-    "S19:native30–60DTE chain, pagedPut reads and requested-term model references now pass; retained candidate/screen, explicit FULL_CASH research scope and qualified Greek timing remain open"
+    "S15/S16/S17: pre-registered conditional evidence and READY snapshot available; native screening/evaluation/save not yet completed",
+    "S10: real one-cent pricing-reference allocation acceptance sample",
+    "S18: valid0DTE snapshot/combination",
+    "S19: bounded500 scan completed with0candidates due Greek time skew/missing; qualified candidate remains open"
   ],
-  "updated_at": "2026-10-18T09:32:45.221669+00:00"
+  "updated_at": "2026-10-18T10:49:13.648962+00:00",
+  "concrete_task_board": "data/options/acceptance/nontrading-task-board-20261018.json"
 }
