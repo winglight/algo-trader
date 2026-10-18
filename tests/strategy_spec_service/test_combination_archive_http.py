@@ -1,0 +1,288 @@
+"""Real scan route/client and report SQL jobs: missing inputs never become zero."""
+import asyncio
+import json
+import logging
+import re
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from ati_shared_sdk.common.request_id_middleware import RequestIdMiddleware
+from ati_shared_sdk.common.screeners_api import ScreenersServiceClient
+from ati_shared_sdk.common.screener_report_replay import ReportScanPlan
+from src.screeners.repository import ScreenersRepository
+from src.screeners.routes.report_scans import router
+from src.screeners.service import ScreenersService
+from src.strategy_spec_service.combination_refresh import ReportInputsUnavailable
+from src.strategy_spec_service.reports_api import router as reports_router
+from tests.screeners.test_report_scan_archive import SqliteArchiveStore
+from tests.screeners.test_runtime_coordinator import _settings
+from tests.strategy_spec_service.test_combination_initial_history import database
+from tests.strategy_spec_service.test_combination_refresh import DAY, SESSION, service
+
+
+async def route_consumer(*, selected=False):
+    coordinator, row, archive = await service(selected=selected)
+    store = SqliteArchiveStore()
+    repo = ScreenersRepository(store.session)
+    app = FastAPI()
+    app.state.screeners_service = ScreenersService(
+        settings=_settings(), repository=repo, redis_client=None,
+        broker_runner_resolver=None, strategy_spec_resolver=None,
+    )
+    app.include_router(router)
+    app.add_middleware(RequestIdMiddleware)
+    requests = []
+
+    @app.middleware("http")
+    async def capture(request, call_next):
+        requests.append((request.url.path, dict(request.query_params), request.headers.get("x-request-id")))
+        return await call_next(request)
+
+    async def resolve():
+        return "http://offline-screeners"
+
+    coordinator.screeners = ScreenersServiceClient(
+        base_url_resolver=resolve, transport=httpx.ASGITransport(app=app),
+    )
+    # Seed the producer's real SQL repository read surface with frozen artifacts;
+    # this does not reconstruct scans or run a live screener.
+    plan = ReportScanPlan.from_payload(archive["plan"])
+    store.connection.execute(
+        "INSERT INTO screeners_report_scan_days VALUES(?,?,?,?,?,?)",
+        (plan.day_key, row["screener_id"], plan.definition_hash, DAY.isoformat(),
+         plan.content_hash, json.dumps(archive["plan"])),
+    )
+    for number, scan in enumerate(archive["scans"]):
+        store.connection.execute(
+            "INSERT INTO screeners_report_scan_revisions VALUES(?,?,?,?,?,?,?,?,?)",
+            (plan.day_key, scan["logicalScanId"], scan["revision"], scan["scheduledAt"],
+             scan["availableAt"], scan["status"], scan["contentHash"], str(number), json.dumps(scan)),
+        )
+    store.connection.commit()
+    return coordinator, row, store, requests
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("auto_update", [False, True])
+async def test_real_archive_route_continuation_uses_frozen_input_and_single_result(auto_update):
+    coordinator, row, store, requests = await route_consumer(selected=True)
+    db = database()
+    try:
+        db.conn.execute("UPDATE report_combinations SET auto_update=?", (int(auto_update),))
+        row["auto_update"] = int(auto_update)
+        coordinator.jobs = db.repo
+        initial = await coordinator.request_initial_history(
+            "c", DAY, DAY, expected_revision=1, request_id="fresh-bounded-request",
+        )
+        repeated = await coordinator.request_initial_history(
+            "c", DAY, DAY, expected_revision=1, request_id="fresh-bounded-request",
+        )
+        assert initial["jobs"] == repeated["jobs"]
+        first = await db.repo.claim()
+        await coordinator.run_claimed(first)  # immutable initial -> prepared continuation
+        next_job = await db.repo.claim()
+        assert next_job["job_id"] != first["job_id"]
+        await coordinator.run_claimed(next_job)
+        assert await db.repo.claim() is None
+        day = db.one("report_combination_days")
+        assert day["state"] == "COMPLETE" and day["trade_count"] == 3
+        assert db.conn.execute("SELECT count(*) FROM report_combination_day_results").fetchone()[0] == 1
+        assert db.one("report_combinations")["auto_update"] == int(auto_update)
+        assert db.one("report_combinations")["history_start"] == DAY.isoformat()
+        frozen = json.loads(next_job["input_json"])
+        assert frozen["snapshotHash"] == row["snapshot_hash"]
+        assert frozen["sessionDate"] == DAY.isoformat()
+        assert all(query == {"sessionDate": DAY.isoformat(),
+                             "definitionHash": json.loads(row["snapshot_json"])["definitionHash"]}
+                   for _, query, _ in requests)
+        assert len({request_id for _, _, request_id in requests}) == len(requests)
+        assert all(re.fullmatch(r"[a-f0-9]{32}", request_id) for _, _, request_id in requests)
+    finally:
+        store.connection.close()
+        db.conn.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure,expected", [
+    ("missing_plan", "REPORT_SCAN_ARCHIVE_UNAVAILABLE"),
+    ("corrupt_scan", "SCAN_IMMUTABILITY_CONFLICT"),
+    ("invalid_hash", "REPORT_SCAN_REQUEST_INVALID"),
+])
+async def test_actual_http_failure_is_persisted_and_correlated_without_zero(failure, expected, caplog):
+    coordinator, row, store, requests = await route_consumer()
+    db = database()
+    try:
+        coordinator.jobs = db.repo
+        if failure == "missing_plan":
+            store.connection.execute("DELETE FROM screeners_report_scan_revisions")
+            store.connection.execute("DELETE FROM screeners_report_scan_days")
+        elif failure == "corrupt_scan":
+            store.connection.execute("UPDATE screeners_report_scan_revisions SET content_hash='bad'")
+        else:
+            snapshot = json.loads(row["snapshot_json"])
+            snapshot["definitionHash"] = "invalid-frozen-hash"
+            row["snapshot_json"] = json.dumps(snapshot)
+        store.connection.commit()
+        await coordinator.request_initial_history(
+            "c", DAY, DAY, expected_revision=1, request_id="failed-input-request-001",
+        )
+        job = await db.repo.claim()
+        before_input = job["input_json"]
+        with caplog.at_level(logging.WARNING):
+            await coordinator.run_claimed(job)
+        persisted = db.one("report_combination_jobs")
+        day = db.one("report_combination_days")
+        assert persisted["reason"] == day["reason"] == expected
+        assert persisted["state"] == day["state"] == "WAITING_DATA"
+        assert persisted["input_json"] == before_input
+        assert day["net_pnl"] is None and day["trade_count"] is None
+        assert db.conn.execute("SELECT count(*) FROM report_combination_day_results").fetchone()[0] == 0
+        assert coordinator.engine.runs == 0
+        assert job["job_id"] in caplog.text and "session_date=2026-10-16" in caplog.text
+        assert requests[0][2] in caplog.text and "stage=http" in caplog.text
+    finally:
+        store.connection.close()
+        db.conn.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,body,expected,safe_code", [
+    (503, {"detail": {"code": "screeners_report_schema_unavailable", "sql": "PRIVATE"}},
+     "REPORT_SCAN_SCHEMA_UNAVAILABLE", "screeners_report_schema_unavailable"),
+    (503, {"detail": {"code": "screeners_report_archive_unavailable"}},
+     "REPORT_SCREENERS_UNAVAILABLE", "screeners_report_archive_unavailable"),
+    (401, {"detail": "Authorization Bearer PRIVATE"}, "REPORT_SCREENERS_ACCESS_DENIED", None),
+    (403, {"detail": {"code": "PRIVATE"}}, "REPORT_SCREENERS_ACCESS_DENIED", None),
+    (409, {"detail": {"code": ["PRIVATE"]}}, "REPORT_SCAN_ARCHIVE_CONFLICT", None),
+    (404, {"detail": "Not Found"}, "REPORT_SCREENERS_UNAVAILABLE", None),
+    (500, {"detail": {"code": "SECRET_PRIVATE", "stacktrace": "PRIVATE"}}, "REPORT_SCREENERS_UNAVAILABLE", None),
+    (302, {"location": "https://PRIVATE"}, "REPORT_SCREENERS_UNAVAILABLE", None),
+])
+async def test_untrusted_http_errors_keep_only_fixed_evidence(status, body, expected, safe_code):
+    coordinator, row, _ = await service()
+
+    async def resolve():
+        return "http://offline-screeners"
+
+    coordinator.screeners = ScreenersServiceClient(
+        base_url_resolver=resolve,
+        transport=httpx.MockTransport(lambda request: httpx.Response(status, json=body)),
+    )
+    with pytest.raises(ReportInputsUnavailable) as caught:
+        await coordinator._read_archive(row, DAY)
+    error = caught.value
+    assert error.code == expected
+    assert error.evidence.http_status == status and error.evidence.upstream_code == safe_code
+    assert "PRIVATE" not in repr(error.evidence) and "PRIVATE" not in str(error)
+
+
+@pytest.mark.asyncio
+async def test_schema_failure_survives_backfill_retry_and_actual_report_detail(caplog):
+    coordinator, row, _ = await service()
+    db = database()
+    try:
+        # Real report SQL reads and API shape, with only dialect translation in
+        # the established SQLite fixture. No new schema is required by the fix.
+        extras = {**row, "package_id": 1, "version_id": 1, "screener_name": "Frozen screener",
+                  "strategy_name": "Frozen strategy", "version_label": "v6"}
+        existing = {r[1] for r in db.conn.execute("PRAGMA table_info(report_combinations)")}
+        for key, value in extras.items():
+            if key not in existing:
+                db.conn.execute(f"ALTER TABLE report_combinations ADD COLUMN {key} TEXT")
+                if value is not None:
+                    db.conn.execute(f"UPDATE report_combinations SET {key}=?", (str(value),))
+        coordinator.jobs = db.repo
+        calls = []
+
+        async def resolve():
+            return "http://offline-screeners"
+
+        def unavailable(request):
+            calls.append(request)
+            return httpx.Response(503, json={"detail": {
+                "code": "screeners_report_schema_unavailable", "raw": "PRIVATE SQL statement"}})
+
+        coordinator.screeners = ScreenersServiceClient(
+            base_url_resolver=resolve, transport=httpx.MockTransport(unavailable),
+        )
+        app = FastAPI()
+        app.include_router(reports_router)
+        app.state.strategy_spec_repository = SimpleNamespace(session_factory=db.repo.session_factory)
+        app.state.strategy_spec_service = None
+        app.state.screeners_client = coordinator.screeners
+        app.state.combination_refresh_service = coordinator
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://offline") as client:
+            body = {"startDate": DAY.isoformat(), "endDate": DAY.isoformat(),
+                    "expectedRevision": 1, "requestId": "original-bounded-request"}
+            accepted = await client.post("/spec/reports/v2/combinations/c/backfill", json=body)
+            assert accepted.status_code == 202
+            identity = accepted.json()["jobs"][0]["jobId"]
+            job = await db.repo.claim()
+            assert job["job_id"] == identity
+            with caplog.at_level(logging.WARNING):
+                await coordinator.run_claimed(job)
+            retry = await client.post("/spec/reports/v2/combinations/c/backfill", json=body)
+            assert retry.status_code == 202 and retry.json()["jobs"][0]["jobId"] == identity
+            assert retry.json()["jobs"][0]["reason"] == "REPORT_SCAN_SCHEMA_UNAVAILABLE"
+            detail = await client.get("/spec/reports/v2/combinations/c")
+            assert detail.status_code == 200
+            report = detail.json()
+            assert report["dataState"] == "WAITING_DATA"
+            assert report["completeDays"] == 0 and report["targetDays"] == 1
+            assert report["netRealizedPnl"] is None and report["autoUpdate"] is False
+            assert report["days"][0]["reason"] == "REPORT_SCAN_SCHEMA_UNAVAILABLE"
+            assert report["days"][0]["jobId"] == identity
+        assert len(calls) == 1 and coordinator.engine.runs == 0
+        assert calls[0].headers["x-request-id"] in caplog.text
+        assert identity in caplog.text and "http_status=503" in caplog.text
+        assert "PRIVATE" not in caplog.text
+    finally:
+        db.conn.close()
+
+
+@pytest.mark.asyncio
+async def test_discovery_transport_and_cancellation_are_distinct():
+    coordinator, row, _ = await service()
+
+    async def absent():
+        return None
+
+    coordinator.screeners = ScreenersServiceClient(base_url_resolver=absent)
+    with pytest.raises(ReportInputsUnavailable) as missing:
+        await coordinator._read_archive(row, DAY)
+    assert missing.value.evidence.stage == "discovery"
+
+    async def resolve():
+        return "http://offline-screeners"
+
+    def timeout(request):
+        raise httpx.ReadTimeout("PRIVATE", request=request)
+
+    coordinator.screeners = ScreenersServiceClient(
+        base_url_resolver=resolve, transport=httpx.MockTransport(timeout),
+    )
+    with pytest.raises(ReportInputsUnavailable) as transport:
+        await coordinator._read_archive(row, DAY)
+    assert transport.value.evidence.stage == "transport"
+    assert transport.value.evidence.error_type == "ReadTimeout"
+    assert "PRIVATE" not in repr(transport.value.evidence)
+
+    async def broken_resolver():
+        raise ConnectionError("PRIVATE redis URL")
+
+    coordinator.screeners = ScreenersServiceClient(base_url_resolver=broken_resolver)
+    with pytest.raises(ReportInputsUnavailable) as resolver:
+        await coordinator._read_archive(row, DAY)
+    assert resolver.value.evidence.stage == "request"
+    assert resolver.value.evidence.error_type == "ConnectionError"
+    assert "PRIVATE" not in repr(resolver.value.evidence)
+
+    async def cancelled():
+        raise asyncio.CancelledError()
+
+    coordinator.screeners = ScreenersServiceClient(base_url_resolver=cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await coordinator._read_archive(row, DAY)
