@@ -932,10 +932,15 @@ def evaluate_exit_v2(
     )
     if context.state == "NEW" and holding_bars == 0 and holding_seconds is None:
         context.state_metrics = EEStateMetrics()
+    known_entry = _normalize_position_opened_at(position_opened_at)
     if (
         state_store is not None
         and holding_seconds is not None
         and context.state_metrics.holding_seconds > max(0, int(holding_seconds))
+        # Event clocks can arrive out of order. An unchanged authoritative
+        # entry identity proves this is still the same protected lifecycle.
+        and not (known_entry is not None
+                 and known_entry == _normalize_position_opened_at(context.position.entry_time))
     ):
         context = state_store.replace(
             record=record,
