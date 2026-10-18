@@ -1,6 +1,6 @@
 {
   "schema": "ati.options.nontrading-acceptance/v1",
-  "updated_at": "2026-10-18T05:17:25.265626+00:00",
+  "updated_at": "2026-10-18T05:24:50.036478+00:00",
   "overall_status": "PARTIAL_ACTUAL_ACCEPTANCE",
   "scope": {
     "real_trading_authorized": false,
@@ -945,7 +945,7 @@
         "S09",
         "S13"
       ],
-      "reason": "Last real SPY/QQQ screen had no qualifying candidate; separate from implementation."
+      "reason": "Previous SPY/QQQ screens had no qualifying S03/S08/S09/S13 candidates. The connected MCP retained research recommendation now found representatives for all four using the 2026-10-18 frozen snapshot and 1–5 DTE / 500 USD / 20% spread constraints. These are unconfirmed research representatives, not new imported combinations or trade coverage."
     },
     {
       "id": "S18_CURRENT",
@@ -1095,5 +1095,38 @@
     "catalog_revision_consistent": true,
     "real_orders": false,
     "raw_evidence": "cloud/data/options/acceptance/options-mcp-connected-pagination-20261018.json"
+  },
+  "connected_external_recommendation": {
+    "status": "PASS",
+    "request_id": "option-ai-482e0b54f697462982ebbd158f2cab26",
+    "state": "SUCCEEDED",
+    "availability": "CURRENT",
+    "analysis_mode": "external_analysis",
+    "source": "EXTERNAL_UNVERIFIED",
+    "billing": null,
+    "rules_version": "studio-options-recommendation/2",
+    "result_id": "option-advice-9007353ab56e602460c5678e37c1bdde17c3b851",
+    "recommendations": 3,
+    "denominator": {
+      "published": 21,
+      "eligible": 21,
+      "excluded_by_reason": {},
+      "templates_compared": 21,
+      "templates_without_representative": 10,
+      "excluded_by_prefilter": {
+        "TEMPLATE_HORIZON_OUT_OF_SCOPE": 4,
+        "PROFILE_INPUT_REQUIRED": 4,
+        "NO_SUITABLE_CANDIDATE": 2
+      },
+      "candidates_retained": 2107,
+      "candidates_eligible": 2107
+    },
+    "idempotent_submission_command": "option-cmd-9864d67d71f241869815569449d248af",
+    "provider_call": false,
+    "real_orders": false,
+    "user_confirmation_created": false,
+    "original_request_resumed_after_fix": true,
+    "raw_evidence": "cloud/data/options/acceptance/options-mcp-connected-recommendation-20261018.json",
+    "tests_passed": 23
   }
 }
