@@ -261,6 +261,110 @@ class CombinationJobRepository(BaseRepository):
                 "input_json": canonical(manifest), "generation": generation,
                 "state": "QUEUED", "reused": False}
 
+    async def initial_history_result(self, combo_id: str, start_date: date, end_date: date):
+        rows = await self.fetch_all("""
+            SELECT j.* FROM report_combination_jobs j
+            JOIN report_combinations c ON c.combo_id=j.combo_id AND c.local_scope='local'
+            WHERE j.combo_id=? AND j.generation=1 ORDER BY j.session_date
+        """, (combo_id,))
+        initial = next((json.loads(row["input_json"]) for row in rows
+                        if json.loads(row["input_json"]).get("phase") == "INITIAL_HISTORY_REQUEST"), None)
+        if initial is None:
+            return None
+        bounds = {"startDate": start_date.isoformat(), "endDate": end_date.isoformat()}
+        if initial.get("historyRange") != bounds:
+            raise ValueError("REPORT_HISTORY_ALREADY_INITIALIZED")
+        current = await self.current_inputs(combo_id)
+        return {"comboId": combo_id, **bounds, "reused": True,
+                "jobs": [self._public_job(current[day]) for day in sorted(current)
+                         if bounds["startDate"] <= day <= bounds["endDate"]]}
+
+    async def enqueue_initial_history(self, *, combo_id: str, start_date: date, end_date: date,
+                                      snapshot_hash: str, manifests: list[Mapping[str, Any]],
+                                      expected_revision: int, request_id: str) -> dict[str, Any]:
+        """Atomically freeze the initial anchor and submit bounded jobs, even while paused.
+
+        This is deliberately separate from replan: it can only initialize an empty
+        combination. Existing history, runtime state origins and results never move.
+        Range metadata remains in immutable job inputs after worker continuation.
+        """
+        if (not 16 <= len(request_id) <= 64
+                or any(not (c.isascii() and (c.isalnum() or c == '-')) for c in request_id)):
+            raise ValueError("REPORT_BACKFILL_REQUEST_INVALID")
+        if not 0 <= (end_date - start_date).days < 366 or not manifests:
+            raise ValueError("REPORT_BACKFILL_RANGE_INVALID")
+        bounds = {"startDate": start_date.isoformat(), "endDate": end_date.isoformat()}
+        async with self.session_factory() as session:
+            combo = (await session.execute(
+                "SELECT * FROM report_combinations WHERE combo_id=? AND local_scope='local' FOR UPDATE",
+                (combo_id,),
+            )).mappings().first()
+            if combo is None:
+                raise KeyError("Combination not found")
+            if combo["snapshot_hash"] != snapshot_hash:
+                raise ValueError("REPORT_SNAPSHOT_CHANGED")
+            existing = (await session.execute(
+                "SELECT * FROM report_combination_jobs WHERE combo_id=? ORDER BY generation,session_date",
+                (combo_id,),
+            )).mappings().all()
+            initial = [row for row in existing
+                       if json.loads(row["input_json"]).get("phase") == "INITIAL_HISTORY_REQUEST"]
+            if initial:
+                frozen = json.loads(initial[0]["input_json"])
+                if frozen.get("historyRange") != bounds:
+                    raise ValueError("REPORT_HISTORY_ALREADY_INITIALIZED")
+                # A new browser intent for the same initial range is also harmless.
+                rows = (await session.execute("""
+                    SELECT j.* FROM report_combination_job_heads h
+                    JOIN report_combination_jobs j ON j.job_id=h.desired_job_id
+                    WHERE h.combo_id=? AND h.session_date>=? AND h.session_date<=?
+                    ORDER BY h.session_date
+                """, (combo_id, bounds["startDate"], bounds["endDate"]))).mappings().all()
+                return {"comboId": combo_id, **bounds, "reused": True,
+                        "jobs": [self._public_job(row) for row in rows]}
+            target = (await session.execute(
+                "SELECT combo_id FROM report_combination_days WHERE combo_id=? LIMIT 1", (combo_id,),
+            )).mappings().first()
+            if target is not None or combo["history_start"] is not None or existing:
+                raise ValueError("REPORT_HISTORY_ALREADY_INITIALIZED")
+            if combo["revision"] != expected_revision:
+                raise ValueError("OPERATION_CONFLICT")
+            jobs = []
+            for supplied in manifests:
+                manifest = {**supplied, "phase": "INITIAL_HISTORY_REQUEST", "historyRange": bounds,
+                            "requestId": request_id, "historyAnchorDate": bounds["startDate"]}
+                day = date.fromisoformat(manifest["sessionDate"])
+                if (not start_date <= day <= end_date or manifest.get("comboId") != combo_id
+                        or manifest.get("snapshotHash") != snapshot_hash):
+                    raise ValueError("REPORT_BACKFILL_RANGE_INVALID")
+                identity = f"rjob-{uuid4().hex}"
+                per_day_request = input_digest({"backfillRequest": request_id, "day": day.isoformat()})
+                await session.execute("""
+                    INSERT INTO report_combination_days(combo_id,session_date,state)
+                    VALUES (?,?,'QUEUED')
+                """, (combo_id, day.isoformat()))
+                await session.execute("""
+                    INSERT INTO report_combination_jobs(job_id,combo_id,session_date,snapshot_hash,
+                        input_hash,input_json,generation,request_id,state) VALUES (?,?,?,?,?,?,1,?,'QUEUED')
+                """, (identity, combo_id, day.isoformat(), snapshot_hash, input_digest(manifest),
+                      canonical(manifest), per_day_request))
+                await session.execute("""
+                    INSERT INTO report_combination_job_heads(combo_id,session_date,desired_job_id,generation)
+                    VALUES (?,?,?,1)
+                """, (combo_id, day.isoformat(), identity))
+                jobs.append({"jobId": identity, "sessionDate": day.isoformat(), "state": "QUEUED", "reason": None})
+            await session.execute("""
+                UPDATE report_combinations SET history_start=?,revision=revision+1,updated_at=UTC_TIMESTAMP(6)
+                WHERE combo_id=? AND local_scope='local'
+            """, (bounds["startDate"], combo_id))
+        await self._notify(combo_id)
+        return {"comboId": combo_id, **bounds, "reused": False, "jobs": jobs}
+
+    @staticmethod
+    def _public_job(row):
+        return {"jobId": row["job_id"], "sessionDate": str(row["session_date"]),
+                "state": row["state"], "reason": row.get("reason")}
+
     async def claim(self, *, lease_seconds: int = 120) -> dict[str, Any] | None:
         if not 10 <= lease_seconds <= 3600:
             raise ValueError("REPORT_LEASE_INVALID")
@@ -416,3 +520,4 @@ class CombinationJobRepository(BaseRepository):
             """, (job["combo_id"],))
         await self._notify(job["combo_id"])
         return True
+
