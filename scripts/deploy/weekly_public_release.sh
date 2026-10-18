@@ -375,6 +375,7 @@ declare -A SERVICE_PORTS=(
   [service-watchdog]=8110
 )
 declare -A SERVICE_HEALTH_PATHS=(
+  [screeners-service]=/readyz
   [service-watchdog]=/watchdog/collect/healthz
 )
 set_runtime_env_value() {
@@ -488,6 +489,9 @@ sync_repository "$PROJECT_ROOT" "Algo Trader"
 sync_project_submodules
 sync_repository "$SDK_DIR" "ATI Shared SDK"
 sync_repository "$PUBLIC_SOURCE_DIR" "Algo Trader public installer"
+
+set_release_stage "schema_preflight"
+python3 "${SCRIPT_DIR}/check_report_archive_schema.py" --public-dir "$PUBLIC_SOURCE_DIR"
 
 current_version="$(read_current_version)"
 next_version="$(bump_version "$current_version")"
