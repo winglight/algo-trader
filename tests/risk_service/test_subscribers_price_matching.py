@@ -601,3 +601,15 @@ class _NeverListener:
     async def __anext__(self):
         await asyncio.sleep(3600)
         raise StopAsyncIteration
+
+
+@pytest.mark.asyncio
+async def test_subscription_business_refusal_does_not_reconnect():
+    from unittest.mock import Mock
+    monitor = RiskDataMonitor(Mock(),Mock(),Mock(),Mock())
+    calls = []
+    async def consumer(channel):
+        calls.append(channel)
+        raise ValueError('invalid subscription')
+    await monitor._supervise_subscription('price',consumer,'synthetic.prices')
+    assert calls == ['synthetic.prices']
