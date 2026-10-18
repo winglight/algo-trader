@@ -23,13 +23,19 @@ export function bindAccountLimits(signal:AbortSignal,esc:(value:unknown)=>string
       finally{busy=false;controls.forEach(field=>field.disabled=false);}
     });
   };
-  open.addEventListener('click',async()=>{if(signal.aborted)return;active.abort();active=new AbortController();const localSignal=active.signal;open.disabled=true;panel.hidden=false;panel.innerHTML='<p>正在读取账户限额…</p>';
+  const read=async()=>{if(signal.aborted)return;active.abort();active=new AbortController();const localSignal=active.signal;open.disabled=true;panel.hidden=false;panel.innerHTML='<p role="status">正在读取账户限额…</p>';
     try{const value=await request<Row>('/accounts/current/limits',localSignal);if(!localSignal.aborted&&!signal.aborted)render(value);}
-    catch(error){if(!localSignal.aborted&&!signal.aborted){panel.hidden=true;open.disabled=false;
-      onError(error instanceof ApiError && error.code==='EXECUTION_TARGET_CHANGED'
+    catch(error){if(!localSignal.aborted&&!signal.aborted){
+      const explained=error instanceof ApiError && error.code==='EXECUTION_TARGET_CHANGED'
         ?new Error('当前账户连接与风险服务保留的准入版本不一致。请核对当前账户及准入配置后重试；账户限额未更改。')
         :error instanceof ApiError && error.code==='ACCOUNT_ADMISSION_UNAVAILABLE'
-          ?new Error('风险服务尚无当前账户已核对的风险预算。请先核对账户准入配置；账户限额未更改。'):error);
+          ?new Error('风险服务尚无当前账户已核对的风险预算。请先核对账户准入配置；账户限额未更改。'):error;
+      const message=explained instanceof Error?explained.message:'账户限额暂时无法读取。';
+      panel.innerHTML=`<div class="notice error" role="alert"><h4>账户限额未知</h4><p>${esc(message)}</p>${error instanceof ApiError?`<small>错误码 ${esc(error.code)}</small>`:''}<p>未取得当前账户的有效限额，不能将缺失值视为零或准入通过。</p></div><div class="toolbar"><button type="button" id="account-limits-retry">重新读取限额</button><button type="button" id="account-limits-close">收起限额</button></div>`;
+      panel.querySelector('#account-limits-retry')?.addEventListener('click',()=>void read(),{signal:localSignal});
+      panel.querySelector('#account-limits-close')?.addEventListener('click',close,{signal:localSignal});
+      onError(explained);
     }}
-  });
+  };
+  open.addEventListener('click',()=>void read(),{signal});
 }

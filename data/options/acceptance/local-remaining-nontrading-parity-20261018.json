@@ -1,0 +1,94 @@
+{
+  "schema": "ati.options.local-remaining-nontrading-parity/v1",
+  "date": "2026-10-18",
+  "mode": "NON_TRADING",
+  "baseline": "Cloud/docs/ati_options_v9/ATI_Local_Options_V9.html and retained ui-20261018 actual captures",
+  "checks": [
+    {
+      "id": "L08",
+      "control": "Account limits generation blocker",
+      "before": "GET failure hid limit panel; cause survived only in global notice.",
+      "after": "Persistent unknown panel, retained domain code, explicit read-only retry/close, no form on failure.",
+      "safe_actual_observation": {
+        "as_of": "2026-10-18T07:32:39.404958Z",
+        "current_generation": 16,
+        "risk_budget_present": true,
+        "risk_generation": 0,
+        "same_profile": false,
+        "same_generation": false
+      },
+      "root_cause": "Risk check_context rejects profile/generation mismatch. No default limit or implicit admission success substituted. No migration/activation attempted.",
+      "verification": "DOM PASS; actual updated panel pending root."
+    },
+    {
+      "id": "L09",
+      "control": "Archived confirmed snapshot reachable without native stream",
+      "actual_retained_source": {
+        "basket_id": "basket_97c89a133e65dcbb45ee346c3f90f914e80fdb6c6d44c2f3c5cc0cf1e1da8188",
+        "status": "ARCHIVED",
+        "current_plan_retained": true,
+        "generation": 11
+      },
+      "before": "Archived basket omitted from active directory; normal workspace binds market despite historical context.",
+      "after": "Exact round basket link to ?intent=archive; actual main route reads owned retained basket and opens original frozen plan/reference modal without editor, market/frame or event-follow bindings. Existing owner/hash read guards retained.",
+      "verification": "Actual-main DOM and original archive-snapshot DOM PASS; live root pending."
+    },
+    {
+      "id": "L10",
+      "control": "Receipt export review vs acceptance semantics",
+      "before": "Fixed export acceptance caption incorrectly described latest REVIEWED receipt after explicit re-review.",
+      "after": "Export retained receipt caption and literal distinct result statuses; exact last_receipt JSON exported, without re-review/reacceptance/API.",
+      "verification": "ACCEPTED and REVIEWED DOM PASS; actual root pending."
+    },
+    {
+      "id": "L11",
+      "control": "Mobile inbox/library/modal layout",
+      "before": "Late desktop inbox 250px+detail and three-column basket grids lacked mobile override.",
+      "after": "Mobile inbox/cards single column, two-column metrics, wrapped source/header/footer, single-column dialog catalogue. Tablet basket cards two columns. Native tables keep explicit local horizontal scrolling.",
+      "verification": "CSS parses in production build; actual375/760px viewport root pending. No pixel-equivalence claim."
+    },
+    {
+      "id": "L12",
+      "control": "Quote proposal compute and plan preview",
+      "source": "plan-actions.ts generate-plan and preview-plan are explicit separate clicks from confirm-plan/start-plan. Preview persists only review evidence via repository.save_review; not a pure GET.",
+      "remaining": "Current valid saved draft and live fresh quote/account evidence have not yielded a confirmable plan. Do not manufacture weekend quotes or auto-activate stale Risk budget.",
+      "verification": "Existing proposal-dialog regression verifies compute/open/sort/close without adopt/confirm/start; no live plan preview issued by this agent."
+    },
+    {
+      "id": "L13",
+      "control": "Page failed reads/unknown data",
+      "verification": "Account blocker keeps unknown+cause and explicit retry. Archive route uses existing owned/hash-checked retained read. Main workspace already keeps explicit retry/return on detail read failure. Other page transport/auth/empty/time-expiry branches not all actually exercised; no claim all error states passed."
+    }
+  ],
+  "verification": {
+    "dom": [
+      "account-limits.cjs PASS",
+      "archive-snapshot.cjs PASS",
+      "archive-route-intent.cjs PASS",
+      "import-receipt.cjs PASS (ACCEPTED and REVIEWED)",
+      "settings-route-intent.cjs PASS"
+    ],
+    "build": "tsc --noEmit + Vite46 modules PASS",
+    "runtime": "All tests/build in Docker; no service restart by this agent."
+  },
+  "boundaries": {
+    "orders": 0,
+    "plan_confirmations": 0,
+    "entry_grants": 0,
+    "account_activations": 0,
+    "risk_limit_changes": 0,
+    "consent_changes": 0,
+    "new_native_streams": 0,
+    "data_in_docs": false,
+    "shared_summary_edited": false
+  },
+  "actual_root_followup": {
+    "status": "PENDING",
+    "paths": [
+      "/options/accounts → 查看账户限额 → 重新读取 → 收起",
+      "/options/rounds/round_5e5f1ea0-6b5c-4956-a0b9-a4e712b33028 → 原组合归档（只读） → 查看原分析与确认快照",
+      "/options/inbox → existing receipt export → verify exact retained status/revision",
+      "375px/760px inbox,baskets,import dialog layout"
+    ]
+  }
+}
