@@ -21,12 +21,12 @@
     {
       "id": "CONFIRMABLE_PLAN",
       "status": "OPEN",
-      "result": "当前16个本地草案、0确认、0运行。旧Oct16合约已失效；当前有效合约仍待真实开放日/新鲜数据下生成可确认计划。"
+      "result": "当前18个本地草案、0确认、0运行。S14两条件组合已精确复核接受草案；当前有效组合仍待合格账户风控绑定和开放日/新鲜数据生成可确认计划。"
     },
     {
       "id": "PRETRADE_DATA_CHAIN",
       "status": "PARTIAL",
-      "result": "读取、能力、账户/代次与合约身份校验的修复及回归已通过；原资金/报价同步/锁竞争问题未由当前完整计划或交易验收全部证明。"
+      "result": "读取、能力和身份校验已回归；实际当前连接代次17与风控预算代次0/不同profile仍错配，已明确阻止且未自动迁移。资金/报价同步/锁竞争未由完整计划或交易证明全部消除。"
     },
     {
       "id": "PRICING",
@@ -36,7 +36,7 @@
     {
       "id": "S14_S17_IMPLEMENTATION",
       "status": "IMPLEMENTED",
-      "result": "四个选择模板已实现并发布精确版本；真实候选所需事件/研究假设/独立波动或IV参考证据仍另行列为覆盖未完成。"
+      "result": "四模板已实现并发布；S14条件看多/看空实际保留239/637候选，各评估保存并本地接受草案。S15-S17仍缺独立事件/波动/曲面证据，已先读现有券商接口确认边界。"
     },
     {
       "id": "SEVEN_TRADING_TEMPLATES",
@@ -56,26 +56,29 @@
     {
       "id": "ALL_PAGES_AND_CONTROLS",
       "status": "PARTIAL_FINITE_AUDIT_DONE",
-      "result": "Studio12路由83控件路径/24弹窗路径及Local12导航/工作区已建立有限审计；G01–G07控件修复已通过实际UI读取/交互，G07新popup目标未由CUA暴露；不声称所有视口/错误态/交易态逐像素一比一。"
+      "result": "有限路由/控件矩阵持续补验：375/760收件箱与导入弹窗实际无整页溢出；归档原始确认快照、限额错误留存/重读、回执实际下载通过；历史推荐嵌套来源白屏已修复并原路径通过。仍不声明所有错误态/交易态逐像素一比一。"
     }
   ],
   "goals": {
-    "all_selected_combinations_local_import": "PARTIAL:16 drafts, remaining sourced-profile/valid0DTE/horizon evidence and confirmable plan unresolved",
-    "native_mcp_workflow": "PARTIAL:real research/selection/import passes; validity correctly blocked closed calendar; server16 tools/current connector cached13",
+    "all_selected_combinations_local_import": "PARTIAL:18 drafts; S14 new2cases accepted; S15-S19 remaining evidence/qualified candidates and confirmable plan unresolved",
+    "native_mcp_workflow": "PARTIAL:actual research/selection/Local draft imports and read-only broker evidence pass; server17 tools/current connector cached13; open-day validity remains blocked",
     "prototype_parity": "PARTIAL:finite nonmarket control audit and fixes verified; no claim of all transaction states/pixel identity"
   },
   "evidence": [
     "data/options/acceptance/native-local-import-remaining-20261018.json",
     "data/options/acceptance/local-final-control-ui-20261018.json",
     "data/options/acceptance/local-market-disconnect-cleanup-20261018.json",
-    "cloud/data/options/acceptance/remaining-profile-input-gaps-20261018.json"
+    "cloud/data/options/acceptance/remaining-profile-input-gaps-20261018.json",
+    "data/options/acceptance/native-s14-local-import-20261018.json",
+    "data/options/acceptance/current-followup-ui-20261018.json",
+    "cloud/data/options/acceptance/broker-native-evidence-audit-20261018.json"
   ],
   "remaining_research_coverage": [
-    "S14:explicit sourced direction/horizon hypothesis",
     "S15:event identity/time and independent expected move",
     "S16:event realization and independent forward volatility hypothesis",
     "S17:independent per-contract reference IV surface",
     "S18:valid0DTE snapshot/combination",
     "S19:matching30–60DTE/cash collateral research scope"
-  ]
+  ],
+  "updated_at": "2026-10-18T08:15:47.018390+00:00"
 }

@@ -1,6 +1,6 @@
 {
   "schema": "ati.options.nontrading-acceptance/v1",
-  "updated_at": "2026-10-18T07:07:00Z",
+  "updated_at": "2026-10-18T08:15:47.018390+00:00",
   "overall_status": "PARTIAL_ACTUAL_ACCEPTANCE",
   "scope": {
     "real_trading_authorized": false,
@@ -964,7 +964,7 @@
     },
     {
       "id": "REMAINING_PROFILE_INPUTS",
-      "reason": "S14–S17 need explicit sourced research hypothesis/event/independent expectations or surface; S18 needs valid0DTE evidence, S19 matching horizon/cash collateral scope."
+      "reason": "S14 two conditional research cases now actually screened/evaluated/saved/imported; S15-S17 still require independent event/expectation/reference-surface evidence beyond current typed broker integration; S18 valid0DTE and S19 qualified30-60DTE/cash-scope coverage remain."
     },
     {
       "id": "REAL_TRADING_BRANCHES",
@@ -972,7 +972,7 @@
     },
     {
       "id": "CONNECTOR_CACHED_TOOL_DIRECTORY",
-      "reason": "Public native Gateway MCP advertises16 options tools and was actually exercised. Current connected namespace still caches13; the3 new workflow-context/prepare-strategy/open-day tools require connector directory refresh before direct names become callable."
+      "reason": "Native public Gateway catalog advertises17 options tools; actual native workflow and read-only broker tool exercised. Existing connected namespace caches13; client-side directory refresh remains unverified."
     }
   ],
   "cleanup": {
@@ -1165,7 +1165,7 @@
   },
   "native_research_workflow_20261018": {
     "status": "PASS_SCREEN_EVALUATE_SAVE_AND_LOCAL_DRAFT_IMPORT__REVIEW_BLOCKED_BY_CLOSED_CALENDAR",
-    "server_options_tools": 16,
+    "server_options_tools": 17,
     "cached_connector_options_tools": 13,
     "native_evidence": "data/options/acceptance/native-mcp-research-workflow-20261018.json",
     "profile_input_gaps": "data/options/acceptance/remaining-profile-input-gaps-20261018.json",
@@ -1216,7 +1216,50 @@
       "Retained indicative research quotes, not executable live prices.",
       "Research-draft imports reuse the existing Local catalog route and do not create final Cloud confirmations.",
       "Sunday validity review is a real expected rejection, not successful current review."
-    ]
+    ],
+    "s14_conditional_research": {
+      "status": "ACTUAL_SCREEN_EVALUATE_SAVE_AND_LOCAL_DRAFT_PASS",
+      "cases": [
+        {
+          "direction": "BULLISH",
+          "selection_id": "option-selection-89629fde1ae4d5ae3ed67a1e39647829dfbf73ee",
+          "bundle_id": "option-bundle-4a88df9103f94e65bfea771e87a5bcd7",
+          "basket_id": "basket_11f13c0fc0054792124709cd399343cd4da85e34f11dc0b7142074cec3b96442",
+          "reference_entry": "0.52",
+          "reviewed_at": "2026-10-18T08:06:31.490267Z",
+          "receipt_id": "receipt_f5f089d5a6a17754fa5abff5e625658118d21ac5e0851c5ad0c46606fb4311ba",
+          "review": "EXACT_MATCH",
+          "reference_difference": "0",
+          "receipt_revision": 3,
+          "local_status": "DRAFT",
+          "connection_generation": 17,
+          "final_plan_confirmed": false,
+          "start_permission_created": false
+        },
+        {
+          "direction": "BEARISH",
+          "selection_id": "option-selection-31b4614a49cf90fcaf3beadd020aa835c5b7de0c",
+          "bundle_id": "option-bundle-ab10a06564ea4dd09d196e7800248f8f",
+          "basket_id": "basket_ebcdf4e2efdbd83e8981129f09f66150dc37c1d74d0ec076901d1a18bcc4e2c0",
+          "reference_entry": "0.3",
+          "reviewed_at": "2026-10-18T08:05:15.809523Z",
+          "receipt_id": "receipt_44c8798a33026aeb3531eebbcab98673c380598fe2b7c213e5aff3a39d82e39f",
+          "review": "EXACT_MATCH",
+          "reference_difference": "0",
+          "receipt_revision": 3,
+          "local_status": "DRAFT",
+          "connection_generation": 17,
+          "final_plan_confirmed": false,
+          "start_permission_created": false
+        }
+      ],
+      "candidate_counts": {
+        "BULLISH": 239,
+        "BEARISH": 637
+      },
+      "source": "cloud/data/options/acceptance/native-s14-conditional-workflow-20261018.json",
+      "research_scope": "Two explicit conditional preferences, no user forecast; risk500 gross/feesunknown; frozen indicative asynchronous observations."
+    }
   },
   "native_market_lifecycle_20261018": {
     "status": "ACTUAL_BROWSER_PASS",
@@ -1281,5 +1324,34 @@
       93
     ],
     "operation": "Import history REST modal only; no realtime consumers introduced."
+  },
+  "followup_20261018": {
+    "broker_native_evidence": "cloud/data/options/acceptance/broker-native-evidence-audit-20261018.json",
+    "readonly_mcp_related_tests_passed": 137,
+    "local_ui": "algo-trader/data/options/acceptance/current-followup-ui-20261018.json",
+    "local_error_matrix": "algo-trader/data/options/acceptance/local-remaining-nontrading-parity-20261018.json",
+    "studio_ui": "cloud/data/options/acceptance/studio-ui-research-basis-20261018.json",
+    "actual_local_catalog": {
+      "total": 18,
+      "drafts": 18,
+      "confirmed": 0,
+      "running": 0,
+      "valid_or_preparing": 7,
+      "historical": 11
+    },
+    "risk_binding": {
+      "current_generation": 17,
+      "risk_generation": 0,
+      "same_profile": false,
+      "same_generation": false,
+      "status": "EXPECTED_BLOCK_NO_MIGRATION",
+      "read_at": "2026-10-18T08:06:17Z"
+    },
+    "new_orders": {
+      "real": 0,
+      "paper": 0
+    },
+    "historical_recommendation_object_render": "ACTUAL_FIXED_PIN_AND_NESTED_QUOTES_PASS",
+    "scenario_table_visual_limit": "DOM verified; actual retained recommendation samples inspected have probability NONE and no scenarios. No new AI request created to fabricate UI evidence."
   }
 }
