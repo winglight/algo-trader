@@ -62,6 +62,15 @@ def retained_reporting_preparation(request, raw):
     return session, reservation
 
 
+def require_projection_lease(saved, token, now):
+    # DATETIME(6) is retained in UTC without tzinfo; repository.now is UTC-aware.
+    until = saved['lease_until']
+    if until is not None and until.tzinfo is None:
+        until = until.replace(tzinfo=timezone.utc)
+    require(saved['lease_token'] == token and until is not None and until > now,
+        'PERFORMANCE_LEASE_EXPIRED', 'Projection lease expired.')
+
+
 class LocalPerformance:
     def __init__(self, service):
         self.service, self.repository = service, service.repository
@@ -153,6 +162,8 @@ class LocalPerformance:
             raise
         except Exception as exc:
             error = getattr(exc, 'code', 'PERFORMANCE_SOURCE_UNAVAILABLE')
+            logging.getLogger(__name__).warning(
+                'Performance source read failed: code=%s type=%s', error, type(exc).__name__, exc_info=True)
         finally:
             async with self.repository.sessions() as session:
                 await session.execute("""UPDATE option_local_performance SET lease_token=NULL,lease_until=NULL,
@@ -224,8 +235,7 @@ class LocalPerformance:
                 VALUES (:id,:basket) ON DUPLICATE KEY UPDATE round_id=round_id""", dict(id=identity, basket=current['basket_id']))
             saved = await row(session, 'SELECT * FROM option_local_performance WHERE round_id=:id FOR UPDATE', dict(id=identity))
             if token is not None:
-                require(saved['lease_token'] == token and saved['lease_until'] > await self.repository.now(session),
-                    'PERFORMANCE_LEASE_EXPIRED', 'Projection lease expired.')
+                require_projection_lease(saved, token, await self.repository.now(session))
             if saved['payload_hash'] != digest(value):
                 await session.execute("""UPDATE option_local_performance SET payload=:payload,payload_hash=:hash,
                     revision=revision+1 WHERE round_id=:id""", dict(id=identity, payload=wire(value), hash=digest(value)))

@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as N
 from unittest.mock import AsyncMock
 
@@ -49,3 +49,18 @@ async def test_saved_lease_expiry_emits_once_and_never_reads_the_projection():
     await asyncio.sleep(.03)
     assert signals.events == [('options.performance', 'basket')]
     assert not projection.lease_timers
+
+
+@pytest.mark.parametrize('aware', [False, True])
+@pytest.mark.parametrize('offset,token,valid', [(1,'owned',True),(0,'owned',False),(-1,'owned',False),(1,'other',False)])
+def test_projection_lease_retains_utc_expiry_and_exact_writer(aware, offset, token, valid):
+    from ati_shared_sdk.common.options.errors import OptionDomainError
+    from src.options_service.performance import require_projection_lease
+    now = datetime(2026,10,18,2,30,tzinfo=timezone.utc)
+    until = now+timedelta(seconds=offset)
+    saved = dict(lease_token='owned',lease_until=until if aware else until.replace(tzinfo=None))
+    if valid:
+        require_projection_lease(saved,token,now)
+    else:
+        with pytest.raises(OptionDomainError,match='PERFORMANCE_LEASE_EXPIRED'):
+            require_projection_lease(saved,token,now)
