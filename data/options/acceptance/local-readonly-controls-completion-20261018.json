@@ -1,6 +1,6 @@
 {
   "schema": "ati.options.local-readonly-controls-completion/v1",
-  "updated_at": "2026-10-18T06:55:04.215465+00:00",
+  "updated_at": "2026-10-18T06:58:03.927036+00:00",
   "status": "SOURCE_VERIFIED_PARTIAL_RUNTIME_HANDOFF",
   "baseline_audit": "data/options/acceptance/local-prototype-controls-audit-20261018.json",
   "scope": "Finite G01-G07 non-market control gaps. Actual UI done by root in its browser. This agent created no subscription and issued no business command.",
@@ -69,8 +69,9 @@
       "workspace-charts.cjs": "PASS",
       "import-receipt.cjs": "PASS"
     },
-    "frontend_build": "PASS tsc --noEmit and Vite production build, 45 modules, 1.63s",
-    "guard_review": "mcp_guard_tests readonly review: no new explicit blocker in owner/hash/binding/current-scope/frozen-window, public-origin and process-metadata boundaries"
+    "frontend_build": "PASS tsc --noEmit and Vite production build, 45 modules, 1.44s after error-guidance patch",
+    "guard_review": "mcp_guard_tests readonly review: no new explicit blocker in owner/hash/binding/current-scope/frozen-window, public-origin and process-metadata boundaries",
+    "history_error_guidance": "PASS DOM: explicit date/qualification/binding/current-target guidance; unknown/permission message preserved with conditional qualification explanation; no automatic retry/review/account command"
   },
   "actual_evidence": [
     {
@@ -101,6 +102,11 @@
       "G03 process runtime metadata cards",
       "G04 settings shortcut open/close with native consumer count zero",
       "G07 configured Studio link"
+    ],
+    "G02_observed_blockers": [
+      "Initial review-date history before New York 09:30 rejected CHART_WINDOW_INVALID; UI now explains choosing an already-open historical date.",
+      "Friday read with retained expired native qualification rejected; UI now explains explicit close/review/reopen, without declaring history unavailable.",
+      "Root explicitly re-reviewed existing import (receipt review revision 3 to 4, REVIEWED; no new acceptance, confirmation or trade). Fresh historical read is pending root evidence."
     ]
   },
   "boundaries": {
