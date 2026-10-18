@@ -197,4 +197,19 @@
 
 .performance-summary~.table-wrap th button{border:0;background:transparent;color:inherit;padding:3px;font-size:inherit;font-weight:600;white-space:nowrap}
 
+/* Inbox and portfolio collapse like the V9 split/workspace grids; table scrolling stays local. */
+@media(max-width:1120px){.local-basket-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:760px){
+  .inbox-layout,.local-basket-grid{grid-template-columns:minmax(0,1fr)}
+  .inbox-layout>#content,.inbox-layout>#detail{min-width:0}
+  .import-stages{grid-template-columns:minmax(0,1fr);gap:10px;padding:14px}
+  .import-sourcebar{flex-wrap:wrap;gap:10px;padding:12px}.import-sourcebar>div{flex-basis:100%;min-width:0}
+  .library-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.library-metrics>div{padding:12px}
+  .local-basket-card{padding:14px}.basket-tags{flex-wrap:wrap}.basket-mini-legs>div{flex-wrap:wrap}
+  .cloud-import-dialog .research-card-grid,.research-card-grid{grid-template-columns:minmax(0,1fr)}
+  .cloud-import-dialog{width:94vw;padding:14px}.cloud-import-dialog>header,.cloud-catalog-head{flex-wrap:wrap}
+  .proposal-dialog{padding:14px}.proposal-dialog header,.proposal-dialog footer,.contract-chart-dialog>footer{flex-wrap:wrap}
+  .account-limits .card-title{align-items:start;flex-wrap:wrap}.account-limits [role=alert]{overflow-wrap:anywhere}
+}
+
 .portfolio-group{margin:24px 0}.portfolio-group>header{display:flex;justify-content:space-between;gap:14px;align-items:center;margin:0 0 12px}.portfolio-group>header h2{font-size:15px}.portfolio-group>header small,.portfolio-group>header span{font-size:10px;color:var(--muted)}.basket-policy{border-top:1px solid var(--line);margin-top:13px;padding-top:12px;font-size:11px;line-height:1.8}.basket-policy small,.basket-quota{font-size:10px;color:var(--muted)}.basket-card-metrics{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:14px 0}.basket-card-metrics small{display:block;color:var(--muted);font-size:9px;line-height:1.7}.basket-card-metrics strong{display:block;margin:5px 0;font-size:17px;overflow-wrap:anywhere}.basket-quota{line-height:1.9;margin:12px 0}.local-basket-card>footer{align-items:start;flex-wrap:wrap}.local-basket-card>footer>div{display:flex;gap:8px;flex-wrap:wrap}.import-receipt{flex-basis:100%;border-top:1px solid var(--line);padding-top:16px;margin-top:12px}.import-receipt p{font-size:11px;overflow-wrap:anywhere}@media(max-width:760px){.portfolio-group>header{align-items:start;flex-direction:column}.basket-card-metrics{gap:10px}}

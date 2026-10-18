@@ -4,6 +4,11 @@ type Escape=(value:unknown)=>string;
 const value=(input:unknown)=>input===null || input===undefined?'—':String(input);
 const time=(input:unknown)=>input?new Date(String(input)).toLocaleString('zh-CN',{timeZone:'America/New_York',hour12:false})+' ET':'—';
 
+export function archiveSnapshotContent(item:Row,esc:Escape){
+  const plan=item.plan||{},spec=plan.spec,reference=item.plan_reference_snapshot;
+  return `${spec?`<dl class="plan-facts"><div><dt>确认版本</dt><dd>v${esc(plan.version)}</dd></div><div><dt>内容摘要</dt><dd class="mono">${esc(plan.content_hash)}</dd></div><div><dt>组数</dt><dd>${esc(spec.groups)}</dd></div></dl><details><summary>查看原确认参数</summary><pre class="audit-json">${esc(JSON.stringify(plan,null,2))}</pre></details>${reference?`<details><summary>查看原参考价格与来源</summary><pre class="audit-json">${esc(JSON.stringify(reference,null,2))}</pre></details>`:'<p class="section-note">当前留存结果未提供独立参考价格快照。</p>'}`:'<p>当前没有已确认计划快照。</p>'}<p class="section-note">这里只读取原确认版本；当前行情和未确认草案不会改写此快照。</p>`;
+}
+
 export function archiveMarkup(head:(id:string,title:string)=>string,item:Row){
   const basket=encodeURIComponent(item.basket_id);
   return `<section id="workspace-results" class="card workspace-pane" hidden>${head('workspace-results','轮次绩效与归档')}<div class="workspace-pane-body pad"><div data-archive-results>进入此区域后读取本组合实际轮次绩效。</div><div class="workspace-event-actions"><button type="button" id="workspace-results-refresh">刷新归档结果</button><button type="button" id="workspace-results-more" hidden>更多轮次</button><button type="button" id="workspace-results-export" disabled>导出本组合轮次报告 CSV</button><a class="button" data-nav href="/options/performance?basket_id=${basket}&environment=${encodeURIComponent(item.execution_target.environment)}&view=rounds">查看本组合绩效报表 →</a></div></div></section><section id="workspace-archive" class="card workspace-pane" hidden>${head('workspace-archive','复盘与复用')}<div class="workspace-pane-body pad"><p data-archive-status>本轮已完成。</p><p class="section-note">历史成交与费用按原轮次保留。费用更正更新原结果；新行情不改变归档收益。下一轮需重新人工开始，并再次通过入场条件。</p><div class="archive-actions" data-archive-start></div><div class="archive-actions"><button type="button" id="archive-revalue">原合约重新评估</button><button type="button" id="archive-snapshot">查看原分析与确认快照</button><a class="button" data-nav href="/options/inbox">导入重新选约方案 →</a></div><p class="section-note">修改执行价或到期日须生成新组合；编辑当前计划需重新保存、预检和确认。</p></div></section>`;
@@ -53,9 +58,8 @@ export function bindWorkspaceArchive(workspace:HTMLElement,item:Row,signal:Abort
   const snapshotButton=workspace.querySelector<HTMLButtonElement>('#archive-snapshot')!;
   snapshotButton.addEventListener('click',()=>{
     if(!snapshotDialog){
-      const plan=item.plan||{},spec=plan.spec,reference=item.plan_reference_snapshot;
       snapshotDialog=document.createElement('dialog');snapshotDialog.className='proposal-dialog';snapshotDialog.id='archive-snapshot-dialog';snapshotDialog.setAttribute('aria-labelledby','archive-snapshot-title');
-      snapshotDialog.innerHTML=`<header><h2 id="archive-snapshot-title">原始分析与确认快照（只读）</h2><button type="button" data-close-archive-snapshot aria-label="关闭确认快照">×</button></header>${spec?`<dl class="plan-facts"><div><dt>确认版本</dt><dd>v${esc(plan.version)}</dd></div><div><dt>内容摘要</dt><dd class="mono">${esc(plan.content_hash)}</dd></div><div><dt>组数</dt><dd>${esc(spec.groups)}</dd></div></dl><details><summary>查看原确认参数</summary><pre class="audit-json">${esc(JSON.stringify(plan,null,2))}</pre></details>${reference?`<details><summary>查看原参考价格与来源</summary><pre class="audit-json">${esc(JSON.stringify(reference,null,2))}</pre></details>`:'<p class="section-note">当前留存结果未提供独立参考价格快照。</p>'}`:'<p>当前没有已确认计划快照。</p>'}<p class="section-note">这里只读取原确认版本；当前行情和未确认草案不会改写此快照。</p><footer><button type="button" data-close-archive-snapshot>返回工作区</button></footer>`;
+      snapshotDialog.innerHTML=`<header><h2 id="archive-snapshot-title">原始分析与确认快照（只读）</h2><button type="button" data-close-archive-snapshot aria-label="关闭确认快照">×</button></header>${archiveSnapshotContent(item,esc)}<footer><button type="button" data-close-archive-snapshot>返回工作区</button></footer>`;
       workspace.append(snapshotDialog);
       snapshotDialog.querySelectorAll('[data-close-archive-snapshot]').forEach(button=>button.addEventListener('click',()=>{snapshotDialog!.close();snapshotButton.focus();},{signal}));
     }

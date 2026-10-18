@@ -3,6 +3,7 @@ import {dte} from './contract-labels';
 import {workspaceSpec,workspaceName} from './workspace-model';
 import {protectionObservation} from './protection-observation';
 import {accountLimitsPanel,bindAccountLimits} from './account-limits';
+import {archivePreview,bindArchivePreview} from './archive-preview';
 import {ApiError,request,sessionToken} from './api';
 import {followEvents} from './event-sync';
 import {importActions,bindImportActions} from './import-actions';
@@ -108,6 +109,8 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
     }else if(path==='calendar'){body=calendarDetail(item,esc);
     }else if(path==='imports'){
       body=importReview(item,esc)+importActions(item,esc);
+    }else if(path==='baskets' && new URLSearchParams(location.search).get('intent')==='archive'){
+      body=archivePreview(item,esc);
     }else if(path==='baskets'){const plan=object(item.plan),draft=object(item.draft),spec=workspaceSpec(item),selection=object(object(item.origin).selection);
       const confirmed=!!plan.spec,unconfirmed=!!draft.spec && spec.plan_version!==plan.version,running=item.status==='RUNNING';
       const structures:Record<string,string>={LONG_CALL:'买入看涨',LONG_PUT:'买入看跌',CALL_DEBIT_VERTICAL:'看涨借记价差',PUT_DEBIT_VERTICAL:'看跌借记价差',CALL_CREDIT_VERTICAL:'看涨贷记价差',PUT_CREDIT_VERTICAL:'看跌贷记价差',STRADDLE:'跨式',STRANGLE:'宽跨式',BUTTERFLY:'蝶式',IRON_CONDOR:'铁鹰式',IRON_BUTTERFLY:'铁蝶式'};
@@ -129,6 +132,7 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
           <div class="summary-grid"><div><dt>轮次</dt><strong>${esc(item.round_no)}</strong><small>按冻结计划 v${esc(requestSpec.plan_version)} 查询</small></div><div><dt>最近保护观察张数</dt><strong>${quantities.length?quantities.join(' / '):'待观察'}</strong><small>当前精确数量见实际归属持仓标签</small></div><div><dt>有效止损值</dt><strong>${esc(session.effective_stop_value)}</strong><small>保护状态 ${esc(session.status)}</small></div></div>
           <details class="technical-details"><summary>轮次与计划信息</summary><dl>${fact('轮次 ID',item.round_id)}${fact('资源版本',item.resource_version)}${fact('冻结计划组数',requestSpec.groups)}${fact('入场截止',object(requestSpec.entry_policy).entry_deadline)}</dl></details>`;
       }
+      if(typeof item.basket_id==='string' && item.basket_id)body+=`<p><a class="button" data-nav href="/options/baskets/${encodeURIComponent(item.basket_id)}?intent=archive">原组合归档（只读） →</a></p>`;
       body+=protectionObservation(item,esc)+executionPanel();
       if(section!=='orders')body+=roundActions();
     }
@@ -145,8 +149,10 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
     if(path==='imports')void loadCloudReference(item,detailSignal,esc);
     if(path==='imports')bindImportActions(item,detailSignal,esc,()=>details(id,path),error=>notice(error instanceof Error?error.message:'操作未完成',true));
     const settingsOnly=path==='baskets' && new URLSearchParams(location.search).get('intent')==='settings';
-    if(path==='baskets' && !settingsOnly)bindWorkspaceFrame(item,detailSignal,esc);
-    if(path==='baskets')bindPlanActions(item,detailSignal,esc,()=>details(id,path),error=>notice(error instanceof Error?error.message:'操作未完成',true),()=>{dirty=true;},navigate);
+    const archiveOnly=path==='baskets' && new URLSearchParams(location.search).get('intent')==='archive';
+    if(archiveOnly)bindArchivePreview(panel,detailSignal);
+    if(path==='baskets' && !settingsOnly && !archiveOnly)bindWorkspaceFrame(item,detailSignal,esc);
+    if(path==='baskets' && !archiveOnly)bindPlanActions(item,detailSignal,esc,()=>details(id,path),error=>notice(error instanceof Error?error.message:'操作未完成',true),()=>{dirty=true;},navigate);
     if(settingsOnly){
       document.querySelector<HTMLButtonElement>('#workspace-settings')?.click();
       const dialog=document.querySelector<HTMLDialogElement>('#trade-settings');
@@ -190,7 +196,7 @@ async function load(preserveSelection=false){const previous=preserveSelection?se
     const feedResult=await feedTask;if(revision!==generation)return;
     if('error' in feedResult){notice('实时状态暂不可用，请核对页面提示后重试。',true);return;}
     lastCursor=Math.min(feedResult.feed.projection_revision,contentRevision ?? feedResult.feed.projection_revision);
-    if(!document.hidden && new URLSearchParams(location.search).get('intent')!=='settings')void followEvents({signal:controller.signal,active:()=>revision===generation&&!document.hidden,
+    if(!document.hidden && !['settings','archive'].includes(new URLSearchParams(location.search).get('intent')||''))void followEvents({signal:controller.signal,active:()=>revision===generation&&!document.hidden,
       cursor:()=>lastCursor,dirty:()=>dirty,resetCursor:sequence=>{lastCursor=sequence;},reload:()=>{void load(true);},notice,
       event:(event,sequence)=>{lastCursor=sequence;
         const update=object(event.payload),panel=document.querySelector<HTMLElement>('#detail');
