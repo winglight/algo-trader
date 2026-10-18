@@ -16,6 +16,7 @@ import logging
 import threading
 from typing import Any, Mapping
 from urllib.parse import quote
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from ati_shared_sdk.common.schemas import StrategyPackageBundle
@@ -38,9 +39,39 @@ class ReportReplayCapability:
     engine_digest: str | None = None
 
 
+@dataclass(frozen=True)
+class ArchiveRequestEvidence:
+    request_id: str
+    stage: str
+    http_status: int | None = None
+    upstream_code: str | None = None
+    error_type: str | None = None
+
+
+# These are protocol codes, never arbitrary upstream error text or stacktraces.
+_ARCHIVE_ERROR_CODES = frozenset({
+    "screener_report_scan_plan_missing", "screeners_database_unavailable",
+    "screeners_service_unavailable", "screeners_request_failed",
+    "screeners_report_schema_unavailable", "screeners_report_archive_unavailable",
+    "SCAN_PLAN_IMMUTABILITY_CONFLICT", "SCAN_IMMUTABILITY_CONFLICT",
+    "SCAN_PLAN_INVALID", "SCAN_HASH_MISMATCH", "SCAN_ARCHIVE_VERSION_UNSUPPORTED",
+    "SCAN_CAUSAL_CLOCK_INVALID", "SCAN_COMPLETION_UNPROVEN", "SCAN_COVERAGE_GAP",
+    "SCAN_COVERAGE_UNPROVEN", "SCAN_CURRENT_STALE", "SCAN_DEFINITION_MISMATCH",
+    "SCAN_ELIGIBILITY_INVALID", "SCAN_IDENTITY_MISSING", "SCAN_INCOMPLETE_REASON_MISSING",
+    "SCAN_INSTRUMENT_MISSING", "SCAN_LOGICAL_ID_CONFLICT", "SCAN_OUTSIDE_PLAN",
+    "SCAN_PLAN_DEFINITION_MISMATCH", "SCAN_RANK_INVALID", "SCAN_REVISION_CLOCK_INVALID",
+    "SCAN_REVISION_INVALID", "SCAN_ROWS_DUPLICATED", "SCAN_ROW_COUNT_INVALID",
+    "SCAN_ROW_PAYLOAD_INVALID", "SCAN_SESSION_BOUNDS_INVALID", "SCAN_SLOT_CONFLICT",
+    "SCAN_SOURCE_POLICY_UNSUPPORTED", "SCAN_SOURCE_POLICY_VIOLATION", "SCAN_SOURCE_STALE",
+    "SCAN_SOURCE_VALIDITY_INVALID", "SCAN_SOURCE_VALIDITY_UNPROVEN", "SCAN_STATUS_INVALID",
+    "SCAN_TIMESTAMP_INVALID", "SCAN_FAILED", "SCAN_PARTIAL",
+})
+
+
 class ReportInputsUnavailable(ValueError):
-    def __init__(self, code: str):
+    def __init__(self, code: str, *, evidence: ArchiveRequestEvidence | None = None):
         self.code = code
+        self.evidence = evidence
         super().__init__(code)
 
 
@@ -207,29 +238,80 @@ class CombinationRefreshService:
 
     async def _read_archive(self, row, day):
         snapshot = json.loads(row["snapshot_json"])
+        request_id = uuid4().hex
         try:
             response = await self.screeners.request(
                 "GET", f"/screeners/definitions/{quote(row['screener_id'], safe='')}/report-scans",
                 params={"sessionDate": day.isoformat(), "definitionHash": snapshot["definitionHash"]},
+                headers={"X-Request-ID": request_id},
             )
         except ScreenersServiceUnavailable as exc:
-            raise ReportInputsUnavailable("REPORT_SCREENERS_UNAVAILABLE") from exc
-        if response.status_code == 404:
-            raise ReportInputsUnavailable("REPORT_SCAN_ARCHIVE_UNAVAILABLE")
-        if response.status_code >= 400:
-            raise ReportInputsUnavailable("REPORT_SCREENERS_UNAVAILABLE")
+            cause = exc.__cause__
+            raise ReportInputsUnavailable("REPORT_SCREENERS_UNAVAILABLE", evidence=ArchiveRequestEvidence(
+                request_id, "transport" if cause is not None else "discovery",
+                error_type=type(cause or exc).__name__,
+            )) from exc
+        except Exception as exc:
+            # Discovery resolvers execute outside the SDK transport wrapper.
+            # Keep their failures at the input boundary without logging URLs,
+            # credentials, or arbitrary exception text. Cancellation propagates.
+            raise ReportInputsUnavailable("REPORT_SCREENERS_UNAVAILABLE", evidence=ArchiveRequestEvidence(
+                request_id, "request", error_type=type(exc).__name__,
+            )) from exc
+        if not 200 <= response.status_code < 300:
+            upstream_code = None
+            try:
+                body = response.json()
+                detail = body.get("detail") if isinstance(body, dict) else None
+                candidate = detail.get("code") if isinstance(detail, dict) else None
+                if isinstance(candidate, str) and candidate in _ARCHIVE_ERROR_CODES:
+                    upstream_code = candidate
+            except ValueError:
+                pass
+            code = "REPORT_SCREENERS_UNAVAILABLE"
+            if response.status_code == 404 and upstream_code == "screener_report_scan_plan_missing":
+                code = "REPORT_SCAN_ARCHIVE_UNAVAILABLE"
+            elif response.status_code == 409:
+                code = upstream_code if upstream_code and upstream_code.startswith("SCAN_") else "REPORT_SCAN_ARCHIVE_CONFLICT"
+            elif response.status_code in {400, 422}:
+                code = "REPORT_SCAN_REQUEST_INVALID"
+            elif response.status_code in {401, 403}:
+                code = "REPORT_SCREENERS_ACCESS_DENIED"
+            elif response.status_code == 503 and upstream_code == "screeners_report_schema_unavailable":
+                code = "REPORT_SCAN_SCHEMA_UNAVAILABLE"
+            raise ReportInputsUnavailable(code, evidence=ArchiveRequestEvidence(
+                request_id, "http", response.status_code, upstream_code,
+            ))
         try:
             payload = response.json()
         except ValueError as exc:
-            raise ReportInputsUnavailable("REPORT_SCAN_PAYLOAD_INVALID") from exc
+            raise ReportInputsUnavailable("REPORT_SCAN_PAYLOAD_INVALID", evidence=ArchiveRequestEvidence(
+                request_id, "payload", response.status_code, error_type=type(exc).__name__,
+            )) from exc
         if not isinstance(payload, dict):
-            raise ReportInputsUnavailable("REPORT_SCAN_PAYLOAD_INVALID")
+            raise ReportInputsUnavailable("REPORT_SCAN_PAYLOAD_INVALID", evidence=ArchiveRequestEvidence(
+                request_id, "payload", response.status_code,
+            ))
         if (payload.get("archiveVersion") != ARCHIVE_VERSION
                 or payload.get("sessionDate") != day.isoformat()
                 or payload.get("screenerId") != row["screener_id"]
                 or payload.get("definitionHash") != snapshot["definitionHash"]):
-            raise ReportInputsUnavailable("REPORT_SCAN_IDENTITY_MISMATCH")
+            raise ReportInputsUnavailable("REPORT_SCAN_IDENTITY_MISMATCH", evidence=ArchiveRequestEvidence(
+                request_id, "identity", response.status_code,
+            ))
         return payload
+
+    @staticmethod
+    def _log_input_failure(exc, *, combo_id, session_date, job_id=None):
+        evidence = getattr(exc, "evidence", None)
+        LOGGER.warning(
+            "Combination report inputs unavailable job_id=%s combo_id=%s session_date=%s "
+            "code=%s request_id=%s stage=%s http_status=%s upstream_code=%s error_type=%s",
+            job_id, combo_id, session_date, exc.code,
+            evidence.request_id if evidence else None, evidence.stage if evidence else "validation",
+            evidence.http_status if evidence else None, evidence.upstream_code if evidence else None,
+            evidence.error_type if evidence else None,
+        )
 
     @staticmethod
     def _selection(row, session, archive):
@@ -361,7 +443,9 @@ class CombinationRefreshService:
                         prepared = await self.prepare_day(row, session)
                         manifest = prepared.manifest
                     except Exception as exc:
-                        if not isinstance(exc, (ReportInputsUnavailable, ScanEvidenceError)):
+                        if isinstance(exc, (ReportInputsUnavailable, ScanEvidenceError)):
+                            self._log_input_failure(exc, combo_id=row["combo_id"], session_date=day)
+                        else:
                             LOGGER.exception("Combination input preparation failed", extra={"combo_id": row["combo_id"]})
                         manifest = {"schemaVersion": "report-day-input.v1", "phase": "WAITING_INPUT",
                                     "comboId": row["combo_id"], "snapshotHash": row["snapshot_hash"],
@@ -438,6 +522,8 @@ class CombinationRefreshService:
         except LostReportLease:
             cancelled.set()
         except (ReportInputsUnavailable, ScanEvidenceError) as exc:
+            self._log_input_failure(exc, combo_id=job["combo_id"],
+                                    session_date=job["session_date"], job_id=job["job_id"])
             with suppress(LostReportLease):
                 await self.jobs.fail(job, reason=exc.code, retryable=exc.code not in {
                     "REPORT_SOURCE_UNAVAILABLE", "REPORT_REPLAY_UNSUPPORTED", "REPORT_CANCELLED"})
