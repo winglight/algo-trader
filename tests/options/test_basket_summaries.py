@@ -15,7 +15,7 @@ def item():
 
 
 def record(identity='round',**updates):
-    return {**dict(basket_id='owned',round_id=identity,entry_counted=False,trade_date=date(2026,10,18),active_basket_id=None,resource_version=1,payload=None,payload_hash=None,last_error=None),**updates}
+    return {**dict(basket_id='owned',round_id=identity,entry_counted=False,trade_date=date(2026,10,18),active_basket_id=None,state='CLOSED',resource_version=1,payload=None,payload_hash=None,last_error=None),**updates}
 
 
 def projection(identity='round',environment='PAPER',net='5'):
@@ -77,3 +77,27 @@ async def test_batch_read_is_scoped_to_owned_current_page_baskets_only():
             return N(mappings=lambda:N(all=lambda:[]))
     assert await load_basket_summaries(Session(),'owner',['first','second'])=={'first':[],'second':[]}
     assert await load_basket_summaries(None,'owner',[])=={}
+
+
+@pytest.mark.parametrize('missing',[True,False])
+def test_pending_closed_round_never_turns_partial_cash_into_cumulative_total(missing):
+    known=projection('known');known['fees_status']='FINAL'
+    good=record('known',payload=wire(known),payload_hash=digest(known))
+    late=projection('late')
+    waiting=record('late') if missing else record('late',resource_version=2,payload=wire(late),payload_hash=digest(late))
+    summary=decorate_basket(item(),retained(),[good,waiting],'2026-10-18T06:00:00Z')['performance_summary']
+    assert summary['closed_rounds']==1 and summary['pending_closed_rounds']==1
+    assert summary['net_pnl'] is None and summary['fees_cash'] is None
+    assert summary['summary_complete'] is False and summary['incomplete_reason']=='CLOSED_ROUND_PROJECTION_PENDING'
+
+
+@pytest.mark.parametrize('other_environment',[False,True])
+def test_pending_open_or_other_environment_does_not_pollute_known_realized_cash(other_environment):
+    known=projection('known');known['fees_status']='FINAL'
+    good=record('known',payload=wire(known),payload_hash=digest(known))
+    frozen={'entry_request':{'context':{'environment':'LIVE' if other_environment else 'PAPER'}}}
+    waiting=record('waiting',state='CLOSED' if other_environment else 'PREPARING',round_payload=wire(frozen),round_hash=digest(frozen))
+    summary=decorate_basket(item(),retained(),[good,waiting],'2026-10-18T06:00:00Z')['performance_summary']
+    assert summary['net_pnl']=='5' and summary['fees_cash']=='2'
+    assert summary['pending_projection_rounds']==1 and summary['pending_closed_rounds']==0
+    assert summary['summary_complete'] is True

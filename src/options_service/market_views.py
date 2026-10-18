@@ -1,6 +1,8 @@
 """Owner-scoped charts from frozen contracts and the existing Market transport."""
 import asyncio
 import base64
+import logging
+import anyio
 from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -17,6 +19,40 @@ from ati_shared_sdk.common.options.market_reads import market_scope
 from ati_shared_sdk.common.options.models import EconomicLeg, ExecutionTarget, OptionExecutionSpec, Quote
 from ati_shared_sdk.common.options.underlying_market import UnderlyingHistoryQuery, UnderlyingSubscription
 from .workspace_views import load_workspace, workspace_view
+
+
+LOGGER = logging.getLogger(__name__)
+MARKET_CLEANUP_TIMEOUT_SECONDS = 3
+
+
+async def _close_market_resource(name, pending, source):
+    # Starlette's disconnect runs inside an already-cancelled AnyIO scope.
+    # Each resource gets its own shield and deadline so a slow/failed source
+    # cannot leave the other source's independent lease heartbeat running.
+    if pending is not None:
+        pending.cancel()
+        try:
+            with anyio.move_on_after(MARKET_CLEANUP_TIMEOUT_SECONDS, shield=True) as closing:
+                await asyncio.gather(pending, return_exceptions=True)
+            if closing.cancel_called:
+                LOGGER.warning('Market pending cleanup exceeded deadline', extra={'source': name})
+        except (Exception, asyncio.CancelledError) as exc:
+            LOGGER.warning('Market pending cleanup failed', extra={'source': name, 'error_type': type(exc).__name__})
+    if source is not None:
+        try:
+            with anyio.move_on_after(MARKET_CLEANUP_TIMEOUT_SECONDS, shield=True) as closing:
+                await source.aclose()
+            if closing.cancel_called:
+                LOGGER.warning('Market source cleanup exceeded deadline', extra={'source': name})
+        except (Exception, asyncio.CancelledError) as exc:
+            LOGGER.warning('Market source cleanup failed', extra={'source': name, 'error_type': type(exc).__name__})
+
+
+async def _close_market_resources(resources):
+    with anyio.CancelScope(shield=True):
+        async with anyio.create_task_group() as group:
+            for name, pending, source in resources:
+                group.start_soon(_close_market_resource, name, pending, source)
 
 
 class AnalysisBinding(EvidenceModel):
@@ -275,19 +311,11 @@ async def quote_events(service, basket_id, subject, plan_id, spec, market, expir
         yield "event: market_error\ndata: " + canonical_bytes(dict(code=getattr(exc, "code", "OPTION_STREAM_ENDED"),
             message=str(exc) or "Quote stream ended; restart to refresh.")).decode() + "\n\n"
     finally:
-        if change_pending is not None:
-            change_pending.cancel()
-            await asyncio.gather(change_pending, return_exceptions=True)
-        if pending is not None:
-            pending.cancel()
-            await asyncio.gather(pending, return_exceptions=True)
-        if source is not None:
-            await source.aclose()
-        if underlying_pending is not None:
-            underlying_pending.cancel()
-            await asyncio.gather(underlying_pending, return_exceptions=True)
-        if underlying_source is not None:
-            await underlying_source.aclose()
+        await _close_market_resources([
+            ('workspace_changes', change_pending, changes),
+            ('option_quotes', pending, source),
+            ('underlying_quotes', underlying_pending, underlying_source),
+        ])
 
 
 def quote_expiry_deadline(quotes, underlying, now, *, max_age_ms, deadline):
