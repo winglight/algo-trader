@@ -1,6 +1,6 @@
 {
   "schema": "ati.options.nontrading-acceptance/v1",
-  "updated_at": "2026-10-18T02:28:03.359397+00:00",
+  "updated_at": "2026-10-18T04:59:58.815562+00:00",
   "overall_status": "PARTIAL_ACTUAL_ACCEPTANCE",
   "scope": {
     "real_trading_authorized": false,
@@ -41,7 +41,12 @@
       "NY historical chart date and native bar pagination",
       "T04/T06/T08 input controls",
       "AI input retained during snapshot replacement",
-      "Explicit native broker daily-history realized-volatility preparation and provenance autofill"
+      "Explicit native broker daily-history realized-volatility preparation and provenance autofill",
+      "Owner-scoped notification read states and conservative observed-head acknowledgement",
+      "Newest-first retained inbox with stable scoped timestamp cursor",
+      "Exact retained Cloud/Local import price comparison",
+      "Global guide, NY render-only clock, on-demand notifications and independent basket navigation",
+      "Closed round order, fill, ownership, reconciliation and lifecycle reads across reconnection"
     ],
     "historical_performance": "Retained preparation hashes and immutable scope validated without re-running current entry admission; current execution admission remains unchanged."
   },
@@ -182,6 +187,90 @@
     {
       "name": "income frontend demand and frozen submission DOM",
       "status": "PASS"
+    },
+    {
+      "name": "Cloud history idempotency, profiles, MCP handlers/API, state events",
+      "passed": 60,
+      "seconds": 8.72
+    },
+    {
+      "name": "Actual local Gateway OAuth MCP discovery, native RV, pushed completion and original retry",
+      "status": "PASS",
+      "tools": 13
+    },
+    {
+      "name": "Original full controlled Gateway/Studio MCP flow",
+      "passed": 1,
+      "seconds": 36.99
+    },
+    {
+      "name": "Real isolated MariaDB inbox and notification acknowledgement race",
+      "passed": 2,
+      "seconds": 4.28
+    },
+    {
+      "name": "Import reference net and transport boundaries",
+      "passed": 7,
+      "seconds": 0.95
+    },
+    {
+      "name": "Historical identity, closed queries, workspace reconnection, event projection and isolated MariaDB lifecycle archive",
+      "passed": 29,
+      "seconds": 1.32
+    },
+    {
+      "name": "Local imports/global navigation demand and workspace cleanup DOM",
+      "status": "PASS"
+    },
+    {
+      "name": "Local notifications DOM",
+      "status": "PASS"
+    },
+    {
+      "name": "Local explicit preferences/editor DOM, no execution side effects",
+      "status": "PASS"
+    },
+    {
+      "name": "Local exact decimal constraints DOM",
+      "status": "PASS"
+    },
+    {
+      "name": "Local limits: denied old context, explicit retry, read-only form, no activation commands",
+      "status": "PASS"
+    },
+    {
+      "name": "Studio optional advisor and metadata demand DOM",
+      "status": "PASS"
+    },
+    {
+      "name": "Studio TypeScript/Vite formal build",
+      "status": "PASS",
+      "modules": 2684
+    },
+    {
+      "name": "Local TypeScript/Vite formal build",
+      "status": "PASS",
+      "modules": 44
+    },
+    {
+      "name": "Closed research preparation, original fills/fees/hash, rejection of synthetic fills, historical views and pushed event regressions",
+      "passed": 31,
+      "seconds": 1.91
+    },
+    {
+      "name": "Populated Cloud returned-performance production MariaDB schema, owner/tenant/environment isolation and aggregate regressions",
+      "passed": 4,
+      "seconds": 0.88
+    },
+    {
+      "name": "Returned performance DOM: translated environment round trip, provisional facts and lazy sources",
+      "status": "PASS"
+    },
+    {
+      "name": "Studio formal TypeScript/Vite build after environment fix",
+      "status": "PASS",
+      "modules": 2684,
+      "seconds": 26.84
     }
   ],
   "actual_evidence": {
@@ -208,7 +297,7 @@
       "second_page_read": true,
       "provider_coverage": "PARTIAL",
       "window_acquisition_complete": true,
-      "screenshot": "/private/tmp/options-local-history-20261018.png"
+      "screenshot": "data/options/acceptance/ui-20261018/options-local-history-20261018.png"
     },
     "historical_performance_refresh": {
       "round_id": "round_5e5f1ea0-6b5c-4956-a0b9-a4e712b33028",
@@ -218,7 +307,7 @@
       "fill_count": 4,
       "source_read_errors": 0,
       "pending_projections": 0,
-      "screenshot": "/private/tmp/options-local-performance-20261018.png",
+      "screenshot": "data/options/acceptance/ui-20261018/options-local-performance-20261018.png",
       "exit_cashflow_breakdown_verified": true,
       "as_of": "2026-10-18T02:26:29.325049Z",
       "post_restart_background_projection_verified": true,
@@ -245,7 +334,7 @@
       "event_or_forecast_autoapproved": false,
       "research_only": true,
       "adjustment": "raw",
-      "screenshot": "/private/tmp/options-broker-rv-20261018.png"
+      "screenshot": "data/options/acceptance/ui-20261018/options-broker-rv-20261018.png"
     },
     "workers_after_reload": {
       "as_of": "2026-10-18T02:26:57.1335Z",
@@ -255,6 +344,579 @@
       "pending_controls": 0,
       "pending_research_ack": 0,
       "dependency_connectivity": "NOT_PROBED"
+    },
+    "mcp": {
+      "local_gateway": "http://localhost:8200",
+      "status": "PASS",
+      "real_orders": false,
+      "oauth_pkce": true,
+      "token_revoked": true,
+      "advertised_options_tools": [
+        "create_options_recommendation",
+        "create_options_research_snapshot",
+        "create_options_selection_bundle",
+        "evaluate_options_candidates",
+        "get_options_advisor_context",
+        "get_options_advisor_request",
+        "list_options_research_snapshots",
+        "prepare_options_realized_volatility",
+        "quote_options_advisor_cost",
+        "review_options_proposal_validity",
+        "save_options_research_selection",
+        "screen_options_candidates",
+        "wait_options_research_resource"
+      ],
+      "missing_tools": [],
+      "pushed_completion": {
+        "resource": "HISTORY",
+        "resource_id": "option-chart-5c78a676f2584c2ba4ddb1b0d5a29216",
+        "resource_version": 3,
+        "state": "READY",
+        "error_code": null,
+        "changed": true,
+        "timed_out": false
+      },
+      "idempotent_original_receipt": {
+        "job_id": "option-job-ec60d8508d37487da1870c889a23c4e9",
+        "status": "QUEUED",
+        "resource_id": "option-chart-5c78a676f2584c2ba4ddb1b0d5a29216",
+        "resource_version": 1,
+        "status_url": "/strategy-studio/options/v1/chart-requests/option-chart-5c78a676f2584c2ba4ddb1b0d5a29216",
+        "correlation_id": "096887f393314a8d93b0661f5c81fb0d"
+      },
+      "native_volatility": {
+        "algorithm": "native-daily-log-return-sample-volatility/1",
+        "underlying": "SPY",
+        "provider": "alpaca",
+        "feed": "iex",
+        "sample_returns": 10,
+        "realized_vol_decimal": "0.102407152005",
+        "first_close_at": "2026-10-02T04:00:00Z",
+        "last_close_at": "2026-10-16T04:00:00Z",
+        "price_basis": "NATIVE_RAW_DAILY_CLOSE",
+        "source_chart_id": "option-chart-5c78a676f2584c2ba4ddb1b0d5a29216",
+        "source_chart_hash": "352ed827dd6d4de9920111f705547153e08735054d2c98ae60badc842515fae6",
+        "measurements_hash": "1647bbb8f14aae321432f07494a99d096a83f2adc790937a772c6d1929c67ba1"
+      },
+      "full_controlled_gateway_studio_workflow": {
+        "passed": 1,
+        "seconds": 36.99,
+        "original_mcp_handlers": 10,
+        "paired_gateway_studio_requests": 25,
+        "real_broker": false
+      },
+      "current_connected_app": {
+        "status": "DIFFERENT_TOOL_CATALOG",
+        "options_tools_exposed": 0,
+        "local_production_deployment": false,
+        "note": "Local OAuth MCP acceptance is complete. The currently connected ATI app exposes another service catalog and has not loaded these option-specific tools. No production deployment or permission expansion performed."
+      },
+      "post_reload_read_only_oauth_probe": {
+        "status": "PASS",
+        "tool_count": 5,
+        "token_revoked": true
+      }
+    },
+    "ui_20261018": {
+      "prototype": "cloud/docs/ati_options_v9/ATI_Local_Options_V9.html",
+      "page_checks": [
+        {
+          "page": "inbox",
+          "status": "AVAILABLE_STATE_CHECKED",
+          "checks": [
+            "newest-first received packages",
+            "include-imported filter and retained price comparison",
+            "no duplicate import"
+          ]
+        },
+        {
+          "page": "baskets",
+          "status": "AVAILABLE_STATE_CHECKED",
+          "checks": [
+            "12 accepted research combinations",
+            "current SPY 778C 2026-10-19 individual workspace"
+          ]
+        },
+        {
+          "page": "workspace",
+          "status": "AVAILABLE_STATE_CHECKED",
+          "checks": [
+            "draft/current account and date controls",
+            "global guide, clock, lazy notifications and independent shortcuts",
+            "no confirmed current plan and no round started"
+          ]
+        },
+        {
+          "page": "performance",
+          "status": "AVAILABLE_STATE_CHECKED",
+          "checks": [
+            "four existing native IBKR fills",
+            "realized net 0.357592 USD, provisional fees",
+            "pending projections=0, source read errors=0 after reload"
+          ]
+        },
+        {
+          "page": "notifications",
+          "status": "AVAILABLE_STATE_CHECKED",
+          "checks": [
+            "owned list and filters, one explicit read acknowledgement",
+            "read-all monotone observed-head race verified in isolated MariaDB"
+          ]
+        },
+        {
+          "page": "settings",
+          "status": "AVAILABLE_STATE_CHECKED",
+          "checks": [
+            "Explicitly approved ROUND_FACTS/FEES, received accepted batch and matching ACK",
+            "Existing 1 round / 4 fills verified on Studio",
+            "Upload disabled again at consent revision 2; Studio ACK matches current disabled version"
+          ]
+        },
+        {
+          "page": "accounts",
+          "status": "AVAILABLE_STATE_CHECKED",
+          "checks": [
+            "actual current account and native structure capabilities",
+            "old Risk admission context denied with Chinese message",
+            "readonly retry verified in isolation; no activation or limit edit"
+          ]
+        },
+        {
+          "page": "templates",
+          "status": "AVAILABLE_STATE_CHECKED",
+          "checks": [
+            "all eight installed definitions expanded and collapsed",
+            "T03/T05 implemented but signed-model installation remains distinct"
+          ]
+        },
+        {
+          "page": "rounds",
+          "status": "AVAILABLE_STATE_CHECKED",
+          "checks": [
+            "historical list, no start/reprice/cancel/close"
+          ]
+        },
+        {
+          "page": "orders",
+          "status": "AVAILABLE_STATE_CHECKED",
+          "checks": [
+            "all six fact tabs and explicit refresh pass",
+            "four native fills and provisional fee revisions visible"
+          ]
+        },
+        {
+          "page": "calendar",
+          "status": "AVAILABLE_STATE_CHECKED",
+          "checks": [
+            "expiry, NY date, sources and action table"
+          ]
+        },
+        {
+          "page": "health",
+          "status": "AVAILABLE_STATE_CHECKED",
+          "checks": [
+            "three workers cycle completed after reload",
+            "pending controls=0, pending research ACK=0"
+          ]
+        },
+        {
+          "page": "audit",
+          "status": "AVAILABLE_STATE_CHECKED",
+          "checks": [
+            "owned event details, payload hash and causal trace, return"
+          ]
+        }
+      ],
+      "cloud_page_count": 12,
+      "local_page_count": 12,
+      "local_workspace_additional": true,
+      "cloud_principles": 31,
+      "all_pixels_and_every_button_certified": false,
+      "read_only_order_tabs": [
+        {
+          "tab": "委托",
+          "status": "PASS",
+          "visible_errors": []
+        },
+        {
+          "tab": "成交与费用",
+          "status": "PASS",
+          "visible_errors": []
+        },
+        {
+          "tab": "实际归属持仓",
+          "status": "PASS",
+          "visible_errors": []
+        },
+        {
+          "tab": "对账缺口",
+          "status": "PASS",
+          "visible_errors": []
+        },
+        {
+          "tab": "生命周期与交割",
+          "status": "PASS",
+          "visible_errors": []
+        },
+        {
+          "tab": "交割 Lot",
+          "status": "PASS",
+          "visible_errors": []
+        }
+      ],
+      "post_restart": {
+        "workers": "CYCLE_COMPLETED",
+        "pending_controls": 0,
+        "pending_research_ack": 0,
+        "performance_pending": 0,
+        "performance_source_errors": 0,
+        "foreground_health_as_of": "2026-10-18T04:58:37.300046Z",
+        "after_more_than_one_hour_idle": true
+      },
+      "captures": [
+        {
+          "path": "ui-20261018/local-account-admission-conflict.ax.txt",
+          "sha256": "f92e0086ee62bda8b720e5ed59729229b0c7a8dfa0a511b4ad07f7340f2fb5b4",
+          "bytes": 11600
+        },
+        {
+          "path": "ui-20261018/local-account-limits.ax.txt",
+          "sha256": "7f14e0b37f436d8e747e7b7f5707cab512bf05c664fb06db441b90ad7e98ec34",
+          "bytes": 11520
+        },
+        {
+          "path": "ui-20261018/local-accounts.ax.txt",
+          "sha256": "55ed462f732eb14e9afc1f969f71fe4be2ad7530f45b43946681fddff75869a5",
+          "bytes": 8989
+        },
+        {
+          "path": "ui-20261018/local-audit-details.ax.txt",
+          "sha256": "dc698d86cc8e789722314b23611baeaaaa3a3851c7b386827a58c61c436b5858",
+          "bytes": 6013
+        },
+        {
+          "path": "ui-20261018/local-audit.ax.txt",
+          "sha256": "09c52166153c82cca889a7aea65a44792ef8e574581852e6fa6d130c426a1d59",
+          "bytes": 23646
+        },
+        {
+          "path": "ui-20261018/local-audit.png",
+          "sha256": "bbf2e423a55e05f70f50bf78cbeb5b9304519fef3d0911d1aca807a6597ee99e",
+          "bytes": 78983
+        },
+        {
+          "path": "ui-20261018/local-baskets.ax.txt",
+          "sha256": "8bb36702757a35e4a4c8111068f77e48cd53e840cff1ecd8a7f578fbfae2ec0d",
+          "bytes": 6994
+        },
+        {
+          "path": "ui-20261018/local-baskets.png",
+          "sha256": "6831b153ed36516dafee8a4f6de4ef9513024000e42367d3d2e426ee03439f4d",
+          "bytes": 66574
+        },
+        {
+          "path": "ui-20261018/local-calendar.ax.txt",
+          "sha256": "db11d2f6a6265cf8b4de7186cf0aaadce41019c5766dcc749ca5310978d7ef13",
+          "bytes": 35505
+        },
+        {
+          "path": "ui-20261018/local-calendar.png",
+          "sha256": "41a04060e52a266d58a1cabc28a0f6bf7ce65a8d066df664a156cb44e0d89ed9",
+          "bytes": 74289
+        },
+        {
+          "path": "ui-20261018/local-current-workspace.ax.txt",
+          "sha256": "be58c4a63b985d0d1d18417a519ea1eda39fe1f06da77d0f4b24752546f21785",
+          "bytes": 17791
+        },
+        {
+          "path": "ui-20261018/local-current-workspace.png",
+          "sha256": "625c5c893a5c7ab7549885deb69ff91bc37c1ca12554a09520e94d6c1f102c8e",
+          "bytes": 77878
+        },
+        {
+          "path": "ui-20261018/local-definition-T01.ax.txt",
+          "sha256": "65dfd4e1a4985157059ec6c33ebefbafc044d3725cfd0a4cf7d2cf4eb8fc9880",
+          "bytes": 1240
+        },
+        {
+          "path": "ui-20261018/local-definition-local-release-T02.ax.txt",
+          "sha256": "5a0fbbf06117fa0fc49954e1ad3103e89f8fb46e2733673f5ece2c8f5d41ebf9",
+          "bytes": 1270
+        },
+        {
+          "path": "ui-20261018/local-definition-local-release-T04.ax.txt",
+          "sha256": "eea2d2f9ed1c7662eee773f8e2f868011ce210a5637f2e7fa878d83691068bf1",
+          "bytes": 1334
+        },
+        {
+          "path": "ui-20261018/local-definition-local-release-T06.ax.txt",
+          "sha256": "f6449cbb01532ee1e9f39750290570363c25644f25d7a16a8e10c7c08c02115b",
+          "bytes": 1261
+        },
+        {
+          "path": "ui-20261018/local-definition-local-release-T07.ax.txt",
+          "sha256": "6ef030cc7183ea00d00a5786251070e774b64266dc267e4af299d4361e36c4ae",
+          "bytes": 1229
+        },
+        {
+          "path": "ui-20261018/local-definition-local-release-T08.ax.txt",
+          "sha256": "a03ffc0c1ef1105053c1af7029f239c19124b4222efd8d645f08dfc54a3255ed",
+          "bytes": 1376
+        },
+        {
+          "path": "ui-20261018/local-definition-local-release-T09.ax.txt",
+          "sha256": "5523d00fd0b06bf2f9457f3544f3ffe9e590d480456bc268d4988125b9d2e8ec",
+          "bytes": 1226
+        },
+        {
+          "path": "ui-20261018/local-definition-local-release-T10.ax.txt",
+          "sha256": "a9ae5f2f9fe4f79e4a56545201a09cae1827509e226563ed1c242511160fc7da",
+          "bytes": 1281
+        },
+        {
+          "path": "ui-20261018/local-final-health.ax.txt",
+          "sha256": "b9a61b1b2578c702d7899530c5583d264794c8a7f68354b779b3babbdf0e7b0b",
+          "bytes": 10968
+        },
+        {
+          "path": "ui-20261018/local-global-shell.ax.txt",
+          "sha256": "4d6bd6b07558e06ce72f65bddfb8a6d79936a345487e9a332e31dbc9d2a01313",
+          "bytes": 15826
+        },
+        {
+          "path": "ui-20261018/local-global-shell.png",
+          "sha256": "3769f67b168c7ff5cd38a334205b6277d22cd6f9f5b959d855d12c366daaa856",
+          "bytes": 75088
+        },
+        {
+          "path": "ui-20261018/local-health-after-reload.ax.txt",
+          "sha256": "18f4e598190ba13bdb27a7415549cece801b12b93dcf1abf5b2ecda8e978cd45",
+          "bytes": 10955
+        },
+        {
+          "path": "ui-20261018/local-health.ax.txt",
+          "sha256": "0eb1c9c7ff6b5aa9ce97464c93f5b5bed108991576c2533e3ff71f11a4678760",
+          "bytes": 8498
+        },
+        {
+          "path": "ui-20261018/local-health.png",
+          "sha256": "dce754f33a573dede17865f3f0f5a6a56eb2546f39e578ff620cfad7c7c1f4c2",
+          "bytes": 68731
+        },
+        {
+          "path": "ui-20261018/local-inbox-comparison.ax.txt",
+          "sha256": "bf3595d01517c09b1f059c868de72fca40a4c8dbc2d59bd57d5f5a6c723dbf28",
+          "bytes": 13425
+        },
+        {
+          "path": "ui-20261018/local-inbox-comparison.png",
+          "sha256": "553fff72ebf56fc26e9b6183189c7faff5fb0d0379fa627fb5d28e19d476217b",
+          "bytes": 73468
+        },
+        {
+          "path": "ui-20261018/local-inbox.ax.txt",
+          "sha256": "027830b13db109977b43d24ad5a800129b417c3f49eeb7fc47996ec3b01aa369",
+          "bytes": 13186
+        },
+        {
+          "path": "ui-20261018/local-inbox.png",
+          "sha256": "c622622705f3e17010967fd02e16f7b9051c508a6c86bb5e09c64bbf85753738",
+          "bytes": 71402
+        },
+        {
+          "path": "ui-20261018/local-notifications.ax.txt",
+          "sha256": "258f1219d0c646af2d9aa7f47f33516cbc994f54464e2f3eb96b173e75dc23ff",
+          "bytes": 13663
+        },
+        {
+          "path": "ui-20261018/local-notifications.png",
+          "sha256": "4ce825defb7458b98e165fbc25badd648d71d9e31729fa8fccdb93a0bda1f8e5",
+          "bytes": 51453
+        },
+        {
+          "path": "ui-20261018/local-order-tab-1.ax.txt",
+          "sha256": "cf52cca8093c790e847d65a2bb6ad1670914c03249723edd28690bc85b0b5ba7",
+          "bytes": 8197
+        },
+        {
+          "path": "ui-20261018/local-order-tab-2.ax.txt",
+          "sha256": "8e6eaea844479ebf74167674d0e660b563169ddcf6c09416b6fc83e6b6fcfdd3",
+          "bytes": 7878
+        },
+        {
+          "path": "ui-20261018/local-order-tab-3.ax.txt",
+          "sha256": "1557fb60337f90d0c21ce24617f756fa4c83eba68a2234bd98fcc258a773531d",
+          "bytes": 7884
+        },
+        {
+          "path": "ui-20261018/local-order-tab-4.ax.txt",
+          "sha256": "8e0498e1182b739715a141ef5da1175c12657f2b15fc2b6e1a93753344b41f35",
+          "bytes": 8453
+        },
+        {
+          "path": "ui-20261018/local-order-tab-5.ax.txt",
+          "sha256": "c3ff74174d35c97b7c382e82aea79a8b75f12e03b36893c8f02977e822a9b275",
+          "bytes": 8050
+        },
+        {
+          "path": "ui-20261018/local-order-tab-6.ax.txt",
+          "sha256": "1d1c4aaaadb3eb0bc130de2850c010a7b9bc5f8d9268ee99f96628d424658070",
+          "bytes": 8065
+        },
+        {
+          "path": "ui-20261018/local-order-tabs.json",
+          "sha256": "886ceeab3cde90cbc6a9e63b4e231ee70de76b24cd5bd7c0473e3c3060a97e3e",
+          "bytes": 450
+        },
+        {
+          "path": "ui-20261018/local-orders.ax.txt",
+          "sha256": "d25e62717a2f648c2c18063e15365f5dd048cf1f365b46607dcfa55802ca8f33",
+          "bytes": 4356
+        },
+        {
+          "path": "ui-20261018/local-orders.png",
+          "sha256": "d7052ab9d61e9cf33d1cd5a3118ff9c990c18472daeb3039899932f0f7a5b53a",
+          "bytes": 63136
+        },
+        {
+          "path": "ui-20261018/local-performance-after-reload.ax.txt",
+          "sha256": "0b8ebc390b05eb338f6d60664a0f0f7f328f833dc09397477c8e4e904a31ee9d",
+          "bytes": 9089
+        },
+        {
+          "path": "ui-20261018/local-performance-after-reload.png",
+          "sha256": "d8e681b39c44c4dbac65be9df167afc62d1587a2066e657b083c032570be17c8",
+          "bytes": 72220
+        },
+        {
+          "path": "ui-20261018/local-performance.ax.txt",
+          "sha256": "3fea7e4d9f131d01b8e0ba0df7c3a1d7a4f1ddfc5ccb1ac943ca30215cd0b03d",
+          "bytes": 6631
+        },
+        {
+          "path": "ui-20261018/local-performance.png",
+          "sha256": "34ca26b7ff019dc31361a26eac54ded1155cf2050c57be485b3bb6e7c94ef9be",
+          "bytes": 70464
+        },
+        {
+          "path": "ui-20261018/local-research-acked-batch.ax.txt",
+          "sha256": "bbc3b17cf2fcf739cd8fef21cd1215a2f20bd85d16f5755de5b824c0027cac65",
+          "bytes": 11849
+        },
+        {
+          "path": "ui-20261018/local-research-disabled-after-ack.ax.txt",
+          "sha256": "c955c9dd02f9fe3c75094913ddfd2efe35cd43c7309c7d7a4f052896155764fc",
+          "bytes": 6970
+        },
+        {
+          "path": "ui-20261018/local-research-disabled-after-ack.png",
+          "sha256": "1dc60509fbd4a5ebce3545471836320a7ce41970b144cc6f404ea49b410bee86",
+          "bytes": 70676
+        },
+        {
+          "path": "ui-20261018/local-retained-fills.ax.txt",
+          "sha256": "98fea46aa44da88c08b71822c1c125fa681da343f1bb6e8f7cf16472ac439eae",
+          "bytes": 10347
+        },
+        {
+          "path": "ui-20261018/local-retained-fills.png",
+          "sha256": "58c84fb49837a330541419f01d5c56137de1fcbbce05fa75dea929e206cb4aef",
+          "bytes": 70389
+        },
+        {
+          "path": "ui-20261018/local-rounds.ax.txt",
+          "sha256": "99694405268d6840570978ec1b780094e3d7471a09612006c8d38d898440b213",
+          "bytes": 4170
+        },
+        {
+          "path": "ui-20261018/local-rounds.png",
+          "sha256": "8527fce111b34cfa3203994b117b79e2f7b7d041b9623cafc573a15b9bb505ef",
+          "bytes": 61059
+        },
+        {
+          "path": "ui-20261018/local-routes.json",
+          "sha256": "b41691017e142d910a2123f3b2f404e041c530e68e51f71066367fce2bd33139",
+          "bytes": 11216
+        },
+        {
+          "path": "ui-20261018/local-settings.ax.txt",
+          "sha256": "f858b8dd6e1b0b0b294a1d441dac5782d9ebde5287bdeff07338c135fd9b7e0b",
+          "bytes": 4531
+        },
+        {
+          "path": "ui-20261018/local-settings.png",
+          "sha256": "808b5ba8e8527fea469b6d5f034ed6d04ff1b218e1340f65337f5808c622fd44",
+          "bytes": 69136
+        },
+        {
+          "path": "ui-20261018/options-broker-rv-20261018.png",
+          "sha256": "5d293084721d012645b524e8faa1e5d00439e63511fba66db4c2604792a61ee7",
+          "bytes": 45649
+        },
+        {
+          "path": "ui-20261018/options-local-history-20261018.png",
+          "sha256": "6989fdb71f568856a66b929d2c68243e05df9cc3428ce8775cd93dc5399a959b",
+          "bytes": 66309
+        },
+        {
+          "path": "ui-20261018/options-local-performance-20261018.png",
+          "sha256": "0db484d2459db85d2dfcc71e3033458a16ea974e89b06b8389bc2e313a1a2045",
+          "bytes": 73728
+        }
+      ]
+    },
+    "cloud_returned_performance": {
+      "status": "PASS",
+      "human_authorization": "Explicit approval in this chat: ROUND_FACTS and FEES for the existing PAPER pairing.",
+      "environment": "PAPER",
+      "scopes": [
+        "ROUND_FACTS",
+        "FEES"
+      ],
+      "execution_quality_authorized": false,
+      "round_id": "round_5e5f1ea0-6b5c-4956-a0b9-a4e712b33028",
+      "actual_existing_fill_count": 4,
+      "new_real_orders": 0,
+      "net_pnl_decimal": "0.357592",
+      "entry_cashflow": "-81",
+      "exit_cashflow": "85",
+      "fees_cash": "3.642408",
+      "fees_status": "PROVISIONAL",
+      "fee_final_win_rate": null,
+      "profit_factor": null,
+      "manual_interventions": null,
+      "source_selection": "S04 v2",
+      "timing_attribution": "UNREPORTED_IN_FROZEN_TRANSPORT",
+      "local_matching_batch_ack": {
+        "batch_id": "6f3247e5d44c5828399f7f8f45590d215e164e676aefff1fd510e962fa2b04aa",
+        "digest": "3f76a4f403f92373cb56900aeffa5aa5bf2b1b9785a30102363e3f0b0e7118da",
+        "results": [
+          {
+            "instance_id": "inst_91f6a2aa5685",
+            "source_event_id": "sample_a396c9bf67d2d295187cce4282a0a6d56b36d44f12e75485d4f19fc6a973fca4",
+            "revision": 1,
+            "content_hash": "91504554940324144fb963b7f6a3a9dcca2f35d15b127b86c349ef7db7335022",
+            "status": "ACCEPTED",
+            "projection_revision": 1,
+            "committed_at": "2026-10-18T03:34:49.120188Z"
+          }
+        ]
+      },
+      "ack_download": {
+        "status": "PASS",
+        "path": "data/options/acceptance/ui-20261018/studio-received-ack.json",
+        "sha256": "ed53f2d7e222f41765f65fb379ac9576952b88e0f6d9dd49f6081aa199f20894",
+        "browser_download_copy_removed": true
+      },
+      "consent_enabled_revision": 1,
+      "consent_disabled_revision": 2,
+      "disabled_revision_acknowledged": true,
+      "upload_enabled_now": false,
+      "source_dialog_and_cashflows": "PASS",
+      "selection_and_timing_views": "PASS",
+      "paper_live_round_trip_after_display_translation": "PASS",
+      "live_contains_paper_samples": false
     }
   },
   "open_acceptance": [
@@ -268,7 +930,7 @@
     },
     {
       "id": "CONNECTED_MCP",
-      "reason": "Current connected ATI connector exposes no option-specific tools. Local server MCP handlers pass controlled HTTP acceptance; connected-client deployment is not verified."
+      "reason": "Actual local Gateway OAuth MCP exposes and validates all 13 options tools, including native RV and idempotent replay. Current connected ATI app still exposes another service catalog; no option tools available in this session."
     },
     {
       "id": "PROFILE_INPUTS",
@@ -295,7 +957,11 @@
     },
     {
       "id": "FULL_UI_PARITY",
-      "reason": "Whole-site page/dialog/button one-to-one acceptance remains incomplete; selected real pages and DOM interactions verified only."
+      "reason": "Twelve Studio pages, twelve Local pages plus current workspace, all 31 principle dialogs, native history, construction editing, candidate details, receipts, and six retained Orders views checked. Certification of every pixel, every state and every button remains incomplete; no fabricated ready/filled states were introduced. Existing actual PAPER fills and fees have now also completed Local-to-Studio return, source inspection, attribution switching and environment isolation. Full every-button/state sign-off remains separate."
+    },
+    {
+      "id": "CURRENT_ACCOUNT_RISK_CONTEXT",
+      "reason": "Actual account limit read is correctly denied: current verified connection and retained Risk admission profile/generation differ. No account activation, limit edit or guard bypass performed. Read-only retry and failure rendering verified."
     }
   ],
   "cleanup": {
@@ -367,6 +1033,51 @@
       "repository": "cloud",
       "sha": "9b5c3dd2",
       "subject": "feat(options): derive sourced realized volatility from native broker history"
+    },
+    {
+      "repository": "algo-trader",
+      "sha": "18260dd62",
+      "subject": "fix(options): preserve closed round evidence when preparing research samples"
+    },
+    {
+      "repository": "algo-trader",
+      "sha": "89bfc824f",
+      "subject": "fix(options-ui): align primary navigation names with the Local prototype"
+    },
+    {
+      "repository": "algo-trader",
+      "sha": "b680d266e",
+      "subject": "fix(options): read closed round orders and lifecycle from retained evidence"
+    },
+    {
+      "repository": "algo-trader",
+      "sha": "a275d1ec7",
+      "subject": "fix(options-ui): explain stale account admission when reading limits"
+    },
+    {
+      "repository": "algo-trader",
+      "sha": "a912e95d0",
+      "subject": "test(options-ui): resolve container-native workspace test dependencies"
+    },
+    {
+      "repository": "algo-trader",
+      "sha": "ae19213cf",
+      "subject": "fix(options-ui): retain global controls and independent workspace navigation"
+    },
+    {
+      "repository": "algo-trader",
+      "sha": "1c7cb41b8",
+      "subject": "fix(options-ui): restore notifications and retained import price comparisons"
+    },
+    {
+      "repository": "algo-trader",
+      "sha": "ac9bde953",
+      "subject": "fix(options-ui): open the newest received bundle first"
+    },
+    {
+      "repository": "algo-trader",
+      "sha": "0fbb22263",
+      "subject": "chore(options): keep acceptance and test data under data"
     }
   ]
 }
