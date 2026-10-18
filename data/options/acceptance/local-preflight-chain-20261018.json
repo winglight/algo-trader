@@ -12,7 +12,8 @@
     "preference_save": false,
     "final_plan_confirm": false,
     "new_stream_subscription": false,
-    "service_restart": false
+    "service_restart": true,
+    "options_only_restart_authorized_by_parent": true
   },
   "tasks": [
     {
@@ -170,8 +171,18 @@
       "src/options_service/workspace_estimates.py",
       "src/options_service/account_views.py"
     ],
-    "runtime_reload": "Pending root-coordinated Options-only reload; no autonomous restart",
-    "actual_ui_fault_injection": false
+    "runtime_reload": {
+      "container": "docker-options-service-1",
+      "only_container_restarted": true,
+      "image_build": false,
+      "initial_health": "ConnectionRefused while starting; not counted ready",
+      "ready_at": "2026-10-18T10:12:45.768640Z",
+      "health_status": 200,
+      "container_health": "healthy",
+      "restart_count": 0
+    },
+    "actual_ui_fault_injection": false,
+    "actual_browser_loaded_estimate": "Pending root verification after health200; no browser fault-injection claimed."
   },
   "safe_projection_script": "data/options/acceptance/scripts/project_local_stream_counts.py",
   "data_limits": "Only generations, booleans, counts, error codes, retained basket identity and source clocks; no account identity, raw financial balances, Redis URL, credentials or raw logs."
