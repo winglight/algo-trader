@@ -13,9 +13,8 @@ from zoneinfo import ZoneInfo
 from pydantic import Field
 from ati_shared_sdk.common.options.account_evidence import Identifier, account_key
 from ati_shared_sdk.common.change_workers import run_change_worker
-from ati_shared_sdk.common.options.models import ExecutionTarget
+from ati_shared_sdk.common.options.models import ExecutionTarget, ProtectionSession, Reservation, OptionExecutionSpec
 from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value as D, digest, strict_json_loads, utc_datetime, utc_string
-from ati_shared_sdk.common.options.entry_client import OptionEntryPrepared
 from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
 from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
@@ -30,6 +29,37 @@ class PerformanceQuery(ListOptions):
     view: Literal['templates', 'rounds', 'days'] = 'templates'
     template_id: Identifier | None = None
     template_version: int | None = Field(default=None, ge=1)
+
+
+def retained_reporting_preparation(request, raw):
+    """Read a hashed historical preparation without re-running today's admission.
+
+    This identity is only for financial reporting. Execution continues to use
+    OptionEntryPrepared and the current independent Account/Risk validators.
+    """
+    protection = raw.get('protection', {})
+    authority = protection.get('entry_authorization') or {}
+    evidence = authority.get('risk_evidence') or {}
+    require(isinstance(evidence, dict) and isinstance(evidence.get('account'),dict)
+        and isinstance(evidence.get('metrics'),dict), 'PERFORMANCE_PREPARATION_INVALID', 'Retained admission evidence is missing.')
+    session = ProtectionSession.model_validate(protection.get('session'))
+    reservation = Reservation.model_validate(raw.get('reservation'))
+    plan = OptionExecutionSpec.model_validate(protection.get('spec'))
+    body = request.model_dump(mode='json')
+    require(raw.get('request_hash') == digest(body) and evidence.get('request') == body
+        and evidence.get('evidence_hash') == digest({k:v for k,v in evidence.items() if k!='evidence_hash'})
+        and plan == request.spec and session.plan_hash == content_hash('OptionExecutionSpec',body['spec'])
+        and session.execution_target == request.context and session.round_id == request.round_id
+        and reservation.execution_target == request.context and reservation.owner_domain=='OPTIONS'
+        and reservation.owner_id == request.round_id and reservation.command_id == request.command_id
+        and protection.get('reservation_id') == reservation.reservation_id
+        and reservation.claim_hash == authority.get('claim_hash')
+        and reservation.account_checkpoint == evidence['account'].get('checkpoint')
+        and reservation.held_bp_cash == evidence['metrics'].get('required_buying_power')
+        and reservation.held_risk_cash == evidence['metrics'].get('incremental_max_loss_cash')
+        and reservation.status=='HELD' and session.status=='PREPARED',
+        'PERFORMANCE_PREPARATION_INVALID','Retained preparation scope, hash or financial amounts changed.')
+    return session, reservation
 
 
 class LocalPerformance:
@@ -132,9 +162,9 @@ class LocalPerformance:
     async def refresh(self, identity, subject, *, token=None):
         current = await self.repository.round(identity, subject)
         entry = OptionEntryRequest.model_validate(current['entry_request'])
-        prepared = OptionEntryPrepared.model_validate(current['preparation']).check(entry)
+        retained_session, reservation = retained_reporting_preparation(entry,current['preparation'])
         query = ProtectionOrdersQuery(context=entry.context,
-            protection_session_id=prepared.protection.session.protection_session_id,
+            protection_session_id=retained_session.protection_session_id,
             basket_id=current['basket_id'], round_id=identity,
             plan_hash=content_hash('OptionExecutionSpec', entry.spec.model_dump(mode='json')))
         # Exact immutable scope also permits reading historical accounts. This
@@ -176,7 +206,7 @@ class LocalPerformance:
                 fees_cash=decimal_string(cash.fees_cash) if cash.fees_cash is not None else None,
                 fees_status='UNKNOWN' if cash.fees_cash is None else 'FINAL' if cash.fees_final else 'PROVISIONAL',
                 net_pnl=decimal_string(cash.net_cashflow) if realized and cash.net_cashflow is not None else None,
-                entry_risk_bound_cash=prepared.reservation.held_risk_cash, manual_interventions=manual,
+                entry_risk_bound_cash=reservation.held_risk_cash, manual_interventions=manual,
                 fill_count=cash.fill_count, total_traded_contracts=cash.total_traded_contracts,
                 stock_fill_count=cash.stock_fill_count, closed_stock_shares=cash.closed_stock_shares,
                 lifecycle_event_count=len(evidence.lifecycle_effects), delivery_flat=cash.delivery_flat,
