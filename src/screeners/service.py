@@ -24,6 +24,7 @@ from .compiler import (
     ScreenerDefinition,
     ScreenersCompiler,
 )
+from .report_archive_schema import is_schema_unavailable
 from .schemas import DependencyStatus, ReadinessResponse, RetentionResponse
 from .settings import ScreenersSettings
 from .preview import (
@@ -942,7 +943,10 @@ class ScreenersService:
         try:
             async with asyncio.timeout(self.settings.dependency_timeout_seconds):
                 ready = await self.repository.ping()
-        except Exception:
+        except Exception as exc:
+            if is_schema_unavailable(exc):
+                return DependencyStatus(required=required, ready=False,
+                                        code="screeners_report_schema_unavailable")
             LOGGER.exception("Screeners database readiness check failed")
             ready = False
         return DependencyStatus(

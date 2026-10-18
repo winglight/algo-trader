@@ -98,6 +98,7 @@ def test_watchdog_main_idle_has_no_repeated_health_config_or_pool_calls(monkeypa
         on_change = None
         def __init__(self,*a,**k): pass
         def start(self): pass
+        def start_worker_desired_config(self): pass
         def stop(self): pass
         def start_discovery(self): pass
         async def stop_discovery(self): pass

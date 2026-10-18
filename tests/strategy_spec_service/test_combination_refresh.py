@@ -71,6 +71,20 @@ class Engine:
         return {'complete': True, 'engineDigest': 'engine', 'tradeCount': 1, 'netRealizedPnl': '2.15', 'grossRealizedPnl': '3.15', 'fees': '1'}
 
 
+@pytest.mark.asyncio
+async def test_preparation_only_passes_same_instrument_published_checkpoints():
+    coordinator, row, *_ = await service(selected=True)
+    coordinator.engine.supports_feature_checkpoints = True
+    checkpoint = {'state': 'opaque-derived-SDK-state'}
+    coordinator.jobs.latest_feature_checkpoints = AsyncMock(return_value={'conid:1': checkpoint})
+    prepare = coordinator.engine.prepare_instance = AsyncMock(side_effect=coordinator.engine.prepare_instance)
+    day = await coordinator.prepare_day(row, SESSION)
+    assert len(day.instances) == 3
+    coordinator.jobs.latest_feature_checkpoints.assert_awaited_once_with('c', DAY, 'frozen', 'engine')
+    assert [call.kwargs['feature_checkpoint'] for call in prepare.await_args_list] == [checkpoint, None, None]
+    assert all(call.kwargs['history_anchor'] == coordinator._history_anchor(row) for call in prepare.await_args_list)
+
+
 async def service(*, selected=False, encrypted=False, engine=True):
     archive = archived_day(selected)
     codec = InlineAesGcmJsonStorageCodec(master_key=b'x' * 32)

@@ -281,6 +281,7 @@ def build_service_url(
 ) -> str | None:
     """Derive a usable URL from discovery metadata with fallbacks."""
 
+    remote_base: str | None = None
     if instance is not None:
         remote_ip = _extract_remote_ip(instance.metadata or {})
         if remote_ip:
@@ -291,7 +292,11 @@ def build_service_url(
             if remote_url:
                 normalized = normalize_service_url(remote_url)
                 if normalized:
-                    return normalized
+                    if metadata_keys is None:
+                        return normalized
+                    # Remote placement changes the address, not the endpoint
+                    # requested by a caller (for example health_path).
+                    remote_base = normalized
     keys = metadata_keys or (
         "rest_base_url",
         "api_base_url",
@@ -314,7 +319,7 @@ def build_service_url(
             if "://" in text:
                 absolute_metadata.append(text)
             else:
-                base = instance.url if instance is not None else default
+                base = remote_base or (instance.url if instance is not None else default)
                 if base:
                     normalized_base = normalize_service_url(base)
                     effective_base = normalized_base or base
@@ -324,7 +329,9 @@ def build_service_url(
                         else f"{effective_base}/"
                     )
                     relative_metadata.append(urljoin(base_url, text.lstrip("/")))
-        cfg = metadata.get("config")
+        # Generic REST configuration is a base URL, never an explicit health
+        # endpoint. It must not outrank a caller's requested relative path.
+        cfg = metadata.get("config") if metadata_keys is None else None
         if isinstance(cfg, Mapping):
             rest = cfg.get("rest")
             if isinstance(rest, Mapping):
@@ -344,6 +351,10 @@ def build_service_url(
                     if isinstance(bu, str) and bu.strip():
                         absolute_metadata.append(bu.strip())
     fallback_candidates: list[str] = []
+    if metadata_keys is not None and default:
+        fallback_candidates.append(default)
+    if remote_base:
+        fallback_candidates.append(remote_base)
     if instance is not None:
         fallback_candidates.append(instance.url)
     if default:
