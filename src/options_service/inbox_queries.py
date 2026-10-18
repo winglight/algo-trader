@@ -1,6 +1,6 @@
 """Filtered signed-inbox summaries; opening a list never reviews a bundle."""
 import base64
-from datetime import timezone
+from datetime import datetime, timezone
 
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_string
 from ati_shared_sdk.common.options.errors import require
@@ -11,7 +11,7 @@ from .repository import checked, row
 async def inbox_page(repository, subject, query):
     validate_filters(query)
     filters = query.model_dump(mode='json', exclude={'cursor', 'limit'})
-    scope = digest([subject, 'imports', filters])
+    scope = digest([subject, 'imports-by-created/v2', filters])
     conditions, params = ['i.subject=:subject'], dict(subject=subject, limit=query.limit + 1)
     for name in ('broker', 'account_id'):
         if filters[name] is not None:
@@ -53,17 +53,19 @@ async def inbox_page(repository, subject, query):
     if query.cursor:
         try:
             cursor = strict_json_loads(base64.b64decode(query.cursor, altchars=b'-_', validate=True))
-            require(isinstance(cursor, dict) and set(cursor) == {'scope', 'id'} and cursor['scope'] == scope
+            require(isinstance(cursor, dict) and set(cursor) == {'scope', 'created_at', 'id'} and cursor['scope'] == scope
                 and isinstance(cursor['id'], str) and len(cursor['id']) == 64
                 and all(c in '0123456789abcdef' for c in cursor['id']),
                 'IMPORT_CURSOR_INVALID', 'Cursor belongs to another inbox query.')
+            created = datetime.fromisoformat(cursor['created_at'])
+            require(created.tzinfo is None, 'IMPORT_CURSOR_INVALID', 'Cursor time must be a database UTC value.')
         except (ValueError, TypeError, KeyError):
             require(False, 'IMPORT_CURSOR_INVALID', 'Invalid inbox cursor.')
-        conditions.append('i.import_id>:after_id')
-        params['after_id'] = cursor['id']
+        conditions.append('(i.created_at<:after_time OR (i.created_at=:after_time AND i.import_id<:after_id))')
+        params.update(after_time=created, after_id=cursor['id'])
     async with repository.sessions() as session:
         records = (await session.execute('SELECT i.* FROM option_local_import i WHERE '
-            + ' AND '.join(conditions) + ' ORDER BY i.import_id LIMIT :limit', params)).mappings().all()
+            + ' AND '.join(conditions) + ' ORDER BY i.created_at DESC,i.import_id DESC LIMIT :limit', params)).mappings().all()
         head = await row(session, 'SELECT sequence FROM option_local_event_cursor WHERE subject=:subject', params)
         as_of = utc_string(await repository.now(session))
     items = []
@@ -77,5 +79,7 @@ async def inbox_page(repository, subject, query):
             selection_count=len(value['bundle']['selections'])))
     next_cursor = None
     if len(records) > query.limit:
-        next_cursor = base64.urlsafe_b64encode(canonical_bytes(dict(scope=scope, id=records[query.limit - 1]['import_id']))).decode()
+        last = records[query.limit - 1]
+        next_cursor = base64.urlsafe_b64encode(canonical_bytes(dict(scope=scope,
+            created_at=last['created_at'].isoformat(timespec='microseconds'), id=last['import_id']))).decode()
     return dict(items=items, next_cursor=next_cursor, as_of=as_of, projection_revision=head['sequence'] if head else 0)
