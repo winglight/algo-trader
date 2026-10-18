@@ -172,10 +172,7 @@ class OrdersSnapshotBroadcaster:
             await self._publish_snapshot(filters)
 
     async def _wait_for_trigger(self) -> bool:
-        try:
-            await asyncio.wait_for(self._refresh_trigger.wait(), timeout=1e6)
-        except asyncio.TimeoutError:  # pragma: no cover - defensive guard
-            return False
+        await self._refresh_trigger.wait()
         self._refresh_trigger.clear()
         if self._stop_event.is_set():
             return False

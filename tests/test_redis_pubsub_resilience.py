@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -9,6 +11,25 @@ from src.server.application import _persist_forwarded_notification
 from src.server.websocket import forward_redis_events
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from ati_shared_sdk.data_layer.redis_manager import _RedisEventBus
+
+
+@pytest.mark.asyncio
+async def test_fallback_forwarder_blocks_without_timed_empty_reads_and_stop_wakes():
+    pending = asyncio.Event()
+    async def get_message(**kwargs):
+        assert kwargs['timeout'] is None
+        await pending.wait()
+    pubsub = SimpleNamespace(get_message=AsyncMock(side_effect=get_message),
+        psubscribe=AsyncMock(), punsubscribe=AsyncMock(), close=AsyncMock())
+    manager = SimpleNamespace(get_pubsub_client=AsyncMock(return_value=SimpleNamespace(pubsub=lambda:pubsub)))
+    stop = asyncio.Event()
+    task = asyncio.create_task(forward_redis_events(manager, SimpleNamespace(broadcast=AsyncMock()),
+        ['events'], stop_event=stop, listen_timeout=.001))
+    await asyncio.sleep(.025)
+    pubsub.get_message.assert_awaited_once()
+    stop.set()
+    await asyncio.wait_for(task, 1)
+    pubsub.close.assert_awaited_once()
 
 
 class _TimeoutPublishClient:
