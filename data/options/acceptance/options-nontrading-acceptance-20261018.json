@@ -1,6 +1,6 @@
 {
   "schema": "ati.options.nontrading-acceptance/v1",
-  "updated_at": "2026-10-18T08:32:01.917494+00:00",
+  "updated_at": "2026-10-18T09:04:17.743401+00:00",
   "overall_status": "PARTIAL_ACTUAL_ACCEPTANCE",
   "scope": {
     "real_trading_authorized": false,
@@ -1180,7 +1180,7 @@
       "Experiment templates initial10 then20 then21, selected S04/S05 preserved, per-template help actual loaded",
       "Consented retained performance diagnostics actual entry cost81.00, provisional net0.357592, missing references unknown",
       "Research budget0 disables final-confirm/export; original2500 restored; no confirmation call",
-      "Local current page16 drafts/0confirmed/0running, valid-or-preparing5 and historical11",
+      "Local current page18 drafts/0confirmed/0running, valid-or-preparing7 and historical11",
       "Local native Friday underlying and option candles actually rendered; historical next page exhausted, source coverage PARTIAL"
     ],
     "proofs": [
@@ -1449,6 +1449,65 @@
       "s19_screen_issued": false,
       "research_cash_authority_inferred": false,
       "model_reference_term": "Existing source-capability acquisition still collects current+6days; not proof of long-term coverage or broker inability."
+    },
+    "pinned_mcp_snapshot_ui": {
+      "status": "ACTUAL_READONLY_CHAIN_DETAIL_PAGINATION_EXPIRY_RESET_PASS_FINAL_BUILD_PENDING",
+      "snapshot_id": "option-snapshot-e63137aeffa24128a0066d216b58816f",
+      "source_commits": [
+        "e2a07852",
+        "bfcd7bec",
+        "2692ca21",
+        "fc2d9da7",
+        "b5bc85ba"
+      ],
+      "backend_facts_commits": [
+        "b8b2a07a",
+        "cf31903c"
+      ],
+      "detail": {
+        "contract": "SPY 779P",
+        "expiry": "2026-11-20",
+        "bid": "19.64",
+        "ask": "20.90",
+        "iv": "0.1379",
+        "delta": "-0.6505",
+        "quote_at": "2026-10-16T20:14:59.478762Z",
+        "theoretical_price": null,
+        "model_limitation": "MODEL_CALENDAR_MISSING",
+        "actual_reason_visible": true
+      },
+      "actual_cases": [
+        "Owned READY snapshot metadata 1340 contracts/1308 quotes and actual3expiries",
+        "Page2 strikes782..801; switch to Nov27 resets to first page762..781, previous disabled and old detail absent",
+        "Loading expiry displays — DTE instead of NaN",
+        "Native Bid/Ask and Greeks retained independently of unavailable optional model",
+        "Add-to-draft and both historical collection controls disabled; Dock absent"
+      ],
+      "scope": "Existing frozen research observations; no fresh or synchronous quote claim. No snapshot/stream/history creation in pinned mode by design and DOM guard tests; browser checks are visible-state evidence.",
+      "evidence": "cloud/data/options/acceptance/studio-pinned-snapshot-view-20261018.json",
+      "screenshots": [
+        "cloud/data/options/acceptance/ui-followup-20261018/studio-pinned-779p-model-limitation.png"
+      ],
+      "new_orders": {
+        "real": 0,
+        "paper": 0
+      },
+      "readonly_review": {
+        "status": "SOURCE_REVIEW_PASS_NO_NEW_BLOCKER",
+        "optional_model_fallback_only": [
+          "MODEL_CALENDAR_MISSING",
+          "DIVIDEND_COVERAGE_UNKNOWN"
+        ],
+        "nonmissing_model_errors_propagate": [
+          "MODEL_INPUT_CHANGED",
+          "RATE_INPUT_UNQUALIFIED",
+          "MODEL_NOT_CONVERGED"
+        ],
+        "owner_hash_point_in_time_checks_preserved": true,
+        "backend_related_tests": 43,
+        "review_did_not_rerun_tests_or_query_broker": true,
+        "limit": "Deliberately reordered A→B response is supported by abort/ID guards but has no dedicated DOM or browser race test; do not count it as such."
+      }
     }
   }
 }
