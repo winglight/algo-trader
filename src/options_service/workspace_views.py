@@ -2,7 +2,7 @@
 from datetime import date, datetime, timezone, timedelta
 
 from ati_shared_sdk.common.options.canonical import utc_datetime, utc_string
-from ati_shared_sdk.common.options.entry_client import OptionEntryPrepared
+from .retained_preparation import round_preparation_session
 from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
 from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.models import OptionExecutionSpec
@@ -45,13 +45,13 @@ async def load_workspace(service, basket_id, subject, plan_id, spec=None):
     if current.get("preparation"):
         current, entry, evidence = await round_orders_evidence(service, current["round_id"], subject)
         require(entry.spec == observed_spec, "WORKSPACE_ROUND_PLAN_CHANGED", "Workspace round plan changed during observation.")
-        prepared = OptionEntryPrepared.model_validate(current["preparation"]).check(entry)
+        prepared = round_preparation_session(current, entry)
         require(service.protection is not None, "PROTECTION_UNAVAILABLE", "Current Guardian evidence is unavailable.")
         if not completed:
             await service.guard.guard(entry.context)
-        details = await service.protection.get(prepared.protection.session.protection_session_id, entry.context)
+        details = await service.protection.get(prepared.protection_session_id, entry.context)
         require(details.spec == observed_spec and details.session.round_id == current["round_id"] and
-            details.session.protection_session_id == prepared.protection.session.protection_session_id and
+            details.session.protection_session_id == prepared.protection_session_id and
             details.session.execution_target == entry.context,
             "PROTECTION_SCOPE_CHANGED", "Guardian returned another workspace round.")
         if not completed:

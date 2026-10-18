@@ -10,7 +10,7 @@ from pydantic import Field
 
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_datetime, utc_string
 from ati_shared_sdk.common.options.contract import content_hash
-from ati_shared_sdk.common.options.entry_client import OptionEntryPrepared
+from .retained_preparation import round_preparation_session
 from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery
@@ -29,9 +29,9 @@ async def round_orders_evidence(service, round_id, subject):
     entry = OptionEntryRequest.model_validate(current["entry_request"])
     evidence = None
     if current.get("preparation"):
-        prepared = OptionEntryPrepared.model_validate(current["preparation"]).check(entry)
+        prepared_session = round_preparation_session(current, entry)
         query = ProtectionOrdersQuery(context=entry.context,
-            protection_session_id=prepared.protection.session.protection_session_id,
+            protection_session_id=prepared_session.protection_session_id,
             basket_id=current["basket_id"], round_id=round_id,
             plan_hash=content_hash("OptionExecutionSpec", entry.spec.model_dump(mode="json")))
         if current["state"] != "CLOSED":

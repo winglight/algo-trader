@@ -2,7 +2,7 @@
 import re
 from ati_shared_sdk.common.options.canonical import digest
 from ati_shared_sdk.common.options.delivery_lots import DeliveryLotQuery
-from ati_shared_sdk.common.options.entry_client import OptionEntryPrepared
+from .retained_preparation import round_preparation_session
 from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
 from ati_shared_sdk.common.options.errors import OptionDomainError,require
 
@@ -66,12 +66,14 @@ async def delivery_page(service,round_id,subject,*,cursor=None,limit=50,query=No
         if cursor:
             raise OptionDomainError('DELIVERY_PAGE_CHANGED','Round preparation changed; refresh the first page.',status=409)
         return dict(**metadata,items=[],next_cursor=None,kind='deliveries',source_state='NOT_PREPARED',source_count=0)
-    OptionEntryPrepared.model_validate(current['preparation']).check(entry)
+    round_preparation_session(current, entry)
     query=DeliveryLotQuery(context=entry.context,basket_id=current['basket_id'],round_id=round_id,limit=limit,
         after_lot_id=position.get('after'),expected_checkpoint=position.get('checkpoint'))
-    await service.guard.guard(entry.context)
+    if current['state']!='CLOSED':
+        await service.guard.guard(entry.context)
     page=await service.orders.delivery_lots(query)
-    await service.guard.guard(entry.context)
+    if current['state']!='CLOSED':
+        await service.guard.guard(entry.context)
     require(page.query==query,'DELIVERY_SCOPE_CHANGED','Orders returned another delivery scope.')
     contracts={(leg.leg_id,leg.contract.contract_id) for leg in entry.spec.legs}
     require(all((item.leg_id,item.contract_id) in contracts for item in page.items),
