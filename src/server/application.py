@@ -827,11 +827,10 @@ def create_app(
         nonlocal service_status_cache_task
         register_asyncio_loop(asyncio.get_running_loop())
         logger = None
-        queue_metrics_task: asyncio.Task | None = None
+        queue_metrics_unsubscribe = []
         redis_ready_task: asyncio.Task | None = None
         license_monitor_task: asyncio.Task | None = None
         license_monitor_stop = asyncio.Event()
-        queue_metrics_stop = asyncio.Event()
         screener_notification_bridge: ScreenerNotificationBridge | None = None
         if resources.logging_config is not None:
             logger = setup_logging(resources.logging_config)
@@ -921,29 +920,10 @@ def create_app(
 
         app.state.queues = dict(queue_map)
 
-        async def _collect_queue_metrics() -> None:
-            interval = max(float(getattr(settings, "metrics_queue_poll_interval", 5.0)), 0.5)
-            try:
-                while True:
-                    for name, queue in app.state.queues.items():
-                        try:
-                            metrics.update_queue_depth(
-                                name,
-                                depth=queue.size(),
-                                inflight=queue.inflight(),
-                            )
-                        except Exception:  # pragma: no cover - defensive metrics collection
-                            continue
-                    try:
-                        await asyncio.wait_for(queue_metrics_stop.wait(), timeout=interval)
-                    except asyncio.TimeoutError:
-                        continue
-                    break
-            except asyncio.CancelledError:  # pragma: no cover - cleanup path
-                raise
-
-        if app.state.queues:
-            queue_metrics_task = asyncio.create_task(_collect_queue_metrics())
+        for name, queue in app.state.queues.items():
+            def update_queue_metrics(changed, name=name):
+                metrics.update_queue_depth(name, depth=changed.size(), inflight=changed.inflight())
+            queue_metrics_unsubscribe.append(queue.observe(update_queue_metrics))
 
         async def _broadcast_license_snapshot() -> None:
             license_manager = getattr(app.state, "license_manager", None)
@@ -1341,11 +1321,8 @@ def create_app(
                 redis_ready_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await redis_ready_task
-            if queue_metrics_task is not None:
-                queue_metrics_stop.set()
-                queue_metrics_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await queue_metrics_task
+            for unsubscribe in queue_metrics_unsubscribe:
+                unsubscribe()
             license_monitor_stop.set()
             if license_monitor_signals is not None:
                 await license_monitor_signals.close()
