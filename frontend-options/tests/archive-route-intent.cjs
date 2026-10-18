@@ -30,7 +30,7 @@ const modules=process.env.ATI_NODE_MODULES||'/app/node_modules',{JSDOM}=require(
  assert.equal(global.__intent.calls.length,count);
  assert.equal(document.activeElement.id,'archive-preview-open');
  document.querySelector('#close-detail').click();for(let i=0;i<8;i++)await new Promise(r=>setTimeout(r,0));
- assert.equal(location.pathname,'/options/baskets');assert.equal(location.search,'');
+ assert.equal(location.pathname,'/options/baskets');assert.equal(location.search,'?status=ARCHIVED');
  assert.equal(global.__intent.frames,0);dom.window.close();
  console.log('PASS actual archive route opens frozen snapshot, skips editor/market/events, closes and returns without commands.');
 })().catch(error=>{console.error(error);process.exitCode=1});
