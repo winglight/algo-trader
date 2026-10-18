@@ -976,59 +976,18 @@ def create_app(
             if hub is not None:
                 await hub.broadcast("license.snapshot", payload)
 
-        async def _cloud_license_monitor() -> None:
-            try:
-                interval = max(
-                    60.0,
-                    float(os.getenv("LICENSE_CLOUD_MONITOR_INTERVAL_SECONDS", "3600")),
-                )
-            except (TypeError, ValueError):
-                interval = 3600.0
-
-            def _next_license_check_delay(state: Mapping[str, Any]) -> float:
-                """Never sleep past the runtime lease renewal window."""
-
-                lease = state.get("runtime_lease")
-                if not isinstance(lease, Mapping):
-                    return interval
-                expires_at = _parse_dt(lease.get("expires_at"))
-                if expires_at is None:
-                    return interval
-                # Leave a five-minute window for transient gateway failures and
-                # retry at least once a minute when the window has already begun.
-                renew_in = (expires_at - datetime.now(timezone.utc)).total_seconds() - 300.0
-                return max(60.0, min(interval, renew_in))
-
-            try:
-                while not license_monitor_stop.is_set():
-                    license_manager = getattr(app.state, "license_manager", None)
-                    state: Mapping[str, Any] = {}
-                    if (
-                        isinstance(license_manager, LocalLicenseManager)
-                        and cloud_license_sync_enabled()
-                    ):
-                        try:
-                            from .license import refresh_cloud_license
-
-                            state = refresh_cloud_license(license_manager)
-                            await _broadcast_license_snapshot()
-                        except ConnectionError:
-                            LOGGER.warning("Cloud license monitor could not reach cloud gateway", exc_info=True)
-                        except Exception:
-                            LOGGER.warning("Cloud license monitor failed", exc_info=True)
-                    try:
-                        await asyncio.wait_for(
-                            license_monitor_stop.wait(),
-                            timeout=_next_license_check_delay(state),
-                        )
-                    except asyncio.TimeoutError:
-                        continue
-            except asyncio.CancelledError:  # pragma: no cover - cooperative cancellation
-                raise
-
+        from .license_events import LicenseMonitor
+        from .license import refresh_cloud_license
+        from ati_shared_sdk.common.change_signals import ChangeSignals
+        license_manager = getattr(app.state, "license_manager", None)
+        license_monitor_signals = ChangeSignals(resources.redis_manager) if resources.redis_manager is not None else None
+        license_monitor = LicenseMonitor(
+            license_manager, signals=license_monitor_signals,
+            redis_client=getattr(app.state, "redis_client", None), refresh=refresh_cloud_license,
+            broadcast=_broadcast_license_snapshot, enabled=cloud_license_sync_enabled,
+        )
         license_monitor_task = asyncio.create_task(
-            _cloud_license_monitor(),
-            name="cloud-license-monitor",
+            license_monitor.run(license_monitor_stop), name="cloud-license-events",
         )
 
         database_engine = None
@@ -1388,6 +1347,8 @@ def create_app(
                 with suppress(asyncio.CancelledError):
                     await queue_metrics_task
             license_monitor_stop.set()
+            if license_monitor_signals is not None:
+                await license_monitor_signals.close()
             if license_monitor_task is not None:
                 license_monitor_task.cancel()
                 with suppress(asyncio.CancelledError):
