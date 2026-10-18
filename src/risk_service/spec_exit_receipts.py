@@ -12,6 +12,20 @@ import math
 from typing import Any, Mapping
 
 
+def close_fraction(action: Mapping[str, Any]) -> float:
+    """Read the SDK's (0, 1] partial-exit sizing instruction without rescaling."""
+    value = action.get("closePercent", action.get("close_percent"))
+    if isinstance(value, bool):
+        raise ValueError("PARTIAL_EXIT requires closePercent in (0, 1]")
+    try:
+        fraction = float(value)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ValueError("PARTIAL_EXIT requires closePercent in (0, 1]") from error
+    if not math.isfinite(fraction) or not 0 < fraction <= 1:
+        raise ValueError("PARTIAL_EXIT requires closePercent in (0, 1]")
+    return fraction
+
+
 def boundary_id(record: Any, context: Any, opened_at: Any) -> str:
     end = context.market_bar_end or context.market_timestamp
     return hashlib.sha256(json.dumps(
@@ -113,8 +127,8 @@ async def prepare_receipt(service: Any, record: Any, context: Any,
     if not attribution or not attribution[2] or len(attribution[3]) > 1:
         raise RuntimeError("strategy_signal_entry_identity_unavailable")
     quantity = abs(float(context.quantity))
-    percent = float(action.get("closePercent") or 100) if action.get("type") == "PARTIAL_EXIT" else 100.0
-    maximum = quantity * min(max(percent, 0), 100) / 100
+    fraction = close_fraction(action) if action.get("type") == "PARTIAL_EXIT" else 1.0
+    maximum = quantity * fraction
     value = {"version": 1, "identity": context.signal_batch_id, "state": "PREPARED",
              "account": context.account, "contractId": context.contract_id,
              "localSymbol": context.local_symbol, "owner": list(record.key),
@@ -185,7 +199,8 @@ async def replay_decision(service: Any, record: Any, context: Any,
         return None
     decision = copy.deepcopy(receipt["decision"])
     if decision["action"]["type"] == "PARTIAL_EXIT":
-        decision["action"]["closePercent"] = quantity / current * 100
+        # Frozen quantity bounds remain authoritative for old and new receipts.
+        decision["action"]["closePercent"] = quantity / current
     decision["_specExitIntent"] = {"spec_exit_admission": "v1", "spec_exit_key": context.signal_batch_id,
         "spec_exit_target_remaining": receipt["targetRemaining"],
         "spec_exit_max_close_quantity": receipt["maximumCloseQuantity"],

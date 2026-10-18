@@ -288,6 +288,11 @@ class CombinationRefreshService:
             raise ReportInputsUnavailable(capability.reason or "REPORT_REPLAY_UNSUPPORTED")
         archive = await self._read_archive(row, session.session_date)
         selection, consumed = await asyncio.to_thread(self._selection, row, session, archive)
+        feature_checkpoints = {}
+        use_feature_checkpoints = getattr(self.engine, "supports_feature_checkpoints", False) is True
+        if use_feature_checkpoints and selection.selections:
+            feature_checkpoints = await self.jobs.latest_feature_checkpoints(
+                row["combo_id"], session.session_date, row["snapshot_hash"], capability.engine_digest)
         instances = []
         for item in selection.selections:
             selected_scan = next(scan for scan in archive["scans"] if scan["contentHash"] == item.scan_hash)
@@ -299,6 +304,7 @@ class CombinationRefreshService:
                 instrument_spec=selected_row["fields"].get("reportInstrumentSpec"),
                 selected_at=item.selected_at, calendar=session.payload(),
                 history_anchor=self._history_anchor(row),
+                **({"feature_checkpoint": feature_checkpoints.get(item.instrument_id)} if use_feature_checkpoints else {}),
             )
             instances.append(prepared)
         manifest = {

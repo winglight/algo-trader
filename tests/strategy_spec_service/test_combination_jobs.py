@@ -4,6 +4,7 @@ The adapter removes MariaDB's row-lock syntax while holding a transaction mutex;
 production queries keep FOR UPDATE. No network or trading service is involved.
 """
 import asyncio
+import json
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import re
@@ -125,6 +126,33 @@ async def test_commit_publishes_all_facts_and_one_active_revision_atomically():
     assert db.one("report_combination_day_results")["revision"] == 1
     assert (await enqueue(db))["reused"] is True
     assert await db.repo.claim() is None
+
+
+@pytest.mark.asyncio
+async def test_feature_checkpoint_only_comes_from_published_local_prior_snapshot():
+    db = Database()
+    await enqueue(db)
+    job = await db.repo.claim()
+    checkpoint = {"derived": "checksummed-by-SDK"}
+    evidence = {"inputHash": job['input_hash'], "engineDigest": "engine", "instances": [{
+        "featureCheckpoint": checkpoint, "inputManifest": {"instrument": {"instrumentId": "conid:1"}},
+    }]}
+    assert await db.repo.latest_feature_checkpoints('c', date(2026,10,17), 'frozen', 'engine') == {}
+    await db.repo.complete(job, ReportDayResult('COMPLETE', Decimal(1), 1, evidence, Decimal(1), Decimal(0)))
+    expected = {'conid:1': checkpoint}
+    assert await db.repo.latest_feature_checkpoints('c', date(2026,10,17), 'frozen', 'engine') == expected
+    for combo, before, snapshot, engine in [
+        ('other', date(2026,10,17), 'frozen', 'engine'),
+        ('c', date(2026,10,16), 'frozen', 'engine'),
+        ('c', date(2026,10,17), 'changed', 'engine'),
+        ('c', date(2026,10,17), 'frozen', 'new-runtime'),
+    ]:
+        assert await db.repo.latest_feature_checkpoints(combo, before, snapshot, engine) == {}
+    db.conn.execute("UPDATE report_combination_days SET active_revision=0")
+    assert await db.repo.latest_feature_checkpoints('c', date(2026,10,17), 'frozen', 'engine') == {}
+    db.conn.execute("UPDATE report_combination_days SET active_revision=1")
+    db.conn.execute("UPDATE report_combinations SET local_scope='other'")
+    assert await db.repo.latest_feature_checkpoints('c', date(2026,10,17), 'frozen', 'engine') == {}
 
 
 @pytest.mark.asyncio
