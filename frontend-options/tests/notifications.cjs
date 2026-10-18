@@ -19,6 +19,9 @@ const esbuild=require(require.resolve('esbuild',{paths:[deps]}));
  const controller=new dom.window.AbortController();
  bindNotifications(page,controller.signal,()=>refreshed++,e=>errors.push(e),v=>navigated=v);
  assert.equal(calls.length,0,'Rendering notifications must not acknowledge anything or preload hidden data');
+ const basket=document.querySelector('a[href^="/options/baskets/"]');assert.ok(basket);assert.equal(basket.getAttribute('href'),'/options/baskets/%3Cscript%3E');assert.ok(document.querySelector('a[href="/options/audit/2"]'),'Audit detail remains available');basket.addEventListener('click',event=>event.preventDefault());basket.click();assert.equal(calls.length,0,'Readonly basket navigation must not acknowledge or prefetch');
+ const event=page.items[0];const withoutID={...page,items:[{...event,aggregate_id:null},{...event,aggregate_type:'ExecutionRound'}]};const temporary=document.createElement('section');temporary.innerHTML=notificationsPage(withoutID,esc);assert.equal(temporary.querySelector('a[href^="/options/baskets/"]'),null,'No guessed route for a missing ID or non-basket event');
+
  async function until(predicate){for(let i=0;i<100&&!predicate();i++)await new Promise(resolve=>setTimeout(resolve,5));if(errors.length)throw errors[0];assert.ok(predicate());}
  document.querySelector('[data-notification-read]').click();await until(()=>refreshed===1);
  assert.deepEqual(calls[0],{url:'/options-api/v1/notifications/2/read',body:{}});

@@ -1,7 +1,7 @@
 {
   "schema": "ati.options.local-readonly-controls-completion/v1",
-  "updated_at": "2026-10-18T07:00:47.536680+00:00",
-  "status": "SOURCE_VERIFIED_PARTIAL_RUNTIME_HANDOFF",
+  "updated_at": "2026-10-18T07:05:07.799058+00:00",
+  "status": "SEVEN_CONTROLS_VERIFIED_WITH_EXPLICIT_OBSERVATION_LIMITS",
   "baseline_audit": "data/options/acceptance/local-prototype-controls-audit-20261018.json",
   "scope": "Finite G01-G07 non-market control gaps. Actual UI done by root in its browser. This agent created no subscription and issued no business command.",
   "controls": [
@@ -15,7 +15,7 @@
       "id": "G02",
       "route": "/options/inbox",
       "control": "Reviewed exact native contract history dialog",
-      "status": "SOURCE_DOM_BACKEND_PASSED_LIVE_PENDING"
+      "status": "LIVE_NATIVE_HISTORY_PASSED_COVERAGE_LABEL_DOM_PASSED"
     },
     {
       "id": "G03",
@@ -67,12 +67,15 @@
       "template-help.cjs": "PASS",
       "basket-library.cjs": "PASS",
       "workspace-charts.cjs": "PASS",
-      "import-receipt.cjs": "PASS"
+      "import-receipt.cjs": "PASS",
+      "notifications.cjs": "PASS"
     },
-    "frontend_build": "PASS tsc --noEmit and Vite production build, 45 modules, 1.44s after error-guidance patch",
+    "frontend_build": "PASS final tsc --noEmit and Vite production build, 45 modules, 924ms after coverage/notification presentation changes",
     "guard_review": "mcp_guard_tests readonly review: no new explicit blocker in owner/hash/binding/current-scope/frozen-window, public-origin and process-metadata boundaries",
     "history_error_guidance": "PASS DOM: explicit date/qualification/binding/current-target guidance; unknown/permission message preserved with conditional qualification explanation; no automatic retry/review/account command",
-    "qualification_guard_review": "PASS mcp_guard_tests readonly review: importer.qualify -> market.resolve only; all nine binding_identity fields compared, qualified_at alone fresh; complete/unique/EXACT result set; no review/receipt/subscription/account/trade mutation"
+    "qualification_guard_review": "PASS mcp_guard_tests readonly review: importer.qualify -> market.resolve only; all nine binding_identity fields compared, qualified_at alone fresh; complete/unique/EXACT result set; no review/receipt/subscription/account/trade mutation",
+    "history_coverage_labels": "PASS DOM: PARTIAL explicitly shown with complete=true and cursor exhausted; exhaustion is stated not to prove full data coverage; COMPLETE/UNAVAILABLE/unknown source states remain distinct.",
+    "notification_shortcut": "PASS notifications.cjs: LocalBasket with retained aggregate_id gets encoded owned route alongside audit detail; missing ID and other aggregate types get no guessed link; no prefetch, mark-read or other command on rendering/click."
   },
   "actual_evidence": [
     {
@@ -114,6 +117,22 @@
     {
       "path": "data/options/acceptance/ui-20261018/local-configured-studio-link.ax.txt",
       "sha256": "52657d287e0473f94be6ca7864abd8cf22b61f37ca293b7a1e09a8f13dcc9416"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-import-native-chart.png",
+      "sha256": "af119135494c0fa7ca4cb2a069a9375c53a7ecb1379a172c40bf9a14a227ec20"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-import-native-chart.ax.txt",
+      "sha256": "57d084d9df789f35d7aa3e8cc260fb8d162a8cd1b6f8c8d017eca93f43a9f033"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-import-native-chart-next-page.png",
+      "sha256": "2cf79b3b0afd4f3e02cc76d7bff85ab06a7b2a992971fc9c6e5de4a2b78138e1"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-import-native-chart-next-page.ax.txt",
+      "sha256": "deed77b8d1c7e447972064ffb20745b262ae5da80e862637a2b4bdd0f2582f33"
     }
   ],
   "runtime_handoff": {
@@ -123,8 +142,8 @@
     "configuration_example": "config/options_service.env.example",
     "root_must_load": "Root coordinates safe Options recreate for environment update; this agent never restarts services.",
     "pending": [
-      "G02 load per-read qualification fix, explicitly read Friday native history and paginate/close without subscriptions",
-      "G07 popup target page could not be observed by CUA; configured link attributes and explicit click verified"
+      "G07 popup target page could not be observed by CUA; configured link attributes and explicit click verified",
+      "Latest history PARTIAL/complete/cursor-exhaustion labels and notification basket shortcut are DOM-verified; root may inspect these final presentation additions without a trade"
     ],
     "G02_observed_blockers": [
       "Initial review-date history before New York 09:30 rejected CHART_WINDOW_INVALID; UI now explains choosing an already-open historical date.",
@@ -133,7 +152,8 @@
     ],
     "G03_actual": "Root observed both modules loaded; installed SDK metadata 0.2.0rc10, lifecycle algorithm unknown, valuation american_escrowed_crr.v1. No remote-version inference.",
     "G04_actual": "Root opened/closed existing settings without save; native consumer/channel/listener counts remained zero at 06:56:17, 06:58:37, 06:59:00 UTC; closed back to baskets.",
-    "G07_actual": "Root observed configured http://localhost:5274/ target=_blank entry and clicked. CUA did not expose a new tab; actual popup target page remains unobserved."
+    "G07_actual": "Root observed configured http://localhost:5274/ target=_blank entry and clicked. CUA did not expose a new tab; actual popup target page remains unobserved.",
+    "G02_actual": "Root read 200 Friday native bars and, more than 30 seconds later, appended to 286 bars with cursor exhausted. Same retained review/receipt v4 and expiry before/after; no error and no acceptance/confirmation/trade. Closing did not change the receipt."
   },
   "boundaries": {
     "no_real_or_paper_trades": true,
