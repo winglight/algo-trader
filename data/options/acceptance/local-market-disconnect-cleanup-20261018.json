@@ -1,0 +1,93 @@
+{
+  "schema": "ati.options.market-disconnect-cleanup/v1",
+  "date": "2026-10-18",
+  "source_commit": "91d073845",
+  "runtime_status": "AWAITING_ROOT_SINGLE_OPTIONS_RELOAD",
+  "real_trading_performed": false,
+  "upstream_subscriptions_created_by_this_agent": 0,
+  "observations": [
+    {
+      "as_of": "2026-10-18T06:37:14.665338Z",
+      "local_stream_count": 4,
+      "local_types": {
+        "option_quotes": 2,
+        "option_underlying_quotes": 2
+      }
+    },
+    {
+      "as_of": "2026-10-18T06:37:15.211756Z",
+      "cloud_health": "ok",
+      "cloud_ready": "ready",
+      "cloud_option_native_leases": 0,
+      "cloud_stock_native_leases": 0,
+      "restore_status": "Switch restored by root; streams not yet proven restored."
+    },
+    {
+      "as_of": "2026-10-18T06:39:12.730877Z",
+      "broker_stream_channels": [
+        {
+          "stream_id": "8fb9c52a67024eaf81f5756daa848a0f",
+          "subscribers": 1
+        },
+        {
+          "stream_id": "b8899858b1d84b4c892353e4ac8cde2a",
+          "subscribers": 1
+        },
+        {
+          "stream_id": "9f5b9353319443e9943fdb7d3cc15357",
+          "subscribers": 1
+        },
+        {
+          "stream_id": "ce4206380c344d03a1292e61ec145b9f",
+          "subscribers": 1
+        }
+      ]
+    },
+    {
+      "as_of": "2026-10-18T06:43:24.346818Z",
+      "options_container_network_address": "172.21.0.9",
+      "options_single_channel_listener_connections": [
+        {
+          "redis_client_id": "3186",
+          "created_approximately": "2026-10-18T06:28:36.346818Z"
+        },
+        {
+          "redis_client_id": "3187",
+          "created_approximately": "2026-10-18T06:28:37.346818Z"
+        },
+        {
+          "redis_client_id": "3200",
+          "created_approximately": "2026-10-18T06:29:09.346818Z"
+        },
+        {
+          "redis_client_id": "3201",
+          "created_approximately": "2026-10-18T06:29:10.346818Z"
+        }
+      ],
+      "attribution": "Source-container and two-pair listener ages match root reported workspace entry and history-date refresh. Redis connection ages are not a substitute for unavailable Broker per-owner creation timestamps."
+    }
+  ],
+  "root_cause": {
+    "confirmed": "Actual Starlette 0.37.2 StreamingResponse http.disconnect triggers level cancellation. Unshielded market_views finally can be interrupted at its first await, leaving independently renewed native consumer leases alive. Guard agent reproduced with actual StreamingResponse before the fix.",
+    "safe_projection_limit": "Current Broker status exposes aggregate types only, not per-ID owner/created_at or native subscription ACK. No process-memory inspection or direct stream stop was used."
+  },
+  "fix": {
+    "local": "All pending reads and quote/underlying/change sources close independently in parallel under bounded AnyIO shield. Failed or timed-out close cannot skip remaining sources.",
+    "shared_sdk": "Separate guard agent owns OptionRemoteQuotes cancellation cleanup; root combines loading after its validation.",
+    "financial_p2": "Closed missing/stale retained performance projection forces cumulative net and fee headlines unknown; pending open attempts or other environments do not contaminate known realized cash."
+  },
+  "validation": {
+    "local_suite": "18 passed: cleanup deadlines/exceptions, real ASGI disconnect, no polling events, closed-pending/open-pending/environment mixed portfolio cash, retained performance sorting.",
+    "runtime_remaining": [
+      "Root only restarts Options after SDK guard fix; no Broker restart or blind consumer stop.",
+      "Observe old Options heartbeat tasks disappear and owner leases expire.",
+      "Perform workspace entry -> history refresh -> leave, checking no accumulation and eventual zero.",
+      "After Local zero, root restores/recreates Cloud if needed and proves lease renewal, not only switch/health."
+    ]
+  },
+  "non_actions": [
+    "No raw credentials, environment values or sensitive logs printed.",
+    "No stream stop, account activation, consent change, plan confirmation, order or trade.",
+    "No shared service restart by this agent."
+  ]
+}
