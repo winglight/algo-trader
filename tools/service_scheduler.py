@@ -243,15 +243,45 @@ def _floor_minute(value: datetime) -> datetime:
 
 
 def latest_due_time(job: ScheduledHttpJob, *, now: datetime | None = None) -> datetime | None:
-    local_now = (now or _utc_now()).astimezone(ZoneInfo(job.timezone))
-    cursor = _floor_minute(local_now)
-    cutoff = local_now - timedelta(seconds=job.run_window_seconds)
+    current = (now or _utc_now()).astimezone(timezone.utc)
+    cursor = _floor_minute(current)
+    cutoff = current - timedelta(seconds=job.run_window_seconds)
+    zone = ZoneInfo(job.timezone)
     matcher = CronExpression(job.cron)
     while cursor >= cutoff:
-        if matcher.matches(cursor):
-            return cursor
+        local = cursor.astimezone(zone)
+        if matcher.matches(local):
+            return local
         cursor -= timedelta(minutes=1)
     return None
+
+
+def next_due_time(job: ScheduledHttpJob, *, now: datetime | None = None) -> datetime | None:
+    """Compute the next real cron instant; never sample an API on a clock tick."""
+    if not job.enabled:
+        return None
+    current = (now or _utc_now()).astimezone(timezone.utc)
+    zone = ZoneInfo(job.timezone)
+    first = current.astimezone(zone).date()
+    matcher = CronExpression(job.cron)
+    for offset in range(366 * 8):
+        day = first + timedelta(days=offset)
+        if (day.month not in matcher._months or day.day not in matcher._days
+                or (day.weekday()+1) % 7 not in matcher._weekdays):
+            continue
+        candidates = []
+        for hour in matcher._hours:
+            for minute in matcher._minutes:
+                for fold in (0, 1):
+                    local = datetime(day.year, day.month, day.day, hour, minute, tzinfo=zone, fold=fold)
+                    at = local.astimezone(timezone.utc)
+                    back = at.astimezone(zone)
+                    if (back.replace(tzinfo=None) == local.replace(tzinfo=None)
+                            and at > current and matcher.matches(back)):
+                        candidates.append(at)
+        if candidates:
+            return min(candidates)
+    raise ValueError(f"scheduled job {job.name} has no real cron occurrence in eight years")
 
 
 async def run_due_jobs(
