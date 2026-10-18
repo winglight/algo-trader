@@ -192,3 +192,7 @@
 
 /* Independent workspace shortcuts share the visible, scrollable navigation rail. */
 .sidelist{display:grid;gap:3px}.sideworkspace .navlabel{min-width:0;overflow-wrap:anywhere}.sideworkspace small{display:block;margin-top:4px;font-size:9px;font-weight:400;color:var(--muted)}.sidelist>.section-note{margin:8px 12px;font-size:10px}
+
+.template-help-dialog{width:min(780px,94vw)}.template-help-dialog h3{margin:18px 0 8px;font-size:13px}.template-help-dialog p{line-height:1.8}.template-help-dialog details{margin:18px 0}.template-help-dialog summary{cursor:pointer}.template-help-dialog footer{flex-wrap:wrap;font-size:11px}.template-help-dialog .mono{overflow-wrap:anywhere}
+
+.performance-summary~.table-wrap th button{border:0;background:transparent;color:inherit;padding:3px;font-size:inherit;font-weight:600;white-space:nowrap}

@@ -14,7 +14,7 @@ import {roundActions,bindRoundActions} from './round-actions';
 import {executionPanel,bindExecutionPanel} from './execution-panel';
 import {calendarList,calendarDetail} from './calendar-page';
 import {healthPage,auditList,auditDetail} from './operations-page';
-import {performancePage} from './performance-page';
+import {performancePage,bindPerformanceSort} from './performance-page';
 import {settingsPage,settingsUnavailable,bindSettings,researchBatchDetail} from './settings-page';
 import {downloadPerformance,downloadDiagnostics} from './api';
 import {listFilters,bindListFilters} from './list-filters';
@@ -66,6 +66,7 @@ function list(page:Page){contentRevision=page.projection_revision;const path=sec
   }
   document.querySelector('#content')!.setAttribute('aria-busy','false');
   if(section==='notifications')bindNotifications(page,controller.signal,()=>void load(true),error=>notice(error instanceof Error?error.message:'通知未更新',true),navigate);
+  if(section==='performance')bindPerformanceSort(controller.signal,navigate);
   if(section==='templates')bindInstalledTemplates(controller.signal,esc,error=>notice(error instanceof Error?error.message:'定义读取失败',true),load);
   if(section==='settings')bindSettings(page,controller.signal,esc,load,error=>notice(error instanceof Error?error.message:'设置未保存',true),()=>{dirty=true;});
   document.querySelectorAll<HTMLButtonElement>('[data-diagnostics]').forEach(button=>button.addEventListener('click',async()=>{
