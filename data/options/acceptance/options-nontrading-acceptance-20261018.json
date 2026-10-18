@@ -1,6 +1,6 @@
 {
   "schema": "ati.options.nontrading-acceptance/v1",
-  "updated_at": "2026-10-18T09:04:17.743401+00:00",
+  "updated_at": "2026-10-18T09:14:13.636823+00:00",
   "overall_status": "PARTIAL_ACTUAL_ACCEPTANCE",
   "scope": {
     "real_trading_authorized": false,
@@ -1451,7 +1451,7 @@
       "model_reference_term": "Existing source-capability acquisition still collects current+6days; not proof of long-term coverage or broker inability."
     },
     "pinned_mcp_snapshot_ui": {
-      "status": "ACTUAL_READONLY_CHAIN_DETAIL_PAGINATION_EXPIRY_RESET_PASS_FINAL_BUILD_PENDING",
+      "status": "ACTUAL_READONLY_CHAIN_DETAIL_PAGINATION_EXPIRY_RESET_AND_FINAL_BUILD_PASS",
       "snapshot_id": "option-snapshot-e63137aeffa24128a0066d216b58816f",
       "source_commits": [
         "e2a07852",
@@ -1507,6 +1507,17 @@
         "backend_related_tests": 43,
         "review_did_not_rerun_tests_or_query_broker": true,
         "limit": "Deliberately reordered A→B response is supported by abort/ID guards but has no dedicated DOM or browser race test; do not count it as such."
+      },
+      "final_production_build": {
+        "status": "PASS",
+        "session": 70575,
+        "natural_exit": 0,
+        "typescript": "PASS",
+        "vite_modules": 2693,
+        "vite_seconds": 385,
+        "bundle": "routes-B2xtJBl8.js",
+        "sha256": "647f808eb31e85feea5e9e2d718c63a4e7ee191483e938db38ab1c43e3b1357b",
+        "latest_source_coverage": "Artifact verified includes fc2d9da7+b5bc85ba model reasons, snapshot_id:expiry key, no-history guards and unknown pending DTE; source frozen before build."
       }
     }
   }
