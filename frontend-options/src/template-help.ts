@@ -28,6 +28,7 @@ export function bindTemplateHelp(root:HTMLElement,signal:AbortSignal,esc:(value:
  root.addEventListener('click',event=>{
   const button=(event.target as Element).closest<HTMLButtonElement>('[data-template-help]');if(!button)return;
   opener=button;controller?.abort();controller=new AbortController();const local=controller.signal;
+  dialog.querySelector('#template-help-title')!.textContent=button.dataset.templateHelp+' · v'+button.dataset.version;
   content.innerHTML='<p role="status">正在读取模板介绍…</p>';dialog.showModal();
   void request<Row>('/templates/installed/'+encodeURIComponent(button.dataset.templateHelp!)+'/'+encodeURIComponent(button.dataset.version!),local).then(value=>{
    if(local.aborted||signal.aborted)return;
