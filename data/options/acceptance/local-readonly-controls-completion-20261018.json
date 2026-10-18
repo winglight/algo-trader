@@ -1,6 +1,6 @@
 {
   "schema": "ati.options.local-readonly-controls-completion/v1",
-  "updated_at": "2026-10-18T06:58:03.927036+00:00",
+  "updated_at": "2026-10-18T07:00:47.536680+00:00",
   "status": "SOURCE_VERIFIED_PARTIAL_RUNTIME_HANDOFF",
   "baseline_audit": "data/options/acceptance/local-prototype-controls-audit-20261018.json",
   "scope": "Finite G01-G07 non-market control gaps. Actual UI done by root in its browser. This agent created no subscription and issued no business command.",
@@ -21,13 +21,13 @@
       "id": "G03",
       "route": "/options/templates",
       "control": "Lifecycle and valuation process runtime metadata cards",
-      "status": "SOURCE_DOM_BACKEND_PASSED_LIVE_PENDING"
+      "status": "LIVE_PASSED"
     },
     {
       "id": "G04",
       "route": "/options/baskets",
       "control": "Settings shortcut without background market binding",
-      "status": "SOURCE_DOM_PASSED_LIVE_PENDING"
+      "status": "LIVE_PASSED"
     },
     {
       "id": "G05",
@@ -45,12 +45,12 @@
       "id": "G07",
       "route": "/options/baskets",
       "control": "Explicit configured public Studio origin link",
-      "status": "SOURCE_DOM_BACKEND_PASSED_LIVE_PENDING"
+      "status": "LIVE_CONFIGURED_LINK_PASSED_POPUP_TARGET_NOT_OBSERVED"
     }
   ],
   "implementation": {
     "G01": "Native win_rate already uses percent units. Unknown remains unknown; complete result sorts before pagination with query-bound cursors.",
-    "G02": "Only exact reviewed binding buttons are available. Owner/hash/selection/native binding/current target guarded REST BAR read on click, frozen first-page time_to cursor, no subscriptions. Historical coverage unavailable remains explicit.",
+    "G02": "Each explicit history page read performs readonly importer.qualify for all frozen legs. All EXACT identities must match retained binding_identity excluding qualified_at; fresh target binding feeds the native BAR read. Review/receipt/accepted state are unchanged; current-target guards and frozen first-window cursor retained.",
     "G03": "sys.modules loaded state, installed package metadata and actual loaded module algorithm declarations are separate; undeclared algorithm stays unknown. No remote deployment claim.",
     "G04": "intent=settings opens existing owned settings. WorkspaceFrame and global event-follow are skipped, so market/facts/timeline are not bound. Closing returns to library; running shortcut is disabled.",
     "G05": "On-click only, same environment/date/template filters, 20 per page, closing aborts, retains full round-page link.",
@@ -58,7 +58,7 @@
     "G07": "Only explicit ATI_OPTIONS_STUDIO_PUBLIC_ORIGIN, http(s) origin without credentials/path/query. No private exchange URL fallback; unknown configuration stays visible."
   },
   "verification": {
-    "backend": "PASS 22 tests in isolated no-network Docker: new readonly controls plus existing performance sorting",
+    "backend": "PASS final 36 tests in isolated no-network Docker: per-read fresh qualification, 13 changed identity/completeness/current-generation rejection branches, 31-second-later pagination with immutable review, date/window/cursor/owner/hash and win-rate sorting regressions.",
     "service_import_boundaries": "18 tests PASS; scripts/deploy/check_service_imports.py PASS",
     "dom": {
       "prototype-readonly-controls.cjs": "PASS",
@@ -71,7 +71,8 @@
     },
     "frontend_build": "PASS tsc --noEmit and Vite production build, 45 modules, 1.44s after error-guidance patch",
     "guard_review": "mcp_guard_tests readonly review: no new explicit blocker in owner/hash/binding/current-scope/frozen-window, public-origin and process-metadata boundaries",
-    "history_error_guidance": "PASS DOM: explicit date/qualification/binding/current-target guidance; unknown/permission message preserved with conditional qualification explanation; no automatic retry/review/account command"
+    "history_error_guidance": "PASS DOM: explicit date/qualification/binding/current-target guidance; unknown/permission message preserved with conditional qualification explanation; no automatic retry/review/account command",
+    "qualification_guard_review": "PASS mcp_guard_tests readonly review: importer.qualify -> market.resolve only; all nine binding_identity fields compared, qualified_at alone fresh; complete/unique/EXACT result set; no review/receipt/subscription/account/trade mutation"
   },
   "actual_evidence": [
     {
@@ -89,6 +90,30 @@
     {
       "path": "data/options/acceptance/ui-20261018/local-research-fields-modal.png",
       "sha256": "34142a9f6bdbef1d2c56be386493fe16133a12dc8d08541e3049ab70f9374adf"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-runtime-component-cards.png",
+      "sha256": "7553cd1e33ec59e0f0be5af04e850743ec30ccf6c063ed95f615c41302063f5f"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-runtime-component-cards.ax.txt",
+      "sha256": "82e2783807344d6274ea7259a483f54d48362ab5877db9fd238dc0bf6143b209"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-settings-shortcut-modal.png",
+      "sha256": "0db6d0880a7dacb927bfdea2750707e250c7f3c671cbbfbe504f753594a12304"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-settings-shortcut-modal.ax.txt",
+      "sha256": "b496acbd1298b5722135aaf18b680a20ca02ed1ba5a9b23bd14cb35d85903d93"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-configured-studio-link.png",
+      "sha256": "8b8642d4db0ace081609803ff18bf1fdfaba285cade5ab1ddf2b18b9db5a9813"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-configured-studio-link.ax.txt",
+      "sha256": "52657d287e0473f94be6ca7864abd8cf22b61f37ca293b7a1e09a8f13dcc9416"
     }
   ],
   "runtime_handoff": {
@@ -98,16 +123,17 @@
     "configuration_example": "config/options_service.env.example",
     "root_must_load": "Root coordinates safe Options recreate for environment update; this agent never restarts services.",
     "pending": [
-      "G02 owned reviewed import chart read/close; unavailable native coverage must remain explicit",
-      "G03 process runtime metadata cards",
-      "G04 settings shortcut open/close with native consumer count zero",
-      "G07 configured Studio link"
+      "G02 load per-read qualification fix, explicitly read Friday native history and paginate/close without subscriptions",
+      "G07 popup target page could not be observed by CUA; configured link attributes and explicit click verified"
     ],
     "G02_observed_blockers": [
       "Initial review-date history before New York 09:30 rejected CHART_WINDOW_INVALID; UI now explains choosing an already-open historical date.",
       "Friday read with retained expired native qualification rejected; UI now explains explicit close/review/reopen, without declaring history unavailable.",
       "Root explicitly re-reviewed existing import (receipt review revision 3 to 4, REVIEWED; no new acceptance, confirmation or trade). Fresh historical read is pending root evidence."
-    ]
+    ],
+    "G03_actual": "Root observed both modules loaded; installed SDK metadata 0.2.0rc10, lifecycle algorithm unknown, valuation american_escrowed_crr.v1. No remote-version inference.",
+    "G04_actual": "Root opened/closed existing settings without save; native consumer/channel/listener counts remained zero at 06:56:17, 06:58:37, 06:59:00 UTC; closed back to baskets.",
+    "G07_actual": "Root observed configured http://localhost:5274/ target=_blank entry and clicked. CUA did not expose a new tab; actual popup target page remains unobserved."
   },
   "boundaries": {
     "no_real_or_paper_trades": true,
