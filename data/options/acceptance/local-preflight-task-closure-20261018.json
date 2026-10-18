@@ -158,7 +158,10 @@
           "required_result": "合并后实际页面复验休市精确阻断，不出现新估价成功伪象",
           "acceptance_evidence": "根浏览器更新逐腿A/B建议后的精确错误与实际可见截图/AX",
           "dependency": "本轮无业务重启；源修复曾于10:12加载health200，但merge后实际API/UI复验未完成。",
-          "performed_this_round": false
+          "performed_this_round": true,
+          "status": "CLOSED_PRECISE_REFUSAL",
+          "actual_evidence": "data/options/acceptance/local-main-merge-readonly-ui-20261018.json",
+          "actual_result": "QUOTE_MISSING:L1/L2, QUOTE_NOT_EXECUTABLE, QUOTE_SNAPSHOT_INCOMPLETE; retained A/B unchanged, no saved/confirmed plan."
         }
       ]
     },
@@ -338,5 +341,10 @@
       "没有把旧capability时点复用为当前成功",
       "没有把代码guard PASS冒充所有业务前置已满足"
     ]
+  },
+  "followup_actual_ui": {
+    "evidence": "data/options/acceptance/local-main-merge-readonly-ui-20261018.json",
+    "closed_task": "LPC03-R2",
+    "valid_estimate_or_review_allowed": false
   }
 }
