@@ -1,0 +1,396 @@
+{
+  "schema": "ati.options.local-ui-parity/v1",
+  "date": "2026-10-18",
+  "status": "PARTIAL",
+  "source_commits": [
+    "d9e74a576",
+    "24483ba69"
+  ],
+  "boundaries": {
+    "real_or_paper_trading_performed": false,
+    "account_or_risk_settings_changed": false,
+    "research_consent_changed": false,
+    "synthetic_data_inserted_into_actual_pages": false,
+    "all_test_data_destination": "data"
+  },
+  "baseline": {
+    "prototype": "cloud/docs/ati_options_v9/ATI_Local_Options_V9.html",
+    "sources": [
+      "cloud/docs/ati_options_v9/prototype_src/local_bridge.js",
+      "cloud/docs/ati_options_v9/prototype_src/workspace.js",
+      "cloud/docs/ati_options_v9/prototype_src/local.css",
+      "cloud/docs/ati_options_v9/prototype_src/workspace.css"
+    ],
+    "visually_inspected_image": "cloud/docs/ati_options_v9/screenshots/12_Local_Closed.png",
+    "comparison": "Preserve prototype navigation, stage banners, cards, analysis/plan/market panels, history links and modal interaction. Actual retained broker facts replace demo values; no synthetic fills are used."
+  },
+  "inventory": {
+    "entry_pages_observed": 12,
+    "overview_scope": "Successful foreground read of 11 entries plus detailed PAPER performance. Button counts are inventory only, not a claim that every control was activated.",
+    "pages": [
+      {
+        "name": "导入与本地复核",
+        "url": "http://localhost:5173/options/inbox",
+        "loaded": true,
+        "buttons": 31
+      },
+      {
+        "name": "本地交易组合",
+        "url": "http://localhost:5173/options/baskets",
+        "loaded": true,
+        "buttons": 12
+      },
+      {
+        "name": "交易通知",
+        "url": "http://localhost:5173/options/notifications",
+        "loaded": true,
+        "buttons": 50
+      },
+      {
+        "name": "研究数据回传",
+        "url": "http://localhost:5173/options/settings",
+        "loaded": true,
+        "buttons": 4
+      },
+      {
+        "name": "本地已安装模型",
+        "url": "http://localhost:5173/options/templates",
+        "loaded": true,
+        "buttons": 12
+      },
+      {
+        "name": "交易轮次",
+        "url": "http://localhost:5173/options/rounds",
+        "loaded": true,
+        "buttons": 5
+      },
+      {
+        "name": "账户与 Adapter 能力",
+        "url": "http://localhost:5173/options/accounts",
+        "loaded": true,
+        "buttons": 1
+      },
+      {
+        "name": "订单与对账",
+        "url": "http://localhost:5173/options/orders",
+        "loaded": true,
+        "buttons": 5
+      },
+      {
+        "name": "到期与动作日历",
+        "url": "http://localhost:5173/options/calendar",
+        "loaded": true,
+        "buttons": 49
+      },
+      {
+        "name": "运行健康",
+        "url": "http://localhost:5173/options/health",
+        "loaded": true,
+        "buttons": 6
+      },
+      {
+        "name": "操作审计",
+        "url": "http://localhost:5173/options/audit",
+        "loaded": true,
+        "buttons": 53
+      },
+      {
+        "name": "本地方案绩效",
+        "url": "http://localhost:5173/options/performance",
+        "loaded": true
+      }
+    ]
+  },
+  "fixed_differences": [
+    {
+      "id": "LOCAL_TEMPLATE_INTRODUCTION",
+      "status": "PASS",
+      "before": "Template definition expanded inline as raw JSON without a per-row introduction modal.",
+      "after": "Each installed row and draft template list has an introduction button. Lazy modal includes applicability, conditions and risk, exact version/hash, required inputs, and collapsed full definition.",
+      "actual_installed_modal_checks": [
+        {
+          "name": "报价边界定价介绍",
+          "loaded": true,
+          "hasDefinition": true
+        },
+        {
+          "name": "T02 · 被动限价等待介绍",
+          "loaded": true,
+          "hasDefinition": true
+        },
+        {
+          "name": "T04 · 突破且确认后入场介绍",
+          "loaded": true,
+          "hasDefinition": true
+        },
+        {
+          "name": "T06 · 压力情景优先介绍",
+          "loaded": true,
+          "hasDefinition": true
+        },
+        {
+          "name": "T07 · 先入场后固定价差保护介绍",
+          "loaded": true,
+          "hasDefinition": true
+        },
+        {
+          "name": "T08 · 确认利润后保本与分段介绍",
+          "loaded": true,
+          "hasDefinition": true
+        },
+        {
+          "name": "T09 · 条件失效或时间退出介绍",
+          "loaded": true,
+          "hasDefinition": true
+        },
+        {
+          "name": "T10 · 盘前A/B对照，开盘复核介绍",
+          "loaded": true,
+          "hasDefinition": true
+        }
+      ],
+      "workspace_modal": "T04 actual local release opened and closed without adoption."
+    },
+    {
+      "id": "LOCAL_RELEASES_OMITTED_FROM_WORKSPACE",
+      "status": "PASS",
+      "before": "Draft list filtered source SIGNED_PACKAGE and falsely hid all 8 installed LOCAL_RELEASE entries.",
+      "after": "All 8 local rules listed with help. Builtin adoption still uses existing proposal comparison; no direct apply/execution command was added."
+    },
+    {
+      "id": "PERFORMANCE_SORT",
+      "status": "PASS",
+      "before": "Prototype sortable metric headings were rendered as plain text.",
+      "after": "Server sorts complete retained filtered projection before pagination; sort/direction enter cursor scope. Unknown values remain last in both directions.",
+      "actual": "Both asc and desc navigate correctly; retained T01 record moves before unknown CUSTOM aggregate; totals remain unchanged.",
+      "cross_page_validation": "Isolated regression with four distinct full aggregate groups, page size 1, 9 -> 3 -> 1 -> unknown; stale sort/direction cursor rejected."
+    },
+    {
+      "id": "PROVISIONAL_FEES_FINAL_WINNERS",
+      "status": "PASS",
+      "before": "Historical real PAPER round with PROVISIONAL fees counted as final winner 1/1.",
+      "after": "Final winner sample excludes provisional/missing fees; no final samples yields unknown winners, win rate and PF. Cash estimate remains explicitly provisional.",
+      "actual": {
+        "closed_rounds": 1,
+        "final_fee_rounds": 0,
+        "winning_rounds": "UNKNOWN",
+        "net_pnl_estimate": "0.357592",
+        "fees_estimate": "3.642408",
+        "fees_status": "PROVISIONAL",
+        "pending_projection_rounds": 0,
+        "source_error_rounds": 0
+      }
+    }
+  ],
+  "orders_readonly_checks": {
+    "historical_round_id": "round_5e5f1ea0-6b5c-4956-a0b9-a4e712b33028",
+    "tabs": [
+      {
+        "tab": "委托",
+        "loaded": true,
+        "hasError": false,
+        "tables": 3
+      },
+      {
+        "tab": "成交与费用",
+        "loaded": true,
+        "hasError": false,
+        "tables": 4
+      },
+      {
+        "tab": "实际归属持仓",
+        "loaded": true,
+        "hasError": false,
+        "tables": 2
+      },
+      {
+        "tab": "对账缺口",
+        "loaded": true,
+        "hasError": false,
+        "tables": 1
+      },
+      {
+        "tab": "生命周期与交割",
+        "loaded": true,
+        "hasError": false,
+        "tables": 0
+      },
+      {
+        "tab": "交割 Lot",
+        "loaded": true,
+        "hasError": false,
+        "tables": 0
+      }
+    ],
+    "existing_fills": 4,
+    "trade_date": "2026-10-13",
+    "new_fills_generated": 0,
+    "note": "Reconciliation has one retained gap row; successful display is not evidence that the gap disappeared."
+  },
+  "verification": {
+    "backend": "12 passed: test_performance_sorting.py + test_performance_events.py",
+    "dom": [
+      "template-help.cjs PASS",
+      "performance-sort.cjs PASS",
+      "proposal-dialog.cjs PASS, including built-in visibility and no apply from help"
+    ],
+    "build": "Docker npm run build PASS: 45 modules",
+    "runtime": "docker-options-service-1 restarted once by root; actual performance read confirms loaded logic."
+  },
+  "remaining": [
+    {
+      "id": "CURRENT_MARKET_STREAM",
+      "status": "FAILED_EXTERNAL_CONDITION",
+      "evidence": "Current SPY778C Oct19 workspace again returned MARKET_DATA_CONNECTION_LIMIT (Alpaca). A/B and chart displays explicitly show no realtime observation; no stream allocation or account state changed."
+    },
+    {
+      "id": "CONFIRMABLE_CURRENT_PLAN",
+      "status": "NOT_COMPLETED",
+      "reason": "Current accepted draft has no saved explicit preferences or fresh quote evidence; generate/confirm actual plan not exercised."
+    },
+    {
+      "id": "ALL_PIXELS_ALL_CONTROLS",
+      "status": "NOT_COMPLETED",
+      "reason": "This report covers page render inventory plus the detailed non-trading controls above. Exhaustive every-state, mobile viewport, and pixel-equivalence certification was not performed."
+    },
+    {
+      "id": "MARKET_DEPENDENT_EXECUTION_BRANCHES",
+      "status": "EXCLUDED_BY_USER",
+      "reason": "No real or PAPER order execution, starts, grants, replacements, cancellation or closing performed."
+    }
+  ],
+  "evidence": [
+    {
+      "path": "data/options/acceptance/ui-20261018/local-page-inventory-0.ax.txt",
+      "sha256": "4155c5c484a4d2fb23621b869e8e9dc16a14dca508ce39933156ffe531a61e24"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-page-inventory-1.ax.txt",
+      "sha256": "194e8ee5412ae3df6b80f81872064cb3244563c56b207fc3cec4416c1326f75a"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-page-inventory-10.ax.txt",
+      "sha256": "dee563f21a4264cad711adb11b82778630a76537569c815b3d384965cb1a1f5a"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-page-inventory-2.ax.txt",
+      "sha256": "70ef327b550a34407847b7b590c15fc1481b7101f14e8245cb56ed310cc02f78"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-page-inventory-3.ax.txt",
+      "sha256": "5aa9e2b672c0e84d286ec435a948197fc4e5d11ffbf7d03a849ef3099f0f3b13"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-page-inventory-4.ax.txt",
+      "sha256": "0b7b8b8896cca92c264694eceeec755547dd12d650548884e7d0c3085d87c944"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-page-inventory-5.ax.txt",
+      "sha256": "c40a0a250a5926298b7f0aef3d33bd8eea1c112355bb666cad8973adddab9cd7"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-page-inventory-6.ax.txt",
+      "sha256": "fbb8003804d6ba72632fe2b3e7441cf9c26ca6668b4bde3c290be6b2f197339c"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-page-inventory-7.ax.txt",
+      "sha256": "0118ec70aaa3883d0de5a992e02cdd9255d96fe048c9e216efbfef636a2dae98"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-page-inventory-8.ax.txt",
+      "sha256": "f67bc7a24f3e3dd1c971d2fc1f45b9865cd53c2780e6d589784ce02fa29ca661"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-page-inventory-9.ax.txt",
+      "sha256": "edb7924fb3b124c9f8969b50a1392df4230468d79ea96e82e2de16d19427e94f"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-parity-orders-0.ax.txt",
+      "sha256": "290eb2de21fa125bb16d467f9a2e2d77253ee8f3ce32fce08ed559eba4ae8e3c"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-parity-orders-1.ax.txt",
+      "sha256": "d0ee8a5e8594df1122e727768a3a59c97021c526ac785e97bbe902535957a262"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-parity-orders-2.ax.txt",
+      "sha256": "c70d44bc270f41de5e1c366acc5bd134c14a79086089b152d991a670b45a41f9"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-parity-orders-3.ax.txt",
+      "sha256": "bd340ab77933f64d1acb24a4eee4697d50908b4758457f71c92554831855737c"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-parity-orders-4.ax.txt",
+      "sha256": "11388eb6d5d55c00a5f32cb0c71a30e5297f50f342890b024ee41ef75e16c543"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-parity-orders-5.ax.txt",
+      "sha256": "9fc602a61fca91fe484bec8b01c1ef7ff2d0379c6e86be12fb68b3aa46c8832b"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-parity-orders-fills.png",
+      "sha256": "886e575bb43d6b585fa8338bb0ded5544505f2ce3dbd89737819cce6106a81ef"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-performance-sort-asc.ax.txt",
+      "sha256": "ac47e7b72302be4fb4f2185ad4b24650f738149bce9ff7292759b17582a679af"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-performance-sort-desc.ax.txt",
+      "sha256": "5ba635f44f1b3014783ff9aa754994f0f7cc1519f06d92591f4a42aec177610f"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-performance-sort-desc.png",
+      "sha256": "d3d2f808f0096307bfea5545746d7e59b2e1d456ead291aff5c835065785147e"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-template-help-0.ax.txt",
+      "sha256": "72f16e735434e8548c260f05f3e3aec47a156e81abce02b3ebb13af7f701641b"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-template-help-1.ax.txt",
+      "sha256": "3fcb887c5fe3e4bc9ed7e028d0c401d4274e2a8534ba0dfba387459bf911f990"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-template-help-2.ax.txt",
+      "sha256": "fe52240a954bed43f65eb02f84e07cf6ca4e0a5b13cd8528506478216c00f6d2"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-template-help-3.ax.txt",
+      "sha256": "2a5016c464c28300581b2c3a5ef7f02c401cb48bbaecbc8948bb00f8a2cbe151"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-template-help-4.ax.txt",
+      "sha256": "8b8cee4055e071a0cfd96d0b5367a6c380af49400ed76650c645c16a71187d98"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-template-help-5.ax.txt",
+      "sha256": "7ca5a4a473078cfc03b2b3b65f72d73b55146539b96e08bb1657eda28a74a7f5"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-template-help-6.ax.txt",
+      "sha256": "a152f0d97b06a0b8d07e00f55c0bf0b281a9db664bf8a3eb1fc77b55c4eac145"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-template-help-7.ax.txt",
+      "sha256": "bc92dd182badf4b47be51a6241894af2f35684b3e725d9f575e31a357376b6f2"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-template-help-t02.ax.txt",
+      "sha256": "a467c0cc375181d473314b1b77141a191253a858cffbcfde65a06ccaea2af9d6"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-template-help-t02.png",
+      "sha256": "656a5c1746103eb912a23cc93bcb6eb6412f6873b9d17c7e6d92b3b546dfffa1"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-workspace-installed-list.ax.txt",
+      "sha256": "fa777a58d46163e844c38561b44e3cefacce33da18b107a17b948e835535d908"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-workspace-template-help.png",
+      "sha256": "6046545100fcca5866300c69bfecaa304ff0f88c864cee85607a9a648a6c5acb"
+    }
+  ]
+}
