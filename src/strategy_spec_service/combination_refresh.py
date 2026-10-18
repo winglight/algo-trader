@@ -152,6 +152,43 @@ class CombinationRefreshService:
         return {"jobId": job["job_id"], "state": job["state"], "reused": job["reused"],
                 "comboId": combo_id, "sessionDate": session_date.isoformat()}
 
+    async def request_initial_history(self, combo_id, start_date, end_date, *, expected_revision, request_id):
+        if not 0 <= (end_date - start_date).days < 366:
+            raise ValueError("REPORT_BACKFILL_RANGE_INVALID")
+        row = await self.repo.fetch_one(
+            "SELECT * FROM report_combinations WHERE combo_id=? AND local_scope='local'", (combo_id,),
+        )
+        if row is None:
+            raise KeyError("Combination not found")
+        prior = await self.jobs.initial_history_result(combo_id, start_date, end_date)
+        if prior is not None:
+            return prior
+        capability = await self.capability_for_combination(row)
+        if not capability.available:
+            raise ReportInputsUnavailable(capability.reason or "REPORT_REPLAY_UNSUPPORTED")
+        now = self.clock().astimezone(UTC)
+        if end_date > now.astimezone(MARKET_TZ).date():
+            raise ReportInputsUnavailable("REPORT_SESSION_NOT_FINAL")
+        manifests = []
+        day = start_date
+        while day <= end_date:
+            session = await self.calendar.session(day)
+            if not session.closed:
+                if now < session.session_close + timedelta(minutes=5):
+                    raise ReportInputsUnavailable("REPORT_SESSION_NOT_FINAL")
+                manifests.append({"schemaVersion": "report-day-input.v1", "comboId": combo_id,
+                                  "sessionDate": day.isoformat(), "snapshotHash": row["snapshot_hash"],
+                                  "engineDigest": capability.engine_digest, "calendar": session.payload()})
+            day += timedelta(days=1)
+        if not manifests:
+            raise ReportInputsUnavailable("REPORT_BACKFILL_NO_SESSIONS")
+        result = await self.jobs.enqueue_initial_history(
+            combo_id=combo_id, start_date=start_date, end_date=end_date,
+            snapshot_hash=row["snapshot_hash"], manifests=manifests,
+            expected_revision=expected_revision, request_id=request_id)
+        self.wake()
+        return result
+
     def start(self):
         if self.engine is None or self._tasks:
             return
@@ -434,4 +471,5 @@ class CombinationRefreshService:
             except Exception:
                 LOGGER.exception("Combination report worker failed")
             await asyncio.sleep(1)
+
 

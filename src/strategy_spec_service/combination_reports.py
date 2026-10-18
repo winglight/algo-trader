@@ -196,7 +196,8 @@ class CombinationReports:
                 raise KeyError("Combination not found")
             row = dict(row)
             days = [dict(day) for day in (await session.execute("""
-                SELECT d.*,r.gross_pnl,r.fees,r.price_view FROM report_combination_days d
+                SELECT d.*,r.gross_pnl,r.fees,r.price_view,h.desired_job_id AS job_id FROM report_combination_days d
+                LEFT JOIN report_combination_job_heads h ON h.combo_id=d.combo_id AND h.session_date=d.session_date
                 LEFT JOIN report_combination_day_results r ON r.combo_id=d.combo_id
                     AND r.session_date=d.session_date AND r.revision=d.active_revision
                 WHERE d.combo_id=? ORDER BY d.session_date
@@ -245,7 +246,8 @@ class CombinationReports:
             "updatedAt": str(row["updated_at"]),
             "snapshot": json.loads(row["snapshot_json"]),
             "days": [
-                {"date": str(d["session_date"]), "state": d["state"], "reason": d["reason"]}
+                {"date": str(d["session_date"]), "state": d["state"], "reason": d["reason"],
+                 "jobId": d.get("job_id")}
                 for d in days
             ],
         }
@@ -279,3 +281,4 @@ class CombinationReports:
             if enabled and self._refresh_service is not None:
                 self._refresh_service.wake()
         return await self.get(identity)
+

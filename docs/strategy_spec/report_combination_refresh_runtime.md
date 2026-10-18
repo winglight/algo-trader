@@ -87,3 +87,35 @@ generation/lease fencing, pause, idempotent replan, notifications and shutdown.
 Repository transaction tests use SQLite with a serialized lock adapter; separate
 probes exercise the real SDK session commit/rollback wrapper. They do not replace
 a MariaDB integration test of production row locks or DDL.
+
+
+## One-time initial history (independent of auto update)
+
+A newly saved combination can explicitly submit an initial inclusive date range:
+
+`POST /spec/reports/v2/combinations/{comboId}/backfill`
+
+Body: `{"startDate":"2026-10-12","endDate":"2026-10-16","expectedRevision":1,"requestId":"unique-client-request-id"}`.
+The range is required and bounded to 366 calendar days. XNYS sessions in America/New_York
+are selected with the versioned calendar; each session must have closed at least five
+minutes ago. A range containing no trading sessions is rejected, never marked complete.
+The API plans only calendar identities; it returns 202 and real durable `jobs` entries
+(`jobId`, `sessionDate`, `state`, `reason`). Archive and price preparation run asynchronously
+through the existing shared SDK worker. Missing historical archives remain visible as
+`WAITING_DATA` with a machine-readable reason; current screener membership is never used
+as replacement historical evidence.
+
+The first submission atomically freezes `history_start` to the requested start date and
+inserts every day/head/job in the same transaction. It requires no existing target days
+or jobs and a matching combination revision. `auto_update` is neither required nor changed.
+The existing frozen bundle/version/execution and Screener definition remain unchanged.
+Earlier history is indicator/state warmup only; scoring still begins at the causal selection
+instant and ends at the exchange close. Same-range retries return current desired jobs,
+including a prepared continuation, without requiring the engine/calendar to be available.
+A different initial range, or an already initialized automatic history, is rejected rather
+than silently changing the state source origin. Per-day replan remains available afterward.
+The list/detail day objects expose `jobId`, day state and failure reason for durable progress.
+The separate auto-update switch still controls subsequent scheduler submissions.
+
+Offline verification uses the actual shared SDK plus transactional SQLite adaptation.
+A deployment and live historical-archive availability check remain separate from code tests.
