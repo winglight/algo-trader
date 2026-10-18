@@ -158,8 +158,8 @@
         "import dialog"
       ],
       "case": "375px and760px screenshots after responsive patch",
-      "status": "ACTUAL_INBOX_375_760_AND_BASKETS_375_WIDTH_PASS",
-      "limit": "Import dialog mobile viewport not independently re-exercised.760 screenshot downscaled; no all-pixel identity claim."
+      "status": "ACTUAL_INBOX_375_760_BASKETS_375_IMPORT_DIALOG_375_760_PASS",
+      "limit": "No all-pixel identity claim;760 screenshot interface downsamples."
     },
     {
       "routes": [
@@ -171,7 +171,7 @@
         "/options/notifications"
       ],
       "case": "Expired browser auth401 and denied role403 during explicit GET read",
-      "status": "NOT_ACTUALLY_EXERCISED",
+      "status": "ISOLATED_ACTUAL_MAIN_DOM_PASS_401_403_NO_LIVE_ACCOUNT_CHANGE",
       "guard": "Do not change credentials or roles to manufacture state"
     },
     {
@@ -181,20 +181,23 @@
         "/options/audit"
       ],
       "case": "Forged/expired list cursor rejection and recovery to first page",
-      "status": "NOT_ACTUALLY_EXERCISED",
-      "guard": "Isolated tests may cover; existing actual previous/next pages do not prove invalid cursor UI"
+      "status": "ISOLATED_MAIN_AND_MODAL_DOM_PASS_INVALID_AND_PAGE_CHANGED_RECOVERY",
+      "guard": "Isolated tests may cover; existing actual previous/next pages do not prove invalid cursor UI",
+      "result": "Explicit first-batch recovery removes only cursor; environment/date/template/sort remain; no automatic retry or permission mutation."
     },
     {
       "route": "/options/inbox native history dialog",
       "case": "Native source UNAVAILABLE or transport failure while a valid historical chart is already displayed",
-      "status": "NOT_ACTUALLY_EXERCISED",
-      "known": "Real PARTIAL source with exhausted cursor already verified separately"
+      "status": "ISOLATED_DOM_PASS_OLD_CANDLES_CLEARED_ON_UNAVAILABLE_OR_APPEND_ERROR",
+      "known": "Real PARTIAL source with exhausted cursor already verified separately",
+      "result": "Existing bars first rendered, then UNAVAILABLE response even with stale bars or transport failure clears old chart, cursor and next-page control."
     },
     {
       "route": "/options/performance",
       "case": "Empty final-fee filter and delayed missing/stale closed projection in actual UI",
-      "status": "DOM_AND_BACKEND_ONLY",
-      "known": "Existing one real provisional-fee closed round verifies unknown win rate/PF, not every mixed missing-result state"
+      "status": "BACKEND_AND_DOM_PASS_MIXED_CLOSED_PENDING_OPEN_PENDING_AND_COVERAGE",
+      "known": "Existing one real provisional-fee closed round verifies unknown win rate/PF, not every mixed missing-result state",
+      "result": "CLOSED missing/stale masks complete monetary/rate headlines and affected template totals; unrelated template remains intact; OPEN pending preserves realized known cash."
     }
   ],
   "actual_evidence": [
@@ -225,6 +228,78 @@
     {
       "path": "data/options/acceptance/ui-followup-20261018/local-inbox-tablet760.png",
       "sha256": "4b1e9a02138d3af661be22b15f2618d40ae10c04362873ddf040641e9a0ab29f"
+    },
+    {
+      "path": "data/options/acceptance/ui-followup-20261018/local-import-dialog-mobile375.png",
+      "sha256": "c7492b2021b2a89f71aa8ea24dbb35e985a96415719c3a07d2379480d35944ab"
     }
-  ]
+  ],
+  "safe_generation_followup": {
+    "as_of": "2026-10-18T08:06:17.958039Z",
+    "current_generation": 17,
+    "risk_generation": 0,
+    "risk_budget_present": true,
+    "same_profile": false,
+    "same_generation": false,
+    "operations": [
+      "existing read-only context/current",
+      "SELECT profile_id,generation for exact current account key"
+    ],
+    "account_activation_calls": 0,
+    "risk_mutations": 0,
+    "identity_or_financial_values_output": false
+  },
+  "mobile_import_dialog_actual": {
+    "measured_by": "root actual browser DOM",
+    "new_imports": 0,
+    "shown_existing_imported": 7,
+    "viewport375": {
+      "document_width": 375,
+      "left": 16,
+      "right": 359,
+      "client_width": 341,
+      "scroll_width": 341,
+      "all_visible_buttons_inside_viewport": true
+    },
+    "viewport760": {
+      "document_width": 760,
+      "left": 22.796875,
+      "right": 737.1953125,
+      "client_width": 712,
+      "scroll_width": 712
+    },
+    "closed_after_read": true
+  },
+  "readonly_error_regression_followup": {
+    "actual_browser_error_states_claimed": false,
+    "frontend_fixes": [
+      "401 link to existing local login;403 reason and explicit GET retry; never mutates credentials/roles",
+      "Bad/changed list and performance modal cursor has explicit first-batch reset, retaining filters",
+      "Native history UNAVAILABLE or failed pagination clears old candles instead of presenting them as current"
+    ],
+    "backend_fixes": [
+      "CLOSED missing/stale projection makes complete net/gross/fees/rates unknown; sample counts retained with coverage note",
+      "Affected template groups unknown; unrelated groups remain known; pending OPEN does not erase realized cash",
+      "Missing verified close date conservatively affects date-filter coverage; stale outside-range date is not shown as an in-range close",
+      "Daily CSV carries coverage/pending; round CSV carries report coverage/pending and projection_current; stale monetary cells empty",
+      "PERFORMANCE_PAGE_CHANGED409 raised outside ValueError decoder catch, so original expired-checkpoint reason survives"
+    ],
+    "verification": {
+      "new_dom": "readonly-error-recovery.cjs PASS (actual bundled main, isolated fixture services)",
+      "adjacent_dom": [
+        "prototype-readonly-controls PASS",
+        "performance-sort PASS",
+        "settings-route-intent PASS",
+        "archive-route-intent PASS"
+      ],
+      "backend": "15 passed: missing/stale CLOSED + known, affected/unaffected templates, OPEN pending, unknown close-date coverage, CSV unknown coverage, cursor checkpoint409 and hash guard; plus existing sort/basket cases",
+      "build": "tsc+Vite47 modules PASS; no frontend source changes after build"
+    },
+    "limits": [
+      "No changed real account/role/credentials for error simulation",
+      "No synthetic fixture injected into live UI or business tables",
+      "These error branches are DOM/backend tested, not newly claimed live401/403/market failures"
+    ],
+    "deployment_status": "Awaiting single Options restart and health after source commit; root performs actual existing retained one-round/four-fill page check. No runtime mixed-state fixtures created."
+  }
 }
