@@ -5,7 +5,7 @@ from copy import copy
 from datetime import timedelta
 
 from ati_shared_sdk.common.options.account_evidence import account_key
-from ati_shared_sdk.common.options.canonical import decimal_value, digest, utc_datetime, utc_string
+from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value, digest, utc_datetime, utc_string
 from ati_shared_sdk.common.options.entry_authorization import option_reservation_id
 from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.option_dispatch import OptionDispatchApproval
@@ -41,6 +41,11 @@ def validate_preparation(estimate, spec, lease, authority, account, now):
             "ACCOUNT_CHECKPOINT_CHANGED", "Preparation needs the independently collected account checkpoint.")
     account.require_fresh(now)
     check_permissions(spec, account)
+    from ati_shared_sdk.common.options.premium_income import cash_secured_put_collateral
+    collateral = cash_secured_put_collateral(spec.legs, spec.groups)
+    require(claim.cash_collateral == (decimal_string(collateral) if collateral else None)
+            and (not collateral or authority.risk_evidence is not None),
+            'CASH_COLLATERAL_REQUIRED', 'Preparation must retain the independently checked full-cash collateral.')
     if authority.risk_evidence is not None:
         evidence, metrics = authority.risk_evidence, authority.risk_evidence.metrics
         require(evidence.account == account and claim.estimation_source == "option-entry-bounds-v1"

@@ -76,7 +76,8 @@ async def outcome(service, request, *, cancel=False):
             raise
         if exc.code in {"ENTRY_TRIGGER_NOT_MET", "ENTRY_UNDERLYING_TRIGGER_NOT_MET",
                 "ENTRY_QUOTE_INVALID", "MODEL_INPUT_STALE", "MODEL_QUOTE_TIME_SKEW", "QUOTE_MISSING",
-                "UNDERLYING_QUOTE_MISSING", "UNDERLYING_QUOTE_STALE", "ACCOUNT_SNAPSHOT_STALE", "GUARDIAN_MARKET_NOT_READY"}:
+                "UNDERLYING_QUOTE_MISSING", "UNDERLYING_QUOTE_STALE", "ACCOUNT_SNAPSHOT_STALE", "GUARDIAN_MARKET_NOT_READY", "SESSION_QUOTE_REQUIRED",
+                'ENTRY_BREAKOUT_NOT_CONFIRMED','CLOSED_BAR_EVIDENCE_REQUIRED','CLOSED_BAR_STALE','CLOSED_BAR_GAP'}:
             # Recover concurrent preparation/cancellation first; waiting is
             # not a permanent fence and never consumes the command identity.
             # Invalid current quotes within a confirmed monitoring window wait
