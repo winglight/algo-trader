@@ -111,6 +111,25 @@ class ReplanDayRequest(BaseModel):
     requestId: str = Field(min_length=16, max_length=64, pattern=r"^[a-zA-Z0-9-]+$")
 
 
+class InitialHistoryRequest(ReplanDayRequest):
+    startDate: date
+    endDate: date
+
+
+@router.post("/combinations/{combo_id}/backfill", status_code=202)
+async def combination_backfill(combo_id: str, payload: InitialHistoryRequest, request: Request):
+    refresh = getattr(request.app.state, "combination_refresh_service", None)
+    if refresh is None:
+        raise HTTPException(409, detail="REPORT_HISTORICAL_ENGINE_UNAVAILABLE")
+    try:
+        return await refresh.request_initial_history(combo_id, payload.startDate, payload.endDate,
+            expected_revision=payload.expectedRevision, request_id=payload.requestId)
+    except KeyError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+
+
 @router.post("/combinations/{combo_id}/days/{session_date}/replan")
 async def combination_replan(combo_id: str, session_date: date, payload: ReplanDayRequest, request: Request):
     refresh = getattr(request.app.state, "combination_refresh_service", None)
@@ -212,4 +231,5 @@ async def account_report(
         **({"reportingScope": snapshot["reportingScope"]} if "reportingScope" in snapshot else {}),
     }
     return result
+
 
