@@ -1,5 +1,6 @@
 """Bound-account research cards and explicit idempotent Local draft imports."""
 import json
+from decimal import localcontext
 from contextlib import asynccontextmanager
 from urllib.parse import quote
 from urllib.parse import urlparse
@@ -8,9 +9,29 @@ import httpx
 
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.exchange import SelectionEnvelope
-from ati_shared_sdk.common.options.canonical import digest
+from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value, digest
 from ati_shared_sdk.common.license_state import ATI_LOCAL_RUNTIME_USER_AGENT
 from .imports import ReceiveImport
+
+
+def retained_reference_net(raw_legs, quotes):
+    """Display retained crossing references; this never creates an order price."""
+    from ati_shared_sdk.common.options.economics import signed_net
+    from ati_shared_sdk.common.options.models import EconomicLeg
+    legs=[EconomicLeg.model_validate(leg) for leg in raw_legs]
+    prices={}
+    for leg in legs:
+        q=next((q for q in quotes if (q.get('contract_id') or q.get('canonical_id'))==leg.contract.contract_id),None)
+        if q is None or q.get('bid') is None or q.get('ask') is None:
+            return None
+        try:
+            bid,ask=decimal_value(q['bid']),decimal_value(q['ask'])
+        except OptionDomainError:
+            return None
+        if not 0<=bid<=ask or ask<=0:
+            return None
+        prices[leg.contract.contract_id]=q['ask'] if leg.ratio>0 else q['bid']
+    return decimal_string(signed_net(legs,prices))
 
 
 class OptionsCloudCatalog:
@@ -74,6 +95,7 @@ class OptionsCloudCatalog:
         # quotes and never another Local user's packet or Cloud account.
         packet = await self.importer.get(import_id, subject)
         selections = packet['bundle']['selections']
+        reviews={item['selection_id']:item for item in (packet.get('review') or {}).get('items',[])}
         items = []
         async with self.client() as client:
             for selection in selections:
@@ -81,8 +103,15 @@ class OptionsCloudCatalog:
                 for leg in selection['legs']:
                     path = '/strategy-studio/options/v1/snapshots/' + quote(selection['snapshot_id'], safe='') + '/contracts/' + quote(leg['contract']['contract_id'], safe='')
                     detail = self.checked_response(await client.get(self.base + path))
-                    quotes.append(dict(contract_id=leg['contract']['contract_id'], **{key: detail['quote'].get(key) for key in ('bid', 'ask', 'quote_at')}))
-                items.append(dict(selection_id=selection['selection_id'], quotes=quotes))
+                    quotes.append(dict(contract_id=leg['contract']['contract_id'], **{key: (detail.get('quote') or {}).get(key) for key in ('bid', 'ask', 'quote_at')}))
+                cloud=retained_reference_net(selection['legs'],quotes)
+                local=retained_reference_net(selection['legs'],(reviews.get(selection['selection_id'],{}).get('quotes') or {}).get('quotes',[]))
+                with localcontext() as context:
+                    context.prec=160
+                    difference=decimal_string(decimal_value(local)-decimal_value(cloud)) if cloud is not None and local is not None else None
+                items.append(dict(selection_id=selection['selection_id'], quotes=quotes,
+                    cloud_entry_signed_price=cloud,local_review_entry_signed_price=local,difference_signed_price=difference,
+                    price_basis='RETAINED_REFERENCE_ONLY'))
         return dict(items=items)
 
     async def import_selection(self, selection_id, subject):

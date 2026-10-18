@@ -42,6 +42,7 @@ from .round_exports import round_export
 from .lifecycle_review import ReviewLifecycle, review_lifecycle, allocate_lifecycle
 from .market_views import ChartHistoryQuery, frozen_market, history_page, quote_events
 from .workspace_views import workspace_page
+from .notifications import NotificationQuery, ReadAllNotifications, notifications_page, mark_read
 
 
 class CreateBasket(EvidenceModel):
@@ -386,6 +387,21 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     @app.get("/options-api/v1/operations/health")
     async def operations_health(query: ListOptions = Depends(), user=Depends(get_current_user)):
         return await health_view(service, user.username, query, workers)
+
+    @app.get('/options-api/v1/notifications')
+    async def list_notifications(query: NotificationQuery = Depends(), user=Depends(get_current_user)):
+        return await notifications_page(service.repository,user.username,query)
+
+    @app.post('/options-api/v1/notifications/read-all')
+    async def read_all_notifications(request: Request, user=Depends(get_current_user)):
+        value=await body(request,ReadAllNotifications)
+        return await mark_read(service.repository,user.username,through=value.through_sequence)
+
+    @app.post('/options-api/v1/notifications/{sequence}/read')
+    async def read_notification(sequence: int, user=Depends(get_current_user)):
+        if not 0<sequence<=2**53-1:
+            raise OptionDomainError('NOTIFICATION_NOT_FOUND','Notification was not found.',status=404)
+        return await mark_read(service.repository,user.username,sequence)
 
     @app.get("/options-api/v1/audit")
     async def list_audit(query: AuditQuery = Depends(), user=Depends(get_current_user)):
