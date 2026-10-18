@@ -1,0 +1,117 @@
+{
+  "audit_id": "local-three-prototype-gaps-20261018",
+  "recorded_at": "2026-10-18T09:27:58.785880+00:00",
+  "scope": "Three approved Local nontrading prototype gaps; no shared canonical audit edited",
+  "runtime_mutations": {
+    "service_restart": false,
+    "broker_query": false,
+    "orders": false,
+    "account_activation": false,
+    "risk_change": false,
+    "research_upload": false
+  },
+  "changes": [
+    {
+      "id": "ARCHIVED_DIRECTORY",
+      "prototype": [
+        "Cloud/docs/ati_options_v9/prototype_src/workspace.js:91-92"
+      ],
+      "source": [
+        "frontend-options/src/basket-library.ts",
+        "frontend-options/src/main.ts"
+      ],
+      "status": "SOURCE_AND_CONTAINER_DOM_PASS",
+      "acceptance_path": "/options/baskets → 已归档组合 · 只读 → 查看原始快照 → 查看原分析与确认快照",
+      "evidence": [
+        "Keeps filters, drops previous cursor on view switch",
+        "Archived cards disable settings and never bind live workspace data-detail",
+        "Existing archive intent uses frozen source, skips editor/market/events",
+        "Closing detail returns to status=ARCHIVED; expired DRAFT remains separate"
+      ],
+      "actual_browser": "PENDING_ROOT_VERIFICATION"
+    },
+    {
+      "id": "RESEARCH_NEW_YORK_TIME",
+      "prototype": [
+        "Cloud/docs/ati_options_v9/prototype_src/baseline.html:99-101",
+        "Cloud/docs/ati_options_v9/prototype_src/baseline.html:262"
+      ],
+      "source": [
+        "frontend-options/src/research-time.ts",
+        "frontend-options/src/research-plan.ts"
+      ],
+      "status": "SOURCE_AND_THREE_TIMEZONE_REGRESSION_PASS",
+      "acceptance_path": "Existing basket advanced research → 目标时刻（纽约 ET） / 触发有效期开始、结束（纽约 ET）; visual inspection only",
+      "evidence": [
+        "Device TZ UTC, Asia/Shanghai and America/New_York yield identical NY display and UTC payload",
+        "Invalid calendar and new DST gap/fold wall times rejected",
+        "Unchanged retained exact UTC/offset and sub-millisecond precision preserved, including known fold occurrence",
+        "Imported fixed UTC target is used directly even if readonly display is programmatically altered"
+      ],
+      "actual_browser": "PENDING_ROOT_VERIFICATION"
+    },
+    {
+      "id": "CONTEXTUAL_OPERATION_GUIDE",
+      "prototype": [
+        "Cloud/docs/ati_options_v9/prototype_src/baseline.html:339",
+        "Cloud/docs/ati_options_v9/prototype_src/baseline.html:355",
+        "Cloud/docs/ati_options_v9/prototype_src/baseline.html:368-371"
+      ],
+      "source": [
+        "frontend-options/src/workspace-guide.ts",
+        "frontend-options/src/workspace-chrome.ts",
+        "frontend-options/src/workspace-frame.ts",
+        "frontend-options/src/main.ts",
+        "frontend-options/src/style.css"
+      ],
+      "status": "SOURCE_AND_CONTAINER_DOM_PASS",
+      "acceptance_path": "Top 操作指南 ? or stage 操作前 / 中 / 后 ↗ → glossary disclosures → 定位…",
+      "evidence": [
+        "Topics derive from current page and retained detail state, not inferred fills",
+        "Orders/rounds list has neutral records topic; OPEN_ACCEPTED is pending; CLOSED is separate from archived basket",
+        "Dynamic stage opener refreshes content and close restores actual opener focus",
+        "Locator only scrolls/focuses visible existing node; missing target explicit, no expand/click/network",
+        "Abort restores highlight/tabindex; phone retains compact accessible ? guide button"
+      ],
+      "actual_browser": "PENDING_ROOT_VERIFICATION"
+    }
+  ],
+  "verification": {
+    "isolated_container": "ati-cloud-frontend-studio-build-base:local, network none, read-only workspace mount",
+    "dom_scripts": [
+      "archived-library.cjs",
+      "workspace-guide.cjs",
+      "basket-library.cjs",
+      "archive-route-intent.cjs",
+      "settings-route-intent.cjs",
+      "prototype-readonly-controls.cjs",
+      "workspace-editor.cjs"
+    ],
+    "timezone_script": "research-time.cjs × UTC/Asia/Shanghai/America_New_York",
+    "all_passed": true,
+    "production_build": {
+      "command": "docker exec -w /app docker-frontend-options-1 npm run build",
+      "passes": 1,
+      "typescript": "PASS",
+      "vite_modules": 50
+    },
+    "fixture_path": "data/options/acceptance/fixtures/local-three-prototype-gaps.json",
+    "fixtures_only_in_isolated_tests": true
+  },
+  "remaining": {
+    "confirmed_additional_unimplemented_nontrading_gap_in_this_bounded_review": [],
+    "browser_verification_of_these_changes": "Pending parent; source/DOM evidence is not pixel or actual browser certification",
+    "previous_fault_injection_evidence_limit": [
+      "401/403 recovery",
+      "Invalid/expired cursor recovery",
+      "Historical UNAVAILABLE clearing stale values",
+      "Mixed missing/stale performance projections"
+    ],
+    "fault_injection_note": "These paths already have regression evidence; absence of actual browser fault injection is not a confirmed source bug.",
+    "out_of_scope": [
+      "New market-session push Bid/Ask and liquidation quote acceptance",
+      "Real or PAPER orders/fill acceptance",
+      "All-page all-state pixel certification"
+    ]
+  }
+}

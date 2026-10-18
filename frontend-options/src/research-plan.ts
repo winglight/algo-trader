@@ -1,14 +1,10 @@
 import {optionLabel} from './contract-labels';
 import {request} from './api';
+import {researchNyInput,researchNyUTC} from './research-time';
 
 type Row=Record<string,unknown>;
 const row=(value:unknown):Row=>value && typeof value==='object' && !Array.isArray(value)?value as Row:{};
 const rows=(value:unknown):Row[]=>Array.isArray(value)?value.map(row):[];
-function localTime(value:unknown){
-  if(typeof value!=='string' || isNaN(Date.parse(value)))return '';
-  const date=new Date(value);
-  return new Date(date.valueOf()-date.getTimezoneOffset()*60000).toISOString().slice(0,23);
-}
 function fixedTarget(item:Row){const selection=row(row(item.origin).selection);return selection.target_at ?? row(selection.view).target_at ?? row(row(item.draft).model_policy).target_at;}
 
 export function researchInputSummary(inputs:unknown,esc:(value:unknown)=>string){
@@ -20,13 +16,13 @@ export function researchPlan(item:Row,esc:(value:unknown)=>string){
   const target=fixedTarget(item),view=row(row(row(item.origin).selection).view);
   const field=(name:string,label:string,value:unknown='',type='text',extra='')=>`<label>${label}<input name="${name}" type="${type}" value="${esc(value)}" ${extra}></label>`;
   return `<details id="research-plan" class="card pad"><summary>B 模型与 T03 / T04 / T05 / T06 研究估价</summary>
-    <p class="section-note">可使用服务器参考来源和当前本地报价，或导入已有模型输入。保留各输入的时间与版本。研究估价不改变已保存交易参数。</p>
+    <p class="section-note">可使用服务器参考来源和当前本地报价，或导入已有模型输入。保留各输入的时间与版本。研究估价不改变已保存交易参数。目标与触发时刻均为纽约时间（America/New_York，ET），不是设备时区；导入固定目标保留原始 UTC 时刻。</p>
     <form id="research-inputs"><label>模型输入来源<select id="research-input-mode"><option value="file">导入研究输入文件</option><option value="server">服务器参考来源与本地报价</option></select></label><label>模型输入文件<input id="research-source" type="file" accept=".json,application/json" required></label>
     <div id="research-source-summary" role="status">尚未读取模型输入</div>
-    <div class="form-grid">${field('target_at',target?'导入方案的固定目标时刻':'目标时刻',localTime(target),'datetime-local',`step="0.001" required ${target?'readonly':''}`)}</div>
+    <div class="form-grid">${field('target_at',target?'导入方案的固定目标时刻（纽约 ET）':'目标时刻（纽约 ET）',researchNyInput(target),'datetime-local',`step="0.001" required ${target?'readonly':''}`)}</div>
     <fieldset><legend><label><input name="use_threshold" type="checkbox">计算 T03 标的阈值方案</label></legend><div class="form-grid" data-research-terms="threshold" hidden>
     ${field('level','标的触发价')}<label>触发方向<select name="direction"><option value="AT_OR_BELOW">不高于触发价</option><option value="AT_OR_ABOVE">不低于触发价</option></select></label>
-    ${field('valid_from','触发有效期开始','','datetime-local','step="0.001"')}${field('valid_until','触发有效期结束','','datetime-local','step="0.001"')}</div></fieldset>
+    ${field('valid_from','触发有效期开始（纽约 ET）','','datetime-local','step="0.001"')}${field('valid_until','触发有效期结束（纽约 ET）','','datetime-local','step="0.001"')}</div></fieldset>
     <fieldset><legend><label><input name="use_profit_cap" type="checkbox">计算 T05 目标利润方案</label></legend><div class="form-grid" data-research-terms="profit_cap" hidden>
     ${field('target_prices','目标标的价格（区间填两个端点，逗号分隔）',view.target_price ?? [view.target_low,view.target_high].filter(Boolean).join(','))}
     ${field('iv_shift_decimal','目标 IV 移位（小数）',view.iv_shift_decimal ?? '')}
@@ -62,7 +58,7 @@ export function bindResearchPlan(item:Row,signal:AbortSignal,esc:(value:unknown)
     input('use_'+name).checked=true;
     for(const [key,current] of Object.entries(terms)){
       const control=form.elements.namedItem(name==='stress_cap'?'stress_'+key:key) as HTMLInputElement|HTMLSelectElement|null;if(!control)continue;
-      control.value=key==='valid_from' || key==='valid_until'?localTime(current):Array.isArray(current)?current.join(','):String(current);
+      control.value=key==='valid_from' || key==='valid_until'?researchNyInput(current):Array.isArray(current)?current.join(','):String(current);
     }
   }
 
@@ -90,7 +86,7 @@ export function bindResearchPlan(item:Row,signal:AbortSignal,esc:(value:unknown)
           const terms=row(parsed[name]);input('use_'+name).checked=Object.keys(terms).length>0;
           for(const [key,value] of Object.entries(terms)){
             const control=form.elements.namedItem(name==='stress_cap'?'stress_'+key:key) as HTMLInputElement|null;if(!control)continue;
-            control.value=control.type==='datetime-local'?localTime(value):Array.isArray(value)?value.join(','):String(value);
+            control.value=control.type==='datetime-local'?researchNyInput(value):Array.isArray(value)?value.join(','):String(value);
           }
           updateTerms(name);
         }
@@ -100,8 +96,7 @@ export function bindResearchPlan(item:Row,signal:AbortSignal,esc:(value:unknown)
   },{signal});
   const time=(name:string)=>{
     const original=row(inputs?.threshold ?? saved.threshold)[name];
-    if(typeof original==='string' && value(name)===localTime(original))return original;
-    const at=new Date(value(name));if(isNaN(at.valueOf()))throw new Error('请填写有效的目标与触发时刻。');return at.toISOString();
+    return researchNyUTC(value(name),original);
   };
   form.addEventListener('submit',event=>{
     event.preventDefault();if((!inputs && !serverMode()) || !canGenerate() || !form.reportValidity())return;

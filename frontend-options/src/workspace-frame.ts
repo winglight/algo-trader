@@ -15,9 +15,7 @@ export function panelHead(id:string,title:string,extra=''){
   return `<header class="workspace-panelhead"><div class="pane-heading"><button type="button" class="pane-drag" data-pane-drag="${id}" aria-label="拖动${title}" title="调整布局后可拖动" draggable="false">⠿</button><h3>${title}</h3></div><div class="pane-tools">${extra}<button type="button" data-pane-collapse="${id}" aria-label="收起${title}" aria-expanded="true">−</button><button type="button" data-pane-expand="${id}" aria-label="放大${title}" aria-pressed="false">⛶</button></div></header>`;
 }
 
-export function workspaceGuide(){
-  return `<dialog id="workspace-guide" class="proposal-dialog"><header><h2>操作前 / 中 / 后</h2><button type="button" data-close-guide aria-label="关闭操作指南">×</button></header><section><h3>操作前 · 准备与估价</h3><p>核对组合合约、账户、有效交易日、开仓窗口和轮次额度；逐腿检查报价来源与人工覆盖。生成并比较方案后，先保存，再预检并确认价格。没有用户观点时不绘制预测路径。</p></section><section><h3>操作中 · 入场与持仓</h3><p>确认价格不会自动提交本轮订单。开始本轮后查看入场检查、订单和实际成交；已有持仓以实际数量和有效保护为准。停止新开仓不停止已有持仓保护。</p></section><section><h3>操作后 · 复盘与归档</h3><p>核对实际平仓、费用与轮次损益；通过事件与审计查看保存、确认及执行记录。修改已确认参数需要重新保存、预检和确认。</p></section><footer><button type="button" data-close-guide>返回工作区</button></footer></dialog>`;
-}
+export {workspaceGuide} from './workspace-guide';
 
 export function workspaceSummary(item:Row,esc:Escape){
   const plan=row(item.plan),spec=workspaceSpec(item),policy=row(spec.entry_policy),exit=row(spec.exit_policy);
@@ -45,7 +43,6 @@ export function workspaceOrigin(item:Row,esc:Escape){
 
 export function bindWorkspaceFrame(item:Row,signal:AbortSignal,esc:Escape){
   const workspace=document.querySelector<HTMLElement>('.confirmed-workspace,.analysis-workspace');if(!workspace)return;
-  const guide=document.querySelector<HTMLDialogElement>('#workspace-guide');
   const origin=workspace.querySelector<HTMLDialogElement>('#workspace-origin-dialog');
   workspace.querySelector('[data-open-origin]')?.addEventListener('click',()=>origin?.showModal(),{signal});
   origin?.querySelectorAll('[data-close-origin]').forEach(button=>button.addEventListener('click',()=>origin.close(),{signal}));
@@ -56,7 +53,6 @@ export function bindWorkspaceFrame(item:Row,signal:AbortSignal,esc:Escape){
     target.style.scrollMarginTop=String((document.querySelector('.topbar')?.getBoundingClientRect().height||0)+15)+'px';
     target.scrollIntoView({block:'start',behavior:'smooth'});
   },{signal}));
-  workspace.querySelector('[data-open-guide]')?.addEventListener('click',()=>guide?.showModal(),{signal});
   workspace.querySelector<HTMLButtonElement>('[data-stage-collapse]')?.addEventListener('click',event=>{
     const button=event.currentTarget as HTMLButtonElement,description=workspace.querySelector<HTMLElement>('.workspace-stage-notice p')!;
     description.hidden=!description.hidden;button.setAttribute('aria-expanded',String(!description.hidden));button.textContent=description.hidden?'+':'−';
