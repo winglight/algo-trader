@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+import asyncio
+from datetime import date, datetime, timedelta, timezone
+from functools import wraps
 import hashlib
 import json
 from typing import Any
@@ -36,8 +38,44 @@ SCREENERS_SCHEMA_TABLES = frozenset(
 )
 
 
+def retention_source(method):
+    """Announce domain writes only after their owned transactions complete."""
+    @wraps(method)
+    async def committed(self, *args, **kwargs):
+        result = await method(self, *args, **kwargs)
+        self.retention_changes.set()
+        self._retention_changes = asyncio.Event()
+        return result
+    return committed
+
+
 class ScreenersRepository(BaseRepository):
     """Queries only the schema provisioned by ``data/algo_trader.sql``."""
+
+    @property
+    def retention_changes(self):
+        if not hasattr(self, '_retention_changes'):
+            self._retention_changes = asyncio.Event()
+        return self._retention_changes
+
+    async def next_retention_deadline(self, days):
+        row = await self.fetch_one("""
+            SELECT MIN(source_at) AS earliest FROM (
+                SELECT MIN(COALESCE(run.finished_at, run.started_at, run.created_at)) AS source_at
+                FROM screeners_runs run
+                WHERE EXISTS (SELECT 1 FROM screeners_run_stages stage WHERE stage.run_id=run.run_id)
+                UNION ALL SELECT MIN(last_seen_at) FROM screeners_candidates
+                UNION ALL SELECT MIN(fetched_at) FROM screeners_symbol_display_cache
+            ) AS retained
+        """)
+        value = row.get('earliest') if row else None
+        if value is None:
+            return None
+        if not isinstance(value, datetime):
+            value = datetime.fromisoformat(str(value))
+        value = value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+        # Existing retention predicates are strict '<', including SQL microseconds.
+        return value + timedelta(days=days, microseconds=1)
 
     async def ping(self) -> bool:
         placeholders = ", ".join("?" for _ in SCREENERS_SCHEMA_TABLES)
@@ -145,6 +183,7 @@ class ScreenersRepository(BaseRepository):
             for row in rows
         }
 
+    @retention_source
     async def upsert_symbol_display_cache(
         self,
         *,
@@ -912,6 +951,7 @@ class ScreenersRepository(BaseRepository):
         if int(result.rowcount or 0) != 1:
             raise RuntimeError("screener_revision_conflict")
 
+    @retention_source
     async def create_preview_run(
         self,
         screener_id: str,
@@ -987,6 +1027,7 @@ class ScreenersRepository(BaseRepository):
         payload["stages"] = [_preview_stage_payload(stage) for stage in stages]
         return payload
 
+    @retention_source
     async def begin_preview_run(self, run_id: str) -> None:
         now = _utc_sql(datetime.now(timezone.utc))
         result = await self.execute(
@@ -1000,6 +1041,7 @@ class ScreenersRepository(BaseRepository):
         if int(result.rowcount or 0) != 1:
             raise RuntimeError("screener_preview_not_startable")
 
+    @retention_source
     async def finish_preview_run(
         self,
         run_id: str,
@@ -1045,6 +1087,7 @@ class ScreenersRepository(BaseRepository):
             raise KeyError("screener_preview_not_found")
         return str(row["status"]) == "CANCELLING"
 
+    @retention_source
     async def save_preview_stage(
         self,
         run_id: str,
@@ -1167,6 +1210,7 @@ class ScreenersRepository(BaseRepository):
             "total": _count(total),
         }
 
+    @retention_source
     async def fail_interrupted_previews(self) -> int:
         now = _utc_sql(datetime.now(timezone.utc))
         result = await self.execute(
@@ -1349,6 +1393,7 @@ class ScreenersRepository(BaseRepository):
             )
         return await self.runtime_state(screener_id)
 
+    @retention_source
     async def create_session_run(
         self,
         screener_id: str,
@@ -1401,6 +1446,7 @@ class ScreenersRepository(BaseRepository):
         payload["counts"] = _json_value(payload.pop("counts_json")) or {}
         return payload
 
+    @retention_source
     async def finish_session_run(self, run_id: str, *, status: str, counts: dict[str, Any]) -> None:
         if status not in {"COMPLETED", "FAILED", "CANCELLED"}:
             raise ValueError("screener_session_run_status_invalid")
@@ -1414,6 +1460,7 @@ class ScreenersRepository(BaseRepository):
             (status, _canonical_json(counts), now, now, run_id),
         )
 
+    @retention_source
     async def upsert_runtime_candidate(
         self,
         screener_id: str,
@@ -1649,6 +1696,7 @@ class ScreenersRepository(BaseRepository):
         )
         return [_runtime_recovery_payload(row) for row in rows]
 
+    @retention_source
     async def append_runtime_trace(
         self,
         run_id: str,
