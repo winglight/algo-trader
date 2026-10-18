@@ -208,7 +208,6 @@ async def test_retry_attempt_cancels_previous_runner_order_before_replace() -> N
     assert client.cancellations == [
         {
             "id": 42,
-            "client_order_id": first_submission.client_order_id,
             "reason": "order_runner_replace",
         }
     ]
@@ -284,3 +283,30 @@ def test_order_runner_market_fallback_uses_spec_preapproval_without_runtime_wait
     assert submission.order_type is OrderType.MARKET
     metadata = submission.raw_payload["metadata"]
     assert metadata["fallback_used"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response", [
+    {"status": "Filled", "filled_quantity": 1},
+    {"status": "Cancelled", "filled_quantity": 0.5},
+    {"status": "PendingCancel", "filled_quantity": 0},
+    {"status": "Submitted", "filled_quantity": 0},
+    {},
+])
+async def test_retry_does_not_replace_filled_or_unconfirmed_order(response):
+    service = RiskService(_live_settings())
+    event = _event(_order_spec(), attempt=1)
+    submission = service._build_order_submission(event, event.actions[0])
+    service._record_order_runner_submission_ack(
+        pending=_PendingOrder(event=event, action=event.actions[0], submission=submission),
+        order_id=42, order_status="Submitted",
+    )
+    retry = _event(_order_spec(), attempt=2)
+    retry_submission = service._build_order_submission(retry, retry.actions[0])
+    class Client:
+        async def cancel_order(self, **payload):
+            assert payload == {"id": 42, "reason": "order_runner_replace"}
+            return response
+    assert not await service._cancel_previous_order_runner_exit_order(
+        Client(), _PendingOrder(event=retry, action=retry.actions[0], submission=retry_submission),
+    )

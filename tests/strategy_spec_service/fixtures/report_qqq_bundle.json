@@ -1,0 +1,225 @@
+{
+  "manifest": {
+    "schemaVersion": "spec.v2",
+    "packageType": "STRATEGY_DEFINITION_PACKAGE",
+    "metadata": {},
+    "workflowConfig": {},
+    "universeSpec": {},
+    "dataSubscriptionSpec": {},
+    "signalGraph": {},
+    "runtimeSpecs": {},
+    "simulationSpec": {},
+    "metricsSpec": {},
+    "tradePlan": {},
+    "runtimeBindings": {},
+    "uiLayout": {}
+  },
+  "normalizedSpec": {
+    "apiVersion": "winglight.trade/v0",
+    "kind": "StrategySpec",
+    "metadata": {
+      "workflowId": "wf-dsl-parity",
+      "name": "DSL Parity",
+      "schemaVersion": "2020-12",
+      "owner": null,
+      "tags": [],
+      "generatedAt": null
+    },
+    "primaryTimeframe": "5m",
+    "dataSubscriptionSpec": {
+      "subscriptions": [
+        {
+          "subscriptionId": "QQQ|bar_5m",
+          "symbol": "QQQ",
+          "stream": "bars",
+          "timeframe": "5m",
+          "historyLookback": null,
+          "realtimeRequired": true,
+          "metadata": {}
+        }
+      ]
+    },
+    "historicalStorageSpec": {
+      "rootPath": "data/market-data",
+      "partitioning": "natural_month",
+      "filenamePattern": "{yyyymm}_{symbol}_{timeframe}.parquet",
+      "enforceFullMonthForPast": true,
+      "allowCurrentMonthIncremental": true
+    },
+    "realtimeCacheSpec": {
+      "rules": []
+    },
+    "codeInjectionSpec": {
+      "plugins": []
+    },
+    "stageGraphSpec": {
+      "nodes": [
+        {
+          "nodeId": "bars",
+          "type": "source.market_bars",
+          "title": "Bars",
+          "enabled": true,
+          "inputKeys": [],
+          "outputObjectType": "GenericObject",
+          "config": {
+            "symbol": "QQQ",
+            "timeframe": "5m",
+            "lookbackBars": 20
+          }
+        },
+        {
+          "nodeId": "features",
+          "type": "feature.indicator_pack",
+          "title": "Features",
+          "enabled": true,
+          "inputKeys": [],
+          "outputObjectType": "GenericObject",
+          "config": {
+            "hmaLen": 4,
+            "rsiLen": 3,
+            "adxLen": 3,
+            "adxSmooth": 3,
+            "version": "indicator_pack.v2"
+          }
+        },
+        {
+          "nodeId": "signal",
+          "type": "decision.signal_rule_engine",
+          "title": "Signal",
+          "enabled": true,
+          "inputKeys": [],
+          "outputObjectType": "GenericObject",
+          "config": {
+            "version": "signal_rule_engine.dsl.v1",
+            "direction": "long_only",
+            "combine": "all",
+            "entryRules": [
+              {
+                "id": "close_above_open",
+                "left": {
+                  "type": "bar",
+                  "field": "close"
+                },
+                "operator": "gt",
+                "right": {
+                  "type": "bar",
+                  "field": "open"
+                }
+              }
+            ],
+            "exitRules": []
+          }
+        },
+        {
+          "nodeId": "signals",
+          "type": "execution.trade_signal_batch",
+          "title": "Signals",
+          "enabled": true,
+          "inputKeys": [],
+          "outputObjectType": "GenericObject",
+          "config": {}
+        }
+      ],
+      "edges": [
+        {
+          "fromNodeId": "bars",
+          "toNodeId": "features",
+          "toInputKey": "bars",
+          "toInputAlias": null,
+          "fromPath": "$.data.bars"
+        },
+        {
+          "fromNodeId": "features",
+          "toNodeId": "signal",
+          "toInputKey": "features",
+          "toInputAlias": null,
+          "fromPath": "$"
+        },
+        {
+          "fromNodeId": "signal",
+          "toNodeId": "signals",
+          "toInputKey": "decision",
+          "toInputAlias": null,
+          "fromPath": "$"
+        }
+      ],
+      "outputNodeId": "signals"
+    },
+    "riskManagementSpec": {
+      "schemaVersion": null,
+      "riskSpecId": "risk-spec-e8337ae9-a28e-567f-9fe2-b79ce63034f4",
+      "enabled": true,
+      "mode": null,
+      "scope": null,
+      "target": {},
+      "rules": {},
+      "arbitration": {},
+      "telemetry": {},
+      "strategyRules": [],
+      "assetRules": [],
+      "globalRules": []
+    },
+    "exitEngineSpec": null,
+    "runtimeSemanticsSpec": null,
+    "specLayeringMode": "strategy_v3",
+    "strategyV3Projection": {
+      "riskOverlay": {
+        "schemaVersion": "strategy-risk-overlay.v3",
+        "rules": []
+      },
+      "exitLifecycle": {
+        "schemaVersion": "strategy-exit-lifecycle.v3",
+        "rules": [
+          {
+            "ruleId": "stop",
+            "layer": "risk",
+            "semantic": "hard_stop.atr_multiple",
+            "enabled": true,
+            "triggerParams": {
+              "atrPeriod": 14,
+              "mode": "atr_multiple",
+              "unit": "atr",
+              "value": "1.5"
+            }
+          }
+        ]
+      }
+    },
+    "executionWiringSpec": {
+      "specDeployTopic": "studio.spec.deploy",
+      "riskScoreTopic": "risk.score",
+      "exitSignalTopic": "risk.exit",
+      "orderIntentRoute": "/orders/intent",
+      "exitSignalRoute": "/orders/exit",
+      "marketDataTopicPrefix": "md",
+      "marketDataCacheKeyPrefix": "md",
+      "barsTopicTemplate": "md.bar.{symbol}.{timeframe}",
+      "tickerTopicTemplate": "md.ticker.{symbol}",
+      "latestPriceTopicTemplate": "md.latest_price.{symbol}",
+      "domTopicTemplate": "md.dom.{symbol}",
+      "barsCacheKeyTemplate": "md:bars:{symbol}:{timeframe}",
+      "tickerCacheKeyTemplate": "md:ticker:{symbol}",
+      "latestPriceCacheKeyTemplate": "md:latest_price:{symbol}",
+      "domCacheKeyTemplate": "md:dom:{symbol}"
+    },
+    "specHash": "46cbed4f73d5ccdfc6cfe01170ed7782fe8f7796644be3c7051c2c2b3fc07d60"
+  },
+  "compiledSpec": {},
+  "uiLayout": {},
+  "compileDiagnostics": {},
+  "simulationSummary": {},
+  "runtimeBaseline": null,
+  "releaseMetadata": {
+    "bundleVersion": "1.0",
+    "schemaVersion": "spec.v2",
+    "packageKey": "report-parity-fixture",
+    "versionLabel": "v1",
+    "specHash": "46cbed4f73d5ccdfc6cfe01170ed7782fe8f7796644be3c7051c2c2b3fc07d60",
+    "compilerVersion": "fixture",
+    "exportedAt": "2026-10-15T00:00:00Z",
+    "exportedBy": "offline-test",
+    "signature": null,
+    "releaseNotes": null
+  },
+  "compatibilityReports": []
+}

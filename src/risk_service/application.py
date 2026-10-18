@@ -368,7 +368,10 @@ def create_app(
     baseline_env = load_risk_example_defaults()
     env_map: dict[str, str] = dict(baseline_env)
     env_map.update(os.environ)
-    audit_reporter = build_audit_reporter_from_env(env_map, service="risk")
+    audit_reporter = build_audit_reporter_from_env(
+        env_map, service="risk",
+        discovery_provider=lambda: getattr(app.state, "service_discovery", None),
+    )
 
     if settings is None:
         settings = load_risk_service_settings(env_map)

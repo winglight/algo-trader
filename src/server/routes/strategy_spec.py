@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from src.server.discovery import ServiceDiscoveryError
 from src.server.license import require_runtime_entitlement, require_service_license
 from src.server.routes.cloud_gateway import cloud_context_headers_from_request
-from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
+from ati_shared_sdk.common.http_security import AuthenticatedUser, create_access_token, get_current_user
 
 router = APIRouter(tags=["strategy-spec"])
 compat_router = APIRouter(prefix="/api", tags=["strategy-spec"], include_in_schema=False)
@@ -101,7 +101,7 @@ async def _resolve_service_url(request: Request) -> tuple[str | None, float, str
 
 
 def _filter_headers(headers: Mapping[str, str]) -> dict[str, str]:
-    allowed = {"content-type", "accept", "x-request-id"}
+    allowed = {"authorization", "content-type", "accept", "x-request-id", "idempotency-key", "if-match"}
     return {key: value for key, value in headers.items() if key.lower() in allowed}
 
 
@@ -155,7 +155,8 @@ def _requires_local_admin(method: str, normalized_path: str) -> bool:
     if method.upper() not in {"POST", "PUT", "PATCH", "DELETE"}:
         return False
     return (
-        path.startswith("deployments")
+        path.startswith("reports/v2/combinations")
+        or path.startswith("deployments")
         or path == "cloud/workflows/import"
         or (path.startswith("packages/") and path.endswith("/install-update"))
     )
@@ -177,7 +178,9 @@ async def _proxy_request(
             detail="admin role required",
         )
     if (
-        normalized_path.startswith("runtime/reports")
+        normalized_provider_path.startswith("reports/v2")
+        or normalized_provider_path.startswith("runtime/report-catalog")
+        or normalized_path.startswith("runtime/reports")
         or normalized_path.startswith("runtime/evaluation/reports")
         or normalized_path.startswith("spec/runtime/reports")
         or normalized_path.startswith("spec/runtime/evaluation/reports")
@@ -194,6 +197,18 @@ async def _proxy_request(
     payload = await request.body()
     timeout = _request_timeout(request, upstream_path, timeout, payload)
     headers = _filter_headers(request.headers)
+    browser_claims = getattr(request.state, "browser_access_claims", None)
+    if browser_claims:
+        # Browser credentials are audience-separated. Exchange only after gateway
+        # family validation, on the existing trusted service route, for 60s maximum.
+        headers = {key: value for key, value in headers.items() if key.lower() != "authorization"}
+        remaining = min(60, int(browser_claims["exp"]) - int(time_module.time()))
+        if remaining <= 0:
+            raise HTTPException(status_code=401, detail="Token expired")
+        headers["Authorization"] = "Bearer " + create_access_token(
+            browser_claims["sub"], secret=request.app.state.settings.jwt_secret,
+            expire_minutes=remaining / 60, roles=browser_claims["roles"],
+        )
     headers.update(cloud_context_headers_from_request(request))
     cache_key = (upstream_path, str(request.query_params))
     if request.method.upper() == "GET" and upstream_path == "/spec/packages":

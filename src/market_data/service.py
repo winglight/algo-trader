@@ -26,6 +26,9 @@ from algo_trader_broker_sdk.errors import is_transport_failure
 from ati_shared_sdk.common.broker.instrument_query import BrokerContract as Contract, contract_descriptor
 from ati_shared_sdk.common.broker.instrument_factory import BrokerContractFactory
 
+from ati_shared_sdk.common.market_history_bounds import (
+    intraday_history_request_bounds, historical_bar_is_complete,
+)
 from ati_shared_sdk.common.runtime_control import invoke_runtime_action
 from ati_shared_sdk.common.broker import (
     BrokerCapabilityError,
@@ -2002,6 +2005,7 @@ class _SubscriptionHandle:
                         symbol=self.config.symbol,
                         exchange=self.config.exchange,
                         sec_type=self.config.sec_type,
+                        extended_hours=not self.config.resolved_bar_use_rth(self.service.settings),
                     )
                     if paused:
                         LOGGER.info(
@@ -4494,6 +4498,7 @@ class MarketDataService:
                     symbol=getattr(handle.config, "symbol", None),
                     exchange=getattr(handle.config, "exchange", None),
                     sec_type=getattr(handle.config, "sec_type", None),
+                    extended_hours=(stream == "bars" and not handle.config.resolved_bar_use_rth(self.settings)),
                 )
                 if paused:
                     continue
@@ -4629,6 +4634,16 @@ class MarketDataService:
         existing_target = self._bar_close_confirmation_targets.get(subscription_id)
         existing_task = self._bar_close_confirmation_tasks.get(subscription_id)
         if (
+            existing_target is not None
+            and existing_target <= now
+            and existing_task is not None
+            and not existing_task.done()
+        ):
+            # A close push commonly arrives during the confirmation guard.
+            # Preserve the due fetch; later native pushes may request another
+            # boundary. Completing this read never rearms a polling clock.
+            return
+        if (
             existing_target == target_close
             and existing_task is not None
             and not existing_task.done()
@@ -4680,6 +4695,45 @@ class MarketDataService:
             name=f"market-bar-close-confirm-{subscription_id}",
         )
 
+    async def _reconcile_closed_bar_history(
+        self,
+        handle: _SubscriptionHandle,
+        fetched: Iterable[HistoricalBar],
+        target_close: datetime,
+    ) -> None:
+        """Refresh recent closed bars when IB settles their final trades late."""
+        timeframe = handle.config.resolved_bar_timeframe(self.settings)
+        interval = _timeframe_interval(timeframe)
+        request_start = target_close - max(interval * 3, timedelta(minutes=30))
+        records: list[dict[str, Any]] = []
+        for candidate in fetched:
+            record = _bar_to_dict(candidate)
+            stamp = _parse_iso_timestamp(record.get("timestamp"))
+            if stamp is None or not historical_bar_is_complete(
+                stamp, interval, request_start=request_start, request_end=target_close,
+            ):
+                continue
+            normalised, context = self._normalise_bar_values(handle.config, record)
+            payload = self._serialize_bar_update(handle, normalised, context=context)
+            records.append(dict(payload["bar"]))
+        if not records:
+            return
+        by_timestamp = {row["timestamp"]: row for row in records}
+        async with self._state_lock:
+            history = self._historical_bars.get(handle.config.subscription_id)
+            if history is not None:
+                for index, previous in enumerate(history):
+                    if previous.get("timestamp") in by_timestamp:
+                        history[index] = dict(by_timestamp[previous["timestamp"]])
+        # The owner history is authoritative for SPEC and for subscription
+        # bootstrap. Revisions do not move the live watermark or replay old
+        # bars through the streaming handler out of order.
+        manager = getattr(self, "_history_cache_manager", None)
+        if manager is not None and not await self._broker_adapter_is_simulated():
+            await manager.append_bars(
+                symbol=handle.config.symbol, timeframe=timeframe, bars=records,
+            )
+
     async def _confirm_closed_bar_after_close(
         self,
         handle: _SubscriptionHandle,
@@ -4692,6 +4746,7 @@ class MarketDataService:
             symbol=handle.config.symbol,
             exchange=handle.config.exchange,
             sec_type=handle.config.sec_type,
+            extended_hours=not handle.config.resolved_bar_use_rth(self.settings),
         )
         if paused:
             return
@@ -4713,7 +4768,9 @@ class MarketDataService:
                     client.get_historical_data(
                         contract,
                         end_datetime=target_close,
-                        duration=_live_bar_stream_duration(timeframe),
+                        duration=_duration_from_bounds(
+                            target_close - max(_timeframe_interval(timeframe) * 3, timedelta(minutes=30)), target_close,
+                        ),
                         bar_size=handle.config.resolved_bar_size(self.settings),
                         what_to_show=handle.config.resolved_bar_what_to_show(
                             self.settings
@@ -4722,6 +4779,7 @@ class MarketDataService:
                     ),
                     timeout=min(self._bootstrap_history_timeout_seconds(), 3.0),
                 )
+        await self._reconcile_closed_bar_history(handle, fetched, target_close)
         matched: HistoricalBar | None = None
         matched_timestamp: str | None = None
         for candidate in reversed(fetched):
@@ -4750,8 +4808,10 @@ class MarketDataService:
             )
             return
         watermark = self._bar_watermarks.get(subscription_id)
-        if watermark is not None and matched_timestamp <= watermark:
+        if watermark is not None and matched_timestamp < watermark:
             return
+        # An already emitted timestamp may still contain an incomplete final
+        # stream update. Reconcile that same bar from the precise close fetch.
         await self._handle_bar_update(handle, matched, delivery_kind="READ")
         LOGGER.info(
             "Closed bar confirmed from precise historical fetch",
@@ -4993,7 +5053,7 @@ class MarketDataService:
                             fetched = await asyncio.wait_for(
                                 client.get_historical_data(
                                     contract,
-                                    end_datetime="",
+                                    end_datetime=end_time,
                                     duration=handle.config.resolved_bar_duration(self.settings),
                                     bar_size=handle.config.resolved_bar_size(self.settings),
                                     what_to_show=handle.config.resolved_bar_what_to_show(self.settings),
@@ -5045,6 +5105,16 @@ class MarketDataService:
                         new_bars.append(record)
 
         combined_bars = _merge_bar_history(local_bars, new_bars)
+        interval = _timeframe_interval(timeframe)
+        if interval < timedelta(days=1):
+            combined_bars = [
+                row for row in combined_bars
+                if row.get("is_closed") is not False
+                and (stamp := _parse_iso_timestamp(row.get("timestamp"))) is not None
+                and historical_bar_is_complete(
+                    stamp, interval, request_start=stamp, request_end=end_time,
+                )
+            ]
         normalization_context = self._normalization_context(handle.config)
         normalised_combined: list[dict[str, Any]] = []
         for record in combined_bars:
@@ -6352,8 +6422,20 @@ class MarketDataService:
             async def _fetch_range(
                 range_start: datetime, range_end: datetime
             ) -> list[Any]:
-                duration = _duration_from_bounds(range_start, range_end)
-                end_stamp = _format_broker_timestamp(range_end, tz=timezone)
+                # Chunk ranges describe inclusive bar-open timestamps. IB
+                # cuts its final bar at end_datetime, even for old history.
+                # Read an extra interval so internal chunk tails can close,
+                # and overlap the preceding interval for unaligned bounds.
+                intraday = interval_td < timedelta(days=1)
+                request_start, request_end = (
+                    intraday_history_request_bounds(
+                        range_start, range_end, interval_td, overall_end=end_utc,
+                    ) if intraday else (range_start, range_end)
+                )
+                if intraday and request_end <= request_start:
+                    return []
+                duration = _duration_from_bounds(request_start, request_end)
+                end_stamp = _format_broker_timestamp(request_end, tz=timezone)
                 try:
                     async with self._claim_live_request(
                         stream="historical_bars",
@@ -6379,6 +6461,19 @@ class MarketDataService:
                                 "contract": _contract_debug_snapshot(contract),
                             },
                         )
+                    if intraday:
+                        # Never persist a request-truncated bar as a complete
+                        # historical bar. A later wall clock cannot make the
+                        # missing trades reappear in that cached record.
+                        return [
+                            bar for bar in chunk_bars or []
+                            if (stamp := _ensure_datetime(getattr(bar, "time", None))) is not None
+                            and stamp <= range_end
+                            and historical_bar_is_complete(
+                                stamp, interval_td,
+                                request_start=request_start, request_end=request_end,
+                            )
+                        ]
                     return list(chunk_bars or [])
                 except Exception as exc:
                     if _is_historical_pacing_violation(exc):
@@ -8048,11 +8143,18 @@ class MarketDataService:
         symbol: str | None,
         exchange: str | None,
         sec_type: str | None,
+        extended_hours: bool = False,
     ) -> tuple[bool, float]:
         now = datetime.now(UTC)
-        if is_market_open(now, symbol=symbol, exchange=exchange, sec_type=sec_type):
+        if is_market_open(
+            now, symbol=symbol, exchange=exchange, sec_type=sec_type,
+            extended_hours=extended_hours,
+        ):
             return False, 0.0
-        next_open = next_market_open(now, symbol=symbol, exchange=exchange, sec_type=sec_type)
+        next_open = next_market_open(
+            now, symbol=symbol, exchange=exchange, sec_type=sec_type,
+            extended_hours=extended_hours,
+        )
         pause_seconds = max(5.0, (next_open - now).total_seconds())
         return True, pause_seconds
 
@@ -8351,6 +8453,7 @@ class MarketDataService:
                     symbol=getattr(handle.config, "symbol", None),
                     exchange=getattr(handle.config, "exchange", None),
                     sec_type=getattr(handle.config, "sec_type", None),
+                    extended_hours=(stream == "bars" and not handle.config.resolved_bar_use_rth(self.settings)),
                 )
                 if paused:
                     continue
@@ -9596,6 +9699,7 @@ class MarketDataService:
             symbol=getattr(handle.config, "symbol", None),
             exchange=getattr(handle.config, "exchange", None),
             sec_type=getattr(handle.config, "sec_type", None),
+            extended_hours=(stream == "bars" and not handle.config.resolved_bar_use_rth(self.settings)),
         )
         if paused:
             if self._should_log_stream_event(

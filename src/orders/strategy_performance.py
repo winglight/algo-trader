@@ -133,125 +133,18 @@ class OrdersStrategyPerformanceRepository:
         *,
         start: datetime | None = None,
     ) -> FillQueryResult:
-        where_sql, params = await self._build_period_filters(
-            start=start,
-            end=None,
-            filled_only=True,
-        )
-        sql = "SELECT * FROM orders"
-        if where_sql:
-            sql += f" WHERE {where_sql}"
-        sql += f" {self._ORDER_SORT_ASC}"
-        rows = await self._orders.fetch_all(sql, params)
-        target_owner = _normalise_strategy(strategy_id)
-        fills: list[FillEvent] = []
-        last_fill: datetime | None = None
-        for row in rows:
-            record = OrderRecord.from_row(row)
-            timestamp = (
-                record.executed_at
-                or record.order_timestamp
-                or _parse_timestamp(row.get("executed_at"))
-                or _parse_timestamp(row.get("created_at"))
-            )
-            timestamp = _ensure_timezone(timestamp)
-            if timestamp is None:
-                continue
-            quantity = _coerce_float(record.filled_quantity or record.quantity or 0.0)
-            if quantity in (None, 0.0):
-                continue
-            side = record.side.value if record.side is not None else (record.action or "")
-            side_value = str(side or "").upper() or "BUY"
-            owner_identifier = (
-                _normalise_identifier(record.metrics_owner_id)
-                or _normalise_identifier(record.strategy)
-            )
-            price = (
-                record.fill_price
-                or record.avg_fill_price
-                or record.limit_price
-                or record.price
-                or 0.0
-            )
-            pnl = (
-                record.realized_pnl
-                if record.realized_pnl is not None
-                else record.pnl
-                if record.pnl is not None
-                else 0.0
-            )
-            metadata: dict[str, Any] = {
-                "order_id": record.id,
-                "symbol": record.symbol,
-                "quantity": record.quantity,
-                "filled_quantity": record.filled_quantity,
-                "commission": record.commission,
-                "order_source": record.order_source.value if record.order_source else None,
-            }
-            if record.metrics_owner_id is not None:
-                metadata["metrics_owner_id"] = record.metrics_owner_id
-            entry_strategy_ids = list(record.entry_strategy_ids or [])
-            if not entry_strategy_ids:
-                entry_strategy_ids = _normalise_string_list(row.get("entry_strategy_ids"))
-            if entry_strategy_ids:
-                metadata["attributed_owners"] = list(entry_strategy_ids)
-            entry_strategy_names = list(record.entry_strategy_names or [])
-            if not entry_strategy_names:
-                entry_strategy_names = _normalise_string_list(row.get("entry_strategy_names"))
-            if entry_strategy_names:
-                metadata["attributed_strategy_names"] = list(entry_strategy_names)
-            raw_payload = row.get("raw_payload")
-            payload = _load_json(raw_payload)
-            if payload:
-                metadata["raw_payload"] = payload
-            clean_metadata = {key: value for key, value in metadata.items() if value is not None}
-            if owner_identifier == target_owner:
-                fills.append(
-                    FillEvent(
-                        strategy_id=strategy_id,
-                        timestamp=timestamp,
-                        quantity=abs(float(quantity)),
-                        price=float(price or 0.0),
-                        side=side_value,
-                        pnl=float(pnl or 0.0),
-                        order_id=str(record.id) if record.id is not None else None,
-                        metadata=clean_metadata or None,
-                        strategy_name=record.strategy_name,
-                    )
-                )
-            elif record.realized_pnl is not None and target_owner in entry_strategy_ids:
-                owner_count = max(1, len(entry_strategy_ids))
-                synthetic_metadata = dict(clean_metadata)
-                synthetic_metadata["attribution_mode"] = "persisted_entry_allocation"
-                strategy_name = None
-                if entry_strategy_names and len(entry_strategy_names) == len(entry_strategy_ids):
-                    try:
-                        strategy_name = entry_strategy_names[entry_strategy_ids.index(target_owner)]
-                    except ValueError:
-                        strategy_name = None
-                fills.append(
-                    FillEvent(
-                        strategy_id=strategy_id,
-                        timestamp=timestamp,
-                        quantity=abs(float(quantity)) / owner_count,
-                        price=float(price or 0.0),
-                        side=side_value,
-                        pnl=float(pnl or 0.0) / owner_count,
-                        order_id=str(record.id) if record.id is not None else None,
-                        metadata=synthetic_metadata,
-                        strategy_name=strategy_name,
-                    )
-                )
-            last_fill = _ensure_timezone(last_fill)
-            if last_fill is None or timestamp > last_fill:
-                last_fill = timestamp
-        LOGGER.info(
-            "Fetched %d fills for strategy=%s (start=%s)",
-            len(fills),
-            strategy_id,
-            start.isoformat() if start else None,
-        )
-        return FillQueryResult(fills=fills, last_fill_at=last_fill)
+        from src.orders.performance_service import PerformanceService
+        snapshot = await PerformanceService(self._orders).query(start=start, owners={_normalise_strategy(strategy_id)})
+        if snapshot["quality"]["status"] != "COMPLETE":
+            raise ValueError("PERFORMANCE_INCOMPLETE")
+        fills = [FillEvent(strategy_id=strategy_id, timestamp=e["at"], quantity=float(e["qty"]),
+                           price=float(e["price"]), side=e["side"], pnl=float(e["net"]),
+                           order_id=e["orderId"], strategy_name=e["name"],
+                           metadata={"symbol": e["symbol"], "commission": float(e["fee"]),
+                                     "gross_realized_pnl": float(e["gross"]), "pnl_basis": "NET_REALIZED",
+                                     "entry_fill_id": e["entryId"], "calculation_version": snapshot["calculationVersion"]})
+                 for e in snapshot["events"]]
+        return FillQueryResult(fills=fills, last_fill_at=max((e["at"] for e in snapshot["events"]), default=None))
 
     async def _build_period_filters(
         self,

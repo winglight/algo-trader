@@ -285,7 +285,10 @@ def create_app(
     baseline_env = load_account_example_defaults()
     env_map: dict[str, str] = dict(baseline_env)
     env_map.update(os.environ)
-    audit_reporter = build_audit_reporter_from_env(env_map, service="account")
+    audit_reporter = build_audit_reporter_from_env(
+        env_map, service="account",
+        discovery_provider=lambda: getattr(app.state, "service_discovery", None),
+    )
 
     if settings is None:
         settings = load_account_settings(env_map)

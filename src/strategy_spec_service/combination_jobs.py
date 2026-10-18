@@ -1,0 +1,543 @@
+"""Durable, fenced combination report jobs; no broker or order writes.
+
+Only a completely verified day can replace an active report revision. A lease
+belongs to one database job; cancelling/expiring/reclaiming it fences old work.
+The application supplies the historical runner and immutable input manifests.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from decimal import Decimal
+import hashlib
+import json
+import logging
+from typing import Any, Mapping
+from uuid import uuid4
+
+from ati_shared_sdk.database import BaseRepository
+
+_UNSET_HEAD = object()
+
+COMPLETE_STATES = frozenset({"COMPLETE", "COMPLETE_NO_SELECTION", "COMPLETE_NO_TRADES"})
+
+
+def canonical(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                      allow_nan=False)
+
+
+def input_digest(value: Mapping[str, Any]) -> str:
+    return hashlib.sha256(canonical(value).encode()).hexdigest()
+
+
+def utc_sql(value: datetime) -> str:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("REPORT_CLOCK_INVALID")
+    return value.astimezone(timezone.utc).replace(tzinfo=None).isoformat(sep=" ", timespec="microseconds")
+
+
+class LostReportLease(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class ReportDayResult:
+    state: str
+    net_pnl: Decimal
+    trade_count: int
+    evidence: Mapping[str, Any]
+    gross_pnl: Decimal | None = None
+    fees: Decimal | None = None
+    price_view: str | None = None
+
+    def __post_init__(self):
+        if self.state not in COMPLETE_STATES:
+            raise ValueError("REPORT_DAY_INCOMPLETE")
+        if not isinstance(self.net_pnl, Decimal) or not self.net_pnl.is_finite():
+            raise ValueError("REPORT_PNL_INVALID")
+        if (not isinstance(self.gross_pnl, Decimal) or not self.gross_pnl.is_finite()
+                or not isinstance(self.fees, Decimal) or not self.fees.is_finite() or self.fees < 0):
+            raise ValueError("REPORT_GROSS_FEE_EVIDENCE_MISSING")
+        if abs(self.gross_pnl - self.fees - self.net_pnl) > Decimal("0.000001"):
+            raise ValueError("REPORT_ACCOUNTING_MISMATCH")
+        if self.price_view not in {None, "provider-unspecified"}:
+            raise ValueError("REPORT_PRICE_VIEW_UNSUPPORTED")
+        if type(self.trade_count) is not int or self.trade_count < 0:
+            raise ValueError("REPORT_TRADE_COUNT_INVALID")
+        if self.state in {"COMPLETE_NO_SELECTION", "COMPLETE_NO_TRADES"} and (self.net_pnl != 0 or self.trade_count):
+            raise ValueError("REPORT_ZERO_RESULT_INVALID")
+        if not self.evidence.get("inputHash") or not self.evidence.get("engineDigest"):
+            raise ValueError("REPORT_RESULT_PROVENANCE_MISSING")
+        # Freeze a JSON deep copy; caller mutation cannot change a committed result.
+        object.__setattr__(self, "evidence", json.loads(canonical(self.evidence)))
+
+
+class CombinationJobRepository(BaseRepository):
+    def __init__(self, session_factory, *, on_updated=None):
+        super().__init__(session_factory)
+        self.on_updated = on_updated
+
+    async def _notify(self, combo_id):
+        if self.on_updated is not None:
+            try:
+                await self.on_updated(combo_id, "combination")
+            except Exception:
+                # Publication follows the commit. A notification outage must
+                # neither rollback results nor turn a completed job into failure.
+                logging.getLogger(__name__).exception("Report change notification failed")
+
+    async def set_auto_update(self, combo_id: str, enabled: bool, expected_revision: int) -> None:
+        """Pause new scheduling; already submitted work keeps its lease (design §3)."""
+        async with self.session_factory() as session:
+            combo = (await session.execute(
+                "SELECT revision FROM report_combinations WHERE combo_id=? AND local_scope='local' FOR UPDATE",
+                (combo_id,),
+            )).mappings().first()
+            if combo is None:
+                raise KeyError("Combination not found")
+            if combo["revision"] != expected_revision:
+                raise ValueError("OPERATION_CONFLICT")
+            await session.execute("""
+                UPDATE report_combinations SET auto_update=?,revision=revision+1,updated_at=UTC_TIMESTAMP(6)
+                WHERE combo_id=? AND local_scope='local'
+            """, (enabled, combo_id))
+        await self._notify(combo_id)
+
+    async def current_inputs(self, combo_id: str) -> dict[str, dict[str, Any]]:
+        rows = await self.fetch_all("""
+            SELECT j.* FROM report_combination_job_heads h
+            JOIN report_combination_jobs j ON j.job_id=h.desired_job_id WHERE h.combo_id=?
+        """, (combo_id,))
+        return {str(row["session_date"]): dict(row) for row in rows}
+
+    async def request_result(self, combo_id: str, request_id: str):
+        return await self.fetch_one(
+            "SELECT * FROM report_combination_jobs WHERE combo_id=? AND request_id=?", (combo_id, request_id),
+        )
+
+    async def ensure_schema(self):
+        await self.execute("""
+            CREATE TABLE IF NOT EXISTS report_combination_jobs (
+                job_id VARCHAR(64) PRIMARY KEY, combo_id VARCHAR(64) NOT NULL,
+                session_date DATE NOT NULL, snapshot_hash VARCHAR(64) NOT NULL,
+                input_hash VARCHAR(64) NOT NULL, input_json LONGTEXT NOT NULL,
+                generation BIGINT NOT NULL,
+                request_id VARCHAR(64) NULL,
+                state VARCHAR(40) NOT NULL, attempt INT NOT NULL DEFAULT 0,
+                lease_token VARCHAR(64) NULL, lease_until DATETIME(6) NULL,
+                next_retry_at DATETIME(6) NULL, reason VARCHAR(191) NULL,
+                created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                UNIQUE KEY uq_report_day_generation(combo_id, session_date, generation),
+                UNIQUE KEY uq_report_manual_request(combo_id,request_id),
+                KEY ix_report_jobs_due(state, next_retry_at, lease_until)
+            )
+        """)
+        await self.execute("""
+            CREATE TABLE IF NOT EXISTS report_combination_job_heads (
+                combo_id VARCHAR(64) NOT NULL, session_date DATE NOT NULL,
+                desired_job_id VARCHAR(64) NOT NULL, generation BIGINT NOT NULL,
+                PRIMARY KEY(combo_id,session_date)
+            )
+        """)
+        await self.execute("""
+            CREATE TABLE IF NOT EXISTS report_combination_day_results (
+                job_id VARCHAR(64) PRIMARY KEY, combo_id VARCHAR(64) NOT NULL,
+                session_date DATE NOT NULL, revision BIGINT NOT NULL,
+                input_hash VARCHAR(64) NOT NULL, state VARCHAR(40) NOT NULL,
+                net_pnl DECIMAL(28,10) NOT NULL, trade_count INT NOT NULL,
+                gross_pnl DECIMAL(28,10) NOT NULL, fees DECIMAL(28,10) NOT NULL,
+                price_view VARCHAR(64) NULL,
+                evidence_json LONGTEXT NOT NULL,
+                created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                UNIQUE KEY uq_report_day_revision(combo_id, session_date, revision)
+            )
+        """)
+
+    async def enqueue(self, *, combo_id: str, session_date: date, snapshot_hash: str,
+                      manifest: Mapping[str, Any], continuation_job: Mapping[str, Any] | None = None,
+                      expected_head_job_id: Any = _UNSET_HEAD,
+                      manual_request_id: str | None = None, expected_revision: int | None = None) -> dict[str, Any]:
+        digest = input_digest(manifest)
+        identity = f"rjob-{uuid4().hex}"
+        async with self.session_factory() as session:
+            combo = (await session.execute(
+                "SELECT snapshot_hash,auto_update,revision FROM report_combinations WHERE combo_id=? AND local_scope='local' FOR UPDATE",
+                (combo_id,),
+            )).mappings().first()
+            if combo is None:
+                raise KeyError("Combination not found")
+            if combo["snapshot_hash"] != snapshot_hash:
+                raise ValueError("REPORT_SNAPSHOT_CHANGED")
+            if manual_request_id is not None:
+                if (not 16 <= len(manual_request_id) <= 64
+                        or any(not (char.isalnum() or char == '-') for char in manual_request_id)
+                        or expected_revision is None):
+                    raise ValueError("REPORT_REPLAN_REQUEST_INVALID")
+                prior = (await session.execute(
+                    "SELECT * FROM report_combination_jobs WHERE combo_id=? AND request_id=?",
+                    (combo_id, manual_request_id),
+                )).mappings().first()
+                if prior:
+                    if str(prior["session_date"]) != session_date.isoformat():
+                        raise ValueError("REPORT_REPLAN_REQUEST_CONFLICT")
+                    return {**dict(prior), "reused": True}
+                if combo["revision"] != expected_revision:
+                    raise ValueError("OPERATION_CONFLICT")
+                target = (await session.execute(
+                    "SELECT combo_id FROM report_combination_days WHERE combo_id=? AND session_date=?",
+                    (combo_id, session_date.isoformat()),
+                )).mappings().first()
+                if target is None:
+                    raise KeyError("Report target day not found")
+            if not combo["auto_update"] and continuation_job is None and manual_request_id is None:
+                raise ValueError("REPORT_AUTO_UPDATE_DISABLED")
+            await session.execute("""
+                INSERT INTO report_combination_days(combo_id, session_date, state)
+                VALUES (?, ?, 'QUEUED') ON DUPLICATE KEY UPDATE combo_id=combo_id
+            """, (combo_id, session_date.isoformat()))
+            await session.execute(
+                "SELECT combo_id FROM report_combination_days WHERE combo_id=? AND session_date=? FOR UPDATE",
+                (combo_id, session_date.isoformat()),
+            )
+            head = (await session.execute(
+                "SELECT * FROM report_combination_job_heads WHERE combo_id=? AND session_date=? FOR UPDATE",
+                (combo_id, session_date.isoformat()),
+            )).mappings().first()
+            if continuation_job is not None:
+                continuing = (await session.execute("""
+                    SELECT job_id FROM report_combination_jobs WHERE job_id=? AND combo_id=? AND session_date=?
+                        AND state='RUNNING' AND lease_token=? AND lease_until>UTC_TIMESTAMP(6) FOR UPDATE
+                """, (continuation_job["job_id"], combo_id, session_date.isoformat(),
+                      continuation_job["lease_token"]))).mappings().first()
+                if continuing is None or head is None or head["desired_job_id"] != continuation_job["job_id"]:
+                    raise LostReportLease("REPORT_CONTINUATION_LEASE_LOST")
+            generation = int(head["generation"]) + 1 if head else 1
+            if head:
+                existing = (await session.execute(
+                    "SELECT * FROM report_combination_jobs WHERE job_id=?",
+                    (head["desired_job_id"],),
+                )).mappings().first()
+                if existing and existing["input_hash"] == digest and existing["state"] != "CANCELLED":
+                    return {**dict(existing), "reused": True}
+            if (expected_head_job_id is not _UNSET_HEAD
+                    and expected_head_job_id != (head["desired_job_id"] if head else None)):
+                raise LostReportLease("REPORT_PLAN_CHANGED")
+            # Supersede obsolete input, including a running lease. Old results
+            # remain in the immutable revision table but stop contributing to
+            # trusted metrics until the corrected complete input is published.
+            await session.execute("""
+                UPDATE report_combination_jobs SET state='SUPERSEDED', lease_token=NULL,
+                    lease_until=NULL, updated_at=UTC_TIMESTAMP(6)
+                WHERE combo_id=? AND session_date=? AND state IN ('QUEUED','RUNNING','WAITING_DATA')
+            """, (combo_id, session_date.isoformat()))
+            await session.execute("""
+                INSERT INTO report_combination_jobs(job_id,combo_id,session_date,snapshot_hash,
+                    input_hash,input_json,generation,request_id,state) VALUES (?,?,?,?,?,?,?,?,'QUEUED')
+            """, (identity, combo_id, session_date.isoformat(), snapshot_hash, digest, canonical(manifest), generation,
+                  manual_request_id))
+            if head:
+                await session.execute("""
+                    UPDATE report_combination_job_heads SET desired_job_id=?,generation=?
+                    WHERE combo_id=? AND session_date=?
+                """, (identity, generation, combo_id, session_date.isoformat()))
+            else:
+                await session.execute("""
+                    INSERT INTO report_combination_job_heads(combo_id,session_date,desired_job_id,generation)
+                    VALUES (?,?,?,?)
+                """, (combo_id, session_date.isoformat(), identity, generation))
+            await session.execute("""
+                UPDATE report_combination_days SET state='QUEUED',reason='REPORT_NEW_INPUT'
+                WHERE combo_id=? AND session_date=?
+            """, (combo_id, session_date.isoformat()))
+            await session.execute("""
+                UPDATE report_combinations SET revision=revision+1,updated_at=UTC_TIMESTAMP(6)
+                WHERE combo_id=? AND local_scope='local'
+            """, (combo_id,))
+        await self._notify(combo_id)
+        return {"job_id": identity, "combo_id": combo_id, "session_date": session_date,
+                "snapshot_hash": snapshot_hash, "input_hash": digest,
+                "input_json": canonical(manifest), "generation": generation,
+                "state": "QUEUED", "reused": False}
+
+    async def initial_history_result(self, combo_id: str, start_date: date, end_date: date):
+        rows = await self.fetch_all("""
+            SELECT j.* FROM report_combination_jobs j
+            JOIN report_combinations c ON c.combo_id=j.combo_id AND c.local_scope='local'
+            WHERE j.combo_id=? AND j.generation=1 ORDER BY j.session_date
+        """, (combo_id,))
+        initial = next((json.loads(row["input_json"]) for row in rows
+                        if json.loads(row["input_json"]).get("phase") == "INITIAL_HISTORY_REQUEST"), None)
+        if initial is None:
+            return None
+        bounds = {"startDate": start_date.isoformat(), "endDate": end_date.isoformat()}
+        if initial.get("historyRange") != bounds:
+            raise ValueError("REPORT_HISTORY_ALREADY_INITIALIZED")
+        current = await self.current_inputs(combo_id)
+        return {"comboId": combo_id, **bounds, "reused": True,
+                "jobs": [self._public_job(current[day]) for day in sorted(current)
+                         if bounds["startDate"] <= day <= bounds["endDate"]]}
+
+    async def enqueue_initial_history(self, *, combo_id: str, start_date: date, end_date: date,
+                                      snapshot_hash: str, manifests: list[Mapping[str, Any]],
+                                      expected_revision: int, request_id: str) -> dict[str, Any]:
+        """Atomically freeze the initial anchor and submit bounded jobs, even while paused.
+
+        This is deliberately separate from replan: it can only initialize an empty
+        combination. Existing history, runtime state origins and results never move.
+        Range metadata remains in immutable job inputs after worker continuation.
+        """
+        if (not 16 <= len(request_id) <= 64
+                or any(not (c.isascii() and (c.isalnum() or c == '-')) for c in request_id)):
+            raise ValueError("REPORT_BACKFILL_REQUEST_INVALID")
+        if not 0 <= (end_date - start_date).days < 366 or not manifests:
+            raise ValueError("REPORT_BACKFILL_RANGE_INVALID")
+        bounds = {"startDate": start_date.isoformat(), "endDate": end_date.isoformat()}
+        async with self.session_factory() as session:
+            combo = (await session.execute(
+                "SELECT * FROM report_combinations WHERE combo_id=? AND local_scope='local' FOR UPDATE",
+                (combo_id,),
+            )).mappings().first()
+            if combo is None:
+                raise KeyError("Combination not found")
+            if combo["snapshot_hash"] != snapshot_hash:
+                raise ValueError("REPORT_SNAPSHOT_CHANGED")
+            existing = (await session.execute(
+                "SELECT * FROM report_combination_jobs WHERE combo_id=? ORDER BY generation,session_date",
+                (combo_id,),
+            )).mappings().all()
+            initial = [row for row in existing
+                       if json.loads(row["input_json"]).get("phase") == "INITIAL_HISTORY_REQUEST"]
+            if initial:
+                frozen = json.loads(initial[0]["input_json"])
+                if frozen.get("historyRange") != bounds:
+                    raise ValueError("REPORT_HISTORY_ALREADY_INITIALIZED")
+                # A new browser intent for the same initial range is also harmless.
+                rows = (await session.execute("""
+                    SELECT j.* FROM report_combination_job_heads h
+                    JOIN report_combination_jobs j ON j.job_id=h.desired_job_id
+                    WHERE h.combo_id=? AND h.session_date>=? AND h.session_date<=?
+                    ORDER BY h.session_date
+                """, (combo_id, bounds["startDate"], bounds["endDate"]))).mappings().all()
+                return {"comboId": combo_id, **bounds, "reused": True,
+                        "jobs": [self._public_job(row) for row in rows]}
+            target = (await session.execute(
+                "SELECT combo_id FROM report_combination_days WHERE combo_id=? LIMIT 1", (combo_id,),
+            )).mappings().first()
+            if target is not None or combo["history_start"] is not None or existing:
+                raise ValueError("REPORT_HISTORY_ALREADY_INITIALIZED")
+            if combo["revision"] != expected_revision:
+                raise ValueError("OPERATION_CONFLICT")
+            jobs = []
+            for supplied in manifests:
+                manifest = {**supplied, "phase": "INITIAL_HISTORY_REQUEST", "historyRange": bounds,
+                            "requestId": request_id, "historyAnchorDate": bounds["startDate"]}
+                day = date.fromisoformat(manifest["sessionDate"])
+                if (not start_date <= day <= end_date or manifest.get("comboId") != combo_id
+                        or manifest.get("snapshotHash") != snapshot_hash):
+                    raise ValueError("REPORT_BACKFILL_RANGE_INVALID")
+                identity = f"rjob-{uuid4().hex}"
+                per_day_request = input_digest({"backfillRequest": request_id, "day": day.isoformat()})
+                await session.execute("""
+                    INSERT INTO report_combination_days(combo_id,session_date,state)
+                    VALUES (?,?,'QUEUED')
+                """, (combo_id, day.isoformat()))
+                await session.execute("""
+                    INSERT INTO report_combination_jobs(job_id,combo_id,session_date,snapshot_hash,
+                        input_hash,input_json,generation,request_id,state) VALUES (?,?,?,?,?,?,1,?,'QUEUED')
+                """, (identity, combo_id, day.isoformat(), snapshot_hash, input_digest(manifest),
+                      canonical(manifest), per_day_request))
+                await session.execute("""
+                    INSERT INTO report_combination_job_heads(combo_id,session_date,desired_job_id,generation)
+                    VALUES (?,?,?,1)
+                """, (combo_id, day.isoformat(), identity))
+                jobs.append({"jobId": identity, "sessionDate": day.isoformat(), "state": "QUEUED", "reason": None})
+            await session.execute("""
+                UPDATE report_combinations SET history_start=?,revision=revision+1,updated_at=UTC_TIMESTAMP(6)
+                WHERE combo_id=? AND local_scope='local'
+            """, (bounds["startDate"], combo_id))
+        await self._notify(combo_id)
+        return {"comboId": combo_id, **bounds, "reused": False, "jobs": jobs}
+
+    @staticmethod
+    def _public_job(row):
+        return {"jobId": row["job_id"], "sessionDate": str(row["session_date"]),
+                "state": row["state"], "reason": row.get("reason")}
+
+    async def claim(self, *, lease_seconds: int = 120) -> dict[str, Any] | None:
+        if not 10 <= lease_seconds <= 3600:
+            raise ValueError("REPORT_LEASE_INVALID")
+        # Read candidates without holding a transaction during input execution.
+        candidates = await self.fetch_all("""
+            SELECT job_id,combo_id,session_date FROM report_combination_jobs
+            WHERE (state='QUEUED' AND
+                   (next_retry_at IS NULL OR next_retry_at<=UTC_TIMESTAMP(6)))
+               OR (state='RUNNING' AND lease_until<=UTC_TIMESTAMP(6))
+            ORDER BY created_at,job_id LIMIT 20
+        """)
+        for candidate in candidates:
+            token = uuid4().hex
+            async with self.session_factory() as session:
+                await session.execute(
+                    "SELECT combo_id FROM report_combinations WHERE combo_id=? FOR UPDATE",
+                    (candidate["combo_id"],),
+                )
+                await session.execute(
+                    "SELECT combo_id FROM report_combination_days WHERE combo_id=? AND session_date=? FOR UPDATE",
+                    (candidate["combo_id"], candidate["session_date"]),
+                )
+                result = await session.execute("""
+                    UPDATE report_combination_jobs SET state='RUNNING',lease_token=?,
+                        lease_until=TIMESTAMPADD(SECOND,?,UTC_TIMESTAMP(6)),attempt=attempt+1,
+                        reason=NULL,updated_at=UTC_TIMESTAMP(6)
+                    WHERE job_id=? AND ((state='QUEUED' AND
+                          (next_retry_at IS NULL OR next_retry_at<=UTC_TIMESTAMP(6)))
+                          OR (state='RUNNING' AND lease_until<=UTC_TIMESTAMP(6)))
+                """, (token, lease_seconds, candidate["job_id"]))
+                if result.rowcount != 1:
+                    continue
+                job = (await session.execute(
+                    "SELECT * FROM report_combination_jobs WHERE job_id=?", (candidate["job_id"],),
+                )).mappings().first()
+                await session.execute("""
+                    UPDATE report_combination_days SET state='RUNNING',reason=NULL
+                    WHERE combo_id=? AND session_date=?
+                """, (candidate["combo_id"], candidate["session_date"]))
+                await session.execute("""
+                    UPDATE report_combinations SET revision=revision+1,updated_at=UTC_TIMESTAMP(6) WHERE combo_id=?
+                """, (candidate["combo_id"],))
+            await self._notify(candidate["combo_id"])
+            return dict(job)
+        return None
+
+    async def resume_waiting_inputs(self):
+        """A committed input change, never a retry clock, makes waiting work eligible."""
+        await self.execute("""
+            UPDATE report_combination_jobs
+            SET state='QUEUED',next_retry_at=NULL,updated_at=UTC_TIMESTAMP(6)
+            WHERE state='WAITING_DATA' AND job_id IN
+                (SELECT desired_job_id FROM report_combination_job_heads)
+        """)
+
+    async def next_lease_deadline(self, *, exclude=()):
+        placeholders = ','.join('?' for _ in exclude)
+        predicate = ' AND j.job_id NOT IN ('+placeholders+')' if exclude else ''
+        row = await self.fetch_one("""
+            SELECT MIN(j.lease_until) AS deadline FROM report_combination_jobs j
+            JOIN report_combination_job_heads h ON h.desired_job_id=j.job_id
+            WHERE j.state='RUNNING'"""+predicate, tuple(exclude))
+        value = row.get('deadline') if row else None
+        if isinstance(value, str):
+            value = datetime.fromisoformat(value)
+        return value.replace(tzinfo=timezone.utc) if value is not None and value.tzinfo is None else value
+
+    async def heartbeat(self, job_id: str, token: str, *, lease_seconds: int = 120) -> None:
+        result = await self.execute("""
+            UPDATE report_combination_jobs SET lease_until=TIMESTAMPADD(SECOND,?,UTC_TIMESTAMP(6)),
+                updated_at=UTC_TIMESTAMP(6)
+            WHERE job_id=? AND state='RUNNING' AND lease_token=? AND lease_until>UTC_TIMESTAMP(6)
+        """, (lease_seconds, job_id, token))
+        if result.rowcount != 1:
+            raise LostReportLease("REPORT_LEASE_LOST")
+
+    async def complete(self, job: Mapping[str, Any], result: ReportDayResult) -> None:
+        if result.evidence["inputHash"] != job["input_hash"]:
+            raise ValueError("REPORT_RESULT_INPUT_MISMATCH")
+        async with self.session_factory() as session:
+            # Same lock order as enqueue: combo, day, then job.
+            combo = (await session.execute(
+                "SELECT snapshot_hash,auto_update FROM report_combinations WHERE combo_id=? AND local_scope='local' FOR UPDATE",
+                (job["combo_id"],),
+            )).mappings().first()
+            if combo is None or combo["snapshot_hash"] != job["snapshot_hash"]:
+                raise ValueError("REPORT_SNAPSHOT_CHANGED")
+            day = (await session.execute(
+                "SELECT active_revision FROM report_combination_days WHERE combo_id=? AND session_date=? FOR UPDATE",
+                (job["combo_id"], job["session_date"]),
+            )).mappings().first()
+            updated = await session.execute("""
+                UPDATE report_combination_jobs SET state='COMPLETE',lease_token=NULL,
+                    lease_until=NULL,updated_at=UTC_TIMESTAMP(6)
+                WHERE job_id=? AND state='RUNNING' AND lease_token=? AND lease_until>UTC_TIMESTAMP(6)
+            """, (job["job_id"], job["lease_token"]))
+            if updated.rowcount != 1:
+                raise LostReportLease("REPORT_LEASE_LOST")
+            revision = int(day["active_revision"]) + 1
+            await session.execute("""
+                INSERT INTO report_combination_day_results(job_id,combo_id,session_date,revision,
+                    input_hash,state,net_pnl,trade_count,evidence_json,gross_pnl,fees,price_view) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+            """, (job["job_id"], job["combo_id"], job["session_date"], revision,
+                  job["input_hash"], result.state, str(result.net_pnl), result.trade_count,
+                  canonical(result.evidence), str(result.gross_pnl), str(result.fees), result.price_view))
+            await session.execute("""
+                UPDATE report_combination_days SET state=?,reason=NULL,net_pnl=?,trade_count=?,active_revision=?
+                WHERE combo_id=? AND session_date=?
+            """, (result.state, str(result.net_pnl), result.trade_count, revision,
+                  job["combo_id"], job["session_date"]))
+            await session.execute("""
+                UPDATE report_combinations SET revision=revision+1,updated_at=UTC_TIMESTAMP(6)
+                WHERE combo_id=? AND local_scope='local'
+            """, (job["combo_id"],))
+        await self._notify(job["combo_id"])
+
+    async def fail(self, job: Mapping[str, Any], *, reason: str, retryable: bool = True) -> None:
+        # Store bounded machine codes, never raw broker errors or credentials.
+        if not reason or len(reason) > 191 or any(not (c.isalnum() or c == '_') for c in reason):
+            reason = "REPORT_EXECUTION_FAILED"
+        delay = min(3600, 300 * 2 ** min(4, max(0, int(job.get("attempt", 1)) - 1)))
+        state = "WAITING_DATA" if retryable else "FAILED"
+        async with self.session_factory() as session:
+            await session.execute(
+                "SELECT combo_id FROM report_combinations WHERE combo_id=? FOR UPDATE",
+                (job["combo_id"],),
+            )
+            await session.execute(
+                "SELECT combo_id FROM report_combination_days WHERE combo_id=? AND session_date=? FOR UPDATE",
+                (job["combo_id"], job["session_date"]),
+            )
+            result = await session.execute("""
+                UPDATE report_combination_jobs SET state=?,reason=?,lease_token=NULL,lease_until=NULL,
+                    next_retry_at=TIMESTAMPADD(SECOND,?,UTC_TIMESTAMP(6)),updated_at=UTC_TIMESTAMP(6)
+                WHERE job_id=? AND state='RUNNING' AND lease_token=? AND lease_until>UTC_TIMESTAMP(6)
+            """, (state, reason, delay, job["job_id"], job["lease_token"]))
+            if result.rowcount != 1:
+                raise LostReportLease("REPORT_LEASE_LOST")
+            await session.execute("""
+                UPDATE report_combination_days SET state=?,reason=? WHERE combo_id=? AND session_date=?
+            """, (state, reason, job["combo_id"], job["session_date"]))
+            await session.execute("""
+                UPDATE report_combinations SET revision=revision+1,updated_at=UTC_TIMESTAMP(6) WHERE combo_id=?
+            """, (job["combo_id"],))
+        await self._notify(job["combo_id"])
+
+    async def cancel(self, job_id: str) -> bool:
+        job = await self.fetch_one("SELECT * FROM report_combination_jobs WHERE job_id=?", (job_id,))
+        if job is None:
+            return False
+        async with self.session_factory() as session:
+            await session.execute(
+                "SELECT combo_id FROM report_combinations WHERE combo_id=? FOR UPDATE",
+                (job["combo_id"],),
+            )
+            await session.execute(
+                "SELECT combo_id FROM report_combination_days WHERE combo_id=? AND session_date=? FOR UPDATE",
+                (job["combo_id"], job["session_date"]),
+            )
+            result = await session.execute("""
+                UPDATE report_combination_jobs SET state='CANCELLED',lease_token=NULL,
+                    lease_until=NULL,updated_at=UTC_TIMESTAMP(6)
+                WHERE job_id=? AND state IN ('QUEUED','RUNNING','WAITING_DATA')
+            """, (job_id,))
+            if result.rowcount != 1:
+                return False
+            await session.execute("""
+                UPDATE report_combination_days SET state='CANCELLED',reason='REPORT_CANCELLED'
+                WHERE combo_id=? AND session_date=?
+            """, (job["combo_id"], job["session_date"]))
+            await session.execute("""
+                UPDATE report_combinations SET revision=revision+1,updated_at=UTC_TIMESTAMP(6)
+                WHERE combo_id=? AND local_scope='local'
+            """, (job["combo_id"],))
+        await self._notify(job["combo_id"])
+        return True

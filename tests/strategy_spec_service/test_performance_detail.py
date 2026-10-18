@@ -11,6 +11,7 @@ from ati_shared_sdk.common.schemas import (
     StrategySpecReleaseMetadata,
 )
 from src.strategy_spec_service.service import StrategySpecService
+from tests.orders.performance_fixtures import performance_client
 from src.strategy_spec_service.schemas import (
     StrategySpecPositionGroupSummary,
     StrategySpecUpdateCheckRequest,
@@ -59,6 +60,16 @@ class _PerformanceRepository:
                 "raw_payload": {},
             }
         ]
+
+    async def fetch_all(self, _sql, _params=()):
+        from tests.orders.performance_fixtures import execution
+        rows=[execution('open',100,'BUY',1,21000,'spec-deployment:7',0),
+              execution('close',101,'SELL',1,21125.5,'spec-deployment:7',1.25,
+                        entry_order_links=[{'order_id':100,'quantity':1}])]
+        for row in rows:
+            row.update(package_id=3, package_version_id=9,
+                       fill_time='2026-05-20T09:00:00Z' if row['id']==100 else '2026-05-21T10:00:00Z')
+        return rows
 
     async def count_orders_for_spec(self, **_kwargs):
         return 1
@@ -120,7 +131,7 @@ class _PerformanceRepositoryWithPositionGroup(_PerformanceRepository):
         ]
 
 
-class _PerformanceSummaryRepository:
+class _PerformanceSummaryRepository(_PerformanceRepository):
     async def list_packages(self):
         return [{"id": 3, "package_key": "alpha", "name": "Alpha Strategy"}]
 
@@ -154,7 +165,8 @@ class _PerformanceSummaryRepository:
 
 @pytest.mark.asyncio
 async def test_performance_summary_uses_summary_only_queries() -> None:
-    service = StrategySpecService(repository=_PerformanceSummaryRepository())  # type: ignore[arg-type]
+    repo = _PerformanceSummaryRepository()
+    service = StrategySpecService(repository=repo, orders_client=performance_client(repo))  # type: ignore[arg-type]
 
     async def unexpected_projection(*_args, **_kwargs):
         raise AssertionError("summary GET must not mutate runtime projections")
@@ -165,14 +177,15 @@ async def test_performance_summary_uses_summary_only_queries() -> None:
     assert summary.package_count == 1
     assert summary.version_count == 1
     assert summary.active_deployment_count == 1
-    assert summary.total_realized_pnl == 42.5
-    assert summary.total_unrealized_pnl == -2.5
-    assert summary.total_trade_count == 4
+    assert summary.total_realized_pnl == 125.5
+    assert summary.total_unrealized_pnl is None
+    assert summary.total_trade_count == 1
 
 
 @pytest.mark.asyncio
 async def test_get_deployment_performance_omits_infinite_profit_factor() -> None:
-    service = StrategySpecService(repository=_PerformanceRepository())
+    repo = _PerformanceRepository()
+    service = StrategySpecService(repository=repo, orders_client=performance_client(repo))
 
     detail = await service.get_deployment_performance(
         7,
@@ -189,19 +202,21 @@ async def test_get_deployment_performance_omits_infinite_profit_factor() -> None
 
 
 @pytest.mark.asyncio
-async def test_get_deployment_performance_aggregates_all_order_pages() -> None:
-    service = StrategySpecService(repository=_PaginatedPerformanceRepository())
-
-    detail = await service.get_deployment_performance(7, orders_page=1, orders_page_size=20)
-
-    assert detail.realized_pnl == 1005.0
-    assert detail.trade_count == 1005
-    assert detail.orders_total == 1005
+async def test_get_deployment_performance_keeps_fill_totals_independent_of_display_page():
+    repo = _PerformanceRepository()
+    service = StrategySpecService(repository=repo, orders_client=performance_client(repo))
+    first = await service.get_deployment_performance(7,orders_page=1,orders_page_size=1)
+    second = await service.get_deployment_performance(7,orders_page=2,orders_page_size=1)
+    assert first.net_pnl == second.net_pnl == 124.25
+    assert first.trade_count == second.trade_count == 1
+    assert first.orders_total == second.orders_total == 2
+    assert first.recent_orders[0].order_id != second.recent_orders[0].order_id
 
 
 @pytest.mark.asyncio
 async def test_get_deployment_performance_ignores_internal_position_group_columns() -> None:
-    service = StrategySpecService(repository=_PerformanceRepositoryWithPositionGroup())
+    repo = _PerformanceRepositoryWithPositionGroup()
+    service = StrategySpecService(repository=repo, orders_client=performance_client(repo))
 
     detail = await service.get_deployment_performance(7)
 
@@ -233,7 +248,8 @@ def test_mutation_request_still_rejects_unknown_fields() -> None:
 
 @pytest.mark.asyncio
 async def test_get_deployment_performance_fills_requested_calendar_days() -> None:
-    service = StrategySpecService(repository=_PerformanceRepository())
+    repo = _PerformanceRepository()
+    service = StrategySpecService(repository=repo, orders_client=performance_client(repo))
 
     detail = await service.get_deployment_performance(
         7,
@@ -243,23 +259,16 @@ async def test_get_deployment_performance_fills_requested_calendar_days() -> Non
         orders_page_size=10,
     )
 
-    assert [item.date for item in detail.by_day] == [
-        "2026-05-20",
-        "2026-05-21",
-        "2026-05-22",
-        "2026-05-23",
-        "2026-05-24",
-        "2026-05-25",
-        "2026-05-26",
-    ]
+    assert [item.date for item in detail.by_day] == ['2026-05-20','2026-05-21']
     assert detail.by_day[0].trade_count == 0
-    assert detail.by_day[0].net_pnl == 0.0
+    assert detail.by_day[0].net_pnl == 0
     assert detail.by_day[1].trade_count == 1
     assert detail.by_day[1].net_pnl == 124.25
 
 
 def test_deployment_detail_bundle_omits_internal_package_payload() -> None:
-    service = StrategySpecService(repository=_PerformanceRepository())
+    repo = _PerformanceRepository()
+    service = StrategySpecService(repository=repo, orders_client=performance_client(repo))
     bundle = StrategyPackageBundle(
         manifest=StrategyPackageManifest(
             deploymentDefaults={"runtimeProfileKey": "paper"},

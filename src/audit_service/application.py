@@ -28,6 +28,8 @@ from ati_shared_sdk.redis_client.service_registry import (
 from ati_shared_sdk.redis_client.settings import RedisSettings
 from ati_shared_sdk.common.request_id_middleware import RequestIdMiddleware
 
+from ati_shared_sdk.common.discovery import RedisServiceDiscovery
+
 from .api import router
 from .config import AuditServiceSettings, load_audit_service_settings
 from .repository import AuditRepository
@@ -123,7 +125,12 @@ def _build_registration_metadata(settings: AuditServiceSettings) -> dict[str, st
             )
         )
     )
-    extra_metadata: dict[str, str] = {}
+    extra_metadata: dict[str, object] = {
+        "audit_ingest": {
+            "version": 1, "events_path": "/audit/events/ingest",
+            "max_age_seconds": min(300.0, max(30.0, settings.service_registry_heartbeat * 3)),
+        }
+    }
     if settings.service_registry_restart_mode:
         extra_metadata["restart_mode"] = settings.service_registry_restart_mode
     if settings.service_registry_docker_container:
@@ -177,6 +184,13 @@ def create_app() -> FastAPI:
         app.state.logger = logger
         app.state.audit_repository = repository
         app.state.audit_collector_url = settings.collector_url
+        app.state.audit_collector_discovery = (
+            RedisServiceDiscovery(
+                redis_manager,
+                registry_key=env_map.get("SERVICE_DISCOVERY_REGISTRY_KEY") or settings.service_registry_key,
+            )
+            if redis_manager is not None else None
+        )
         app.state.audit_collector_timeout_seconds = settings.collector_timeout_seconds
         app.state.audit_api_service_url = settings.api_service_url
         app.state.audit_api_timeout_seconds = settings.api_timeout_seconds

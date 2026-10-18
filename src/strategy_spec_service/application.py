@@ -52,6 +52,7 @@ from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 from ati_shared_sdk.common.env_shared import parse_env_file
 
 from .api import router
+from .reports_api import router as reports_router
 from .local_llm import LocalLlmProviderStore, LocalLlmService
 from .local_llm_api import router as local_llm_router
 from .config import (
@@ -232,6 +233,8 @@ def _build_registration_metadata(
 
 def create_app(
     settings: StrategySpecServiceSettings | None = None,
+    *,
+    report_replay_engine=None,
 ) -> FastAPI:
     env_map = _load_strategy_spec_env()
     settings = settings or load_strategy_spec_service_settings(env_map)
@@ -240,7 +243,10 @@ def create_app(
         app_name=settings.app_name,
         fallback_module_name="strategy_spec_service",
     )
-    audit_reporter = build_audit_reporter_from_env(env_map, service="strategy_spec")
+    audit_reporter = build_audit_reporter_from_env(
+        env_map, service="strategy_spec",
+        discovery_provider=lambda: getattr(app.state, "service_discovery", None),
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -257,6 +263,7 @@ def create_app(
         app.state.strategy_spec_service = None
         app.state.strategy_spec_repository = None
         app.state.strategy_spec_runtime_evaluation_service = None
+        app.state.combination_refresh_service = None
         app.state.resume_pending_llm_evaluations_task = None
         app.state.llm_service = None
         app.state.local_llm_service = None
@@ -296,6 +303,8 @@ def create_app(
                     database_engine.session_factory()
                 )
                 await runtime_evaluation_repository.ensure_schema()
+                from .combination_reports import CombinationReports
+                await CombinationReports(repository).ensure_schema()
                 local_llm_service = LocalLlmService(
                     LocalLlmProviderStore(
                         database_engine.session_factory(),
@@ -588,11 +597,29 @@ def create_app(
                     on_report_updated=app.state.strategy_spec_service.publish_report_update,
                 )
             )
-            app.state.resume_pending_llm_evaluations_task = asyncio.create_task(
-                app.state.strategy_spec_runtime_evaluation_service.resume_pending_llm_evaluations(),
-                name="strategy-spec-resume-pending-llm-evaluations",
-            )
         if repository is not None:
+            from ati_shared_sdk.common.screeners_api import ScreenersServiceClient
+            from .combination_refresh import CombinationRefreshService
+            from .combination_engine import create_report_replay_engine
+
+            async def _resolve_report_screeners():
+                discovery = getattr(app.state, "service_discovery", None)
+                if discovery is None:
+                    return None
+                return (await ServiceConfigResolver("screeners", discovery=discovery).resolve()).base_url
+
+            app.state.screeners_client = ScreenersServiceClient(base_url_resolver=_resolve_report_screeners)
+            engine = report_replay_engine or create_report_replay_engine(
+                workflow_builder=app.state.strategy_spec_service._build_workflow_definition,
+                market_data_client_provider=lambda: getattr(app.state, "market_data_client", None),
+            )
+            report_refresh = CombinationRefreshService(
+                repository, screeners_client=app.state.screeners_client, engine=engine,
+                on_updated=app.state.strategy_spec_service.publish_report_update,
+            )
+            await report_refresh.jobs.ensure_schema()
+            app.state.combination_refresh_service = report_refresh
+            report_refresh.start()
             app.state.strategy_spec_service.start_one_shot_candidate_consumer()
 
             async def _warm_package_list_cache() -> None:
@@ -647,6 +674,9 @@ def create_app(
             )
         yield
 
+        report_refresh = getattr(app.state, "combination_refresh_service", None)
+        if report_refresh is not None:
+            await report_refresh.stop()
         warm_task = getattr(app.state, "strategy_spec_package_cache_warm_task", None)
         if isinstance(warm_task, asyncio.Task):
             if not warm_task.done():
@@ -753,6 +783,7 @@ def create_app(
     )
     install_audit_http_middleware(app, service="strategy_spec", reporter=audit_reporter)
     app.include_router(router)
+    app.include_router(reports_router)
     app.include_router(local_llm_router)
     return app
 

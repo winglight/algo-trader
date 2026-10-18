@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from ati_shared_sdk.database import BaseRepository
 
+from .report_archive_repository import ReportScanArchiveRepositoryMixin
 from .catalog import CatalogDocument
 from .compiler import CompiledScreenerPlan, ScreenerDefinition
 
@@ -34,6 +35,8 @@ SCREENERS_SCHEMA_TABLES = frozenset(
         "screeners_symbol_display_cache",
         "screeners_runtime_state",
         "screeners_stage_symbol_results",
+        "screeners_report_scan_days",
+        "screeners_report_scan_revisions",
     }
 )
 
@@ -49,7 +52,7 @@ def retention_source(method):
     return committed
 
 
-class ScreenersRepository(BaseRepository):
+class ScreenersRepository(ReportScanArchiveRepositoryMixin, BaseRepository):
     """Queries only the schema provisioned by ``data/algo_trader.sql``."""
 
     @property

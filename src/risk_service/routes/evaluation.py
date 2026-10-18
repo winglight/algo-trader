@@ -650,3 +650,13 @@ async def evaluate_position(
     )
     return PositionEvaluationResponse.from_events(events)
 
+
+
+
+@router.post("/evaluate/strategy-signals", summary="Evaluate non-ML workflow signals in the owning position EE")
+async def evaluate_strategy_signals(payload: dict[str, object], request: Request) -> dict[str, object]:
+    service = _get_service(request)
+    try:
+        return await service.evaluate_strategy_signals(payload)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

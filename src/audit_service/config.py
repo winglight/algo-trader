@@ -95,11 +95,11 @@ def load_audit_service_settings(env: Mapping[str, str] | None = None) -> AuditSe
     env_map = dict(env or {})
     env_map.update(os.environ)
     defaults = AuditServiceSettings()
-    collector_url = _normalize_service_url(
+    collector_url = (
         env_map.get("AUDIT_COLLECTOR_URL")
-        or env_map.get("SERVICE_WATCHDOG_COLLECTOR_URL"),
-        port=8110,
-    )
+        or env_map.get("SERVICE_WATCHDOG_COLLECTOR_URL")
+        or ""
+    ).strip().rstrip("/") or None
     api_service_url = (
         env_map.get("AUDIT_API_SERVICE_URL")
         or env_map.get("API_SERVICE_URL")

@@ -8,7 +8,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Protocol
 from uuid import uuid4
@@ -36,6 +36,10 @@ from .enrichment_fields import (
     float_shares_from_snapshot,
 )
 from .repository import ScreenersRepository
+from .report_archive import (
+    ReportScanCycle, ReportScanPlan, canonical_json as _archive_json,
+    payload_hash as _archive_hash, report_instrument_spec,
+)
 from .runtime import (
     CandidateMembership,
     EvaluationStatus,
@@ -101,6 +105,11 @@ class _DiscoveryMessage:
     snapshot: ScreenerSnapshot | None = None
     error: BaseException | None = None
     attempt: int = 0
+    # Original provider observation survives the scheduled received_at refresh.
+    source_observed_at: datetime | None = None
+    source_snapshot_id: str | None = None
+    source_timestamp_reliable: bool = True
+    source_valid_until: datetime | None = None
 
 
 @dataclass(slots=True)
@@ -150,6 +159,10 @@ class _Worker:
     supplemental_error_count: int = 0
     latest_snapshots: dict[str, _DiscoveryMessage] = field(default_factory=dict)
     pending_discovery: dict[str, _DiscoveryMessage] = field(default_factory=dict)
+    report_scan_plan: ReportScanPlan | None = None
+    report_scan_cycles: dict[str, ReportScanCycle] = field(default_factory=dict)
+    report_archive_error_count: int = 0
+    report_instrument_specs: dict[str, dict[str, Any] | None] = field(default_factory=dict)
 
     @property
     def repository(self) -> ScreenersRepository:
@@ -299,6 +312,7 @@ class _Worker:
             session_date=session_date,
         )
         self.run_id = str(run["run_id"])
+        await self._open_report_archive(session_date)
         self.membership = CandidateMembership(
             tuple(source.id for source in self.definition.discoverySources),
             ttl_seconds=self.definition.runtime.candidateTtlSeconds,
@@ -345,6 +359,88 @@ class _Worker:
             "screener.runtime.session.started",
             {"sessionDate": session_date.isoformat(), "runId": self.run_id},
         )
+
+    def _report_archive_failed(self) -> None:
+        # Archive storage must never change existing live screening or actions.
+        # Missing evidence is visible to report consumers as a gap, not zero PnL.
+        self.report_archive_error_count += 1
+        LOGGER.exception("Screener report archive write failed", extra={
+            "screener_id": self.definition.id, "run_id": self.run_id,
+        })
+
+    async def _open_report_archive(self, session_date: date) -> None:
+        if not callable(getattr(self.repository, "save_report_scan_plan", None)):
+            return
+        try:
+            plan = ReportScanPlan.freeze(
+                self.definition.model_dump(mode="json"),
+                definition_hash=self.plan.definitionHash, session_date=session_date,
+            )
+            await self.repository.save_report_scan_plan(plan)
+            self.report_scan_plan = plan
+        except Exception:
+            self._report_archive_failed()
+
+    def _begin_report_scan(self, cycle_id: str, message: _DiscoveryMessage,
+                           rows: Sequence[dict[str, Any]]) -> None:
+        plan = self.report_scan_plan
+        if plan is None or message.snapshot is None:
+            return
+        try:
+            observed_at = self.now()
+            source_time = message.source_observed_at
+            if source_time is None or source_time > observed_at:
+                # Do not fabricate a usable observation clock from a future or
+                # unknown provider clock. This slot stays a detectable gap.
+                raise ValueError("screener_report_source_clock_invalid")
+            valid_until = source_time + timedelta(seconds=plan.schedule.cadence_seconds)
+            if message.source_valid_until is not None:
+                valid_until = min(valid_until, _as_utc(message.source_valid_until))
+            reason = None
+            if not message.source_timestamp_reliable:
+                reason = "SCAN_SOURCE_TIMESTAMP_UNPROVEN"
+                valid_until = None
+            if len(self.definition.discoverySources) != 1:
+                reason = "SCAN_SOURCE_COMBINATION_UNPROVEN"
+            self.report_scan_cycles[cycle_id] = ReportScanCycle(
+                plan=plan, scheduled_at=plan.slot_at(observed_at), observed_at=observed_at,
+                source_snapshot_id=message.source_snapshot_id or "source-unavailable",
+                source_observed_at=source_time, source_valid_until=valid_until,
+                primary_rows=tuple(json.loads(_archive_json(rows))),
+                complete_replace=message.snapshot.replace, reason=reason,
+                secondary_sort_pending=self.definition.secondarySort is not None,
+            )
+        except Exception:
+            self._report_archive_failed()
+
+    async def _publish_report_scan(self, cycle_id: str) -> None:
+        archive = self.report_scan_cycles.get(cycle_id)
+        if archive is None:
+            return
+        archive.ready = True
+        try:
+            scan = archive.seal(self.now())
+            await self.repository.append_report_scan_revision(archive.plan, scan)
+        except Exception:
+            self._report_archive_failed()
+
+    async def _archive_discovery_failure(self, source_id: str) -> None:
+        plan = self.report_scan_plan
+        if plan is None:
+            return
+        try:
+            now = self.now()
+            archive = ReportScanCycle(
+                plan=plan, scheduled_at=plan.slot_at(now), observed_at=now,
+                source_snapshot_id="unavailable:" + source_id,
+                source_observed_at=now, source_valid_until=None, primary_rows=(),
+                complete_replace=False,
+            )
+            await self.repository.append_report_scan_revision(
+                plan, archive.seal(now, failure_code="SCAN_DISCOVERY_FAILED"),
+            )
+        except Exception:
+            self._report_archive_failed()
 
     async def _wait_for_runtime_event(self, *, queue=None, deadline=None):
         tasks = {
@@ -462,6 +558,7 @@ class _Worker:
             "nativeFilterOptions": source.parameters,
         }
         if message.kind == "error":
+            await self._archive_discovery_failure(message.source_id)
             self.error_count += 1
             self.last_cycle_result = {
                 "cycleAt": self.now().isoformat(),
@@ -503,6 +600,26 @@ class _Worker:
             return
         if message.snapshot is None or self.membership is None:
             return
+        if message.source_observed_at is None:
+            try:
+                raw_time = message.snapshot.received_at
+                source_time = _as_utc(raw_time)
+                # The hash covers the original replace, never a refreshed cache.
+                source_payload = asdict(message.snapshot)
+                source_payload["received_at"] = source_time.isoformat()
+                message = replace(
+                    message, source_observed_at=source_time,
+                    source_snapshot_id=_archive_hash(source_payload),
+                    source_valid_until=(message.source_valid_until
+                                        or getattr(message.snapshot, "source_valid_until", None)),
+                    source_timestamp_reliable=(raw_time.tzinfo is not None and raw_time.utcoffset() is not None),
+                )
+            except Exception:
+                # Archive serialization must not break the existing live flow.
+                self._report_archive_failed()
+                message = replace(message, source_observed_at=_as_utc(message.snapshot.received_at),
+                                  source_snapshot_id="source-unavailable",
+                                  source_timestamp_reliable=False)
         self.latest_snapshots[message.source_id] = message
         cycle_at = _as_utc(message.snapshot.received_at)
         if (
@@ -517,6 +634,7 @@ class _Worker:
         cycle_id = _cycle_id(self.run_id, cycle_at)
         self.processing_cycle_id = cycle_id
         rows = _ranked_unique_rows(message.snapshot.rows, max_rows=source.maxRows)
+        self._begin_report_scan(cycle_id, message, rows)
         duplicate_count = len(message.snapshot.rows) - len(
             {_symbol_identity(row) for row in message.snapshot.rows}
         )
@@ -613,6 +731,9 @@ class _Worker:
                         "fields": dict(candidate.fields),
                     }
                 )
+        # Retain the whole primary replace, including empty/pending scans, before
+        # asynchronously completing any supplemental fields.
+        await self._publish_report_scan(cycle_id)
         # Register every cycle projection before enrichment tasks can complete. This
         # prevents a fast async result from missing its pending cycle update.
         for symbol_key in (*delta.entered, *delta.reentered, *delta.retained):
@@ -825,6 +946,17 @@ class _Worker:
             error_payload=error,
         )
         self.projected_result_statuses[(cycle_id, candidate.symbol_key)] = status
+        archive = self.report_scan_cycles.get(cycle_id)
+        if archive is not None:
+            try:
+                archive.update(symbol_key=candidate.symbol_key, status=status, fields={
+                    **candidate.fields,
+                    "reportInstrumentSpec": self.report_instrument_specs.get(candidate.symbol_key),
+                })
+                if archive.ready and not archive.secondary_sort_pending:
+                    await self._publish_report_scan(cycle_id)
+            except Exception:
+                self._report_archive_failed()
 
     async def _project_active_result(
         self,
@@ -981,6 +1113,13 @@ class _Worker:
                 "secondarySort": secondary_sort.model_dump(mode="json"),
             }
         self.pending_sort_cycles.pop(cycle_id, None)
+        archive = self.report_scan_cycles.get(cycle_id)
+        if archive is not None:
+            # Use full, unique ranks for archive rows. The live UI's visible rank
+            # may repeat for filtered candidates and is not a complete ordering.
+            archive.order = tuple(candidate.symbol_key for candidate in ordered)
+            archive.secondary_sort_pending = False
+            await self._publish_report_scan(cycle_id)
         await self._publish_summary()
 
     async def _enrich(
@@ -1061,6 +1200,7 @@ class _Worker:
         snapshot_task = market_snapshot()
 
         async def classification_fields() -> dict[str, Any]:
+            self.report_instrument_specs[candidate.symbol_key] = None
             try:
                 details = await asyncio.wait_for(
                     self.broker.contract_details(candidate.contract),
@@ -1069,6 +1209,13 @@ class _Worker:
                         max(1.0, float(self.settings.preview_stage_timeout_seconds)),
                     ),
                 )
+                try:
+                    self.report_instrument_specs[candidate.symbol_key] = report_instrument_spec(
+                        details, contract=candidate.contract, observed_at=self.now(),
+                    )
+                except Exception:
+                    # Report evidence extraction is isolated from live fields.
+                    self._report_archive_failed()
                 return normalize_ib_classification(
                     details, contract_id=_contract_id(candidate.contract)
                 )
@@ -1426,6 +1573,9 @@ class _Worker:
         self.processing_cycle_id = None
         self.latest_snapshots.clear()
         self.pending_discovery.clear()
+        self.report_scan_cycles.clear()
+        self.report_instrument_specs.clear()
+        self.report_scan_plan = None
         self.coordinator.clear_discovery_queue(self.definition.id)
 
     async def _adapter_matches_binding(self) -> bool:
@@ -1541,6 +1691,7 @@ class _Worker:
             "eventCount": self.event_count,
             "errorCount": self.error_count,
             "supplementalErrorCount": self.supplemental_error_count,
+            "reportArchiveErrorCount": self.report_archive_error_count,
             "lastEvent": self.last_event,
             "lastCycleResult": self.last_cycle_result,
             "updatedAt": self.now().isoformat(),

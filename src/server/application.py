@@ -581,6 +581,10 @@ def _merge_settings_with_discovery(
         risk_service_url=_pick(
             settings.risk_service_url, discovered_settings.risk_service_url
         ),
+        strategy_spec_service_url=_pick(
+            settings.strategy_spec_service_url,
+            discovered_settings.strategy_spec_service_url,
+        ),
         audit_service_url=_pick(
             settings.audit_service_url, discovered_settings.audit_service_url
         ),
@@ -632,7 +636,10 @@ def create_app(
     """Create and configure the FastAPI application."""
 
     ensure_server_env_loaded()
-    audit_reporter = build_audit_reporter_from_env(os.environ, service="api")
+    audit_reporter = build_audit_reporter_from_env(
+        os.environ, service="api",
+        discovery_provider=lambda: resources.service_discovery,
+    )
     provided_resources = resources
     resources = resources or AppResources()
     queue_map: dict[str, TaskQueue] = dict(resources.queues)
