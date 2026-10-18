@@ -253,6 +253,18 @@ def ordered_performance(items, query):
     return sorted(known, key=lambda item: D(item[query.sort]), reverse=query.direction == 'desc') + unknown
 
 
+def covered_metrics(items, pending_closed=0):
+    result = metrics(items)
+    result.update(summary_complete=not pending_closed, pending_closed_rounds=pending_closed,
+        coverage='PARTIAL' if pending_closed else 'COMPLETE')
+    if pending_closed:
+        # A known subset is not the complete filtered realized result. Retain
+        # sample counts, but never publish its cash or rates as full coverage.
+        result.update(**{key:None for key in ('net_pnl','gross_pnl','fees_cash','average_net',
+            'winning_rounds','win_rate','profit_factor','max_round_loss')})
+    return result
+
+
 async def performance_page(repository, subject, query, *, export=False):
     require(query.from_date is None or query.to_date is None or query.from_date <= query.to_date, 'QUERY_DATE_RANGE_INVALID', 'Invalid date range.')
     require(query.template_version is None or query.template_id is not None, 'QUERY_TEMPLATE_REQUIRED', 'Template version requires a template ID.')
@@ -281,35 +293,57 @@ async def performance_page(repository, subject, query, *, export=False):
         params['underlying'] = query.underlying
     for name, op in (('from_date','>='),('to_date','<=')):
         if getattr(query, name):
-            conditions.append("COALESCE(JSON_UNQUOTE(JSON_EXTRACT(p.payload,'$.closed_ny_date')),r.trade_date)"+op+':'+name)
+            # Missing/stale CLOSED projections cannot establish a close date.
+            # Include them as unknown coverage for the selected account/template
+            # rather than silently excluding a possible in-range close.
+            pending_close="(r.state='CLOSED' AND (p.payload IS NULL OR JSON_EXTRACT(p.payload,'$.round_version') IS NULL OR JSON_EXTRACT(p.payload,'$.round_version')<>r.resource_version))"
+            conditions.append("(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(p.payload,'$.closed_ny_date')),r.trade_date)"+op+':'+name+' OR '+pending_close+')')
             params[name] = str(getattr(query, name))
     # Scan only retained local summaries to compute full-filter totals. Never
     # fan out into one remote request per round from a page or export request.
     async with repository.sessions() as session:
-        records = (await session.execute("""SELECT r.round_id,r.resource_version,r.state,JSON_TYPE(JSON_EXTRACT(r.payload,'$.preparation'))='OBJECT' AS prepared,p.payload,p.payload_hash,p.revision,
+        records = (await session.execute("""SELECT r.round_id,r.resource_version,r.state,r.payload AS round_payload,r.payload_hash AS round_hash,JSON_TYPE(JSON_EXTRACT(r.payload,'$.preparation'))='OBJECT' AS prepared,p.payload,p.payload_hash,p.revision,
             p.observed_at,p.source_as_of,p.last_error FROM option_local_round r
             JOIN option_local_basket b ON b.basket_id=r.basket_id
             LEFT JOIN option_local_plan l ON l.basket_id=r.basket_id AND l.version=JSON_EXTRACT(r.payload,'$.entry_request.spec.plan_version')
             LEFT JOIN option_local_performance p ON p.round_id=r.round_id WHERE """+' AND '.join(conditions)+' ORDER BY r.created_at,r.round_id', params)).mappings().all()
         now = utc_string(await repository.now(session))
-    items, pending = [], 0
+    items, pending, pending_closed = [], 0, []
+    def missing_closed(record):
+        if record['state']!='CLOSED':
+            return
+        frozen=checked(record['round_payload'],record['round_hash'])
+        require(frozen['round_id']==record['round_id'] and
+            frozen['entry_request']['context']['environment']==query.environment,
+            'PERFORMANCE_SCOPE_INVALID','Pending closed projection differs from the retained round scope.')
+        pending_closed.append(frozen['entry_request']['spec']['template_pins'])
     versions = []
     for record in records:
         versions.append([record['round_id'], record['resource_version'], record['revision'], record['last_error']])
         if not record['payload']:
-            pending += bool(record['prepared'])
+            pending += bool(record['prepared']) or record['state']=='CLOSED'
+            missing_closed(record)
             continue
         value = checked(record['payload'], record['payload_hash'])
         fresh = value['round_version'] == record['resource_version']
         if not fresh:
             pending += 1
+            missing_closed(record)
         value.update(projection_current=fresh, source_error=record['last_error'],
             observed_at=utc_string(record['observed_at'].replace(tzinfo=timezone.utc)),
             source_as_of=utc_string(record['source_as_of'].replace(tzinfo=timezone.utc)))
         # A changed Local lifecycle cannot retain a realized headline while the
         # financial projection is catching up (e.g. a reopened late fill).
         if not fresh:
-            value.update(realized=False, net_pnl=None)
+            value.update(realized=False, state=record['state'], **{key:None for key in (
+                'net_pnl','fees_cash','gross_pnl','entry_cashflow','exit_cashflow',
+                'option_exit_cashflow','lifecycle_cashflow','delivery_exit_cashflow')})
+            old_day=value.get('closed_ny_date')
+            if record['state']=='CLOSED' and old_day and (
+                    query.from_date and old_day<str(query.from_date) or query.to_date and old_day>str(query.to_date)):
+                # Retain its pending coverage without presenting an old date as
+                # an actual row inside a different requested close-date range.
+                continue
         items.append(value)
     checkpoint = digest(versions)
     offset = 0
@@ -317,48 +351,59 @@ async def performance_page(repository, subject, query, *, export=False):
         try:
             cursor = strict_json_loads(base64.b64decode(query.cursor, altchars=b'-_', validate=True))
             require(isinstance(cursor,dict) and set(cursor)=={'scope','checkpoint','offset'} and cursor['scope']==scope and type(cursor['offset']) is int and cursor['offset'] > 0, 'QUERY_CURSOR_INVALID', 'Invalid performance cursor.')
-            if cursor['checkpoint'] != checkpoint:
-                raise OptionDomainError('PERFORMANCE_PAGE_CHANGED', 'Projection changed; refresh the first page.', status=409)
             offset = cursor['offset']
         except (ValueError,TypeError,KeyError):
             require(False,'QUERY_CURSOR_INVALID','Invalid performance cursor.')
+        if cursor['checkpoint'] != checkpoint:
+            raise OptionDomainError('PERFORMANCE_PAGE_CHANGED', 'Projection changed; refresh the first page.', status=409)
     slices = {}
     for item in items:
+        if not item['projection_current']:
+            continue
         keys={(pin['template_id'],pin['version'],pin['kind'],pin['content_hash']) for pin in item['template_pins']}
         for key in keys or {('CUSTOM',0,'CUSTOM','')}:
             slices.setdefault(key,[]).append(item)
-    groups = [dict(template_id=key[0],template_version=key[1] or None,kind=key[2],content_hash=key[3],**metrics(values)) for key,values in sorted(slices.items())]
+    pending_templates={}
+    for pins in pending_closed:
+        for key in {(pin['template_id'],pin['version'],pin['kind'],pin['content_hash']) for pin in pins} or {('CUSTOM',0,'CUSTOM','')}:
+            pending_templates[key]=pending_templates.get(key,0)+1
+            slices.setdefault(key,[])
+    groups = [dict(template_id=key[0],template_version=key[1] or None,kind=key[2],content_hash=key[3],
+        **covered_metrics(values,pending_templates.get(key,0))) for key,values in sorted(slices.items())]
     days = {}
     for item in items:
         if item['realized'] and item['closed_ny_date']:
             days.setdefault(item['closed_ny_date'], []).append(item)
-    daily = [dict(closed_ny_date=day, **metrics(values)) for day, values in sorted(days.items(), reverse=True)]
+    # An absent current close projection has no verified close date, so it may
+    # affect any selected day. Do not assign its trade date as a fictitious close.
+    daily = [dict(closed_ny_date=day, **covered_metrics(values,len(pending_closed))) for day, values in sorted(days.items(), reverse=True)]
     groups, daily, items = [ordered_performance(values, query) for values in (groups, daily, items)]
     if export:
         require(len(items)<=10000, 'EXPORT_TOO_LARGE', 'Narrow the export range to at most 10000 rounds.')
         if query.view == 'days':
             output = io.StringIO()
             fields = ['closed_ny_date', 'closed_rounds', 'known_net_rounds', 'winning_rounds', 'gross_pnl',
-                'fees_cash', 'net_pnl', 'provisional_rounds', 'average_net', 'profit_factor', 'max_round_loss']
+                'fees_cash', 'net_pnl', 'provisional_rounds', 'average_net', 'profit_factor', 'max_round_loss','coverage','pending_closed_rounds']
             writer = csv.DictWriter(output, fieldnames=['report_as_of', 'environment'] + fields)
             writer.writeheader()
             for item in daily:
                 writer.writerow(dict(report_as_of=now, environment=query.environment, **{name:item[name] for name in fields}))
             return output.getvalue()
-        output=io.StringIO(); fields=['round_id','basket_id','plan_version','state','realized','closed_ny_date','entry_cashflow','option_exit_cashflow','lifecycle_cashflow','delivery_exit_cashflow','exit_cashflow','gross_pnl','fees_cash','fees_status','net_pnl','observed_at','source_as_of','source_error']
-        writer=csv.DictWriter(output,fieldnames=['report_as_of','environment']+fields);writer.writeheader()
+        output=io.StringIO(); fields=['round_id','basket_id','plan_version','state','realized','projection_current','closed_ny_date','entry_cashflow','option_exit_cashflow','lifecycle_cashflow','delivery_exit_cashflow','exit_cashflow','gross_pnl','fees_cash','fees_status','net_pnl','observed_at','source_as_of','source_error']
+        writer=csv.DictWriter(output,fieldnames=['report_as_of','environment','report_coverage','pending_closed_rounds']+fields);writer.writeheader()
         for item in items:
             cells={name:item.get(name) for name in fields}
             for name in ('round_id','basket_id','state','source_error'):
                 cell=cells[name]
                 if isinstance(cell,str) and cell.startswith(('=','+','-','@','\t','\r','\n')):
                     cells[name]="'"+cell
-            writer.writerow(dict(report_as_of=now,environment=query.environment,**cells))
+            writer.writerow(dict(report_as_of=now,environment=query.environment,
+                report_coverage='PARTIAL' if pending_closed else 'COMPLETE',pending_closed_rounds=len(pending_closed),**cells))
         return output.getvalue()
     page_items = groups if query.view == 'templates' else daily if query.view == 'days' else items
     require(offset == 0 or offset < len(page_items), 'QUERY_CURSOR_INVALID', 'Cursor exceeds the current view.')
     next_cursor = base64.urlsafe_b64encode(canonical_bytes(dict(scope=scope,checkpoint=checkpoint,offset=offset+query.limit))).decode() if offset+query.limit<len(page_items) else None
     return dict(items=page_items[offset:offset+query.limit],next_cursor=next_cursor,as_of=now,checkpoint=checkpoint,
-        summary=metrics(items), view=query.view, pending_projection_rounds=pending,
+        summary=covered_metrics(items,len(pending_closed)), view=query.view, pending_projection_rounds=pending,
         source_error_rounds=sum(bool(record['last_error']) for record in records),
         environment=query.environment,basis='LOCAL_ACTUAL_EXECUTIONS',filters=filters)

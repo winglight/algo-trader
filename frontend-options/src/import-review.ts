@@ -53,12 +53,13 @@ export function bindImportCharts(item:Row,signal:AbortSignal,esc:(v:unknown)=>st
   if(!append){bars=[];cursor=null;chart.replaceChildren();more.hidden=true;}
   const search=new URLSearchParams({selection_id:selected,contract_id:contract,history_date:(form.elements.namedItem('history_date') as HTMLInputElement).value,timeframe:(form.elements.namedItem('timeframe') as HTMLSelectElement).value});if(append&&cursor)search.set('cursor',cursor);
   try{const page=await request<Row>('/imports/'+encodeURIComponent(String(item.import_id))+'/market/history?'+search,reading.signal);if(reading.signal.aborted||signal.aborted||!dialog.open||panel?.dataset.object!==item.import_id)return;
-   bars=append?[...bars,...rows(page.bars)]:rows(page.bars);cursor=typeof page.next_cursor==='string'?page.next_cursor:null;
+   bars=page.coverage==='UNAVAILABLE'?[]:append?[...bars,...rows(page.bars)]:rows(page.bars);cursor=page.coverage==='UNAVAILABLE'?null:typeof page.next_cursor==='string'?page.next_cursor:null;
    chart.innerHTML=priceChart([],[],esc,[],bars,3000,chart.clientWidth);
    const coverage=page.coverage==='COMPLETE'?'原生源声明完整覆盖':page.coverage==='PARTIAL'?'原生源声明部分覆盖':page.coverage==='UNAVAILABLE'?'原生历史不可用；数据权限或覆盖范围尚未满足':'原生历史覆盖范围未知';
    const data=bars.length?`原生成交 ${bars.length} 根 · ${String(page.time_from)} — ${String(page.time_to)}`:'该时段暂无原生成交数据';
    status.textContent=`${data} · ${coverage} · ${page.complete===true?'当前原生分页已完成':page.complete===false?'原生分页尚未完成':'分页完成状态未知'} · ${cursor?'仍有下一页':'当前游标已耗尽；不等于数据全覆盖'}`;more.hidden=!cursor;
   }catch(error){if(!reading.signal.aborted&&!signal.aborted){
+   bars=[];cursor=null;chart.replaceChildren();more.hidden=true;
    const guidance:Record<string,string>={
     CHART_WINDOW_INVALID:'所选纽约日期尚未开始交易。请选择已经开盘的历史日期，再点击“读取历史”。',
     CONTRACT_QUALIFICATION_REQUIRED:'本地原生合约资格需要更新。请关闭图表，点击“重新复核”；复核完成后再次打开合约图，读取历史。',
