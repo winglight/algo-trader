@@ -50,16 +50,17 @@ async def account_capabilities(service):
             pass
     rows = []
     for shape in capabilities.get('shapes', []):
-        reasons = sorted(set(permissions.get('readiness_reasons', [])) - set(permissions.get('advisory_reasons') or []))
-        if account_state['state'] != 'CURRENT' or adapter_state['state'] != 'CURRENT':
+        # A transport failure or stale observation cannot establish a current
+        # permission denial. Keep its original source code in account_state.
+        current_permissions=account_state['state']=='CURRENT'
+        reasons = sorted(set(permissions.get('readiness_reasons', [])) - set(permissions.get('advisory_reasons') or [])) if current_permissions else []
+        if not current_permissions or adapter_state['state'] != 'CURRENT':
             reasons.append('CAPABILITY_EVIDENCE_UNAVAILABLE')
-        if account_permissions is None or not account_permissions.permits_structure(shape['structure']):
-            reasons.append('ACCOUNT_PERMISSION_DENIED')
-        for field in ('trading_entitlement',):
-            if field == 'trading_entitlement' and account_permissions is not None and account_permissions.trading_permission_available:
-                continue
-            if permissions.get(field) != 'ALLOWED':
-                reasons.append(field.upper()+'_DENIED')
+        if current_permissions:
+            if not account_permissions.permits_structure(shape['structure']):
+                reasons.append('ACCOUNT_PERMISSION_DENIED')
+            if not account_permissions.trading_permission_available and permissions.get('trading_entitlement') != 'ALLOWED':
+                reasons.append('TRADING_ENTITLEMENT_DENIED')
         if not execution_status_available(shape['capability']['status'], target) or any(not execution_status_available(capabilities.get(field,{}).get('status'), target) for field in ('discovery','quotes','calendar')):
             reasons.append('NATIVE_OPERATION_UNAVAILABLE')
         if shape['structure'] not in SUPPORTED_STRUCTURES or shape['route'] != 'NATIVE' or not shape['net_tick'] or (shape['max_legs'] > 1 and not shape['native_combo']):
