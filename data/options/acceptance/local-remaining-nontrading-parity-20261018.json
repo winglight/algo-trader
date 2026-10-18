@@ -66,7 +66,8 @@
       "archive-snapshot.cjs PASS",
       "archive-route-intent.cjs PASS",
       "import-receipt.cjs PASS (ACCEPTED and REVIEWED)",
-      "settings-route-intent.cjs PASS"
+      "settings-route-intent.cjs PASS",
+      "proposal-dialog.cjs PASS (explicit calculation, local sort, close without adoption; isolated fixture only)"
     ],
     "build": "tsc --noEmit + Vite46 modules PASS",
     "runtime": "All tests/build in Docker; no service restart by this agent."
@@ -90,5 +91,69 @@
       "/options/inbox → existing receipt export → verify exact retained status/revision",
       "375px/760px inbox,baskets,import dialog layout"
     ]
-  }
+  },
+  "remaining_actual_cases": [
+    {
+      "route": "/options/accounts",
+      "case": "Real Risk initial-generation mismatch after inline-panel patch",
+      "status": "ROOT_ACTUAL_PENDING",
+      "guard": "No activation, policy migration or limit write"
+    },
+    {
+      "route": "/options/baskets/{owned}?intent=archive",
+      "case": "Open/close original historical confirmed snapshot and retained reference; no native consumer",
+      "status": "ROOT_ACTUAL_PENDING"
+    },
+    {
+      "route": "/options/inbox",
+      "case": "Export exact current REVIEWED v4 receipt; separately preserve any previously exported ACCEPTED v3 as older evidence",
+      "status": "ROOT_ACTUAL_PENDING",
+      "guard": "No reacceptance or guessed accepted state"
+    },
+    {
+      "routes": [
+        "/options/inbox",
+        "/options/baskets",
+        "import dialog"
+      ],
+      "case": "375px and760px screenshots after responsive patch",
+      "status": "ROOT_ACTUAL_PENDING",
+      "limit": "Native tables intentionally scroll locally; no actual pixel-size assertion from DOM"
+    },
+    {
+      "routes": [
+        "/options/accounts",
+        "/options/templates",
+        "/options/health",
+        "/options/audit",
+        "/options/calendar",
+        "/options/notifications"
+      ],
+      "case": "Expired browser auth401 and denied role403 during explicit GET read",
+      "status": "NOT_ACTUALLY_EXERCISED",
+      "guard": "Do not change credentials or roles to manufacture state"
+    },
+    {
+      "routes": [
+        "/options/baskets",
+        "/options/performance",
+        "/options/audit"
+      ],
+      "case": "Forged/expired list cursor rejection and recovery to first page",
+      "status": "NOT_ACTUALLY_EXERCISED",
+      "guard": "Isolated tests may cover; existing actual previous/next pages do not prove invalid cursor UI"
+    },
+    {
+      "route": "/options/inbox native history dialog",
+      "case": "Native source UNAVAILABLE or transport failure while a valid historical chart is already displayed",
+      "status": "NOT_ACTUALLY_EXERCISED",
+      "known": "Real PARTIAL source with exhausted cursor already verified separately"
+    },
+    {
+      "route": "/options/performance",
+      "case": "Empty final-fee filter and delayed missing/stale closed projection in actual UI",
+      "status": "DOM_AND_BACKEND_ONLY",
+      "known": "Existing one real provisional-fee closed round verifies unknown win rate/PF, not every mixed missing-result state"
+    }
+  ]
 }
