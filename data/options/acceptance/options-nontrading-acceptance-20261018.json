@@ -1,6 +1,6 @@
 {
   "schema": "ati.options.nontrading-acceptance/v1",
-  "updated_at": "2026-10-18T09:14:13.636823+00:00",
+  "updated_at": "2026-10-18T09:24:57.498875+00:00",
   "overall_status": "PARTIAL_ACTUAL_ACCEPTANCE",
   "scope": {
     "real_trading_authorized": false,
@@ -992,7 +992,7 @@
     },
     {
       "id": "REMAINING_PROFILE_INPUTS",
-      "reason": "S14 two conditional cases actually imported; S15-S17 independent event/expectation/surface evidence remains beyond current typed broker integration. S18 needs valid0DTE; S19 long native chain and Puts paging are now proven, but no S19 candidate/screen claimed: explicit cash-scope, qualified Greek/quote timing and long-term model-input coverage remain."
+      "reason": "S14 two conditional cases actually imported; S15-S17 independent event/expectation/surface evidence remains beyond current typed broker integration. S18 needs valid0DTE. S19 long chain/paging and requested-term model references now actually pass; no S19 screen/candidate or cash authorization claimed, and native Greek input timing remains unknown."
     },
     {
       "id": "REAL_TRADING_BRANCHES",
@@ -1448,7 +1448,7 @@
       "manifest_parse_fix_commit": "004cd5da",
       "s19_screen_issued": false,
       "research_cash_authority_inferred": false,
-      "model_reference_term": "Existing source-capability acquisition still collects current+6days; not proof of long-term coverage or broker inability."
+      "model_reference_term": "Old e631 snapshot remains frozen throughOct25. New960158 snapshot actually acquired references through NYDec17 and rendered model values; see long_dte_term_followup."
     },
     "pinned_mcp_snapshot_ui": {
       "status": "ACTUAL_READONLY_CHAIN_DETAIL_PAGINATION_EXPIRY_RESET_AND_FINAL_BUILD_PASS",
@@ -1519,6 +1519,54 @@
         "sha256": "647f808eb31e85feea5e9e2d718c63a4e7ee191483e938db38ab1c43e3b1357b",
         "latest_source_coverage": "Artifact verified includes fc2d9da7+b5bc85ba model reasons, snapshot_id:expiry key, no-history guards and unknown pending DTE; source frozen before build."
       }
+    },
+    "long_dte_term_followup": {
+      "status": "ACTUAL_NATIVE_TERM_AND_BROWSER_MODEL_PASS",
+      "source_commit": "1a589ff5",
+      "test_fixture_commit": "584af11b",
+      "evidence_commit": "8513d244",
+      "audit": "cloud/data/options/acceptance/s19-term-horizon-audit-20261018.json",
+      "snapshot_id": "option-snapshot-96015855583141958ab5cec500d1ed54",
+      "snapshot_hash": "e42cbf1d414585dfa902a00cb788562e69bd19bb363b64dab3df179ebcd110e7",
+      "as_of": "2026-10-18T09:21:30.892018Z",
+      "reference_valid_to": "2026-12-18T04:59:59.999999Z",
+      "calendar_dates": 61,
+      "old_snapshot_and_model_inputs_before_after_equal": true,
+      "temporary_grants_revoked": true,
+      "tests_passed": 139,
+      "actual_browser": {
+        "expiry": "2026-11-20",
+        "strike": "779",
+        "call_theoretical": "10.16",
+        "put_theoretical": "15.34",
+        "put_bid": "19.64",
+        "put_ask": "20.90",
+        "native_quote_at": "2026-10-16T20:14:59.478762Z",
+        "put_model_bid_iv": "0.1845",
+        "put_model_ask_iv": "0.1982",
+        "put_model_rho": "-0.301",
+        "model_curves_rendered": true,
+        "draft_and_history_controls_disabled": true,
+        "reads_only": true
+      },
+      "limits": [
+        "Old asynchronous native observations retained; no freshness or executable price claim.",
+        "No S19 scan/candidate/strategy or cash authorization created; native Greek input clock remains unknown."
+      ],
+      "proofs": [
+        {
+          "path": "cloud/data/options/acceptance/ui-followup-20261018/studio-long-term-model-chain.ax.txt",
+          "sha256": "9e17f63addb337fc13857969fab24cfadb978a412af9797523aa38deb094f9eb"
+        },
+        {
+          "path": "cloud/data/options/acceptance/ui-followup-20261018/studio-long-term-model-detail.ax.txt",
+          "sha256": "aba445e83c4df0d0c730d95450ac2821efa72722ba7ddad1ab5c6209591ca432"
+        },
+        {
+          "path": "cloud/data/options/acceptance/ui-followup-20261018/studio-long-term-model-detail.png",
+          "sha256": "464f36444b55dd26f02506a0df7cd8b89c526d743b4c2a15ad2da5c87a58ba95"
+        }
+      ]
     }
   }
 }

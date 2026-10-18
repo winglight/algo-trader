@@ -72,14 +72,15 @@
     "data/options/acceptance/native-s14-local-import-20261018.json",
     "data/options/acceptance/current-followup-ui-20261018.json",
     "cloud/data/options/acceptance/broker-native-evidence-audit-20261018.json",
-    "cloud/data/options/acceptance/studio-pinned-snapshot-view-20261018.json"
+    "cloud/data/options/acceptance/studio-pinned-snapshot-view-20261018.json",
+    "cloud/data/options/acceptance/s19-term-horizon-audit-20261018.json"
   ],
   "remaining_research_coverage": [
     "S15:event identity/time and independent expected move",
     "S16:event realization and independent forward volatility hypothesis",
     "S17:independent per-contract reference IV surface",
     "S18:valid0DTE snapshot/combination",
-    "S19:native30–60DTE chain1340/1308 and pagedPut data now pass; retained candidate/screen, explicit FULL_CASH research scope, qualified Greek timing and long model term not closed"
+    "S19:native30–60DTE chain, pagedPut reads and requested-term model references now pass; retained candidate/screen, explicit FULL_CASH research scope and qualified Greek timing remain open"
   ],
-  "updated_at": "2026-10-18T09:04:17.743401+00:00"
+  "updated_at": "2026-10-18T09:24:57.498875+00:00"
 }
