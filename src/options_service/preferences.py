@@ -2,7 +2,7 @@
 from pydantic import Field
 
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel
-from ati_shared_sdk.common.options.canonical import digest, utc_datetime, utc_string
+from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value, digest, utc_datetime, utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import (
     OptionEntryPolicy, OptionExitPolicy, OptionOrderPolicy, OptionRiskPolicy, OptionExecutionSpec, OptionValuationScenario,
@@ -24,6 +24,7 @@ def check_draft_reconnection(current, target):
 
 
 class PlanPreferences(EvidenceModel):
+    apply_premium_income: bool = False
     workspace_estimate_id: str | None = None
     workspace_estimate_hash: str | None = None
     valuation_scenario: OptionValuationScenario | None = None
@@ -77,6 +78,20 @@ async def save_preferences(service, basket_id, request, subject, command_id):
         confirmation=dict(review_snapshot_hash="0"*64, quote_as_of=utc_string(now), confirmed_by=subject,
             confirmed_at=utc_string(now), manual_override_reason="; ".join(value.override_reason for value in request.price_inputs if value.override_reason) or None))
     if request.valuation_scenario is not None: spec_payload["valuation_scenario"] = request.valuation_scenario
+    if request.apply_premium_income:
+        from ati_shared_sdk.common.options.premium_income import income_exit_terms, income_leg_references
+        policy = origin['selection'].get('premium_income_policy')
+        require(policy is not None, 'INCOME_POLICY_UNAVAILABLE', 'This source has no frozen income policy.')
+        width = abs(decimal_value(legs[0].contract.strike)-decimal_value(legs[1].contract.strike)) if len(legs)==2 else decimal_value(legs[0].contract.strike)
+        terms = income_exit_terms(policy, entry_signed_price=request.order_policy.entry_signed_limit,
+            expiry=legs[0].contract.expiry, now=now,
+            due_at=legs[0].contract.expiry+'T00:00:00Z', max_close_debit=decimal_string(width))
+        spec_payload['exit_policy'] = request.exit_policy.model_dump(mode='json')
+        rule = request.exit_policy.rule
+        income_rule = dict(mode='net',underlying_direction=None,underlying_stop=None,keep_take_profit=True,
+            leg_prices=income_leg_references(legs,[ref.model_dump(mode='json') for ref in rule.leg_prices],terms)) if rule else None
+        spec_payload['exit_policy'].update(**terms, trailing_enabled=False,
+            trailing_activation_profit=None, trailing_distance=None, rule=income_rule, overnight='REVIEW_DAILY')
     spec = OptionExecutionSpec.model_validate(spec_payload)
     draft = SaveDraft(workspace_estimate_id=request.workspace_estimate_id, workspace_estimate_hash=request.workspace_estimate_hash, expected_version=request.expected_version, spec=spec, price_inputs=request.price_inputs,
         adverse_buffer=request.adverse_buffer, total_fee_bound_cash=request.total_fee_bound_cash)

@@ -689,10 +689,14 @@ class ExposureRepository:
                 delivery_review = True
             require((budget["complete"] or delivery_review) and budget["account_checkpoint"] == account_checkpoint and
                     budget["as_of"] >= row["created_at"], "ACCOUNT_CHECKPOINT_CHANGED", "Proof must match the complete installed Account checkpoint.")
+            claim = self._read(row)['source_claim']
+            # A broker's margin reflection does not earmark exercise cash.
+            # Keep gross CSP cash until Orders proves option AND delivery flat.
+            retained_cash = (claim or {}).get('cash_collateral') or '0'
             await session.execute("""UPDATE account_exposure_claims SET status='REFLECTED',remaining_bp_cash=0,
-                remaining_cash=0,account_checkpoint=:checkpoint,reflection_evidence_ref=:evidence,
+                remaining_cash=:cash,account_checkpoint=:checkpoint,reflection_evidence_ref=:evidence,
                 resource_version=resource_version+1 WHERE reservation_id=:id""",
-                {"checkpoint": account_checkpoint, "evidence": evidence_ref, "id": reservation_id})
+                {"checkpoint": account_checkpoint, "evidence": evidence_ref, "id": reservation_id, 'cash': retained_cash})
             await self._event(session, account.key, reservation_id, "RESERVATION_REFLECTED",
                               {"reservation_id": reservation_id, "account_checkpoint": account_checkpoint,
                                "evidence_ref": evidence_ref, "reflection_evidence": reflection_evidence})

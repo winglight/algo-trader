@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from copy import copy
 
 from ati_shared_sdk.common.options.account_evidence import account_key
-from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, decimal_value, strict_json_loads, utc_datetime, utc_string
+from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, decimal_string, decimal_value, strict_json_loads, utc_datetime, utc_string
 from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.entry_authorization import ProtectionEntryAuthorization
 from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
@@ -70,13 +70,16 @@ async def replace_entry(service, request):
     wire["payload_hash"] = content_hash("OptionOrderGroupCommand", wire)
     command = OptionOrderGroupCommand.model_validate(wire)
     metrics = evidence.metrics
+    from ati_shared_sdk.common.options.premium_income import cash_secured_put_collateral
+    collateral = cash_secured_put_collateral(details.spec.legs, details.spec.groups)
     claim = AccountExposureClaim(execution_target=target, owner_domain="OPTIONS", owner_id=state.round_id,
         command_id=request.command_id, opening_or_reducing="OPENING", required_cash=metrics.required_cash,
         required_buying_power=metrics.required_buying_power, incremental_max_loss_cash=metrics.incremental_max_loss_cash,
         contract_deltas=[dict(instrument_id=leg.contract.contract_id, asset_class="US_OPTION",
             signed_quantity=str(terms.remaining_groups * leg.ratio)) for leg in details.spec.legs],
         estimation_source="option-entry-bounds-v1", estimation_as_of=evidence.evaluated_at,
-        broker_snapshot_id=evidence.account.observation.snapshot_id, expires_at=expires)
+        broker_snapshot_id=evidence.account.observation.snapshot_id, expires_at=expires,
+        cash_collateral=decimal_string(collateral) if collateral else None)
     authority = ProtectionEntryAuthorization(command=command, claim_hash=digest(claim.model_dump(mode="json")),
         market=evidence.market, risk_evidence=evidence)
     scope = AccountScope(broker=target.broker, environment=target.environment, account_id=target.account_id)
