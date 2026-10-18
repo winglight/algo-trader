@@ -11,6 +11,7 @@ from uuid import uuid4
 from ati_shared_sdk.database import BaseRepository
 
 from .report_archive_repository import ReportScanArchiveRepositoryMixin
+from .report_archive_schema import REPORT_ARCHIVE_SCHEMA_CHECK_SQL, ReportArchiveSchemaUnavailable
 from .catalog import CatalogDocument
 from .compiler import CompiledScreenerPlan, ScreenerDefinition
 
@@ -43,6 +44,8 @@ class ScreenersRepository(ReportScanArchiveRepositoryMixin, BaseRepository):
     """Queries only the schema provisioned by ``data/algo_trader.sql``."""
 
     async def ping(self) -> bool:
+        if await self.fetch_all(REPORT_ARCHIVE_SCHEMA_CHECK_SQL):
+            raise ReportArchiveSchemaUnavailable("screeners_report_schema_unavailable")
         placeholders = ", ".join("?" for _ in SCREENERS_SCHEMA_TABLES)
         row = await self.fetch_one(
             f"""
