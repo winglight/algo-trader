@@ -21,6 +21,8 @@ const modules=process.env.ATI_NODE_MODULES||'/app/node_modules',{JSDOM}=require(
   global.__readonly=async(url,signal,body)=>{calls.push({url,signal,body});assert.equal(body,undefined);throw new ui.ApiError(code,'native failure');};
   detail.querySelector('[data-import-chart]').click();await wait();assert.match(detail.querySelector('[role="status"]').textContent,expected);let count=calls.length;await wait();assert.equal(calls.length,count,'No automatic requalification, retry or account change');detail.querySelector('[data-close-contract-chart]').click();
  }
+ global.__readonly=async(url,signal,body)=>{calls.push({url,signal,body});return {bars:[],coverage:'PARTIAL',complete:true,next_cursor:null,time_from:'from',time_to:'to'};};
+ detail.querySelector('[data-import-chart]').click();await wait();assert.match(detail.querySelector('[role="status"]').textContent,/部分覆盖.*分页已完成.*不等于数据全覆盖/);assert.equal(detail.querySelector('.contract-chart-host>button').hidden,true);detail.querySelector('[data-close-contract-chart]').click();
  global.__readonly=originalRead;controller.abort();detail.innerHTML=ui.importReview({...item,review:{}},esc);assert.equal(detail.querySelector('[data-import-chart]'),null);assert.match(detail.textContent,/本地精确复核后/);
  dom.window.close();console.log('PASS percentage/unknowns, lazy paginated performance modal, real runtime metadata, configured Studio/settings links, pre-consent field help, reviewed native chart and cancellation; zero commands or subscriptions.');
 })().catch(error=>{console.error(error);process.exitCode=1});
