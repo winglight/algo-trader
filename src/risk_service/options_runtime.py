@@ -427,9 +427,13 @@ class GuardianRuntime:
                                 'orders.options.facts', 'runner.options.financial', 'runner.options.context'} for topic, _ in hints))
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
                 self.ready.clear()
                 self.transport_ready = False
+                from ati_shared_sdk.common.event_consumers import transport_failure
+                if not transport_failure(exc):
+                    LOGGER.exception('Guardian event subscription rejected; awaiting explicit restart')
+                    return
                 LOGGER.exception('Guardian event subscription awaits transport recovery')
                 await asyncio.sleep(min(30, 0.5*2**min(failures, 6)))
                 failures += 1

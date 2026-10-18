@@ -242,7 +242,11 @@ class OptionJournalCollector:
                         await self._notified(None if '*' in keys else keys)
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
+                from ati_shared_sdk.common.event_consumers import transport_failure
+                if not transport_failure(exc):
+                    LOGGER.exception('Orders journal subscription rejected; awaiting explicit restart')
+                    return
                 LOGGER.exception('Orders journal subscription disconnected; awaiting transport reconnection')
                 await asyncio.sleep(1)
 

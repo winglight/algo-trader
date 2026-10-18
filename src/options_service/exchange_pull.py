@@ -157,11 +157,16 @@ class LocalInboxPuller:
                 raise
             except OptionDomainError as exc:
                 await self.failure_notified(exc.code)
-                if exc.status < 500:
+                from ati_shared_sdk.common.event_consumers import transport_failure
+                if not transport_failure(exc):
                     if observed is not None:
                         observed('exchange', 'ERROR', exc.code)
                     return
-            except Exception:
+            except Exception as exc:
+                from ati_shared_sdk.common.event_consumers import transport_failure
+                if not transport_failure(exc) and not isinstance(exc, StopAsyncIteration):
+                    logging.getLogger(__name__).exception('Inbox push subscription rejected; awaiting explicit restart')
+                    return
                 logging.getLogger(__name__).warning('Inbox push transport disconnected; replay follows reconnect', exc_info=True)
             finally:
                 for task in (pending, waiting):
