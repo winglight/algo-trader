@@ -13,6 +13,7 @@ from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.market_reads import market_scope, select_option_feed
 from ati_shared_sdk.common.options.models import ExecutionTarget, OptionSelection
+from .import_acceptance import binding_identity
 
 
 class ImportChartQuery(EvidenceModel):
@@ -77,6 +78,23 @@ async def import_history_page(service, importer, import_id, subject, query):
         'Cursor belongs to another import, review or history window.')
     require(importer.market is not None, 'OPTION_MARKET_UNAVAILABLE', 'Local Market is unavailable.')
     try:
+        # Qualification freshness belongs to this explicit history request. The
+        # retained review is immutable; every economic/native identity must match.
+        qualified = await importer.qualify(selection, target)
+        actual = [dataclass_to_payload(result.binding) for result in qualified.results if result.binding is not None]
+        expected = retained[0]['bindings']
+        contracts = {leg.contract.contract_id for leg in selection.legs}
+        require(len(qualified.results) == len(actual) == len(expected) == len(contracts)
+            and all(result.status == 'EXACT' and result.binding is not None
+                and result.canonical_id == result.binding.canonical_id for result in qualified.results)
+            and len({value['canonical_id'] for value in actual}) == len(actual)
+            and {value['canonical_id'] for value in actual} == contracts
+            and {value['canonical_id']: binding_identity(value) for value in actual}
+                == {value['canonical_id']: binding_identity(value) for value in expected},
+            'CONTRACT_BINDING_CHANGED', 'Current native qualification differs from the exact retained review.')
+        binding = next(result.binding for result in qualified.results if result.canonical_id == query.contract_id)
+        await service.guard.guard(target)
+        require(await service.guard.current() == target, 'EXECUTION_TARGET_CHANGED', 'Current connection changed during qualification.')
         feed = select_option_feed(await importer.market.capabilities(target), importer.feed, history=True)
         request = OptionHistoryRequest(**dataclass_to_payload(market_scope(target)), bindings=(binding,), feed=feed,
             purpose='RESEARCH', max_age_ms=3000, max_leg_skew_ms=1000, data_kind='BAR', time_from=time_from,
