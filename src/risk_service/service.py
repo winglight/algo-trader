@@ -75,7 +75,7 @@ from .spec_runtime import (
     _record_has_strategy_ee,
 )
 from .session_risk import NoOvernightPositionSupervisor
-from .state import PositionState, PriceState, RiskStateStore, compute_unrealized_pnl
+from .state import PositionState, PriceState, RiskStateStore, compute_unrealized_pnl, normalize_position_market_price
 
 LOGGER = logging.getLogger(__name__)
 
@@ -2405,13 +2405,16 @@ class RiskService:
                 if price is None:
                     continue
                 now = datetime.now(timezone.utc)
-                market_price = price.best_live_price(
+                market_price, price_source = price.best_live_price_with_source(
                     now=now,
                     ticker_stale_seconds=self.settings.price_ticker_stale_seconds,
                     account_stale_seconds=self.settings.price_account_stale_seconds,
                 )
                 if market_price is None:
                     continue
+                market_price, price_factor = normalize_position_market_price(
+                    market_price, avg_cost=position.avg_cost, price_scale=position.price_scale,
+                )
                 atr_timeframe = self.active_atr_timeframe_for_symbol(position.symbol)
                 atr_value = (
                     await store.get_atr(position.symbol, atr_timeframe)
@@ -2442,6 +2445,7 @@ class RiskService:
                         local_symbol=position.local_symbol,
                         contract_id=position.contract_id,
                         market_price=market_price,
+                        **price.risk_market_context_fields(price_source, price_factor=price_factor),
                         unrealized_pnl=unrealized,
                         atr_value=atr_value,
                         adx=position.adx,
@@ -6038,8 +6042,16 @@ class RiskService:
             opened_at = self._spec_position_opened_at(context)
         if opened_at is None:
             return 0, None
-        now = datetime.now(timezone.utc)
-        holding_seconds = max(0, int((now - opened_at).total_seconds()))
+        event_time = self._parse_datetime_value(
+            getattr(context, "market_bar_end", None) if context.is_bar_close else None
+        ) or self._parse_datetime_value(context.market_timestamp)
+        if event_time is None:
+            # A completed bar without an event clock cannot certify a holding
+            # duration. Keep untimed legacy quote callers' wall-clock behavior.
+            if context.is_bar_close:
+                return 0, None
+            event_time = datetime.now(timezone.utc)
+        holding_seconds = max(0, int((event_time - opened_at).total_seconds()))
         timeframe_seconds = self._spec_ee_runtime_timeframe_seconds(record)
         if timeframe_seconds is None or timeframe_seconds <= 0:
             return 0, holding_seconds

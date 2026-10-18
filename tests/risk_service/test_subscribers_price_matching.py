@@ -602,3 +602,123 @@ class _NeverListener:
     async def __anext__(self):
         await asyncio.sleep(3600)
         raise StopAsyncIteration
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("account_is_newer", [True, False])
+async def test_monitor_keeps_selected_price_and_completed_bar_provenance_atomic(
+    account_is_newer: bool,
+) -> None:
+    """A newer account mark must never become the old completed bar's close."""
+    from ati_shared_sdk.common.exit_protection import ProtectionBar
+
+    settings = RiskServiceSettings(price_ticker_stale_seconds=60, price_account_stale_seconds=60)
+    store = RiskStateStore()
+    service = RiskService(settings, state_store=store)
+    monitor = RiskDataMonitor(settings, service, pubsub=None, state_store=store)
+    captured = []
+
+    async def capture(context):
+        captured.append(context)
+        return ()
+
+    service.evaluate_position = capture
+    now = datetime.now(timezone.utc)
+    bar_end = now - timedelta(seconds=5)
+    account_time = now if account_is_newer else now - timedelta(seconds=10)
+    position = PositionState(symbol="MNQ", quantity=1, avg_cost=100)
+    price = PriceState(
+        symbol="MNQ", latest_price=101, close=101, open=100, high=102, low=99,
+        volume=10, average_volume=8, timestamp=bar_end, bar_timestamp=bar_end,
+        bar_start_timestamp=bar_end - timedelta(minutes=1), bar_end_timestamp=bar_end,
+        timeframe="1m", is_bar_close=True, latest_price_source="bar_close",
+        account_price=110, account_timestamp=account_time,
+    )
+    await monitor._evaluate_position(position, price)
+    context = captured[0]
+    if account_is_newer:
+        assert context.market_price == 110  # Outside the retained bar's high.
+        assert context.market_timestamp == account_time
+        assert context.is_bar_close is False
+        assert context.confirmed_timeframes == ()
+        assert context.market_timeframe is None
+        assert context.market_bar_start is None
+        assert context.market_bar_end is None
+        assert context.market_open is context.market_high is context.market_low is None
+        assert context.market_volume is context.market_average_volume is None
+    else:
+        assert context.market_price == 101
+        assert context.market_timestamp == bar_end
+        assert context.is_bar_close is True
+        assert context.confirmed_timeframes == ("1m",)
+        assert context.market_bar_start == price.bar_start_timestamp
+        assert context.market_bar_end == bar_end
+        assert context.market_volume == 10
+        ProtectionBar(key=bar_end.isoformat(), open=context.market_open,
+                      high=context.market_high, low=context.market_low,
+                      close=context.market_price)
+
+
+@pytest.mark.asyncio
+async def test_monitor_scales_completed_bar_ohlc_with_selected_close() -> None:
+    from ati_shared_sdk.common.exit_protection import ProtectionBar
+
+    settings = RiskServiceSettings(price_ticker_stale_seconds=60)
+    store = RiskStateStore()
+    service = RiskService(settings, state_store=store)
+    monitor = RiskDataMonitor(settings, service, pubsub=None, state_store=store)
+    captured = []
+
+    async def capture(context):
+        captured.append(context)
+        return ()
+
+    service.evaluate_position = capture
+    now = datetime.now(timezone.utc)
+    position = PositionState(symbol="MNQ", quantity=1, avg_cost=30490, price_scale=1000)
+    price = PriceState(symbol="MNQ", latest_price=30.489, close=30.489,
+                       open=30.488, high=30.491, low=30.487,
+                       timestamp=now, bar_timestamp=now, is_bar_close=True,
+                       timeframe="1m", latest_price_source="bar_close")
+    await monitor._evaluate_position(position, price)
+    context = captured[0]
+    assert context.market_price == pytest.approx(30489)
+    assert context.market_high == pytest.approx(30491)
+    assert context.market_low == pytest.approx(30487)
+    assert context.market_open == pytest.approx(30488)
+    ProtectionBar(key=now.isoformat(), open=context.market_open,
+                  high=context.market_high, low=context.market_low,
+                  close=context.market_price)
+
+
+@pytest.mark.asyncio
+async def test_monitor_tick_does_not_replay_cached_bar_metadata() -> None:
+    settings = RiskServiceSettings(price_ticker_stale_seconds=60)
+    store = RiskStateStore()
+    service = RiskService(settings, state_store=store)
+    monitor = RiskDataMonitor(settings, service, pubsub=None, state_store=store)
+    captured = []
+
+    async def capture(context):
+        captured.append(context)
+        return ()
+
+    service.evaluate_position = capture
+    now = datetime.now(timezone.utc)
+    old_bar = now - timedelta(minutes=1)
+    position = PositionState(symbol="MNQ", quantity=1, avg_cost=100)
+    price = PriceState(symbol="MNQ", latest_price=110, timestamp=now,
+                       open=100, high=102, low=99, volume=10,
+                       bar_timestamp=old_bar, bar_end_timestamp=old_bar,
+                       timeframe="1m", is_bar_close=False)
+    await monitor._evaluate_position(position, price)
+    context = captured[0]
+    assert context.market_price == 110
+    assert context.market_timestamp == now
+    assert context.is_bar_close is False
+    assert context.confirmed_timeframes == ()
+    assert context.market_timeframe is None
+    assert context.market_bar_start is context.market_bar_end is None
+    assert context.market_open is context.market_high is context.market_low is None
+    assert context.market_volume is None
