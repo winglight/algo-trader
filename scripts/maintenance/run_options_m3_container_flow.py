@@ -13,6 +13,7 @@ import time
 from uuid import uuid4
 import re
 import argparse
+import sysconfig
 
 
 def install_sql(cursor, source):
@@ -76,9 +77,14 @@ async def relay(reader, writer):
 
 async def main(only='all', full_local=False, worker_image=None):
     root = Path('/workspace')
-    shared = str(root / 'ati-shared-sdk/src')
-    broker = str(root / 'algo-trader/packages/broker-sdk/src')
-    runtime = shared + ':' + broker + ':/usr/local/lib/python3.11/site-packages'
+    local_root=Path(os.environ.get('ATI_OPTIONS_LOCAL_ROOT',str(root/'algo-trader')))
+    cloud_root=Path(os.environ.get('ATI_OPTIONS_CLOUD_ROOT',str(root/'cloud')))
+    shared = str(Path(os.environ.get('ATI_OPTIONS_SDK_ROOT',str(root/'ati-shared-sdk'))) / 'src')
+    broker = str(local_root / 'packages/broker-sdk/src')
+    adapters = ':'.join(str(path/'src') for path in sorted((local_root/'adapters/packages').iterdir()) if (path/'src').is_dir())
+    runtime = shared + ':' + broker + ':' + adapters + ':' + sysconfig.get_paths()['purelib']
+    extra=os.environ.get('ATI_OPTIONS_TEST_EXTRA_PYTHONPATH')
+    if extra:runtime=extra+':'+runtime
     Path('/private/tmp').mkdir(parents=True, exist_ok=True)
     fixture_env = Path('/private/tmp/options-m3-fixture-service.env')
     fixture_env.write_text('')
@@ -119,8 +125,8 @@ async def main(only='all', full_local=False, worker_image=None):
     results = []
     async with await asyncio.start_server(relay, '127.0.0.1', 13316):
         for repository, case in cases:
-            path = root / repository
-            env = dict(base, PYTHONPATH=str(path) + ':' + str(root / 'cloud/backend/src') + ':' + runtime)
+            path = cloud_root if repository=='cloud' else local_root
+            env = dict(base, PYTHONPATH=str(path) + ':' + str(cloud_root / 'backend/src') + ':' + runtime)
             database = 'ati_options_test_' + ('cloud_' if repository == 'cloud' else 'local_') + uuid4().hex[:12]
             env['ATI_OPTIONS_TEST_DB_URL'] = base['ATI_OPTIONS_TEST_DB_URL'].rsplit('/', 1)[0] + '/' + database
             if repository == 'cloud':

@@ -95,11 +95,12 @@ class LocalOptionsService:
                  resolved[binding.contract_id].binding.exchange) for binding in spec.bindings),
                 'CONTRACT_BINDING_CHANGED',"Plan must retain this execution context's fresh exact mappings.")
         from .proposals import T01_PIN
+        from ati_shared_sdk.common.options.plan_profiles import is_release_pin
         from .template_installation import installed_definition
         from ati_shared_sdk.common.options.policy_templates import require_execution_template
         for pin in spec.template_pins:
             wire_pin=pin.model_dump(mode='json')
-            if wire_pin!=T01_PIN:
+            if wire_pin!=T01_PIN and not is_release_pin(wire_pin):
                 package=await installed_definition(self.repository,subject,wire_pin)
                 if pin.kind=="PRICING" and package.definition.algorithm_version=="model-pricing/1":
                     require(package.environment==spec.execution_target.environment and

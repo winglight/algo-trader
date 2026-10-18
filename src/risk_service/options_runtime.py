@@ -92,7 +92,7 @@ class GuardianRuntime:
 
     def watch(self, identity, spec, *, model=False):
         policy = (self.details[identity].exit_policy_override or spec.exit_policy) if identity in self.details else spec.exit_policy
-        spot = model or spec.entry_policy.underlying_trigger is not None or policy.rule is not None and policy.rule.mode == 'trailSpot'
+        spot = model or spec.entry_policy.underlying_trigger is not None or spec.entry_policy.closed_bar_trigger is not None or policy.rule is not None and policy.rule.mode == 'trailSpot'
         existing = self.specs.get(identity)
         require(existing is None or existing == spec, 'PROTECTION_SCOPE_CHANGED', 'Quote subscription cannot change its frozen plan.')
         task = self.watchers.get(identity)

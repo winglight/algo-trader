@@ -91,10 +91,12 @@ class OptionTerminalService:
                     "REPLACEMENT_EVIDENCE_CHANGED", "Orders changed during independent reconciliation.")
             prior = next((item for item in orders.groups if item.order_group.order_group_id == request.order_group_id), None)
             flatten = request.purpose == "FLATTEN"
+            partial = request.purpose == 'PARTIAL_CLOSE'
             opening = request.purpose == "OPEN_REPLACE"
             require(prior is not None and (flatten or prior.order_group.action == ("OPEN" if opening else "CLOSE"))
-                    and (prior.active_close or ((flatten or opening) and prior.order_group.action == "OPEN" and not any(item.active_close for item in orders.groups)))
-                    and prior.order_group.status in ({"FILLED", "CANCELED", "REJECTED", "EXPIRED"} if flatten else {"CANCELED", "REJECTED", "EXPIRED"}),
+                    and (prior.active_close or partial and not any(item.active_close for item in orders.groups)
+                        or ((flatten or opening) and prior.order_group.action == "OPEN" and not any(item.active_close for item in orders.groups)))
+                    and prior.order_group.status in ({'FILLED'} if partial else {"FILLED", "CANCELED", "REJECTED", "EXPIRED"} if flatten else {"CANCELED", "REJECTED", "EXPIRED"}),
                     "REPLACEMENT_NOT_READY", "The terminal predecessor must retain its original session scope and slot.")
             terminal = await terminal_groups(session, orders, account)
             allocations = await rows(session, "SELECT * FROM option_close_allocation WHERE group_id=:id ORDER BY lot_id", {"id": request.order_group_id})
@@ -135,6 +137,14 @@ class OptionTerminalService:
             state["resource_version"] += 1
             await session.execute("UPDATE option_order_group SET resource_version=:version,updated_at=UTC_TIMESTAMP(6) WHERE group_id=:id",
                 {"id": request.order_group_id, "version": state["resource_version"]})
+            if partial:
+                # The receipt proves fully consumed close allocations and
+                # complete remaining groups against independent Account facts.
+                # Only this finished close slot is released; no position,
+                # reservation, fill or remaining protection is deleted.
+                await session.execute('UPDATE option_order_group SET active_close_key=NULL WHERE group_id=:id',
+                    {'id':request.order_group_id})
+                state['active_close_key']=None
             await group_event(session, state, "CLOSE_RECONCILED", {"receipt_hash": receipt.receipt_hash})
         await ownership.guard.guard(query.context)
         return receipt

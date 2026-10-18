@@ -2,6 +2,7 @@
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel
 from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.model_pricing import UnderlyingThreshold, TargetProfitCap
+from ati_shared_sdk.common.options.stress_pricing import StressScenarioCap
 from ati_shared_sdk.common.options.model_market import OptionModelInputQuery
 from ati_shared_sdk.common.options.models import CreateProposal
 
@@ -10,6 +11,7 @@ class CreateServerResearchProposal(EvidenceModel):
     proposal: CreateProposal
     threshold: UnderlyingThreshold | None = None
     profit_cap: TargetProfitCap | None = None
+    stress_cap: StressScenarioCap | None = None
 
 
 class LocalModelSource:
@@ -27,6 +29,6 @@ class LocalModelSource:
             purpose='ENTRY',feed=feed,max_age_ms=spec.entry_policy.max_quote_age_ms,
             max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms,groups=groups,
             risk_budget_cash=spec.risk_policy.max_loss_cash,expected_reference_sha256=self.content_sha256,
-            threshold=terms.threshold,profit_cap=terms.profit_cap)
+            threshold=terms.threshold,profit_cap=terms.profit_cap,stress_cap=terms.stress_cap)
         result = await market.model_inputs(query)
         return result.model_inputs, result.source, result.market

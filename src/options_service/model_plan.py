@@ -11,6 +11,8 @@ def check_policy(spec, policy):
         'MODEL_POLICY_REQUIRED','Model plans require their frozen companion policy.')
     if policy is not None:
         policy.check_spec(spec)
+        require(spec.plan_profile!='T06' or policy.kind=='T06','MODEL_POLICY_CHANGED','T06 requires its exact stress terms.')
+        require(spec.plan_profile!='T04' or policy.kind=='T03','MODEL_POLICY_CHANGED','T04 requires its frozen threshold model cap.')
     return policy
 
 

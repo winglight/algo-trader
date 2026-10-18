@@ -22,7 +22,7 @@ async def test_first_review_collects_account_instead_of_requiring_warm_cache():
     policies = SimpleNamespace(policy=AsyncMock(return_value=SimpleNamespace(model_dump=lambda **kw: {})))
     service = OptionEntryService(guardian, policies=policies)
     request = SimpleNamespace(context=target, model_policy=None, assessment_phase="ENTRY", spec=SimpleNamespace(legs=[], bindings=[],
-        entry_policy=SimpleNamespace(schedule=None, underlying_trigger=None, trade_date='2026-10-13', max_quote_age_ms=3000, max_leg_skew_ms=1000)))
+        entry_policy=SimpleNamespace(schedule=None, underlying_trigger=None, closed_bar_trigger=None, trade_date='2026-10-13', max_quote_age_ms=3000, max_leg_skew_ms=1000)))
     with patch('src.risk_service.options_entry_service.OptionEntryPolicyEvidence.model_validate'), \
             patch('src.risk_service.options_entry_service.OptionMarketCalendarQuery'), \
             patch('src.risk_service.options_entry_service.OptionMarketQuery'), \
@@ -63,7 +63,7 @@ async def test_model_calculation_and_account_refresh_overlap_after_qualification
         policy=AsyncMock(return_value=SimpleNamespace(model_dump=lambda **kw: {}))))
     request = SimpleNamespace(context=object(), model_policy=object(), assessment_phase='ENTRY',
         spec=SimpleNamespace(legs=[], bindings=[], entry_policy=SimpleNamespace(schedule=None,
-            underlying_trigger=None, trade_date='2026-10-13')))
+            underlying_trigger=None, closed_bar_trigger=None, trade_date='2026-10-13')))
     with patch('src.risk_service.options_entry_service.OptionEntryPolicyEvidence.model_validate'), \
             patch('src.risk_service.options_entry_service.OptionMarketCalendarQuery'), \
             patch('src.risk_service.options_model_entry.collect_model_inputs', side_effect=inputs), \
@@ -125,7 +125,7 @@ async def test_expired_model_inputs_are_reacquired_after_slow_account_without_re
         market=SimpleNamespace(calendar=AsyncMock(return_value=calendar)), require_new_entry=lambda: None)
     service = OptionEntryService(guardian, policies=SimpleNamespace(policy=AsyncMock(return_value=SimpleNamespace(model_dump=lambda **kw: {}))))
     request = SimpleNamespace(context=object(), model_policy=object(), assessment_phase='ENTRY',
-        spec=SimpleNamespace(legs=[], bindings=[], entry_policy=SimpleNamespace(schedule=None, underlying_trigger=None, trade_date='2026-10-16')))
+        spec=SimpleNamespace(legs=[], bindings=[], entry_policy=SimpleNamespace(schedule=None, underlying_trigger=None, closed_bar_trigger=None, trade_date='2026-10-16')))
     with patch('src.risk_service.options_entry_service.OptionEntryPolicyEvidence.model_validate'), \
          patch('src.risk_service.options_entry_service.OptionMarketCalendarQuery'), \
          patch('src.risk_service.options_model_entry.collect_model_inputs', acquired), \

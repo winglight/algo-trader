@@ -26,7 +26,7 @@ from ati_shared_sdk.common.options.close_authorization import build_close_author
 
 from .exposure_repository import ExposureRequest, AccountScope
 
-EXIT_PRIORITY = {"RESIDUAL": 0, "ASSIGNMENT": 0, "GLOBAL_HALT": 0, "TIME": 1, "USER": 2, "STOP": 3, "TAKE_PROFIT": 4}
+EXIT_PRIORITY = {"RESIDUAL": 0, "ASSIGNMENT": 0, "GLOBAL_HALT": 0, "TIME": 1, "USER": 2, "STOP": 3, "TAKE_PROFIT": 4, 'PROFIT_STAGE':5}
 
 
 def protection_progress(details):
@@ -83,7 +83,7 @@ class OptionProtectionRepository:
                         'PROTECTION_INPUTS_UNAVAILABLE', 'PROTECTION_EVALUATED', 'OVERNIGHT_REVIEWED'}:
             notify_committed(session, 'risk.options.progress', params['key'])
         if kind in {'PROTECTION_PREPARED', 'TIGHTEN', 'REQUEST_CLOSE', 'OVERNIGHT_APPROVED',
-                    'LATE_EXPOSURE_RESTORED', 'RESIDUAL_EXIT_REQUESTED'}:
+                    'LATE_EXPOSURE_RESTORED', 'RESIDUAL_EXIT_REQUESTED','PARTIAL_CLOSE_COMPLETED'}:
             notify_committed(session, 'risk.options.command', params['key'])
         if kind in {'PROTECTION_PREPARED', 'CLOSE_PERMIT_ISSUED', 'CLOSE_REPLACEMENT_AUTHORIZED',
                     'ENTRY_REPLACEMENT_PREPARED'}:
@@ -498,7 +498,10 @@ class OptionProtectionRepository:
                 payload["active_close_intent_id"] = details.active_close_intent_id or "close-" + str(uuid4())
                 if details.close_reason is None or EXIT_PRIORITY[reason] < EXIT_PRIORITY[details.close_reason]:
                     payload["close_reason"] = reason
-                if reason != "USER":
+                if reason=='PROFIT_STAGE' and payload['close_reason']=='PROFIT_STAGE':
+                    payload['requested_groups']=(details.exit_policy_override or details.spec.exit_policy).profit_gate.stage_close_groups
+                    payload['profit_stage_intent_id']=payload['active_close_intent_id']
+                elif reason != "USER":
                     payload["requested_groups"] = None
                 # Persist the trigger; actual quantities/UNKNOWN and active Orders
                 # close slots still control whether a legal order can be sent.
@@ -520,6 +523,7 @@ class OptionProtectionRepository:
             result = self._change(details, session=updates, health_reasons=sorted(health),
                 active_close_intent_id=payload["active_close_intent_id"], close_reason=payload["close_reason"],
                 requested_groups=payload["requested_groups"], trailing_active=decision.state.trailing_active,
+                profit_stage_intent_id=payload.get('profit_stage_intent_id'),
                 leg_stops={key: decimal_string(value) for key, value in decision.state.leg_stops.items()},
                 underlying_stop=decimal_string(decision.state.underlying_stop) if decision.state.underlying_stop is not None else None,
                 underlying_evidence=underlying.model_dump(mode='json') if underlying else None,
@@ -541,6 +545,19 @@ class OptionProtectionRepository:
                 group_id="group-" + str(uuid4()), command_id="command-" + str(uuid4()), permit_id="permit-" + str(uuid4()), market_override=market)
             await self._save(session, self._change(details, close_authorization=authorization.model_dump(mode="json")), "CLOSE_PERMIT_ISSUED")
             return authorization
+
+    async def complete_partial_close(self,receipt,released,*,owner,epoch):
+        from ati_shared_sdk.common.options.protection import completed_partial_reduction
+        receipt=ProtectionReplacementReceipt.model_validate(receipt.model_dump(mode='json'))
+        query=receipt.request.query
+        async with self.sessions() as session:
+            await self.exposure._lock(session,account_key(query.context))
+            details=await self._read(session,query.protection_session_id,query.context)
+            await self._writer(session,details,owner,epoch)
+            updates=completed_partial_reduction(details,receipt,released,now=await self._now(session))
+            if updates is None:return details
+            result=self._change(details,**updates)
+            return await self._save(session,result,'PARTIAL_CLOSE_COMPLETED')
 
     async def begin_residual(self, identity, target, *, owner, epoch):
         async with self.sessions() as session:
