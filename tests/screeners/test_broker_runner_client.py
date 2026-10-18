@@ -134,9 +134,10 @@ async def test_screener_history_waits_for_single_flight_cache_fill(monkeypatch) 
     )
     market_data = AsyncMock()
     market_data.fetch_historical.side_effect = [empty, filled]
-    sleep = AsyncMock()
-    monkeypatch.setattr("src.screeners.broker_runner_client.asyncio.sleep", sleep)
-    client = ScreenersBrokerRunnerClient(AsyncMock(), market_data_client=market_data)
+    signals = AsyncMock()
+    signals.open.return_value = signals
+    signals.wait.return_value = [('market.history', 'AAPL:bar_5m')]
+    client = ScreenersBrokerRunnerClient(AsyncMock(), market_data_client=market_data, history_signals=signals)
 
     bars = await client.historical_bars({"symbol": "AAPL"})
 
@@ -144,7 +145,8 @@ async def test_screener_history_waits_for_single_flight_cache_fill(monkeypatch) 
     assert market_data.fetch_historical.await_count == 2
     assert market_data.fetch_historical.await_args_list[0].kwargs["schedule_backfill"] is True
     assert market_data.fetch_historical.await_args_list[1].kwargs["schedule_backfill"] is False
-    sleep.assert_awaited_once_with(0.5)
+    signals.open.assert_awaited_once()
+    signals.wait.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -165,5 +167,30 @@ async def test_screener_history_falls_back_when_shared_cache_stays_empty(monkeyp
     bars = await client.historical_bars({"symbol": "AAPL"})
 
     assert bars[0].close == 10.5
-    assert market_data.fetch_historical.await_count == 11
+    assert market_data.fetch_historical.await_count == 1
+    broker.get_historical_data.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_empty_history_ignores_unrelated_events_and_never_samples_on_idle():
+    import asyncio
+    from types import SimpleNamespace
+    empty = MarketDataRangeResponse.model_validate({'symbol':'AAPL','timeframe':'bar_5m','count':0,'items':[]})
+    market = AsyncMock()
+    market.fetch_historical.return_value = empty
+    queue = asyncio.Queue()
+    signals = SimpleNamespace(open=AsyncMock(),wait=queue.get)
+    signals.open.return_value = signals
+    broker = AsyncMock()
+    broker.get_historical_data.return_value = []
+    client = ScreenersBrokerRunnerClient(broker,market_data_client=market,history_signals=signals,history_wait_seconds=.05)
+    task = asyncio.create_task(client.historical_bars({'symbol':'AAPL'}))
+    for _ in range(20): await asyncio.sleep(0)
+    assert market.fetch_historical.await_count == 1
+    queue.put_nowait([('market.history','MSFT:bar_5m')])
+    for _ in range(20): await asyncio.sleep(0)
+    assert market.fetch_historical.await_count == 1
+    with pytest.raises(RuntimeError, match="screener_historical_bars_unavailable"):
+        await task
+    assert market.fetch_historical.await_count == 1
     broker.get_historical_data.assert_awaited_once()

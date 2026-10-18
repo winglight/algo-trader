@@ -26,9 +26,13 @@ class ScreenersBrokerRunnerClient:
         client: BrokerRunnerClient,
         *,
         market_data_client: MarketDataServiceClient | None = None,
+        history_signals: Any | None = None,
+        history_wait_seconds: float = 2.0,
     ) -> None:
         self._client = client
         self._market_data_client = market_data_client
+        self.history_signals = history_signals
+        self.history_wait_seconds = history_wait_seconds
 
     async def manifest(self) -> dict[str, object]:
         return dict(await self._client.get_manifest())
@@ -154,6 +158,7 @@ class ScreenersBrokerRunnerClient:
                 if len(duration_parts) == 2 and duration_parts[1] == "D"
                 else 35
             )
+            cursor = await self.history_signals.open() if self.history_signals is not None else None
             response = await self._market_data_client.fetch_historical(
                 symbol=str(contract.get("symbol") or "").strip().upper(),
                 timeframe=_market_timeframe(bar_size),
@@ -164,20 +169,23 @@ class ScreenersBrokerRunnerClient:
                 # every subsequent Preview stayed empty as well.
                 schedule_backfill=True,
             )
-            # The endpoint returns cached rows immediately and performs a
-            # single-flight fill in the background. Briefly poll that cache so
-            # the first Preview can use the completed 5-minute history too.
-            for _attempt in range(10):
-                if response.items:
-                    break
-                await asyncio.sleep(0.5)
-                response = await self._market_data_client.fetch_historical(
-                    symbol=str(contract.get("symbol") or "").strip().upper(),
-                    timeframe=_market_timeframe(bar_size),
-                    start=end_at - timedelta(days=max(1, duration_days)),
-                    end=end_at,
-                    schedule_backfill=False,
-                )
+            # Open before capture so a completed fill cannot race past the waiter.
+            if not response.items and cursor is not None:
+                symbol = str(contract.get("symbol") or "").strip().upper()
+                subject = f"{symbol}:{_market_timeframe(bar_size)}"
+                try:
+                    async with asyncio.timeout(self.history_wait_seconds):
+                        while not response.items:
+                            hints = await cursor.wait()
+                            if not any(topic == "runtime.resync" or topic == "market.history" and scope == subject
+                                       for topic, scope in hints):
+                                continue
+                            response = await self._market_data_client.fetch_historical(
+                                symbol=symbol, timeframe=_market_timeframe(bar_size),
+                                start=end_at-timedelta(days=max(1, duration_days)), end=end_at,
+                                schedule_backfill=False)
+                except TimeoutError:
+                    pass
             cached_bars = [
                 HistoricalBar(
                     time=item.timestamp,
