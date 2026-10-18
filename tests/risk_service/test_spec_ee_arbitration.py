@@ -276,7 +276,7 @@ def _time_stop_registry() -> SpecRiskRuntimeRegistry:
                                     "type": "hardStop",
                                     "layer": "risk",
                                     "enabled": True,
-                                    "params": {"value": 40},
+                                    "params": {"mode": "fixed_points", "unit": "points", "value": 40},
                                 },
                                 {
                                     "ruleId": "time_stop.not_profitable",

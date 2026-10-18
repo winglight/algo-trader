@@ -6785,9 +6785,12 @@ class RiskService:
         side = "long" if context.quantity > 0 else "short"
         quantity = abs(float(context.quantity or 0.0))
         if action_type == "PARTIAL_EXIT":
-            close_percent = self._to_float(action.get("closePercent") or action.get("close_percent"))
-            if close_percent is not None and close_percent > 0:
-                quantity = quantity * min(close_percent, 100.0) / 100.0
+            from .spec_exit_receipts import close_fraction
+            try:
+                quantity *= close_fraction(action)
+            except ValueError:
+                LOGGER.error("Rejecting invalid Strategy EE partial-exit closePercent | symbol=%s", context.symbol)
+                return None
         if quantity <= self._exit_position_epsilon:
             return None
         owner_id = self._spec_runtime_owner_id(record)

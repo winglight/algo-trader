@@ -29,9 +29,11 @@ REPORT_HISTORICAL_PARITY_VERIFIED = True
 class PreparedReportInstance:
     payload_json: str
     manifest: Mapping[str, Any]
+    feature_checkpoint: Mapping[str, Any] | None = None
 
 
 class LocalCombinationReplayEngine:
+    supports_feature_checkpoints = True
     def __init__(self, *, workflow_builder, market_data_client_provider, kernel=None, calendar=None, clock=None):
         self.workflow_builder = workflow_builder
         self.market_data_client_provider = market_data_client_provider
@@ -101,7 +103,7 @@ class LocalCombinationReplayEngine:
             return ReportReplayCapability(False, 'REPORT_BUNDLE_REPLAY_UNSUPPORTED')
 
     async def prepare_instance(self, *, bundle, execution, instrument, instrument_id, instrument_spec,
-                               symbol, selected_at, calendar, history_anchor=None):
+                               symbol, selected_at, calendar, history_anchor=None, feature_checkpoint=None):
         capability = await asyncio.to_thread(self.capability, bundle, execution)
         if not capability.available:
             raise ReportInputsUnavailable(capability.reason or 'REPORT_REPLAY_UNSUPPORTED')
@@ -143,13 +145,14 @@ class LocalCombinationReplayEngine:
         if manifest.get('engineDigest') != capability.engine_digest:
             raise ReportInputsUnavailable('REPORT_ENGINE_CHANGED_DURING_PREPARATION')
         return PreparedReportInstance(canonical(payload), {**manifest, 'history': history.manifest,
-            'instrument': normalized_instrument, 'selectedAt': selected_at.isoformat()})
+            'instrument': normalized_instrument, 'selectedAt': selected_at.isoformat()}, feature_checkpoint)
 
     def run_prepared(self, instance, *, cancelled):
         payload = json.loads(instance.payload_json)
         expected = {key: instance.manifest[key] for key in ('preparedHash', 'engineDigest', 'engineVersion')}
         try:
-            result = self.kernel.run_prepared(**payload, expected_manifest=expected, cancellation=cancelled)
+            result = self.kernel.run_prepared(**payload, expected_manifest=expected, cancellation=cancelled,
+                **({'feature_checkpoint': instance.feature_checkpoint} if instance.feature_checkpoint is not None else {}))
         except asyncio.CancelledError as exc:
             raise ReportInputsUnavailable('REPORT_CANCELLED') from exc
         if (result.get('preparedHash') != expected['preparedHash']
