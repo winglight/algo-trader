@@ -7,7 +7,7 @@ from uuid import uuid4
 from ati_shared_sdk.common.options.canonical import decimal_string, digest, exact_sum, decimal_value as D, utc_string, utc_datetime
 from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
-from ati_shared_sdk.common.options.entry_client import OptionEntryPrepared
+from .retained_preparation import round_preparation_session
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.ledger import project_cashflows
 from ati_shared_sdk.common.options.economics import split_inventory
@@ -220,11 +220,11 @@ class LocalResearchService:
         current = await self.repository.round(identity, self.subject)
         entry = OptionEntryRequest.model_validate(current["entry_request"])
         require(entry.context.environment == self.audience.environment, "EXCHANGE_AUDIENCE_MISMATCH", "Research environment differs from pairing.")
-        prepared = OptionEntryPrepared.model_validate(current["preparation"]).check(entry)
+        prepared = round_preparation_session(current, entry)
         basket = await self.repository.read(current["basket_id"], self.subject)
         origin = basket["origin"]
         selection = OptionSelection.model_validate(origin["selection"])
-        query = ProtectionOrdersQuery(context=entry.context, protection_session_id=prepared.protection.session.protection_session_id,
+        query = ProtectionOrdersQuery(context=entry.context, protection_session_id=prepared.protection_session_id,
             basket_id=current["basket_id"], round_id=identity, plan_hash=content_hash("OptionExecutionSpec", entry.spec.model_dump(mode="json")))
         evidence = await self.service.orders.research_snapshot(query)
         if not evidence.fills:
