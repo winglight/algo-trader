@@ -32,7 +32,7 @@ const object=(value:unknown):Row=>value && typeof value==='object' && !Array.isA
 const array=(value:unknown):unknown[]=>Array.isArray(value)?value:[];
 const text=(value:unknown)=>value===undefined || value===null?'—':String(value);
 const esc=(value:unknown)=>text(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
-const labels:Record<string,string>={inbox:'导入与本地复核',baskets:'本地交易组合',rounds:'交易轮次',orders:'订单与对账',calendar:'到期与动作日历',accounts:'账户与 Adapter 能力',templates:'本地已安装规则',health:'运行健康',audit:'操作审计',performance:'方案绩效',settings:'研究同步与设置',notifications:'交易通知'};
+const labels:Record<string,string>={inbox:'导入与本地复核',baskets:'本地交易组合',rounds:'交易轮次',orders:'订单与对账',calendar:'到期与动作日历',accounts:'账户与 Adapter 能力',templates:'本地已安装模型',health:'运行健康',audit:'操作审计',performance:'本地方案绩效',settings:'研究数据回传',notifications:'交易通知'};
 const status:Record<string,string>={RECEIVED:'待复核',REVIEW_PENDING:'复核中',REVIEWED:'已复核',ACCEPTED:'已接受',DRAFT:'草案',READY:'就绪',RUNNING:'运行中',
   PREPARING:'准备中',WAITING_TRIGGER:'等待入场条件',OPEN_ACCEPTED:'开仓已受理',PROTECTED:'保护中',CLOSED:'已结束',CANCELED:'已取消',BLOCKED:'已阻断',UNKNOWN:'待对账'};
 let controller=new AbortController(),detailController=new AbortController(), generation=0, selected='', selectedDate:string|undefined, section='inbox', lastCursor=0, dirty=false;
@@ -48,7 +48,7 @@ function legs(values:unknown){return `<div class="table-wrap"><table><thead><tr>
 function reasons(values:unknown){const items=array(values);return items.length?`<ul class="reasons">${items.map(value=>`<li>${esc(value)}</li>`).join('')}</ul>`:'';}
 function notice(message:string,error=false){const node=document.querySelector<HTMLElement>('#notice');if(node){node.textContent=message;node.className=error?'notice error':'notice';}}
 const descriptions:Record<string,string>={inbox:'接收 Studio 方案，逐腿复核后接受为本地交易草案。',baskets:'日期与时段决定可交易范围；启动方式属于每个组合，不是全局开关。',rounds:'查看实际持仓、有效保护和本轮执行状态。',orders:'按轮次查询真实委托、成交、费用和实际归属持仓。',calendar:'查看计划入场与退出时刻、合约到期日期，按需核对券商边界。',accounts:'查看当前执行身份、账户权限、行情源与结构能力。',templates:'核对本地固定规则版本、定义和当前计划引用。',health:'查看本地进程、持久队列和轮次状态，定位待处理事实。',audit:'查询已保存的操作事件，按需查看对应对象与命令记录。',performance:'按实际成交和费用统计，区分交易环境与模板版本。',settings:'管理研究上传同意，查看当前配对的确认与批次状态。',notifications:'开市前提醒不会自动替你确认、开始或更改计划。'};
-const icons:Record<string,string>={inbox:'↧',baskets:'▣',rounds:'≋',orders:'≡',calendar:'▦',accounts:'⇆',templates:'◇',health:'◌',audit:'≣',performance:'▥',settings:'⚙',notifications:'♧'};
+const icons:Record<string,string>={inbox:'↧',baskets:'▣',rounds:'≋',orders:'≡',calendar:'▦',accounts:'⇆',templates:'◇',health:'◌',audit:'≣',performance:'▥',settings:'⇡',notifications:'♧'};
 function navigation(){
   const groups:[string,string[]][]=[['第二阶段 · 本地独立执行',['inbox','baskets','performance','notifications','settings','templates']],['服务查询与运行',['rounds','accounts','orders','calendar','health','audit']]];
   return groups.map(([title,keys],index)=>`<div class="navgroup">${title}</div>${keys.map(key=>`<a href="/options/${key}" aria-label="${labels[key]}" title="${labels[key]}" data-nav class="${key===section?'active':''}"><span class="navicon" aria-hidden="true">${icons[key]}</span><span class="navlabel">${labels[key]}</span></a>`).join('')}${index===0?'<div class="navgroup">独立工作区</div><div class="sidelist" data-workspace-navigation aria-label="独立工作区">正在读取组合目录…</div>':''}`).join('');
