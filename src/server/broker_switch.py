@@ -513,6 +513,15 @@ class BrokerAdapterSwitchOrchestrator:
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._metrics_recorded: set[str] = set()
 
+    async def profiles(self) -> dict[str, Any]:
+        """Read the broker account catalog without switch-state dependencies.
+
+        Account-scoped risk validation needs configured account identities even
+        when another profile is active. It must not depend on Redis switch
+        history, gate state, or optional runtime safety probes.
+        """
+        return await self.control.profiles()
+
     async def list_adapters(self) -> dict[str, Any]:
         profiles = await self.control.profiles()
         profile_rows = profiles.get("profiles")
@@ -1242,3 +1251,4 @@ def _number(item: Any, *keys: str) -> float:
         except (TypeError, ValueError):
             pass
     return 0.0
+
