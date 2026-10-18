@@ -38,10 +38,11 @@ async def _close_market_resource(name, pending, source):
                 LOGGER.warning('Market pending cleanup exceeded deadline', extra={'source': name})
         except (Exception, asyncio.CancelledError) as exc:
             LOGGER.warning('Market pending cleanup failed', extra={'source': name, 'error_type': type(exc).__name__})
-    if source is not None:
+    close = getattr(source, 'aclose', None) if source is not None else None
+    if callable(close):
         try:
             with anyio.move_on_after(MARKET_CLEANUP_TIMEOUT_SECONDS, shield=True) as closing:
-                await source.aclose()
+                await close()
             if closing.cancel_called:
                 LOGGER.warning('Market source cleanup exceeded deadline', extra={'source': name})
         except (Exception, asyncio.CancelledError) as exc:
