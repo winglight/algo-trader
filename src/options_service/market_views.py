@@ -1,7 +1,7 @@
 """Owner-scoped charts from frozen contracts and the existing Market transport."""
 import asyncio
 import base64
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -45,6 +45,7 @@ class AnalysisMarketContext(EvidenceModel):
 class ChartHistoryQuery(EvidenceModel):
     plan_id: Identifier | None = None
     draft_version: int | None = Field(default=None, ge=1)
+    history_date: date | None = None
     time_from: str | None = None
     time_to: str | None = None
     timeframe: str = Field(default="1Min", pattern=r"^(1|5|15|30)Min$")
@@ -55,6 +56,7 @@ class ChartHistoryQuery(EvidenceModel):
     def window(self):
         require((self.plan_id is None) != (self.draft_version is None), "CHART_CONTEXT_REQUIRED", "Choose a confirmed plan or the current saved draft.")
         require((self.time_from is None) == (self.time_to is None), "CHART_WINDOW_INVALID", "Use both history window bounds.")
+        require(self.history_date is None or self.time_from is None, "CHART_WINDOW_INVALID", "Choose a New York history date or explicit time bounds.")
         if self.time_from is not None:
             require(timedelta(0) < utc_datetime(self.time_to) - utc_datetime(self.time_from) <= timedelta(days=1),
                     "CHART_WINDOW_INVALID", "Chart history is bounded to one day.")
@@ -103,7 +105,12 @@ async def native_bindings(service, market, spec):
 
 async def history_page(service, basket_id, subject, query):
     spec, market = await frozen_market(service, basket_id, subject, query.plan_id, query.draft_version)
-    if query.time_from is None:
+    if query.history_date is not None:
+        now = datetime.now(ZoneInfo("America/New_York"))
+        start = datetime.combine(query.history_date, datetime.min.time(), tzinfo=now.tzinfo).replace(hour=9,minute=30)
+        require(start < now, "CHART_WINDOW_INVALID", "History must start before the current New York time.")
+        time_from, time_to = utc_string(start), utc_string(min(start.replace(hour=16,minute=15),now))
+    elif query.time_from is None:
         start = datetime.fromisoformat(spec.entry_policy.trade_date).replace(tzinfo=ZoneInfo("America/New_York"))
         now = datetime.now(start.tzinfo)
         if start.date() > now.date():
