@@ -233,6 +233,7 @@ data/market-data/
 data/cache/
 data/analytics_id
 data/artifacts/
+data/options/*
 data/training_summaries/
 data/backtest*
 data/strategy-studio/
