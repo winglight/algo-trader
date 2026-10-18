@@ -40,6 +40,7 @@ from .delivery_views import delivery_page
 from .round_queries import RoundEvidenceQuery
 from .round_exports import round_export
 from .lifecycle_review import ReviewLifecycle, review_lifecycle, allocate_lifecycle
+from .import_chart_views import ImportChartQuery, import_history_page
 from .market_views import ChartHistoryQuery, frozen_market, history_page, quote_events
 from .workspace_views import workspace_page
 from .notifications import NotificationQuery, ReadAllNotifications, notifications_page, mark_read
@@ -327,6 +328,10 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     async def get_import(import_id: str, user=Depends(get_current_user)):
         return await importer().get(import_id, user.username)
 
+    @app.get('/options-api/v1/imports/{import_id}/market/history')
+    async def import_history(import_id: Identifier, query: ImportChartQuery = Depends(), user=Depends(get_current_user)):
+        return await import_history_page(service, importer(), import_id, user.username, query)
+
     @app.get('/options-api/v1/imports/{import_id}/cloud-reference')
     async def import_cloud_reference(import_id: str, request: Request, user=Depends(get_current_user)):
         from .cloud_catalog import OptionsCloudCatalog
@@ -350,7 +355,8 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
 
     @app.get("/options-api/v1/baskets")
     async def list_baskets(query: ListOptions = Depends(), user=Depends(get_current_user)):
-        return await LocalQueries(service.repository).list(user.username, query)
+        result = await LocalQueries(service.repository).list(user.username, query)
+        return {**result, 'studio_url': getattr(service, 'public_studio_url', None)}
 
     @app.post('/options-api/v1/baskets/{basket_id}/archive')
     async def archive_basket(basket_id: Identifier, request: Request, user=Depends(get_current_user), key=Depends(command_id)):

@@ -1,3 +1,8 @@
+export function contractChartDialog(){
+ const dialog=document.createElement('dialog');dialog.className='contract-chart-dialog';dialog.setAttribute('aria-labelledby','contract-chart-title');
+ dialog.innerHTML='<header><h2 id="contract-chart-title"></h2><button type="button" data-close-contract-chart aria-label="关闭合约图">×</button></header><div class="contract-chart-context"></div><div class="contract-chart-host"></div><footer><small data-chart-note>与工作区使用同一行情连接和价格参考；图表不产生交易指令。</small><button type="button" data-close-contract-chart>返回</button></footer>';
+ return dialog;
+}
 /** Chart presentation only; the dialog keeps the original subscribed chart alive. */
 export function bindChartWorkspace(workspace:HTMLElement,item:Record<string,any>,signal:AbortSignal,onDialog:(open:boolean)=>void){
   const grid=workspace.querySelector<HTMLElement>('#workspace-market .workspace-charts')!;
@@ -6,8 +11,7 @@ export function bindChartWorkspace(workspace:HTMLElement,item:Record<string,any>
   try{if(localStorage.getItem(key)==='stack')select.value='stack';}catch{/* Presentation remains usable without storage. */}
   const layout=()=>grid.classList.toggle('charts-stacked',select.value==='stack');layout();
   select.addEventListener('change',()=>{layout();try{localStorage.setItem(key,select.value);}catch{/* Display preference only. */}},{signal});
-  const dialog=document.createElement('dialog');dialog.className='contract-chart-dialog';dialog.setAttribute('aria-labelledby','contract-chart-title');
-  dialog.innerHTML='<header><h2 id="contract-chart-title"></h2><button type="button" data-close-contract-chart aria-label="关闭合约图">×</button></header><div class="contract-chart-context"></div><div class="contract-chart-host"></div><footer><small>与工作区使用同一行情连接和价格参考；图表不产生交易指令。</small><button type="button" data-close-contract-chart>返回价格计划</button></footer>';
+  const dialog=contractChartDialog();
   workspace.append(dialog);
   const context=()=>{dialog.querySelector('.contract-chart-context')!.textContent=[workspace.querySelector('.workspace-overview .card-title small')?.textContent,workspace.querySelector('[data-underlying-summary]')?.textContent,workspace.querySelector('[data-underlying-summary-time]')?.textContent,workspace.querySelector('#market-status')?.textContent].filter(Boolean).join(' · ');};
   const statusObserver=new MutationObserver(()=>{if(dialog.open)context();});

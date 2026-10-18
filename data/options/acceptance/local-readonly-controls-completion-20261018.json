@@ -1,0 +1,115 @@
+{
+  "schema": "ati.options.local-readonly-controls-completion/v1",
+  "updated_at": "2026-10-18T06:55:04.215465+00:00",
+  "status": "SOURCE_VERIFIED_PARTIAL_RUNTIME_HANDOFF",
+  "baseline_audit": "data/options/acceptance/local-prototype-controls-audit-20261018.json",
+  "scope": "Finite G01-G07 non-market control gaps. Actual UI done by root in its browser. This agent created no subscription and issued no business command.",
+  "controls": [
+    {
+      "id": "G01",
+      "route": "/options/performance",
+      "control": "Win-rate percent column and server sort",
+      "status": "LIVE_PASSED"
+    },
+    {
+      "id": "G02",
+      "route": "/options/inbox",
+      "control": "Reviewed exact native contract history dialog",
+      "status": "SOURCE_DOM_BACKEND_PASSED_LIVE_PENDING"
+    },
+    {
+      "id": "G03",
+      "route": "/options/templates",
+      "control": "Lifecycle and valuation process runtime metadata cards",
+      "status": "SOURCE_DOM_BACKEND_PASSED_LIVE_PENDING"
+    },
+    {
+      "id": "G04",
+      "route": "/options/baskets",
+      "control": "Settings shortcut without background market binding",
+      "status": "SOURCE_DOM_PASSED_LIVE_PENDING"
+    },
+    {
+      "id": "G05",
+      "route": "/options/performance",
+      "control": "Explicit readonly aggregate drilldown modal",
+      "status": "LIVE_PASSED"
+    },
+    {
+      "id": "G06",
+      "route": "/options/settings",
+      "control": "Pre-consent minimal-field explanation",
+      "status": "LIVE_PASSED"
+    },
+    {
+      "id": "G07",
+      "route": "/options/baskets",
+      "control": "Explicit configured public Studio origin link",
+      "status": "SOURCE_DOM_BACKEND_PASSED_LIVE_PENDING"
+    }
+  ],
+  "implementation": {
+    "G01": "Native win_rate already uses percent units. Unknown remains unknown; complete result sorts before pagination with query-bound cursors.",
+    "G02": "Only exact reviewed binding buttons are available. Owner/hash/selection/native binding/current target guarded REST BAR read on click, frozen first-page time_to cursor, no subscriptions. Historical coverage unavailable remains explicit.",
+    "G03": "sys.modules loaded state, installed package metadata and actual loaded module algorithm declarations are separate; undeclared algorithm stays unknown. No remote deployment claim.",
+    "G04": "intent=settings opens existing owned settings. WorkspaceFrame and global event-follow are skipped, so market/facts/timeline are not bound. Closing returns to library; running shortcut is disabled.",
+    "G05": "On-click only, same environment/date/template filters, 20 per page, closing aborts, retains full round-page link.",
+    "G06": "Static local field explanation without sample read, consent change or batch creation. Root observed rev2 OFF / pending0 before and after.",
+    "G07": "Only explicit ATI_OPTIONS_STUDIO_PUBLIC_ORIGIN, http(s) origin without credentials/path/query. No private exchange URL fallback; unknown configuration stays visible."
+  },
+  "verification": {
+    "backend": "PASS 22 tests in isolated no-network Docker: new readonly controls plus existing performance sorting",
+    "service_import_boundaries": "18 tests PASS; scripts/deploy/check_service_imports.py PASS",
+    "dom": {
+      "prototype-readonly-controls.cjs": "PASS",
+      "settings-route-intent.cjs": "PASS",
+      "performance-sort.cjs": "PASS",
+      "template-help.cjs": "PASS",
+      "basket-library.cjs": "PASS",
+      "workspace-charts.cjs": "PASS",
+      "import-receipt.cjs": "PASS"
+    },
+    "frontend_build": "PASS tsc --noEmit and Vite production build, 45 modules, 1.63s",
+    "guard_review": "mcp_guard_tests readonly review: no new explicit blocker in owner/hash/binding/current-scope/frozen-window, public-origin and process-metadata boundaries"
+  },
+  "actual_evidence": [
+    {
+      "path": "data/options/acceptance/ui-20261018/local-performance-drill-modal.ax.txt",
+      "sha256": "1fb06c0c63fc8d9c66965c7b1abb0ba91d757f3174867b0c83c3f999077ac2a9"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-performance-drill-modal.png",
+      "sha256": "e545d3acaa255918b6ecbb1fdaad6791028c30e81c3ea9feeddf7c7ebf4f577c"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-research-fields-modal.ax.txt",
+      "sha256": "201fde96f84c5b05560263423530eda439ac93c90b3e5d11162fdef4398aae8f"
+    },
+    {
+      "path": "data/options/acceptance/ui-20261018/local-research-fields-modal.png",
+      "sha256": "34142a9f6bdbef1d2c56be386493fe16133a12dc8d08541e3049ab70f9374adf"
+    }
+  ],
+  "runtime_handoff": {
+    "public_origin_env": "ATI_OPTIONS_STUDIO_PUBLIC_ORIGIN",
+    "local_deployment_value": "http://localhost:5274",
+    "configuration_file": "config/options_service.env (untracked local deployment configuration; only public field changed)",
+    "configuration_example": "config/options_service.env.example",
+    "root_must_load": "Root coordinates safe Options recreate for environment update; this agent never restarts services.",
+    "pending": [
+      "G02 owned reviewed import chart read/close; unavailable native coverage must remain explicit",
+      "G03 process runtime metadata cards",
+      "G04 settings shortcut open/close with native consumer count zero",
+      "G07 configured Studio link"
+    ]
+  },
+  "boundaries": {
+    "no_real_or_paper_trades": true,
+    "no_human_confirmation_created": true,
+    "no_consent_changed": true,
+    "no_new_subscriptions": true,
+    "no_service_restart": true,
+    "no_shared_summary_edit": true,
+    "test_data_in_docs": false
+  }
+}

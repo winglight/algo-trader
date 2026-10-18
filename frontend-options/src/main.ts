@@ -14,7 +14,7 @@ import {roundActions,bindRoundActions} from './round-actions';
 import {executionPanel,bindExecutionPanel} from './execution-panel';
 import {calendarList,calendarDetail} from './calendar-page';
 import {healthPage,auditList,auditDetail} from './operations-page';
-import {performancePage,bindPerformanceSort} from './performance-page';
+import {performancePage,bindPerformanceSort,bindPerformanceDrill} from './performance-page';
 import {settingsPage,settingsUnavailable,bindSettings,researchBatchDetail} from './settings-page';
 import {downloadPerformance,downloadDiagnostics} from './api';
 import {listFilters,bindListFilters} from './list-filters';
@@ -23,7 +23,7 @@ import {installedTemplates,bindInstalledTemplates} from './installed-templates';
 import './style.css';
 import {cloudSelectionCards} from './cloud-catalog';
 import {basketLibrary,bindBasketLibrary} from './basket-library';
-import {importStages,receivedCards,importReview,loadCloudReference,importStateLabel} from './import-review';
+import {importStages,receivedCards,importReview,bindImportCharts,loadCloudReference,importStateLabel} from './import-review';
 
 type Row=Record<string,unknown>;
 type Page={rounds?:Row,counts?:Row,items:Row[],next_cursor:string|null,projection_revision?:number,as_of?:string};
@@ -67,7 +67,7 @@ function list(page:Page){contentRevision=page.projection_revision;const path=sec
   document.querySelector('#content')!.setAttribute('aria-busy','false');
   if(section==='notifications')bindNotifications(page,controller.signal,()=>void load(true),error=>notice(error instanceof Error?error.message:'通知未更新',true),navigate);
   if(section==='baskets')bindBasketLibrary(controller.signal);
-  if(section==='performance')bindPerformanceSort(controller.signal,navigate);
+  if(section==='performance'){bindPerformanceSort(controller.signal,navigate);bindPerformanceDrill(controller.signal,esc);}
   if(section==='templates')bindInstalledTemplates(controller.signal,esc,error=>notice(error instanceof Error?error.message:'定义读取失败',true),load);
   if(section==='settings')bindSettings(page,controller.signal,esc,load,error=>notice(error instanceof Error?error.message:'设置未保存',true),()=>{dirty=true;});
   document.querySelectorAll<HTMLButtonElement>('[data-diagnostics]').forEach(button=>button.addEventListener('click',async()=>{
@@ -141,10 +141,18 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
     panel.dataset.version=String(item.resource_version ?? 0);
     if(path==='baskets' && newDetail)window.scrollTo({top:0,behavior:'instant'});
     if(workspaceHeader)document.querySelector('.breadcrumb b')!.textContent=document.querySelector('h1')!.textContent;
+    if(path==='imports')bindImportCharts(item,detailSignal,esc);
     if(path==='imports')void loadCloudReference(item,detailSignal,esc);
     if(path==='imports')bindImportActions(item,detailSignal,esc,()=>details(id,path),error=>notice(error instanceof Error?error.message:'操作未完成',true));
-    if(path==='baskets')bindWorkspaceFrame(item,detailSignal,esc);
+    const settingsOnly=path==='baskets' && new URLSearchParams(location.search).get('intent')==='settings';
+    if(path==='baskets' && !settingsOnly)bindWorkspaceFrame(item,detailSignal,esc);
     if(path==='baskets')bindPlanActions(item,detailSignal,esc,()=>details(id,path),error=>notice(error instanceof Error?error.message:'操作未完成',true),()=>{dirty=true;},navigate);
+    if(settingsOnly){
+      document.querySelector<HTMLButtonElement>('#workspace-settings')?.click();
+      const dialog=document.querySelector<HTMLDialogElement>('#trade-settings');
+      dialog?.addEventListener('close',()=>navigate('/options/baskets'),{signal:detailSignal,once:true});
+      dialog?.addEventListener('cancel',()=>{if(!dialog.open)navigate('/options/baskets');},{signal:detailSignal,once:true});
+    }
     if(path==='rounds'){
       bindExecutionPanel(item,detailSignal,esc,section==='orders');
       if(section!=='orders')bindRoundActions(item,detailSignal,esc,error=>notice(error instanceof Error?error.message:'操作未完成',true),()=>{dirty=true;});
@@ -182,7 +190,7 @@ async function load(preserveSelection=false){const previous=preserveSelection?se
     const feedResult=await feedTask;if(revision!==generation)return;
     if('error' in feedResult){notice('实时状态暂不可用，请核对页面提示后重试。',true);return;}
     lastCursor=Math.min(feedResult.feed.projection_revision,contentRevision ?? feedResult.feed.projection_revision);
-    if(!document.hidden)void followEvents({signal:controller.signal,active:()=>revision===generation&&!document.hidden,
+    if(!document.hidden && new URLSearchParams(location.search).get('intent')!=='settings')void followEvents({signal:controller.signal,active:()=>revision===generation&&!document.hidden,
       cursor:()=>lastCursor,dirty:()=>dirty,resetCursor:sequence=>{lastCursor=sequence;},reload:()=>{void load(true);},notice,
       event:(event,sequence)=>{lastCursor=sequence;
         const update=object(event.payload),panel=document.querySelector<HTMLElement>('#detail');
