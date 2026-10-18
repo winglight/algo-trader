@@ -300,6 +300,21 @@
       "No synthetic fixture injected into live UI or business tables",
       "These error branches are DOM/backend tested, not newly claimed live401/403/market failures"
     ],
-    "deployment_status": "Awaiting single Options restart and health after source commit; root performs actual existing retained one-round/four-fill page check. No runtime mixed-state fixtures created."
+    "deployment_status": "Loaded by this agent only after explicit root authorization to restart Options; no other service restarted.",
+    "source_commit": "ea009679c",
+    "runtime_readonly_observations": {
+      "options_health": {
+        "as_of": "2026-10-18T08:17:58.231189Z",
+        "http_status": 200
+      },
+      "stream_cleanup": {
+        "as_of": "2026-10-18T08:18:22.117430Z",
+        "active_stream_count": 0,
+        "stream_counts": {},
+        "broker_stream_channel_count": 0,
+        "options_single_channel_listener_count": 0
+      },
+      "actual_performance_page_followup": "Root will read existing real PAPER one-round/four-fill results; no mixed financial fixture injected."
+    }
   }
 }
