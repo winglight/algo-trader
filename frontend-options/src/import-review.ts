@@ -1,5 +1,5 @@
 import {optionLabel} from './contract-labels';
-import {request} from './api';
+import {ApiError,request} from './api';
 import {contractChartDialog} from './workspace-charts';
 import {priceChart} from './workspace-chart-prices';
 type Row=Record<string,unknown>;
@@ -55,7 +55,16 @@ export function bindImportCharts(item:Row,signal:AbortSignal,esc:(v:unknown)=>st
   try{const page=await request<Row>('/imports/'+encodeURIComponent(String(item.import_id))+'/market/history?'+search,reading.signal);if(reading.signal.aborted||signal.aborted||!dialog.open||panel?.dataset.object!==item.import_id)return;
    bars=append?[...bars,...rows(page.bars)]:rows(page.bars);cursor=typeof page.next_cursor==='string'?page.next_cursor:null;
    chart.innerHTML=priceChart([],[],esc,[],bars,3000,chart.clientWidth);status.textContent=page.coverage==='UNAVAILABLE'?'原生历史不可用；数据权限或覆盖范围尚未满足':bars.length?`原生成交 ${bars.length} 根 · ${String(page.time_from)} — ${String(page.time_to)}`:'该时段暂无原生成交数据';more.hidden=!cursor;
-  }catch(error){if(!reading.signal.aborted&&!signal.aborted)status.textContent=error instanceof Error?error.message:'历史暂时无法读取，请点击读取历史重试。';}
+  }catch(error){if(!reading.signal.aborted&&!signal.aborted){
+   const guidance:Record<string,string>={
+    CHART_WINDOW_INVALID:'所选纽约日期尚未开始交易。请选择已经开盘的历史日期，再点击“读取历史”。',
+    CONTRACT_QUALIFICATION_REQUIRED:'本地原生合约资格需要更新。请关闭图表，点击“重新复核”；复核完成后再次打开合约图，读取历史。',
+    IMPORT_CHART_REVIEW_REQUIRED:'此合约尚无可用的本地精确复核。请关闭图表，点击“重新复核”；完成后再读历史。',
+    CONTRACT_BINDING_CHANGED:'留存的原生合约映射已变化。请关闭图表并重新复核合约后，再读历史。',
+    EXECUTION_TARGET_CHANGED:'当前账户或连接已变化。请关闭图表，核对当前连接账户并重新复核合约后，再读历史。',
+   };
+   status.textContent=error instanceof ApiError&&guidance[error.code] || (error instanceof Error?error.message:'历史暂时无法读取，请点击读取历史重试。')+' 历史读取仍需当前精确合约资格；若资格已过期，请关闭图表后重新复核再读取。';
+  }}
   finally{if(requestController===reading)more.disabled=false;}
  }
  form.addEventListener('submit',event=>{event.preventDefault();void load();},{signal});more.addEventListener('click',()=>void load(true),{signal});
