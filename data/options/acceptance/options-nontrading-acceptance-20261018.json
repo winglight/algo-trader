@@ -1,6 +1,6 @@
 {
   "schema": "ati.options.nontrading-acceptance/v1",
-  "updated_at": "2026-10-18T08:15:47.018390+00:00",
+  "updated_at": "2026-10-18T08:32:01.917494+00:00",
   "overall_status": "PARTIAL_ACTUAL_ACCEPTANCE",
   "scope": {
     "real_trading_authorized": false,
@@ -274,7 +274,6 @@
     }
   ],
   "actual_evidence": {
-    "cloud_selection_count": 16,
     "expired_selections": 11,
     "new_selection": {
       "id": "option-selection-745f1a1c82678d84837c93c962812365f8d50733",
@@ -358,8 +357,12 @@
         "evaluate_options_candidates",
         "get_options_advisor_context",
         "get_options_advisor_request",
+        "get_options_broker_evidence",
+        "get_options_workflow_context",
         "list_options_research_snapshots",
+        "open_options_research_day",
         "prepare_options_realized_volatility",
+        "prepare_options_research_strategy",
         "quote_options_advisor_cost",
         "review_options_proposal_validity",
         "save_options_research_selection",
@@ -406,16 +409,32 @@
         "real_broker": false
       },
       "current_connected_app": {
-        "status": "DIFFERENT_TOOL_CATALOG",
-        "options_tools_exposed": 0,
-        "local_production_deployment": false,
-        "note": "Local OAuth MCP acceptance is complete. The currently connected ATI app exposes another service catalog and has not loaded these option-specific tools. No production deployment or permission expansion performed."
+        "status": "PASS",
+        "connector": "mcp__ati_studio_local",
+        "options_tools_exposed": 13,
+        "actual_reads": [
+          "get_session_context",
+          "list_options_research_snapshots",
+          "get_options_advisor_context"
+        ],
+        "page_sizes": [
+          10,
+          10,
+          1
+        ],
+        "eligible_templates": 21,
+        "unique_templates": 21,
+        "catalog_revision_consistent": true,
+        "real_orders": false,
+        "raw_evidence": "cloud/data/options/acceptance/options-mcp-connected-pagination-20261018.json"
       },
       "post_reload_read_only_oauth_probe": {
         "status": "PASS",
-        "tool_count": 5,
-        "token_revoked": true
-      }
+        "tool_count": 7,
+        "token_revoked": true,
+        "scope_note": "Read-only subset7; full admin/native directory17."
+      },
+      "directory_observed_at": "2026-10-18T07:48:20.044823+00:00"
     },
     "ui_20261018": {
       "prototype": "cloud/docs/ati_options_v9/ATI_Local_Options_V9.html",
@@ -955,7 +974,16 @@
         "review": "EXACT_MATCH",
         "reference_entry": "4.81"
       }
-    ]
+    ],
+    "cloud_selection_count_at_earlier_capture": 16,
+    "current_local_catalog": {
+      "total": 18,
+      "drafts": 18,
+      "confirmed": 0,
+      "running": 0,
+      "valid_or_preparing": 7,
+      "historical": 11
+    }
   },
   "open_acceptance": [
     {
@@ -964,7 +992,7 @@
     },
     {
       "id": "REMAINING_PROFILE_INPUTS",
-      "reason": "S14 two conditional research cases now actually screened/evaluated/saved/imported; S15-S17 still require independent event/expectation/reference-surface evidence beyond current typed broker integration; S18 valid0DTE and S19 qualified30-60DTE/cash-scope coverage remain."
+      "reason": "S14 two conditional cases actually imported; S15-S17 independent event/expectation/surface evidence remains beyond current typed broker integration. S18 needs valid0DTE; S19 long native chain and Puts paging are now proven, but no S19 candidate/screen claimed: explicit cash-scope, qualified Greek/quote timing and long-term model-input coverage remain."
     },
     {
       "id": "REAL_TRADING_BRANCHES",
@@ -1352,6 +1380,75 @@
       "paper": 0
     },
     "historical_recommendation_object_render": "ACTUAL_FIXED_PIN_AND_NESTED_QUOTES_PASS",
-    "scenario_table_visual_limit": "DOM verified; actual retained recommendation samples inspected have probability NONE and no scenarios. No new AI request created to fabricate UI evidence."
+    "scenario_table_visual_limit": "DOM verified; actual retained recommendation samples inspected have probability NONE and no scenarios. No new AI request created to fabricate UI evidence.",
+    "loaded_local_performance": {
+      "status": "ACTUAL_READ_PASS_AFTER_RELOAD",
+      "source_commit": "ea009679c",
+      "environment": "PAPER",
+      "closed_date_from": "2026-10-13",
+      "closed_date_to": "2026-10-13",
+      "views": [
+        "templates",
+        "days"
+      ],
+      "closed_rounds": 1,
+      "fees_status": "PROVISIONAL",
+      "fees_cash": "3.642408",
+      "net_pnl": "0.357592",
+      "win_rate": null,
+      "profit_factor": null,
+      "pending_projection_rounds": 0,
+      "source_error_rounds": 0,
+      "read_as_of": [
+        "2026-10-18T08:19:43.424937Z",
+        "2026-10-18T08:21:28.501194Z"
+      ],
+      "projection_refresh_called": false,
+      "new_orders": 0,
+      "csv_export": {
+        "status": "ACTUAL_PASS_AFTER_EXPORT_RECOVERY_FIX",
+        "initial_attempt": "GATEWAY_REQUEST_TIMEOUT_RETAINED",
+        "report_as_of": "2026-10-18T08:26:24.622303Z",
+        "rows": 1,
+        "coverage": "COMPLETE",
+        "pending_closed_rounds": "0",
+        "unknown_rates_remain_blank": true,
+        "old_error_banner": "ACTUAL_CLEARED",
+        "file": "ui-followup-20261018/options-performance-days.csv",
+        "source_commit": "2b39e2044",
+        "final_report_as_of": "2026-10-18T08:30:53.566519Z",
+        "busy_button": "ACTUAL_DISABLED_THEN_RESTORED",
+        "success_message": "已导出当前筛选的实际绩效 CSV。"
+      }
+    },
+    "error_recovery_tests": {
+      "backend_performance_coverage": 15,
+      "dom_suites": 5,
+      "frontend_build_modules": 48,
+      "status": "PASS",
+      "source_commits": [
+        "ea009679c",
+        "2b39e2044"
+      ],
+      "note": "Fault states use isolated fixtures; actual normal/date-filter/export workflow has browser evidence."
+    },
+    "long_dte_native": {
+      "status": "ACTUAL_READY_AND_PUTS_PAGINATION_PASS",
+      "snapshot_id": "option-snapshot-e63137aeffa24128a0066d216b58816f",
+      "snapshot_hash": "c0abc07426d24f19170254b8a0d3cd828e3aecfce7a7b2493e66f45fb57e998f",
+      "contracts": 1340,
+      "quotes": 1308,
+      "missing_quotes": 32,
+      "expiry_scope": [
+        "2026-11-17",
+        "2026-12-17"
+      ],
+      "puts_page_size": 10,
+      "scope_fix_commit": "b779d25d",
+      "manifest_parse_fix_commit": "004cd5da",
+      "s19_screen_issued": false,
+      "research_cash_authority_inferred": false,
+      "model_reference_term": "Existing source-capability acquisition still collects current+6days; not proof of long-term coverage or broker inability."
+    }
   }
 }

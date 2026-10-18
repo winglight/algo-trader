@@ -78,7 +78,7 @@
     "S16:event realization and independent forward volatility hypothesis",
     "S17:independent per-contract reference IV surface",
     "S18:valid0DTE snapshot/combination",
-    "S19:matching30–60DTE/cash collateral research scope"
+    "S19:native30–60DTE chain1340/1308 and pagedPut data now pass; retained candidate/screen, explicit FULL_CASH research scope, qualified Greek timing and long model term not closed"
   ],
-  "updated_at": "2026-10-18T08:15:47.018390+00:00"
+  "updated_at": "2026-10-18T08:32:01.917494+00:00"
 }

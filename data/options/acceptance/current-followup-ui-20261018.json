@@ -1,6 +1,6 @@
 {
   "schema": "ati.options.followup-ui/v1",
-  "updated_at": "2026-10-18T08:10:02.345267+00:00",
+  "updated_at": "2026-10-18T08:32:01.917494+00:00",
   "mode": "READONLY_AND_RESEARCH_DRAFT_ONLY",
   "no_real_or_paper_orders": true,
   "actual_cases": {
@@ -88,6 +88,46 @@
       "running": 0,
       "valid_or_preparing": 7,
       "historical": 11
+    },
+    "loaded_performance": {
+      "status": "ACTUAL_READ_PASS_AFTER_RELOAD",
+      "source_commit": "ea009679c",
+      "environment": "PAPER",
+      "closed_date_from": "2026-10-13",
+      "closed_date_to": "2026-10-13",
+      "views": [
+        "templates",
+        "days"
+      ],
+      "closed_rounds": 1,
+      "fees_status": "PROVISIONAL",
+      "fees_cash": "3.642408",
+      "net_pnl": "0.357592",
+      "win_rate": null,
+      "profit_factor": null,
+      "pending_projection_rounds": 0,
+      "source_error_rounds": 0,
+      "read_as_of": [
+        "2026-10-18T08:19:43.424937Z",
+        "2026-10-18T08:21:28.501194Z"
+      ],
+      "projection_refresh_called": false,
+      "new_orders": 0,
+      "csv_export": {
+        "status": "ACTUAL_PASS_AFTER_EXPORT_RECOVERY_FIX",
+        "initial_attempt": "GATEWAY_REQUEST_TIMEOUT_RETAINED",
+        "report_as_of": "2026-10-18T08:26:24.622303Z",
+        "rows": 1,
+        "coverage": "COMPLETE",
+        "pending_closed_rounds": "0",
+        "unknown_rates_remain_blank": true,
+        "old_error_banner": "ACTUAL_CLEARED",
+        "file": "ui-followup-20261018/options-performance-days.csv",
+        "source_commit": "2b39e2044",
+        "final_report_as_of": "2026-10-18T08:30:53.566519Z",
+        "busy_button": "ACTUAL_DISABLED_THEN_RESTORED",
+        "success_message": "已导出当前筛选的实际绩效 CSV。"
+      }
     }
   },
   "proofs": {
@@ -146,6 +186,46 @@
     "s14-bullish-accepted.png": {
       "bytes": 72031,
       "sha256": "7a81146de83bffc34f00e2669c9803e8f933404290b2cbdb77c281bbec7990de"
+    },
+    "local-18-drafts.ax.txt": {
+      "bytes": 22737,
+      "sha256": "31e453d078b9894cda2ed039c9e723410dc9cc0169550f5f4a0694af6456f323"
+    },
+    "local-18-drafts.png": {
+      "bytes": 82138,
+      "sha256": "aeba0a30c5ae90284a123ed872d50177fd4068c02ae19db50d784721835ef139"
+    },
+    "local-performance-date-filter.ax.txt": {
+      "bytes": 10436,
+      "sha256": "529eb1a9c9219d954992160d513bcec4fa728ccb157f34b2159bff85f894699e"
+    },
+    "local-performance-date-filter.png": {
+      "bytes": 73775,
+      "sha256": "60301c4064b60693944d9fdc8e5906261fa325f68c9cbc964a4e5b14aa53293e"
+    },
+    "local-performance-days.ax.txt": {
+      "bytes": 10360,
+      "sha256": "d0f0aad29461e16e155ba1d2969d23dc3c7b10d45d29f2d451324e4bd3b5eb4a"
+    },
+    "local-performance-days.png": {
+      "bytes": 74043,
+      "sha256": "0d1cd4e8bbef49b3aad9eef009b038339796aa55f5d49c5102d0b6fd131bfdb3"
+    },
+    "options-performance-days.csv": {
+      "bytes": 304,
+      "sha256": "37188fd3ddf05ec9de6b41cf9fe41d7bd8f9003c7ec2d509a068e1df57c2e4bb"
+    },
+    "local-csv-export-success.ax.txt": {
+      "bytes": 10418,
+      "sha256": "646af170a7ade1e4d18270e114cf4d654d2a869726b0d97447193cc53b3b9715"
+    },
+    "local-csv-export-success.png": {
+      "bytes": 74387,
+      "sha256": "c0875c5b8086479d98ef2eb9de511e632bbef245bd56675ccf4d4eca2a6504ba"
+    },
+    "options-performance-days-after-recovery.csv": {
+      "bytes": 304,
+      "sha256": "3e9e8ad3eee02fcd3b7a38dca6b5b0c362c2f37e19195b5f53d317c2ebc48847"
     }
   }
 }
