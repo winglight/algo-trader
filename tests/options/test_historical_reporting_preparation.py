@@ -106,3 +106,35 @@ async def test_closed_archives_preserve_original_scope_and_do_not_require_curren
     service.guard.guard.assert_not_awaited()
     call=service.orders.lifecycle_allocations if kind=='lifecycle' else service.orders.delivery_lots
     assert call.await_args.args[0].context==request.context
+
+
+@pytest.mark.asyncio
+async def test_closed_research_sample_keeps_original_fills_fees_and_hash_without_upload(monkeypatch):
+    from unittest.mock import AsyncMock
+    from ati_shared_sdk.common.options.models import Fill, FeeRevision, OrderGroup
+    from src.options_service.research import LocalResearchService
+    request,raw=fixture()
+    golden=json.loads((Path(__file__).resolve().parents[3]/'ati-shared-sdk/tests/options/fixtures/golden-lifecycle.json').read_text())
+    current=dict(state='CLOSED',preparation=raw,entry_request={},basket_id=request.spec.basket_id)
+    evidence=N(fills=[Fill.model_validate(v) for v in golden['fills']],
+        fee_revisions=[FeeRevision.model_validate(v) for v in golden['fees']],
+        lifecycle_effects=[],delivery_exits=[],delivery_lots=[],
+        protection=N(groups=[N(order_group=OrderGroup.model_validate(v)) for v in golden['order_groups']]))
+    repository=N(round=AsyncMock(return_value=current),read=AsyncMock(return_value={'origin':{'selection':golden['selection']}}))
+    source=N(repository=repository,subject='owner',scope='retained-only',
+        audience=N(environment=request.context.environment,instance_id=golden['sample']['instance_id']),
+        service=N(orders=N(research_snapshot=AsyncMock(return_value=evidence))))
+    monkeypatch.setattr('src.options_service.research.OptionEntryRequest.model_validate',lambda value:request)
+    before=deepcopy(raw)
+    with pytest.raises(OptionDomainError,match='SAMPLE_FILL_MISMATCH'):
+        await LocalResearchService.produce(source,request.round_id,N(scopes=['ROUND_FACTS','FEES'],revision=1))
+    # Isolated mocked provider declarations exercise the accepted wire shape;
+    # this is never a native broker certification or a transmitted sample.
+    evidence.fills=[Fill.model_validate({**v,'source':'ALPACA'}) for v in golden['fills']]
+    result,fingerprint=await LocalResearchService.produce(source,request.round_id,N(scopes=['ROUND_FACTS','FEES'],revision=1))
+    assert result['sample']['status']=='CLOSED'
+    assert len(result['details']['actual_fills'])==len(golden['fills'])
+    assert result['sample']['net_pnl']==golden['sample']['net_pnl']
+    assert fingerprint==digest(result) and raw==before
+    query=source.service.orders.research_snapshot.await_args.args[0]
+    assert query.context==request.context and query.round_id==request.round_id
