@@ -69,9 +69,11 @@ _ARCHIVE_ERROR_CODES = frozenset({
 
 
 class ReportInputsUnavailable(ValueError):
-    def __init__(self, code: str, *, evidence: ArchiveRequestEvidence | None = None):
+    def __init__(self, code: str, *, evidence: ArchiveRequestEvidence | None = None,
+                 session_date: date | None = None):
         self.code = code
         self.evidence = evidence
+        self.session_date = session_date
         super().__init__(code)
 
 
@@ -201,6 +203,7 @@ class CombinationRefreshService:
         if end_date > now.astimezone(MARKET_TZ).date():
             raise ReportInputsUnavailable("REPORT_SESSION_NOT_FINAL")
         manifests = []
+        sessions = []
         day = start_date
         while day <= end_date:
             session = await self.calendar.session(day)
@@ -210,9 +213,35 @@ class CombinationRefreshService:
                 manifests.append({"schemaVersion": "report-day-input.v1", "comboId": combo_id,
                                   "sessionDate": day.isoformat(), "snapshotHash": row["snapshot_hash"],
                                   "engineDigest": capability.engine_digest, "calendar": session.payload()})
+                sessions.append(session)
             day += timedelta(days=1)
         if not manifests:
             raise ReportInputsUnavailable("REPORT_BACKFILL_NO_SESSIONS")
+        # Validate the exact frozen Screener evidence before committing the
+        # one-time history origin. A replay request cannot reconstruct a missing
+        # historical scanner membership from today's candidates. Keep this read
+        # outside the enqueue transaction; immutable archive revisions are
+        # revalidated and bound again by the normal worker preparation path.
+        async def check_archive(session):
+            day = session.session_date
+            try:
+                archive = await self._read_archive(row, day)
+                await asyncio.to_thread(self._selection, row, session, archive)
+            except (ReportInputsUnavailable, ScanEvidenceError) as exc:
+                raise ReportInputsUnavailable(
+                    exc.code, evidence=getattr(exc, "evidence", None), session_date=day,
+                ) from exc
+        # Bound both upstream pressure and request latency. Wait for the current
+        # small batch before reporting its first chronological failure, so no
+        # orphan reads continue after a rejected request.
+        for offset in range(0, len(sessions), 4):
+            checked = await asyncio.gather(
+                *(check_archive(session) for session in sessions[offset:offset + 4]),
+                return_exceptions=True,
+            )
+            for outcome in checked:
+                if isinstance(outcome, BaseException):
+                    raise outcome
         result = await self.jobs.enqueue_initial_history(
             combo_id=combo_id, start_date=start_date, end_date=end_date,
             snapshot_hash=row["snapshot_hash"], manifests=manifests,
