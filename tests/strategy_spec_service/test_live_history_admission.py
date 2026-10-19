@@ -100,3 +100,62 @@ def test_noncallable_sdk_capability_also_falls_back(monkeypatch):
     monkeypatch.setitem(ns, 'HistoryCoveragePlanner', OlderPlanner)
     h = Harness([row(f'2026-09-{d:02d}', '09:30') for d in range(1,31)] + [row('2026-10-16', '07:35')])
     assert h.run() == {}
+
+
+
+def test_live_cache_admission_survives_shared_source_node_and_runs_downstream():
+    """Regression for MNQ's Sunday 21:55 impossible 14-session RTH bucket."""
+    from ati_shared_sdk.common.strategy_semantics.indicator_kernels.intraday_noise_area import KERNEL
+    from ati_shared_sdk.common.workflow_runtime.schemas import StrategyStudioWorkflowDefinition
+    from ati_shared_sdk.common.workflow_runtime.workflow_engine import StrategyStudioWorkflowEngine
+    from src.strategy_spec_service.service import StrategySpecService
+
+    workflow = StrategyStudioWorkflowDefinition.model_validate({
+        'workflowId': 'mnq-noise-live-consumer', 'name': 'MNQ noise live consumer',
+        'executionProfile': {'mode': 'live', 'symbol': 'MNQ', 'timeframe': '5m'},
+        'nodes': [
+            {'nodeId': 'bars', 'type': 'source.market_bars', 'title': 'MNQ 5m',
+             'config': {'symbol': 'MNQ', 'timeframe': '5m', 'lookbackBars': 1000}},
+            {'nodeId': 'noise', 'type': 'feature.indicator_pack', 'title': 'Noise',
+             'config': {'version': 'indicator_pack.v3', 'computations': [{
+                 'id': 'noise', 'kind': 'indicator',
+                 'implementation': {'name': 'intraday_noise_area', 'version': '1.0.0'},
+                 'inputs': {name: {'type': 'series', 'ref': f'bar.{name}'}
+                            for name in ('open', 'close', 'timestamp')},
+                 'parameters': {p.name: p.default for p in KERNEL.definition.parameters},
+                 'condition': {'type': 'always'},
+                 'outputs': {'upper': 'noiseUpper', 'lower': 'noiseLower',
+                             'averageMove': 'noiseAverageMove', 'sessionOpen': 'noiseSessionOpen',
+                             'previousClose': 'noisePreviousClose'},
+             }]}},
+        ],
+        'edges': [{'fromNodeId': 'bars', 'toNodeId': 'noise', 'toInputKey': 'bars',
+                   'fromPath': '$.data.bars'}],
+        'outputNodeId': 'noise',
+    })
+    latest = datetime(2026, 10, 18, 21, 55, tzinfo=NY)
+    rows = []
+    for offset in reversed(range(1000)):
+        at = latest - timedelta(minutes=5 * offset)
+        rows.append({'timestamp': at.isoformat(), 'end': (at + timedelta(minutes=5)).isoformat(),
+                     'open': 100.0, 'high': 102.0, 'low': 99.0, 'close': 101.0, 'volume': 1000})
+    async def read_bars(**kwargs):
+        return rows
+    service = StrategySpecService(market_data_client=object())
+    service._history_bar_cache = SimpleNamespace(read_bars=read_bars)
+    async def evaluate():
+        inputs = await service._build_workflow_runtime_inputs(
+            workflow=workflow, deployment={'deployment_id': 44},
+            end_at=latest + timedelta(minutes=5), trigger_timeframe='5m',
+        )
+        assert len(inputs['bars']) == 1000
+        return await StrategyStudioWorkflowEngine().run(
+            workflow, inputs=inputs,
+            variables={'runtimeMode': 'realtime', 'triggerTimeframe': '5m',
+                       'eventTimestamp': rows[-1]['end']}, emit_events=False,
+        )
+    result = asyncio.run(evaluate())
+    assert result.status == 'completed', result.error
+    assert [node.node_id for node in result.node_runs] == ['bars', 'noise']
+    assert result.output['data']['latest']['noiseUpper'] is None
+    assert result.output['data']['latest']['noiseLower'] is None
