@@ -717,6 +717,11 @@ class OrderRepository(BaseRepository):
         return None
 
 
+    async def validate_account_history_scope_schema(self) -> None:
+        """Never silently drop either dimension of an exact account filter."""
+        if not {"account", "adapter_id"} <= await self._get_available_columns():
+            raise ValueError("exact account history filtering unavailable")
+
     async def list(self, query: OrderQuery) -> List[OrderRecord]:
         where_sql, params = await self._build_filters(query)
         sql = "SELECT * FROM orders"
@@ -1331,6 +1336,12 @@ class OrderRepository(BaseRepository):
         params: List[Any] = []
         available = await self._get_available_columns()
 
+        if query.verified_account_scope and (
+            not query.account or not query.adapter_id
+            or not {"account", "adapter_id"} <= available
+        ):
+            raise ValueError("exact account history filtering unavailable")
+
         if not query.include_deleted and "is_deleted" in available:
             conditions.append("is_deleted = 0")
         if not query.include_child_orders and "parent_order_id" in available:
@@ -1342,8 +1353,12 @@ class OrderRepository(BaseRepository):
             conditions.append("symbol = ?")
             params.append(query.symbol)
         if query.adapter_id and "adapter_id" in available:
-            conditions.append("adapter_id = ?")
-            params.append(query.adapter_id)
+            if query.verified_account_scope:
+                conditions.append("HEX(LOWER(TRIM(adapter_id))) = HEX(?)")
+                params.append(query.adapter_id.strip().lower())
+            else:
+                conditions.append("adapter_id = ?")
+                params.append(query.adapter_id)
         if query.statuses and "status" in available:
             placeholders = ", ".join(["?"] * len(query.statuses))
             conditions.append(f"status IN ({placeholders})")
@@ -1410,8 +1425,15 @@ class OrderRepository(BaseRepository):
             conditions.append("rule_id = ?")
             params.append(query.rule_id)
         if query.account and "account" in available:
-            conditions.append("account = ?")
-            params.append(query.account)
+            if query.verified_account_scope:
+                # Match the supported identity normalization without changing
+                # case. HEX avoids case-insensitive collation broadening;
+                # TRIM/HEX are available in both MySQL and SQLite.
+                conditions.append("HEX(TRIM(account)) = HEX(?)")
+                params.append(query.account.strip(" "))
+            else:
+                conditions.append("account = ?")
+                params.append(query.account)
         if query.created_from and "created_at" in available:
             conditions.append("created_at >= ?")
             params.append(self._format_datetime(query.created_from))

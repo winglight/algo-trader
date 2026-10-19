@@ -334,10 +334,31 @@ async def deployment_bootstrap_import(payload: dict[str, Any], request: Request)
             status_code=409,
             detail={"code": "DEPLOYMENT_PROFILE_NOT_ACTIVE", "message": "Deployment profile must be active."},
         )
+    expected_account = payload.get("expected_account")
+    if "expected_account" in payload and (
+        not isinstance(expected_account, str) or not expected_account.strip()
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "DEPLOYMENT_ACCOUNT_EXPECTED_ID_REQUIRED",
+                    "message": "The expected deployment account identity must be non-empty."},
+        )
     rows = list(await adapter.get_account_summary(None))
-    return await _domain(
+    if expected_account is not None:
+        accounts = {str(item.account or "").strip() for item in rows}
+        if accounts != {expected_account.strip()}:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "DEPLOYMENT_ACCOUNT_IDENTITY_MISMATCH",
+                        "message": "Broker data does not match the expected deployment account."},
+            )
+    result = await _domain(
         _service(request).replace_deployment_account(profile_id, rows, actor=_actor(request))
     )
+    # The broker process stays alive during a deployment-account rebind. Its
+    # next HTTP response/callback must use the newly verified logical identity.
+    await request.app.state.refresh_active_account_binding()
+    return result
 
 
 @router.get("/operations/{operation_id}")
