@@ -58,6 +58,8 @@ if False:  # pragma: no cover - type-only cycle guard
 
 LOGGER = logging.getLogger(__name__)
 CANDIDATE_FIELD_RETRY_ATTEMPTS = 3
+REPORT_ARCHIVE_PLAN_RETRY_INITIAL_SECONDS = 1.0
+REPORT_ARCHIVE_PLAN_RETRY_MAX_SECONDS = 30.0
 
 
 class RuntimeRedis(Protocol):
@@ -152,6 +154,9 @@ class _Worker:
     supplemental_error_count: int = 0
     latest_snapshots: dict[str, _DiscoveryMessage] = field(default_factory=dict)
     report_scan_plan: ReportScanPlan | None = None
+    report_pending_scan_plan: ReportScanPlan | None = None
+    report_archive_retry_at: datetime | None = None
+    report_archive_retry_delay_seconds: float = REPORT_ARCHIVE_PLAN_RETRY_INITIAL_SECONDS
     report_scan_cycles: dict[str, ReportScanCycle] = field(default_factory=dict)
     report_archive_error_count: int = 0
     report_instrument_specs: dict[str, dict[str, Any] | None] = field(default_factory=dict)
@@ -360,17 +365,45 @@ class _Worker:
         })
 
     async def _open_report_archive(self, session_date: date) -> None:
+        if self.report_scan_plan is not None or self.report_pending_scan_plan is not None:
+            return
         if not callable(getattr(self.repository, "save_report_scan_plan", None)):
             return
         try:
-            plan = ReportScanPlan.freeze(
+            # Freeze once for this session. Storage recovery must never move the
+            # original scan window forward or change its definition identity.
+            self.report_pending_scan_plan = ReportScanPlan.freeze(
                 self.definition.model_dump(mode="json"),
                 definition_hash=self.plan.definitionHash, session_date=session_date,
             )
-            await self.repository.save_report_scan_plan(plan)
-            self.report_scan_plan = plan
         except Exception:
             self._report_archive_failed()
+            return
+        await self._retry_report_archive_plan()
+
+    async def _retry_report_archive_plan(self) -> None:
+        plan = self.report_pending_scan_plan
+        if self.report_scan_plan is not None or plan is None:
+            return
+        now = self.now()
+        if (plan.session_date != self.current_session
+                or not plan.schedule.scan_start <= now < plan.schedule.covered_until
+                or (self.report_archive_retry_at is not None and now < self.report_archive_retry_at)):
+            return
+        try:
+            # The repository's immutable insert/read-back also handles an
+            # uncertain commit. Only persist the plan, never replay old cycles.
+            await self.repository.save_report_scan_plan(plan)
+            self.report_scan_plan = plan
+            self.report_pending_scan_plan = None
+            self.report_archive_retry_at = None
+            self.report_archive_retry_delay_seconds = REPORT_ARCHIVE_PLAN_RETRY_INITIAL_SECONDS
+        except Exception:
+            self._report_archive_failed()
+            self.report_archive_retry_at = self.now() + timedelta(
+                seconds=self.report_archive_retry_delay_seconds)
+            self.report_archive_retry_delay_seconds = min(
+                self.report_archive_retry_delay_seconds * 2, REPORT_ARCHIVE_PLAN_RETRY_MAX_SECONDS)
 
     def _begin_report_scan(self, cycle_id: str, message: _DiscoveryMessage,
                            rows: Sequence[dict[str, Any]]) -> None:
@@ -434,6 +467,9 @@ class _Worker:
             self._report_archive_failed()
 
     async def _run_session_tick(self, window: SessionWindow) -> None:
+        # Rate-limited retries end with the session. Live screening keeps running
+        # during archive outages; any earlier unrecorded slots stay missing.
+        await self._retry_report_archive_plan()
         queue = self.coordinator.discovery_queue(self.definition.id)
         try:
             message = await asyncio.wait_for(
@@ -1564,6 +1600,9 @@ class _Worker:
         self.report_scan_cycles.clear()
         self.report_instrument_specs.clear()
         self.report_scan_plan = None
+        self.report_pending_scan_plan = None
+        self.report_archive_retry_at = None
+        self.report_archive_retry_delay_seconds = REPORT_ARCHIVE_PLAN_RETRY_INITIAL_SECONDS
         self.coordinator.clear_discovery_queue(self.definition.id)
 
     async def _adapter_matches_binding(self) -> bool:
