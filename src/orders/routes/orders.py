@@ -1,7 +1,7 @@
 """Order management API routes for the Orders service."""
 
 
-from typing import Any, List, Mapping
+from typing import Annotated, Any, List, Mapping
 
 from datetime import date, datetime, timezone, timedelta
 import logging
@@ -10,7 +10,7 @@ import re
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from ati_shared_sdk.common.schemas import ExitSignal as RuntimeExitSignal
 from ati_shared_sdk.common.schemas import OrderExecutionResult as RuntimeOrderExecutionResult
@@ -343,12 +343,25 @@ def _build_execution_result(
     return result.model_dump(by_alias=True, mode="json")
 
 
+def _normalize_status_filter(value: Any) -> Any:
+    """Accept known status spellings only at the read-only query boundary."""
+    if isinstance(value, str):
+        key = value.casefold()
+        for member in OrderStatus:
+            if key in (member.value.casefold(), member.name.casefold()):
+                return member
+    return value
+
+
+OrderStatusFilter = Annotated[OrderStatus, BeforeValidator(_normalize_status_filter)]
+
+
 def _combine_status_filters(request: Request, initial: List[OrderStatus]) -> List[OrderStatus]:
-    filters = list(initial)
+    filters = list(dict.fromkeys(initial))
     for key in ("status", "statuses"):
         for value in request.query_params.getlist(key):
             try:
-                status_enum = OrderStatus(value)
+                status_enum = OrderStatus(_normalize_status_filter(value))
             except ValueError as exc:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
@@ -881,7 +894,10 @@ async def list_orders(
     deployment_id: int | None = Query(None, description="Filter by SPEC deployment id"),
     position_group_id: int | None = Query(None, description="Filter by SPEC position group id"),
     order_spec_id: str | None = Query(None, description="Filter by order spec id"),
-    status: List[OrderStatus] = Query(default_factory=list, description="Filter by status"),
+    status: List[OrderStatusFilter] = Query(
+        default_factory=list,
+        description="Filter by status (canonical values or case-insensitive enum names)",
+    ),
     strategy: str | None = Query(None, description="Filter by strategy identifier"),
     metrics_owner_id: str | None = Query(
         None, description="Filter by metrics owner identifier"
