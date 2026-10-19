@@ -21,6 +21,7 @@ from algo_trader_broker_sdk.dto import (
     ScreenerSymbolRow,
 )
 from ati_shared_sdk.common.broker.dto import BrokerHistoricalNewsRequest
+from ati_shared_sdk.common.screener_report_replay import ScanEvidenceError, ScanRevision
 from ati_shared_sdk.common.workflow_runtime import (
     FormulaSessionContext,
     evaluate_formula_features,
@@ -38,7 +39,7 @@ from .enrichment_fields import (
 from .repository import ScreenersRepository
 from .report_archive import (
     ReportScanCycle, ReportScanPlan, canonical_json as _archive_json,
-    payload_hash as _archive_hash, report_instrument_spec,
+    payload_hash as _archive_hash, report_instrument_spec, scan_event_hash,
 )
 from .runtime import (
     CandidateMembership,
@@ -60,6 +61,11 @@ LOGGER = logging.getLogger(__name__)
 CANDIDATE_FIELD_RETRY_ATTEMPTS = 3
 REPORT_ARCHIVE_PLAN_RETRY_INITIAL_SECONDS = 1.0
 REPORT_ARCHIVE_PLAN_RETRY_MAX_SECONDS = 30.0
+REPORT_ARCHIVE_REVISION_RETRY_INITIAL_SECONDS = 1.0
+REPORT_ARCHIVE_REVISION_RETRY_MAX_SECONDS = 30.0
+REPORT_ARCHIVE_REVISION_QUEUE_LIMIT = 1024
+REPORT_ARCHIVE_REVISION_BATCH_LIMIT = 16
+REPORT_ARCHIVE_REVISION_FLUSH_TIMEOUT_SECONDS = 1.0
 
 
 class RuntimeRedis(Protocol):
@@ -158,6 +164,10 @@ class _Worker:
     report_archive_retry_at: datetime | None = None
     report_archive_retry_delay_seconds: float = REPORT_ARCHIVE_PLAN_RETRY_INITIAL_SECONDS
     report_scan_cycles: dict[str, ReportScanCycle] = field(default_factory=dict)
+    report_pending_revisions: dict[str, tuple[ReportScanPlan, ScanRevision]] = field(default_factory=dict)
+    report_revision_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    report_revision_retry_at: datetime | None = None
+    report_revision_retry_delay_seconds: float = REPORT_ARCHIVE_REVISION_RETRY_INITIAL_SECONDS
     report_archive_error_count: int = 0
     report_instrument_specs: dict[str, dict[str, Any] | None] = field(default_factory=dict)
 
@@ -444,9 +454,60 @@ class _Worker:
         archive.ready = True
         try:
             scan = archive.seal(self.now())
-            await self.repository.append_report_scan_revision(archive.plan, scan)
+            await self._queue_report_scan_revision(archive.plan, scan)
         except Exception:
             self._report_archive_failed()
+
+    async def _queue_report_scan_revision(self, plan: ReportScanPlan, scan: ScanRevision) -> None:
+        # Seal before any await. A retry must preserve the actual observation,
+        # original availability clock and exact event hash, including after an
+        # uncertain commit. Never re-seal a mutable cycle from newer live fields.
+        event_hash = scan_event_hash(scan)
+        # Queue insertion has no await and is atomic on this worker's event loop.
+        # Enrichment must not wait behind another slow storage write.
+        if event_hash not in self.report_pending_revisions:
+            if len(self.report_pending_revisions) >= REPORT_ARCHIVE_REVISION_QUEUE_LIMIT:
+                raise RuntimeError("screener_report_revision_queue_full")
+            self.report_pending_revisions[event_hash] = (plan, scan)
+        await self._retry_report_scan_revisions()
+
+    async def _retry_report_scan_revisions(self) -> None:
+        if self.report_revision_lock.locked():
+            return
+        async with self.report_revision_lock:
+            await self._flush_report_scan_revisions()
+
+    async def _flush_report_scan_revisions(self) -> None:
+        # All callers hold the lock. Preserve FIFO across concurrent enrichment
+        # and heartbeat writes so a newer revision cannot strand an older event.
+        if self.report_revision_retry_at is not None and self.now() < self.report_revision_retry_at:
+            return
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + REPORT_ARCHIVE_REVISION_FLUSH_TIMEOUT_SECONDS
+        for _ in range(REPORT_ARCHIVE_REVISION_BATCH_LIMIT):
+            remaining = deadline - loop.time()
+            if not self.report_pending_revisions or remaining <= 0:
+                return
+            event_hash = next(iter(self.report_pending_revisions))
+            plan, scan = self.report_pending_revisions[event_hash]
+            try:
+                await asyncio.wait_for(
+                    self.repository.append_report_scan_revision(plan, scan), timeout=remaining)
+            except ScanEvidenceError:
+                # Immutable/causal validation failures cannot recover by retrying.
+                # Keep the gap visible without blocking unrelated later events.
+                self._report_archive_failed()
+            except Exception:
+                self._report_archive_failed()
+                self.report_revision_retry_at = self.now() + timedelta(
+                    seconds=self.report_revision_retry_delay_seconds)
+                self.report_revision_retry_delay_seconds = min(
+                    self.report_revision_retry_delay_seconds * 2,
+                    REPORT_ARCHIVE_REVISION_RETRY_MAX_SECONDS)
+                return
+            self.report_pending_revisions.pop(event_hash)
+            self.report_revision_retry_at = None
+            self.report_revision_retry_delay_seconds = REPORT_ARCHIVE_REVISION_RETRY_INITIAL_SECONDS
 
     async def _archive_discovery_failure(self, source_id: str) -> None:
         plan = self.report_scan_plan
@@ -460,7 +521,7 @@ class _Worker:
                 source_observed_at=now, source_valid_until=None, primary_rows=(),
                 complete_replace=False,
             )
-            await self.repository.append_report_scan_revision(
+            await self._queue_report_scan_revision(
                 plan, archive.seal(now, failure_code="SCAN_DISCOVERY_FAILED"),
             )
         except Exception:
@@ -470,6 +531,7 @@ class _Worker:
         # Rate-limited retries end with the session. Live screening keeps running
         # during archive outages; any earlier unrecorded slots stay missing.
         await self._retry_report_archive_plan()
+        await self._retry_report_scan_revisions()
         queue = self.coordinator.discovery_queue(self.definition.id)
         try:
             message = await asyncio.wait_for(
@@ -1598,6 +1660,9 @@ class _Worker:
         self.processing_cycle_id = None
         self.latest_snapshots.clear()
         self.report_scan_cycles.clear()
+        self.report_pending_revisions.clear()
+        self.report_revision_retry_at = None
+        self.report_revision_retry_delay_seconds = REPORT_ARCHIVE_REVISION_RETRY_INITIAL_SECONDS
         self.report_instrument_specs.clear()
         self.report_scan_plan = None
         self.report_pending_scan_plan = None
