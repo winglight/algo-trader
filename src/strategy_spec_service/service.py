@@ -7377,6 +7377,80 @@ class StrategySpecService:
         return False
 
     @classmethod
+    def _runtime_exit_observation_diagnostic(
+        cls, *, deployment: Mapping[str, Any], effective_spec: Any,
+        ml_runtime_spec: Any,
+    ) -> dict[str, Any]:
+        """Describe the effective routing gate without granting exit authority.
+
+        Only policy identity and enablement are exposed. Targets, parameters,
+        positions and account data are deliberately excluded.
+        """
+        ee = cls._mapping_or_attr(effective_spec, "exit_engine_spec", "exitEngineSpec")
+        strategy_ee = cls._mapping_or_attr(ee, "strategy_ee_spec", "strategyEESpec")
+        layers = cls._mapping_or_attr(strategy_ee, "layers")
+        reverse_rules = []
+        for rule in cls._mapping_or_attr(layers, "state") or []:
+            params = cls._mapping_or_attr(rule, "params")
+            semantic = resolve_ee_rule_semantic(
+                cls._mapping_or_attr(rule, "type"),
+                params if isinstance(params, Mapping) else None,
+            )
+            if semantic == "reverse_signal.reduce_then_close":
+                reverse_rules.append({
+                    "ruleId": cls._mapping_or_attr(rule, "rule_id", "ruleId"),
+                    "semantic": semantic,
+                    "enabled": cls._mapping_or_attr(rule, "enabled") is True,
+                })
+        ml_authority = ml_runtime_spec is not None or cls._runtime_uses_ml_authority(
+            deployment, effective_spec,
+        )
+        if ml_authority:
+            reason = "exit_signal_observation_ml_authority"
+        elif ee is None:
+            reason = "exit_signal_observation_exit_engine_missing"
+        elif cls._mapping_or_attr(ee, "enabled") is not True:
+            reason = "exit_signal_observation_exit_engine_disabled"
+        elif strategy_ee is None:
+            reason = "exit_signal_observation_strategy_exit_policy_missing"
+        elif not reverse_rules:
+            reason = "exit_signal_observation_reverse_signal_rule_missing"
+        elif not any(rule["enabled"] for rule in reverse_rules):
+            reason = "exit_signal_observation_reverse_signal_rule_disabled"
+        else:
+            # Enabled Risk routing normally consumes every exit, even a reject.
+            # Do not invent a policy-disabled explanation if one reaches here.
+            reason = "exit_signal_observation_not_consumed_by_risk_route"
+        effective_hash = None
+        if isinstance(effective_spec, StrategySpecDocument):
+            try:
+                effective_hash = compute_strategy_spec_hash(effective_spec)
+            except Exception:
+                # Observability must not interrupt otherwise valid signal flow.
+                # No raw exception text or policy contents enter the log.
+                pass
+        return {
+            "observationReason": reason,
+            "exitPolicy": {
+                "diagnosticOnly": True,
+                "deploymentId": deployment.get("deployment_id"),
+                "specVersionId": deployment.get("version_id"),
+                "workflowId": cls._mapping_or_attr(
+                    cls._mapping_or_attr(effective_spec, "metadata"), "workflow_id", "workflowId",
+                ),
+                "effectiveSpecHash": effective_hash,
+                "effectiveSpecHashStatus": "AVAILABLE" if effective_hash else "UNAVAILABLE",
+                "eeSpecId": cls._mapping_or_attr(ee, "ee_spec_id", "eeSpecId"),
+                "schemaVersion": cls._mapping_or_attr(ee, "schema_version", "schemaVersion"),
+                "templateId": cls._mapping_or_attr(strategy_ee, "template_id", "templateId"),
+                "enabled": cls._mapping_or_attr(ee, "enabled"),
+                "reverseSignalEnabled": cls._runtime_reverse_signal_enabled(effective_spec),
+                "mlAuthority": ml_authority,
+                "reverseSignalRules": reverse_rules,
+            },
+        }
+
+    @classmethod
     def _runtime_signal_market_bar(
         cls, *, symbol: str, trigger: Mapping[str, Any], workflow: Any,
         workflow_inputs: Mapping[str, Any] | None,
@@ -8274,6 +8348,11 @@ class StrategySpecService:
                                 else "action_not_supported_by_entry_order_path"
                             ),
                             "orderSubmitted": False,
+                            **(self._runtime_exit_observation_diagnostic(
+                                deployment=deployment, effective_spec=effective_spec,
+                                ml_runtime_spec=ml_runtime_spec,
+                            ) if symbol and str(signal.get("action") or "").upper()
+                               in {"EXIT_LONG", "EXIT_SHORT"} else {}),
                             "rawSignal": dict(signal),
                             "trigger": self._runtime_trigger_payload(trigger),
                         },
@@ -14994,6 +15073,8 @@ class StrategySpecService:
                 "subscription_id",
             },
             "signal": {
+                "exitPolicy",
+                "observationReason",
                 "confidence",
                 "entryPrice",
                 "latestSignalAction",
