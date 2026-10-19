@@ -138,3 +138,18 @@ persistence enables only subsequent scan processing. Earlier missing scans are
 not synthesized or replayed, so a recovered session can still be ineligible for
 a complete historical Report. The retry ends at the session boundary and does
 not alter live broker subscriptions, strategy parameters or order execution.
+
+Whole scan revision writes also retry within the running session. Each revision
+is sealed once before enqueueing, preserving its membership, fields, source and
+availability timestamps, and event hash. A serialized FIFO keeps earlier causal
+revisions ahead of later enrichment; exact uncertain-commit retries reuse the
+repository's event-hash deduplication. Heartbeats recover completed or empty scans
+even when no new discovery/enrichment arrives. Failed-discovery evidence uses the
+same path. Storage retries use a separate capped 1/2/4/8/16/30-second backoff;
+permanent evidence-validation failures remain visible and do not block later
+valid events. Draining uses a one-second cooperative cancellation budget and never waits behind
+another in-flight drain. Work is bounded to 16 writes per drain and 1,024 queued revisions;
+overflow is reported as an archive failure rather than replacing older evidence.
+This is an in-process session buffer, not durable recovery across a crash or
+session close. Lost or never-observed evidence remains a gap. It does not provide
+historical reconstruction/import and does not repair already missing day plans.
