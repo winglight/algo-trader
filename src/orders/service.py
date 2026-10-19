@@ -24,6 +24,9 @@ from algo_trader_broker_sdk.metadata import (
 
 from ati_shared_sdk.common.runtime_control import invoke_runtime_action
 from ati_shared_sdk.common.broker_switch import BrokerSwitchGateReader
+from ati_shared_sdk.common.account_risk_scope import (
+    account_risk_admission_ready, parse_account_risk_scope, parse_account_risk_halt,
+)
 from ati_shared_sdk.common.broker import (
     BrokerClientSupervisor,
     BrokerOrderError as IBOrderError,
@@ -72,6 +75,9 @@ from .models import (
     PositionEffect,
 )
 from .repository import OrderRepository
+from .account_identity import (
+    ACCOUNT_IDENTITY_READ_TIMEOUT_SECONDS, verified_account_from_summary,
+)
 from ati_shared_sdk.common.performance_attribution import entry_links
 from ati_shared_sdk.common.trade_update import TradeUpdate
 
@@ -1171,39 +1177,33 @@ class OrderExecutionService:
     ) -> None:
         if self._is_reduce_only_submission(submission):
             return
-        perpetual_fail_closed = (
-            submission is not None
-            and str(submission.sec_type or "").strip().upper()
-            == "CRYPTO_PERPETUAL"
-        )
         manager = getattr(self, "_redis_manager", None)
         if manager is None:
-            if perpetual_fail_closed:
-                raise OrderExecutionError("risk_global_state_unavailable")
-            return
+            raise OrderExecutionError("risk_global_state_unavailable")
         try:
             client = await manager.get_client()  # type: ignore[attr-defined]
-        except Exception as exc:
-            if perpetual_fail_closed:
-                raise OrderExecutionError("risk_global_state_unavailable") from exc
-            return
+        except Exception:
+            raise OrderExecutionError("risk_global_state_unavailable") from None
         try:
             adapter_id, _environment = await self._active_adapter_identity()
-            scope_raw = await client.get(
-                f"risk:global:adapter_scope:{adapter_id.strip().lower()}"
+            scope_raw = await asyncio.wait_for(
+                client.get(f"risk:global:adapter_scope:{adapter_id.strip().lower()}"),
+                timeout=ACCOUNT_IDENTITY_READ_TIMEOUT_SECONDS,
             )
             scope = self._decode_redis_text(scope_raw)
             if not scope:
                 raise OrderExecutionError("risk_global_scope_unavailable")
+            if scope.startswith("v2:"):
+                await self._enforce_verified_global_risk_scope(
+                    client, scope, adapter_id=adapter_id, submission=submission,
+                )
+                return
             daily_raw = await client.get(f"risk:global:halt:daily_active:{scope}")
             until_raw = await client.get(f"risk:global:halt:until:{scope}")
         except OrderExecutionError:
             raise
-        except Exception as exc:
-            if perpetual_fail_closed:
-                raise OrderExecutionError("risk_global_state_unavailable") from exc
-            daily_raw = None
-            until_raw = None
+        except Exception:
+            raise OrderExecutionError("risk_global_state_unavailable") from None
         daily_halt = self._decode_redis_text(daily_raw) == "1"
         is_global_halt = False
         if until_raw:
@@ -1221,6 +1221,73 @@ class OrderExecutionService:
                 is_global_halt = False
         if daily_halt or is_global_halt:
             raise OrderExecutionError("risk_global_halt")
+
+    async def _enforce_verified_global_risk_scope(
+        self, redis: Any, scope: str, *, adapter_id: str,
+        submission: OrderSubmission | None,
+    ) -> None:
+        """Consume the shared v2 evidence contract; never calculate risk here."""
+        try:
+            identity = parse_account_risk_scope(
+                scope, await redis.get(f"risk:global:scope_identity:{scope}")
+            )
+            adapter = adapter_id.strip().lower()
+            if (identity is None or identity["adapter_id"] != adapter
+                    or not identity["broker_account_id"]):
+                raise OrderExecutionError("risk_global_identity_unverified")
+
+            # Reuse the service's current client. Before its normal lifecycle is
+            # initialized, a temporary read-only client is always closed. Never
+            # call the supervisor/start/connect or subscribe during this check.
+            broker = self._ib_client
+            temporary = broker is None
+            if temporary:
+                if self._ib_client_factory is None:
+                    raise OrderExecutionError("risk_global_identity_unverified")
+                broker = self._ib_client_factory()
+            try:
+                rows = await asyncio.wait_for(
+                    broker.get_account_summary(None),
+                    timeout=ACCOUNT_IDENTITY_READ_TIMEOUT_SECONDS,
+                )
+                account = verified_account_from_summary(
+                    rows, adapter_id=adapter,
+                    broker_account_id=identity["broker_account_id"],
+                    account_fingerprint=identity["account_fingerprint"],
+                )
+            finally:
+                if temporary:
+                    await broker.close()
+            if submission is not None and submission.account is not None:
+                requested = str(submission.account)
+                if requested.strip(" ") != requested.strip() or requested.strip(" ") != account:
+                    raise OrderExecutionError("risk_global_identity_unverified")
+
+            initial = await redis.get(f"risk:global:today:initial_equity:{scope}")
+            evidence = await redis.get(f"risk:account:trade_loss_evidence:{scope}")
+            if not account_risk_admission_ready(identity, initial, evidence):
+                raise OrderExecutionError("risk_global_evidence_unverified")
+            # Never accept a metadata-provided arbitrary legacy key. The SDK
+            # derives this only from the canonical, source-verified identity.
+            for halt_scope in (scope, identity["legacy_scope"]):
+                halt = parse_account_risk_halt(
+                    await redis.get(f"risk:global:halt:daily_active:{halt_scope}"),
+                    await redis.get(f"risk:global:halt:until:{halt_scope}"),
+                )
+                if halt.blocked(datetime.now(timezone.utc)):
+                    raise OrderExecutionError("risk_global_halt")
+            # A scope switch during the read invalidates this admission proof.
+            current_scope = self._decode_redis_text(
+                await redis.get(f"risk:global:adapter_scope:{adapter}")
+            )
+            if current_scope != scope:
+                raise OrderExecutionError("risk_global_identity_unverified")
+        except OrderExecutionError:
+            raise
+        except Exception:
+            # Broker/Redis exceptions can embed account values. Sanitize every
+            # v2 failure and do not fall through the legacy fail-open handler.
+            raise OrderExecutionError("risk_global_state_unavailable") from None
 
     @staticmethod
     def _decode_redis_text(value: Any) -> str:
