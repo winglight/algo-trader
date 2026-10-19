@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 import sys
 import threading
 import time
@@ -211,6 +212,61 @@ def test_studio_worker_pool_reconcile_runs_configured_script(tmp_path: Path) -> 
         "concurrency": "7",
         "contract": "strategy-studio.workflow-contract.v2",
     }
+
+
+def _diagnostic_pool_collector(tmp_path, script):
+    collector = service_watchdog.EventCollector(
+        service_watchdog.CollectorConfig(enabled=True, host="127.0.0.1", port=0, max_buffer=100,
+            flush_batch_size=10, forward_timeout=1.0, audit_service_url="", queue_path=str(tmp_path / "queue.jsonl")),
+        studio_worker_pool=service_watchdog.StudioWorkerPoolConfig(enabled=True, script_path=str(script),
+            cwd=str(tmp_path), timeout=5.0, max_count=10))
+    _desired_fixture(collector, 3, 7)
+    return collector
+
+
+def test_real_failed_manager_process_logs_safe_traceback(tmp_path, monkeypatch, capsys):
+    script = tmp_path / "failing_manager.py"
+    script.write_text("#!/usr/bin/env python3\n"
+                     'raise RuntimeError("GET /containers/private-body failed: HTTP 503 token=private-secret")\n')
+    script.chmod(0o755)
+    monkeypatch.setenv("SERVICE_WATCHDOG_STATE_PATH", str(tmp_path / "state.json"))
+    monkeypatch.setattr(service_watchdog, "_LOG_RECENT", {})
+    collector = _diagnostic_pool_collector(tmp_path, script)
+    result = collector.reconcile_studio_worker_pool_from_config()
+    assert result["succeeded"] is False and result["return_code"] == 1
+    service_watchdog._log_worker_reconcile_result(result)
+    record = json.loads(capsys.readouterr().out)
+    assert record["message"] == "worker pool reconcile failed"
+    context = record["context"]
+    assert context["managerReturnCode"] == 1 and context["desiredRevision"] == 1
+    assert context["desiredCount"] == 3 and context["phase"] == "FAILED"
+    assert 'File "failing_manager.py", line 2, in <module>' in context["stderr"]
+    assert "HTTP request failed (status=503)" in context["stderr"]
+    assert "private-" not in json.dumps(record)
+
+
+def test_manager_timeout_captures_exception_without_command(tmp_path, monkeypatch, capsys):
+    script = tmp_path / "unused.sh"
+    script.write_text("#!/bin/sh\n")
+    monkeypatch.setenv("SERVICE_WATCHDOG_STATE_PATH", str(tmp_path / "state.json"))
+    monkeypatch.setattr(service_watchdog, "_LOG_RECENT", {})
+    collector = _diagnostic_pool_collector(tmp_path, script)
+
+    def expire(*args, **kwargs):
+        raise subprocess.TimeoutExpired(["private-command", "private-token"], 5,
+            output=b"private-stdout", stderr=b"ConnectionError: connection refused token=private-stderr")
+
+    monkeypatch.setattr(service_watchdog, "run_pinned_action", expire)
+    result = collector.reconcile_studio_worker_pool_from_config()
+    assert result["timed_out"] is True
+    service_watchdog._log_worker_reconcile_result(result)
+    record = json.loads(capsys.readouterr().out)
+    context = record["context"]
+    assert context["managerReturnCode"] is None and context["timedOut"] is True
+    assert context["exception"]["type"] == "TimeoutExpired"
+    assert any(frame["function"] == "expire" for frame in context["exception"]["stack"])
+    assert "connection refused" in context["stderr"]
+    assert "private-" not in json.dumps(record)
 
 
 def test_studio_worker_pool_periodic_reconcile_uses_event_maintained_desired_config(tmp_path: Path) -> None:
@@ -1399,3 +1455,4 @@ def test_ib_gateway_watchdog_skips_until_next_attempt(monkeypatch) -> None:
     )
 
     assert result is None
+
