@@ -99,8 +99,15 @@ Body: `{"startDate":"2026-10-12","endDate":"2026-10-16","expectedRevision":1,"re
 The range is required and bounded to 366 calendar days. XNYS sessions in America/New_York
 are selected with the versioned calendar; each session must have closed at least five
 minutes ago. A range containing no trading sessions is rejected, never marked complete.
-The API plans only calendar identities; it returns 202 and real durable `jobs` entries
-(`jobId`, `sessionDate`, `state`, `reason`). Archive and price preparation run asynchronously
+Before freezing the one-time history origin, the API reads each exact frozen Screener
+archive and runs the shared causal selector. Reads run in batches of at most four;
+a failed batch is fully awaited before returning its earliest failing session. Missing
+or incomplete archives reject the request with its date/code before any job or
+`history_start` write. No historical membership is reconstructed. Existing accepted
+same-range retries still return their durable jobs without rechecking inputs.
+
+After successful admission the API returns 202 and real durable `jobs` entries
+(`jobId`, `sessionDate`, `state`, `reason`). Archive revalidation and price preparation run asynchronously
 through the existing shared SDK worker. Missing historical archives remain visible as
 `WAITING_DATA` with a machine-readable reason; current screener membership is never used
 as replacement historical evidence.
@@ -119,3 +126,15 @@ The separate auto-update switch still controls subsequent scheduler submissions.
 
 Offline verification uses the actual shared SDK plus transactional SQLite adaptation.
 A deployment and live historical-archive availability check remain separate from code tests.
+
+
+## Archive capture recovery
+
+A temporary failure to persist the frozen session scan plan is retried in the
+same session with a 1/2/4/8/16/30-second capped backoff. The exact original plan
+object, hash, day key and full schedule remain unchanged; an uncertain commit
+is safe under the existing immutable insert/read-back contract. Successful
+persistence enables only subsequent scan processing. Earlier missing scans are
+not synthesized or replayed, so a recovered session can still be ineligible for
+a complete historical Report. The retry ends at the session boundary and does
+not alter live broker subscriptions, strategy parameters or order execution.

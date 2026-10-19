@@ -116,6 +116,11 @@ async def test_actual_http_failure_is_persisted_and_correlated_without_zero(fail
     db = database()
     try:
         coordinator.jobs = db.repo
+        # Existing jobs still need durable diagnostics if evidence becomes
+        # unavailable after successful admission.
+        await coordinator.request_initial_history(
+            "c", DAY, DAY, expected_revision=1, request_id="failed-input-request-001",
+        )
         if failure == "missing_plan":
             store.connection.execute("DELETE FROM screeners_report_scan_revisions")
             store.connection.execute("DELETE FROM screeners_report_scan_days")
@@ -126,9 +131,6 @@ async def test_actual_http_failure_is_persisted_and_correlated_without_zero(fail
             snapshot["definitionHash"] = "invalid-frozen-hash"
             row["snapshot_json"] = json.dumps(snapshot)
         store.connection.commit()
-        await coordinator.request_initial_history(
-            "c", DAY, DAY, expected_revision=1, request_id="failed-input-request-001",
-        )
         job = await db.repo.claim()
         before_input = job["input_json"]
         with caplog.at_level(logging.WARNING):
@@ -142,7 +144,7 @@ async def test_actual_http_failure_is_persisted_and_correlated_without_zero(fail
         assert db.conn.execute("SELECT count(*) FROM report_combination_day_results").fetchone()[0] == 0
         assert coordinator.engine.runs == 0
         assert job["job_id"] in caplog.text and "session_date=2026-10-16" in caplog.text
-        assert requests[0][2] in caplog.text and "stage=http" in caplog.text
+        assert requests[-1][2] in caplog.text and "stage=http" in caplog.text
     finally:
         store.connection.close()
         db.conn.close()
@@ -205,7 +207,7 @@ async def test_schema_failure_survives_backfill_retry_and_actual_report_detail(c
             return httpx.Response(503, json={"detail": {
                 "code": "screeners_report_schema_unavailable", "raw": "PRIVATE SQL statement"}})
 
-        coordinator.screeners = ScreenersServiceClient(
+        failing_client = ScreenersServiceClient(
             base_url_resolver=resolve, transport=httpx.MockTransport(unavailable),
         )
         app = FastAPI()
@@ -220,6 +222,9 @@ async def test_schema_failure_survives_backfill_retry_and_actual_report_detail(c
             accepted = await client.post("/spec/reports/v2/combinations/c/backfill", json=body)
             assert accepted.status_code == 202
             identity = accepted.json()["jobs"][0]["jobId"]
+            # Simulate a storage outage after a valid archive was admitted.
+            coordinator.screeners = failing_client
+            app.state.screeners_client = failing_client
             job = await db.repo.claim()
             assert job["job_id"] == identity
             with caplog.at_level(logging.WARNING):
