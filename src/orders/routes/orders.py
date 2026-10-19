@@ -4,6 +4,7 @@
 from typing import Annotated, Any, List, Mapping
 
 from datetime import date, datetime, timezone, timedelta
+import asyncio
 import logging
 import json
 import re
@@ -25,6 +26,9 @@ from src.orders.display_semantics import (
 from ati_shared_sdk.common.strategy_performance import StrategyPerformanceQuery
 from src.orders.strategy_performance import OrdersStrategyPerformanceRepository
 from src.orders.repository import OrderRepository
+from src.orders.account_identity import (
+    ACCOUNT_IDENTITY_READ_TIMEOUT_SECONDS, verified_account_from_summary,
+)
 from src.orders.order_performance import enrich_order_payloads
 from src.orders.service import (
     BrokerExitCleanupResult,
@@ -43,6 +47,7 @@ LOGGER = logging.getLogger(__name__)
 _MARKET_TZ = ZoneInfo("America/New_York")
 _FUTURES_ROOT_PATTERN = re.compile(r"^([A-Z]+)[FGHJKMNQUVXZ]\d{1,4}$")
 _NUMERIC_STRATEGY_LABEL_PATTERN = re.compile(r"^\d+$")
+_ACCOUNT_HISTORY_SCOPE_TIMEOUT_SECONDS = ACCOUNT_IDENTITY_READ_TIMEOUT_SECONDS
 
 
 class OrderSubmissionPayload(BaseModel):
@@ -879,6 +884,57 @@ async def _spec_exit_admission_capability(repository: OrderRepository) -> dict[s
     return {"supported": True, "version": "v1"}
 
 
+async def _verified_account_history_scope(
+    request: Request,
+    *,
+    adapter_id: str | None,
+    broker_account_id: str | None,
+    account_fingerprint: str | None,
+) -> tuple[str, dict[str, str]]:
+    """Resolve an exact account only from the Broker Runner's verified binding.
+
+    The actual account stays inside this service. The public request and receipt
+    carry its SHA256 fingerprint, never the account or the broker's HMAC key.
+    """
+    adapter = str(adapter_id or "").strip().lower()
+    logical_id = str(broker_account_id or "").strip()
+    fingerprint = str(account_fingerprint or "")
+    if not adapter or not logical_id or re.fullmatch(r"[0-9a-f]{64}", fingerprint) is None:
+        raise HTTPException(422, detail="adapter_id and a complete account history scope are required")
+
+    factory = getattr(request.app.state, "ib_client_factory", None)
+    if not callable(factory):
+        raise HTTPException(503, detail="account history scope verification unavailable")
+
+    async def read_summary():
+        client = factory()
+        try:
+            # Read only: do not start/connect a broker or subscribe to updates.
+            return await client.get_account_summary(None)
+        finally:
+            await client.close()
+
+    try:
+        rows = await asyncio.wait_for(read_summary(), timeout=_ACCOUNT_HISTORY_SCOPE_TIMEOUT_SECONDS)
+    except Exception:
+        # Broker errors may contain account data. Do not expose or log them.
+        raise HTTPException(503, detail="account history scope verification unavailable") from None
+
+    try:
+        account = verified_account_from_summary(
+            rows, adapter_id=adapter, broker_account_id=logical_id,
+            account_fingerprint=fingerprint,
+        )
+    except (TypeError, ValueError):
+        raise HTTPException(409, detail="account history scope is not verified") from None
+    return account, {
+        "schemaVersion": "account-order-history.v1",
+        "adapter_id": adapter,
+        "broker_account_id": logical_id,
+        "account_fingerprint": fingerprint,
+    }
+
+
 @router.get("/orders", summary="List orders with optional filters")
 async def list_orders(
     request: Request,
@@ -886,6 +942,8 @@ async def list_orders(
     command_id: str | None = Query(None, description="Filter by command id"),
     symbol: str | None = Query(None, description="Filter by symbol"),
     adapter_id: str | None = Query(None, description="Filter by broker adapter"),
+    broker_account_id: str | None = Query(None, description="Verified logical account id; requires account_fingerprint and adapter_id"),
+    account_fingerprint: str | None = Query(None, description="SHA256 of the verified actual account; requires broker_account_id and adapter_id"),
     decision_trace_id: str | None = Query(None, description="Filter by decision trace id"),
     sim_run_id: str | None = Query(None, description="Filter by simulation run id"),
     exec_plan_id: str | None = Query(None, description="Filter by execution plan id"),
@@ -928,10 +986,24 @@ async def list_orders(
 ) -> dict[str, Any]:
     repository = _get_repository(request)
     statuses = _combine_status_filters(request, list(status))
+    account = None
+    account_scope = None
+    if broker_account_id is not None or account_fingerprint is not None:
+        account, account_scope = await _verified_account_history_scope(
+            request, adapter_id=adapter_id, broker_account_id=broker_account_id,
+            account_fingerprint=account_fingerprint,
+        )
+        adapter_id = account_scope["adapter_id"]
+        try:
+            await repository.validate_account_history_scope_schema()
+        except Exception:
+            raise HTTPException(503, detail="exact account history filtering unavailable") from None
     query = OrderQuery(
         command_id=command_id,
         symbol=symbol,
         adapter_id=adapter_id,
+        account=account,
+        verified_account_scope=account_scope is not None,
         statuses=statuses or None,
         strategy=strategy,
         decision_trace_id=decision_trace_id,
@@ -964,6 +1036,8 @@ async def list_orders(
         "has_next": page * page_size < total,
     }
     await enrich_order_payloads(repository, records, response["items"])
+    if account_scope is not None:
+        response["account_scope"] = account_scope
     if include_spec_exit_capability:
         response["specExitAdmission"] = await _spec_exit_admission_capability(repository)
     return response

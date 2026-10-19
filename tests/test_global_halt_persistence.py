@@ -222,11 +222,13 @@ async def test_runtime_state_is_isolated_for_two_accounts_on_same_adapter() -> N
     client = _FakeRedisClient()
     cache = GlobalRiskCache(_FakeRedisManager(client))
     first_scope = await cache.bind_scope(
-        adapter_id="sim", account="SIM-001", broker_account_id="account-uuid-a"
+        adapter_id="sim", account="SIM-001", broker_account_id="account-uuid-a",
+        broker_account_identity_verified=True,
     )
     await cache.set_day_peak_equity(100_000.0)
     second_scope = await cache.bind_scope(
-        adapter_id="sim", account="SIM-001", broker_account_id="account-uuid-b"
+        adapter_id="sim", account="SIM-001", broker_account_id="account-uuid-b",
+        broker_account_identity_verified=True,
     )
     await cache.set_day_peak_equity(25_000.0)
 
@@ -338,7 +340,24 @@ class _SpyCache:
     async def active_scope(self) -> str | None:
         return f"{self.scope[0]}:test" if self.scope else "ibkr_paper:test"
 
-    async def load_settings(self, adapter_id: str | None = None):
+    async def bind_active_scope(self) -> str | None:
+        return await self.active_scope()
+
+    async def scope_identity(self):
+        return {"schemaVersion": "account-risk-identity.v2", "adapter_id": "ibkr_paper",
+                "broker_account_id": "test-logical", "account_fingerprint": "a" * 64}
+
+    async def identity_diagnostics(self):
+        return {"verified": True, "equityBaselineReady": True,
+                "legacyIdentityUnverified": False, "tradeLossStreakEvidence": "VERIFIED"}
+
+    async def set_trade_evidence_verified(self, value: bool):
+        assert value is True
+
+    async def is_stored_daily_halt(self) -> bool:
+        return False
+
+    async def load_settings(self, adapter_id: str | None = None, *, broker_account_id=None):
         return SimpleNamespace(
             max_drawdown_ratio=0.05,
             max_loss_streak_trades=3,
@@ -596,7 +615,9 @@ async def test_loss_streak_query_is_filtered_to_the_bound_adapter() -> None:
     class _OrdersClient:
         async def list_orders(self, params: dict[str, Any]) -> Any:
             captured.update(params)
-            return SimpleNamespace(items=[SimpleNamespace(realized_pnl=-25.0), SimpleNamespace(realized_pnl=10.0)])
+            return SimpleNamespace(items=[SimpleNamespace(realized_pnl=-25.0), SimpleNamespace(realized_pnl=10.0)],
+                account_scope={"schemaVersion": "account-order-history.v1", "adapter_id": "ibkr_paper",
+                               "broker_account_id": "test-logical", "account_fingerprint": "a" * 64})
 
     runtime = GlobalRiskRuntime(
         settings=RiskServiceSettings(),
@@ -615,6 +636,8 @@ async def test_loss_streak_query_is_filtered_to_the_bound_adapter() -> None:
     await runtime._evaluate_loss_streak_trades()
 
     assert captured["adapter_id"] == "ibkr_paper"
+    assert captured["broker_account_id"] == "test-logical"
+    assert captured["account_fingerprint"] == "a" * 64
     assert captured["status"] == ["FILLED", "PARTIALLY_FILLED"]
     assert spy_cache.loss_streak_trades == 1
 

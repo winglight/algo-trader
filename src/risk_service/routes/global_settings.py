@@ -110,6 +110,7 @@ async def get_global_status(
         "today_drawdown_ratio": await cache.get_drawdown_ratio(),
         "day_date": await cache.get_day_date(),
         "daily_equity": daily_equity,
+        "riskIdentity": await cache.identity_diagnostics(),
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -119,6 +120,8 @@ async def clear_global_halt(
     request: Request,
     broker_account_id: str | None = None,
     adapter_id: str | None = None,
+    acknowledge_legacy_identity_unverified: bool = False,
+    expected_scope_hash: str | None = None,
 ) -> dict[str, Any]:
     cache = _get_cache(request)
     bound = (
@@ -128,10 +131,51 @@ async def clear_global_halt(
     )
     if bound is None:
         return {"broker_account_id": broker_account_id, "adapter_id": adapter_id, "cleared": False}
+    identity = await cache.identity_diagnostics()
+    if not identity["verified"]:
+        raise HTTPException(status_code=409, detail="Account risk identity is not verified; refresh diagnostics")
+    if acknowledge_legacy_identity_unverified:
+        if not expected_scope_hash or expected_scope_hash != identity["scopeHash"]:
+            raise HTTPException(status_code=409, detail="Account risk identity is unverified or changed; refresh diagnostics")
+        # This explicit acknowledgement is limited to the legacy hold. Current
+        # account halts and every historical ledger/snapshot remain untouched.
+        await cache.acknowledge_legacy_halt()
+        return {"broker_account_id": broker_account_id, "adapter_id": adapter_id,
+                "cleared": False, "legacyCleared": True,
+                "riskIdentity": await cache.identity_diagnostics(),
+                "currentAccountRiskStillApplies": True}
+    if identity["legacyIdentityUnverified"]:
+        return {"broker_account_id": broker_account_id, "adapter_id": adapter_id,
+                "cleared": False, "requiresLegacyAcknowledgement": True,
+                "riskIdentity": identity}
     await cache.set_halt_until(None)
     await cache.set_daily_halt(False)
     await cache.clear_halt_snapshot()
-    return {"broker_account_id": broker_account_id, "adapter_id": adapter_id, "cleared": True}
+    identity = await cache.identity_diagnostics()
+    return {"broker_account_id": broker_account_id, "adapter_id": adapter_id,
+            "cleared": not identity["legacyIdentityUnverified"], "riskIdentity": identity}
+
+
+@router.post(
+    "/risk/global-halt/acknowledge-legacy",
+    summary="Acknowledge an unverified legacy halt for the diagnosed account scope",
+)
+async def acknowledge_legacy_global_halt(
+    request: Request,
+    broker_account_id: str | None = None,
+    adapter_id: str | None = None,
+    acknowledge_legacy_identity_unverified: bool = False,
+    expected_scope_hash: str | None = None,
+) -> dict[str, Any]:
+    # A distinct route is essential during mixed-version rollout: an old server
+    # returns 404 instead of ignoring new query fields on its broad clear route.
+    if not acknowledge_legacy_identity_unverified:
+        raise HTTPException(status_code=409, detail="Explicit legacy identity acknowledgement is required")
+    return await clear_global_halt(
+        request, broker_account_id, adapter_id,
+        acknowledge_legacy_identity_unverified=True,
+        expected_scope_hash=expected_scope_hash,
+    )
 
 
 @router.post(
@@ -159,9 +203,7 @@ async def get_global_halt_diagnostics(
 ) -> dict[str, Any]:
     runtime = getattr(request.app.state, "global_runtime", None)
     if runtime is not None:
-        if broker_account_id:
-            await runtime._cache.bind_broker_account(broker_account_id)
-        return await runtime.describe_halt_status(adapter_id)
+        return await runtime.describe_halt_status(adapter_id, broker_account_id=broker_account_id)
     cache = _get_cache(request)
     if broker_account_id:
         await cache.bind_broker_account(broker_account_id)
@@ -179,6 +221,7 @@ async def get_global_halt_diagnostics(
         "daily_halt": await cache.is_daily_halt(),
         "halt_until": await cache.get_halt_until(),
         "timestamp": datetime.now(timezone.utc).isoformat(),
+        "riskIdentity": await cache.identity_diagnostics(),
         "thresholds": {
             "max_drawdown_ratio": settings.max_drawdown_ratio,
             "max_loss_streak_trades": settings.max_loss_streak_trades,
