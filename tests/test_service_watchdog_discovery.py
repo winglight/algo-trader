@@ -369,7 +369,8 @@ def test_ghcr_watchdog_mounts_existing_shared_connection_file():
     compose = yaml.safe_load((root / "docker" / "docker-compose.ghcr.yml").read_text())
     service = compose["services"]["service-watchdog"]
     assert "../.env:/app/.env:ro" in service["volumes"]
-    assert "environment" not in service  # No new endpoint or connection variable override.
+    # Role advertisement and compose inventory must not override shared connections.
+    assert not {"REDIS_URL", "AUDIT_SERVICE_URL", "SERVICE_DISCOVERY_REGISTRY_KEY"} & service.get("environment", {}).keys()
     assert [entry["path"] for entry in service["env_file"]] == [
         "../config/service_watchdog_ghcr.env.example", "../config/service_watchdog_ghcr.env",
     ]
@@ -464,3 +465,83 @@ def test_top_level_registry_health_path_reaches_real_collector_listener(monkeypa
     finally:
         item.stop()
     assert registry.closed
+
+
+
+def test_watchdog_roles_register_independently_and_clean_up(monkeypatch, tmp_path):
+    registry = setup_registry(monkeypatch)
+    monkeypatch.setattr("tools.service_watchdog._collector_docker_runtime", lambda: True)
+
+    async def run():
+        monkeypatch.setenv("WATCHDOG_SERVICE_GROUP", "cloud")
+        cloud = collector(tmp_path / "cloud")
+        cloud.start_discovery()
+        await cloud._registration_task
+        monkeypatch.setenv("WATCHDOG_SERVICE_GROUP", "algo_trading")
+        trading = collector(tmp_path / "trading")
+        trading.start_discovery()
+        await trading._registration_task
+        for name, group, host in [("cloud-service-watchdog", "cloud", "cloud-service-watchdog"),
+                                  ("algo-trader-service-watchdog", "algo_trading", "service-watchdog")]:
+            row = json.loads(registry.rows[name])
+            assert row["status"] == "online"
+            assert row["url"] == f"http://{host}:8110"
+            assert row["metadata"]["watchdog"] == {"version": 1, "group": group,
+                                                   "inventory_path": "/watchdog/containers"}
+            assert row["metadata"]["health_path"] == "/watchdog/collect/healthz"
+        await cloud.stop_discovery()
+        assert "cloud-service-watchdog" not in registry.rows
+        assert "algo-trader-service-watchdog" in registry.rows
+        await trading.stop_discovery()
+        assert "algo-trader-service-watchdog" not in registry.rows
+    asyncio.run(run())
+
+
+def test_watchdog_registration_recovers_and_refreshes_address(monkeypatch, tmp_path):
+    registry = setup_registry(monkeypatch)
+    registry.unavailable = True
+    monkeypatch.setenv("WATCHDOG_SERVICE_GROUP", "algo_trading")
+    monkeypatch.setenv("WATCHDOG_SERVICE_REGISTRY_URL", "http://watchdog-one:8110")
+    item = collector(tmp_path)
+
+    async def run():
+        item.start_discovery()
+        item._watchdog_registrar._config.heartbeat_interval = 0.01
+        await item._registration_task
+        assert "algo-trader-service-watchdog" not in registry.rows
+        registry.unavailable = False
+        await asyncio.sleep(0.04)
+        assert json.loads(registry.rows["algo-trader-service-watchdog"])["url"] == "http://watchdog-one:8110"
+        await item.stop_discovery()
+        monkeypatch.setenv("WATCHDOG_SERVICE_REGISTRY_URL", "http://watchdog-two:8110")
+        item.start_discovery()
+        await item._registration_task
+        assert json.loads(registry.rows["algo-trader-service-watchdog"])["url"] == "http://watchdog-two:8110"
+        await item.stop_discovery()
+    asyncio.run(run())
+
+
+def test_watchdog_invalid_registration_does_not_break_collector(monkeypatch, tmp_path):
+    registry = setup_registry(monkeypatch)
+
+    async def run():
+        for url in ["http://0.0.0.0:8110", "http://user:secret@host", "file:///tmp/a", "http://host/path", "http://host?token=x"]:
+            monkeypatch.setenv("WATCHDOG_SERVICE_REGISTRY_URL", url)
+            item = collector(tmp_path)
+            item.start_discovery()
+            await item._registration_task
+            assert "audit-collector" in registry.rows
+            assert "algo-trader-service-watchdog" not in registry.rows
+            await item.stop_discovery()
+    asyncio.run(run())
+
+
+def test_trading_compose_watchdog_role_contract():
+    from pathlib import Path
+    import yaml
+    root = Path(__file__).resolve().parents[1]
+    for name in ("docker-compose.yml", "docker-compose.ghcr.yml"):
+        body = yaml.safe_load((root / "docker" / name).read_text())
+        env = body["services"]["service-watchdog"]["environment"]
+        assert env["WATCHDOG_SERVICE_GROUP"] == "algo_trading"
+        assert env["WATCHDOG_SERVICE_REGISTRY_URL"] == "http://service-watchdog:8110"

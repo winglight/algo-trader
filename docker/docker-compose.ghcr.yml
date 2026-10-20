@@ -160,6 +160,8 @@ services:
       - path: ../config/service_watchdog_ghcr.env
         required: false
     environment:
+      WATCHDOG_SERVICE_GROUP: algo_trading
+      WATCHDOG_SERVICE_REGISTRY_URL: http://service-watchdog:8110
       SERVICE_WATCHDOG_COMPOSE_INVENTORY: '[{"path":"/inventory/docker/docker-compose.ghcr.yml","group":"algo_trading"}]'
     command: ["python3", "tools/service_watchdog.py"]
     ports:

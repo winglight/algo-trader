@@ -911,6 +911,26 @@ def _collector_docker_runtime() -> bool:
     return bool(os.getenv("DOCKER_CONTAINER")) or Path("/.dockerenv").exists()
 
 
+def _watchdog_registration_identity(host: str, port: int) -> tuple[str, str, str]:
+    """Separate watchdog roles without changing the legacy audit collector identity."""
+    group = os.getenv("WATCHDOG_SERVICE_GROUP", "algo_trading").strip()
+    names = {"cloud": "cloud-service-watchdog", "algo_trading": "algo-trader-service-watchdog"}
+    if group not in names:
+        raise ValueError("Invalid watchdog service group")
+    if _collector_docker_runtime() and host in {"127.0.0.1", "localhost", "0.0.0.0", "::"}:
+        host = "cloud-service-watchdog" if group == "cloud" else "service-watchdog"
+    if host in {"0.0.0.0", "::"}:
+        host = "127.0.0.1"
+    url = (os.getenv("WATCHDOG_SERVICE_REGISTRY_URL") or f"http://{host}:{port}").strip().rstrip("/")
+    parsed = urllib_parse.urlsplit(url)
+    if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+            or parsed.hostname in {"0.0.0.0", "::"} or parsed.username or parsed.password
+            or parsed.query or parsed.fragment or parsed.path):
+        raise ValueError("Invalid watchdog registration URL")
+    _ = parsed.port  # Validate malformed/out-of-range ports without logging the URL.
+    return names[group], group, url
+
+
 class EventCollector:
     """HTTP collector embedded in service watchdog."""
 
@@ -930,7 +950,11 @@ class EventCollector:
         self._studio_worker_pool = studio_worker_pool
         self._lock = threading.Lock()
         self._studio_worker_pool_action_lock = threading.Lock()
-        self._worker_desired = WorkerDesiredConfig(_collector_registry_environment().get("REDIS_URL", ""))
+        try:
+            worker_redis_url = _collector_registry_environment().get("REDIS_URL", "")
+        except Exception:  # noqa: BLE001 - optional discovery must not prevent watchdog startup
+            worker_redis_url = ""
+        self._worker_desired = WorkerDesiredConfig(worker_redis_url)
         self._queue: deque[dict[str, Any]] = deque()
         self._queue_path = Path(config.queue_path).expanduser()
         self._server: ThreadingHTTPServer | None = None
@@ -939,6 +963,7 @@ class EventCollector:
         self._audit_discovery: Any = None
         self._audit_resolver: Any = None
         self._registrar: Any = None
+        self._watchdog_registrar: Any = None
         self._registration_task: asyncio.Task[None] | None = None
         self._refresh_audit_endpoint = False
         self._registration_status = "not_started"
@@ -1056,6 +1081,25 @@ class EventCollector:
                 ),
                 retry_attempts=1,
             )
+            try:
+                watchdog_name, watchdog_group, watchdog_url = _watchdog_registration_identity(self._config.host, port)
+                self._watchdog_registrar = ServiceRegistrar(
+                    manager,
+                    ServiceRegistrationConfig(
+                        name=watchdog_name, url=watchdog_url, registry_key=registry_key,
+                        metadata={
+                            "health_path": COLLECTOR_HEALTH_PATH,
+                            "config": {"rest": {"base_url": watchdog_url}},
+                            "watchdog": {"version": 1, "group": watchdog_group,
+                                         "inventory_path": "/watchdog/containers"},
+                        },
+                        heartbeat_interval=5.0,
+                    ), retry_attempts=1,
+                )
+            except ValueError as exc:
+                # Bad role/endpoint must not stop audit forwarding or publish an unsafe URL.
+                _log_exception("watchdog registration configuration invalid", exc,
+                               key="watchdog-registration-invalid")
             self._registration_task = asyncio.create_task(self._register_collector())
         except Exception as exc:  # noqa: BLE001 - audit must not stop watchdog
             self._registration_status = "initialization_failed"
@@ -1067,6 +1111,8 @@ class EventCollector:
         # attempt is bounded by the Redis connection/command timeouts above.
         try:
             await self._registrar.start()
+            if self._watchdog_registrar is not None:
+                await self._watchdog_registrar.start()
         except Exception as exc:  # noqa: BLE001 - audit must not stop watchdog
             self._registration_status = "failed"
             self._registration_error_type = type(exc).__name__
@@ -1099,10 +1145,16 @@ class EventCollector:
             except asyncio.CancelledError:
                 pass
         registrar, self._registrar = self._registrar, None
+        watchdog_registrar, self._watchdog_registrar = self._watchdog_registrar, None
         manager, self._discovery_manager = self._discovery_manager, None
         try:
-            if registrar is not None:
-                await asyncio.wait_for(registrar.stop(), timeout=self.forward_timeout + 1.0)
+            async def stop_registration(registered_service: Any) -> None:
+                if registered_service is not None:
+                    try:
+                        await asyncio.wait_for(registered_service.stop(), timeout=self.forward_timeout + 1.0)
+                    except Exception as exc:  # noqa: BLE001 - clean up both independent registrations
+                        _log_exception("collector deregistration failed", exc, key="collector-deregister-failed")
+            await asyncio.gather(stop_registration(watchdog_registrar), stop_registration(registrar))
         except Exception as exc:  # noqa: BLE001 - audit must not stop watchdog
             _log_exception("collector deregistration failed", exc, key="collector-deregister-failed")
         finally:
