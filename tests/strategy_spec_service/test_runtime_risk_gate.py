@@ -1325,6 +1325,10 @@ async def test_pending_bar_triggers_use_latest_closed_bar_only() -> None:
 
 
 class _StartDeploymentRepository(_RuntimeTriggerRepository):
+    async def get_version_bundle(self, version_id: int):
+        # Start now checks execution capability before changing persisted status.
+        return _bundle_with_exit_engine()
+
     async def update_deployment_status(self, deployment_id: int, *, status: str):
         if int(self.deployment["deployment_id"]) != int(deployment_id):
             return None
