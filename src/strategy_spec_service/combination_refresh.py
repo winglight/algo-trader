@@ -249,6 +249,101 @@ class CombinationRefreshService:
         self.wake()
         return result
 
+    async def _archived_dates(self, row):
+        snapshot = json.loads(row["snapshot_json"])
+        cursor = None
+        days = set()
+        while True:
+            params = {"definitionHash": snapshot["definitionHash"], "limit": 200}
+            if cursor:
+                params["after"] = cursor
+            try:
+                response = await self.screeners.request(
+                    "GET", f"/screeners/definitions/{quote(row['screener_id'], safe='')}/report-scan-days",
+                    params=params)
+            except Exception as exc:
+                raise ReportInputsUnavailable("REPORT_SCREENERS_UNAVAILABLE") from exc
+            if response.status_code != 200:
+                code = "REPORT_SCREENERS_ACCESS_DENIED" if response.status_code in {401, 403} else "REPORT_SCAN_DISCOVERY_UNAVAILABLE"
+                raise ReportInputsUnavailable(code)
+            try:
+                body = response.json()
+                if body["screenerId"] != row["screener_id"] or body["definitionHash"] != snapshot["definitionHash"]:
+                    raise ValueError("identity")
+                page = [date.fromisoformat(value) for value in body["sessionDates"]]
+                if page != sorted(set(page)) or (cursor and any(d.isoformat() <= cursor for d in page)):
+                    raise ValueError("cursor")
+                days.update(page)
+                following = body.get("nextCursor")
+                if not following:
+                    return sorted(days)
+                if not page or following != page[-1].isoformat():
+                    raise ValueError("cursor")
+                cursor = following
+            except (ValueError, TypeError, KeyError) as exc:
+                raise ReportInputsUnavailable("REPORT_SCAN_PAYLOAD_INVALID") from exc
+
+    async def request_calculation(self, combo_id, *, expected_revision, request_id):
+        row = await self.repo.fetch_one(
+            "SELECT * FROM report_combinations WHERE combo_id=? AND local_scope='local'", (combo_id,))
+        if row is None:
+            raise KeyError("Combination not found")
+        prior = await self.jobs.calculation_result(combo_id, request_id)
+        if prior:
+            return prior
+        if row["revision"] != expected_revision:
+            raise ValueError("OPERATION_CONFLICT")
+        capability = await self.capability_for_combination(row)
+        if not capability.available:
+            raise ReportInputsUnavailable(capability.reason or "REPORT_REPLAY_UNSUPPORTED")
+        archived = await self._archived_dates(row)
+        current = await self.jobs.current_inputs(combo_id)
+        # Existing origins never slide. New combinations start at their earliest
+        # eligible archived day; absence of evidence is not a replay result.
+        anchor = self._history_anchor(row).astimezone(MARKET_TZ).date() if row.get("history_start") or current else None
+        now = self.clock().astimezone(UTC)
+        semaphore = asyncio.Semaphore(4)
+
+        async def inspect(day):
+            async with semaphore:
+                try:
+                    if anchor and day < anchor:
+                        raise ReportInputsUnavailable("REPORT_BEFORE_FROZEN_ORIGIN")
+                    session = await self.calendar.session(day)
+                    if session.closed or now < session.session_close + timedelta(minutes=5):
+                        raise ReportInputsUnavailable("REPORT_SESSION_NOT_FINAL")
+                    archive = await self._read_archive(row, day)
+                    _, consumed = await asyncio.to_thread(self._selection, row, session, archive)
+                    return {"schemaVersion": "report-day-input.v1", "comboId": combo_id,
+                            "snapshotHash": row["snapshot_hash"], "sessionDate": day.isoformat(),
+                            "calendar": session.payload(), "engineDigest": capability.engine_digest,
+                            "scanPlanHash": archive["planHash"], "consumedScanHashes": consumed}, None
+                except (ReportInputsUnavailable, ScanEvidenceError) as exc:
+                    # A service outage must not be mistaken for a missing data day.
+                    if not (exc.code.startswith("SCAN_") or exc.code in {
+                        "REPORT_SCAN_ARCHIVE_UNAVAILABLE", "REPORT_SESSION_NOT_FINAL", "REPORT_BEFORE_FROZEN_ORIGIN"}):
+                        raise
+                    return None, {"sessionDate": day.isoformat(), "reason": exc.code}
+
+        manifests, skipped = [], []
+        # Bound both fan-out and task allocation independently of the history length.
+        for offset in range(0, len(archived), 4):
+            for manifest, exclusion in await asyncio.gather(*(inspect(d) for d in archived[offset:offset + 4])):
+                if manifest:
+                    manifests.append(manifest)
+                else:
+                    skipped.append(exclusion)
+        known = {day.isoformat() for day in archived}
+        skipped.extend({"sessionDate": day, "reason": "REPORT_SCAN_ARCHIVE_UNAVAILABLE"}
+                       for day in sorted(current) if day not in known)
+        origin = (anchor or (date.fromisoformat(manifests[0]["sessionDate"]) if manifests else None))
+        result = await self.jobs.enqueue_calculation(
+            combo_id=combo_id, snapshot_hash=row["snapshot_hash"], manifests=manifests,
+            skipped=skipped, expected_revision=expected_revision, request_id=request_id,
+            history_anchor=origin.isoformat() if origin else None)
+        self.wake()
+        return result
+
     def start(self):
         if self.engine is None or self._tasks:
             return
@@ -442,6 +537,11 @@ class CombinationRefreshService:
             if not capability.available:
                 continue
             current = await self.jobs.current_inputs(row["combo_id"])
+            try:
+                archived_dates = set(await self._archived_dates(row))
+            except ReportInputsUnavailable:
+                LOGGER.warning("Combination scan discovery unavailable", extra={"combo_id": row["combo_id"]})
+                continue
             start = row.get("history_start")
             if start is None:
                 created = row["created_at"]
@@ -454,6 +554,9 @@ class CombinationRefreshService:
                 start = date.fromisoformat(start)
             day = start
             while day <= now.astimezone(MARKET_TZ).date():
+                if day not in archived_dates:
+                    day += timedelta(days=1)
+                    continue
                 previous = current.get(day.isoformat())
                 if (previous and previous["state"] != "CANCELLED"
                         and json.loads(previous["input_json"]).get("engineDigest") == capability.engine_digest):
@@ -474,6 +577,9 @@ class CombinationRefreshService:
                     except Exception as exc:
                         if isinstance(exc, (ReportInputsUnavailable, ScanEvidenceError)):
                             self._log_input_failure(exc, combo_id=row["combo_id"], session_date=day)
+                            if exc.code.startswith("SCAN_") or exc.code == "REPORT_SCAN_ARCHIVE_UNAVAILABLE":
+                                day += timedelta(days=1)
+                                continue
                         else:
                             LOGGER.exception("Combination input preparation failed", extra={"combo_id": row["combo_id"]})
                         manifest = {"schemaVersion": "report-day-input.v1", "phase": "WAITING_INPUT",
@@ -554,7 +660,8 @@ class CombinationRefreshService:
             self._log_input_failure(exc, combo_id=job["combo_id"],
                                     session_date=job["session_date"], job_id=job["job_id"])
             with suppress(LostReportLease):
-                await self.jobs.fail(job, reason=exc.code, retryable=exc.code not in {
+                await self.jobs.fail(job, reason=exc.code, retryable=not exc.code.startswith("SCAN_") and exc.code not in {
+                    "REPORT_SCAN_ARCHIVE_UNAVAILABLE",
                     "REPORT_SOURCE_UNAVAILABLE", "REPORT_REPLAY_UNSUPPORTED", "REPORT_CANCELLED"})
         except Exception:
             LOGGER.exception("Combination report job failed", extra={"job_id": job["job_id"]})

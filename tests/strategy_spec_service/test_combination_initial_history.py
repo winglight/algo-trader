@@ -224,7 +224,8 @@ async def test_list_detail_exposes_current_job_ids_and_errors():
     result = await report.get('c')
     assert result['autoUpdate'] is False
     assert result['historyStart'] == START.isoformat()
-    assert result['completeDays'] == 0 and result['targetDays'] == 2
+    assert result['completeDays'] == 0 and result['targetDays'] == 1
+    assert result['excludedDays'] == 1
     assert any(day['jobId'] == job['job_id'] and day['state'] == 'WAITING_DATA'
                and day['reason'] == 'REPORT_SCAN_ARCHIVE_UNAVAILABLE' for day in result['days'])
 

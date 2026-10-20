@@ -102,6 +102,7 @@ async def service(*, selected=False, encrypted=False, engine=True):
     calendar = SimpleNamespace(session=AsyncMock(return_value=SESSION))
     result = CombinationRefreshService(repo, screeners_client=client, engine=Engine() if engine else None,
                                        calendar=calendar, clock=lambda: CLOSE+timedelta(minutes=5))
+    result._archived_dates = AsyncMock(return_value=[DAY])
     result.jobs = SimpleNamespace(enqueue=AsyncMock(), complete=AsyncMock(), fail=AsyncMock(), heartbeat=AsyncMock(), current_inputs=AsyncMock(return_value={}), request_result=AsyncMock(return_value=None))
     return result, row, archive
 
@@ -160,8 +161,7 @@ async def test_incomplete_or_changed_plan_is_never_zero_and_never_runs():
     archive['scans'] = archive['scans'][1:]
     svc.screeners.request.return_value = httpx.Response(200, json=archive)
     await svc.schedule_once()
-    manifest = svc.jobs.enqueue.call_args.kwargs['manifest']
-    assert manifest['phase'] == 'WAITING_INPUT' and manifest['reason'] == 'SCAN_COVERAGE_GAP'
+    svc.jobs.enqueue.assert_not_awaited()  # Missing proof is excluded before queue admission.
     assert svc.engine.runs == 0
     archive['planHash'] = 'bad'
     with pytest.raises(ReportInputsUnavailable, match='PLAN_MISMATCH'):

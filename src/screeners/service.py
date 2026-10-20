@@ -600,6 +600,13 @@ class ScreenersService:
             raise RuntimeError("screeners_database_unavailable")
         return await self.repository.runtime_state(screener_id)
 
+    async def report_scan_days(self, screener_id: str, *, definition_hash: str,
+                               after: date | None = None, limit: int = 200) -> dict[str, Any]:
+        if self.repository is None:
+            raise RuntimeError("screeners_database_unavailable")
+        return await self.repository.report_scan_days(
+            screener_id, definition_hash=definition_hash, after=after, limit=limit)
+
     async def report_scan_archive(
         self, screener_id: str, *, definition_hash: str, session_date: date,
     ) -> dict[str, Any]:

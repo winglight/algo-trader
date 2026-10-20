@@ -16,6 +16,25 @@ LOGGER = logging.getLogger(__name__)
 router = APIRouter(tags=["screeners-report-scans"])
 
 
+@router.get("/screeners/definitions/{screener_id}/report-scan-days")
+async def get_report_scan_days(
+    screener_id: str, request: Request,
+    definition_hash: str = Query(alias="definitionHash", pattern=r"^[a-f0-9]{64}$"),
+    after: date | None = Query(None), limit: int = Query(200, ge=1, le=500),
+) -> dict[str, object]:
+    try:
+        return await _service(request).report_scan_days(
+            screener_id, definition_hash=definition_hash, after=after, limit=limit)
+    except Exception as exc:
+        if is_schema_unavailable(exc) or mysql_error_code(exc) is not None:
+            diagnostic_id = uuid4().hex
+            LOGGER.error("Report scan day discovery unavailable", extra={"diagnostic_id": diagnostic_id,
+                         "database_error_code": mysql_error_code(exc)})
+            raise HTTPException(503, detail={"code": "screeners_report_archive_unavailable",
+                                          "diagnosticId": diagnostic_id}) from exc
+        _raise_domain_error(exc)
+
+
 @router.get("/screeners/definitions/{screener_id}/report-scans")
 async def get_report_scan_archive(
     screener_id: str,

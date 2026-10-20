@@ -101,7 +101,8 @@ async def _resolve_service_url(request: Request) -> tuple[str | None, float, str
 
 
 def _filter_headers(headers: Mapping[str, str]) -> dict[str, str]:
-    allowed = {"authorization", "content-type", "accept", "x-request-id", "idempotency-key", "if-match"}
+    allowed = {"authorization", "content-type", "accept", "x-request-id", "idempotency-key", "if-match",
+               "x-ati-studio-authorization", "mcp-protocol-version"}
     return {key: value for key, value in headers.items() if key.lower() in allowed}
 
 
@@ -143,6 +144,8 @@ def _request_timeout(
                 except (TypeError, ValueError):
                     requested_timeout = 120
         return max(default_timeout, float(long_timeout), float(requested_timeout + 5))
+    if upstream_path.startswith("/spec/reports/v2/optimization") or upstream_path == "/spec/reports/v2/mcp":
+        return max(default_timeout, float(long_timeout), 65.0)
     if upstream_path not in _LONG_REQUEST_PATHS:
         return default_timeout
     return max(default_timeout, float(long_timeout))
@@ -156,6 +159,8 @@ def _requires_local_admin(method: str, normalized_path: str) -> bool:
         return False
     return (
         path.startswith("reports/v2/combinations")
+        or path.startswith("reports/v2/optimization")
+        or path == "reports/v2/mcp"
         or path.startswith("deployments")
         or path == "cloud/workflows/import"
         or (path.startswith("packages/") and path.endswith("/install-update"))
