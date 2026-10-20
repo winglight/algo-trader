@@ -12,7 +12,7 @@ def container(service='api', project='fixture', state='running', name=None, conf
             'Status': 'Up 2 hours (healthy)', 'Labels': {'com.docker.compose.project': project,
             'com.docker.compose.service': service, 'com.docker.compose.project.config_files': config,
             'private.secret': 'do-not-expose'}, 'Env': ['INVENTORY_TEST_CANARY=do-not-expose'],
-            'Mounts': ['/secret'], **extra}
+            'Mounts': ['/secret'], 'Command': 'do-not-expose', **extra}
 
 
 def setup(monkeypatch, tmp_path, services, rows, **source):
@@ -32,7 +32,7 @@ def test_actual_stopped_new_missing_and_orphan_not_static(monkeypatch, tmp_path)
     assert {x['composeService']: x['state'] for x in result['items']} == {'api': 'exited', 'new-service': 'not_created', 'removed-service': 'running'}
     assert next(x for x in result['items'] if x['composeService']=='removed-service')['defined'] is False
     serialized = json.dumps(result)
-    assert all(x not in serialized for x in ['do-not-expose', 'Mounts', 'Env', 'private.secret', '/host/'])
+    assert all(x not in serialized for x in ['do-not-expose', 'Mounts', 'Env', 'Command', 'private.secret', '/host/'])
 
 
 def test_excludes_unrelated_projects_and_same_project_other_files(monkeypatch, tmp_path):
