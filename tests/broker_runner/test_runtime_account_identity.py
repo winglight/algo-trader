@@ -26,7 +26,8 @@ def runtime(monkeypatch):
     )
     state = SimpleNamespace(
         rows=_rows(), events=[], persisted=[], account_reads=0, profile=profile,
-        accounts={}, cipher=cipher, rebinds=0,
+        accounts={}, cipher=cipher, rebinds=0, profile_reads=0,
+        binding_error=None, binding_profile_error=None, persist_error=None,
     )
 
     def bind(account_id, real_account):
@@ -41,6 +42,9 @@ def runtime(monkeypatch):
 
     class Repository:
         async def get_profile(self, profile_id):
+            state.profile_reads += 1
+            if state.binding_profile_error is not None and state.profile_reads > 1:
+                raise state.binding_profile_error
             return state.profile if profile_id == profile.profile_id else None
 
         async def get_adapter_type(self, adapter_type):
@@ -51,6 +55,8 @@ def runtime(monkeypatch):
 
         async def account_view(self, account_id):
             state.account_reads += 1
+            if state.binding_error is not None:
+                raise state.binding_error
             return state.accounts.get(account_id)
 
     class ProfileService:
@@ -59,6 +65,8 @@ def runtime(monkeypatch):
             self.cipher = cipher
 
         async def record_active_account_summary(self, profile_id, rows):
+            if state.persist_error is not None:
+                raise state.persist_error
             state.persisted.append((profile_id, rows))
 
         async def replace_deployment_account(self, profile_id, rows, *, actor):
@@ -145,6 +153,18 @@ def _account_events(runtime):
     return [payload for channel, payload in runtime.events if channel.endswith(".account_summaries")]
 
 
+def _assert_raw_without_logical_identity(payload, rows):
+    raw = [row for row in payload if not row["tag"].startswith("Broker")]
+    assert raw == [
+        {"account": row.account, "tag": row.tag, "value": row.value, "currency": row.currency}
+        for row in rows if not row.tag.startswith("Broker")
+    ]
+    tags = {row["tag"] for row in payload}
+    assert "BrokerAdapterId" in tags
+    assert "BrokerAccountId" not in tags
+    assert "BrokerAccountIdentityVerified" not in tags
+
+
 def test_http_and_incremental_callbacks_verify_binding_before_publication(runtime):
     with TestClient(runtime.app) as client:
         assert _tags(client.get("/broker/account/summary"))["BrokerAccountId"] == "logical-paper"
@@ -156,42 +176,43 @@ def test_http_and_incremental_callbacks_verify_binding_before_publication(runtim
         assert runtime.persisted == []  # Partial callbacks need no fund snapshot.
 
 
-def test_changed_gateway_account_is_rejected_by_http_and_callback(runtime, caplog):
+def test_changed_gateway_account_keeps_raw_http_and_callback_data(runtime, caplog):
     with TestClient(runtime.app) as client:
         runtime.rows = _rows("LIVE-TEST", value="100")
         response = client.get("/broker/account/summary")
-        assert response.status_code == 409
-        assert response.json()["code"] == "BROKER_ACCOUNT_IDENTITY_MISMATCH"
+        assert response.status_code == 200
+        _assert_raw_without_logical_identity(response.json(), runtime.rows)
         runtime.events.clear()
         client.portal.call(runtime.adapter._account_update_handler, runtime.rows)
-        assert _account_events(runtime) == []
-        assert runtime.persisted == []
-        assert any(getattr(record, "event", None) == "broker.account.identity_rejected" for record in caplog.records)
+        _assert_raw_without_logical_identity(_account_events(runtime)[0]["summary"], runtime.rows)
+        assert len(runtime.persisted) == 1
+        assert any(getattr(record, "event", None) == "broker.account.identity_unverified" for record in caplog.records)
         assert "LIVE-TEST" not in caplog.text
         # A valid subsequent sample is not permanently suppressed.
         client.portal.call(runtime.adapter._account_update_handler, _rows())
-        assert len(_account_events(runtime)) == 1
-        assert len(runtime.persisted) == 1
+        assert len(_account_events(runtime)) == 2
+        assert _account_events(runtime)[1]["summary"][-2]["value"] == "logical-paper"
+        assert len(runtime.persisted) == 2
 
 
-@pytest.mark.parametrize("rows", [[], _rows(""), _rows() + _rows("LIVE-TEST")])
+@pytest.mark.parametrize("rows", [[], _rows(""), _rows() + _rows("LIVE-TEST"), _rows() + _rows("")])
 def test_unknown_or_mixed_real_accounts_cannot_inherit_logical_identity(runtime, rows):
     with TestClient(runtime.app) as client:
         runtime.rows = rows
         response = client.get("/broker/account/summary?account=PAPER-TEST")
-        assert response.status_code == 409
-        assert response.json()["code"] == "BROKER_ACCOUNT_IDENTITY_MISMATCH"
+        assert response.status_code == 200
+        _assert_raw_without_logical_identity(response.json(), rows)
         runtime.events.clear()
         client.portal.call(runtime.adapter._account_update_handler, rows)
-        assert _account_events(runtime) == []
+        _assert_raw_without_logical_identity(_account_events(runtime)[0]["summary"], rows)
 
 
 def test_first_binding_can_arrive_after_startup_without_restart(runtime):
     runtime.profile.current_broker_account_id = None
     with TestClient(runtime.app) as client:
         response = client.get("/broker/account/summary")
-        assert response.status_code == 409
-        assert response.json()["code"] == "BROKER_ACCOUNT_IDENTITY_UNVERIFIED"
+        assert response.status_code == 200
+        _assert_raw_without_logical_identity(response.json(), runtime.rows)
         runtime.bind("first-account", "PAPER-TEST")
         assert _tags(client.get("/broker/account/summary"))["BrokerAccountId"] == "first-account"
         runtime.events.clear()
@@ -202,7 +223,7 @@ def test_first_binding_can_arrive_after_startup_without_restart(runtime):
 def test_rebind_refreshes_running_http_and_callback_identity(runtime):
     with TestClient(runtime.app) as client:
         runtime.rows = _rows("LIVE-TEST", value="100")
-        assert client.get("/broker/account/summary").status_code == 409
+        _assert_raw_without_logical_identity(client.get("/broker/account/summary").json(), runtime.rows)
         response = client.post(
             "/broker/admin/bootstrap/import",
             json={"operation": "rebind_active_deployment_account", "profile_id": "ibkr_paper", "expected_account": "LIVE-TEST"},
@@ -216,11 +237,12 @@ def test_rebind_refreshes_running_http_and_callback_identity(runtime):
         assert _account_events(runtime)[0]["summary"][-2]["value"] == "logical-live"
         # A late old-account callback cannot borrow the new logical ID.
         client.portal.call(runtime.adapter._account_update_handler, _rows())
-        assert len(_account_events(runtime)) == 1
+        assert len(_account_events(runtime)) == 2
+        _assert_raw_without_logical_identity(_account_events(runtime)[1]["summary"], _rows())
 
 
 @pytest.mark.parametrize("change", ["missing_hash", "wrong_profile", "disabled"])
-def test_unverified_database_binding_is_fail_closed(runtime, change):
+def test_unverified_database_binding_does_not_block_raw_data(runtime, change):
     row = runtime.accounts["logical-paper"]
     if change == "missing_hash":
         row["broker_account_ref_hash"] = ""
@@ -230,8 +252,11 @@ def test_unverified_database_binding_is_fail_closed(runtime, change):
         row["status"] = "disabled"
     with TestClient(runtime.app) as client:
         response = client.get("/broker/account/summary")
-        assert response.status_code == 409
-        assert response.json()["code"] == "BROKER_ACCOUNT_IDENTITY_UNVERIFIED"
+        assert response.status_code == 200
+        _assert_raw_without_logical_identity(response.json(), runtime.rows)
+        runtime.events.clear()
+        client.portal.call(runtime.adapter._account_update_handler, runtime.rows)
+        _assert_raw_without_logical_identity(_account_events(runtime)[0]["summary"], runtime.rows)
 
 
 def test_legacy_runtime_keeps_real_account_and_adapter_without_claiming_logical_binding():
@@ -270,7 +295,9 @@ def test_only_runner_can_attest_binding_identity(runtime):
         assert tags["BrokerAccountId"] == "logical-paper"
         assert tags["BrokerAccountIdentityVerified"] == "true"
         runtime.rows = _rows("LIVE-TEST") + _rows("LIVE-TEST", tag="BrokerAccountIdentityVerified", value="true")
-        assert client.get("/broker/account/summary").status_code == 409
+        response = client.get("/broker/account/summary")
+        assert response.status_code == 200
+        _assert_raw_without_logical_identity(response.json(), runtime.rows)
 
 
 def test_maintenance_script_sends_expected_identity_without_public_unbound_summary():
@@ -293,3 +320,65 @@ def test_explicit_legacy_admin_rebind_without_expected_field_remains_compatible(
         assert response.status_code == 200
         assert runtime.rebinds == 1
         assert _tags(client.get("/broker/account/summary"))["BrokerAccountId"] == "logical-live"
+
+
+@pytest.mark.parametrize("failure", ["binding_error", "binding_profile_error"])
+def test_failed_binding_lookup_keeps_startup_http_and_callback_available(runtime, caplog, failure):
+    setattr(runtime, failure, RuntimeError("lookup failed for PAPER-TEST"))
+    with TestClient(runtime.app) as client:
+        response = client.get("/broker/account/summary")
+        assert response.status_code == 200
+        _assert_raw_without_logical_identity(response.json(), runtime.rows)
+        runtime.events.clear()
+        client.portal.call(runtime.adapter._account_update_handler, _rows(tag="BuyingPower"))
+        _assert_raw_without_logical_identity(
+            _account_events(runtime)[0]["summary"], _rows(tag="BuyingPower")
+        )
+        assert runtime.app.state.active_account_binding is None
+        assert runtime.app.state.active_broker_account_id == ""
+        assert "PAPER-TEST" not in caplog.text
+        assert any(getattr(record, "event", None) == "broker.account.identity_lookup_failed" for record in caplog.records)
+        setattr(runtime, failure, None)
+        tags = _tags(client.get("/broker/account/summary"))
+        assert tags["BrokerAccountId"] == "logical-paper"
+        assert tags["BrokerAccountIdentityVerified"] == "true"
+
+
+def test_failed_binding_refresh_discards_cached_proof_but_not_raw_data(runtime, caplog):
+    with TestClient(runtime.app) as client:
+        assert _tags(client.get("/broker/account/summary"))["BrokerAccountIdentityVerified"] == "true"
+        runtime.binding_error = RuntimeError("lookup failed for PAPER-TEST")
+        client.portal.call(runtime.app.state.refresh_active_account_binding)
+        response = client.get("/broker/account/summary")
+        assert response.status_code == 200
+        _assert_raw_without_logical_identity(response.json(), runtime.rows)
+        runtime.events.clear()
+        client.portal.call(runtime.adapter._account_update_handler, runtime.rows)
+        _assert_raw_without_logical_identity(_account_events(runtime)[0]["summary"], runtime.rows)
+        assert "PAPER-TEST" not in caplog.text
+
+
+def test_auxiliary_persistence_failure_cannot_drop_raw_callback_or_log_account(runtime, caplog):
+    with TestClient(runtime.app) as client:
+        runtime.rows = _rows("LIVE-TEST")
+        runtime.persist_error = RuntimeError("snapshot failed for LIVE-TEST")
+        runtime.events.clear()
+        client.portal.call(runtime.adapter._account_update_handler, runtime.rows)
+        _assert_raw_without_logical_identity(_account_events(runtime)[0]["summary"], runtime.rows)
+        assert "LIVE-TEST" not in caplog.text
+        assert any(getattr(record, "event", None) == "broker.account.snapshot_persist_failed" for record in caplog.records)
+
+
+@pytest.mark.parametrize("headers", [{}, {"X-Broker-Admin-Token": "wrong"}])
+def test_raw_summary_availability_does_not_bypass_admin_authentication(runtime, headers):
+    with TestClient(runtime.app) as client:
+        runtime.rows = _rows("LIVE-TEST")
+        assert client.get("/broker/account/summary").status_code == 200
+        response = client.post(
+            "/broker/admin/bootstrap/import",
+            json={"operation": "rebind_active_deployment_account", "profile_id": "ibkr_paper", "expected_account": "LIVE-TEST"},
+            headers=headers,
+        )
+        assert response.status_code == 401
+        assert runtime.rebinds == 0
+        assert runtime.profile.current_broker_account_id == "logical-paper"

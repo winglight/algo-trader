@@ -46,7 +46,8 @@ async def build_roundtrip(monkeypatch, *, old_risk=False, authenticated=True):
     monkeypatch.setattr(broker_runtime, "_orchestrator", lambda request: SimpleNamespace(profiles=profiles))
     monkeypatch.setattr(gateway, "require_service_license", lambda *args, **kwargs: None)
     async def user():
-        if not authenticated: raise HTTPException(status_code=401)
+        if not authenticated:
+            raise HTTPException(status_code=401)
         now = datetime.now(timezone.utc)
         return AuthenticatedUser("synthetic-user", (), now, now + timedelta(hours=1))
     app.dependency_overrides[get_current_user] = user
@@ -65,8 +66,9 @@ async def test_gateway_models_preserve_identity_ack_and_current_halt(monkeypatch
             "equityBaselineReady": True, "scopeHash": scope, "legacyIdentityUnverified": True,
             "tradeLossStreakEvidence": "VERIFIED"}
         normal = await client.post("/risk/global-halt/clear", params={"broker_account_id": "logical"})
-        assert normal.json()["requiresLegacyAcknowledgement"] is True
+        assert normal.json()["cleared"] is True
         assert normal.json()["riskIdentity"] == identity
+        await engine._cache.set_daily_halt(True)
         response = await client.post("/risk/global-halt/acknowledge-legacy", params={
             "broker_account_id": "logical", "acknowledge_legacy_identity_unverified": "true", "expected_scope_hash": scope})
         assert response.status_code == 200, response.text
