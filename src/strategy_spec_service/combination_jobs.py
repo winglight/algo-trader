@@ -146,6 +146,13 @@ class CombinationJobRepository(BaseRepository):
 
     async def ensure_schema(self):
         await self.execute("""
+            CREATE TABLE IF NOT EXISTS report_combination_calculations (
+                combo_id VARCHAR(64) NOT NULL, request_id VARCHAR(64) NOT NULL,
+                result_json LONGTEXT NOT NULL,
+                PRIMARY KEY(combo_id,request_id)
+            )
+        """)
+        await self.execute("""
             CREATE TABLE IF NOT EXISTS report_combination_jobs (
                 job_id VARCHAR(64) PRIMARY KEY, combo_id VARCHAR(64) NOT NULL,
                 session_date DATE NOT NULL, snapshot_hash VARCHAR(64) NOT NULL,
@@ -288,6 +295,93 @@ class CombinationJobRepository(BaseRepository):
                 "snapshot_hash": snapshot_hash, "input_hash": digest,
                 "input_json": canonical(manifest), "generation": generation,
                 "state": "QUEUED", "reused": False}
+
+    async def calculation_result(self, combo_id, request_id):
+        row = await self.fetch_one(
+            "SELECT result_json FROM report_combination_calculations WHERE combo_id=? AND request_id=?",
+            (combo_id, request_id))
+        return {**json.loads(row["result_json"]), "reused": True} if row else None
+
+    async def enqueue_calculation(self, *, combo_id, snapshot_hash, manifests, skipped,
+                                  expected_revision, request_id, history_anchor):
+        """One atomic user intent. Preserve origin and reuse unchanged day generations."""
+        async with self.session_factory() as session:
+            combo = (await session.execute(
+                "SELECT * FROM report_combinations WHERE combo_id=? AND local_scope='local' FOR UPDATE",
+                (combo_id,))).mappings().first()
+            if combo is None:
+                raise KeyError("Combination not found")
+            prior = (await session.execute(
+                "SELECT result_json FROM report_combination_calculations WHERE combo_id=? AND request_id=?",
+                (combo_id, request_id))).mappings().first()
+            if prior:
+                return {**json.loads(prior["result_json"]), "reused": True}
+            if combo["revision"] != expected_revision:
+                raise ValueError("OPERATION_CONFLICT")
+            if combo["snapshot_hash"] != snapshot_hash:
+                raise ValueError("REPORT_SNAPSHOT_CHANGED")
+            jobs = []
+            for supplied in manifests:
+                manifest = {**supplied, "phase": "CALCULATE_REQUEST",
+                            "historyAnchorDate": history_anchor, "requestId": request_id}
+                day = manifest["sessionDate"]
+                existing = (await session.execute("""
+                    SELECT j.* FROM report_combination_job_heads h
+                    JOIN report_combination_jobs j ON j.job_id=h.desired_job_id
+                    WHERE h.combo_id=? AND h.session_date=?
+                """, (combo_id, day))).mappings().first()
+                if existing:
+                    old = json.loads(existing["input_json"])
+                    keys = ("engineDigest", "scanPlanHash", "consumedScanHashes")
+                    if (existing["state"] not in {"FAILED", "CANCELLED", "WAITING_DATA", "SUPERSEDED"}
+                            and all(old.get(k) == manifest.get(k) for k in keys)):
+                        jobs.append(self._public_job(existing))
+                        continue
+                generation = int(existing["generation"]) + 1 if existing else 1
+                identity = f"rjob-{uuid4().hex}"
+                await session.execute("""
+                    INSERT INTO report_combination_days(combo_id,session_date,state)
+                    VALUES (?,?,'QUEUED') ON DUPLICATE KEY UPDATE combo_id=combo_id
+                """, (combo_id, day))
+                await session.execute("""
+                    UPDATE report_combination_jobs SET state='SUPERSEDED',lease_token=NULL,lease_until=NULL
+                    WHERE combo_id=? AND session_date=? AND state IN ('QUEUED','RUNNING','WAITING_DATA')
+                """, (combo_id, day))
+                await session.execute("""
+                    INSERT INTO report_combination_jobs(job_id,combo_id,session_date,snapshot_hash,
+                        input_hash,input_json,generation,state) VALUES (?,?,?,?,?,?,?,'QUEUED')
+                """, (identity, combo_id, day, snapshot_hash, input_digest(manifest), canonical(manifest), generation))
+                if existing:
+                    await session.execute("""
+                        UPDATE report_combination_job_heads SET desired_job_id=?,generation=?
+                        WHERE combo_id=? AND session_date=?
+                    """, (identity, generation, combo_id, day))
+                else:
+                    await session.execute("""
+                        INSERT INTO report_combination_job_heads(combo_id,session_date,desired_job_id,generation)
+                        VALUES (?,?,?,?)
+                    """, (combo_id, day, identity, generation))
+                await session.execute("""
+                    UPDATE report_combination_days SET state='QUEUED',reason='REPORT_NEW_INPUT'
+                    WHERE combo_id=? AND session_date=?
+                """, (combo_id, day))
+                jobs.append({"jobId": identity, "sessionDate": day, "state": "QUEUED", "reason": None})
+            # No eligible input never freezes an origin or manufactures a zero day.
+            if manifests:
+                await session.execute("""
+                    UPDATE report_combinations SET history_start=COALESCE(history_start,?),
+                        revision=revision+1,updated_at=UTC_TIMESTAMP(6)
+                    WHERE combo_id=? AND local_scope='local'
+                """, (history_anchor, combo_id))
+            result = {"comboId": combo_id, "reused": False, "jobs": jobs,
+                      "eligibleDays": len(manifests), "skipped": skipped,
+                      "historyStart": history_anchor if manifests else
+                          (str(combo["history_start"]) if combo.get("history_start") else None)}
+            await session.execute("""
+                INSERT INTO report_combination_calculations(combo_id,request_id,result_json) VALUES (?,?,?)
+            """, (combo_id, request_id, canonical(result)))
+        await self._notify(combo_id)
+        return result
 
     async def initial_history_result(self, combo_id: str, start_date: date, end_date: date):
         rows = await self.fetch_all("""
@@ -505,9 +599,10 @@ class CombinationJobRepository(BaseRepository):
             )
             result = await session.execute("""
                 UPDATE report_combination_jobs SET state=?,reason=?,lease_token=NULL,lease_until=NULL,
-                    next_retry_at=TIMESTAMPADD(SECOND,?,UTC_TIMESTAMP(6)),updated_at=UTC_TIMESTAMP(6)
+                    next_retry_at=CASE WHEN ?=1 THEN TIMESTAMPADD(SECOND,?,UTC_TIMESTAMP(6)) ELSE NULL END,
+                    updated_at=UTC_TIMESTAMP(6)
                 WHERE job_id=? AND state='RUNNING' AND lease_token=? AND lease_until>UTC_TIMESTAMP(6)
-            """, (state, reason, delay, job["job_id"], job["lease_token"]))
+            """, (state, reason, int(retryable), delay, job["job_id"], job["lease_token"]))
             if result.rowcount != 1:
                 raise LostReportLease("REPORT_LEASE_LOST")
             await session.execute("""

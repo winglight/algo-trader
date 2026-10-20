@@ -685,3 +685,20 @@ async def test_existing_enrichment_request_supplies_archive_spec_without_changin
         await coordinator.stop(definition.id)
         await coordinator.close()
         store.connection.close()
+
+@pytest.mark.asyncio
+async def test_discovery_paginates_exact_frozen_definition_without_claiming_completeness(archive_repo):
+    repo,store=archive_repo
+    first=frozen_plan()
+    second=frozen_plan(DAY+timedelta(days=1))
+    await repo.save_report_scan_plan(first)
+    await repo.save_report_scan_plan(second)
+    page=await repo.report_scan_days(first.screener_id,definition_hash=first.definition_hash,limit=1)
+    assert page['sessionDates']==[DAY.isoformat()] and page['nextCursor']==DAY.isoformat()
+    next_page=await repo.report_scan_days(first.screener_id,definition_hash=first.definition_hash,
+                                        after=DAY,limit=1)
+    assert next_page['sessionDates']==[(DAY+timedelta(days=1)).isoformat()]
+    assert next_page['nextCursor'] is None
+    empty=await repo.report_scan_days(first.screener_id,definition_hash='0'*64)
+    assert not empty['sessionDates'] and empty['nextCursor'] is None
+    assert not store.connection.execute('SELECT * FROM screeners_report_scan_revisions').fetchall()

@@ -26,6 +26,18 @@ class ReportScanArchiveRepositoryMixin:
     An entire revision, including every row, is one atomic JSON insert.
     """
 
+    async def report_scan_days(self, screener_id: str, *, definition_hash: str,
+                               after: date | None = None, limit: int = 200) -> dict[str, Any]:
+        """Discover frozen evidence, including incomplete days, without inventing scans."""
+        rows = await self.fetch_all(
+            """SELECT session_date FROM screeners_report_scan_days
+               WHERE screener_id=? AND definition_hash=? AND session_date>?
+               ORDER BY session_date LIMIT ?""",
+            (screener_id, definition_hash, after or date(1970, 1, 1), limit + 1))
+        days = [str(row["session_date"]) for row in rows[:limit]]
+        return {"screenerId": screener_id, "definitionHash": definition_hash,
+                "sessionDates": days, "nextCursor": days[-1] if len(rows) > limit else None}
+
     async def save_report_scan_plan(self, plan: ReportScanPlan) -> None:
         async with self.session_factory() as session:
             # An exact retry must not overwrite an earlier frozen plan. Read-back
