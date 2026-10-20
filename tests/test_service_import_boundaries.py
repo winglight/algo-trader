@@ -63,7 +63,8 @@ def test_boundary_check_rejects_nested_and_dynamic_imports(tmp_path):
 
 
 IMAGES = [
-    ("Dockerfile", "server"), ("Dockerfile.orders", "orders"),
+    ("Dockerfile", "server"), ("Dockerfile", "service_watchdog"),
+    ("Dockerfile.orders", "orders"),
     ("Dockerfile.account", "account"), ("Dockerfile.market_data", "market_data"),
     ("Dockerfile.broker_runner", "broker_runner"), ("Dockerfile.risk", "risk_service"),
     ("Dockerfile.strategy-spec-service", "strategy_spec_service"),
@@ -133,7 +134,10 @@ def test_image_build_steps_and_application_import_with_only_packaged_source(tmp_
     if package == "risk_service":
         assert not (tmp_path / "src/risk").exists()
         assert (tmp_path / "config/risk_service.env").is_file()
-    run_python(["-c", f"from src.{package}.application import create_app; assert callable(create_app)"], "application import")
+    if package == "service_watchdog":
+        run_python(["tools/service_watchdog.py", "--help"], "watchdog CLI startup")
+    else:
+        run_python(["-c", f"from src.{package}.application import create_app; assert callable(create_app)"], "application import")
 
 
 def test_compatibility_imports_preserve_shared_class_identity():

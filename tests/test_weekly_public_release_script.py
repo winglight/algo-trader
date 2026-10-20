@@ -4,6 +4,8 @@ import subprocess
 import time
 from pathlib import Path
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/deploy/weekly_public_release.sh"
@@ -20,6 +22,8 @@ def test_weekly_release_script_has_image_and_runtime_health_gates() -> None:
     assert "submodule update --init --recursive --checkout" in source
     assert "submodule status --recursive | grep -Eq '^[-+U]'" in source
     assert "from src.server.application import create_app" in source
+    assert "from tools.service_watchdog import main as watchdog_main" in source
+    assert "assert callable(watchdog_main)" in source
     assert "from src.strategy_spec_service.application import create_app" in source
     assert "from src.strategy_service.application import create_app" not in source
     assert "from src.audit_service.application import create_app" in source
@@ -216,6 +220,60 @@ def test_weekly_release_reports_disappeared_worker(tmp_path: Path) -> None:
     assert result.returncode == 0
     assert "status=interrupted" in result.stdout
     assert "stage=build_images" in result.stdout
+
+
+@pytest.mark.parametrize("failure", ["health", "command"])
+def test_weekly_release_status_preserves_validation_failure(tmp_path: Path, failure: str) -> None:
+    source = SCRIPT.read_text()
+    # Execute the real status/trap and health functions without running a release.
+    functions = "write_status() {" + source.split("write_status() {", 1)[1].split(
+        "trap write_status EXIT", 1
+    )[0]
+    functions += "wait_for_service() {" + source.split("wait_for_service() {", 1)[1].split(
+        "validate_running_version() {", 1
+    )[0]
+    status = tmp_path / "status"
+    script = '''
+set -eEuo pipefail
+release_stage=runtime_validation
+release_version=0.1.55
+release_started_at=test
+release_failure_detail=""
+release_reason="release command exited before completion"
+print_error() { printf '%s\\n' "$*" >&2; }
+sleep() { :; }
+docker() {
+  case "$1" in
+    inspect) echo 'restarting|11' ;;
+    logs) echo "ModuleNotFoundError: No module named 'tools.studio_worker_desired'" >&2 ;;
+    *) return 1 ;;
+  esac
+}
+'''
+    command = (
+        "validate_all_services() { "
+        "wait_for_service algo-trader-service-watchdog 8110 /watchdog/collect/healthz || return 1; "
+        "}\nvalidate_all_services"
+        if failure == "health" else "false"
+    )
+    result = subprocess.run(
+        ["bash", "-c", script + functions + '\ntrap write_status EXIT\ntrap stop_on_error ERR\n' + command],
+        env={**os.environ, "STATUS_FILE": str(status), "PID_FILE": str(tmp_path / "pid"),
+             "SCRIPT_PATH": str(SCRIPT), "RELEASE_LOG_FILE": str(tmp_path / "release.log")},
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 1
+    state = status.read_text()
+    assert "status=failed\n" in state
+    assert "exit_code=1\n" in state
+    assert "stage=runtime_validation\n" in state
+    if failure == "health":
+        assert "reason=Health check failed: algo-trader-service-watchdog (restarting|11)" in state
+        assert "endpoint=http://127.0.0.1:8110/watchdog/collect/healthz" in state
+        assert "ModuleNotFoundError" in result.stderr
+    else:
+        assert "reason=command failed at line" in state
+        assert ": false\n" in state
 
 
 def test_default_release_survives_launcher_session_hangup(tmp_path: Path) -> None:

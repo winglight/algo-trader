@@ -79,10 +79,14 @@ import json
 import urllib.request
 from dotenv import dotenv_values
 
-token = str(dotenv_values("/app/.env").get("BROKER_RUNNER_ADMIN_TOKEN") or "")
+restored = dotenv_values("/app/.env")
+token = str(restored.get("BROKER_RUNNER_ADMIN_TOKEN") or "")
+expected = str(restored.get("BROKER_RUNNER_IB_ACCOUNT") or "").strip()
+if not expected:
+    raise SystemExit("Previous account identity is unavailable; retain the maintenance gate")
 request = urllib.request.Request(
     "http://broker-runner-service:8115/broker/admin/bootstrap/import",
-    data=json.dumps({"operation": "rebind_active_deployment_account", "profile_id": "ibkr_paper"}).encode(),
+    data=json.dumps({"operation": "rebind_active_deployment_account", "profile_id": "ibkr_paper", "expected_account": expected}).encode(),
     headers={
         "Content-Type": "application/json",
         "X-Broker-Admin-Token": token,
@@ -185,14 +189,11 @@ import urllib.request
 from dotenv import dotenv_values
 
 expected = sys.argv[1]
-with urllib.request.urlopen("http://broker-runner-service:8115/broker/account/summary", timeout=30) as response:
-    rows = json.load(response)
-accounts = {str(item.get("account") or "") for item in rows if item.get("account")}
-if expected not in accounts:
-    raise SystemExit("IB Gateway connected to an account other than the expected account")
+# Public account data remains blocked until identity is verified. The admin
+# endpoint compares this expected ID against raw broker data before any rebind.
 request = urllib.request.Request(
     "http://broker-runner-service:8115/broker/admin/bootstrap/import",
-    data=json.dumps({"operation": "rebind_active_deployment_account", "profile_id": "ibkr_paper"}).encode(),
+    data=json.dumps({"operation": "rebind_active_deployment_account", "profile_id": "ibkr_paper", "expected_account": expected}).encode(),
     headers={
         "Content-Type": "application/json",
         "X-Broker-Admin-Token": str(

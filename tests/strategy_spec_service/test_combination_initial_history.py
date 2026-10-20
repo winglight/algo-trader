@@ -3,7 +3,7 @@ import asyncio
 from datetime import date, datetime, timedelta, timezone
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -112,17 +112,22 @@ def service():
     value = CombinationRefreshService(repo, screeners_client=None, engine=object(),
         calendar=SimpleNamespace(session=AsyncMock(return_value=SESSION)), clock=lambda: CLOSE + timedelta(minutes=6))
     value.capability_for_combination = AsyncMock(return_value=ReportReplayCapability(True, engine_digest='engine'))
+    value._read_archive = AsyncMock(return_value={'archive': 'verified by selection'})
+    value._selection = Mock(return_value=((), []))
     value.jobs = SimpleNamespace(initial_history_result=AsyncMock(return_value=None), enqueue_initial_history=AsyncMock(return_value={'jobs': [{'jobId': 'real-job'}]}))
     return value
 
 
 @pytest.mark.asyncio
-async def test_initial_request_only_plans_calendar_then_async_jobs_not_runner():
+async def test_initial_request_checks_frozen_archive_before_async_jobs_not_runner():
     value = service()
     response = await value.request_initial_history('c', DAY, DAY, expected_revision=1, request_id=REQUEST)
     assert response['jobs'][0]['jobId'] == 'real-job'
     payload = value.jobs.enqueue_initial_history.call_args.kwargs
     assert payload['manifests'][0]['calendar'] == SESSION.payload()
+    value._read_archive.assert_awaited_once_with({'snapshot_hash': 'frozen'}, DAY)
+    value._selection.assert_called_once_with({'snapshot_hash': 'frozen'}, SESSION,
+                                             {'archive': 'verified by selection'})
     assert value._wake.is_set()
 
 
@@ -243,7 +248,9 @@ async def test_paused_initial_history_runs_through_fenced_continuation_and_stays
 
     submitted = await value.request_initial_history('c', DAY, DAY, expected_revision=1, request_id=REQUEST)
     assert value.engine.runs == 0
-    value.screeners.request.assert_not_awaited()
+    # Admission proves the exact frozen scan archive before fixing history_start;
+    # actual price preparation and strategy execution remain asynchronous.
+    value.screeners.request.assert_awaited_once()
     requested = await db.repo.claim()
     assert requested['job_id'] == submitted['jobs'][0]['jobId']
     intent = json.loads(requested['input_json'])

@@ -204,6 +204,7 @@ release_result="failed"
 release_version="unknown"
 release_stage="initializing"
 release_reason="release command exited before completion"
+release_failure_detail=""
 release_exit_code=1
 release_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 mkdir -p "$RELEASE_LOG_DIR"
@@ -251,7 +252,7 @@ stop_on_error() {
   trap - ERR
   release_result="failed"
   release_exit_code="$rc"
-  release_reason="command failed at line ${failed_line} with exit code ${rc}: ${failed_command}"
+  release_reason="${release_failure_detail:-command failed at line ${failed_line} with exit code ${rc}: ${failed_command}}"
   print_error "Public release stopped during ${release_stage}."
   print_error "Exit code ${rc} at line ${failed_line}: ${failed_command}"
   print_error "Full release log: ${RELEASE_LOG_FILE}"
@@ -311,15 +312,20 @@ wait_for_service() {
     sleep 2
     attempts=$((attempts - 1))
   done
-  print_error "Health check failed: ${container} (${state:-missing})"
+  release_failure_detail="Health check failed: ${container} (${state:-missing}); endpoint=http://127.0.0.1:${port}${health_path}"
+  print_error "$release_failure_detail"
   docker logs --tail 120 "$container" >&2 || true
   return 1
 }
 
 validate_running_version() {
   local expected="$1"
-  docker exec algo-trader-backend python -c \
-    "import json, urllib.request; actual = json.load(urllib.request.urlopen('http://127.0.0.1:8000/system/info', timeout=5)).get('version'); assert actual == '${expected}', f'expected ${expected}, got {actual}'"
+  if ! docker exec algo-trader-backend python -c \
+    "import json, urllib.request; actual = json.load(urllib.request.urlopen('http://127.0.0.1:8000/system/info', timeout=5)).get('version'); assert actual == '${expected}', f'expected ${expected}, got {actual}'"; then
+    release_failure_detail="Backend version validation failed: expected ${expected}; endpoint=http://127.0.0.1:8000/system/info"
+    print_error "$release_failure_detail"
+    return 1
+  fi
   echo "Running backend version: ${expected}"
 }
 
@@ -416,7 +422,8 @@ validate_running_images() {
     expected="$(expected_service_image "$service" "$tag")"
     actual="$(docker inspect --format '{{.Config.Image}}' "$container" 2>/dev/null || true)"
     if [ "$actual" != "$expected" ]; then
-      print_error "Image mismatch: ${container}; expected ${expected}, got ${actual:-missing}"
+      release_failure_detail="Image mismatch: ${container}; expected ${expected}, got ${actual:-missing}"
+      print_error "$release_failure_detail"
       failed=1
     else
       echo "Running image: ${container} -> ${expected}"
@@ -437,7 +444,8 @@ wait_for_frontend() {
     sleep 2
     attempts=$((attempts - 1))
   done
-  print_error "Health check failed: algo-trader-frontend (${state:-missing})"
+  release_failure_detail="Health check failed: algo-trader-frontend (${state:-missing}); endpoint=http://127.0.0.1/healthz"
+  print_error "$release_failure_detail"
   docker logs --tail 120 algo-trader-frontend >&2 || true
   return 1
 }
@@ -502,10 +510,11 @@ set_release_stage "build_images"
 
 set_release_stage "image_validation"
 # Import the exact immutable tag before it is allowed to replace the runtime.
+# The backend image also runs the watchdog CLI; validate both entry points.
 # These checks catch missing COPY directives and mismatched Shared SDK builds.
 validate_image_import \
   "ghcr.io/${OWNER}/algo-trader/backend:${next_version}" \
-  "from src.server.application import create_app; from src.server.config import load_app_settings; assert callable(create_app); assert load_app_settings().version == '${next_version}'"
+  "from src.server.application import create_app; from src.server.config import load_app_settings; from tools.service_watchdog import main as watchdog_main; assert callable(create_app); assert callable(watchdog_main); assert load_app_settings().version == '${next_version}'"
 validate_image_import \
   "ghcr.io/${OWNER}/algo-trader/strategy-spec-service:${next_version}" \
   "from src.strategy_spec_service.application import create_app; assert callable(create_app)"

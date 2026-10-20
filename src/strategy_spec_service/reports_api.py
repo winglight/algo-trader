@@ -127,6 +127,15 @@ async def combination_backfill(combo_id: str, payload: InitialHistoryRequest, re
     except KeyError as exc:
         raise HTTPException(404, detail=str(exc)) from exc
     except ValueError as exc:
+        from .combination_refresh import ReportInputsUnavailable
+        if isinstance(exc, ReportInputsUnavailable) and exc.session_date is not None:
+            # Structured identity only: no upstream URL, database details or
+            # frozen membership is exposed. The failed request changes no range.
+            raise HTTPException(409, detail={
+                "code": exc.code, "sessionDate": exc.session_date.isoformat(),
+                "message": f"{exc.session_date.isoformat()} 历史扫描证据不可用（{exc.code}）；"
+                           "未创建回填任务或冻结历史起点。缺失的历史扫描不能用当前名单重建。",
+            }) from exc
         raise HTTPException(409, detail=str(exc)) from exc
 
 

@@ -8,7 +8,6 @@ import importlib.util
 import json
 import logging
 import re
-import traceback
 import hmac
 import hashlib
 import os
@@ -218,6 +217,12 @@ _LOG_RECENT: dict[str, float] = {}
 _LOG_MAX_BYTES = 5 * 1024 * 1024
 _LOG_BACKUPS = 3
 _LOG_WRITE_FAILURE_AT = float("-inf")
+_LOG_DETAIL_MAX_BYTES = 32768
+_LOG_STDERR_MAX_BYTES = 8192
+_LOG_OUTPUT_SCAN_BYTES = 65536
+_LOG_MAX_FRAMES = 64
+_LOG_MAX_CHAINS = 8
+_LOG_MAX_WORKERS = 32
 
 
 def _diagnostic_log_path() -> Path:
@@ -273,7 +278,7 @@ def _emit_log(record: Mapping[str, Any]) -> None:
 
 
 def _log(message: str, *, level: str = "INFO", key: str | None = None,
-         interval: float = 30.0) -> None:
+         interval: float = 30.0, context: Mapping[str, Any] | None = None) -> None:
     message = str(message).encode("utf-8", errors="replace").decode("utf-8")
     if len(message.encode("utf-8")) > 65536:
         message = "oversized diagnostic message omitted [truncated]"
@@ -290,24 +295,302 @@ def _log(message: str, *, level: str = "INFO", key: str | None = None,
         if len(_LOG_RECENT) >= 512 and key not in _LOG_RECENT:
             _LOG_RECENT.pop(next(iter(_LOG_RECENT)))
         _LOG_RECENT[key] = now
-        _emit_log({"timestamp": _utc_now().isoformat(), "level": level,
-                   "logger": "service_watchdog", "message": message})
+        record = {"timestamp": _utc_now().isoformat(), "level": level,
+                  "logger": "service_watchdog", "message": message}
+        if context is not None:
+            record["context"] = _safe_log_context(context)
+        _emit_log(record)
+
+
+def _diagnostic_identifier(value: Any, *, filename: bool = False) -> str:
+    if not isinstance(value, str):
+        return "[omitted]"
+    if filename:
+        value = value.replace("\\", "/").rsplit("/", 1)[-1]
+    # Diagnostic identifiers, never arbitrary repr(), source code or values.
+    if len(value) > 128 or not re.fullmatch(r"[\w.<>:-]+", value, flags=re.ASCII):
+        return "[omitted]"
+    return _redact_log_text(value)
+
+
+def _exception_details(exc: BaseException) -> dict[str, Any]:
+    """Bounded exception topology, without values, source lines or locals."""
+    chain: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    remaining = _LOG_MAX_FRAMES
+    truncated = False
+    relation = None
+    while current is not None and id(current) not in seen and len(chain) < _LOG_MAX_CHAINS:
+        seen.add(id(current))
+        frames = deque(maxlen=remaining or 1)
+        total = 0
+        # Walking tb_next does not load source lines or collect frame locals.
+        tb = current.__traceback__
+        while tb is not None:
+            total += 1
+            if remaining:
+                code = tb.tb_frame.f_code
+                frames.append({"file": _diagnostic_identifier(code.co_filename, filename=True),
+                               "line": tb.tb_lineno,
+                               "function": _diagnostic_identifier(code.co_name)})
+            tb = tb.tb_next
+        truncated = truncated or total > remaining
+        row: dict[str, Any] = {"type": _diagnostic_identifier(type(current).__name__), "stack": list(frames)}
+        if relation:
+            row["relation"] = relation
+        chain.append(row)
+        remaining -= len(frames)
+        if current.__cause__ is not None:
+            current, relation = current.__cause__, "cause"
+        elif not current.__suppress_context__:
+            current, relation = current.__context__, "context"
+        else:
+            current = None
+    truncated = truncated or current is not None
+    result = chain[0]
+    if len(chain) > 1:
+        result["chain"] = chain[1:]
+    result["truncated"] = truncated
+    return result
+
+
+def _safe_exception_context(value: Any, *, remaining: list[int] | None = None,
+                            depth: int = 0) -> dict[str, Any]:
+    if not isinstance(value, Mapping) or depth >= _LOG_MAX_CHAINS:
+        return {}
+    if remaining is None:
+        remaining = [_LOG_MAX_FRAMES]
+    result: dict[str, Any] = {"type": _diagnostic_identifier(value.get("type")), "stack": []}
+    if isinstance(value.get("relation"), str) and value["relation"] in {"cause", "context"}:
+        result["relation"] = value["relation"]
+    stack = value.get("stack")
+    if isinstance(stack, list):
+        for frame in stack[-remaining[0]:] if remaining[0] else []:
+            if isinstance(frame, Mapping) and type(frame.get("line")) is int and 0 <= frame["line"] < 2**31:
+                result["stack"].append({"file": _diagnostic_identifier(frame.get("file"), filename=True),
+                                        "line": frame["line"],
+                                        "function": _diagnostic_identifier(frame.get("function"))})
+        result["truncated"] = len(stack) > remaining[0]
+        remaining[0] -= len(result["stack"])
+    chain = value.get("chain")
+    if isinstance(chain, list) and depth == 0:
+        result["chain"] = [_safe_exception_context(row, remaining=remaining, depth=index + 1)
+                           for index, row in enumerate(chain[:_LOG_MAX_CHAINS - 1])
+                           if isinstance(row, Mapping)]
+        result["truncated"] = bool(result.get("truncated") or len(chain) >= _LOG_MAX_CHAINS)
+    result["truncated"] = bool(result.get("truncated") or value.get("truncated") is True)
+    return result
+
+
+_RECONCILE_COUNT_KEYS = ("already_running", "started", "ready", "recreating", "deferred_active",
+                         "preserved_unreachable", "draining")
+_POOL_ACTIONS = {"reconcile", "restart", "start", "stop", "scale_down"}
+_POOL_STATUSES = {"ALREADY_RUNNING", "READY", "STOPPED", "ABSENT", "DEFERRED_ACTIVE", "PRESERVED_UNREACHABLE"}
+_POOL_REASONS = {"stopped_container_restarted", "durable_fence_unavailable", "single_process_unproven",
+                 "process_identity_unknown", "activity_unknown", "active_jobs", "maintenance_credentials_unavailable",
+                 "maintenance_owner_invalid", "drain_ack_unknown", "accepted_jobs_during_preflight",
+                 "container_identity_changed", "container_restarted_before_delete", "desired_config_matches",
+                 "idle_worker_updated", "worker_created", "container_absent", "idle_worker_retired", "manager_revoked"}
+
+
+def _safe_counts(value: Any) -> dict[str, int]:
+    if not isinstance(value, Mapping):
+        return {}
+    return {key: value[key] for key in _RECONCILE_COUNT_KEYS
+            if type(value.get(key)) is int and 0 <= value[key] < 2**31}
+
+
+def _safe_exit_evidence(value: Any) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        return {}
+    result: dict[str, Any] = {}
+    container_id = value.get("containerId")
+    if isinstance(container_id, str) and re.fullmatch(r"[0-9a-f]{64}", container_id):
+        result["containerId"] = container_id
+    if type(value.get("exitCode")) is int and -(2**31) <= value["exitCode"] < 2**31:
+        result["exitCode"] = value["exitCode"]
+    for key in ("oomKilled", "durableEvidence"):
+        if type(value.get(key)) is bool:
+            result[key] = value[key]
+    if value.get("event") == "worker_exit_evidence_persistence_unavailable":
+        result["event"] = value["event"]
+    return result
+
+
+def _safe_pool_result(value: Any) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        return {}
+    result: dict[str, Any] = _safe_counts(value)
+    if value.get("schemaVersion") == "studio-worker-pool-action.v1":
+        result["schemaVersion"] = value["schemaVersion"]
+    if isinstance(value.get("action"), str) and value["action"] in _POOL_ACTIONS:
+        result["action"] = value["action"]
+    if isinstance(value.get("reason"), str) and value["reason"] in _POOL_REASONS:
+        result["reason"] = value["reason"]
+    for key in ("succeeded", "applied"):
+        if type(value.get(key)) is bool:
+            result[key] = value[key]
+    workers = value.get("workers")
+    if isinstance(workers, list):
+        result["workers"] = []
+        for worker in workers[:_LOG_MAX_WORKERS]:
+            if not isinstance(worker, Mapping):
+                continue
+            row = _safe_exit_evidence(worker)
+            if type(worker.get("workerIndex")) is int and 0 <= worker["workerIndex"] < 2**31:
+                row["workerIndex"] = worker["workerIndex"]
+            if isinstance(worker.get("worker"), str):
+                row["worker"] = _diagnostic_identifier(worker["worker"])
+            for key, choices in (("status", _POOL_STATUSES), ("action", _POOL_ACTIONS), ("reason", _POOL_REASONS)):
+                if isinstance(worker.get(key), str) and worker[key] in choices:
+                    row[key] = worker[key]
+            if type(worker.get("draining")) is bool:
+                row["draining"] = worker["draining"]
+            result["workers"].append(row)
+        result["workersTruncated"] = len(workers) > _LOG_MAX_WORKERS or value.get("workersTruncated") is True
+    return result
+
+
+def _bounded_output(value: Any) -> tuple[str, bool]:
+    if not isinstance(value, (str, bytes)):
+        return "", False
+    # Work from a bounded tail, and drop a partial first line rather than
+    # accidentally exposing the tail of an omitted credential or payload.
+    truncated = len(value) > _LOG_OUTPUT_SCAN_BYTES
+    value = value[-_LOG_OUTPUT_SCAN_BYTES:]
+    if isinstance(value, str):
+        value = value.encode("utf-8", errors="replace")
+    truncated = truncated or len(value) > _LOG_OUTPUT_SCAN_BYTES
+    value = value[-_LOG_OUTPUT_SCAN_BYTES:]
+    if truncated:
+        value = value.partition(b"\n")[2]
+    return value.decode("utf-8", errors="replace"), truncated
+
+
+_SAFE_ERROR_PHRASES = ("connection refused", "connection reset by peer", "permission denied",
+                       "no space left on device", "no such file or directory", "no such container",
+                       "cannot connect to the docker daemon", "read timed out", "timed out",
+                       "temporary failure in name resolution", "name or service not known",
+                       "connection aborted", "broken pipe", "service unavailable")
+
+
+def _safe_stderr(value: Any) -> tuple[str, bool, bool, list[dict[str, Any]]]:
+    text, truncated = _bounded_output(value)
+    lines: deque[str] = deque(maxlen=128)
+    evidence: list[dict[str, Any]] = []
+    redacted = False
+    count = 0
+    for raw_line in text.splitlines():
+        line = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw_line).strip()
+        if not line:
+            continue
+        safe_line = ""
+        # Never serialize arbitrary stderr JSON, environment, shell commands,
+        # exception values or traceback source lines, even after regex redaction.
+        if line.startswith("{") and len(line) <= 8192:
+            try:
+                parsed = json.loads(line)
+            except (ValueError, RecursionError):
+                parsed = None
+            if isinstance(parsed, Mapping) and parsed.get("event") == "worker_exit_evidence_persistence_unavailable":
+                if len(evidence) < _LOG_MAX_WORKERS:
+                    evidence.append(_safe_exit_evidence(parsed))
+                else:
+                    truncated = True
+                safe_line = "worker exit evidence persistence unavailable"
+        if line in {"Traceback (most recent call last):", "The above exception was the direct cause of the following exception:",
+                    "During handling of the above exception, another exception occurred:"}:
+            safe_line = line
+        frame = re.fullmatch(r'File "([^"\n]+)", line ([0-9]{1,9}), in ([\w.<>]+)', line, flags=re.ASCII)
+        if frame:
+            safe_line = f'  File "{_diagnostic_identifier(frame[1], filename=True)}", line {frame[2]}, in {_diagnostic_identifier(frame[3])}'
+        exception = re.match(r"^((?:[A-Za-z_][A-Za-z0-9_.]{0,119})?(?:Error|Exception|Exit|Interrupt))(?::|$)", line)
+        if exception:
+            safe_line = _diagnostic_identifier(exception[1]) + ": [exception value omitted]"
+        # Only fixed phrases and numeric errno survive an unstructured message.
+        # This still distinguishes permission/network/storage failures safely.
+        if not raw_line.startswith((" ", "\t")) or exception:
+            phrases = [phrase for phrase in _SAFE_ERROR_PHRASES if phrase in line.lower()]
+            if phrases:
+                safe_line = (safe_line + " ") if safe_line else ""
+                safe_line += "; ".join(phrases)
+                errno = re.search(r"\[Errno ([0-9]{1,5})\]", line)
+                if errno:
+                    safe_line += f" [Errno {errno[1]}]"
+            http_failure = re.search(r"\bfailed: HTTP ([1-5][0-9]{2})\b", line)
+            if http_failure:
+                safe_line += (" " if safe_line else "") + f"HTTP request failed (status={http_failure[1]})"
+            readiness = re.search(r"\b([A-Za-z0-9_.-]{1,128}) did not become ready within ([0-9]{1,5}(?:\.[0-9]{1,3})?)s\b", line)
+            if readiness:
+                safe_line += (" " if safe_line else "") + (
+                    f"worker {_diagnostic_identifier(readiness[1])} readiness timed out after {readiness[2]}s")
+        if safe_line != raw_line:
+            redacted = True
+        if not safe_line:
+            safe_line = "[stderr text omitted]"
+        if lines and lines[-1] == safe_line == "[stderr text omitted]":
+            continue
+        count += 1
+        lines.append(safe_line)
+    truncated = truncated or count > 128
+    while lines and len("\n".join(lines).encode("utf-8")) > _LOG_STDERR_MAX_BYTES:
+        lines.popleft()
+        truncated = True
+    return "\n".join(lines), truncated, redacted, evidence
+
+
+def _safe_log_context(value: Mapping[str, Any]) -> dict[str, Any]:
+    """A schema projection, not a recursive dump of caller-controlled values."""
+    result: dict[str, Any] = {}
+    for key in ("succeeded", "blocked", "stderrTruncated", "stderrRedacted", "outputTruncated", "timedOut"):
+        if type(value.get(key)) is bool:
+            result[key] = value[key]
+    for key in ("managerReturnCode", "desiredRevision", "desiredCount"):
+        if key in value and value[key] is None and key == "managerReturnCode":
+            result[key] = None
+        elif type(value.get(key)) is int and -(2**31) <= value[key] < 2**31:
+            result[key] = value[key]
+    if isinstance(value.get("phase"), str) and value["phase"] in {"APPLIED", "PENDING", "FAILED", "UNKNOWN"}:
+        result["phase"] = value["phase"]
+    if isinstance(value.get("reconcileCounts"), Mapping):
+        result["reconcileCounts"] = _safe_counts(value["reconcileCounts"])
+    if isinstance(value.get("poolResult"), Mapping):
+        result["poolResult"] = _safe_pool_result(value["poolResult"])
+    if isinstance(value.get("exception"), Mapping):
+        result["exception"] = _safe_exception_context(value["exception"])
+    if isinstance(value.get("stderr"), (str, bytes)):
+        stderr, truncated, redacted, evidence = _safe_stderr(value["stderr"])
+        result.update(stderr=stderr, stderrTruncated=truncated or result.get("stderrTruncated", False),
+                      stderrRedacted=redacted or result.get("stderrRedacted", False))
+        if evidence:
+            result["workerExitEvidence"] = evidence
+    # Worst-case exception + workers + stderr must still fit a single record.
+    def oversized() -> bool:
+        return len(json.dumps(result, ensure_ascii=False).encode("utf-8")) > _LOG_DETAIL_MAX_BYTES
+
+    if oversized():
+        result["detailsTruncated"] = True
+        workers = result.get("poolResult", {}).get("workers", [])
+        while workers and oversized():
+            workers.pop()
+            result["poolResult"]["workersTruncated"] = True
+        evidence = result.get("workerExitEvidence", [])
+        while evidence and oversized():
+            evidence.pop()
+            result["workerExitEvidenceTruncated"] = True
+        exception = result.get("exception", {})
+        for item in reversed([exception, *exception.get("chain", [])]):
+            while item.get("stack") and oversized():
+                item["stack"].pop(0)
+                item["truncated"] = True
+    return result
 
 
 def _log_exception(message: str, exc: BaseException, *, key: str) -> None:
-    # Preserve every traceback frame and chained exception type, but deliberately
-    # omit exception values, source lines and locals, which can contain secrets.
-    chains: list[str] = []
-    seen: set[int] = set()
-    current: BaseException | None = exc
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        frames = traceback.extract_tb(current.__traceback__)
-        chains.append(type(current).__name__ + "\n" + "\n".join(
-            f"  {Path(frame.filename).name}:{frame.lineno} in {frame.name}"
-            for frame in frames))
-        current = current.__cause__ or (None if current.__suppress_context__ else current.__context__)
-    _log(message + ": " + "Caused by: ".join(chains), level="ERROR", key=key, interval=60)
+    details = _exception_details(exc)
+    _log(message + ": " + details["type"], level="ERROR", key=key, interval=60,
+         context={"exception": details})
 
 
 class _RegistryDiagnosticHandler(logging.Handler):
@@ -323,27 +606,35 @@ class _RegistryDiagnosticHandler(logging.Handler):
 
 
 def _log_worker_reconcile_result(result: Mapping[str, Any]) -> None:
-    # Do not persist raw subprocess output; it may contain configuration or
-    # credentials. Count only known manager outcomes, never claim version parity.
-    output = str(result.get("stdout") or "") + "\n" + str(result.get("stderr") or "")
-    counts = {"already_running": 0, "started": 0, "ready": 0,
-              "recreating": 0, "deferred_active": 0, "preserved_unreachable": 0}
+    stdout, stdout_truncated = _bounded_output(result.get("stdout"))
+    stderr, stderr_truncated = _bounded_output(result.get("stderr"))
+    output = stdout + "\n" + stderr
+    counts = dict.fromkeys(_RECONCILE_COUNT_KEYS, 0)
     for line in output.splitlines():
         for key, suffix in (("already_running", " already running"), ("started", " started"),
                             ("ready", " ready"), ("recreating", "; recreating"),
                             ("deferred_active", "configuration drift deferred while jobs are active"),
-                            ("preserved_unreachable", "health probe unavailable; preserving running worker")):
+                            ("preserved_unreachable", "health probe unavailable; preserving running worker"),
+                            ("preserved_unreachable", "activity unknown; preserving running worker")):
             if line.endswith(suffix):
                 counts[key] += 1
+    pool_result = _safe_pool_result(result.get("pool_result"))
+    counts.update(_safe_counts(pool_result))
     succeeded = bool(result.get("succeeded"))
     changes = counts["started"] or counts["recreating"]
-    deferred = counts["deferred_active"] or counts["preserved_unreachable"]
+    deferred = counts["deferred_active"] or counts["preserved_unreachable"] or counts["draining"]
     status = "failed" if not succeeded else "deferred" if deferred else "changed" if changes else "completed"
-    _log("worker pool reconcile " + status + " " + json.dumps({
-        **counts, "succeeded": succeeded, "blocked": bool(result.get("blocked")),
-        "return_code": result.get("return_code") if isinstance(result.get("return_code"), int) else None,
-    }, sort_keys=True), level="WARNING" if not succeeded or deferred else "INFO",
-        key="worker-reconcile:" + status, interval=60 if status != "completed" else 300)
+    context = {"succeeded": succeeded, "blocked": bool(result.get("blocked")),
+               "managerReturnCode": result.get("return_code") if type(result.get("return_code")) is int else None,
+               "reconcileCounts": counts, "desiredRevision": result.get("desired_revision"),
+               "desiredCount": result.get("desired_count"), "phase": result.get("phase"),
+               "stderr": stderr, "stderrTruncated": stderr_truncated,
+               "outputTruncated": stdout_truncated or stderr_truncated,
+               "poolResult": pool_result, "exception": result.get("exception"),
+               "timedOut": result.get("timed_out")}
+    _log("worker pool reconcile " + status, context=context,
+         level="WARNING" if not succeeded or deferred else "INFO",
+         key="worker-reconcile:" + status, interval=60 if status != "completed" else 300)
 
 
 def _configure_registry_diagnostics() -> None:
@@ -620,6 +911,26 @@ def _collector_docker_runtime() -> bool:
     return bool(os.getenv("DOCKER_CONTAINER")) or Path("/.dockerenv").exists()
 
 
+def _watchdog_registration_identity(host: str, port: int) -> tuple[str, str, str]:
+    """Separate watchdog roles without changing the legacy audit collector identity."""
+    group = os.getenv("WATCHDOG_SERVICE_GROUP", "algo_trading").strip()
+    names = {"cloud": "cloud-service-watchdog", "algo_trading": "algo-trader-service-watchdog"}
+    if group not in names:
+        raise ValueError("Invalid watchdog service group")
+    if _collector_docker_runtime() and host in {"127.0.0.1", "localhost", "0.0.0.0", "::"}:
+        host = "cloud-service-watchdog" if group == "cloud" else "service-watchdog"
+    if host in {"0.0.0.0", "::"}:
+        host = "127.0.0.1"
+    url = (os.getenv("WATCHDOG_SERVICE_REGISTRY_URL") or f"http://{host}:{port}").strip().rstrip("/")
+    parsed = urllib_parse.urlsplit(url)
+    if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+            or parsed.hostname in {"0.0.0.0", "::"} or parsed.username or parsed.password
+            or parsed.query or parsed.fragment or parsed.path):
+        raise ValueError("Invalid watchdog registration URL")
+    _ = parsed.port  # Validate malformed/out-of-range ports without logging the URL.
+    return names[group], group, url
+
+
 class EventCollector:
     """HTTP collector embedded in service watchdog."""
 
@@ -640,8 +951,12 @@ class EventCollector:
         self._studio_worker_pool = studio_worker_pool
         self._lock = threading.Lock()
         self._studio_worker_pool_action_lock = threading.Lock()
+        try:
+            worker_redis_url = _collector_registry_environment().get("REDIS_URL", "")
+        except Exception:  # noqa: BLE001 - optional discovery must not prevent watchdog startup
+            worker_redis_url = ""
         self._worker_desired = WorkerDesiredConfig(
-            _collector_registry_environment().get("REDIS_URL", ""),
+            worker_redis_url,
             # Desired capacity is subscribed independently of Docker events.
             # Wake the native loop on an accepted/recovered revision instead
             # of reintroducing periodic reconciliation or reading defaults.
@@ -655,6 +970,7 @@ class EventCollector:
         self._audit_discovery: Any = None
         self._audit_resolver: Any = None
         self._registrar: Any = None
+        self._watchdog_registrar: Any = None
         self._registration_task: asyncio.Task[None] | None = None
         self._refresh_audit_endpoint = False
         self._registration_status = "not_started"
@@ -772,6 +1088,25 @@ class EventCollector:
                 ),
                 retry_attempts=1,
             )
+            try:
+                watchdog_name, watchdog_group, watchdog_url = _watchdog_registration_identity(self._config.host, port)
+                self._watchdog_registrar = ServiceRegistrar(
+                    manager,
+                    ServiceRegistrationConfig(
+                        name=watchdog_name, url=watchdog_url, registry_key=registry_key,
+                        metadata={
+                            "health_path": COLLECTOR_HEALTH_PATH,
+                            "config": {"rest": {"base_url": watchdog_url}},
+                            "watchdog": {"version": 1, "group": watchdog_group,
+                                         "inventory_path": "/watchdog/containers"},
+                        },
+                        heartbeat_interval=5.0,
+                    ), retry_attempts=1,
+                )
+            except ValueError as exc:
+                # Bad role/endpoint must not stop audit forwarding or publish an unsafe URL.
+                _log_exception("watchdog registration configuration invalid", exc,
+                               key="watchdog-registration-invalid")
             self._registration_task = asyncio.create_task(self._register_collector())
         except Exception as exc:  # noqa: BLE001 - audit must not stop watchdog
             self._registration_status = "initialization_failed"
@@ -783,6 +1118,8 @@ class EventCollector:
         # attempt is bounded by the Redis connection/command timeouts above.
         try:
             await self._registrar.start()
+            if self._watchdog_registrar is not None:
+                await self._watchdog_registrar.start()
         except Exception as exc:  # noqa: BLE001 - audit must not stop watchdog
             self._registration_status = "failed"
             self._registration_error_type = type(exc).__name__
@@ -815,10 +1152,16 @@ class EventCollector:
             except asyncio.CancelledError:
                 pass
         registrar, self._registrar = self._registrar, None
+        watchdog_registrar, self._watchdog_registrar = self._watchdog_registrar, None
         manager, self._discovery_manager = self._discovery_manager, None
         try:
-            if registrar is not None:
-                await asyncio.wait_for(registrar.stop(), timeout=self.forward_timeout + 1.0)
+            async def stop_registration(registered_service: Any) -> None:
+                if registered_service is not None:
+                    try:
+                        await asyncio.wait_for(registered_service.stop(), timeout=self.forward_timeout + 1.0)
+                    except Exception as exc:  # noqa: BLE001 - clean up both independent registrations
+                        _log_exception("collector deregistration failed", exc, key="collector-deregister-failed")
+            await asyncio.gather(stop_registration(watchdog_registrar), stop_registration(registrar))
         except Exception as exc:  # noqa: BLE001 - audit must not stop watchdog
             _log_exception("collector deregistration failed", exc, key="collector-deregister-failed")
         finally:
@@ -875,6 +1218,9 @@ class EventCollector:
                     return None
 
             def do_GET(self) -> None:  # noqa: N802
+                if self.path == "/watchdog/containers":
+                    self._send_json(200, _container_inventory())
+                    return
                 if self.path == COLLECTOR_HEALTH_PATH:
                     self._send_json(
                         200,
@@ -1661,6 +2007,7 @@ class EventCollector:
                 pass
             return {"succeeded": False, "blocked": True, "phase": "UNKNOWN", "desired_revision": revision,
                     "detail": str(exc), "stdout": exc.stdout, "stderr": exc.stderr,
+                    "exception": _exception_details(exc),
                     "desired_count": desired_count, "container_concurrency": container_concurrency}
         except subprocess.TimeoutExpired as exc:
             duration_ms = (time.monotonic() - started) * 1000
@@ -1670,6 +2017,8 @@ class EventCollector:
                 "detail": f"studio worker pool {action} timeout>{config.timeout:.1f}s",
                 "command": command,
                 "return_code": None,
+                "timed_out": True,
+                "exception": _exception_details(exc),
                 "stdout": exc.stdout or "",
                 "stderr": exc.stderr or "",
                 "duration_ms": duration_ms,
@@ -2708,6 +3057,177 @@ class _UnixSocketHTTPConnection(http_client.HTTPConnection):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(self.timeout)
         self.sock.connect(self._socket_path)
+
+
+def _inventory_identifier(value: Any) -> str | None:
+    return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,255}", value) else None
+
+
+def _inventory_labels(value: Any) -> dict[str, str]:
+    if isinstance(value, list):
+        value = dict(item.split("=", 1) for item in value if isinstance(item, str) and "=" in item)
+    return dict(value) if isinstance(value, Mapping) else {}
+
+
+def _inventory_compose(path: Path, seen: frozenset[tuple[str, str]] = frozenset(), only_service: str | None = None) -> dict[str, Any]:
+    # Parse metadata only. Never invoke compose config (which resolves env files),
+    # inspect containers, or return environment, commands, mounts or raw labels.
+    import yaml
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(document, Mapping) or not isinstance(document.get("services"), Mapping):
+        raise ValueError("invalid compose services")
+    services: dict[str, Any] = {}
+    for name, raw in document["services"].items():
+        if only_service is not None and name != only_service:
+            continue
+        if not _inventory_identifier(name) or not isinstance(raw, Mapping):
+            raise ValueError("invalid compose service")
+        key = (str(path.resolve()), name)
+        if key in seen:
+            raise ValueError("cyclic compose extends")
+        metadata = dict(raw)
+        extends = raw.get("extends")
+        if isinstance(extends, Mapping):
+            parent_path = path.parent / str(extends.get("file") or path.name)
+            parent = _inventory_compose(parent_path, seen | {key}, extends.get("service"))["services"].get(extends.get("service"))
+            if parent is None:
+                raise ValueError("missing extended service")
+            metadata = {**parent, **metadata, "labels": {**_inventory_labels(parent.get("labels")), **_inventory_labels(raw.get("labels"))}}
+        services[name] = {key: metadata.get(key) for key in ("container_name", "labels", "profiles")}
+    return {"name": document.get("name"), "services": services}
+
+
+def _inventory_docker_containers() -> list[dict[str, Any]]:
+    # Reuse the existing local socket. No remote endpoint supplied by a caller.
+    connection = _UnixSocketHTTPConnection("/var/run/docker.sock", timeout=5.0)
+    try:
+        connection.request("GET", "/containers/json?all=1")
+        response = connection.getresponse()
+        body = response.read(8 * 1024 * 1024 + 1)
+        if response.status != 200 or len(body) > 8 * 1024 * 1024:
+            raise ValueError("docker inventory unavailable")
+        rows = json.loads(body)
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ValueError("invalid docker inventory")
+        return rows
+    finally:
+        connection.close()
+
+
+def _container_inventory() -> dict[str, Any]:
+    result: dict[str, Any] = {"items": [], "checkedAt": _utc_now().isoformat(), "available": True, "errors": [], "sources": []}
+    try:
+        sources = json.loads(os.getenv("SERVICE_WATCHDOG_COMPOSE_INVENTORY", "[]"))
+        if not isinstance(sources, list) or not sources:
+            raise ValueError("sources not configured")
+    except Exception:
+        return {**result, "available": False, "errors": ["compose_sources_unavailable"]}
+    try:
+        containers = _inventory_docker_containers()
+        docker_available = True
+    except Exception:
+        containers, docker_available = [], False
+        result["errors"].append("docker_inventory_unavailable")
+    seen_ids: set[str] = set()
+    seen_expected: set[tuple[str | None, str]] = set()
+    for index, source in enumerate(sources):
+        source_status = {"group": source.get("group") if isinstance(source, Mapping) and source.get("group") in {"cloud", "algo_trading", "infrastructure"} else None, "available": False}
+        result["sources"].append(source_status)
+        try:
+            if not isinstance(source, Mapping) or not isinstance(source.get("path"), str):
+                raise ValueError("invalid source")
+            path = Path(source["path"])
+            document = _inventory_compose(path)
+            services = document["services"]
+            group = source.get("group")
+            if group not in {"cloud", "algo_trading", "infrastructure"}:
+                raise ValueError("invalid group")
+            project = _inventory_identifier(source.get("project") or document.get("name"))
+            if not project and docker_available:
+                declared_names = {row.get("container_name") for row in services.values() if _inventory_identifier(row.get("container_name"))}
+                projects = {_inventory_labels(row.get("Labels")).get("com.docker.compose.project") for row in containers
+                            if any(name.lstrip("/") in declared_names for name in row.get("Names", []) if isinstance(name, str))}
+                projects.discard(None)
+                if len(projects) == 1:
+                    project = _inventory_identifier(next(iter(projects)))
+            if project and docker_available:
+                # A fixed deployment name must not silently turn a renamed project
+                # into an apparently complete set of missing containers.
+                declared_names = {row.get("container_name") for row in services.values()
+                                  if _inventory_identifier(row.get("container_name"))}
+                observed_projects = {
+                    _inventory_labels(row.get("Labels")).get("com.docker.compose.project")
+                    for row in containers
+                    if any(name.lstrip("/") in declared_names for name in row.get("Names", [])
+                           if isinstance(name, str))
+                }
+                observed_projects.discard(None)
+                if observed_projects and project not in observed_projects:
+                    result["errors"].append(f"source_{index}_project_mismatch")
+                    project = None
+            if not project:
+                result["errors"].append(f"source_{index}_project_unknown")
+            source_status["available"] = bool(project and docker_available)
+            if not source_status["available"]:
+                source_status["error"] = "docker_inventory_unavailable" if not docker_available else "compose_project_unknown"
+            matched_services: set[str] = set()
+            for container in containers:
+                labels = _inventory_labels(container.get("Labels"))
+                service = _inventory_identifier(labels.get("com.docker.compose.service"))
+                if not project or labels.get("com.docker.compose.project") != project or not service:
+                    continue
+                config_paths = str(labels.get("com.docker.compose.project.config_files") or "").split(",")
+                source_matches = any(Path(value).parts[-2:] == path.parts[-2:] for value in config_paths if value)
+                if service not in services and not source_matches:
+                    continue
+                container_id = container.get("Id")
+                if not isinstance(container_id, str) or not re.fullmatch(r"[0-9a-f]{64}", container_id):
+                    continue
+                matched_services.add(service)
+                if container_id in seen_ids:
+                    continue
+                seen_ids.add(container_id)
+                metadata = services.get(service, {})
+                safe_labels = {**_inventory_labels(metadata.get("labels")), **labels}
+                item_group = safe_labels.get("ati.service.group", group)
+                if item_group not in {"cloud", "algo_trading", "infrastructure"}:
+                    item_group = group
+                names = container.get("Names") or []
+                name = next((_inventory_identifier(value.lstrip("/")) for value in names if isinstance(value, str) and _inventory_identifier(value.lstrip("/"))), container_id[:12])
+                state = container.get("State")
+                if state not in {"created", "running", "paused", "restarting", "removing", "exited", "dead"}:
+                    state = "unknown"
+                # Docker's list response contains health only inside Status.
+                status = container.get("Status")
+                health_match = re.search(r"\((healthy|unhealthy|health: starting)\)", status) if isinstance(status, str) else None
+                health = health_match.group(1).removeprefix("health: ") if health_match else None
+                result["items"].append({"id": container_id, "name": name, "composeProject": project,
+                    "composeService": service, "state": state, "health": health, "group": item_group,
+                    "serviceName": _inventory_identifier(safe_labels.get("ati.service.name")) or service,
+                    "defined": service in services})
+            for service, metadata in services.items():
+                identity = (project, service)
+                if service in matched_services or identity in seen_expected:
+                    continue
+                seen_expected.add(identity)
+                labels = _inventory_labels(metadata.get("labels"))
+                item_group = labels.get("ati.service.group", group)
+                profiles = metadata.get("profiles") or []
+                active_profiles = source.get("profiles") or []
+                profile_disabled = bool(profiles) and "*" not in active_profiles and not set(profiles).intersection(active_profiles)
+                result["items"].append({"id": None,
+                    "name": _inventory_identifier(metadata.get("container_name")) or service,
+                    "composeProject": project, "composeService": service,
+                    "state": ("profile_disabled" if profile_disabled else "not_created") if docker_available and project else "unknown", "health": None,
+                    "group": item_group if item_group in {"cloud", "algo_trading", "infrastructure"} else group,
+                    "serviceName": _inventory_identifier(labels.get("ati.service.name")) or service, "defined": True})
+        except Exception:
+            result["errors"].append(f"source_{index}_unavailable")
+            source_status["available"] = False
+            source_status["error"] = "compose_source_unavailable"
+    result["available"] = not result["errors"]
+    result["items"].sort(key=lambda row: (row["group"], row["composeProject"] or "", row["composeService"], row["name"]))
+    return result
 
 
 def _restart_service_via_docker(target: ServiceTarget, *, timeout: float) -> tuple[bool, str | None]:

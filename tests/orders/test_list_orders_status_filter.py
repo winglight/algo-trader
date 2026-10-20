@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
+from ati_shared_sdk.common.orders_api import OrderServiceClient
+from src.orders.models import OrderQuery, OrderRecord, OrderStatus
+from src.orders.routes import orders as orders_routes
+from src.server.routes import orders as proxy_routes
+
+
+class _CaptureRepository:
+    def __init__(self) -> None:
+        self.queries: list[OrderQuery] = []
+
+    async def list(self, query: OrderQuery) -> list[OrderRecord]:
+        self.queries.append(query)
+        return [OrderRecord(id=1, symbol="TEST", status=OrderStatus.FILLED)]
+
+    async def count(self, query: OrderQuery) -> int:
+        self.queries.append(query)
+        return 1
+
+
+@pytest.fixture
+def orders_app(monkeypatch):
+    repository = _CaptureRepository()
+    app = FastAPI()
+    app.include_router(orders_routes.router)
+
+    @app.get("/healthz")
+    def healthz():
+        return {"status": "ok"}
+
+    monkeypatch.setattr(orders_routes, "_get_repository", lambda _request: repository)
+    return app, repository
+
+
+@pytest.mark.parametrize("expected", list(OrderStatus))
+@pytest.mark.parametrize("spelling", ["canonical", "uppercase", "lowercase", "member_name"])
+def test_status_query_normalizes_known_order_states(orders_app, expected, spelling):
+    app, repository = orders_app
+    values = {
+        "canonical": expected.value,
+        "uppercase": expected.value.upper(),
+        "lowercase": expected.value.lower(),
+        "member_name": expected.name,
+    }
+    with TestClient(app) as client:
+        response = client.get("/orders", params={"status": values[spelling]})
+
+    assert response.status_code == 200, response.text
+    assert len(repository.queries) == 2
+    assert all(query.statuses == [expected] for query in repository.queries)
+    assert response.json()["items"][0]["status"] == "Filled"
+
+
+def test_status_query_combines_and_deduplicates_legacy_alias(orders_app):
+    app, repository = orders_app
+    with TestClient(app) as client:
+        response = client.get(
+            "/orders",
+            params=[
+                ("status", "FILLED"),
+                ("status", "Filled"),
+                ("status", "PENDING_SUBMIT"),
+                ("statuses", "filled"),
+                ("statuses", "API_CANCELLED"),
+            ],
+        )
+
+    assert response.status_code == 200, response.text
+    assert repository.queries[0].statuses == [
+        OrderStatus.FILLED,
+        OrderStatus.PENDING_SUBMIT,
+        OrderStatus.API_CANCELLED,
+    ]
+
+
+def test_omitted_status_preserves_unfiltered_query(orders_app):
+    app, repository = orders_app
+    with TestClient(app) as client:
+        response = client.get("/orders")
+    assert response.status_code == 200
+    assert repository.queries[0].statuses is None
+
+
+@pytest.mark.parametrize("value", ["not_a_status", "", "Filled,Submitted", "WORKING"])
+@pytest.mark.parametrize("parameter,expected_status", [("status", 422), ("statuses", 400)])
+def test_invalid_status_is_rejected_without_querying_repository(
+    orders_app, parameter, expected_status, value
+):
+    app, repository = orders_app
+    with TestClient(app) as client:
+        response = client.get("/orders", params=[("status", "Filled"), (parameter, value)])
+    assert response.status_code == expected_status
+    assert repository.queries == []
+
+
+def test_query_openapi_keeps_canonical_order_status_values(orders_app):
+    app, _ = orders_app
+    assert app.openapi()["components"]["schemas"]["OrderStatus"]["enum"] == [
+        member.value for member in OrderStatus
+    ]
+
+
+def test_shared_order_status_enum_remains_strict_outside_read_query():
+    with pytest.raises(ValueError):
+        OrderStatus("FILLED")
+
+
+def test_gateway_and_real_service_client_accept_uppercase_filter(orders_app, monkeypatch):
+    downstream, repository = orders_app
+    gateway = FastAPI()
+    gateway.include_router(proxy_routes.router)
+    now = datetime.now(timezone.utc)
+    gateway.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+        username="tester", roles=(), issued_at=now, expires_at=now + timedelta(minutes=5)
+    )
+    monkeypatch.setattr(proxy_routes, "require_service_license", lambda *_args, **_kwargs: None)
+
+    async def scenario():
+        service_client = OrderServiceClient(
+            "http://orders-test", transport=httpx.ASGITransport(app=downstream), retry_attempts=0
+        )
+        gateway.state.orders_client = service_client
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=gateway), base_url="http://gateway-test"
+            ) as client:
+                return await client.get("/orders", params={"status": "FILLED"})
+        finally:
+            await service_client.aclose()
+
+    response = asyncio.run(scenario())
+    assert response.status_code == 200, response.text
+    assert repository.queries[0].statuses == [OrderStatus.FILLED]
+    assert response.json()["items"][0]["status"] == "Filled"

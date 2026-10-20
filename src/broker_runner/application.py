@@ -235,6 +235,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     database_adapter_factory: DatabaseProfileAdapterFactory | None = None
     fund_collector: InactiveProfileFundCollector | None = None
     fund_collector_task: asyncio.Task[Any] | None = None
+    account_binding_lock = asyncio.Lock()
 
     def _active_adapter() -> Any:
         if adapter is None:
@@ -389,11 +390,50 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             },
         )
 
-    def _account_summary_with_adapter_identity(
+    async def _refresh_active_account_binding() -> None:
+        """Reload the verified binding at startup/rebind, never on every callback."""
+        if broker_account_profile_service is None:
+            return
+        async with account_binding_lock:
+            # A failed reload must leave an explicitly unverified identity.
+            app.state.active_account_binding = None
+            app.state.active_broker_account_id = ""
+            profile_id = str(getattr(app.state, "active_profile_id", "") or "")
+            try:
+                profile = await broker_account_profile_service.repository.get_profile(profile_id)
+                if profile is None or profile.adapter_type != _active_adapter().adapter_id:
+                    return
+                account_id = str(profile.current_broker_account_id or "")
+                account = (
+                    await broker_account_profile_service.repository.account_view(account_id)
+                    if account_id else None
+                )
+            except Exception as exc:  # noqa: BLE001 - identity metadata is auxiliary
+                LOGGER.warning(
+                    "Broker account binding lookup unavailable; retaining raw account data",
+                    extra={
+                        "event": "broker.account.identity_lookup_failed",
+                        "broker.error_type": type(exc).__name__,
+                    },
+                )
+                return
+            account_hash = str((account or {}).get("broker_account_ref_hash") or "")
+            if (
+                not account_hash
+                or str((account or {}).get("profile_id") or "") != profile.id
+                or str((account or {}).get("status") or "") != "verified"
+            ):
+                return
+            app.state.active_account_binding = (
+                profile_id, profile.adapter_type, account_id, account_hash
+            )
+            app.state.active_broker_account_id = account_id
+
+    async def _account_summary_with_adapter_identity(
         summary: list[Any], *, requested_account: str | None = None
     ) -> list[Any]:
         active = _active_adapter()
-        identity_tags = {"brokeradapterid", "brokerprofileid", "brokeraccountid"}
+        identity_tags = {"brokeradapterid", "brokerprofileid", "brokeraccountid", "brokeraccountidentityverified"}
         normalized = [
             item
             for item in summary
@@ -406,6 +446,36 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 if str(item.account or "").strip()
             }
         )
+        broker_account_id = ""
+        if broker_account_profile_service is not None:
+            binding = getattr(app.state, "active_account_binding", None)
+            if binding is None:
+                # Bootstrap can create the first binding after this process starts.
+                await _refresh_active_account_binding()
+                binding = getattr(app.state, "active_account_binding", None)
+            if binding is None:
+                identity_error = "BROKER_ACCOUNT_IDENTITY_UNVERIFIED"
+            else:
+                profile_id, adapter_type, logical_account_id, expected_hash = binding
+                matches_binding = (
+                    profile_id == str(getattr(app.state, "active_profile_id", "") or "")
+                    and adapter_type == active.adapter_id
+                    and len(account_ids) == 1
+                    and all(str(item.account or "").strip() for item in normalized)
+                    and broker_account_profile_service.cipher.account_ref_hash(
+                        adapter_type, account_ids[0]
+                    ) == expected_hash
+                )
+                broker_account_id = logical_account_id if matches_binding else ""
+                identity_error = "" if matches_binding else "BROKER_ACCOUNT_IDENTITY_MISMATCH"
+            if identity_error:
+                LOGGER.warning(
+                    "Broker logical account identity unavailable; retaining raw account data",
+                    extra={
+                        "event": "broker.account.identity_unverified",
+                        "broker.error_code": identity_error,
+                    },
+                )
         if not account_ids:
             account_ids = [str(requested_account or "")]
         normalized.extend(
@@ -418,9 +488,6 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             for account_id in account_ids
         )
         profile_id = str(getattr(app.state, "active_profile_id", "") or "")
-        broker_account_id = str(
-            getattr(app.state, "active_broker_account_id", "") or ""
-        )
         for account_id in account_ids:
             if profile_id:
                 normalized.append(
@@ -440,6 +507,14 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                         currency="",
                     )
                 )
+                normalized.append(
+                    AccountSummaryItem(
+                        account=account_id,
+                        tag="BrokerAccountIdentityVerified",
+                        value="true",
+                        currency="",
+                    )
+                )
         return normalized
 
     async def _handle_account_summary(summary: list[Any]) -> None:
@@ -455,15 +530,14 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             if accounts == {"okx-demo"}
             else None
         )
-        # Account-value callbacks arrive one field at a time.  Forward them to
-        # trading consumers before doing auxiliary database work; a slow or
-        # unavailable profile database must never delay position/risk state.
+        # Logical identity is optional metadata. Publish the actual account data
+        # even when its mapping is unavailable or refers to a different account.
+        account_summary = await _account_summary_with_adapter_identity(summary)
+        # Fund ledger persistence remains auxiliary and follows publication.
         await _publish(
             "account_summaries",
             {
-                "summary": dataclass_to_payload(
-                    _account_summary_with_adapter_identity(summary)
-                ),
+                "summary": dataclass_to_payload(account_summary),
                 **({"executionTargetId": target} if target else {}),
             },
         )
@@ -481,7 +555,6 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             except Exception as exc:  # noqa: BLE001 - publishing remains compatible
                 LOGGER.warning(
                     "Failed to persist active broker account fund snapshot",
-                    exc_info=True,
                     extra={
                         "event": "broker.account.snapshot_persist_failed",
                         "broker.error_code": getattr(exc, "code", "broker_account_snapshot_failed"),
@@ -680,6 +753,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             raise AdapterProfileError("broker_execution_mode_profile_unsupported", "Native adapter did not expose its persisted execution mode.")
         app.state.active_profile_id = active_profile_id
         app.state.active_broker_account_id = active_broker_account_id
+        await _refresh_active_account_binding()
         active_adapter = _active_adapter()
         if redis_manager is not None and settings.service_registry_enabled:
             registration = ServiceRegistrationConfig(
@@ -906,6 +980,8 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     from .options_references import configured_collector
     app.state.option_reference_collector = configured_collector(env_map)
     app.add_exception_handler(OptionDomainError, option_error_response)
+    app.state.active_account_binding = None
+    app.state.refresh_active_account_binding = _refresh_active_account_binding
     configure_redoc_docs(
         app,
         docs_url=settings.redoc_url,
@@ -918,6 +994,13 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     app.include_router(option_stream_router)
     app.include_router(option_underlying_router)
     app.include_router(broker_dispatch_router)
+
+    @app.exception_handler(BrokerAccountManagementError)
+    async def _account_identity_error_handler(_request: Request, exc: BrokerAccountManagementError):
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"code": exc.code, "message": str(exc)},
+        )
 
     @app.exception_handler(BrokerError)
     async def _broker_error_handler(_request: Request, exc: BrokerError):
@@ -1511,7 +1594,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     async def account_summary(account: str | None = None) -> list[dict[str, Any]]:
         active = _active_adapter()
         return dataclass_to_payload(
-            _account_summary_with_adapter_identity(
+            await _account_summary_with_adapter_identity(
                 list(await active.get_account_summary(account)),
                 requested_account=account,
             )

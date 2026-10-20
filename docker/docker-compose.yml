@@ -6,6 +6,8 @@ x-ati-shared-sdk-volume: &ati-shared-sdk-volume ../../ati-shared-sdk:/app/packag
 services:
   # Main backend service
   backend:
+    labels:
+      ati.service.name: api
     build:
       context: ..
       dockerfile: docker/Dockerfile
@@ -36,6 +38,8 @@ services:
 
   # Broker Runner service
   broker-runner-service:
+    labels:
+      ati.service.name: broker-runner
     build:
       context: ..
       dockerfile: docker/Dockerfile.broker_runner
@@ -66,6 +70,8 @@ services:
 
   # Account service
   account-service:
+    labels:
+      ati.service.name: account
     build:
       context: ..
       dockerfile: docker/Dockerfile.account
@@ -88,6 +94,8 @@ services:
 
   # Orders service
   orders-service:
+    labels:
+      ati.service.name: orders
     build:
       context: ..
       dockerfile: docker/Dockerfile.orders
@@ -110,6 +118,8 @@ services:
 
   # Market data service
   market-data-service:
+    labels:
+      ati.service.name: market-data
     build:
       context: ..
       dockerfile: docker/Dockerfile.market_data
@@ -138,6 +148,8 @@ services:
 
   # Risk service
   risk-service:
+    labels:
+      ati.service.name: risk
     build:
       context: ..
       dockerfile: docker/Dockerfile.risk
@@ -157,6 +169,8 @@ services:
 
   # Audit service
   audit-service:
+    labels:
+      ati.service.name: audit
     build:
       context: ..
       dockerfile: docker/Dockerfile.audit-service
@@ -176,6 +190,8 @@ services:
 
   # Strategy Spec service
   strategy-spec-service:
+    labels:
+      ati.service.name: strategy-spec
     build:
       context: ..
       dockerfile: docker/Dockerfile.strategy-spec-service
@@ -239,6 +255,8 @@ services:
   # Local Screeners service. This service is intentionally absent from the
   # public/ghcr compose topology until its public release gate is approved.
   screeners-service:
+    labels:
+      ati.service.name: screeners
     build:
       context: ..
       dockerfile: docker/Dockerfile.screeners
@@ -325,6 +343,8 @@ services:
 
   # Unified service health watchdog
   service-watchdog:
+    labels:
+      ati.service.name: audit-collector
     build:
       context: ..
       dockerfile: docker/Dockerfile
@@ -332,6 +352,10 @@ services:
     container_name: algo-trader-service-watchdog
     env_file:
       - path: ../config/service_watchdog.env
+    environment:
+      WATCHDOG_SERVICE_GROUP: algo_trading
+      WATCHDOG_SERVICE_REGISTRY_URL: http://service-watchdog:8110
+      SERVICE_WATCHDOG_COMPOSE_INVENTORY: '[{"path":"/app/docker/docker-compose.yml","group":"algo_trading"}]'
     command: ["python3", "tools/service_watchdog.py"]
     ports:
       - "8110:8110"
@@ -374,3 +398,4 @@ networks:
 volumes:
   redis-data:
   frontend-node-modules:
+

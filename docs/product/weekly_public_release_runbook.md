@@ -50,11 +50,20 @@ bash algo-trader/scripts/deploy/weekly_public_release.sh --install-cron
 其他服务的新依赖，也不得通过复制其他服务目录补齐镜像依赖。
 
 构建后进入独立的 `image_validation` 阶段，验证全部九个公开 Python 应用
-镜像的入口导入，通过后才执行安装更新。源码布局回归检查可运行：
+镜像的入口导入，以及复用 backend 镜像的 watchdog 入口，通过后才执行安装更新。
+源码布局回归检查可运行：
 
 ```bash
 python -m pytest tests/test_service_import_boundaries.py
 ```
+
+2026-10-18 的 `0.1.55` 发布在 `runtime_validation` 失败：backend 镜像遗漏
+`tools/studio_worker_desired.py`，watchdog 启动报 `ModuleNotFoundError` 并反复
+重启。修复补齐 Dockerfile COPY，并将 watchdog 导入加入镜像校验；源码布局
+回归还会仅使用打包文件执行 watchdog `--help`。修复源码后需要重新构建镜像，
+只重启原来的缺文件镜像不能恢复。运行校验失败时，状态文件 `reason` 现在保留
+失败容器、状态及探测地址（镜像/版本检查失败则保留对应详情）；完整堆栈仍查看
+`log_file`，不再只有外层 `return 1`。
 
 若 `--status` 只显示 `build_images` 和构建脚本退出码，先查看其 `log_file`
 的末尾；该阶段也包含构建前预检，失败不代表 Docker 已开始构建。
