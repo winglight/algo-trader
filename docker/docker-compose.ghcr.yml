@@ -1,5 +1,7 @@
 services:
   backend:
+    labels:
+      ati.service.name: api
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/backend:latest
     container_name: algo-trader-backend
     ports:
@@ -19,6 +21,8 @@ services:
         ipv4_address: 172.21.0.40
 
   account-service:
+    labels:
+      ati.service.name: account
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/account-service:latest
     container_name: algo-trader-account
     ports:
@@ -38,6 +42,8 @@ services:
         ipv4_address: 172.21.0.41
 
   orders-service:
+    labels:
+      ati.service.name: orders
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/orders-service:latest
     container_name: algo-trader-orders
     ports:
@@ -57,6 +63,8 @@ services:
         ipv4_address: 172.21.0.42
 
   market-data-service:
+    labels:
+      ati.service.name: market-data
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/market-data-service:latest
     container_name: algo-trader-market-data
     ports:
@@ -76,6 +84,8 @@ services:
         ipv4_address: 172.21.0.43
 
   risk-service:
+    labels:
+      ati.service.name: risk
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/risk-service:latest
     container_name: algo-trader-risk
     ports:
@@ -95,6 +105,8 @@ services:
         ipv4_address: 172.21.0.44
 
   audit-service:
+    labels:
+      ati.service.name: audit
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/audit-service:latest
     container_name: algo-trader-audit
     ports:
@@ -115,6 +127,8 @@ services:
         ipv4_address: 172.21.0.46
 
   strategy-spec-service:
+    labels:
+      ati.service.name: strategy-spec
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/strategy-spec-service:latest
     container_name: algo-trader-strategy-spec
     ports:
@@ -137,16 +151,26 @@ services:
         ipv4_address: 172.21.0.50
 
   service-watchdog:
+    labels:
+      ati.service.name: audit-collector
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/backend:latest
     container_name: algo-trader-service-watchdog
     env_file:
       - path: ../config/service_watchdog_ghcr.env.example
       - path: ../config/service_watchdog_ghcr.env
         required: false
+    environment:
+      SERVICE_WATCHDOG_COMPOSE_INVENTORY: '[{"path":"/inventory/docker/docker-compose.ghcr.yml","group":"algo_trading"}]'
     command: ["python3", "tools/service_watchdog.py"]
     ports:
       - "8110:8110"
     volumes:
+      - type: bind
+        source: ./docker-compose.ghcr.yml
+        target: /inventory/docker/docker-compose.ghcr.yml
+        read_only: true
+        bind:
+          create_host_path: false
       - ../.env:/app/.env:ro
       - ../data:/app/data
       - ../logs:/app/logs
@@ -196,4 +220,5 @@ networks:
       driver: default
       config:
         - subnet: 172.21.0.0/16
+
 
