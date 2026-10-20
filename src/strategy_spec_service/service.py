@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ati_shared_sdk.common.performance_attribution import allocate_order, decode_json
+from ati_shared_sdk.common.execution_feedback import has_execution_feedback
 
 import asyncio
 import contextlib
@@ -802,6 +803,8 @@ class StrategySpecService:
                 continue
             deployment_id = int(deployment["deployment_id"])
             try:
+                bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
+                self._require_trading_execution_capabilities(bundle)
                 if str(deployment.get("status") or "").strip().lower() == "starting":
                     updated = await self.repository.update_deployment_status(
                         deployment_id,
@@ -3305,6 +3308,7 @@ class StrategySpecService:
             if self._broker_switch_gate_reader is not None:
                 await self._broker_switch_gate_reader.ensure_side_effect_allowed()
             bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
+            self._require_trading_execution_capabilities(bundle)
             await self._require_agent_provider_ready(bundle, deployment)
             await self._validate_ml_runtime_readiness(bundle, deployment)
             await self._validate_deployment_broker_capability(deployment)
@@ -3428,6 +3432,9 @@ class StrategySpecService:
         mark_stage("load_deployment")
         if deployment is None:
             return
+        bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
+        self._require_trading_execution_capabilities(bundle)
+        mark_stage("admit_capabilities")
         deployment = await self._ensure_runtime_projection(deployment)
         mark_stage("ensure_projection")
         has_subscription_bindings = bool(list(deployment.get("subscription_bindings") or []))
@@ -3449,7 +3456,10 @@ class StrategySpecService:
                 },
             )
         mark_stage("ensure_subscriptions")
+        # Projection may select a different installed version. Retain the
+        # authoritative post-projection load and validate that bundle too.
         bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
+        self._require_trading_execution_capabilities(bundle)
         mark_stage("load_bundle")
         pending_triggers = await self._resolve_pending_bar_triggers(
             deployment=deployment,
@@ -6446,11 +6456,22 @@ class StrategySpecService:
             minimum_seconds = 120 * 86400
         return timedelta(seconds=max(base_seconds * multiplier, minimum_seconds))
 
+    @staticmethod
+    def _require_trading_execution_capabilities(value: Any) -> None:
+        # Schema support is not a durable fill/checkpoint adapter. This must
+        # also guard already-stored packages and direct service invocations.
+        if has_execution_feedback(value):
+            raise ValueError(
+                "execution_feedback_trading_unsupported: source.execution_feedback "
+                "requires a durable applied-fill adapter; native stateful research only"
+            )
+
     def _build_workflow_definition(
         self,
         bundle: StrategyPackageBundle,
         deployment: dict[str, Any],
     ) -> StrategyStudioWorkflowDefinition:
+        self._require_trading_execution_capabilities(bundle)
         normalized_spec = bundle.normalized_spec
         resolved_symbol = self._resolve_deployment_symbol(bundle, deployment.get("symbol_override"))
         targets = [
@@ -9872,6 +9893,14 @@ class StrategySpecService:
     ) -> StrategySpecImportResponse:
         bundle = request.bundle
         issues: list[StrategySpecImportIssue] = []
+        try:
+            self._require_trading_execution_capabilities(bundle)
+        except ValueError as exc:
+            issues.append(StrategySpecImportIssue(
+                severity="error",
+                path="bundle.normalizedSpec.stageGraphSpec",
+                message=str(exc),
+            ))
 
         computed_hash = compute_strategy_spec_hash(bundle.normalized_spec)
         release_hash = bundle.release_metadata.spec_hash
@@ -10503,6 +10532,7 @@ class StrategySpecService:
         if version is None or int(version["package_id"]) != request.package_id:
             raise ValueError("version does not belong to package")
         bundle = await self._get_version_bundle_or_raise(request.version_id)
+        self._require_trading_execution_capabilities(bundle)
         is_ml_package = (
             str(bundle.manifest.package_type or "").strip().upper()
             == "ML_STRATEGY_PACKAGE"
@@ -11037,6 +11067,7 @@ class StrategySpecService:
         # User overrides belong to the deployment, not the installed version.
         # Preserve them when switching to the replacement Studio version.
         bundle = await self._get_version_bundle_or_raise(version_id)
+        self._require_trading_execution_capabilities(bundle)
         ml_runtime = self._require_verified_ml_runtime_spec(bundle) if is_ml_package else None
         if ml_runtime is not None:
             runtime_override = self._ml_runtime_override(ml_runtime)
@@ -12379,6 +12410,8 @@ class StrategySpecService:
             and not _one_shot_internal
         ):
             raise ValueError("one_shot_waiting_for_symbol")
+        bundle = await self._get_version_bundle_or_raise(int(row["version_id"]))
+        self._require_trading_execution_capabilities(bundle)
         was_running = str(row["status"]) == "running"
         if not was_running:
             row = await self.repository.update_deployment_status(deployment_id, status="running")
@@ -15873,6 +15906,7 @@ class StrategySpecService:
         self,
         request: StrategySpecCreateFromSpecRequest,
     ) -> StrategyPackageBundle:
+        self._require_trading_execution_capabilities(request.normalized_spec)
         spec = request.normalized_spec.model_copy(deep=True)
         spec.metadata.name = request.name.strip() or spec.metadata.name
         spec.metadata.tags = [str(item).strip() for item in request.tags if str(item).strip()]
