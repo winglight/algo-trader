@@ -192,8 +192,25 @@ class GlobalRiskCache:
         if isinstance(raw_scope, bytes):
             raw_scope = raw_scope.decode("utf-8", errors="ignore")
         scope = str(raw_scope or "").strip()
-        if not scope:
-            scope = f"account:{normalized}"
+        legacy_scope = f"account:{normalized}"
+        if not scope or scope == legacy_scope:
+            # A missing/pre-v2 routing index must not make a current-account
+            # clear operate on an empty legacy key. Use only an active scope
+            # whose stored routing metadata explicitly names this same account.
+            # Readiness flags are not prerequisites, and no state is migrated.
+            active = await client.get(_KEY_ACTIVE_SCOPE)
+            if isinstance(active, bytes):
+                active = active.decode("utf-8", errors="ignore")
+            active = str(active or "").strip()
+            try:
+                metadata = json.loads(await client.get(f"{_KEY_SCOPE_IDENTITY_PREFIX}{active}") or "{}") if active else {}
+            except (TypeError, ValueError):
+                metadata = {}
+            if (isinstance(metadata, Mapping)
+                    and (metadata.get("routing_broker_account_id") or metadata.get("broker_account_id")) == normalized):
+                scope = active
+            else:
+                scope = legacy_scope
         self._scope = scope
         return scope
 
