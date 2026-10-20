@@ -404,7 +404,6 @@ async def test_unverified_legacy_target_can_be_cleared_without_identity_business
 
     m = Manager()
     m.client.values["risk:global:halt:daily_active:account:unknown"] = "1"
-    before = dict(m.client.values)
     app = FastAPI()
     app.state.redis_manager = m
     app.include_router(router)
