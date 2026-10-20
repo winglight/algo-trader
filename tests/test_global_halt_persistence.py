@@ -20,8 +20,11 @@ class _FakeRedisClient:
         self.store: dict[str, Any] = {}
         self.expire_calls: list[tuple[str, int]] = []
 
-    async def set(self, key: str, value: Any) -> None:
+    async def set(self, key: str, value: Any, *, nx: bool = False) -> bool:
+        if nx and key in self.store:
+            return False
         self.store[key] = value
+        return True
 
     async def get(self, key: str) -> Any:
         return self.store.get(key)
