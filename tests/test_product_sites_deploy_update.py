@@ -197,6 +197,7 @@ submodule_state() { :; }
 install_runtime_log_prune_task() { :; }
 verify_all_submodules() { :; }
 strategy_studio_dependency_fingerprint() { printf unchanged; }
+frontend_dependency_images_changed() { return 1; }
 deploy_cloud() { echo CORE_RESTART >> "$DOCKER_CALLS"; }
 main "$@"
 '''
@@ -218,3 +219,4 @@ main "$@"
     assert result.returncode == 0, result.stdout + result.stderr
     assert "build" not in docker_calls(deployment)
     assert "No product website change" in result.stdout + result.stderr
+

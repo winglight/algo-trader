@@ -15,6 +15,8 @@ LOG_DIR="${DEPLOY_LOG_DIR:-$HOME/deploy-logs}"
 LOCK_FILE="${DEPLOY_LOCK_FILE:-$HOME/.deploy_update.lock}"
 SDK_IMAGE_REVISION_FILE="${SDK_IMAGE_REVISION_FILE:-$HOME/.local/state/ati-cloud-deploy/shared-sdk-image-revision}"
 STRATEGY_STUDIO_IMAGE_FINGERPRINT_FILE="${STRATEGY_STUDIO_IMAGE_FINGERPRINT_FILE:-$HOME/.local/state/ati-cloud-deploy/strategy-studio-image-fingerprint}"
+declare -A FRONTEND_IMAGE_PENDING=()
+FRONTEND_IMAGE_STATE_DIR="${FRONTEND_IMAGE_STATE_DIR:-$HOME/.local/state/ati-cloud-deploy/frontend-images}"
 PRODUCT_SITES_REVISION_FILE="${PRODUCT_SITES_REVISION_FILE:-$HOME/.local/state/ati-cloud-deploy/product-sites-revisions}"
 PRODUCT_SITE_NAMES=(broyustudio edge-under-test setup-atlas)
 PRODUCT_FRONTEND_SERVICES=(cloud-broyustudio-site cloud-edge-site cloud-setup-site)
@@ -588,6 +590,70 @@ verify_strategy_studio_image_definitions() {
   fi
 }
 
+frontend_dependency_fingerprint() {
+  local target="$1" frontend_dir image relative_path file_digest
+  case "$target" in
+    cloud-frontend)
+      frontend_dir=frontend
+      image="${CLOUD_FRONTEND_BUILD_BASE_IMAGE:-ghcr.io/winglight/algo-trader/ati-cloud-frontend-build-base:latest}" ;;
+    cloud-frontend-studio)
+      frontend_dir=frontend-studio
+      image="${CLOUD_FRONTEND_STUDIO_BUILD_BASE_IMAGE:-ghcr.io/winglight/algo-trader/ati-cloud-frontend-studio-build-base:latest}" ;;
+    *) die "Unknown frontend dependency target: $target" ;;
+  esac
+  {
+    printf 'target=%s\nimage=%s\nnode=%s\nplatforms=%s\n' "$target" "$image" "${NODE_BASE_IMAGE:-node:20-slim}" "${PLATFORMS:-linux/amd64,linux/arm64}"
+    for relative_path in "$frontend_dir/package.json" "$frontend_dir/package-lock.json" \
+        docker/Dockerfile.frontend-build-base scripts/build_frontend_bases.sh; do
+      [[ -f "$CLOUD_DIR/$relative_path" ]] || die "Frontend dependency input is missing: $relative_path"
+      file_digest="$(sha256sum "$CLOUD_DIR/$relative_path" | awk '{print $1}')"
+      printf '%s=%s\n' "$relative_path" "$file_digest"
+    done
+  } | sha256sum | awk '{print $1}'
+}
+
+frontend_dependency_images_changed() {
+  local target current previous
+  for target in cloud-frontend cloud-frontend-studio; do
+    current="$(frontend_dependency_fingerprint "$target")" || die "Unable to fingerprint $target dependencies"
+    previous=""
+    [[ ! -f "$FRONTEND_IMAGE_STATE_DIR/$target" ]] || previous="$(cat "$FRONTEND_IMAGE_STATE_DIR/$target")"
+    if [[ "$current" != "$previous" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+refresh_frontend_dependency_images() {
+  local target current previous
+  for target in cloud-frontend cloud-frontend-studio; do
+    current="$(frontend_dependency_fingerprint "$target")" || die "Unable to fingerprint $target dependencies"
+    FRONTEND_IMAGE_PENDING["$target"]="$current"
+    previous=""
+    [[ ! -f "$FRONTEND_IMAGE_STATE_DIR/$target" ]] || previous="$(cat "$FRONTEND_IMAGE_STATE_DIR/$target")"
+    if [[ "$current" != "$previous" ]]; then
+      log "Frontend dependency inputs changed: $target (${current:0:12}); rebuilding dependency base before service images"
+      run bash "$CLOUD_DIR/scripts/build_frontend_bases.sh" --target "$target" --push || return 1
+    else
+      log "Frontend dependency inputs unchanged: $target; base rebuild skipped"
+    fi
+  done
+}
+
+record_frontend_dependency_images() {
+  local target current temp
+  [[ "$DRY_RUN" -eq 0 ]] || return 0
+  mkdir -p "$FRONTEND_IMAGE_STATE_DIR"
+  for target in cloud-frontend cloud-frontend-studio; do
+    current="${FRONTEND_IMAGE_PENDING[$target]:-}"
+    [[ -n "$current" ]] || die "No verified frontend dependency fingerprint for $target"
+    temp="$(mktemp "$FRONTEND_IMAGE_STATE_DIR/.fingerprint.XXXXXX")"
+    printf '%s\n' "$current" >"$temp"
+    mv "$temp" "$FRONTEND_IMAGE_STATE_DIR/$target"
+  done
+}
+
 strategy_studio_dependency_fingerprint() {
   local sdk_revision="$1"
   local relative_path path file_digest
@@ -692,6 +758,7 @@ deploy_cloud() {
   # Nginx production stages; the post-deploy checks below reject Vite dev HTML.
   verify_frontend_build_definitions
   verify_strategy_studio_image_definitions
+  refresh_frontend_dependency_images
   if [[ "$strategy_studio_image_changed" -eq 1 ]]; then
     refresh_strategy_studio_dependency_images \
       "$sdk_changed" "$sdk_revision" "$strategy_studio_image_fingerprint"
@@ -721,6 +788,7 @@ deploy_cloud() {
   verify_production_frontend "Cloud Platform frontend" "http://127.0.0.1:5273/"
   verify_production_frontend "Strategy Studio frontend" "http://127.0.0.1:5274/"
   verify_production_frontend "BroYu Studio official website" "http://127.0.0.1:5272/"
+  record_frontend_dependency_images
   if [[ "$sdk_changed" -eq 1 && "$DRY_RUN" -eq 0 ]]; then
     record_strategy_studio_sdk_image_revision "$sdk_revision"
   fi
@@ -1003,6 +1071,9 @@ main() {
     changed=1
     log "Strategy Studio dependency image fingerprint changed: ${strategy_studio_image_fingerprint:-unrecorded} -> ${strategy_studio_image_fingerprint_after:0:12}"
   fi
+  if frontend_dependency_images_changed; then
+    changed=1
+  fi
   if [[ "$ib_before" != "$ib_after" ]]; then
     log "public IB repository changed; cloud deployment remains unaffected"
   fi
@@ -1025,3 +1096,4 @@ main() {
 }
 
 main "$@"
+
