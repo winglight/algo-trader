@@ -1159,6 +1159,9 @@ class EventCollector:
                     return None
 
             def do_GET(self) -> None:  # noqa: N802
+                if self.path == "/watchdog/containers":
+                    self._send_json(200, _container_inventory())
+                    return
                 if self.path == COLLECTOR_HEALTH_PATH:
                     self._send_json(
                         200,
@@ -3094,6 +3097,177 @@ class _UnixSocketHTTPConnection(http_client.HTTPConnection):
         self.sock.connect(self._socket_path)
 
 
+def _inventory_identifier(value: Any) -> str | None:
+    return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,255}", value) else None
+
+
+def _inventory_labels(value: Any) -> dict[str, str]:
+    if isinstance(value, list):
+        value = dict(item.split("=", 1) for item in value if isinstance(item, str) and "=" in item)
+    return dict(value) if isinstance(value, Mapping) else {}
+
+
+def _inventory_compose(path: Path, seen: frozenset[tuple[str, str]] = frozenset(), only_service: str | None = None) -> dict[str, Any]:
+    # Parse metadata only. Never invoke compose config (which resolves env files),
+    # inspect containers, or return environment, commands, mounts or raw labels.
+    import yaml
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(document, Mapping) or not isinstance(document.get("services"), Mapping):
+        raise ValueError("invalid compose services")
+    services: dict[str, Any] = {}
+    for name, raw in document["services"].items():
+        if only_service is not None and name != only_service:
+            continue
+        if not _inventory_identifier(name) or not isinstance(raw, Mapping):
+            raise ValueError("invalid compose service")
+        key = (str(path.resolve()), name)
+        if key in seen:
+            raise ValueError("cyclic compose extends")
+        metadata = dict(raw)
+        extends = raw.get("extends")
+        if isinstance(extends, Mapping):
+            parent_path = path.parent / str(extends.get("file") or path.name)
+            parent = _inventory_compose(parent_path, seen | {key}, extends.get("service"))["services"].get(extends.get("service"))
+            if parent is None:
+                raise ValueError("missing extended service")
+            metadata = {**parent, **metadata, "labels": {**_inventory_labels(parent.get("labels")), **_inventory_labels(raw.get("labels"))}}
+        services[name] = {key: metadata.get(key) for key in ("container_name", "labels", "profiles")}
+    return {"name": document.get("name"), "services": services}
+
+
+def _inventory_docker_containers() -> list[dict[str, Any]]:
+    # Reuse the existing local socket. No remote endpoint supplied by a caller.
+    connection = _UnixSocketHTTPConnection("/var/run/docker.sock", timeout=5.0)
+    try:
+        connection.request("GET", "/containers/json?all=1")
+        response = connection.getresponse()
+        body = response.read(8 * 1024 * 1024 + 1)
+        if response.status != 200 or len(body) > 8 * 1024 * 1024:
+            raise ValueError("docker inventory unavailable")
+        rows = json.loads(body)
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ValueError("invalid docker inventory")
+        return rows
+    finally:
+        connection.close()
+
+
+def _container_inventory() -> dict[str, Any]:
+    result: dict[str, Any] = {"items": [], "checkedAt": _utc_now().isoformat(), "available": True, "errors": [], "sources": []}
+    try:
+        sources = json.loads(os.getenv("SERVICE_WATCHDOG_COMPOSE_INVENTORY", "[]"))
+        if not isinstance(sources, list) or not sources:
+            raise ValueError("sources not configured")
+    except Exception:
+        return {**result, "available": False, "errors": ["compose_sources_unavailable"]}
+    try:
+        containers = _inventory_docker_containers()
+        docker_available = True
+    except Exception:
+        containers, docker_available = [], False
+        result["errors"].append("docker_inventory_unavailable")
+    seen_ids: set[str] = set()
+    seen_expected: set[tuple[str | None, str]] = set()
+    for index, source in enumerate(sources):
+        source_status = {"group": source.get("group") if isinstance(source, Mapping) and source.get("group") in {"cloud", "algo_trading", "infrastructure"} else None, "available": False}
+        result["sources"].append(source_status)
+        try:
+            if not isinstance(source, Mapping) or not isinstance(source.get("path"), str):
+                raise ValueError("invalid source")
+            path = Path(source["path"])
+            document = _inventory_compose(path)
+            services = document["services"]
+            group = source.get("group")
+            if group not in {"cloud", "algo_trading", "infrastructure"}:
+                raise ValueError("invalid group")
+            project = _inventory_identifier(source.get("project") or document.get("name"))
+            if not project and docker_available:
+                declared_names = {row.get("container_name") for row in services.values() if _inventory_identifier(row.get("container_name"))}
+                projects = {_inventory_labels(row.get("Labels")).get("com.docker.compose.project") for row in containers
+                            if any(name.lstrip("/") in declared_names for name in row.get("Names", []) if isinstance(name, str))}
+                projects.discard(None)
+                if len(projects) == 1:
+                    project = _inventory_identifier(next(iter(projects)))
+            if project and docker_available:
+                # A fixed deployment name must not silently turn a renamed project
+                # into an apparently complete set of missing containers.
+                declared_names = {row.get("container_name") for row in services.values()
+                                  if _inventory_identifier(row.get("container_name"))}
+                observed_projects = {
+                    _inventory_labels(row.get("Labels")).get("com.docker.compose.project")
+                    for row in containers
+                    if any(name.lstrip("/") in declared_names for name in row.get("Names", [])
+                           if isinstance(name, str))
+                }
+                observed_projects.discard(None)
+                if observed_projects and project not in observed_projects:
+                    result["errors"].append(f"source_{index}_project_mismatch")
+                    project = None
+            if not project:
+                result["errors"].append(f"source_{index}_project_unknown")
+            source_status["available"] = bool(project and docker_available)
+            if not source_status["available"]:
+                source_status["error"] = "docker_inventory_unavailable" if not docker_available else "compose_project_unknown"
+            matched_services: set[str] = set()
+            for container in containers:
+                labels = _inventory_labels(container.get("Labels"))
+                service = _inventory_identifier(labels.get("com.docker.compose.service"))
+                if not project or labels.get("com.docker.compose.project") != project or not service:
+                    continue
+                config_paths = str(labels.get("com.docker.compose.project.config_files") or "").split(",")
+                source_matches = any(Path(value).parts[-2:] == path.parts[-2:] for value in config_paths if value)
+                if service not in services and not source_matches:
+                    continue
+                container_id = container.get("Id")
+                if not isinstance(container_id, str) or not re.fullmatch(r"[0-9a-f]{64}", container_id):
+                    continue
+                matched_services.add(service)
+                if container_id in seen_ids:
+                    continue
+                seen_ids.add(container_id)
+                metadata = services.get(service, {})
+                safe_labels = {**_inventory_labels(metadata.get("labels")), **labels}
+                item_group = safe_labels.get("ati.service.group", group)
+                if item_group not in {"cloud", "algo_trading", "infrastructure"}:
+                    item_group = group
+                names = container.get("Names") or []
+                name = next((_inventory_identifier(value.lstrip("/")) for value in names if isinstance(value, str) and _inventory_identifier(value.lstrip("/"))), container_id[:12])
+                state = container.get("State")
+                if state not in {"created", "running", "paused", "restarting", "removing", "exited", "dead"}:
+                    state = "unknown"
+                # Docker's list response contains health only inside Status.
+                status = container.get("Status")
+                health_match = re.search(r"\((healthy|unhealthy|health: starting)\)", status) if isinstance(status, str) else None
+                health = health_match.group(1).removeprefix("health: ") if health_match else None
+                result["items"].append({"id": container_id, "name": name, "composeProject": project,
+                    "composeService": service, "state": state, "health": health, "group": item_group,
+                    "serviceName": _inventory_identifier(safe_labels.get("ati.service.name")) or service,
+                    "defined": service in services})
+            for service, metadata in services.items():
+                identity = (project, service)
+                if service in matched_services or identity in seen_expected:
+                    continue
+                seen_expected.add(identity)
+                labels = _inventory_labels(metadata.get("labels"))
+                item_group = labels.get("ati.service.group", group)
+                profiles = metadata.get("profiles") or []
+                active_profiles = source.get("profiles") or []
+                profile_disabled = bool(profiles) and "*" not in active_profiles and not set(profiles).intersection(active_profiles)
+                result["items"].append({"id": None,
+                    "name": _inventory_identifier(metadata.get("container_name")) or service,
+                    "composeProject": project, "composeService": service,
+                    "state": ("profile_disabled" if profile_disabled else "not_created") if docker_available and project else "unknown", "health": None,
+                    "group": item_group if item_group in {"cloud", "algo_trading", "infrastructure"} else group,
+                    "serviceName": _inventory_identifier(labels.get("ati.service.name")) or service, "defined": True})
+        except Exception:
+            result["errors"].append(f"source_{index}_unavailable")
+            source_status["available"] = False
+            source_status["error"] = "compose_source_unavailable"
+    result["available"] = not result["errors"]
+    result["items"].sort(key=lambda row: (row["group"], row["composeProject"] or "", row["composeService"], row["name"]))
+    return result
+
+
 def _restart_service_via_docker(target: ServiceTarget, *, timeout: float) -> tuple[bool, str | None]:
     container_id = (target.docker_container or "").strip()
     if not container_id:
@@ -4175,6 +4349,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
 
 
 
