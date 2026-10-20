@@ -938,6 +938,33 @@ async def clear_global_halt(
         raise _handle_response_error(exc) from exc
 
 
+@router.post(
+    "/global-halt/acknowledge-legacy",
+    response_model=GlobalRiskHaltClearResponse,
+    summary="Acknowledge only an unverified legacy halt for the diagnosed account",
+)
+async def acknowledge_legacy_global_halt(
+    request: Request,
+    broker_account_id: str,
+    acknowledge_legacy_identity_unverified: bool = False,
+    expected_scope_hash: str | None = None,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> GlobalRiskHaltClearResponse:
+    client = _get_risk_client(request)
+    account_id = await _require_broker_account(request, broker_account_id)
+    if not acknowledge_legacy_identity_unverified or not expected_scope_hash:
+        raise HTTPException(status_code=409, detail="Explicit legacy acknowledgement and diagnosed scope are required")
+    try:
+        return await client.acknowledge_legacy_global_halt(
+            account_id, expected_scope_hash=expected_scope_hash,
+            acknowledge_legacy_identity_unverified=True,
+        )
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
 @router.get(
     "/global-halt/diagnostics",
     response_model=GlobalRiskHaltDiagnosticsResponse,

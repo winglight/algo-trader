@@ -15,6 +15,7 @@ import math
 from typing import Any, Mapping
 
 from ati_shared_sdk.common.history_requirements import HistoryRequirement
+from ati_shared_sdk.common.execution_feedback import has_execution_feedback
 from ati_shared_sdk.common.workflow_runtime.schemas import StrategyStudioWorkflowDefinition
 from ati_shared_sdk.common.strategy_v3_runtime import normalize_persisted_strategy_v3_risk_overlay
 from .combination_history import CachedReportHistoryProvider
@@ -42,6 +43,8 @@ class LocalCombinationReplayEngine:
         self.clock = clock
 
     def _workflow(self, bundle, symbol=None):
+        if has_execution_feedback(bundle):
+            raise ReportInputsUnavailable('REPORT_EXECUTION_FEEDBACK_UNSUPPORTED')
         spec = bundle.normalized_spec
         subscriptions = spec.data_subscription_spec.subscriptions
         if (not subscriptions or any(item.stream != 'bars' for item in subscriptions)
