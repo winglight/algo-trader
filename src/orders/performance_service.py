@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from src.orders.account_identity import verified_account_from_summary
 from ati_shared_sdk.common.accounting.performance import (
     PerformanceLedger,
     VERSION,
@@ -22,9 +26,40 @@ class PerformanceScopeError(ValueError):
     pass
 
 
+@dataclass(frozen=True)
+class CurrentPerformanceAccountScope:
+    adapter_id: str
+    profile_id: str
+    broker_account_id: str
+    account: str = field(repr=False)
+
+
 class PerformanceService:
     def __init__(self, repository: Any) -> None:
         self.repository = repository
+
+    async def current_account_ledger(self) -> PerformanceLedger:
+        """Pin current card totals to a verified account, not all historical accounts."""
+        provider = getattr(self.repository, "performance_account_scope_provider", None)
+        if provider is None:
+            # Standalone repositories retain the strict, single-account contract.
+            # The running Orders service always installs the verified provider.
+            return await self.ledger()
+
+        async def read_scope():
+            try:
+                return await asyncio.wait_for(provider(), timeout=MANIFEST_TIMEOUT_SECONDS)
+            except PerformanceScopeError:
+                raise
+            except Exception:
+                # Broker failures may include account data; expose only a stable code.
+                raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE") from None
+
+        before = await read_scope()
+        ledger = await self.ledger(adapter_id=before.adapter_id, account=before.account)
+        if before != await read_scope():
+            raise PerformanceScopeError("ACCOUNT_SCOPE_CHANGED")
+        return ledger
 
     async def ledger(
         self,
@@ -202,5 +237,53 @@ def active_manifest_provider(client_factory):
             return await client.get_manifest()
         finally:
             await client.close()
+
+    return read
+
+
+def active_account_scope_provider(client_factory):
+    """Read the Broker Runner's proven current binding without connecting or trading."""
+    async def read():
+        if client_factory is None:
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE")
+        client = client_factory()
+        try:
+            rows = await client.get_account_summary(None)
+        finally:
+            await client.close()
+
+        def value(row, key):
+            raw = row.get(key) if isinstance(row, Mapping) else getattr(row, key, None)
+            return str(raw or "").strip()
+
+        def single(values):
+            unique = set(values)
+            if len(unique) != 1 or "" in unique:
+                raise ValueError("account identity not verified")
+            return next(iter(unique))
+
+        try:
+            if not isinstance(rows, Sequence) or isinstance(rows, (str, bytes)):
+                raise ValueError("account identity not verified")
+            account = single(value(row, "account") for row in rows)
+            identity = {
+                tag: single(value(row, "value") for row in rows if value(row, "tag") == tag)
+                for tag in ("BrokerAdapterId", "BrokerProfileId", "BrokerAccountId")
+            }
+            adapter = identity["BrokerAdapterId"].lower()
+            account = verified_account_from_summary(
+                rows,
+                adapter_id=adapter,
+                broker_account_id=identity["BrokerAccountId"],
+                account_fingerprint=hashlib.sha256(account.encode("utf-8")).hexdigest(),
+            )
+        except (TypeError, ValueError):
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED") from None
+        return CurrentPerformanceAccountScope(
+            adapter_id=adapter,
+            profile_id=identity["BrokerProfileId"],
+            broker_account_id=identity["BrokerAccountId"],
+            account=account,
+        )
 
     return read
