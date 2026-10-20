@@ -16,8 +16,7 @@ from ati_shared_sdk.redis_client.manager import RedisClientManager
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from ati_shared_sdk.common.orders_api import OrderServiceClient
 from ati_shared_sdk.common.account_risk_scope import (
-    build_account_risk_scope, parse_account_risk_scope, account_risk_admission_ready,
-    parse_account_risk_halt,
+    build_account_risk_scope, parse_account_risk_scope,
 )
 from ati_shared_sdk.common.notification_localization import build_global_halt_localized_content
 from ati_shared_sdk.common.risk.models import RiskEvent, RiskEventLevel
@@ -46,6 +45,9 @@ _KEY_ACTIVE_SCOPE = "risk:global:active_scope"
 _KEY_ADAPTER_SCOPE_PREFIX = "risk:global:adapter_scope:"
 _KEY_BROKER_ACCOUNT_SCOPE_PREFIX = "risk:global:broker_account_scope:"
 _KEY_SCOPE_IDENTITY_PREFIX = "risk:global:scope_identity:"
+_KEY_ACTUAL_SCOPE_PREFIX = "risk:global:actual_account_scope:"
+_KEY_ACTUAL_LOGICAL_PREFIX = "risk:global:actual_account_logical:"
+_UNBOUND_ACTUAL_SCOPE_PREFIX = "actual-unbound:"
 _KEY_TRADE_EVIDENCE = "risk:account:trade_loss_evidence"
 
 
@@ -93,8 +95,85 @@ class GlobalRiskCache:
         normalized_adapter = metadata["adapter_id"]
         normalized_broker_account_id = metadata["broker_account_id"]
         client = await self._client()
-        # Preserve unidentified legacy state; never migrate its equity/peaks.
-        await client.set(f"{_KEY_SCOPE_IDENTITY_PREFIX}{scope}", json.dumps(metadata))
+        # Stable actual-account index: logical routing can disappear/recover
+        # without resetting that same account's peak or inheriting another one.
+        actual_scope, _ = build_account_risk_scope(adapter_id=adapter_id, account=account)
+        index_key = f"{_KEY_ACTUAL_SCOPE_PREFIX}{actual_scope}"
+        logical_index_key = f"{_KEY_ACTUAL_LOGICAL_PREFIX}{actual_scope}"
+        if normalized_broker_account_id:
+            await client.set(logical_index_key, json.dumps({"logical": normalized_broker_account_id}), nx=True)
+        try:
+            logical_record = json.loads(await client.get(logical_index_key) or "{}")
+        except (TypeError, ValueError):
+            logical_record = {"ambiguous": True}
+        if not isinstance(logical_record, Mapping):
+            logical_record = {"ambiguous": True}
+        ambiguous = bool(logical_record.get("ambiguous"))
+        if normalized_broker_account_id and logical_record.get("logical") not in (None, normalized_broker_account_id):
+            ambiguous = True
+            await client.set(logical_index_key, json.dumps({"ambiguous": True}))
+        if not normalized_broker_account_id and ambiguous:
+            # Reused broker labels (e.g. Sim) cannot identify one of several
+            # explicit logical accounts. Keep their unattributed observations
+            # separate; this is storage isolation, never an admission condition.
+            scope = f"{_UNBOUND_ACTUAL_SCOPE_PREFIX}{actual_scope}"
+            await client.set(f"{_KEY_SCOPE_IDENTITY_PREFIX}{scope}", json.dumps(metadata), nx=True)
+            await client.set(_KEY_ACTIVE_SCOPE, scope)
+            await client.set(f"{_KEY_ADAPTER_SCOPE_PREFIX}{normalized_adapter}", scope)
+            self._scope = scope
+            return scope
+
+        async def existing(candidate: Any) -> tuple[str, dict[str, Any]] | None:
+            if isinstance(candidate, bytes):
+                candidate = candidate.decode("utf-8", errors="ignore")
+            key = str(candidate or "")
+            if not key or key.startswith(_UNBOUND_ACTUAL_SCOPE_PREFIX):
+                return None
+            raw = await client.get(f"{_KEY_SCOPE_IDENTITY_PREFIX}{key}")
+            try:
+                document = json.loads(raw) if raw else None
+            except (TypeError, ValueError):
+                return None
+            parsed = parse_account_risk_scope(key, document)
+            if (parsed is not None and parsed["adapter_id"] == normalized_adapter
+                    and parsed["account_fingerprint"] == metadata["account_fingerprint"]):
+                existing_logical = document.get("routing_broker_account_id") or parsed["broker_account_id"]
+                if normalized_broker_account_id and existing_logical and existing_logical != normalized_broker_account_id:
+                    # Distinct explicit logical accounts (including Sim accounts
+                    # that share a broker label) retain their existing isolation.
+                    return None
+                return key, document
+            return None
+
+        # Fixed, bounded reads also adopt an already persisted pre-index v2 key.
+        # An absent logical annotation follows the current matching actual account.
+        selected = (await existing(await client.get(f"{_KEY_ADAPTER_SCOPE_PREFIX}{normalized_adapter}"))
+                    if not normalized_broker_account_id else None)
+        if selected is None:
+            selected = await existing(await client.get(index_key))
+        if selected is None:
+            selected = await existing(scope)
+        if selected is None:
+            selected = await existing(await client.get(f"{_KEY_ADAPTER_SCOPE_PREFIX}{normalized_adapter}"))
+        if selected is None and normalized_broker_account_id:
+            selected = await existing(await client.get(f"{_KEY_BROKER_ACCOUNT_SCOPE_PREFIX}{normalized_broker_account_id}"))
+        if selected is not None:
+            scope, metadata = selected
+        # Publish the immutable canonical identity before making its index visible.
+        await client.set(f"{_KEY_SCOPE_IDENTITY_PREFIX}{scope}", json.dumps(metadata), nx=True)
+        await client.set(index_key, scope, nx=True)
+        winner = await existing(await client.get(index_key))
+        if winner is not None:
+            scope, metadata = winner
+        else:
+            # This actual label may belong to another explicit logical account;
+            # retain both states and point the recovery index at this observation.
+            await client.set(index_key, scope)
+        if normalized_broker_account_id:
+            # Routing is separate from the immutable storage key. It is written
+            # only after this observation supplied a verified logical binding.
+            metadata["routing_broker_account_id"] = normalized_broker_account_id
+            await client.set(f"{_KEY_SCOPE_IDENTITY_PREFIX}{scope}", json.dumps(metadata))
         await client.set(_KEY_ACTIVE_SCOPE, scope)
         await client.set(f"{_KEY_ADAPTER_SCOPE_PREFIX}{normalized_adapter}", scope)
         if normalized_broker_account_id:
@@ -151,7 +230,10 @@ class GlobalRiskCache:
 
     async def scope_identity(self) -> dict[str, Any] | None:
         scope = await self.active_scope()
-        if not scope or not scope.startswith("v2:"):
+        if not scope:
+            return None
+        canonical_scope = scope.removeprefix(_UNBOUND_ACTUAL_SCOPE_PREFIX)
+        if not canonical_scope.startswith("v2:"):
             return None
         client = await self._client()
         raw = await client.get(f"{_KEY_SCOPE_IDENTITY_PREFIX}{scope}")
@@ -159,14 +241,26 @@ class GlobalRiskCache:
             identity = json.loads(raw) if raw else None
         except (TypeError, ValueError):
             return None
-        return parse_account_risk_scope(scope, identity)
+        parsed = parse_account_risk_scope(canonical_scope, identity)
+        if parsed is not None and isinstance(identity, Mapping):
+            routing = identity.get("routing_broker_account_id")
+            if isinstance(routing, str) and routing and routing == routing.strip():
+                bound = await client.get(f"{_KEY_BROKER_ACCOUNT_SCOPE_PREFIX}{routing}")
+                if isinstance(bound, bytes):
+                    bound = bound.decode("utf-8", errors="ignore")
+                if bound == scope:
+                    parsed["routing_broker_account_id"] = routing
+                    parsed["legacy_scope"] = f"account:{routing}"
+        return parsed
 
     async def _legacy_halt_value(self, base: str) -> Any:
         identity = await self.scope_identity()
-        if not identity:
+        scope = await self.active_scope()
+        legacy_scope = identity["legacy_scope"] if identity else scope
+        if not legacy_scope or (not identity and legacy_scope.startswith("v2:")):
             return None
         client = await self._client()
-        return await client.get(f"{base}:{identity['legacy_scope']}")
+        return await client.get(f"{base}:{legacy_scope}")
 
     async def acknowledge_legacy_halt(self) -> None:
         """Explicit operator action; never called by snapshots, timers or reset.
@@ -175,12 +269,15 @@ class GlobalRiskCache:
         unassigned blocking keys are cleared, with an acknowledgement record.
         """
         identity = await self.scope_identity()
-        if identity is None or not identity.get("broker_account_id"):
-            raise ValueError("account risk identity is not verified")
         scope = await self.active_scope()
+        # A bound legacy target can be cleared without a new identity proof.
+        # Unknown v2 metadata cannot identify a different historical key.
+        legacy_scope = identity["legacy_scope"] if identity else scope
+        if not legacy_scope or (not identity and legacy_scope.startswith("v2:")):
+            raise ValueError("legacy halt target is unavailable")
         client = await self._client()
-        daily_key = f"{_KEY_HALT_DAILY}:{identity['legacy_scope']}"
-        until_key = f"{_KEY_HALT_UNTIL}:{identity['legacy_scope']}"
+        daily_key = f"{_KEY_HALT_DAILY}:{legacy_scope}"
+        until_key = f"{_KEY_HALT_UNTIL}:{legacy_scope}"
         await client.set(f"risk:global:legacy_halt_acknowledgement:{scope}:{uuid4().hex}", json.dumps({
             "schemaVersion": "legacy-risk-halt-acknowledgement.v1",
             "acknowledgedAt": datetime.now(timezone.utc).isoformat(),
@@ -202,7 +299,7 @@ class GlobalRiskCache:
         return {"schemaVersion": "account-risk-identity.v2",
                 "verified": identity is not None,
                 "equityBaselineReady": initial is not None and math.isfinite(initial) and initial > 0,
-                "scopeHash": await self.active_scope() if identity else None,
+                "scopeHash": await self.active_scope(),
                 "legacyIdentityUnverified": bool(legacy_daily or legacy_until),
                 "tradeLossStreakEvidence": "VERIFIED" if trade_status == "VERIFIED" else "UNVERIFIED"}
 
@@ -226,7 +323,7 @@ class GlobalRiskCache:
         if not normalized_account_id and not normalized_adapter:
             identity = await self.scope_identity()
             if identity:
-                normalized_account_id = str(identity.get("broker_account_id") or "")
+                normalized_account_id = str(identity.get("routing_broker_account_id") or identity.get("broker_account_id") or "")
                 normalized_adapter = str(identity["adapter_id"])
         if not normalized_account_id and not normalized_adapter:
             scope = await self.active_scope()
@@ -275,7 +372,7 @@ class GlobalRiskCache:
         if not normalized_account_id and not normalized_adapter:
             identity = await self.scope_identity()
             if identity:
-                normalized_account_id = str(identity.get("broker_account_id") or "")
+                normalized_account_id = str(identity.get("routing_broker_account_id") or identity.get("broker_account_id") or "")
                 normalized_adapter = str(identity["adapter_id"])
         if not normalized_account_id and not normalized_adapter:
             scope = await self.active_scope()
@@ -497,27 +594,17 @@ class GlobalRiskCache:
             await client.expire(key, ttl_seconds)
 
     async def is_daily_halt(self) -> bool:
-        identity = await self.scope_identity()
-        initial = await self.get_day_initial_equity()
-        client = await self._client()
-        trade_evidence = await client.get(await self._key(_KEY_TRADE_EVIDENCE))
-        if not account_risk_admission_ready(identity, initial, trade_evidence):
-            return True
-        # Corrupt halt timestamps are an unknown hold, matching the Orders
-        # admission check; do not display them as permission to enter trades.
-        for raw in (await client.get(await self._key(_KEY_HALT_UNTIL)),
-                    await self._legacy_halt_value(_KEY_HALT_UNTIL)):
-            if parse_account_risk_halt(None, raw).unknown:
-                return True
-        return await self.is_stored_daily_halt()
-
-    async def is_stored_daily_halt(self) -> bool:
-        """Persisted halt, excluding a temporary identity/evidence admission hold."""
         client = await self._client()
         raw = await client.get(await self._key(_KEY_HALT_DAILY))
-        legacy = await self._legacy_halt_value(_KEY_HALT_DAILY)
-        return any(parse_account_risk_halt(item, None).blocked(datetime.now(timezone.utc))
-                   for item in (raw, legacy))
+        if raw is None:
+            return False
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="ignore")
+        return str(raw).strip() == "1"
+
+    async def is_stored_daily_halt(self) -> bool:
+        """Return only the explicitly stored halt for the bound account."""
+        return await self.is_daily_halt()
 
     async def set_halt_until(self, until_iso: str | None) -> None:
         client = await self._client()
@@ -533,16 +620,12 @@ class GlobalRiskCache:
     async def get_halt_until(self) -> str | None:
         client = await self._client()
         raw = await client.get(await self._key(_KEY_HALT_UNTIL))
-        legacy = await self._legacy_halt_value(_KEY_HALT_UNTIL)
-        values = [str(item.decode(errors="replace") if isinstance(item, bytes) else item).strip()
-                  for item in (raw, legacy) if item is not None]
-        def expiry(value: str) -> datetime:
-            try:
-                parsed = datetime.fromisoformat(value)
-                return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-            except ValueError:
-                return datetime.min.replace(tzinfo=timezone.utc)
-        return max(values, key=expiry) if values else None
+        if raw is None:
+            return None
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="ignore")
+        text = str(raw).strip()
+        return text or None
 
     async def save_halt_snapshot(
         self,
@@ -782,47 +865,6 @@ class GlobalRiskRuntime:
         elif not _preserve_bound_scope:
             await self._cache.bind_active_scope()
         identity_status = await self._cache.identity_diagnostics()
-        if not identity_status["verified"] or not identity_status["equityBaselineReady"]:
-            settings = await self._cache.load_settings(adapter_id, broker_account_id=broker_account_id) or GlobalRiskSettings(0.05, 3, 2, 1)
-            return {
-                "adapter_id": adapter_id,
-                "scope_bound": identity_status["verified"],
-                "daily_halt": True,
-                "halt_active": True,
-                "halt_scope": "identity",
-                "riskIdentity": identity_status,
-                "halt_until": None,
-                "remaining_seconds": None,
-                "remaining_duration": None,
-                "halt_reason_summary": "Account risk identity, equity baseline or scoped trade history is not verified",
-                "active_reasons": ["Account risk identity, equity baseline or scoped trade history is not verified"],
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "thresholds": {
-                    "max_drawdown_ratio": settings.max_drawdown_ratio,
-                    "max_loss_streak_trades": settings.max_loss_streak_trades,
-                    "consecutive_loss_days_threshold": settings.consecutive_loss_days_threshold,
-                    "daily_max_loss": settings.daily_max_loss,
-                    "single_trade_max_loss": settings.single_trade_max_loss,
-                },
-                "metrics": {
-                    "drawdown_ratio": 0.0,
-                    "daily_pnl": 0.0,
-                    "loss_streak_trades": 0,
-                    "loss_streak_days": 0,
-                    "opening_equity": None,
-                    "latest_equity": None,
-                    "equity_change": None,
-                    "broker_daily_pnl": None,
-                    "equity_sample_count": 0,
-                },
-                "triggers": {
-                    "drawdown": False,
-                    "loss_streak_trades": False,
-                    "daily_max_loss": False,
-                    "loss_streak_days": False,
-                },
-                "trigger_snapshot": None,
-            }
         settings = await self._cache.load_settings(adapter_id, broker_account_id=broker_account_id)
         if settings is None:
             settings = GlobalRiskSettings(0.05, 3, 2, 1)
@@ -869,10 +911,6 @@ class GlobalRiskRuntime:
             metrics_payload,
             triggers_payload,
         )
-        if identity_status["legacyIdentityUnverified"]:
-            active_reasons.append("An existing halt with unverified legacy account identity remains in force")
-        if identity_status["tradeLossStreakEvidence"] != "VERIFIED":
-            active_reasons.append("Account-scoped trade history is not verified")
         halt_reason_summary = "；".join(active_reasons) if active_reasons else None
         halt_until_active, remaining_seconds, remaining_duration = (
             self._resolve_halt_window(halt_until)
@@ -955,9 +993,7 @@ class GlobalRiskRuntime:
         broker_account_id = self._field_text(
             payload, fields, "broker_account_id", "BrokerAccountId"
         )
-        if broker_account_id:
-            if not self._broker_binding_verified(payload, fields):
-                return
+        if broker_account_id and self._broker_binding_verified(payload, fields):
             await self._cache.bind_scope(
                 adapter_id=adapter_id,
                 account=account,
@@ -1101,9 +1137,9 @@ class GlobalRiskRuntime:
                 if not adapter_id or not account:
                     continue
                 broker_account_id = str(payload.get("broker_account_id") or "").strip()
+                if payload.get("broker_account_identity_verified") is not True:
+                    broker_account_id = ""
                 if broker_account_id:
-                    if payload.get("broker_account_identity_verified") is not True:
-                        continue
                     await self._cache.bind_scope(
                         adapter_id=adapter_id,
                         account=account,
@@ -1355,17 +1391,18 @@ class GlobalRiskRuntime:
         if self._orders_client is None:
             return
         identity = await self._cache.scope_identity()
-        if not identity or not identity.get("broker_account_id"):
+        logical = (identity.get("routing_broker_account_id") or identity.get("broker_account_id")) if identity else None
+        if not logical:
             return
         expected_scope = {"schemaVersion": "account-order-history.v1",
                           "adapter_id": identity["adapter_id"],
-                          "broker_account_id": identity["broker_account_id"],
+                          "broker_account_id": logical,
                           "account_fingerprint": identity["account_fingerprint"]}
         try:
             response = await self._orders_client.list_orders({
                 "status": ["FILLED", "PARTIALLY_FILLED"],
                 "adapter_id": identity["adapter_id"],
-                "broker_account_id": identity["broker_account_id"],
+                "broker_account_id": logical,
                 "account_fingerprint": identity["account_fingerprint"],
                 "page": 1,
                 "page_size": 50,

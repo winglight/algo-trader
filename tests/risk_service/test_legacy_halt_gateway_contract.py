@@ -65,8 +65,9 @@ async def test_gateway_models_preserve_identity_ack_and_current_halt(monkeypatch
             "equityBaselineReady": True, "scopeHash": scope, "legacyIdentityUnverified": True,
             "tradeLossStreakEvidence": "VERIFIED"}
         normal = await client.post("/risk/global-halt/clear", params={"broker_account_id": "logical"})
-        assert normal.json()["requiresLegacyAcknowledgement"] is True
+        assert normal.json()["cleared"] is True
         assert normal.json()["riskIdentity"] == identity
+        await engine._cache.set_daily_halt(True)
         response = await client.post("/risk/global-halt/acknowledge-legacy", params={
             "broker_account_id": "logical", "acknowledge_legacy_identity_unverified": "true", "expected_scope_hash": scope})
         assert response.status_code == 200, response.text

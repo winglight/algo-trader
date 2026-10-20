@@ -17,7 +17,10 @@ class Redis:
         return self.values.get(key)
     async def set(self, key, value, **kwargs):
         await asyncio.sleep(0)
+        if kwargs.get("nx") and key in self.values:
+            return False
         self.values[key] = value
+        return True
     async def expire(self, key, seconds): self.expirations[key] = seconds
     async def delete(self, *keys):
         for key in keys:
@@ -74,7 +77,8 @@ async def test_real_sdk_receipt_reaches_risk_gate_without_losing_typed_identity(
         await r._evaluate_loss_streak_trades()
         assert requests[0]["broker_account_id"] == "logical"
         assert "account" not in requests[0]
-        assert await r._cache.is_daily_halt() is (mode != "verified")
+        assert not await r._cache.is_daily_halt()
+        assert (await r._cache.identity_diagnostics())["tradeLossStreakEvidence"] == ("VERIFIED" if mode == "verified" else "UNVERIFIED")
     finally:
         await client.aclose()
 
@@ -113,15 +117,15 @@ async def test_same_actual_account_restart_preserves_peak_ledger_and_halt():
 
 
 @pytest.mark.asyncio
-async def test_unknown_binding_and_positions_only_identity_fail_closed():
+async def test_unknown_binding_and_positions_only_identity_do_not_create_halt():
     c = GlobalRiskCache(Manager())
     await c.bind_broker_account("unknown")
-    assert await c.is_daily_halt()
+    assert not await c.is_daily_halt()
     with pytest.raises(ValueError, match="not verified"):
         await c.record_daily_equity(date_key="2026-10-19", equity=1,
               observed_at=datetime.now(timezone.utc), broker_daily_pnl=None)
     await c.bind_scope(adapter_id="ibkr_paper", account="live", broker_account_id="known", broker_account_identity_verified=True)
-    assert await c.is_daily_halt()  # no usable equity observation yet
+    assert not await c.is_daily_halt()  # baseline readiness is diagnostic only
     assert (await c.identity_diagnostics())["equityBaselineReady"] is False
 
 
@@ -142,12 +146,12 @@ async def test_missing_snapshot_identity_does_not_rebind_or_mutate(missing):
 async def test_invalid_equity_cannot_create_usable_baseline(value):
     r = runtime()
     await r._update_drawdown_from_account_snapshot(snapshot("live", value))
-    assert await r._cache.is_daily_halt()
+    assert not await r._cache.is_daily_halt()
     assert await r._cache.load_daily_equity_ledger() is None
 
 
 @pytest.mark.asyncio
-async def test_legacy_equity_is_not_migrated_and_existing_halt_not_cleared():
+async def test_legacy_equity_and_halt_are_preserved_without_inheriting_to_new_scope():
     m = Manager()
     legacy = {"risk:global:today:peak_equity:account:logical": "100000",
               "risk:global:halt:daily_active:account:logical": "1",
@@ -158,11 +162,11 @@ async def test_legacy_equity_is_not_migrated_and_existing_halt_not_cleared():
     await r._update_drawdown_from_account_snapshot(snapshot("live", 11040))
     assert await r._cache.get_day_peak_equity() == 11040
     assert await r._cache.get_drawdown_ratio() == 0
-    assert await r._cache.is_daily_halt()
-    assert await r._cache.get_halt_until() == legacy["risk:global:halt:until:account:logical"]
+    assert not await r._cache.is_daily_halt()
+    assert await r._cache.get_halt_until() is None
     await r._cache.set_daily_halt(False)
     await r._cache.set_halt_until(None)
-    assert await r._cache.is_daily_halt()
+    assert not await r._cache.is_daily_halt()
     assert (await r._cache.identity_diagnostics())["legacyIdentityUnverified"]
     for key, value in legacy.items():
         assert m.client.values[key] == value
@@ -212,26 +216,30 @@ async def test_identity_metadata_tamper_fails_closed_without_account_in_keys():
     value["adapter_id"] = "other"
     c._manager.client.values[key] = json.dumps(value)
     assert await c.scope_identity() is None
-    assert await c.is_daily_halt()
+    assert not await c.is_daily_halt()
 
 
 @pytest.mark.asyncio
-async def test_unknown_adapter_diagnostics_blocks_instead_of_claiming_unhalted():
+async def test_unknown_adapter_diagnostics_does_not_invent_halt():
     r = runtime()
     result = await r.describe_halt_status("not-seen")
-    assert result["halt_active"] and result["daily_halt"]
-    assert result["halt_scope"] == "identity"
+    assert not result["halt_active"] and not result["daily_halt"]
+    assert result["halt_scope"] is None
     assert result["riskIdentity"]["verified"] is False
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("marker", [None, False, "true", "false", 1])
-async def test_old_or_unverified_logical_binding_cannot_create_new_scope(marker):
+async def test_unverified_logical_binding_uses_actual_account_without_false_logical_proof(marker):
     r = runtime()
     value = snapshot("live", 100)
     value["broker_account_identity_verified"] = marker
     await r._update_drawdown_from_account_snapshot(value)
-    assert not r._cache._manager.client.values
+    identity = await r._cache.scope_identity()
+    assert identity["broker_account_id"] is None
+    assert "routing_broker_account_id" not in identity
+    assert await r._cache.get_day_peak_equity() == 100
+    assert not await r._cache.is_daily_halt()
 
 
 @pytest.mark.asyncio
@@ -268,7 +276,7 @@ async def test_old_orders_or_wrong_receipt_preserves_counter_and_blocks(response
 async def test_verified_empty_order_history_is_zero_and_three_losses_still_halt():
     r = runtime()
     await r._update_drawdown_from_account_snapshot(snapshot("live", 100))
-    assert await r._cache.is_daily_halt()  # waiting for exact history proof
+    assert not await r._cache.is_daily_halt()  # history proof is not entry permission
     await r._evaluate_loss_streak_trades()
     assert await r._cache.get_loss_streak_trades() == 0
     assert not await r._cache.is_daily_halt()
@@ -363,13 +371,16 @@ async def test_official_clear_requires_explicit_legacy_ack_and_preserves_current
         return
     assert response.status_code == 200
     result = response.json()
-    assert result["cleared"] is False
-    assert await r._cache.is_daily_halt()  # Current valid halt always survives.
-    assert m.client.values[f"risk:global:halt:daily_active:{scope}"] == "1"
     if not acknowledge:
-        assert result["requiresLegacyAcknowledgement"] is True
-        assert m.client.values == before
+        # The existing clear action clears only its explicit current target.
+        assert result["cleared"] is True
+        assert not await r._cache.is_daily_halt()
+        for key, value in legacy.items():
+            assert m.client.values[key] == value
     else:
+        assert result["cleared"] is False
+        assert await r._cache.is_daily_halt()
+        assert m.client.values[f"risk:global:halt:daily_active:{scope}"] == "1"
         assert result["legacyCleared"] is True and result["currentAccountRiskStillApplies"] is True
         assert "risk:global:halt:daily_active:account:logical" not in m.client.values
         assert "risk:global:halt:until:account:logical" not in m.client.values
@@ -386,7 +397,7 @@ async def test_official_clear_requires_explicit_legacy_ack_and_preserves_current
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("acknowledge", [False, True])
-async def test_unknown_identity_cannot_acknowledge_legacy_halt(acknowledge):
+async def test_unverified_legacy_target_can_be_cleared_without_identity_business_gate(acknowledge):
     import httpx
     from fastapi import FastAPI
     from src.risk_service.routes.global_settings import router
@@ -400,9 +411,11 @@ async def test_unknown_identity_cannot_acknowledge_legacy_halt(acknowledge):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://synthetic-risk") as client:
         response = await client.post("/risk/global-halt/clear", params={
             "broker_account_id": "unknown", "acknowledge_legacy_identity_unverified": str(acknowledge).lower(),
+            "expected_scope_hash": "account:unknown",
         })
-    assert response.status_code == 409
-    assert m.client.values == before
+    assert response.status_code == 200
+    assert "risk:global:halt:daily_active:account:unknown" not in m.client.values
+    assert response.json()["riskIdentity"]["verified"] is False
 
 
 @pytest.mark.asyncio
@@ -472,7 +485,7 @@ async def test_switch_after_confirmation_cannot_clear_new_account_state():
 @pytest.mark.parametrize("namespace", ["legacy", "current"])
 @pytest.mark.parametrize("kind", ["until", "daily_active"])
 @pytest.mark.parametrize("value", ["malformed", b"\xff"])
-async def test_malformed_halt_state_is_reported_as_hold_without_rewriting(namespace, kind, value):
+async def test_malformed_halt_state_does_not_add_new_business_hold_or_rewrite(namespace, kind, value):
     r = runtime()
     await r._update_drawdown_from_account_snapshot(snapshot("live", 100))
     await r._evaluate_loss_streak_trades()
@@ -480,7 +493,7 @@ async def test_malformed_halt_state_is_reported_as_hold_without_rewriting(namesp
     key = f"risk:global:halt:{kind}:{scope}"
     r._cache._manager.client.values[key] = value
     result = await r.describe_halt_status(broker_account_id="logical")
-    assert result["halt_active"] and result["daily_halt"]
+    assert not result["halt_active"] and not result["daily_halt"]
     assert r._cache._manager.client.values[key] == value
 
 
