@@ -46,7 +46,8 @@ async def build_roundtrip(monkeypatch, *, old_risk=False, authenticated=True):
     monkeypatch.setattr(broker_runtime, "_orchestrator", lambda request: SimpleNamespace(profiles=profiles))
     monkeypatch.setattr(gateway, "require_service_license", lambda *args, **kwargs: None)
     async def user():
-        if not authenticated: raise HTTPException(status_code=401)
+        if not authenticated:
+            raise HTTPException(status_code=401)
         now = datetime.now(timezone.utc)
         return AuthenticatedUser("synthetic-user", (), now, now + timedelta(hours=1))
     app.dependency_overrides[get_current_user] = user
