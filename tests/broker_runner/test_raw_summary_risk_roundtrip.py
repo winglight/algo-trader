@@ -5,13 +5,13 @@ import pytest
 from fastapi.testclient import TestClient
 from ati_shared_sdk.common.broker.dto import AccountSummaryItem
 from src.account.service import AccountDataService
-from test_runtime_account_identity import runtime as producer_runtime, _rows
+from test_runtime_account_identity import runtime as runtime, _rows
 from test_account_identity_scope import runtime as make_risk
 
 
 @pytest.mark.asyncio
-async def test_raw_account_data_survives_unverified_mapping_and_preserves_actual_baseline(producer_runtime):
-    producer = producer_runtime
+async def test_raw_account_data_survives_unverified_mapping_and_preserves_actual_baseline(request):
+    producer = request.getfixturevalue("runtime")
     risk = make_risk()
     forwarded = []
     async def cached(): return None, ()
