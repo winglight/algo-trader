@@ -370,14 +370,24 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             app.state.active_account_binding = None
             app.state.active_broker_account_id = ""
             profile_id = str(getattr(app.state, "active_profile_id", "") or "")
-            profile = await broker_account_profile_service.repository.get_profile(profile_id)
-            if profile is None or profile.adapter_type != _active_adapter().adapter_id:
+            try:
+                profile = await broker_account_profile_service.repository.get_profile(profile_id)
+                if profile is None or profile.adapter_type != _active_adapter().adapter_id:
+                    return
+                account_id = str(profile.current_broker_account_id or "")
+                account = (
+                    await broker_account_profile_service.repository.account_view(account_id)
+                    if account_id else None
+                )
+            except Exception as exc:  # noqa: BLE001 - identity metadata is auxiliary
+                LOGGER.warning(
+                    "Broker account binding lookup unavailable; retaining raw account data",
+                    extra={
+                        "event": "broker.account.identity_lookup_failed",
+                        "broker.error_type": type(exc).__name__,
+                    },
+                )
                 return
-            account_id = str(profile.current_broker_account_id or "")
-            account = (
-                await broker_account_profile_service.repository.account_view(account_id)
-                if account_id else None
-            )
             account_hash = str((account or {}).get("broker_account_ref_hash") or "")
             if (
                 not account_hash
@@ -415,23 +425,27 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 await _refresh_active_account_binding()
                 binding = getattr(app.state, "active_account_binding", None)
             if binding is None:
-                raise BrokerAccountManagementError(
-                    "BROKER_ACCOUNT_IDENTITY_UNVERIFIED",
-                    "The active Broker account does not have a verified runtime binding.",
+                identity_error = "BROKER_ACCOUNT_IDENTITY_UNVERIFIED"
+            else:
+                profile_id, adapter_type, logical_account_id, expected_hash = binding
+                matches_binding = (
+                    profile_id == str(getattr(app.state, "active_profile_id", "") or "")
+                    and adapter_type == active.adapter_id
+                    and len(account_ids) == 1
+                    and all(str(item.account or "").strip() for item in normalized)
+                    and broker_account_profile_service.cipher.account_ref_hash(
+                        adapter_type, account_ids[0]
+                    ) == expected_hash
                 )
-            profile_id, adapter_type, broker_account_id, expected_hash = binding
-            if (
-                profile_id != str(getattr(app.state, "active_profile_id", "") or "")
-                or adapter_type != active.adapter_id
-                or len(account_ids) != 1
-                or any(not str(item.account or "").strip() for item in normalized)
-                or broker_account_profile_service.cipher.account_ref_hash(
-                    adapter_type, account_ids[0]
-                ) != expected_hash
-            ):
-                raise BrokerAccountManagementError(
-                    "BROKER_ACCOUNT_IDENTITY_MISMATCH",
-                    "Broker account data differs from the verified runtime binding.",
+                broker_account_id = logical_account_id if matches_binding else ""
+                identity_error = "" if matches_binding else "BROKER_ACCOUNT_IDENTITY_MISMATCH"
+            if identity_error:
+                LOGGER.warning(
+                    "Broker logical account identity unavailable; retaining raw account data",
+                    extra={
+                        "event": "broker.account.identity_unverified",
+                        "broker.error_code": identity_error,
+                    },
                 )
         if not account_ids:
             account_ids = [str(requested_account or "")]
@@ -487,25 +501,14 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             if accounts == {"okx-demo"}
             else None
         )
-        # Validate cached identity before publishing any account value. Do not
-        # attach a persisted logical ID to data from a different gateway account.
-        try:
-            verified_summary = await _account_summary_with_adapter_identity(summary)
-        except BrokerAccountManagementError as exc:
-            LOGGER.warning(
-                "Rejected unverified Broker account summary",
-                extra={
-                    "event": "broker.account.identity_rejected",
-                    "broker.error_code": exc.code,
-                },
-            )
-            return
-        # Normal callbacks require no identity database round trip. Fund ledger
-        # persistence remains auxiliary and follows the validated publication.
+        # Logical identity is optional metadata. Publish the actual account data
+        # even when its mapping is unavailable or refers to a different account.
+        account_summary = await _account_summary_with_adapter_identity(summary)
+        # Fund ledger persistence remains auxiliary and follows publication.
         await _publish(
             "account_summaries",
             {
-                "summary": dataclass_to_payload(verified_summary),
+                "summary": dataclass_to_payload(account_summary),
                 **({"executionTargetId": target} if target else {}),
             },
         )
@@ -523,7 +526,6 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             except Exception as exc:  # noqa: BLE001 - publishing remains compatible
                 LOGGER.warning(
                     "Failed to persist active broker account fund snapshot",
-                    exc_info=True,
                     extra={
                         "event": "broker.account.snapshot_persist_failed",
                         "broker.error_code": getattr(exc, "code", "broker_account_snapshot_failed"),

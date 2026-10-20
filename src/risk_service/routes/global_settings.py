@@ -132,28 +132,25 @@ async def clear_global_halt(
     if bound is None:
         return {"broker_account_id": broker_account_id, "adapter_id": adapter_id, "cleared": False}
     identity = await cache.identity_diagnostics()
-    if not identity["verified"]:
-        raise HTTPException(status_code=409, detail="Account risk identity is not verified; refresh diagnostics")
     if acknowledge_legacy_identity_unverified:
         if not expected_scope_hash or expected_scope_hash != identity["scopeHash"]:
-            raise HTTPException(status_code=409, detail="Account risk identity is unverified or changed; refresh diagnostics")
+            raise HTTPException(status_code=409, detail="Account risk target changed; refresh diagnostics")
         # This explicit acknowledgement is limited to the legacy hold. Current
         # account halts and every historical ledger/snapshot remain untouched.
-        await cache.acknowledge_legacy_halt()
+        try:
+            await cache.acknowledge_legacy_halt()
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"broker_account_id": broker_account_id, "adapter_id": adapter_id,
                 "cleared": False, "legacyCleared": True,
                 "riskIdentity": await cache.identity_diagnostics(),
                 "currentAccountRiskStillApplies": True}
-    if identity["legacyIdentityUnverified"]:
-        return {"broker_account_id": broker_account_id, "adapter_id": adapter_id,
-                "cleared": False, "requiresLegacyAcknowledgement": True,
-                "riskIdentity": identity}
     await cache.set_halt_until(None)
     await cache.set_daily_halt(False)
     await cache.clear_halt_snapshot()
     identity = await cache.identity_diagnostics()
     return {"broker_account_id": broker_account_id, "adapter_id": adapter_id,
-            "cleared": not identity["legacyIdentityUnverified"], "riskIdentity": identity}
+            "cleared": True, "riskIdentity": identity}
 
 
 @router.post(
