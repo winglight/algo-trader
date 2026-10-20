@@ -209,9 +209,12 @@ class OrderRepository(BaseRepository):
         self, deployment_ids: Sequence[int], *, start_at: datetime, end_at: datetime
     ) -> list[dict[str, float | int]]:
         from src.orders.performance_service import PerformanceService
-        ledger = await PerformanceService(self).ledger()
+        identifiers = sorted({int(item) for item in deployment_ids if int(item) > 0})
+        if not identifiers:
+            return []
+        ledger = await PerformanceService(self).current_account_ledger()
         items = []
-        for identifier in sorted({int(item) for item in deployment_ids if int(item) > 0}):
+        for identifier in identifiers:
             snapshot = ledger.snapshot(start=start_at, end=end_at, owners={f"spec-deployment:{identifier}"})
             metrics = snapshot["metrics"]
             items.append({"deployment_id": identifier,
