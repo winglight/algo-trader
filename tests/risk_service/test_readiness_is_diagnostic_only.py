@@ -30,8 +30,10 @@ async def test_real_risk_admission_uses_only_existing_halt(case, stored_halt):
     # Runtime binds active scope for an actual evaluation; legacy lookup is pinned here.
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
         redis_manager=r._cache._manager)))
-    if case != 'no_identity': request.app.state.global_runtime = r
-    else: r._cache._manager.client.values['risk:global:active_scope'] = 'account:logical'
+    if case != 'no_identity':
+        request.app.state.global_runtime = r
+    else:
+        r._cache._manager.client.values['risk:global:active_scope'] = 'account:logical'
     payload = OrderEvaluationPayload(symbol='MES', side=OrderSide.BUY, quantity=1)
     decision = await _build_global_halt_decision(payload, request)
     assert (decision is not None) is stored_halt
@@ -60,7 +62,8 @@ async def test_missing_logical_and_restored_mapping_keep_same_actual_peak(initia
 
 @pytest.mark.asyncio
 async def test_actual_a_b_a_and_restart_keep_independent_baselines_with_missing_mapping():
-    m = Manager(); r = runtime(m)
+    m = Manager()
+    r = runtime(m)
     await r._update_drawdown_from_account_snapshot(snapshot('ACTUAL_A', 100000))
     a = await r._cache.active_scope()
     await r._update_drawdown_from_account_snapshot(snapshot('ACTUAL_B', 11040, logical=None))
