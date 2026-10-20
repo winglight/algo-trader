@@ -22,6 +22,9 @@ def setup(monkeypatch, tmp_path, services, rows, **source):
     path.write_text(yaml.safe_dump({'services': services}))
     monkeypatch.setenv('SERVICE_WATCHDOG_COMPOSE_INVENTORY', json.dumps([{'path': str(path), 'project': 'fixture', 'group': 'cloud', **source}]))
     monkeypatch.setattr(watchdog, '_inventory_docker_containers', lambda: rows)
+    def no_inspect(*args, **kwargs):
+        raise OSError("inspect unavailable in this fixture")
+    monkeypatch.setattr(watchdog, '_inventory_docker_health', no_inspect)
     return path
 
 
