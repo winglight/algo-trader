@@ -44,6 +44,8 @@ This script only builds images required by public/docker-compose.yml. It does
 not build or publish cloud, Agents, AI Model Ops, or News images.
 BUILDER_NAME (or BUILDX_BUILDER) selects the persistent builder. Default:
 algo-trader-builder. The script never changes the global builder selection.
+Unchanged base inputs reuse a build-<fingerprint> image and receive the release
+tag without rebuilding the index. --base-image bypasses automatic base builds.
 EOF
 }
 
@@ -198,18 +200,38 @@ run_image_build() {
 
 if [ "$BASE_IMAGE_EXPLICIT" -eq 0 ]; then
   base_latest="ghcr.io/${OWNER}/algo-trader/algo-trader-base:latest"
-  echo "Building ${BASE_IMAGE} from the current Dockerfile.base"
-  base_args=(docker buildx build --builder "$BUILDER_NAME" --platform "$PLATFORMS" -f docker/Dockerfile.base -t "$BASE_IMAGE")
-  if [ "$TAG" != "latest" ]; then
-    base_args+=(-t "$base_latest")
-  fi
+  base_cache_image=""
+  base_reused=0
   if [ "$PUSH" -eq 1 ]; then
-    base_args+=(--push)
-  else
-    base_args+=(--load)
+    base_key="$(python3 "${SCRIPT_DIR}/public_base_fingerprint.py" --platforms "$PLATFORMS")"
+    base_cache_image="ghcr.io/${OWNER}/algo-trader/algo-trader-base:build-${base_key}"
+    if docker buildx imagetools inspect "$base_cache_image" >/dev/null 2>&1; then
+      # Copy the existing index, including provenance, rather than emitting a
+      # new index for unchanged layers on every release.
+      alias_args=(docker buildx imagetools create --prefer-index=false -t "$BASE_IMAGE")
+      if [ "$TAG" != "latest" ]; then alias_args+=(-t "$base_latest"); fi
+      alias_args+=("$base_cache_image")
+      run_image_build "Reuse base ${base_cache_image}" "${alias_args[@]}"
+      BASE_IMAGE="$base_cache_image"
+      base_reused=1
+    fi
   fi
-  base_args+=(.)
-  run_image_build "Build/push ${BASE_IMAGE}" "${base_args[@]}"
+  if [ "$base_reused" -eq 0 ]; then
+    echo "Building ${BASE_IMAGE} from the current Dockerfile.base"
+    base_args=(docker buildx build --builder "$BUILDER_NAME" --platform "$PLATFORMS" -f docker/Dockerfile.base -t "$BASE_IMAGE")
+    if [ "$TAG" != "latest" ]; then
+      base_args+=(-t "$base_latest")
+    fi
+    if [ "$PUSH" -eq 1 ]; then
+      base_args+=(-t "$base_cache_image")
+      base_args+=(--push)
+    else
+      base_args+=(--load)
+    fi
+    base_args+=(.)
+    run_image_build "Build/push ${BASE_IMAGE}" "${base_args[@]}"
+    if [ -n "$base_cache_image" ]; then BASE_IMAGE="$base_cache_image"; fi
+  fi
 else
   echo "Using explicitly supplied base image without rebuilding it: ${BASE_IMAGE}"
 fi

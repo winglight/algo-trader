@@ -57,6 +57,22 @@ pip 安装也启用持久缓存，避免依赖层失效时重新下载全部包�
 构建命令耗时不足一秒（不含镜像推送）。这验证了基础镜像缓存的保留和复用，
 不能据此推算整个发布耗时，也不能代替新版本号下应用镜像的连续构建验收。
 
+`0.1.65` 的基础镜像仅花 4 秒，但 backend、broker-runner、account 分别花了
+832、1694、825 秒。SDK 更新触发重新安装时，基础镜像未采用服务的锁约束，
+导致 numpy、pandas、pyarrow 等大包被反复卸载、降级。基础镜像现在也从
+`requirements-options.lock` 生成相同的约束，预装受约束的 setuptools/wheel，
+Broker SDK 使用 `--no-build-isolation`。broker-runner 的 Adapter 安装移到
+SDK 和应用源码 COPY 之前，避免业务代码更新使 Adapter 安装缓存失效。
+
+自动发布基础镜像使用 `build-<fingerprint>` 标签；指纹包括目标架构集合、
+Dockerfile、忽略规则以及全部本地 COPY 输入的路径、权限和内容，不含修改时间。
+输入未变且该标签存在时，通过 `imagetools create --prefer-index=false` 复制原
+索引到本次版本及 latest，服务镜像始终引用该稳定标签，保留原有 provenance。
+只有基础输入变化或缓存标签缺失时才构建基础镜像；`--load` 仍构建本地基础镜像，
+`--base-image` 仍由调用者显式指定。新增外部 COPY 上下文、符号链接输入时，
+必须同时扩展指纹规则；当前会明确报错，避免复用不完整的输入指纹。
+索引复制行为见 [Buildx 官方说明](https://github.com/docker/buildx/blob/master/docs/reference/buildx_imagetools_create.md#description)。
+
 这些修改只在后续发布使用新源码时生效。已有发布运行期间不要覆盖 VPS 上的
 脚本或 Dockerfile，也不要切换、删除 builder 或执行缓存清理。
 

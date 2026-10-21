@@ -1,4 +1,5 @@
 import os
+import re
 import signal
 import subprocess
 import time
@@ -440,3 +441,55 @@ fi
     else:
         assert len(builds) == 11
         assert all("--builder warm-cache-builder " in line for line in builds)
+
+
+def test_unchanged_base_is_reused_across_release_versions(tmp_path: Path) -> None:
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    calls = tmp_path / "calls"
+    ready = tmp_path / "cache-ready"
+    docker = binary / "docker"
+    docker.write_text('''#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$TEST_CALLS"
+if [ "$1 $2 ${3:-}" = "buildx imagetools inspect" ]; then
+  [ -e "$TEST_CACHE_READY" ]; exit $?
+fi
+if [ "$1 $2" = "buildx build" ] && [[ "$*" == *"-f docker/Dockerfile.base "* ]]; then
+  touch "$TEST_CACHE_READY"
+fi
+exit 0
+''')
+    docker.chmod(0o755)
+    gh = binary / "gh"
+    gh.write_text("#!/bin/sh\nexit 1\n")
+    gh.chmod(0o755)
+    env = {**os.environ, "PATH": f"{binary}:{os.environ['PATH']}",
+           "TEST_CALLS": str(calls), "TEST_CACHE_READY": str(ready),
+           "BUILDER_NAME": "algo-trader-builder"}
+    runs = []
+    for version in ("1.2.3", "1.2.4"):
+        calls.write_text("")
+        result = subprocess.run(
+            ["bash", str(BUILD_SCRIPT), "--version", version, "--no-prune"],
+            env=env, capture_output=True, text=True, check=False, timeout=30,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        runs.append(calls.read_text().splitlines())
+    first, second = runs
+    assert sum("-f docker/Dockerfile.base " in line for line in first) == 1
+    assert not any("-f docker/Dockerfile.base " in line for line in second)
+    cache_refs = set(re.findall(r"ghcr\.io/winglight/algo-trader/algo-trader-base:build-[a-f0-9]{64}",
+                               "\n".join(first + second)))
+    assert len(cache_refs) == 1
+    base = cache_refs.pop()
+    for run in runs:
+        services = [line for line in run if line.startswith("buildx build ")
+                    and "-f docker/Dockerfile.base " not in line
+                    and "-f docker/Dockerfile.frontend " not in line]
+        assert len(services) == 9
+        assert all(f"--build-arg BASE_IMAGE={base} " in line for line in services)
+    aliases = [line for line in second if line.startswith("buildx imagetools create ")]
+    assert len(aliases) == 1
+    assert "--prefer-index=false" in aliases[0]
+    assert "-t ghcr.io/winglight/algo-trader/algo-trader-base:1.2.4 " in aliases[0]
+    assert aliases[0].endswith(base)

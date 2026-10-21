@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import re
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 from string import Template
 
@@ -66,6 +68,82 @@ def test_release_version_does_not_invalidate_dependency_install_layers() -> None
         # the shell command never mentions it. Bumping only APP_VERSION must
         # not change the dependency-install layer's cache key.
         assert source.index("ARG APP_VERSION=") > source.index(dependency), filename
+
+
+def test_base_and_services_generate_identical_runtime_constraints(tmp_path: Path) -> None:
+    lock = (ROOT / "requirements-options.lock").read_text()
+    lock_path = tmp_path / "requirements-options.lock"
+    lock_path.write_text(lock)
+    output = tmp_path / "constraints.txt"
+    expected = [line.split()[0] for line in lock.splitlines()
+                if re.match(r"^[A-Za-z0-9_.-]+==", line)]
+    assert expected
+    for name in ["Dockerfile.base", "Dockerfile", "Dockerfile.account",
+                 "Dockerfile.orders", "Dockerfile.market_data", "Dockerfile.risk",
+                 "Dockerfile.broker_runner", "Dockerfile.options-service"]:
+        source = (ROOT / "docker" / name).read_text().replace("\\\n", " ")
+        programs = [shlex.split(line) for line in source.splitlines()
+                    if line.startswith("RUN ") and "write_text" in line
+                    and "options-runtime-constraints.txt" in line]
+        assert len(programs) == 1, name
+        program = programs[0][programs[0].index("-c") + 1]
+        program = program.replace("/tmp/requirements-options.lock", str(lock_path)).replace(
+            "/tmp/options-runtime-constraints.txt", str(output)
+        )
+        subprocess.run([sys.executable, "-c", program], check=True)
+        assert output.read_text().splitlines() == expected, name
+    # Every base install must honor the same constraints as the service installs.
+    source = (ROOT / "docker/Dockerfile.base").read_text().replace("\\\n", " ")
+    installs = [part for line in source.splitlines() if line.startswith("RUN ")
+                for part in line.split("&&") if "pip install" in part]
+    assert installs
+    assert all("--constraint /tmp/options-runtime-constraints.txt" in part for part in installs)
+
+
+def test_broker_application_and_sdk_changes_do_not_invalidate_adapter_install() -> None:
+    source = (ROOT / "docker/Dockerfile.broker_runner").read_text()
+    runtime = source.split("AS broker-runner-base", 1)[1]
+    adapter_install = runtime.index("RUN python -m pip install")
+    sdk_copy = runtime.index("COPY --from=ati_shared_sdk")
+    sdk_install = runtime.index("--constraint /tmp/options-runtime-constraints.txt")
+    application_copy = runtime.index("COPY src/")
+    assert adapter_install < sdk_copy < sdk_install < application_copy
+
+
+def test_base_fingerprint_tracks_build_inputs_not_application_or_timestamps(tmp_path: Path) -> None:
+    (tmp_path / "docker").mkdir()
+    package = tmp_path / "packages/broker-sdk"
+    package.mkdir(parents=True)
+    (tmp_path / "docker/Dockerfile.base").write_text(
+        "FROM python:3.11-slim\nCOPY requirements.txt ./\n"
+        "COPY requirements-options.lock /tmp/lock\nCOPY packages/broker-sdk /sdk\n"
+    )
+    requirements = tmp_path / "requirements.txt"
+    requirements.write_text("numpy>=1.26\n")
+    lock = tmp_path / "requirements-options.lock"
+    lock.write_text("numpy==2.3.4\n")
+    (package / "pyproject.toml").write_text("[project]\nname='broker-sdk'\n")
+
+    def fingerprint(platforms="linux/amd64,linux/arm64"):
+        return subprocess.check_output(
+            [sys.executable, str(ROOT / "scripts/deploy/public_base_fingerprint.py"),
+             "--project", str(tmp_path), "--platforms", platforms], text=True,
+        ).strip()
+
+    initial = fingerprint()
+    assert fingerprint("linux/arm64,linux/amd64") == initial
+    assert fingerprint("linux/amd64") != initial
+    (tmp_path / "app.py").write_text("new application version\n")
+    requirements.touch()
+    assert fingerprint() == initial
+    for path, content in [(requirements, "numpy>=2\n"), (lock, "numpy==2.4.0\n"),
+                          (package / "new.py", "changed protocol\n")]:
+        before = fingerprint()
+        path.write_text(content)
+        assert fingerprint() != before
+    before = fingerprint()
+    (package / "new.py").chmod(0o755)
+    assert fingerprint() != before
 
 
 def test_successful_release_cleanup_keeps_build_cache() -> None:

@@ -46,13 +46,6 @@ FROM ${BASE_IMAGE} AS broker-runner-base
 
 WORKDIR /app
 
-COPY --from=ati_shared_sdk . ./packages/ati-shared-sdk
-
-COPY src/__init__.py ./src/__init__.py
-COPY src/account_scope_diagnostics.py ./src/account_scope_diagnostics.py
-COPY src/config.py ./src/config.py
-COPY src/broker_runner ./src/broker_runner
-COPY src/broker_adapters ./src/broker_adapters
 COPY --from=ccxt-crypto-wheel-builder /wheelhouse /tmp/ccxt-crypto-wheelhouse
 RUN python -m pip install \
         --no-cache-dir \
@@ -73,6 +66,8 @@ RUN python -m pip install \
     && python -c 'import aiohttp, ccxt.pro; from importlib.metadata import version; assert version("ccxt") == "4.5.56"' \
     && rm -rf /tmp/ccxt-crypto-wheelhouse
 
+# SDK or application changes must not force reinstalling unchanged adapters.
+COPY --from=ati_shared_sdk . ./packages/ati-shared-sdk
 COPY requirements-options.lock /tmp/requirements-options.lock
 # Broker SDK and adapters are installed above; retain their exact wheel versions.
 ARG TARGETARCH
@@ -80,6 +75,12 @@ RUN --mount=type=cache,id=ati-pip-${TARGETARCH},target=/root/.cache/pip,sharing=
     python -c "from pathlib import Path; import re; Path('/tmp/options-runtime-constraints.txt').write_text('\\n'.join(re.findall(r'^[A-Za-z0-9_.-]+==[^ \\n\\\\]+', Path('/tmp/requirements-options.lock').read_text(), re.M)))" \
     && python -m pip install --no-build-isolation --index-url https://pypi.org/simple \
         --constraint /tmp/options-runtime-constraints.txt ./packages/ati-shared-sdk
+
+COPY src/__init__.py ./src/__init__.py
+COPY src/account_scope_diagnostics.py ./src/account_scope_diagnostics.py
+COPY src/config.py ./src/config.py
+COPY src/broker_runner ./src/broker_runner
+COPY src/broker_adapters ./src/broker_adapters
 
 RUN mkdir -p ./config
 COPY .env.example ./.env.example
