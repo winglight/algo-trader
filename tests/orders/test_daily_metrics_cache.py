@@ -1,0 +1,305 @@
+import asyncio
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from src.orders.daily_metrics_cache import (
+    BindingVersion, DailyMetricsCache, binding_version_provider, day_bounds,
+)
+from src.orders.performance_service import CurrentPerformanceAccountScope, PerformanceScopeError, PerformanceService
+
+
+def fixture(monkeypatch):
+    state = SimpleNamespace(now=datetime(2026, 10, 21, 12, tzinfo=timezone.utc),
+                            revision=1, profile="paper", account="logical-a", pnl=10.0,
+                            reads=0, projects=0, scope_reads=0, ready=asyncio.Event())
+
+    async def scope():
+        state.scope_reads += 1
+        return CurrentPerformanceAccountScope("ib", state.profile, state.account, "private-account", state.revision)
+
+    async def binding():
+        return BindingVersion(state.profile, "ib", state.account, state.revision)
+
+    class Ledger:
+        events = [{"owner": "spec-deployment:7"}]
+        issues = []
+
+        def snapshot(self, *, start, end, owners):
+            state.projects += 1
+            return {"metrics": {"netRealizedPnl": state.pnl if owners == {"spec-deployment:7"} else 0,
+                                "tradeCount": 1 if owners == {"spec-deployment:7"} else 0},
+                    "ledgerRevision": str(state.pnl), "calculationVersion": "test", "quality": {"status": "COMPLETE"}}
+
+    async def ledger(self, **kwargs):
+        state.reads += 1
+        assert kwargs == {"adapter_id": "ib", "account": "private-account"}
+        state.ready.set()
+        return Ledger()
+
+    monkeypatch.setattr(PerformanceService, "ledger", ledger)
+    cache = DailyMetricsCache(SimpleNamespace(performance_account_scope_provider=scope), binding,
+                              clock=lambda: state.now)
+    return cache, state
+
+
+def test_cold_cache_does_not_fabricate_zero_or_compute_on_read(monkeypatch):
+    async def run():
+        cache, state = fixture(monkeypatch)
+        start, end = day_bounds(state.now)
+        with pytest.raises(PerformanceScopeError, match="DAILY_METRICS_NOT_READY"):
+            await cache.read([7], start_at=start, end_at=end)
+        assert (state.reads, state.projects, state.scope_reads) == (0, 0, 0)
+    asyncio.run(run())
+
+
+def test_cached_reads_and_commission_correction_are_event_owned(monkeypatch):
+    async def run():
+        cache, state = fixture(monkeypatch)
+        start, end = day_bounds(state.now)
+        await cache.refresh()
+        counts = (state.reads, state.projects, state.scope_reads)
+        for _ in range(3):
+            rows = await cache.read([7, 8], start_at=start, end_at=end)
+            assert [r["daily_pnl"] for r in rows] == [10.0, 0.0]
+            rows[0]["quality"]["status"] = "mutated"
+        assert counts == (state.reads, state.projects, state.scope_reads)
+        state.pnl = 8.0  # A fee-only event replaces, rather than adds, the projection.
+        await cache.refresh()
+        rows = await cache.read([7], start_at=start, end_at=end)
+        assert rows[0]["daily_pnl"] == 8.0
+        assert rows[0]["quality"]["status"] == "COMPLETE"
+        await cache.refresh()  # Replayed event is idempotent.
+        assert (await cache.read([7], start_at=start, end_at=end))[0]["daily_pnl"] == 8.0
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("field,value", [("revision", 2), ("account", "logical-b"), ("profile", "live")])
+def test_rebind_and_switch_never_return_previous_scope(monkeypatch, field, value):
+    async def run():
+        cache, state = fixture(monkeypatch)
+        start, end = day_bounds(state.now)
+        await cache.refresh()
+        setattr(state, field, value)
+        with pytest.raises(PerformanceScopeError, match="DAILY_METRICS_NOT_READY"):
+            await cache.read([7], start_at=start, end_at=end)
+        assert state.reads == 1
+        state.pnl = 3.0
+        await cache.refresh()
+        assert (await cache.read([7], start_at=start, end_at=end))[0]["daily_pnl"] == 3.0
+    asyncio.run(run())
+
+
+def test_midnight_does_not_return_yesterday_and_restart_rebuilds(monkeypatch):
+    async def run():
+        cache, state = fixture(monkeypatch)
+        await cache.refresh()
+        state.now = day_bounds(state.now)[1]
+        start, end = day_bounds(state.now)
+        with pytest.raises(PerformanceScopeError, match="DAILY_METRICS_NOT_READY"):
+            await cache.read([7], start_at=start, end_at=end)
+        state.pnl = 0
+        await cache.refresh()
+        assert (await cache.read([7], start_at=start, end_at=end))[0]["daily_pnl"] == 0
+        restarted = DailyMetricsCache(cache.repository, cache.binding_provider, clock=lambda: state.now)
+        task = asyncio.create_task(restarted.run())
+        try:
+            for _ in range(10):
+                await asyncio.sleep(0)
+                if restarted._snapshot is not None:
+                    break
+            assert (await restarted.read([7], start_at=start, end_at=end))[0]["daily_pnl"] == 0
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(run())
+
+
+def test_binding_race_discards_projection_and_failed_refresh_clears_cache(monkeypatch):
+    async def run():
+        cache, state = fixture(monkeypatch)
+        await cache.refresh()
+        async def changed():
+            return BindingVersion("paper", "ib", "other-account", 2)
+        cache.binding_provider = changed
+        with pytest.raises(PerformanceScopeError, match="ACCOUNT_SCOPE_CHANGED"):
+            await cache.refresh()
+        assert cache._snapshot is None
+    asyncio.run(run())
+
+
+def test_binding_read_uses_only_nonsecret_metadata_and_detects_selection_race():
+    async def run():
+        calls = []
+        async def selected():
+            return "paper"
+        async def row(sql, params):
+            calls.append(sql)
+            assert params == ("paper",)
+            assert "secret" not in sql and "broker_account_ref" not in sql and "enabled" not in sql
+            return {"profile_id": "paper", "adapter_type": "ib", "current_broker_account_id": "logical", "revision": 1}
+        provider = binding_version_provider(SimpleNamespace(fetch_one=row), selected)
+        assert await provider() == BindingVersion("paper", "ib", "logical", 1)
+        sequence = iter(["paper", "live"])
+        async def racing():
+            return next(sequence)
+        with pytest.raises(PerformanceScopeError, match="ACCOUNT_SCOPE_CHANGED"):
+            await binding_version_provider(SimpleNamespace(fetch_one=row), racing)()
+    asyncio.run(run())
+
+
+def test_ny_dst_day_boundaries():
+    start, end = day_bounds(datetime(2026, 11, 1, 12, tzinfo=timezone.utc))
+    assert end - start == timedelta(hours=25)
+
+
+async def eventually(predicate):
+    async with asyncio.timeout(2):
+        while not predicate():
+            await asyncio.sleep(0.001)
+
+
+def test_worker_coalesces_events_and_checks_only_metadata_while_idle(monkeypatch):
+    async def run():
+        cache, state = fixture(monkeypatch)
+        published = []
+        async def publish(ids):
+            published.append(set(ids))
+        cache.notify({7, 8})
+        cache.notify({7})
+        assert state.reads == 0
+        task = asyncio.create_task(cache.run(publish=publish, metadata_interval=0.01))
+        try:
+            await eventually(lambda: len(published) == 1)
+            assert published == [{7, 8}] and state.reads == 1
+            await asyncio.sleep(0.035)
+            assert state.reads == 1  # No periodic ledger replay.
+            state.revision = 2  # Simulate a missed binding event during transport reconnect.
+            state.pnl = 4.0
+            await eventually(lambda: len(published) == 2)
+            assert state.reads == 2
+            assert cache._snapshot[0].revision == 2
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(run())
+
+
+def test_publish_retry_retains_zero_owner_without_replaying_ledger(monkeypatch):
+    async def run():
+        cache, state = fixture(monkeypatch)
+        calls = []
+        async def publish(ids):
+            calls.append(set(ids))
+            if len(calls) == 1:
+                raise RuntimeError("transport unavailable")
+        cache.notify({8})
+        task = asyncio.create_task(cache.run(publish=publish, metadata_interval=0.01))
+        try:
+            await eventually(lambda: len(calls) == 2)
+            assert calls == [{7, 8}, {7, 8}]
+            assert state.reads == 1
+            assert not cache._pending
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(run())
+
+
+def test_midnight_during_read_never_returns_yesterday(monkeypatch):
+    async def run():
+        cache, state = fixture(monkeypatch)
+        start, end = day_bounds(state.now)
+        await cache.refresh()
+        calls = 0
+        async def binding():
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                state.now = end
+            return BindingVersion(state.profile, "ib", state.account, state.revision)
+        cache.binding_provider = binding
+        with pytest.raises(PerformanceScopeError, match="ACCOUNT_SCOPE_CHANGED"):
+            await cache.read([7], start_at=start, end_at=end)
+    asyncio.run(run())
+
+
+def test_binding_unavailable_is_redacted_and_never_recomputes(monkeypatch):
+    async def run():
+        cache, state = fixture(monkeypatch)
+        await cache.refresh()
+        async def failure():
+            raise RuntimeError("private database connection")
+        cache.binding_provider = failure
+        start, end = day_bounds(state.now)
+        with pytest.raises(PerformanceScopeError) as error:
+            await cache.read([7], start_at=start, end_at=end)
+        assert str(error.value) == "ACCOUNT_SCOPE_UNAVAILABLE"
+        assert "private" not in str(error.value.detail)
+        assert state.reads == 1
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("channel", ["orders.status", "orders.fill", "orders.sync",
+                                    "broker.adapter.changed", "broker_runner.account_binding.changed",
+                                    "orders.disconnect"])
+def test_pubsub_orders_keep_verified_snapshot_but_binding_and_disconnect_invalidate(monkeypatch, channel):
+    async def run():
+        cache, state = fixture(monkeypatch)
+        start, end = day_bounds(state.now)
+        queues = {}
+
+        class Pubsub:
+            async def listen(self, channels):
+                queue = asyncio.Queue()
+                for name in channels:
+                    queues[name] = queue
+
+                async def events():
+                    while True:
+                        payload = await queue.get()
+                        if isinstance(payload, Exception):
+                            raise payload
+                        yield payload  # Real SDK yields payload only, without source channel.
+                return events()
+
+        task = asyncio.create_task(cache.run(
+            Pubsub(), order_channels=("orders.status", "orders.fill", "orders.sync"),
+        ))
+        blocked, release = asyncio.Event(), asyncio.Event()
+        try:
+            await eventually(lambda: len(queues) == 5 and cache._snapshot is not None)
+            await asyncio.sleep(0.01)  # Drain initial subscription wakeups.
+            reads_before = state.reads
+            refresh = cache.refresh
+
+            async def delayed_refresh():
+                blocked.set()
+                await release.wait()
+                await refresh()
+            cache.refresh = delayed_refresh
+            state.pnl = 8.0  # Committed execution/fee correction.
+            disconnected = channel == "orders.disconnect"
+            await queues["orders.fill" if disconnected else channel].put(
+                RuntimeError("disconnected") if disconnected else {"deployment_id": 7},
+            )
+            await asyncio.wait_for(blocked.wait(), 2)
+            if channel in {"orders.status", "orders.fill", "orders.sync"}:
+                assert (await cache.read([7], start_at=start, end_at=end))[0]["daily_pnl"] == 10.0
+                state.account = "logical-b"
+                with pytest.raises(PerformanceScopeError, match="DAILY_METRICS_NOT_READY"):
+                    await cache.read([7], start_at=start, end_at=end)
+                state.account = "logical-a"
+            else:
+                with pytest.raises(PerformanceScopeError, match="DAILY_METRICS_NOT_READY"):
+                    await cache.read([7], start_at=start, end_at=end)
+            assert state.reads == reads_before  # GET does not replay executions.
+            release.set()
+            await eventually(lambda: cache._snapshot is not None and cache._snapshot[3][7]["daily_pnl"] == 8.0)
+            assert (await cache.read([7], start_at=start, end_at=end))[0]["daily_pnl"] == 8.0
+        finally:
+            release.set()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(run())

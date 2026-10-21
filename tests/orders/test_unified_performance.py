@@ -10,6 +10,8 @@ from src.orders.performance_calendar import calendar_snapshot
 from src.strategy_spec_service.service import StrategySpecService
 from src.strategy_spec_service.reports_api import account_report
 from tests.orders.performance_fixtures import FactsRepository, shared_close, performance_client
+from src.orders.daily_metrics_cache import BindingVersion, DailyMetricsCache, day_bounds
+from src.orders.performance_service import CurrentPerformanceAccountScope
 
 
 @pytest.mark.asyncio
@@ -17,10 +19,19 @@ async def test_four_surfaces_use_same_realized_pnl_ownership_and_revision():
     facts = FactsRepository()
     cards = object.__new__(OrderRepository)
     cards.fetch_all = facts.fetch_all
+    async def scope():
+        return CurrentPerformanceAccountScope("ib", "paper", "logical", "DU1", 1)
+    async def binding():
+        return BindingVersion.from_scope(await scope())
+    cards.performance_account_scope_provider = scope
+    now = datetime(2026, 10, 1, 16, tzinfo=timezone.utc)
+    cards.daily_metrics_cache = DailyMetricsCache(cards, binding, clock=lambda: now)
+    await cards.daily_metrics_cache.refresh()
+    start, end = day_bounds(now)
     daily = await cards.list_spec_deployment_daily_metrics(
         [1, 2],
-        start_at=datetime(2026, 10, 1, tzinfo=timezone.utc),
-        end_at=datetime(2026, 10, 2, tzinfo=timezone.utc),
+        start_at=start,
+        end_at=end,
     )
     client = performance_client(facts)
     service = StrategySpecService(repository=facts, orders_client=client)

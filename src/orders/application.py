@@ -493,6 +493,9 @@ def create_app(
                 LOGGER.exception("Failed to backfill missing trade attributions on startup")
             else:
                 if updated:
+                    cache = getattr(service.repository, "daily_metrics_cache", None)
+                    if cache is not None:
+                        cache.notify(set())
                     LOGGER.info(
                         "Backfilled missing trade attributions on startup",
                         extra={
@@ -625,6 +628,21 @@ def create_app(
         repository_obj.performance_account_scope_provider = persisted_account_scope_provider(
             resources.ib_client_factory, internal_token=str(env_map.get("BROKER_RUNNER_ADMIN_TOKEN") or ""),
         )
+        from .daily_metrics_cache import DailyMetricsCache, binding_version_provider
+        repository_obj.daily_metrics_cache = DailyMetricsCache(
+            repository_obj,
+            binding_version_provider(repository_obj, repository_obj.performance_adapter_provider),
+        )
+        background_tasks.append(asyncio.create_task(
+            repository_obj.daily_metrics_cache.run(
+                PubSubChannel(resources.redis_manager) if resources.redis_manager is not None else None,
+                binding_channel=f"{env_map.get('BROKER_RUNNER_EVENT_CHANNEL_PREFIX', 'broker_runner')}.account_binding.changed",
+                publish=service._publish_cached_spec_daily_metrics,
+                changes=option_changes,
+                order_channels=tuple(service._channel(channel) for channel in (
+                    settings.redis_status_channel, settings.redis_fill_channel, settings.redis_sync_channel,
+                )),
+            ), name="orders.spec-daily-snapshot"))
         app.state.order_repository = repository_obj
         app.state.trade_log_repository = trade_log_repository
         app.state.resources = resources

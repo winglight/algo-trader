@@ -33,8 +33,6 @@ async def persisted_performance_scope(
             raise unverified("PROFILE_NOT_FOUND")
         if profile.profile_id != profile_id or profile.adapter_type != adapter_id:
             raise unverified("PROFILE_IDENTITY_MISMATCH")
-        if not profile.enabled:
-            raise unverified("PROFILE_DISABLED")
         if getattr(profile, "deleted_at", None) is not None:
             raise unverified("PROFILE_DELETED")
         if isinstance(profile.revision, bool) or not isinstance(profile.revision, int) or profile.revision < 1:

@@ -11211,11 +11211,11 @@ class OrderExecutionService:
         *,
         previous_record: OrderRecord | None = None,
     ) -> None:
-        if not self._publisher:
-            return
         # Commission-only corrections must invalidate performance even when
         # the order status has not changed.
         await self._publish_spec_daily_metrics(record, event_time)
+        if not self._publisher:
+            return
         if not self._settings.enable_status_events:
             return
         if not self._has_publishable_status_change(
@@ -11262,7 +11262,8 @@ class OrderExecutionService:
         self, record: OrderRecord, event_time: datetime
     ) -> None:
         """Push server-side daily card totals after a SPEC order changes."""
-        if not self._publisher:
+        cache = getattr(self._repository, "daily_metrics_cache", None)
+        if not self._publisher and cache is None:
             return
         deployment_ids: set[int] = set()
         direct_id = self._safe_int(record.deployment_id)
@@ -11275,6 +11276,15 @@ class OrderExecutionService:
                 if identifier is not None and identifier > 0:
                     deployment_ids.add(identifier)
         if not deployment_ids:
+            return
+        if cache is not None:
+            cache.notify(deployment_ids)
+            return
+        await self._publish_cached_spec_daily_metrics(deployment_ids)
+
+    async def _publish_cached_spec_daily_metrics(self, deployment_ids: set[int]) -> None:
+        """Publish an already projected snapshot, never compute in an order callback."""
+        if not self._publisher:
             return
         published_at = datetime.now(timezone.utc)
         trading_now = published_at.astimezone(ZoneInfo("America/New_York"))
@@ -11295,7 +11305,6 @@ class OrderExecutionService:
                         "dailyTrades": metrics["daily_trades"],
                         "tradingDate": day_start.date().isoformat(),
                         "updatedAt": published_at.isoformat(),
-                        "sourceOrderId": record.id,
                         "ledgerRevision": metrics.get("ledger_revision"),
                         "calculationVersion": metrics.get("calculation_version"),
                         "quality": metrics.get("quality"),
@@ -11305,6 +11314,8 @@ class OrderExecutionService:
             LOGGER.exception(
                 "Failed to publish SPEC daily metrics for deployments %s", sorted(deployment_ids)
             )
+            if getattr(self._repository, "daily_metrics_cache", None) is not None:
+                raise
 
     async def _publish_broker_rejection_alert(
         self,
