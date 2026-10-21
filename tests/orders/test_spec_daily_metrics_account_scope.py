@@ -13,6 +13,22 @@ from fastapi.testclient import TestClient
 from src.orders.repository import OrderRepository
 from src.orders.routes import orders as routes
 from tests.orders.performance_fixtures import shared_close
+from src.orders.daily_metrics_cache import BindingVersion, DailyMetricsCache
+from src.orders.performance_service import PerformanceScopeError
+
+
+def install_cache(repository):
+    async def binding():
+        return BindingVersion.from_scope(current_scope())
+    repository.daily_metrics_cache = DailyMetricsCache(repository, binding)
+
+
+def warm_cache(repository):
+    # Simulate lifecycle/event projection before HTTP, never from the endpoint.
+    try:
+        asyncio.run(repository.daily_metrics_cache.refresh())
+    except Exception:
+        pass  # Failure remains an explicit unavailable snapshot for the GET contract.
 
 
 class Repository(OrderRepository):
@@ -39,7 +55,7 @@ def account_rows():
 
 
 def current_scope():
-    return SimpleNamespace(adapter_id="ib", account="CURRENT_TEST_ACCOUNT", profile_id="paper-connection", broker_account_id="logical-current")
+    return SimpleNamespace(adapter_id="ib", account="CURRENT_TEST_ACCOUNT", profile_id="paper-connection", broker_account_id="logical-current", profile_revision=0)
 
 
 @pytest.mark.parametrize("selected_profile", ["ib", "paper-connection"])
@@ -54,6 +70,8 @@ def test_current_cards_use_verified_scope_despite_historical_accounts(selected_p
     async def profile_provider():
         return selected_profile
     repository.performance_adapter_provider = profile_provider
+    install_cache(repository)
+    warm_cache(repository)
     app = FastAPI()
     app.state.order_repository = repository
     app.include_router(routes.router)
@@ -91,6 +109,7 @@ def app_with_broker(*, rows=None, summaries=None, error=None):
         async def close(self):
             state.closed += 1
     repository.performance_account_scope_provider = active_account_scope_provider(Broker)
+    install_cache(repository)
     app = FastAPI()
     app.state.order_repository = repository
     app.include_router(routes.router)
@@ -99,6 +118,12 @@ def app_with_broker(*, rows=None, summaries=None, error=None):
 
 def request_cards(app, ids=(1, 2)):
     with TestClient(app, raise_server_exceptions=False) as client:
+        repository = getattr(app.state, "order_repository", None)
+        if ids and repository is not None:
+            try:
+                client.portal.call(repository.daily_metrics_cache.refresh)
+            except Exception:
+                pass
         return client.get("/orders/spec-daily-metrics", params=[("deployment_ids", i) for i in ids])
 
 
@@ -113,6 +138,22 @@ def test_actual_verified_provider_preserves_pnl_fees_and_one_frozen_ledger():
     assert len({item["ledgerRevision"] for item in items}) == 1
     assert repository.calls == 1 and state.reads == state.closed == 2
     assert "ACCOUNT" not in response.text
+
+
+def test_http_get_reads_snapshot_without_runner_or_execution_query():
+    app, repository, state = app_with_broker()
+    warm_cache(repository)
+    calls, reads = repository.calls, state.reads
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("GET must not calculate or contact Runner")
+    repository.fetch_all = forbidden
+    repository.performance_account_scope_provider = forbidden
+    with TestClient(app) as client:
+        for _ in range(3):
+            response = client.get("/orders/spec-daily-metrics", params={"deployment_ids": 1})
+            assert response.status_code == 200
+            assert response.json()["items"][0]["dailyPnl"] == 197.5
+    assert (repository.calls, state.reads) == (calls, reads)
 
 
 @pytest.mark.parametrize("changed", [
@@ -206,7 +247,7 @@ def test_unconfigured_repository_still_rejects_ambiguous_scope_without_500():
     del repository.performance_account_scope_provider
     response = request_cards(app)
     assert response.status_code == 409
-    assert response.json() == {"detail": {"code": "AMBIGUOUS_ACCOUNT_SCOPE"}}
+    assert response.json() == {"detail": {"code": "DAILY_METRICS_NOT_READY"}}
 
 
 def test_realtime_card_publisher_uses_same_scoped_repository():
@@ -219,8 +260,20 @@ def test_realtime_card_publisher_uses_same_scoped_repository():
             published.append(payload)
     service = OrderExecutionService(repository=repository, settings=OrdersServiceSettings(), publisher=Publisher())
     record = SimpleNamespace(id=123, deployment_id=1, entry_order_links=[])
-    asyncio.run(service._publish_spec_daily_metrics(record, datetime.now(timezone.utc)))
-    assert len(published) == 1
+    async def run():
+        await service._publish_spec_daily_metrics(record, datetime.now(timezone.utc))
+        assert repository.calls == state.reads == 0
+        task = asyncio.create_task(repository.daily_metrics_cache.run(publish=service._publish_cached_spec_daily_metrics))
+        try:
+            for _ in range(100):
+                await asyncio.sleep(0.01)
+                if published:
+                    break
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(run())
+    assert len(published) == 2
     assert published[0]["dailyPnl"] == 197.5
     assert published[0]["dailyTrades"] == 1
     assert state.reads == state.closed == 2
@@ -253,10 +306,13 @@ def test_application_lifespan_installs_verified_provider_for_card_route(monkeypa
         monkeypatch.setattr(repository, name, noop)
     class Service:
         def __init__(self, *args, **kwargs):
-            pass
+            self.repository = repository
         startup = noop
         shutdown = noop
         backfill_missing_trade_attributions = noop
+        _publish_cached_spec_daily_metrics = noop
+        def _channel(self, channel):
+            return channel
     class Broker:
         async def get_account_summary(self, account):
             return summary()
@@ -272,6 +328,10 @@ def test_application_lifespan_installs_verified_provider_for_card_route(monkeypa
     monkeypatch.setattr(application, "load_orders_example_defaults", lambda: {})
     monkeypatch.setattr(application.os, "environ", {"BROKER_RUNNER_ADMIN_TOKEN": "test-admin"})
     monkeypatch.setattr(application, "build_audit_reporter_from_env", lambda *a, **kw: None)
+    from src.orders import daily_metrics_cache
+    async def version():
+        return BindingVersion("paper-connection", "ib", "logical-current", 1)
+    monkeypatch.setattr(daily_metrics_cache, "binding_version_provider", lambda *args: version)
     app = application.create_app(
         settings=OrdersServiceSettings(service_registry_enabled=False),
         resources=OrdersServiceResources(repository=repository, ib_client_factory=Broker),
@@ -289,6 +349,7 @@ def test_sdk_and_frontend_proxy_preserve_metrics_and_controlled_scope_error(monk
     from ati_shared_sdk.common.orders_api import OrderServiceClient
     from src.server.routes import orders as proxy
     downstream, _, _ = app_with_broker(summaries=[summary(verified=verified)])
+    warm_cache(downstream.state.order_repository)
     @downstream.get("/healthz")
     def health():
         return {"status": "ok"}
@@ -354,7 +415,17 @@ def test_realtime_publisher_does_not_publish_fake_zero_when_scope_fails(failure)
             published.append(payload)
     service = OrderExecutionService(repository=repository, settings=OrdersServiceSettings(), publisher=Publisher())
     record = SimpleNamespace(id=123, deployment_id=1, entry_order_links=[])
-    asyncio.run(service._publish_spec_daily_metrics(record, datetime.now(timezone.utc)))
+    async def run():
+        await service._publish_spec_daily_metrics(record, datetime.now(timezone.utc))
+        task = asyncio.create_task(repository.daily_metrics_cache.run(publish=service._publish_cached_spec_daily_metrics))
+        try:
+            async with asyncio.timeout(2):
+                while repository.daily_metrics_cache._error is None:
+                    await asyncio.sleep(0.001)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(run())
     assert published == []
 
 
