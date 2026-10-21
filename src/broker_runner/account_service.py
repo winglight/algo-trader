@@ -21,7 +21,7 @@ from .account_models import (
     ReleaseTier,
 )
 from .account_security import (
-    BrokerCredentialCipher,
+    account_ref_hash,
     config_fingerprint,
     mask_broker_account_ref,
 )
@@ -41,13 +41,11 @@ class BrokerAccountProfileService:
     def __init__(
         self,
         repository: Any,
-        cipher: BrokerCredentialCipher,
         *,
         adapter_factory: DatabaseProfileAdapterFactory | None = None,
         allow_controlled: bool = False,
     ) -> None:
         self.repository = repository
-        self.cipher = cipher
         self.adapter_factory = adapter_factory
         self.allow_controlled = allow_controlled
         self.flex_configuration_lock = asyncio.Lock()
@@ -65,15 +63,15 @@ class BrokerAccountProfileService:
         result: list[dict[str, Any]] = []
         for profile in await self.repository.list_profiles():
             adapter_type = await self.repository.get_adapter_type(profile.adapter_type)
-            encrypted = await self.repository.get_encrypted_secrets(profile.id)
+            stored_secrets = await self.repository.get_profile_secrets(profile.id)
             view = profile.to_view(
                 active=profile.profile_id == active_profile_id,
-                secrets_configured=encrypted is not None,
+                secrets_configured=stored_secrets is not None,
             )
             view["installed"] = bool(adapter_type and adapter_type.available)
             if adapter_type is not None:
                 configured = self._is_configured(
-                    profile, adapter_type.config_schema, encrypted is not None
+                    profile, adapter_type.config_schema, stored_secrets is not None
                 )
                 view["configured"] = configured
                 view["configuration_status"] = "valid" if configured else "invalid"
@@ -95,15 +93,15 @@ class BrokerAccountProfileService:
     ) -> dict[str, Any]:
         profile = await self._require_profile(profile_id)
         adapter_type = await self.repository.get_adapter_type(profile.adapter_type)
-        encrypted = await self.repository.get_encrypted_secrets(profile.id)
+        stored_secrets = await self.repository.get_profile_secrets(profile.id)
         view = profile.to_view(
             active=profile.profile_id == active_profile_id,
-            secrets_configured=encrypted is not None,
+            secrets_configured=stored_secrets is not None,
         )
         view["installed"] = bool(adapter_type and adapter_type.available)
         if adapter_type is not None:
             configured = self._is_configured(
-                profile, adapter_type.config_schema, encrypted is not None
+                profile, adapter_type.config_schema, stored_secrets is not None
             )
             view["configured"] = configured
             view["configuration_status"] = "valid" if configured else "invalid"
@@ -221,8 +219,8 @@ class BrokerAccountProfileService:
             )
         try:
             if secrets:
-                await self.repository.put_encrypted_secrets(
-                    profile.id, self.cipher.encrypt(profile.profile_id, secrets), updated_by=actor
+                await self.repository.put_profile_secrets(
+                    profile.id, secrets, updated_by=actor
                 )
             result = await self.get_profile(profile.profile_id)
         except Exception as exc:
@@ -316,8 +314,8 @@ class BrokerAccountProfileService:
         )
         if secret_action == "replace":
             secrets = normalize_update_secrets(profile.adapter_type, secrets)
-        encrypted = await self.repository.get_encrypted_secrets(profile.id)
-        secrets_configured = encrypted is not None
+        stored_secrets = await self.repository.get_profile_secrets(profile.id)
+        secrets_configured = stored_secrets is not None
         if secret_action == "replace":
             secrets_configured = True
         elif secret_action == "clear":
@@ -351,13 +349,13 @@ class BrokerAccountProfileService:
         # Apply credential mutation only after the optimistic Profile CAS wins;
         # a stale request must never replace current secrets.
         if secret_action == "replace":
-            await self.repository.put_encrypted_secrets(
+            await self.repository.put_profile_secrets(
                 profile.id,
-                self.cipher.encrypt(profile.profile_id, secrets or {}),
+                secrets or {},
                 updated_by=actor,
             )
         elif secret_action == "clear":
-            await self.repository.clear_encrypted_secrets(profile.id)
+            await self.repository.clear_profile_secrets(profile.id)
         self.profile_changed(profile.profile_id)
         return await self.get_profile(profile.profile_id)
 
@@ -378,8 +376,8 @@ class BrokerAccountProfileService:
             )
             if active_adapter is not None:
                 current = await self._require_profile(profile_id)
-                encrypted = await self.repository.get_encrypted_secrets(current.id)
-                secrets = self.cipher.decrypt(profile_id, encrypted) if encrypted else {}
+                stored_secrets = await self.repository.get_profile_secrets(current.id)
+                secrets = stored_secrets or {}
                 apply_statement_configuration(active_adapter, current.config, secrets)
             return result
 
@@ -584,32 +582,43 @@ class BrokerAccountProfileService:
     async def ensure_account_binding(self, profile_id: str, rows: list[Any]) -> str | None:
         """Register the first account reported by the active connection automatically.
 
-        A changed or ambiguous native account never replaces an existing binding.
+        A changed native account never replaces a known plaintext binding.
+        Legacy identities with no readable account are retained as history.
         Selection and account separation use identities, not an approval status.
         """
         async with self._fund_locks.setdefault(profile_id, asyncio.Lock()):
-            profile = await self._require_profile(profile_id)
-            if profile.current_broker_account_id:
+            return await self._ensure_account_binding(profile_id, rows)
+
+    async def _ensure_account_binding(self, profile_id: str, rows: list[Any]) -> str | None:
+        """Caller holds the profile lock; only unreadable legacy identity is replaced."""
+        profile = await self._require_profile(profile_id)
+        if profile.current_broker_account_id:
+            current = await self.repository.account_view(profile.current_broker_account_id)
+            if (current and current.get("profile_id") == profile.id
+                    and current.get("deleted_at") is None and current.get("broker_account_ref")):
                 return profile.current_broker_account_id
-            accounts = {str(getattr(row, "account", "") or "").strip() for row in rows}
-            if len(accounts) != 1 or "" in accounts:
-                return None
-            actual = next(iter(accounts))
-            currency = next((str(getattr(row, "currency", "") or "").strip()
-                             for row in rows if getattr(row, "currency", None)), "USD")
-            account_id = str(uuid4())
-            bound = await self.repository.bind_broker_account(
-                account_id=account_id, profile=profile,
-                encrypted_ref=self.cipher.encrypt_account_ref(profile_id, actual),
-                account_hash=self.cipher.account_ref_hash(profile.adapter_type, actual),
-                masked=mask_broker_account_ref(actual), currency=currency,
-                updated_by="runtime-account-discovery",
-            )
-            if not bound:
-                current = await self._require_profile(profile_id)
-                return current.current_broker_account_id
-            self.profile_changed(profile_id)
-            return account_id
+            # An encrypted legacy identity cannot be assumed to be the
+            # connected account. Register fresh identity, retain old history.
+        accounts = {str(getattr(row, "account", "") or "").strip() for row in rows}
+        if len(accounts) != 1 or "" in accounts:
+            return None
+        actual = next(iter(accounts))
+        currency = next((str(getattr(row, "currency", "") or "").strip()
+                         for row in rows if getattr(row, "currency", None)), "USD")
+        account_id = str(uuid4())
+        bound = await self.repository.bind_broker_account(
+            account_id=account_id, profile=profile,
+            account_ref=actual,
+            account_hash=account_ref_hash(profile.adapter_type, actual),
+            masked=mask_broker_account_ref(actual), currency=currency,
+            updated_by="runtime-account-discovery",
+        )
+        if not bound:
+            current = await self._require_profile(profile_id)
+            return current.current_broker_account_id
+        current = await self._require_profile(profile_id)
+        self.profile_changed(profile_id)
+        return current.current_broker_account_id
 
     async def record_active_account_summary(
         self, profile_id: str, rows: list[Any]
@@ -617,18 +626,16 @@ class BrokerAccountProfileService:
         """Persist active runtime account data without publishing a second account scope."""
 
         profile = await self._require_profile(profile_id)
-        if not profile.current_broker_account_id:
+        account = (await self.repository.account_view(profile.current_broker_account_id)
+                   if profile.current_broker_account_id else None)
+        if not account or not account.get("broker_account_ref"):
             await self.ensure_account_binding(profile_id, rows)
             profile = await self._require_profile(profile_id)
             if not profile.current_broker_account_id:
                 return False
         snapshot = normalize_account_summary(profile.adapter_type, rows)
         account = await self.repository.account_view(profile.current_broker_account_id)
-        expected_hash = str((account or {}).get("broker_account_ref_hash") or "")
-        actual_hash = self.cipher.account_ref_hash(
-            profile.adapter_type, snapshot.broker_account_ref
-        )
-        if not expected_hash or expected_hash != actual_hash:
+        if (account or {}).get("broker_account_ref") != snapshot.broker_account_ref:
             await self.repository.mark_fund_state_stale(profile.current_broker_account_id)
             raise BrokerAccountManagementError(
                 "BROKER_ACCOUNT_IDENTITY_MISMATCH",
@@ -652,10 +659,8 @@ class BrokerAccountProfileService:
         bound_account_id = await self.repository.replace_deployment_binding(
             account_id=account_id,
             profile=profile,
-            encrypted_ref=self.cipher.encrypt_account_ref(
-                profile.profile_id, snapshot.broker_account_ref
-            ),
-            account_hash=self.cipher.account_ref_hash(
+            account_ref=snapshot.broker_account_ref,
+            account_hash=account_ref_hash(
                 profile.adapter_type, snapshot.broker_account_ref
             ),
             masked=mask_broker_account_ref(snapshot.broker_account_ref),
@@ -691,8 +696,8 @@ class BrokerAccountProfileService:
             or not profile.current_broker_account_id
         ):
             return
-        encrypted = await self.repository.get_encrypted_secrets(profile.id)
-        secrets = self.cipher.decrypt(profile.profile_id, encrypted) if encrypted else {}
+        stored_secrets = await self.repository.get_profile_secrets(profile.id)
+        secrets = stored_secrets or {}
         try:
             if self.adapter_factory is None:
                 return
@@ -706,10 +711,15 @@ class BrokerAccountProfileService:
                 raise BrokerAccountManagementError('BROKER_PROFILE_REVISION_CONFLICT',
                     'Profile changed during funding collection; refresh its current configuration.', status_code=412)
             account = await self.repository.account_view(profile.current_broker_account_id)
-            expected_hash = str((account or {}).get("broker_account_ref_hash") or "")
-            if expected_hash != self.cipher.account_ref_hash(
-                profile.adapter_type, snapshot.broker_account_ref
-            ):
+            if not account or not account.get("broker_account_ref"):
+                from algo_trader_broker_sdk import AccountSummaryItem
+                await self._ensure_account_binding(profile.profile_id, [AccountSummaryItem(
+                    account=snapshot.broker_account_ref, tag="NetLiquidation",
+                    value=str(snapshot.equity), currency=snapshot.currency,
+                )])
+                profile = await self._require_profile(profile.profile_id)
+                account = await self.repository.account_view(profile.current_broker_account_id)
+            if (account or {}).get("broker_account_ref") != snapshot.broker_account_ref:
                 raise BrokerAccountManagementError(
                     "BROKER_ACCOUNT_IDENTITY_MISMATCH",
                     "Inactive profile returned a different Broker account identity.",

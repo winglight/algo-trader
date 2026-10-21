@@ -26,7 +26,7 @@ from ati_shared_sdk.common.options.canonical import digest
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.database.engine import create_async_engine
 from ati_shared_sdk.database.settings import DatabaseSettings
-from src.broker_runner.account_security import BrokerCredentialCipher
+from src.broker_runner.account_security import account_ref_hash
 from src.broker_runner.options_context import RunnerOptionContext
 from src.broker_runner.options_context_repository import OptionContextRepository, VerifiedOptionConnection
 
@@ -44,7 +44,9 @@ async def database():
     sessions = engine.session_factory()
     native_hash = digest(str(uuid4()))
     installed = False
-    sql = (ROOT / "data/algo_trader.sql").read_text().split("-- ATI_OPTIONS_V9_RUNNER_CONTEXT_BEGIN", 1)[1].split("-- ATI_OPTIONS_V9_RUNNER_CONTEXT_END", 1)[0]
+    schema = (ROOT / "data/algo_trader.sql").read_text()
+    sql = (schema.split("CREATE TABLE IF NOT EXISTS broker_account_fund_state", 1)[0]
+           + schema.split("-- ATI_OPTIONS_V9_RUNNER_CONTEXT_BEGIN", 1)[1].split("-- ATI_OPTIONS_V9_RUNNER_CONTEXT_END", 1)[0])
     sql = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
     try:
         async with sessions() as session:
@@ -57,9 +59,13 @@ async def database():
         try:
             if installed:
                 async with sessions() as session:
-                    await session.execute("DELETE FROM option_broker_connection WHERE account_id IN (SELECT account_id FROM option_broker_account_identity WHERE native_identity_hash=:hash)", {"hash": native_hash})
-                    await session.execute("DELETE FROM broker_account_admission_fence WHERE native_identity_hash=:hash", {"hash": native_hash})
-                    await session.execute("DELETE FROM option_broker_account_identity WHERE native_identity_hash=:hash", {"hash": native_hash})
+                    hashes = [native_hash] + [account_ref_hash(f"options:{broker}:PAPER",
+                        ("DU-fixture-" if broker == "IBKR" else "fixture-") + native_hash)
+                        for broker in ("ALPACA", "IBKR", "provider-v3")]
+                    for value in hashes:
+                        await session.execute("DELETE FROM option_broker_connection WHERE account_id IN (SELECT account_id FROM option_broker_account_identity WHERE native_identity_hash=:hash)", {"hash": value})
+                        await session.execute("DELETE FROM broker_account_admission_fence WHERE native_identity_hash=:hash", {"hash": value})
+                        await session.execute("DELETE FROM option_broker_account_identity WHERE native_identity_hash=:hash", {"hash": value})
         finally:
             await engine.dispose()
 
@@ -154,17 +160,12 @@ class FixtureAdapter:
 
 
 def runtime(repo, native_hash, *, broker="ALPACA"):
-    # Synthetic HMAC adapter keeps a random DB test namespace, while the
-    # profile-binding comparison still uses the real credential cipher.
     native = ("DU-fixture-" if broker == "IBKR" else "fixture-") + native_hash
     adapter_id = {"IBKR": "ibkr_paper", "ALPACA": "alpaca_paper"}.get(broker, "fixture-provider-v3")
-    cipher = BrokerCredentialCipher(b"k" * 32, hmac_key=b"h" * 32)
-    raw_hash = cipher.account_ref_hash(adapter_id, native)
-    real_hash = cipher.account_ref_hash
-    cipher.account_ref_hash = lambda namespace, value: native_hash if namespace == f"options:{broker}:PAPER" and value == native else real_hash(namespace, value)
+    raw_hash = account_ref_hash(adapter_id, native)
     profile = SimpleNamespace(id="profile-uuid", profile_id="profile-a", adapter_type=adapter_id, environment="PAPER",
         enabled=True, configuration_status="valid", current_broker_account_id="legacy-a", revision=1, deleted_at=None)
-    account = dict(profile_id=profile.id, status="verified", broker_account_ref_hash=raw_hash)
+    account = dict(profile_id=profile.id, status="verified", broker_account_ref_hash=raw_hash, broker_account_ref=native)
     class Profiles:
         async def get_profile(self, profile_id):
             return profile if profile_id == profile.profile_id else None
@@ -176,9 +177,9 @@ def runtime(repo, native_hash, *, broker="ALPACA"):
     selected = [profile.profile_id]
     async def selection(): return selected[0]
     async def no_switch(): return None
-    context = RunnerOptionContext(repo, profile_service=SimpleNamespace(repository=Profiles(), cipher=cipher),
+    context = RunnerOptionContext(repo, profile_service=SimpleNamespace(repository=Profiles()),
         active_adapter=lambda: adapter, active_profile=lambda: profile.profile_id,
-        selected_profile=selection, switch_guard=no_switch, stable_identity_key_configured=True, runner_instance_id="fixture-runner")
+        selected_profile=selection, switch_guard=no_switch, runner_instance_id="fixture-runner")
     request = OptionContextRequest("options/1.0", broker, "paper", profile.profile_id, "legacy-a", 1)
     return context, request, adapter, profile, account, selected
 
@@ -201,7 +202,7 @@ def test_runtime_verifies_selected_native_account_and_reconnects_without_resetti
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("case", ["wrong-native", "disabled", "deleted", "wrong-binding", "disconnected", "wrong-selection", "no-stable-key", "wrong-revision"])
+@pytest.mark.parametrize("case", ["wrong-native", "disabled", "deleted", "wrong-binding", "disconnected", "wrong-selection", "wrong-revision"])
 def test_runtime_never_fabricates_a_context_for_unverified_or_changed_connection(case):
     async def scenario():
         async with database() as (repo, native_hash, sessions):
@@ -212,7 +213,6 @@ def test_runtime_never_fabricates_a_context_for_unverified_or_changed_connection
             if case == "wrong-binding": account["profile_id"] = "another-profile"
             if case == "disconnected": adapter.connected = False
             if case == "wrong-selection": selected[0] = "another-profile"
-            if case == "no-stable-key": context.stable_identity_key_configured = False
             if case == "wrong-revision": request = replace(request, profile_revision=2)
             with pytest.raises(OptionDomainError):
                 await context.establish(request)
@@ -292,7 +292,7 @@ def test_inflight_read_discards_evidence_after_context_changes(change):
             async def reconcile(query):
                 if change == "reconnect": context.connection_changed()
                 if change == "selected-profile": selected[0] = "other-profile"
-                if change == "durable-fence": await repo.activate(proof(native_hash, runner_instance_id="replacement-runner"))
+                if change == "durable-fence": await repo.activate(proof(account_ref_hash("options:ALPACA:PAPER", adapter.native), runner_instance_id="replacement-runner"))
                 if change == "invalid-response": return {"positions": [], "orders_complete": True}
                 return OptionReconciliation((), (), (), (), True, True, True, True, (), None, "2026-10-01T14:00:00Z")
             adapter.reconcile_options = reconcile
@@ -343,7 +343,6 @@ def test_adapter_swap_with_same_reported_timestamp_needs_new_generation():
 
 def test_application_lifespan_wires_registry_connection_listener_and_switch_gate(monkeypatch, tmp_path):
     """Actual runner application + MariaDB; profile/Redis/vendor are synthetic."""
-    from base64 import b64encode
     import json
     from unittest.mock import AsyncMock
     from src.broker_runner import application
@@ -357,7 +356,8 @@ def test_application_lifespan_wires_registry_connection_listener_and_switch_gate
             fixture, request, adapter, profile, account, selected = runtime(repo, native_hash)
             profile.config = {}
             fixture.profiles.repository.get_adapter_type = AsyncMock(return_value=SimpleNamespace(available=True))
-            fixture.profiles.repository.get_encrypted_secrets = AsyncMock(return_value=None)
+            fixture.profiles.repository.get_profile_secrets = AsyncMock(return_value=None)
+            fixture.profiles.repository.ensure_account_storage = AsyncMock()
             listeners = []
             adapter.start, adapter.close = AsyncMock(), AsyncMock()
             adapter.set_trade_update_handler = lambda handler: None
@@ -388,8 +388,7 @@ def test_application_lifespan_wires_registry_connection_listener_and_switch_gate
             adapter.cancel_option_order_guarded = AsyncMock()
             adapter.place_stock_order = AsyncMock()
             settings = BrokerRunnerSettings(database_profile_registry_enabled=True, service_registry_enabled=False,
-                redis_url="redis://fixture:6379", credential_kek_base64=b64encode(b"k" * 32).decode(),
-                account_hmac_key_base64=b64encode(b"h" * 32).decode())
+                redis_url="redis://fixture:6379")
             app = application.create_app(settings)
             async with app.router.lifespan_context(app):
                 assert isinstance(app.state.option_context, RunnerOptionContext)

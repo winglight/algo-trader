@@ -8,7 +8,8 @@
 # Broker Runner 数据库化多账户 Adapter 管理设计
 
 > 2026-10-21 更新：下文的账户 verified 生命周期、验证接口和启用门槛已废止。
-> 运行实现无需账户验证，连接回调自动登记唯一账户身份；当前规则以运维手册为准。
+> 运行实现无需账户验证，连接回调自动登记唯一账户身份。账户号和券商凭据直接存储，
+> 不再使用 AEAD、KEK 或账户 HMAC 密钥；当前规则以运维手册为准。
 
 Phase A–F 的部署、迁移、IBKR 单例换号、备份恢复与故障处置见 [数据库化 Broker Profile 运维手册](database_backed_broker_profile_operations.md)。
 
@@ -126,7 +127,7 @@ Catalog 至少声明：
 | `management_mode` | `api_multi_account` 或 `deployment_singleton` |
 | `release_tier` | `public` 或 `controlled`；不能用“代码 built-in”代替发行批准 |
 | `config_schema_version` | 账户配置 schema 版本 |
-| `secret_fields` | 需要加密保存的账户 secret |
+| `secret_fields` | 单独保存、在响应中隐藏的账户 secret |
 | `capabilities` | orders/account/positions/stream 等能力 |
 | `available` | artifact、依赖和协议校验是否通过 |
 
@@ -380,41 +381,35 @@ deleted_at                  datetime(6) nullable
 
 普通 CRUD 只能引用 `available=true` 的 Catalog row；`deployment_singleton` 使用数据库约束或事务锁保证同类型最多一条未删除记录；`current_broker_account_id` 明确指向当前绑定，不允许根据最近更新时间猜测；`config_json` 只保存 schema 声明的非 secret 字段。
 
-### 9.3 `broker_adapter_profile_secrets`
+### 9.3 `broker_adapter_profile_credentials`
 
 ```text
 profile_id                  char(36) PK/FK
-ciphertext                  longblob
-nonce                       varbinary
-wrapped_data_key            blob
-kek_version                 varchar(64)
-secret_fields_json          json
+secrets_json                json
 updated_by                  varchar(191)
 updated_at                  datetime(6)
 ```
 
-要求：每个 Profile 独立 data key，使用 AEAD envelope encryption；API 只返回 `configured`，更新使用 `keep/replace/clear`。IB Gateway 的部署 credential 不迁入这张表，仍由受控部署 secret source 管理。
+要求：本地数据库直接保存每个 Profile 的凭据，无需加密密钥；API 只返回 `configured`，更新使用 `keep/replace/clear`。IB Gateway 的部署 credential 不迁入这张表，仍由受控部署 secret source 管理。
 
 ### 9.4 `broker_accounts`
 
 ```text
 id                          char(36) PK
 profile_id                  char(36) FK
-broker_account_ref_enc      blob nullable
+broker_account_ref          varchar(191) nullable
 broker_account_ref_hash     char(64) nullable
 broker_account_masked       varchar(64) nullable
 display_name                varchar(191) nullable
 base_currency               varchar(16) nullable
-status                      unverified|verified|mismatch|disabled
-first_verified_at           datetime(6) nullable
-last_verified_at            datetime(6) nullable
+status                      active|mismatch|disabled
 last_snapshot_at            datetime(6) nullable
 created_at / updated_at     datetime(6)
 deleted_at                  datetime(6) nullable
 UNIQUE (profile_id, broker_account_ref_hash)
 ```
 
-API Profile 通常只有一个 active binding；IB 换号时同一 Profile 可以保留多条历史账户记录，但只允许一条 `status=verified`。账户号按敏感信息处理：保存加密值、HMAC 和掩码；业务比较用 HMAC，前端只显示掩码。
+API Profile 通常只有一个 active binding；IB 换号时同一 Profile 可以保留多条历史账户记录，当前身份由 `current_broker_account_id` 指定。账户号直接保存，业务比较用实际账户号，无密钥 SHA-256 用作唯一索引，前端列表显示掩码。
 
 ### 9.5 `broker_account_fund_state`
 
@@ -647,8 +642,8 @@ stateDiagram-v2
 
 - metadata 可同步更新；inactive API Profile credential 更新后重新验证；
 - active API Profile 的连接更新必须先取得 gate 并完成 preflight；
-- 发现账户 HMAC 变化时不得静默改绑，用户应新建 Profile 或走明确的 replace-account 维护流程；
-- activate 要求 ready、installed、account verified、资金快照新鲜、revision 未变化，并验证切换后的账户 HMAC；
+- 发现实际账户号变化时不得静默改绑，用户应新建 Profile 或走明确的 replace-account 维护流程；
+- activate 要求已安装且本地配置完整、revision 未变化；连接后使用实际账户号隔离数据，不设置 verified 或资金快照门槛；
 - active、存在进行中 operation、活动订单、非零持仓或运行中策略时拒绝删除；
 - 删除采用 disable + soft delete，历史资金、权益和审计保留，Profile ID 默认不复用。
 
@@ -855,7 +850,7 @@ Phase A–F 只改变 Broker Runner 的 Profile 存储、API client 构造、账
 1. 读取旧 `BROKER_RUNNER_ENABLED_ADAPTERS`，映射为 Installed Catalog；
 2. 校验插件实际存在，不能仅因 env 有名称就标 installed；
 3. Sim/Alpaca/CCXT/ProjectX 旧单套配置迁为同名 legacy Profile；ProjectX 同时迁移 execution mode 和状态文件 identity，但不因迁移自动 arm provider API；
-4. API credential 加密写入 Profile secret 表；
+4. API credential 直接写入 Profile credential 表；
 5. IB 创建唯一 deployment-managed Profile，Gateway credential 保留在部署 secret source；
 6. 只读验证 Broker account 并写入首个资金快照；
 7. 映射原 active selection；
@@ -876,7 +871,7 @@ Phase A–F 只改变 Broker Runner 的 Profile 存储、API client 构造、账
 
 ### Phase A：Catalog、身份和数据库基础
 
-增加 Catalog、Profile/Account/Fund State/Equity schema、credential encryption、API multi-account 与 deployment singleton 约束。
+增加 Catalog、Profile/Account/Fund State/Equity schema、本地 credential 存储、API multi-account 与 deployment singleton 约束。
 
 门禁：未安装类型无法创建；同一 deployment singleton 无法创建第二条记录。
 
@@ -923,7 +918,7 @@ Phase A–F 只改变 Broker Runner 的 Profile 存储、API client 构造、账
 - installed/available Catalog 校验；
 - API multi-account 和 IB singleton 约束；
 - Profile revision 和 secret keep/replace/clear；
-- envelope encryption、account HMAC、client/cache 隔离；
+- 明文账户存储、无密钥账户索引、client/cache 隔离；
 - fund state 原子更新和 snapshot 幂等/乱序/Broker correction；
 - New York 日切、夏令时开始/结束的 23/25 小时日；
 - actual daily loss 与 cash-flow adjustment；
@@ -977,7 +972,7 @@ Phase A–F 只改变 Broker Runner 的 Profile 存储、API client 构造、账
 - 网页服务没有 Docker socket 和 env 写权限；
 - credential 不出现在 response、log、trace、audit、argv、labels；
 - 非管理员 CRUD、path traversal 和 ID 注入被拒绝；
-- ciphertext 跨 Profile 复制无法解密；
+- 各 Profile 的凭据独立读写，公开响应不包含凭据；
 - soft-deleted Profile ID 不复用；
 - share/列表永远只显示 masked account。
 

@@ -191,8 +191,8 @@ def test_unbind_during_ledger_read_discards_old_results(monkeypatch):
 
 
 @pytest.mark.parametrize("status,payload,code,reason", [
-    (503, {"code":"ACCOUNT_SCOPE_UNAVAILABLE","reason":"CIPHERTEXT_INVALID","message":"PRIVATE-ACCOUNT"},
-     "ACCOUNT_SCOPE_UNAVAILABLE","CIPHERTEXT_INVALID"),
+    (503, {"code":"ACCOUNT_SCOPE_UNAVAILABLE","reason":"ACCOUNT_VALUE_INVALID","message":"PRIVATE-ACCOUNT"},
+     "ACCOUNT_SCOPE_UNAVAILABLE","ACCOUNT_VALUE_INVALID"),
     (503, {"detail":{"code":"ACCOUNT_SCOPE_UNAVAILABLE","reason":"DATABASE_UNAVAILABLE","message":"PRIVATE-ACCOUNT"}},
      "ACCOUNT_SCOPE_UNAVAILABLE","DATABASE_UNAVAILABLE"),
     (401, {"detail":{"code":"BROKER_ADMIN_AUTHENTICATION_REQUIRED","message":"PRIVATE-ACCOUNT"}},

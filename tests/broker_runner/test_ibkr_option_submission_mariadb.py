@@ -92,7 +92,7 @@ def test_ib_opt_and_bag_retain_native_identity_before_socket_send(monkeypatch):
                     permitted_structures=[], trading_entitlement="UNKNOWN")
                 runtime = RunnerOptionContext(object(), profile_service=None, active_adapter=lambda: adapter,
                     active_profile=lambda: target.profile_id, selected_profile=lambda: target.profile_id,
-                    switch_guard=lambda: False, stable_identity_key_configured=True, journal=journal,
+                    switch_guard=lambda: False, journal=journal,
                     normalizer=normalizer, certificates=OptionCertificates([wire]), calendar_rules=rules)
                 runtime._bound = None, target, "DU-OPTIONS-FIXTURE"
                 async def guard(checked):
@@ -161,7 +161,7 @@ def test_ib_opt_and_bag_retain_native_identity_before_socket_send(monkeypatch):
                 # fixtures; actual Runner cancellation/gate/storage is exercised.
                 context = RunnerOptionContext(object(), profile_service=None, active_adapter=lambda: adapter,
                     active_profile=lambda: target.profile_id, selected_profile=lambda: target.profile_id,
-                    switch_guard=lambda: False, stable_identity_key_configured=True)
+                    switch_guard=lambda: False)
                 async def verified(scope):
                     assert scope == RunnerOptionContext.scope(target)
                     return adapter, adapter._option_account_binding

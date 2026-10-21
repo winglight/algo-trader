@@ -26,10 +26,9 @@ from tests.broker_runner.test_runtime_account_identity import runtime as runtime
 def bound_runtime(runtime_fixture):  # noqa: F811
     runtime = runtime_fixture
     runtime.profile.revision = 1
-    runtime.accounts["logical-paper"]["broker_account_ref_enc"] = (
-        runtime.cipher.encrypt_account_ref("ibkr_paper", "PAPER-TEST")
-    )
-
+    # Obsolete encrypted/hash columns cannot affect a readable account anymore.
+    runtime.accounts["logical-paper"]["broker_account_ref_enc"] = b"broken-legacy-ciphertext"
+    runtime.accounts["logical-paper"]["broker_account_ref_hash"] = "obsolete-keyed-hash"
     async def disconnected(*args):
         raise RuntimeError("Broker disconnected, must not request balances")
 
@@ -97,13 +96,13 @@ def test_real_runner_sdk_orders_spec_chain_never_requests_balances(bound_runtime
                 assert [item.net_pnl for item in result.items] == [197.5, 96.5]
                 daily = await client.get_spec_daily_metrics([1, 2])
                 assert [item["dailyPnl"] for item in daily["items"]] == [197.5, 96.5]
-                runtime.accounts["logical-paper"].pop("broker_account_ref_enc")
+                runtime.accounts["logical-paper"].pop("broker_account_ref")
                 with pytest.raises(HTTPException) as error:
                     await StrategySpecService(repository=repo, orders_client=client).list_deployment_performance()
                 assert error.value.status_code == 503
                 assert error.value.detail == {
-                    "code": "ACCOUNT_SCOPE_UNAVAILABLE", "reason": "CIPHERTEXT_MISSING",
-                    "message": "ACCOUNT_SCOPE_UNAVAILABLE: CIPHERTEXT_MISSING",
+                    "code": "ACCOUNT_SCOPE_UNAVAILABLE", "reason": "ACCOUNT_VALUE_INVALID",
+                    "message": "ACCOUNT_SCOPE_UNAVAILABLE: ACCOUNT_VALUE_INVALID",
                 }
                 with pytest.raises(PerformanceScopeError):
                     await repo.daily_metrics_cache.refresh()
@@ -124,9 +123,9 @@ def test_real_runner_sdk_orders_spec_chain_never_requests_balances(bound_runtime
         "unbound",
         "wrong-profile",
         "deleted",
-        "hash",
-        "ciphertext",
-        "foreign-ciphertext",
+        "empty-account",
+        "invalid-type",
+        "padded-account",
     ],
 )
 def test_invalid_persisted_binding_never_returns_previous_account(bound_runtime, change):
@@ -139,14 +138,12 @@ def test_invalid_persisted_binding_never_returns_previous_account(bound_runtime,
             account["profile_id"] = "other-profile"
         if change == "deleted":
             account["deleted_at"] = "2026-01-01"
-        if change == "hash":
-            account["broker_account_ref_hash"] = "bad"
-        if change == "ciphertext":
-            account["broker_account_ref_enc"] = b"invalid"
-        if change == "foreign-ciphertext":
-            account["broker_account_ref_enc"] = runtime.cipher.encrypt_account_ref(
-                "other-profile", "PAPER-TEST"
-            )
+        if change == "empty-account":
+            account["broker_account_ref"] = ""
+        if change == "invalid-type":
+            account["broker_account_ref"] = b"invalid"
+        if change == "padded-account":
+            account["broker_account_ref"] = " PAPER-TEST "
         response = client.get("/broker/account/performance-scope")
         assert response.status_code == 503
         assert "PAPER-TEST" not in response.text

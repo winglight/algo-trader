@@ -37,10 +37,7 @@ class BrokerRunnerSettings:
     adapter_entrypoint: str = DEFAULT_ADAPTER_ENTRYPOINT
     profile_registry_enabled: bool = False
     database_profile_registry_enabled: bool = False
-    credential_kek_base64: str | None = None
-    credential_kek_version: str = "v1"
     admin_api_token: str | None = None
-    account_hmac_key_base64: str | None = None
     options_calendar_rules_json: str = "[]"
     controlled_profiles_enabled: bool = False
     profile_state_root: str = "data/broker-profile-state"
@@ -82,11 +79,6 @@ class BrokerRunnerSettings:
                 "broker_profile_database_unavailable",
                 "MARIADB_URL is required for the database profile registry",
             )
-        if database_registry_enabled and not source.get("BROKER_RUNNER_CREDENTIAL_KEY"):
-            raise AdapterProfileError(
-                "broker_profile_credential_key_missing",
-                "BROKER_RUNNER_CREDENTIAL_KEY is required for the database profile registry",
-            )
         if database_registry_enabled and not source.get("BROKER_RUNNER_ADMIN_TOKEN"):
             raise AdapterProfileError(
                 "broker_profile_admin_token_missing",
@@ -126,15 +118,7 @@ class BrokerRunnerSettings:
             ),
             profile_registry_enabled=registry_enabled,
             database_profile_registry_enabled=database_registry_enabled,
-            credential_kek_base64=_optional(source.get("BROKER_RUNNER_CREDENTIAL_KEY")),
-            credential_kek_version=(
-                str(source.get("BROKER_RUNNER_CREDENTIAL_KEY_VERSION") or "v1").strip()
-                or "v1"
-            ),
             admin_api_token=_optional(source.get("BROKER_RUNNER_ADMIN_TOKEN")),
-            account_hmac_key_base64=_optional(
-                source.get("BROKER_RUNNER_ACCOUNT_HMAC_KEY")
-            ),
             options_calendar_rules_json=source.get("BROKER_RUNNER_OPTIONS_CALENDAR_RULES", "[]"),
             controlled_profiles_enabled=_bool(
                 source.get("BROKER_RUNNER_CONTROLLED_PROFILES_ENABLED"), False

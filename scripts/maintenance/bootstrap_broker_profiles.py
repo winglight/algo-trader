@@ -31,7 +31,7 @@ from ati_shared_sdk.database import DatabaseSettings, create_async_engine, creat
 
 from src.broker_runner.account_models import BrokerProfile, ManagementMode, ProfileLifecycle
 from src.broker_runner.account_repository import BrokerAccountRepository
-from src.broker_runner.account_security import BrokerCredentialCipher, config_fingerprint, mask_broker_account_ref
+from src.broker_runner.account_security import account_ref_hash, config_fingerprint, mask_broker_account_ref
 from src.broker_runner.catalog_manifest import reviewed_adapter_types
 from src.broker_runner.database_registry import DatabaseProfileAdapterFactory
 from src.broker_runner.profile_settings import parse_enabled_profiles, profile_settings
@@ -91,15 +91,15 @@ async def _ensure_profile_binding(
     *,
     repository: BrokerAccountRepository,
     factory: DatabaseProfileAdapterFactory,
-    cipher: BrokerCredentialCipher,
     profile: BrokerProfile,
 ) -> None:
     """Bind a successfully probed legacy profile as an explicit migration write."""
 
     if profile.current_broker_account_id:
-        return
-    encrypted = await repository.get_encrypted_secrets(profile.id)
-    secrets = cipher.decrypt(profile.profile_id, encrypted) if encrypted else {}
+        account = await repository.account_view(profile.current_broker_account_id)
+        if account and account.get("broker_account_ref"):
+            return
+    secrets = await repository.get_profile_secrets(profile.id) or {}
     snapshot = await factory.probe(
         profile.adapter_type, profile.profile_id, profile.config, secrets
     )
@@ -107,10 +107,8 @@ async def _ensure_profile_binding(
     bound = await repository.bind_broker_account(
         account_id=account_id,
         profile=profile,
-        encrypted_ref=cipher.encrypt_account_ref(
-            profile.profile_id, snapshot.broker_account_ref
-        ),
-        account_hash=cipher.account_ref_hash(
+        account_ref=snapshot.broker_account_ref,
+        account_hash=account_ref_hash(
             profile.adapter_type, snapshot.broker_account_ref
         ),
         masked=mask_broker_account_ref(snapshot.broker_account_ref),
@@ -124,6 +122,11 @@ async def _ensure_profile_binding(
                 f"Profile changed while deployment binding was created: {profile.profile_id}"
             )
         return
+    current = await repository.get_profile(profile.profile_id)
+    account_id = current.current_broker_account_id if current else None
+    account = await repository.account_view(account_id) if account_id else None
+    if not account or account.get("broker_account_ref") != snapshot.broker_account_ref:
+        raise RuntimeError("Profile account changed during bootstrap funding read")
     await repository.record_fund_snapshot(account_id, snapshot)
 
 
@@ -131,7 +134,6 @@ async def _try_ensure_profile_binding(
     *,
     repository: BrokerAccountRepository,
     factory: DatabaseProfileAdapterFactory,
-    cipher: BrokerCredentialCipher,
     profile: BrokerProfile,
 ) -> bool:
     """Best-effort legacy binding; unavailable providers must not block import."""
@@ -140,12 +142,11 @@ async def _try_ensure_profile_binding(
         await _ensure_profile_binding(
             repository=repository,
             factory=factory,
-            cipher=cipher,
             profile=profile,
         )
     except Exception as exc:  # noqa: BLE001 - emit only secret-free diagnostics
         print(
-            f"Imported {profile.profile_id} without a verified binding: "
+            f"Imported {profile.profile_id} without an account binding: "
             f"{getattr(exc, 'code', type(exc).__name__)}",
             file=sys.stderr,
         )
@@ -168,6 +169,7 @@ async def _main() -> None:
     engine = create_async_engine(DatabaseSettings.from_env(env=os.environ))
     repository = BrokerAccountRepository(create_session_factory(engine))
     try:
+        await repository.ensure_account_storage()
         await repository.mark_uninstalled_adapter_types_unavailable(enabled)
         for adapter_id in enabled:
             await repository.seed_adapter_type(manifests[adapter_id])
@@ -175,11 +177,6 @@ async def _main() -> None:
             print(f"Seeded installed Adapter Catalog: {','.join(enabled)}")
             return
 
-        cipher = BrokerCredentialCipher.from_base64(
-            os.environ["BROKER_RUNNER_CREDENTIAL_KEY"],
-            kek_version=os.environ.get("BROKER_RUNNER_CREDENTIAL_KEY_VERSION", "v1"),
-            hmac_key_base64=os.environ.get("BROKER_RUNNER_ACCOUNT_HMAC_KEY"),
-        )
         factory = DatabaseProfileAdapterFactory(
             projectx_state_root=os.environ.get(
                 "BROKER_RUNNER_PROFILE_STATE_ROOT", "data/broker-profile-state"
@@ -195,8 +192,8 @@ async def _main() -> None:
             if existing is not None:
                 if adapter_id == "ibkr_paper" and existing.environment != str(profile_settings(adapter_id, os.environ)["ib_environment"]).upper():
                     raise ValueError("Existing IB profile environment differs from deployment; do not relabel its retained account or trades")
-                encrypted = await repository.get_encrypted_secrets(existing.id)
-                if encrypted is None and not (
+                stored_secrets = await repository.get_profile_secrets(existing.id)
+                if stored_secrets is None and not (
                     adapter_id == "ibkr_paper" and "ib_flex_query_id" in existing.config
                 ):
                     settings = profile_settings(adapter_id, os.environ)
@@ -206,16 +203,17 @@ async def _main() -> None:
                         if key in SECRET_KEYS.get(adapter_id, set())
                     }
                     if missing_secrets:
-                        await repository.put_encrypted_secrets(
+                        await repository.put_profile_secrets(
                             existing.id,
-                            cipher.encrypt(existing.profile_id, missing_secrets),
+                            missing_secrets,
                             updated_by="installer-legacy-import",
                         )
-                if not existing.current_broker_account_id:
+                account = (await repository.account_view(existing.current_broker_account_id)
+                           if existing.current_broker_account_id else None)
+                if not account or not account.get("broker_account_ref"):
                     await _try_ensure_profile_binding(
                         repository=repository,
                         factory=factory,
-                        cipher=cipher,
                         profile=existing,
                     )
                 imported.append(adapter_id)
@@ -275,23 +273,21 @@ async def _main() -> None:
             )
             await repository.insert_profile(profile)
             if secrets:
-                await repository.put_encrypted_secrets(
+                await repository.put_profile_secrets(
                     profile.id,
-                    cipher.encrypt(profile.profile_id, secrets),
+                    secrets,
                     updated_by="installer-legacy-import",
                 )
             if catalog.management_mode is ManagementMode.API_MULTI_ACCOUNT:
                 await _try_ensure_profile_binding(
                     repository=repository,
                     factory=factory,
-                    cipher=cipher,
                     profile=profile,
                 )
             else:
                 await _try_ensure_profile_binding(
                     repository=repository,
                     factory=factory,
-                    cipher=cipher,
                     profile=profile,
                 )
             imported.append(adapter_id)

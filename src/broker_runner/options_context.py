@@ -15,19 +15,19 @@ from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import ExecutionTarget
 
+from .account_security import account_ref_hash
 from .options_context_repository import OptionContextRepository, VerifiedOptionConnection
 
 
 class RunnerOptionContext:
     def __init__(self, repository: OptionContextRepository, *, profile_service,
                  active_adapter: Callable, active_profile: Callable, selected_profile: Callable,
-                 switch_guard: Callable, stable_identity_key_configured: bool,
+                 switch_guard: Callable,
                  runner_instance_id: str | None = None, journal=None, normalizer=None, certificates=None, calendar_rules=None):
         self.repository = repository
         self.profiles = profile_service
         self.active_adapter, self.active_profile = active_adapter, active_profile
         self.selected_profile, self.switch_guard = selected_profile, switch_guard
-        self.stable_identity_key_configured = stable_identity_key_configured
         self.instance = runner_instance_id or str(uuid4())
         self._nonce = str(uuid4())
         self._bound: tuple[VerifiedOptionConnection, ExecutionTarget, str] | None = None
@@ -51,7 +51,6 @@ class RunnerOptionContext:
             adapter.set_option_event_handler(verified, None)
 
     async def _current(self, profile_id):
-        require(self.stable_identity_key_configured, "STABLE_ACCOUNT_KEY_UNCONFIGURED", "Options requires an explicit stable account HMAC key.")
         require(self.profiles is not None, "ACCOUNT_REGISTRY_UNAVAILABLE", "Account registry is required.")
         await self.switch_guard()
         require(self.active_profile() == profile_id and await self.selected_profile() == profile_id,
@@ -102,19 +101,18 @@ class RunnerOptionContext:
                 await self.repository.guard(target, proof.connection_id)
             else:
                 # Match a fresh account identity reported by this adapter to
-                # the profile's verified HMAC. Never choose its first account.
+                # the profile's stored native account. Never choose its first account.
                 identities = getattr(active, 'option_account_identities', None)
                 if callable(identities):
                     candidates = {str(account).strip() for account in await identities() if account}
                 else:
                     summaries = await active.get_account_summary(None)
                     candidates = {str(item.account).strip() for item in summaries if item.account}
-                matches = [native for native in candidates if self.profiles.cipher.account_ref_hash(profile.adapter_type, native)
-                           == account["broker_account_ref_hash"]]
+                matches = [native for native in candidates if native == account.get("broker_account_ref")]
                 require(len(matches) == 1, "BROKER_ACCOUNT_IDENTITY_MISMATCH", "Connected broker account does not match the profile binding.")
                 native = matches[0]
                 proof = VerifiedOptionConnection(broker=broker, environment=profile.environment,
-                    native_identity_hash=self.profiles.cipher.account_ref_hash(f"options:{broker}:{profile.environment}", native),
+                    native_identity_hash=account_ref_hash(f"options:{broker}:{profile.environment}", native),
                     profile_id=profile.profile_id, profile_account_id=profile.current_broker_account_id,
                     profile_revision=profile.revision, runner_instance_id=self.instance,
                     connected_at=connected, connection_nonce=nonce)

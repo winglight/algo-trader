@@ -6,6 +6,9 @@
 > `verified` 状态门槛和验证标记已删除；旧数据库中的验证状态、时间戳不再参与运行判断。
 > 已连接的 active profile 会自动登记券商返回的唯一账户身份。统计、订单历史和风控
 > 仍按实际账户隔离；缺少或冲突的账户数据报告 unavailable，不要求人工验证。
+> 账户号和券商凭据直接保存在本地数据库，不使用应用层加密或账户密钥。
+> 旧密文仅保留为历史数据；连接券商后自动登记当前账户。历史订单不自动迁到新身份。
+> API Profile 若只剩旧密文凭据，需要在账户管理中重新填写；部署 env 凭据可由 bootstrap 导入。
 > 新安装 schema 不再创建 `first_verified_at` / `last_verified_at`，旧列无需迁移即可使用。
 
 ## 1. 部署前检查
@@ -15,12 +18,10 @@
 ```text
 BROKER_RUNNER_DATABASE_PROFILE_REGISTRY_ENABLED=true
 MARIADB_URL=...
-BROKER_RUNNER_CREDENTIAL_KEY=...
-BROKER_RUNNER_CREDENTIAL_KEY_VERSION=v1
 BROKER_RUNNER_ADMIN_TOKEN=...
 ```
 
-`BROKER_RUNNER_CREDENTIAL_KEY` 必须是部署专属、URL-safe Base64 编码的 32 字节密钥。`BROKER_RUNNER_ADMIN_TOKEN` 只在主 API 与 Broker Runner 的内部网络请求中使用。两者不得写入日志、命令行参数或备份说明文件。
+`BROKER_RUNNER_ADMIN_TOKEN` 只在主 API 与 Broker Runner 的内部网络请求中使用。该 token 不得写入日志、命令行参数或备份说明文件。
 
 上线顺序：
 
@@ -31,17 +32,17 @@ BROKER_RUNNER_ADMIN_TOKEN=...
 5. 验证 `/healthz`、`/readyz`、主 API 的 `/runtime/broker-adapter-types` 和 `/runtime/broker-accounts`。
 6. 确认 active Profile 的 Adapter、账户掩码、首个 Broker fund snapshot 和 Redis active selection 一致后，才恢复策略运行。
 
-数据库不可用、KEK/token 缺失、active Profile 的真实账户数据缺失或不一致时，数据库模式必须 fail closed；不得静默回退到旧 env 开始交易。只有显式关闭数据库 Profile flag 才会进入 legacy 模式。
+数据库不可用、内部 token 缺失、active Profile 的真实账户数据缺失或不一致时，数据库模式必须 fail closed；不得静默回退到旧 env 开始交易。只有显式关闭数据库 Profile flag 才会进入 legacy 模式。
 
 ## 2. 安装与迁移
 
-Public 安装器会生成 KEK 和内部管理 token、应用 schema，并在 Adapter 安装完成后运行 bootstrap。Catalog 的 `available` 只由安装/更新流程写入；网页只能创建已安装、`available=true`、`api_multi_account` 的 Profile。
+Public 安装器会生成内部管理 token、应用 schema，并在 Adapter 安装完成后运行 bootstrap。Catalog 的 `available` 只由安装/更新流程写入；网页只能创建已安装、`available=true`、`api_multi_account` 的 Profile。
 
 Legacy 导入遵循以下规则：
 
 - Profile ID 保持稳定；同名记录存在时不重复创建。
-- credential 进入 Profile 级 envelope encryption，不进入 `config_json`。
-- Broker account identity 只保存为加密值、HMAC 和 masked display。
+- credential 直接保存于 `broker_adapter_profile_credentials.secrets_json`，与公开 `config_json` 分开。
+- Broker account identity 直接保存于 `broker_accounts.broker_account_ref`；无密钥 SHA-256 仅作唯一索引，前端列表仍显示掩码。
 - IBKR 只导入一个 `deployment_singleton` Profile。
 - ProjectX 导入时拥有独立的 dry-run/provider-risk/pending-intent 状态路径；`provider_api` 会被降为 disarmed `read_only`，不会因迁移自动 armed。
 - bootstrap 成功后写 marker；失败不会删除 legacy 配置，因此可以修复后重跑。
@@ -80,13 +81,13 @@ IBKR 由单一 Gateway 和单一 deployment-managed Profile 管理。网页没�
 
 ## 5. 备份与恢复
 
-数据库备份必须包含全部 `broker_*` 表。恢复时还需要同版本 KEK；没有原 KEK 就无法解密 Profile credential，这是预期的 fail-closed 行为。恢复顺序：
+数据库备份必须包含全部 `broker_*` 表。无需恢复账户加密密钥。恢复顺序：
 
 1. 停止策略和会产生交易请求的服务，并取得 switch gate。
 2. 恢复数据库、根/中间层 env 和 Profile 状态目录。
-3. 恢复与 ciphertext 对应的 KEK 及版本号。
+3. 确认券商连接配置和 Profile 凭据已恢复。
 4. 启动 Broker Runner，确认 Catalog installed 状态与实际软件一致。
-5. 等待 active Profile 的账户数据，核对 masked account/HMAC 和首个 fund snapshot。
+5. 等待 active Profile 的账户数据，核对账户身份 和首个 fund snapshot。
 6. 启动依赖服务；全部 ready 后才释放 gate。
 
 回滚到 legacy 模式只允许作为显式部署决策：先停止交易、保留数据库历史，再关闭 `BROKER_RUNNER_DATABASE_PROFILE_REGISTRY_ENABLED` 并恢复旧 env。不得通过数据库故障自动回退。
@@ -101,9 +102,9 @@ IBKR 由单一 Gateway 和单一 deployment-managed Profile 管理。网页没�
 | fund state `stale` / `degraded` | 检查 Broker account API、时钟和 inactive collector；禁止用 Orders PnL 填补权益缺口。 |
 | `BROKER_PROVIDER_API_DISARMED` | 保持 read-only；只能走 ProjectX 专用 attestation、template hash、equity floor、soak 和 canary 审批流程。 |
 | IB 脚本回滚后 gate 保留 | 不手工删除 gate。恢复旧 Gateway，完成账户与资金快照验证后再按受控恢复流程释放。 |
-| KEK 丢失或 ciphertext 无法解密 | 从安全备份恢复同版本 KEK；无法恢复时只能 clear/replace credential 并重新连接获取账户数据，不能绕过解密错误。 |
+| 旧加密记录缺少明文账户号或凭据 | 已连接账户会自动登记；旧订单保留在旧身份下。API 凭据在账户管理中重新填写，或由部署配置导入，无需密钥。 |
 
-排障日志只记录错误代码、Profile ID、operation ID 和 correlation ID。不得输出 credential、解密结果、完整账户号、HTTP Authorization/header 或 env 文件内容。
+排障日志只记录错误代码、Profile ID、operation ID 和 correlation ID。不得输出 credential、完整账户号、HTTP Authorization/header 或 env 文件内容。
 
 ## 7. 本期边界
 

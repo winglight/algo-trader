@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hmac
-import re
 from typing import Any
 
 from src.account_scope_diagnostics import account_scope_detail
@@ -52,24 +50,14 @@ async def persisted_performance_scope(
 
     try:
         before, account = await read()
-        if not account.get("broker_account_ref_enc"):
-            raise unavailable("CIPHERTEXT_MISSING")
-        try:
-            actual = service.cipher.decrypt_account_ref(profile_id, account["broker_account_ref_enc"])
-        except Exception:
-            raise unavailable("CIPHERTEXT_INVALID") from None
-        if not actual or actual != actual.strip():
+        actual = account.get("broker_account_ref")
+        if not isinstance(actual, str) or not actual or actual != actual.strip():
             raise unavailable("ACCOUNT_VALUE_INVALID")
-        expected = account.get("broker_account_ref_hash")
-        if not isinstance(expected, str) or re.fullmatch(r"[0-9a-f]{64}", expected) is None:
-            raise unavailable("ACCOUNT_HASH_INVALID")
-        if not hmac.compare_digest(service.cipher.account_ref_hash(adapter_id, actual), expected):
-            raise unavailable("ACCOUNT_HASH_MISMATCH")
 
         def identity(p, a):
             return (
                 p.id, p.profile_id, p.adapter_type, p.revision, p.current_broker_account_id,
-                a.get("broker_account_ref_hash"), bytes(a.get("broker_account_ref_enc") or b""),
+                a.get("broker_account_ref"),
             )
 
         observed = identity(before, account)

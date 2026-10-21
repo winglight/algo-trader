@@ -5,7 +5,6 @@ profiles without changing the selected broker, and enables the existing database
 registry after the connected Paper account identity is available. No orders are sent.
 """
 import asyncio
-import base64
 import json
 import os
 from pathlib import Path
@@ -31,8 +30,7 @@ async def prepare():
             with backup.open('xb') as stream:
                 backup.chmod(0o600)
                 stream.write(source.read_bytes())
-    updates = {name: values.get(name) or base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
-        for name in ('BROKER_RUNNER_CREDENTIAL_KEY', 'BROKER_RUNNER_ACCOUNT_HMAC_KEY')}
+    updates = {}
     updates['BROKER_RUNNER_ADMIN_TOKEN'] = values.get('BROKER_RUNNER_ADMIN_TOKEN') or secrets.token_urlsafe(48)
     updates['BROKER_RUNNER_IBKR_PAPER_PROVIDER'] = 'package'
     for path in (base, runner):

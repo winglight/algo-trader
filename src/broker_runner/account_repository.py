@@ -22,7 +22,6 @@ from .account_models import (
     ProfileLifecycle,
     ReleaseTier,
 )
-from .account_security import EncryptedProfileSecrets
 from .equity_ledger import apply_snapshot, first_daily_equity
 
 
@@ -347,49 +346,41 @@ class BrokerAccountRepository(BaseRepository):
         )
         return bool(result.rowcount)
 
-    async def get_encrypted_secrets(self, profile_uuid: str) -> EncryptedProfileSecrets | None:
+    async def ensure_account_storage(self) -> None:
+        """Upgrade existing installations without keys or destructive history edits."""
+        await self.execute("""ALTER TABLE broker_accounts
+            ADD COLUMN IF NOT EXISTS broker_account_ref VARCHAR(191) NULL""")
+        await self.execute("""CREATE TABLE IF NOT EXISTS broker_adapter_profile_credentials (
+            profile_id CHAR(36) NOT NULL PRIMARY KEY,
+            secrets_json JSON NOT NULL,
+            updated_by VARCHAR(191) NOT NULL,
+            updated_at DATETIME(6) NOT NULL,
+            CONSTRAINT fk_broker_profile_credentials_profile FOREIGN KEY (profile_id)
+                REFERENCES broker_adapter_profiles(id) ON DELETE CASCADE ON UPDATE CASCADE
+        )""")
+
+    async def get_profile_secrets(self, profile_uuid: str) -> dict[str, Any] | None:
         row = await self.fetch_one(
-            "SELECT * FROM broker_adapter_profile_secrets WHERE profile_id = ?",
+            "SELECT secrets_json FROM broker_adapter_profile_credentials WHERE profile_id = ?",
             (profile_uuid,),
         )
-        if not row:
-            return None
-        return EncryptedProfileSecrets(
-            ciphertext=bytes(row["ciphertext"]),
-            nonce=bytes(row["nonce"]),
-            wrapped_data_key=bytes(row["wrapped_data_key"]),
-            kek_version=str(row["kek_version"]),
-            secret_fields=tuple(_json(row.get("secret_fields_json"), [])),
-        )
+        return dict(_json(row["secrets_json"], {})) if row else None
 
-    async def put_encrypted_secrets(
-        self, profile_uuid: str, encrypted: EncryptedProfileSecrets, *, updated_by: str
+    async def put_profile_secrets(
+        self, profile_uuid: str, secrets: Mapping[str, Any], *, updated_by: str
     ) -> None:
         await self.execute(
-            """
-            INSERT INTO broker_adapter_profile_secrets (
-                profile_id, ciphertext, nonce, wrapped_data_key, kek_version,
-                secret_fields_json, updated_by, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(6))
-            ON DUPLICATE KEY UPDATE ciphertext = VALUES(ciphertext), nonce = VALUES(nonce),
-                wrapped_data_key = VALUES(wrapped_data_key), kek_version = VALUES(kek_version),
-                secret_fields_json = VALUES(secret_fields_json), updated_by = VALUES(updated_by),
-                updated_at = UTC_TIMESTAMP(6)
-            """,
-            (
-                profile_uuid,
-                encrypted.ciphertext,
-                encrypted.nonce,
-                encrypted.wrapped_data_key,
-                encrypted.kek_version,
-                _dump(list(encrypted.secret_fields)),
-                updated_by,
-            ),
+            """INSERT INTO broker_adapter_profile_credentials
+                (profile_id, secrets_json, updated_by, updated_at)
+                VALUES (?, ?, ?, UTC_TIMESTAMP(6))
+                ON DUPLICATE KEY UPDATE secrets_json = VALUES(secrets_json),
+                    updated_by = VALUES(updated_by), updated_at = UTC_TIMESTAMP(6)""",
+            (profile_uuid, _dump(dict(secrets)), updated_by),
         )
 
-    async def clear_encrypted_secrets(self, profile_uuid: str) -> None:
+    async def clear_profile_secrets(self, profile_uuid: str) -> None:
         await self.execute(
-            "DELETE FROM broker_adapter_profile_secrets WHERE profile_id = ?", (profile_uuid,)
+            "DELETE FROM broker_adapter_profile_credentials WHERE profile_id = ?", (profile_uuid,)
         )
 
     async def bind_broker_account(
@@ -397,28 +388,38 @@ class BrokerAccountRepository(BaseRepository):
         *,
         account_id: str,
         profile: BrokerProfile,
-        encrypted_ref: bytes,
+        account_ref: str,
         account_hash: str,
         masked: str,
         currency: str,
         updated_by: str,
     ) -> bool:
         async with self.session_factory() as session:
+            current = (await session.execute(
+                "SELECT revision FROM broker_adapter_profiles WHERE id = ? AND deleted_at IS NULL FOR UPDATE",
+                (profile.id,),
+            )).mappings().first()
+            if current is None or current["revision"] != profile.revision:
+                await session.rollback()
+                return False
+            existing = (await session.execute(
+                "SELECT id, deleted_at FROM broker_accounts WHERE profile_id = ? "
+                "AND (broker_account_ref_hash = ? OR broker_account_ref = ?) FOR UPDATE",
+                (profile.id, account_hash, account_ref),
+            )).mappings().first()
+            if existing is not None:
+                if existing["deleted_at"] is not None:
+                    raise ValueError("Cannot register a deleted broker account")
+                account_id = str(existing["id"])
             await session.execute(
-                """
-                INSERT INTO broker_accounts (
-                    id, profile_id, broker_account_ref_enc, broker_account_ref_hash,
+                """INSERT INTO broker_accounts (
+                    id, profile_id, broker_account_ref, broker_account_ref_hash,
                     broker_account_masked, base_currency, status, created_at, updated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, 'active', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6))
-                """,
-                (
-                    account_id,
-                    profile.id,
-                    encrypted_ref,
-                    account_hash,
-                    masked,
-                    currency,
-                ),
+                ON DUPLICATE KEY UPDATE broker_account_ref = VALUES(broker_account_ref),
+                    broker_account_masked = VALUES(broker_account_masked),
+                    base_currency = VALUES(base_currency), status = 'active', updated_at = UTC_TIMESTAMP(6)""",
+                (account_id, profile.id, account_ref, account_hash, masked, currency),
             )
             result = await session.execute(
                 """
@@ -441,7 +442,7 @@ class BrokerAccountRepository(BaseRepository):
         *,
         account_id: str,
         profile: BrokerProfile,
-        encrypted_ref: bytes,
+        account_ref: str,
         account_hash: str,
         masked: str,
         currency: str,
@@ -465,10 +466,10 @@ class BrokerAccountRepository(BaseRepository):
             await session.execute(
                 """
                 INSERT INTO broker_accounts (
-                    id, profile_id, broker_account_ref_enc, broker_account_ref_hash,
+                    id, profile_id, broker_account_ref, broker_account_ref_hash,
                     broker_account_masked, base_currency, status, created_at, updated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, 'active', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6))
-                ON DUPLICATE KEY UPDATE broker_account_ref_enc = VALUES(broker_account_ref_enc),
+                ON DUPLICATE KEY UPDATE broker_account_ref = VALUES(broker_account_ref),
                     broker_account_masked = VALUES(broker_account_masked),
                     base_currency = VALUES(base_currency), status = 'active',
                     updated_at = UTC_TIMESTAMP(6)
@@ -476,7 +477,7 @@ class BrokerAccountRepository(BaseRepository):
                 (
                     effective_account_id,
                     profile.id,
-                    encrypted_ref,
+                    account_ref,
                     account_hash,
                     masked,
                     currency,

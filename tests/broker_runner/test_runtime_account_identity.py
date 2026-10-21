@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from ati_shared_sdk.common.broker.dto import AccountSummaryItem
 from src.broker_adapters.sim import create_adapter
 from src.broker_runner import application
-from src.broker_runner.account_security import BrokerCredentialCipher
+from src.broker_runner.account_security import account_ref_hash
 from src.broker_runner.settings import BrokerRunnerSettings
 
 
@@ -19,14 +19,13 @@ def _rows(account="PAPER-TEST", *, tag="NetLiquidation", value="1000"):
 
 @pytest.fixture
 def runtime(monkeypatch):
-    cipher = BrokerCredentialCipher(b"t" * 32)
     profile = SimpleNamespace(
         id="profile-row", profile_id="ibkr_paper", adapter_type="ibkr_paper",
         enabled=True, config={}, current_broker_account_id="logical-paper",
     )
     state = SimpleNamespace(
         rows=_rows(), events=[], persisted=[], account_reads=0, profile=profile,
-        accounts={}, cipher=cipher, rebinds=0, profile_reads=0,
+        accounts={}, rebinds=0, profile_reads=0,
         binding_error=None, binding_profile_error=None, persist_error=None,
     )
 
@@ -34,13 +33,17 @@ def runtime(monkeypatch):
         state.profile.current_broker_account_id = account_id
         state.accounts[account_id] = {
             "id": account_id, "profile_id": "profile-row", "status": "verified",
-            "broker_account_ref_hash": cipher.account_ref_hash("ibkr_paper", real_account),
+            "broker_account_ref_hash": account_ref_hash("ibkr_paper", real_account),
+            "broker_account_ref": real_account,
         }
 
     state.bind = bind
     bind("logical-paper", "PAPER-TEST")
 
     class Repository:
+        async def ensure_account_storage(self):
+            pass
+
         async def get_profile(self, profile_id):
             state.profile_reads += 1
             if state.binding_profile_error is not None and state.profile_reads > 1:
@@ -50,7 +53,7 @@ def runtime(monkeypatch):
         async def get_adapter_type(self, adapter_type):
             return SimpleNamespace(available=True)
 
-        async def get_encrypted_secrets(self, profile_uuid):
+        async def get_profile_secrets(self, profile_uuid):
             return None
 
         async def account_view(self, account_id):
@@ -62,8 +65,6 @@ def runtime(monkeypatch):
     class ProfileService:
         def __init__(self, repository, *_args, **_kwargs):
             self.repository = repository
-            self.cipher = cipher
-
         async def record_active_account_summary(self, profile_id, rows):
             if state.persist_error is not None:
                 raise state.persist_error
@@ -135,7 +136,7 @@ def runtime(monkeypatch):
     monkeypatch.setattr(application, "create_session_factory", lambda _: None)
     monkeypatch.setattr(application, "BrokerAccountRepository", lambda _: Repository())
     monkeypatch.setattr(application, "BrokerAccountProfileService", ProfileService)
-    monkeypatch.setattr(application.BrokerCredentialCipher, "from_base64", lambda *args, **kw: cipher)
+
     state.app = application.create_app(BrokerRunnerSettings(
         database_profile_registry_enabled=True, profile_registry_enabled=True,
         redis_url="redis://unused.invalid:6379/0", service_registry_enabled=False,
@@ -241,11 +242,11 @@ def test_rebind_refreshes_running_http_and_callback_identity(runtime):
         _assert_raw_without_logical_identity(_account_events(runtime)[1]["summary"], _rows())
 
 
-@pytest.mark.parametrize("change", ["missing_hash", "wrong_profile", "deleted"])
+@pytest.mark.parametrize("change", ["missing_account", "wrong_profile", "deleted"])
 def test_unverified_database_binding_does_not_block_raw_data(runtime, change):
     row = runtime.accounts["logical-paper"]
-    if change == "missing_hash":
-        row["broker_account_ref_hash"] = ""
+    if change == "missing_account":
+        row["broker_account_ref"] = ""
     elif change == "wrong_profile":
         row["profile_id"] = "other-profile"
     else:

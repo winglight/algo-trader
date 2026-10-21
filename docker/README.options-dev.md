@@ -45,18 +45,10 @@ docker compose -f docker/docker-compose.yml exec -T backend \
   python -m scripts.maintenance.install_options_schema
 ```
 
-Runner needs an explicit `BROKER_RUNNER_ACCOUNT_HMAC_KEY`. Existing deployments
-that used the legacy credential-key-derived account hashes can pin their current
-key without rebinding accounts:
-
-```bash
-docker compose -f docker/docker-compose.yml exec -T backend \
-  python -m scripts.maintenance.pin_broker_account_hmac
-```
-
-The migration verifies every retained account hash first, saves ignored backups,
-and persists the same key for future credential-key rotations. It stops on any
-mismatch. Recreate Runner after configuration changes. For the installed IB Paper
+Runner stores local broker account data directly and needs no encryption or
+account HMAC key. Account indexes are stable keyless SHA-256 fingerprints.
+Existing encrypted identities remain historical records; the connected account
+is registered automatically without decrypting them. For the installed IB Paper
 Options adapter, use `BROKER_RUNNER_IBKR_PAPER_PROVIDER=package`; retain the
 existing verified Paper profile and its connection settings.
 
