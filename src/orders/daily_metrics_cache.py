@@ -165,19 +165,21 @@ class DailyMetricsCache:
         """Warm once per process, after binding events, and at NY midnight; no GET work."""
         wake = self._wake
 
-        async def listen():
+        async def listen(channels, *, invalidate):
             while True:
                 listener = None
                 try:
-                    listener = await pubsub.listen(["broker.adapter.changed", binding_channel,
-                                                    *order_channels])
+                    listener = await pubsub.listen(channels)
                     # Reconnect may have missed a binding event. Refresh before reusing a snapshot.
                     self._snapshot = None
                     wake.set()
                     async for _ in listener:
-                        self._snapshot = None
-                        self._error = None
-                        wake.set()
+                        if invalidate:
+                            self._snapshot = None
+                            self._error = None
+                        # Ordinary order events keep the last verified snapshot readable
+                        # while the worker updates it, just like local notify() calls.
+                        self.notify(set())
                 except Exception:
                     self._snapshot = None
                     wake.set()
@@ -187,7 +189,13 @@ class DailyMetricsCache:
                     if listener is not None:
                         await listener.aclose()
 
-        listener_task = asyncio.create_task(listen()) if pubsub is not None else None
+        listener_tasks = []
+        if pubsub is not None:
+            listener_tasks.append(asyncio.create_task(listen(
+                ["broker.adapter.changed", binding_channel], invalidate=True,
+            )))
+            if order_channels:
+                listener_tasks.append(asyncio.create_task(listen(order_channels, invalidate=False)))
         change_task = None
         if changes is not None:
             from ati_shared_sdk.common.change_workers import run_change_worker
@@ -228,9 +236,9 @@ class DailyMetricsCache:
                         self._snapshot = None
                         needs_refresh = False
         finally:
-            if listener_task is not None:
-                listener_task.cancel()
-                await asyncio.gather(listener_task, return_exceptions=True)
+            for task in listener_tasks:
+                task.cancel()
+            await asyncio.gather(*listener_tasks, return_exceptions=True)
             if change_task is not None:
                 change_task.cancel()
                 await asyncio.gather(change_task, return_exceptions=True)
