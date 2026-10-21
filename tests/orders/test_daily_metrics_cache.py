@@ -239,3 +239,67 @@ def test_binding_unavailable_is_redacted_and_never_recomputes(monkeypatch):
         assert "private" not in str(error.value.detail)
         assert state.reads == 1
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("channel", ["orders.status", "orders.fill", "orders.sync",
+                                    "broker.adapter.changed", "broker_runner.account_binding.changed",
+                                    "orders.disconnect"])
+def test_pubsub_orders_keep_verified_snapshot_but_binding_and_disconnect_invalidate(monkeypatch, channel):
+    async def run():
+        cache, state = fixture(monkeypatch)
+        start, end = day_bounds(state.now)
+        queues = {}
+
+        class Pubsub:
+            async def listen(self, channels):
+                queue = asyncio.Queue()
+                for name in channels:
+                    queues[name] = queue
+
+                async def events():
+                    while True:
+                        payload = await queue.get()
+                        if isinstance(payload, Exception):
+                            raise payload
+                        yield payload  # Real SDK yields payload only, without source channel.
+                return events()
+
+        task = asyncio.create_task(cache.run(
+            Pubsub(), order_channels=("orders.status", "orders.fill", "orders.sync"),
+        ))
+        blocked, release = asyncio.Event(), asyncio.Event()
+        try:
+            await eventually(lambda: len(queues) == 5 and cache._snapshot is not None)
+            await asyncio.sleep(0.01)  # Drain initial subscription wakeups.
+            reads_before = state.reads
+            refresh = cache.refresh
+
+            async def delayed_refresh():
+                blocked.set()
+                await release.wait()
+                await refresh()
+            cache.refresh = delayed_refresh
+            state.pnl = 8.0  # Committed execution/fee correction.
+            disconnected = channel == "orders.disconnect"
+            await queues["orders.fill" if disconnected else channel].put(
+                RuntimeError("disconnected") if disconnected else {"deployment_id": 7},
+            )
+            await asyncio.wait_for(blocked.wait(), 2)
+            if channel in {"orders.status", "orders.fill", "orders.sync"}:
+                assert (await cache.read([7], start_at=start, end_at=end))[0]["daily_pnl"] == 10.0
+                state.account = "logical-b"
+                with pytest.raises(PerformanceScopeError, match="DAILY_METRICS_NOT_READY"):
+                    await cache.read([7], start_at=start, end_at=end)
+                state.account = "logical-a"
+            else:
+                with pytest.raises(PerformanceScopeError, match="DAILY_METRICS_NOT_READY"):
+                    await cache.read([7], start_at=start, end_at=end)
+            assert state.reads == reads_before  # GET does not replay executions.
+            release.set()
+            await eventually(lambda: cache._snapshot is not None and cache._snapshot[3][7]["daily_pnl"] == 8.0)
+            assert (await cache.read([7], start_at=start, end_at=end))[0]["daily_pnl"] == 8.0
+        finally:
+            release.set()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(run())
