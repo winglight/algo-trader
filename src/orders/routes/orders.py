@@ -1163,11 +1163,14 @@ async def get_performance_ledger(
     from src.orders.performance_service import PerformanceService, PerformanceScopeError
 
     try:
-        ledger = await PerformanceService(_get_repository(request)).ledger(
+        ledger = await PerformanceService(_get_repository(request)).current_account_ledger(
             matched_reporting=matched_reporting,
         )
     except PerformanceScopeError as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
+        code = str(exc)
+        raise HTTPException(
+            503 if code == "ACCOUNT_SCOPE_UNAVAILABLE" else 409, detail=code,
+        ) from None
     return ledger.to_read_model()
 
 
