@@ -76,6 +76,7 @@ async def test_expired_authorization_closes_without_a_refresh_read():
         return {'items': [], 'next_cursor': query['cursor']}
     response = await endpoint(feed, signals)(cursor=0, limit=100, accept='text/event-stream',
         last_event_id=None, follow=True, user=user(seconds=0.01))
+    assert await asyncio.wait_for(anext(response.body_iterator), 1) == 'event: authorization_expired\ndata: {}\n\n'
     with pytest.raises(StopAsyncIteration):
-        await asyncio.wait_for(anext(response.body_iterator), 1)
+        await anext(response.body_iterator)
     assert reads == [0]

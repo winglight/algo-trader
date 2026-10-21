@@ -3,6 +3,11 @@
 !frontend-options/**
 !docker/
 !docker/nginx-options.conf
+!frontend/
+!frontend/src/
+!frontend/src/utils/
+!frontend/src/utils/auth-session/
+!frontend/src/utils/auth-session/**
 frontend-options/node_modules
 frontend-options/dist
 frontend-options/test-results

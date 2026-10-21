@@ -11,7 +11,7 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
   global.IntersectionObserver=class {observe(){} disconnect(){}};
   global.ResizeObserver=class {observe(){} disconnect(){}};
   dom.window.scrollTo=()=>{};
-  localStorage.setItem('algoTrader.accessToken','isolated-user');
+  require('./browser-session-fixture.cjs').installSession('isolated-user');
   dom.window.HTMLDialogElement.prototype.showModal=function(){this.setAttribute('open','');};
   dom.window.HTMLDialogElement.prototype.close=function(){this.removeAttribute('open');this.dispatchEvent(new dom.window.Event('close'));};
   const calls=[];let failedWorkspaceRead=false;

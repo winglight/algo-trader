@@ -2,12 +2,13 @@
 
 from contextlib import asynccontextmanager
 import logging
+import time
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from ati_shared_sdk.common.http_security import get_current_user
+from ati_shared_sdk.common.http_security import create_access_token, get_current_user
 from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 from src.server.license import require_runtime_entitlement
 from .cloud_gateway import cloud_context_headers_from_request, cloud_gateway_url_from_request
@@ -63,6 +64,17 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
         {"authorization", "accept", "content-type", "idempotency-key", "last-event-id", "x-request-id"}}
     if "authorization" not in headers and request.cookies.get("access_token"):
         headers["authorization"] = "Bearer " + request.cookies["access_token"]
+    browser_claims = getattr(request.state, "browser_access_claims", None)
+    if browser_claims:
+        # Match the Strategy Spec proxy: the gateway validates the browser
+        # session family before exchanging to the trusted service credential.
+        remaining = min(60, int(browser_claims["exp"]) - int(time.time()))
+        if remaining <= 0:
+            raise HTTPException(401, "Token expired")
+        headers["authorization"] = "Bearer " + create_access_token(
+            user.username, secret=request.app.state.settings.jwt_secret,
+            expire_minutes=remaining / 60, roles=user.roles,
+        )
     if path=='mcp' or path=='cloud-selections' or path.startswith('cloud-selections/') or (
             path.startswith('imports/') and path.endswith('/cloud-reference') and len(path.split('/')) == 3):
         # Reuse the SPEC Runtime bound-account forwarding contract. Browser

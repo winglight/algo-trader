@@ -4,7 +4,7 @@ import {createRequire} from 'node:module';
 import path from 'node:path';
 const require=createRequire(import.meta.url);
 const {followEvents}=require(path.join(process.argv[2],'event-sync.js'));
-globalThis.localStorage={getItem:()=> 'fixture-token'};
+require('./browser-session-fixture.cjs').installSession('fixture-token');
 const encoder=new TextEncoder();
 const frame=id=>`id: ${id}\r\nevent: option_event\r\ndata: {"event_type":"template.installed"}\r\n\r\n`;
 function stream(ids){const text=ids.map(frame).join('');return new Response(new ReadableStream({start(controller){
@@ -38,6 +38,9 @@ assert.ok(dirty.notices.some(value=>value.includes('已保留当前输入')));
 const reconnect=await run(false,[()=>stream([1]),()=>stream([1,2])],2);
 assert.equal(reconnect.reloads,0);assert.deepEqual(reconnect.seen,[1,2]);
 assert.deepEqual(reconnect.calls.map(call=>call.cursor),['0','1']);
+const renewed=await run(false,[()=>new Response('event: authorization_expired\ndata: {}\n\n', {headers:{'Content-Type':'text/event-stream'}}),()=>stream([1])],1);
+assert.deepEqual(renewed.seen,[1]);assert.deepEqual(renewed.notices,[]);
+assert.deepEqual(renewed.calls.map(call=>call.cursor),['0','0']);
 const ahead=await run(false,[()=>Response.json({error:{code:'EVENT_CURSOR_AHEAD',message:'Reset projection'}},{status:422})]);
 assert.equal(ahead.reloads,1);
 console.log(JSON.stringify({original_acceptance:'D18',checks_passed:4,financial_scenarios_added:0,http_writes:0}));

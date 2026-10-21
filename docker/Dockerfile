@@ -10,7 +10,8 @@ COPY --from=ati_shared_sdk . ./packages/ati-shared-sdk
 COPY packages/broker-sdk ./packages/broker-sdk
 COPY requirements-options.lock /tmp/requirements-options.lock
 # Install declared SDK dependencies under the existing Options release lock.
-RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
+ARG TARGETARCH
+RUN --mount=type=cache,id=ati-pip-${TARGETARCH},target=/root/.cache/pip,sharing=locked \
     python -c "from pathlib import Path; import re; Path('/tmp/options-runtime-constraints.txt').write_text('\\n'.join(re.findall(r'^[A-Za-z0-9_.-]+==[^ \\n\\\\]+', Path('/tmp/requirements-options.lock').read_text(), re.M)))" \
     && python -m pip install --no-build-isolation --index-url https://pypi.org/simple \
         --constraint /tmp/options-runtime-constraints.txt ./packages/broker-sdk ./packages/ati-shared-sdk

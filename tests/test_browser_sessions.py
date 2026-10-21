@@ -409,6 +409,49 @@ def test_browser_strategy_proxy_exchanges_only_to_same_principal_bounded_ttl(cli
     assert captured[-1]["authorization"] == "Bearer " + legacy
 
 
+def test_browser_options_proxy_preserves_identity_and_rejects_revoked_session(client, app, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    import httpx
+    from src.server.routes import options
+
+    app.include_router(options.router)
+    monkeypatch.setattr(options, "require_runtime_entitlement", lambda *a, **k: None)
+    app.state.options_service_resolver = SimpleNamespace(
+        resolve=AsyncMock(return_value=SimpleNamespace(base_url="http://synthetic-options")))
+    captured = []
+    def upstream(request):
+        captured.append(request)
+        return httpx.Response(200, json={"items": []})
+    app.state.options_service_transport = httpx.MockTransport(upstream)
+    access = login(client).json()["access_token"]
+    original = sessions.verify_trading_access(app, access, app.state.settings.jwt_secret)
+    headers = {"Authorization": "Bearer " + access}
+    assert client.get("/options-api/v1/imports", headers=headers).status_code == 200
+    outbound = captured[-1].headers["authorization"].removeprefix("Bearer ")
+    claims = verify_token(outbound, app.state.settings.jwt_secret)
+    assert outbound != access and "cookie" not in captured[-1].headers
+    assert claims["sub"] == original["sub"] and claims["roles"] == original["roles"]
+    assert 0 < claims["exp"] - claims["iat"] <= 60 and claims["exp"] <= original["exp"]
+
+    # Exchange never extends a nearly expired browser access token.
+    with monkeypatch.context() as clock:
+        clock.setattr(options.time, "time", lambda: original["exp"] - 12)
+        assert client.get("/options-api/v1/imports", headers=headers).status_code == 200
+        bounded = verify_token(captured[-1].headers["authorization"].removeprefix("Bearer "), app.state.settings.jwt_secret)
+        assert bounded["exp"] - bounded["iat"] <= 12
+
+    sessions.get_session_store(app).revoke(client.cookies.get(sessions.COOKIE_NAME), app.state.settings)
+    before = len(captured)
+    assert client.get("/options-api/v1/imports", headers=headers).status_code == 401
+    assert len(captured) == before
+    legacy = create_access_token("legacy", secret=app.state.settings.jwt_secret, expire_minutes=2)
+    # Isolate entitlement lookup; the original legacy bearer is still forwarded.
+    monkeypatch.setattr(options, "require_runtime_entitlement", lambda *a, **k: None)
+    assert client.get("/options-api/v1/imports", headers={"Authorization": "Bearer " + legacy}).status_code == 200
+    assert captured[-1].headers["authorization"] == "Bearer " + legacy
+
+
 def test_missing_or_corrupt_refresh_never_revokes_other_family(client, app):
     access = login(client).json()["access_token"]
     response = client.post("/api/auth/refresh", headers={**HEADERS, "Cookie": f"{sessions.COOKIE_NAME}=garbage"})

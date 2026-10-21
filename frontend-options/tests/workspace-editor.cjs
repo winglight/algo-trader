@@ -6,7 +6,7 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
  for(const k of ['window','document','localStorage','sessionStorage','FormData','Event','HTMLElement','HTMLInputElement','HTMLSelectElement','HTMLFormElement','HTMLDialogElement','AbortController'])global[k]=dom.window[k];
  global.crypto=require('node:crypto').webcrypto;
  dom.window.HTMLDialogElement.prototype.showModal=function(){this.open=true};dom.window.HTMLDialogElement.prototype.close=function(){this.open=false};
- localStorage.setItem('algoTrader.accessToken','fixture');
+ require('./browser-session-fixture.cjs').installSession('fixture');
  await esbuild.build({entryPoints:[require('node:path').resolve(__dirname,'../src/plan-actions.ts')],bundle:true,platform:'node',format:'cjs',outfile:'/tmp/options-workspace-editor.cjs'});
  const {planActions,bindPlanActions}=require('/tmp/options-workspace-editor.cjs');
  const legs=[{leg_id:'L1',ratio:1,contract:{underlying:'SPY',strike:'600',right:'C',expiry:'2026-10-16',multiplier:100}},{leg_id:'L2',ratio:-1,contract:{underlying:'SPY',strike:'605',right:'C',expiry:'2026-10-16',multiplier:100}}];

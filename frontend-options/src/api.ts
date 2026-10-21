@@ -1,6 +1,7 @@
-export class ApiError extends Error {
-  constructor(public code:string, message:string, public status:number) {super(message);}
-}
+import {ApiError} from './api-error';
+import {restoreSession,sessionToken} from './browser-session';
+export {ApiError} from './api-error';
+export {restoreSession,sessionToken,subscribeSession} from './browser-session';
 export class StreamTransportError extends ApiError {
   constructor(message:string,status=503){super('EVENTS_UNAVAILABLE',message,status);}
 }
@@ -9,23 +10,16 @@ function streamNetworkError(error:unknown):never {
     throw new StreamTransportError('状态推送连接已断开，正在恢复。');
   throw error;
 }
-export const sessionToken=()=>localStorage.getItem('algoTrader.accessToken');
-let restoring:Promise<string>|null=null;
-async function accessToken(signal:AbortSignal){
-  const token=sessionToken();let expired=false;
-  if(token){try{const payload=JSON.parse(atob(token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')));expired=Number(payload.exp)*1000<=Date.now();}catch{/* Original isolated tokens do not carry a JWT clock. */}}
-  if(token && !expired)return token;
-  if(localStorage.getItem('algoTrader.autoLogin')!=='true')throw new ApiError('AUTH_REQUIRED','本地登录会话已过期，请返回主界面登录。',401);
-  if(!restoring)restoring=(async()=>{
-    const stored=JSON.parse(localStorage.getItem('algoTrader.credentials')||'null');
-    if(!stored?.username || !stored?.password)throw new ApiError('AUTH_REQUIRED','请在主界面登录本地系统。',401);
-    const response=await fetch('/api/login',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify(stored)});
-    if(!response.ok)throw new ApiError('AUTH_REQUIRED','自动登录未完成，请返回主界面登录。',response.status);
-    const payload=await response.json(),renewed=payload.access_token||payload.accessToken;
-    if(typeof renewed!=='string')throw new ApiError('AUTH_REQUIRED','登录响应未包含访问会话。',401);
-    localStorage.setItem('algoTrader.accessToken',renewed);return renewed;
-  })().finally(()=>{restoring=null;});
-  const renewed=await restoring;if(signal.aborted)throw new DOMException('Aborted','AbortError');return renewed;
+async function authenticatedFetch(path:string,signal:AbortSignal,init:RequestInit={}){
+  let token=await restoreSession(signal);
+  const send=()=>fetch('/options-api/v1'+path,{...init,signal,headers:{...init.headers,Authorization:`Bearer ${token}`}});
+  let response=await send();signal.throwIfAborted();
+  if(response.status===401){
+    await response.body?.cancel();
+    token=await restoreSession(signal,token);
+    response=await send();signal.throwIfAborted();
+  }
+  return response;
 }
 function principal(token:string){
   try{return String(JSON.parse(atob(token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).sub || token);}
@@ -33,8 +27,8 @@ function principal(token:string){
 }
 export const sessionSubject=()=>principal(sessionToken() || '');
 export async function request<T>(path:string, signal:AbortSignal, body?:unknown, refreshCompleted=false):Promise<T> {
-  const token=await accessToken(signal);
-  const headers:Record<string,string>={Accept:'application/json',Authorization:`Bearer ${token}`};
+  const token=await restoreSession(signal);
+  const headers:Record<string,string>={Accept:'application/json'};
   let commandStorage:string|undefined;
   if(body!==undefined){
     headers['Content-Type']='application/json';
@@ -47,7 +41,7 @@ export async function request<T>(path:string, signal:AbortSignal, body?:unknown,
     headers['Idempotency-Key']=sessionStorage.getItem(storageKey) || crypto.randomUUID();
     sessionStorage.setItem(storageKey,headers['Idempotency-Key']);
   }
-  const response=await fetch('/options-api/v1'+path,{method:body===undefined?'GET':'POST',headers,signal,
+  const response=await authenticatedFetch(path,signal,{method:body===undefined?'GET':'POST',headers,
     body:body===undefined?undefined:JSON.stringify(body)});
   const payload=await response.json().catch(()=>null);
   if(!payload)throw new ApiError(response.status===502?'GATEWAY_UNAVAILABLE':'REQUEST_FAILED',`期权服务请求失败（HTTP ${response.status}）：${path}`,response.status);
@@ -57,8 +51,9 @@ export async function request<T>(path:string, signal:AbortSignal, body?:unknown,
   return payload as T;
 }
 export async function watch(cursor:number,signal:AbortSignal,onEvent:(event:Record<string,unknown>,sequence:number)=>void){
-  let position=cursor;
+  let position=cursor,authorizationExpired=false;
   await watchStream('/events',signal,(event,type,id)=>{
+    if(type==='authorization_expired'){authorizationExpired=true;return;}
     if(type==='gap'||type==='resync_required')throw new ApiError('EVENT_CURSOR_GAP','事件已断档，请重新读取当前状态。',409);
     if(!id)return;
     const sequence=Number(id);
@@ -67,12 +62,11 @@ export async function watch(cursor:number,signal:AbortSignal,onEvent:(event:Reco
     if(sequence<=position)return;
     position=sequence;onEvent(event,sequence);
   },{'Last-Event-ID':String(cursor)});
-  if(!signal.aborted)throw new StreamTransportError('状态连接已结束，正在恢复。');
+  if(!signal.aborted&&!authorizationExpired)throw new StreamTransportError('状态连接已结束，正在恢复。');
 }
 export async function watchStream(path:string,signal:AbortSignal,onEvent:(event:Record<string,unknown>,type:string,id:string|undefined)=>void,extra:Record<string,string>={}){
-  const token=await accessToken(signal);
   let response:Response;
-  try{response=await fetch('/options-api/v1'+path,{signal,headers:{Accept:'text/event-stream',Authorization:`Bearer ${token}`,...extra}});}
+  try{response=await authenticatedFetch(path,signal,{headers:{Accept:'text/event-stream',...extra}});}
   catch(error){return streamNetworkError(error);}
   if(!response.ok){
     const payload=await response.json().catch(()=>null),problem=payload?.error||payload?.detail;
@@ -101,8 +95,7 @@ export async function downloadPerformance(search:URLSearchParams,signal:AbortSig
 }
 
 export async function downloadCsv(path:string,filename:string,search:URLSearchParams,signal:AbortSignal){
-  const token=sessionToken();if(!token)throw new ApiError('AUTH_REQUIRED','请先登录。',401);
-  const response=await fetch('/options-api/v1'+path+'?'+search,{signal,headers:{Accept:'text/csv',Authorization:`Bearer ${token}`}});
+  const response=await authenticatedFetch(path+'?'+search,signal,{headers:{Accept:'text/csv'}});
   if(!response.ok){const payload=await response.json(),problem=payload.detail||payload.error||payload;throw new ApiError(problem.code||'EXPORT_FAILED',problem.message||'导出未完成。',response.status);}
   const blob=await response.blob();if(signal.aborted)return;
   const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=filename;link.click();URL.revokeObjectURL(url);

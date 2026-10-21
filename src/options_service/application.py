@@ -19,7 +19,7 @@ from ati_shared_sdk.common.options.models import Consent, CreateProposal, Execut
 
 from .controls import CarryRound, CloseRound, EmergencyRound, RepriceRound, TightenRound
 from .grants import StopEntries
-from .imports import AcceptImport, ReceiveImport, ReviewImport
+from .imports import AcceptImport, ReceiveImport, ReviewImport, LocalImportService
 from .proposals import AdoptProposal, SaveDraft, T01, T01_PIN
 from .research_proposals import CreateResearchProposal
 from .queries import ListOptions, LocalQueries
@@ -206,16 +206,19 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
                     while True:
                         remaining = (user.expires_at - datetime.now(timezone.utc)).total_seconds()
                         if remaining <= 0:
+                            yield 'event: authorization_expired\ndata: {}\n\n'
                             return
                         try:
                             async with asyncio.timeout(remaining):
                                 hints = await changes.wait()
                         except asyncio.TimeoutError:
+                            yield 'event: authorization_expired\ndata: {}\n\n'
                             return
                         if any(topic == 'runtime.resync' or topic == 'options.local' and subject in {'*', user.username}
                                for topic, subject in hints):
                             break
                 page = await service.repository.events.feed(user.username, cursor=position, limit=limit)
+            yield 'event: authorization_expired\ndata: {}\n\n'
         return StreamingResponse(stream(), media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
@@ -225,6 +228,10 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
 
     @app.get("/options-api/v1/consent")
     async def get_consent(user=Depends(get_current_user)):
+        if service.research is None:
+            # Pairing is optional for Local. Report its readiness without
+            # inventing consent, an audience, or a research delivery scope.
+            return {"available": False, "pairing": {"connection_status": "UNCONFIGURED"}}
         return await research().get(user.username)
 
     @app.post("/options-api/v1/consent", status_code=202)
@@ -247,6 +254,12 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     def importer():
         require(service.imports is not None, "EXCHANGE_UNCONFIGURED", "Trusted exchange configuration is required.")
         return service.imports
+
+    def import_reader():
+        # Retained inbox data belongs to this Local user. Reading it does not
+        # receive or verify a new envelope and must work before Studio pairing.
+        return service.imports or LocalImportService(service.repository, verifier=None,
+            market=None, guard=None, feed=None)
 
     @app.get('/options-api/v1/cloud-selections')
     async def cloud_selections(request:Request,limit:int=Query(20,ge=1,le=50),cursor:str|None=None,include_imported:bool=False,user=Depends(get_current_user)):
@@ -274,7 +287,17 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     async def current_account_limits(user=Depends(get_current_user)):
         target = await service.guard.current()
         await service.guard.guard(target)
-        result = await service.risk.account_limits(target)
+        try:
+            result = await service.risk.account_limits(target)
+        except OptionDomainError as exc:
+            if exc.code != 'ACCOUNT_ADMISSION_UNAVAILABLE':
+                raise
+            await service.guard.guard(target)
+            require(await service.guard.current() == target, 'EXECUTION_TARGET_CHANGED', 'Current account changed during the read.')
+            # A fresh account has no Risk budget yet. Return that explicit
+            # setup state, with no numeric defaults or permission to save.
+            return {'available': False, 'reason_code': exc.code,
+                'context': target.model_dump(mode='json'), 'can_edit': False}
         await service.guard.guard(target)
         require(await service.guard.current() == target, 'EXECUTION_TARGET_CHANGED', 'Current account changed during the read.')
         return {**result.model_dump(mode='json'), 'can_edit': bool(set(user.roles) & {'admin','super_admin'})}
@@ -386,30 +409,29 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
 
     @app.get("/options-api/v1/imports")
     async def list_imports(query: ListOptions = Depends(), user=Depends(get_current_user)):
-        return await importer().list(user.username, query=query)
+        return await import_reader().list(user.username, query=query)
 
     @app.get('/options-api/v1/imports/export')
     async def export_imports(query: ListOptions = Depends(), user=Depends(get_current_user)):
-        importer()
         content, headers = await export_list(service.repository, user.username, query, 'imports')
         return Response('\ufeff'+content, media_type='text/csv', headers=headers)
 
     @app.get("/options-api/v1/imports/{import_id}")
     async def get_import(import_id: str, user=Depends(get_current_user)):
-        return await importer().get(import_id, user.username)
+        return await import_reader().get(import_id, user.username)
 
     @app.get('/options-api/v1/imports/{import_id}/market/history')
     async def import_history(import_id: Identifier, query: ImportChartQuery = Depends(), user=Depends(get_current_user)):
-        return await import_history_page(service, importer(), import_id, user.username, query)
+        return await import_history_page(service, import_reader(), import_id, user.username, query)
 
     @app.get('/options-api/v1/imports/{import_id}/cloud-reference')
     async def import_cloud_reference(import_id: str, request: Request, user=Depends(get_current_user)):
         from .cloud_catalog import OptionsCloudCatalog
-        return await OptionsCloudCatalog(service.repository, importer(), request.headers).reference(import_id, user.username)
+        return await OptionsCloudCatalog(service.repository, import_reader(), request.headers).reference(import_id, user.username)
 
     @app.get("/options-api/v1/import-conflicts/{conflict_id}")
     async def get_import_conflict(conflict_id: str, user=Depends(get_current_user)):
-        return await importer().conflict(conflict_id, user.username)
+        return await import_reader().conflict(conflict_id, user.username)
 
     @app.post("/options-api/v1/imports/{import_id}/review", status_code=202)
     async def review_import(import_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):

@@ -12,7 +12,8 @@ COPY adapters/packages/ccxt-crypto ./packages/ccxt-crypto
 COPY adapters/packages/ccxt-crypto-perpetual ./packages/ccxt-crypto-perpetual
 COPY adapters/packages/alpaca-paper ./packages/alpaca-paper
 COPY adapters/packages/ibkr-paper ./packages/ibkr-paper
-RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
+ARG TARGETARCH
+RUN --mount=type=cache,id=ati-pip-${TARGETARCH},target=/root/.cache/pip,sharing=locked \
     python -m pip wheel \
         --index-url "${ADAPTER_PIP_INDEX_URL}" \
         --only-binary=:all: \
@@ -73,7 +74,8 @@ RUN python -m pip install \
 
 COPY requirements-options.lock /tmp/requirements-options.lock
 # Broker SDK and adapters are installed above; retain their exact wheel versions.
-RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
+ARG TARGETARCH
+RUN --mount=type=cache,id=ati-pip-${TARGETARCH},target=/root/.cache/pip,sharing=locked \
     python -c "from pathlib import Path; import re; Path('/tmp/options-runtime-constraints.txt').write_text('\\n'.join(re.findall(r'^[A-Za-z0-9_.-]+==[^ \\n\\\\]+', Path('/tmp/requirements-options.lock').read_text(), re.M)))" \
     && python -m pip install --no-build-isolation --index-url https://pypi.org/simple \
         --constraint /tmp/options-runtime-constraints.txt ./packages/ati-shared-sdk

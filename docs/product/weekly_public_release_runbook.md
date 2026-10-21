@@ -24,6 +24,25 @@ ATI_RELEASE_RETRY_ATTEMPTS=5 ATI_RELEASE_RETRY_DELAY_SECONDS=15 \
   bash algo-trader/scripts/deploy/weekly_public_release.sh
 ```
 
+默认仍发布 `linux/amd64,linux/arm64` 两种架构。`docker/Dockerfile.base` 将
+`python:3.11-slim` 固定到包含两种架构的 manifest index 摘要，避免上游标签
+变化使整条依赖缓存失效。升级基础镜像时显式修改该摘要，并验证两种架构。
+
+基础镜像和服务镜像的 pip 缓存按 `TARGETARCH` 分为 `ati-pip-amd64` 和
+`ati-pip-arm64`；每个使用缓存的构建阶段都声明 `ARG TARGETARCH`。同架构
+仍使用 `sharing=locked` 保护缓存，跨架构不再共用同一把锁。基础镜像的
+pip 安装也启用持久缓存，避免依赖层失效时重新下载全部包。
+
+发布成功后仍清理未被容器使用的 Docker 镜像和旧日志，但保留 BuildKit
+构建层及 pip 缓存；不再执行 `docker builder prune --all --force`。
+缓存空间由 BuildKit 已配置的垃圾回收策略管理。缓存命名变更后的首次构建
+需要填充新缓存；保留同一 builder 才能让后续发布继续复用。
+实现依据见 [Docker 基础镜像固定建议](https://docs.docker.com/build/building/best-practices/#pin-base-image-versions)
+和 [BuildKit 缓存挂载说明](https://docs.docker.com/build/cache/optimize/#use-cache-mounts)。
+
+这些修改只在后续发布使用新源码时生效。已有发布运行期间不要覆盖 VPS 上的
+脚本或 Dockerfile，也不要切换、删除 builder 或执行缓存清理。
+
 同步本次修改时须同时更新 `algo-trader` 和同级 `algo-trader-ib` 仓库；
 后者包含公开安装器镜像拉取的重试逻辑。
 

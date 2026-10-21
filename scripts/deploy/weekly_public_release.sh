@@ -555,9 +555,10 @@ mv "$version_tmp" "$VERSION_FILE"
 echo "Recorded validated running version: ${next_version}"
 set_release_stage "cleanup"
 
-echo "Removing Docker images and build cache not used by containers..."
+echo "Removing Docker images not used by containers; preserving BuildKit cache..."
 docker image prune --all --force
-docker builder prune --all --force
+# Keep layer and pip caches for the next release. BuildKit's configured garbage
+# collection still bounds cache usage; a release must not wipe reusable cache.
 
 echo "Removing rotated logs older than today..."
 log_dirs=(
