@@ -222,7 +222,10 @@ services:
   # read-only bind mounts, so source edits do not require rebuilding an image.
   # No host port, Broker/Order/Risk credentials, Redis, or database access.
   ml-inference-runtime:
-    image: ${ALGO_TRADER_ML_RUNTIME_IMAGE:-ghcr.io/winglight/algo-trader/algo-trader-base:latest}
+    image: ${ALGO_TRADER_ML_RUNTIME_IMAGE:-ati-ml-inference-runtime:local}
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.ml-inference-runtime
     container_name: algo-trader-ml-inference-runtime
     working_dir: /workspace/algo-trader
     volumes:
