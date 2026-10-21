@@ -264,7 +264,17 @@ actual Local repository after upgrading. This is schema/data retention evidence;
 it does not claim the full operator installation, live market network or actual
 Paper account certification is complete.
 
-Production exchange requires `ATI_OPTIONS_EXCHANGE_TRUST`, a JSON mapping from
+Saved research combinations imported from the bound Cloud account reuse that
+account's authenticated Gateway session. No manual Options pairing is required.
+The Local Gateway supplies the licensed installation, owner and tenant; Options
+obtains the public signing key and environment-specific audience through that same
+Cloud session, verifies the signed bundle, and retains its public trust metadata
+inside the checksummed inbox for subsequent review and restart recovery. This
+creates only a research import. Independent contract review, draft acceptance,
+Risk review and final trading confirmation remain separate.
+
+Direct signed-file reception and automatic paired exchange require
+`ATI_OPTIONS_EXCHANGE_TRUST`, a JSON mapping from
 `kid` to `{issuer, public_key_pem, revoked?}`, using only Ed25519 public keys.
 Configure `ATI_OPTIONS_TENANT_ID`, `ATI_OPTIONS_INSTANCE_ID`,
 `ATI_OPTIONS_ENVIRONMENT`, `ATI_OPTIONS_EXCHANGE_AUDIENCE` and an explicit

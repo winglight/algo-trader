@@ -34,6 +34,9 @@ def test_options_namespace_preserves_commands_events_and_entitlement(monkeypatch
         if request.url.path.endswith("/cloud-reference"):
             assert request.headers["x-ati-cloud-authorization"] == "Bearer bound-cloud-user"
             assert request.headers["x-ati-cloud-gateway-url"] == "http://cloud-gateway:8200"
+            assert request.headers['x-ati-local-instance-id'] == state['install_id']
+            assert request.headers['x-ati-local-cloud-user-id'] == 'member'
+            assert request.headers['x-ati-local-cloud-tenant-id'] == 'tenant'
         else:
             assert "x-ati-cloud-authorization" not in request.headers
         if request.url.path.endswith("/events"):
@@ -70,7 +73,9 @@ def test_options_namespace_preserves_commands_events_and_entitlement(monkeypatch
         assert response.headers['content-disposition'] == 'attachment; filename="options-baskets.csv"'
         assert response.headers['x-options-as-of'] == '2026-10-09T00:00:00Z'
         assert response.headers['x-options-row-count'] == '0' and response.headers['x-options-projection-revision'] == '8'
-        assert client.get("/options-api/v1/imports/packet/cloud-reference",headers={**headers,"x-ati-cloud-authorization":"Bearer forged"}).status_code == 200
+        assert client.get("/options-api/v1/imports/packet/cloud-reference",headers={**headers,
+            "x-ati-cloud-authorization":"Bearer forged",'x-ati-local-instance-id':'forged',
+            'x-ati-local-cloud-user-id':'forged','x-ati-local-cloud-tenant-id':'forged'}).status_code == 200
         state["runtime_lease"]["entitlements"]["local_trading.enabled"] = False
         manager.save_state(state)
         assert client.post("/options-api/v1/imports",headers=headers,json={}).status_code == 403
@@ -122,6 +127,8 @@ def test_local_mcp_read_and_write_use_independent_license_admission(monkeypatch)
         seen.append(request)
         assert request.headers['x-ati-cloud-session-token'] == 'verified-bound-session'
         assert request.headers['x-ati-cloud-gateway-url'] == 'http://bound-gateway'
+        assert request.headers['x-ati-local-instance-id'] == state['install_id']
+        assert request.headers['x-ati-local-cloud-user-id'] == 'member'
         return httpx.Response(200,json={'jsonrpc':'2.0','id':1,'result':{}})
     app.state.options_service_transport = httpx.MockTransport(upstream)
     app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser('member',(),datetime.now(timezone.utc),datetime.now(timezone.utc)+timedelta(hours=1))

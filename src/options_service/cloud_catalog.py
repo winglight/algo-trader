@@ -7,11 +7,11 @@ from urllib.parse import urlparse
 
 import httpx
 
-from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.exchange import SelectionEnvelope
 from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value, digest
 from ati_shared_sdk.common.license_state import ATI_LOCAL_RUNTIME_USER_AGENT
-from .imports import ReceiveImport
+from .imports import LocalImportService, ReceiveImport, cloud_scope_verifier
 
 
 def retained_reference_net(raw_legs, quotes):
@@ -37,6 +37,8 @@ def retained_reference_net(raw_legs, quotes):
 class OptionsCloudCatalog:
     def __init__(self, repository, importer, headers):
         self.repository, self.importer = repository, importer
+        self.binding = {key: headers.get('x-ati-local-' + key, '')
+            for key in ('instance-id', 'cloud-user-id', 'cloud-tenant-id')}
         self.base = headers.get('x-ati-cloud-gateway-url','').rstrip('/')
         origin=urlparse(self.base)
         if not (origin.scheme in {'http','https'} and origin.hostname and not origin.username and not origin.password
@@ -117,8 +119,11 @@ class OptionsCloudCatalog:
     async def import_selection(self, selection_id, subject):
         if self.importer is None:
             raise OptionDomainError('EXCHANGE_UNCONFIGURED','Local signed-selection receiver is not configured.',status=503)
-        audience=self.importer.verifier.audience
+        importer = self.importer
         async with self.client(timeout=httpx.Timeout(30,read=60)) as client:
+            if importer.verifier is None:
+                importer = await self.bound_importer(client)
+            audience=importer.verifier.audience
             prepared=self.checked_response(await client.post(self.base+'/strategy-studio/options/v1/local-selections/'+selection_id+'/import',
                 json=dict(instance_id=audience.instance_id,environment=audience.environment)))
             bundle_id=prepared['resource_id']
@@ -137,5 +142,26 @@ class OptionsCloudCatalog:
                         if state['state'] in {'FAILED','REVOKED','EXPIRED'}:
                             raise OptionDomainError(state.get('error_code') or 'BUNDLE_UNAVAILABLE','Research import signing did not complete.',status=409)
             envelope=self.checked_response(await client.get(self.base+'/strategy-studio/options/v1/bundles/'+bundle_id+'/download'))
-        return await self.importer.receive(ReceiveImport(envelope=SelectionEnvelope.model_validate(envelope)),subject,
+        return await importer.receive(ReceiveImport(envelope=SelectionEnvelope.model_validate(envelope)),subject,
             'cloud-selection-'+digest([audience.instance_id,audience.environment,selection_id]))
+
+    async def bound_importer(self, client):
+        """Trust only metadata fetched through this request's bound Cloud session.
+
+        Never install this verifier globally: another Local user, Cloud login or
+        execution environment must obtain and verify its own current scope.
+        """
+        require(all(self.binding.values()), 'CLOUD_BINDING_REQUIRED',
+            'Sign in to the bound Cloud account before importing research.')
+        target = await self.importer.guard.current()
+        await self.importer.guard.guard(target)
+        scope = self.checked_response(await client.get(self.base+'/strategy-studio/options/v1/local-import-context',
+            params=dict(instance_id=self.binding['instance-id'], environment=target.environment)))
+        require((scope.get('instance_id'), scope.get('owner_user_id'), scope.get('tenant_id'), scope.get('environment')) ==
+            (self.binding['instance-id'], self.binding['cloud-user-id'], self.binding['cloud-tenant-id'], target.environment),
+            'CLOUD_BINDING_MISMATCH', 'Cloud import scope differs from the bound account or current execution environment.')
+        verifier = cloud_scope_verifier(scope)
+        await self.importer.guard.guard(target)
+        return LocalImportService(self.repository, verifier=verifier, market=self.importer.market,
+            guard=self.importer.guard, feed=self.importer.feed,
+            cloud_trust={**scope, 'gateway_url': self.base})

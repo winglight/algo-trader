@@ -52,8 +52,11 @@ is registered automatically without decrypting them. For the installed IB Paper
 Options adapter, use `BROKER_RUNNER_IBKR_PAPER_PROVIDER=package`; retain the
 existing verified Paper profile and its connection settings.
 
-Studio pairing is optional for reading Local pages and the retained inbox.
-Receiving new signed packages still requires trusted pairing. Research upload
+Saved Studio combinations import through the existing bound Cloud login, without
+manual pairing. Their public signing key and exact owner/installation/environment
+scope are obtained through the authenticated Gateway and retained with the import.
+Direct signed-file reception and automatic package reception require trusted
+pairing. Reading Local pages and the retained inbox does not. Research upload
 stays disabled until pairing and explicit consent. A new account without a Risk
 budget displays an unconfigured limit state; no numeric defaults or trading
 permission are inferred. Configure its explicit Risk policy before activation.
