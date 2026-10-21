@@ -14,6 +14,8 @@ from src.orders.routes.orders import router
 
 from ati_shared_sdk.common.broker import BrokerRunnerClient
 from src.orders.performance_service import persisted_account_scope_provider
+from src.orders.performance_service import PerformanceScopeError
+from src.orders.daily_metrics_cache import DailyMetricsCache, BindingVersion
 from src.orders.repository import OrderRepository
 from src.strategy_spec_service.service import StrategySpecService
 from tests.orders.performance_fixtures import FactsRepository, shared_close
@@ -35,9 +37,15 @@ def bound_runtime(runtime_fixture):  # noqa: F811
     return runtime
 
 
-def test_real_runner_sdk_orders_spec_chain_never_requests_balances(bound_runtime, monkeypatch):
+@pytest.mark.parametrize("profile_enabled", [True, False])
+def test_real_runner_sdk_orders_spec_chain_never_requests_balances(bound_runtime, monkeypatch, profile_enabled):
     runtime = bound_runtime
-    with TestClient(runtime.app):
+    with TestClient(runtime.app) as scope_client:
+        # Execution enablement must not gate persisted account identity or today's metrics.
+        runtime.profile.enabled = profile_enabled
+        scope = scope_client.get("/broker/account/performance-scope", headers={"X-Broker-Admin-Token": "test-admin"})
+        assert scope.status_code == 200
+        assert scope.json()["account"] == "PAPER-TEST"
 
         async def run():
             async def ensure_client(self):
@@ -64,6 +72,11 @@ def test_real_runner_sdk_orders_spec_chain_never_requests_balances(bound_runtime
             repo.performance_account_scope_provider = persisted_account_scope_provider(
                 lambda: BrokerRunnerClient(SimpleNamespace()), internal_token="test-admin"
             )
+            async def binding():
+                return BindingVersion("ibkr_paper", "ibkr_paper", runtime.profile.current_broker_account_id,
+                                      runtime.profile.revision)
+            repo.daily_metrics_cache = DailyMetricsCache(repo, binding)
+            await repo.daily_metrics_cache.refresh()
             orders_app = FastAPI()
             orders_app.state.order_repository = repo
             orders_app.include_router(router)
@@ -90,6 +103,8 @@ def test_real_runner_sdk_orders_spec_chain_never_requests_balances(bound_runtime
                     "code": "ACCOUNT_SCOPE_UNVERIFIED", "reason": "CIPHERTEXT_MISSING",
                     "message": "ACCOUNT_SCOPE_UNVERIFIED: CIPHERTEXT_MISSING",
                 }
+                with pytest.raises(PerformanceScopeError):
+                    await repo.daily_metrics_cache.refresh()
                 async with httpx.AsyncClient(base_url="http://orders", transport=httpx.ASGITransport(app=orders_app)) as api:
                     response = await api.get("/orders/spec-daily-metrics", params={"deployment_ids": 1})
                 assert response.status_code == 409
