@@ -236,22 +236,14 @@ class OrderRepository(BaseRepository):
     async def list_spec_deployment_daily_metrics(
         self, deployment_ids: Sequence[int], *, start_at: datetime, end_at: datetime
     ) -> list[dict[str, float | int]]:
-        from src.orders.performance_service import PerformanceService
+        from src.orders.performance_service import PerformanceScopeError
         identifiers = sorted({int(item) for item in deployment_ids if int(item) > 0})
         if not identifiers:
             return []
-        ledger = await PerformanceService(self).current_account_ledger()
-        items = []
-        for identifier in identifiers:
-            snapshot = ledger.snapshot(start=start_at, end=end_at, owners={f"spec-deployment:{identifier}"})
-            metrics = snapshot["metrics"]
-            items.append({"deployment_id": identifier,
-                          "daily_pnl": float(metrics["netRealizedPnl"]) if metrics["netRealizedPnl"] is not None else None,
-                          "daily_trades": metrics["tradeCount"],
-                          "ledger_revision": snapshot["ledgerRevision"],
-                          "calculation_version": snapshot["calculationVersion"],
-                          "quality": snapshot["quality"]})
-        return items
+        cache = getattr(self, "daily_metrics_cache", None)
+        if cache is None:
+            raise PerformanceScopeError("DAILY_METRICS_NOT_READY")
+        return await cache.read(identifiers, start_at=start_at, end_at=end_at)
 
     def __init__(
         self,

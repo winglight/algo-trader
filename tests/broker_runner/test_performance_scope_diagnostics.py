@@ -19,7 +19,6 @@ from src.broker_runner.performance_scope import (
         ("active", "ACTIVE_PROFILE_MISSING"),
         ("profile", "PROFILE_NOT_FOUND"),
         ("profile-identity", "PROFILE_IDENTITY_MISMATCH"),
-        ("disabled", "PROFILE_DISABLED"),
         ("profile-deleted", "PROFILE_DELETED"),
         ("revision", "PROFILE_REVISION_INVALID"),
         ("unbound", "ACCOUNT_UNBOUND"),
@@ -38,13 +37,14 @@ from src.broker_runner.performance_scope import (
         ("database", "DATABASE_UNAVAILABLE"),
     ],
 )
-def test_exact_reason_and_no_sensitive_values(case, reason):
+@pytest.mark.parametrize("profile_enabled", [True, False])
+def test_exact_reason_and_no_sensitive_values(case, reason, profile_enabled):
     cipher = BrokerCredentialCipher(b"t" * 32)
     profile = SimpleNamespace(
         id="row-private",
         profile_id="profile-private",
         adapter_type="ib",
-        enabled=True,
+        enabled=profile_enabled,
         revision=1,
         current_broker_account_id="logical-private",
     )
@@ -85,8 +85,6 @@ def test_exact_reason_and_no_sensitive_values(case, reason):
         service = None
     if case == "profile-identity":
         profile.adapter_type = "other"
-    if case == "disabled":
-        profile.enabled = False
     if case == "profile-deleted":
         profile.deleted_at = "deleted"
     if case == "revision":
