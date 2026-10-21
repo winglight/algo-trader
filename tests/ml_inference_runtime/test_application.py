@@ -499,7 +499,7 @@ def test_runtime_executes_sequence_onnx_in_container(monkeypatch) -> None:
     monkeypatch.setitem(
         sys.modules,
         "onnxruntime",
-        SimpleNamespace(InferenceSession=FakeSession),
+        SimpleNamespace(InferenceSession=FakeSession, get_available_providers=lambda: ["CPUExecutionProvider"]),
     )
     request = _request(runtime, package_hash)
     request["bars"] = [

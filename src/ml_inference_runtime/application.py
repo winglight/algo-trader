@@ -8,11 +8,8 @@ contracts.
 
 from __future__ import annotations
 
-import base64
-import binascii
 import hashlib
 import json
-import math
 import os
 import re
 import time
@@ -20,7 +17,6 @@ from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
-import numpy as np
 from fastapi import FastAPI, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -36,6 +32,7 @@ from ati_shared_sdk.common.ml_model_runtime import (
     score_discrete_target_position_policy,
     score_logistic_model_scalar,
 )
+from ati_shared_sdk.common.ml_sequence_runtime import sequence_model_logits, sequence_probabilities, ml_kernel_identity
 from ati_shared_sdk.common.ml_strategy_package import (
     MlStrategyPackageError,
     verify_ml_strategy_runtime_spec,
@@ -141,6 +138,15 @@ def _settings() -> dict[str, str]:
     }
 
 
+def _model_formats() -> dict[str, bool]:
+    try:
+        import onnxruntime as ort
+        onnx_ready = "CPUExecutionProvider" in ort.get_available_providers()
+    except (ImportError, OSError):
+        onnx_ready = False
+    return {"LOGISTIC_JSON": True, "DISCRETE_POLICY_JSON": True, "ONNX_CPU": onnx_ready}
+
+
 def create_app() -> FastAPI:
     app = FastAPI(
         title="ATI ML Inference Runtime",
@@ -164,6 +170,8 @@ def create_app() -> FastAPI:
         return {
             "status": "ready" if ready else "unconfigured",
             "runtimeId": "ati-ml-inference-runtime",
+            "sharedKernel": ml_kernel_identity(),
+            "modelFormats": _model_formats(),
             "contractVersion": "ml-decision.v1",
             "supportedContractVersions": ["ml-decision.v1", "ml-decision.v2"],
             "imageDigest": settings["image_digest"] or None,
@@ -201,6 +209,9 @@ def create_app() -> FastAPI:
                 secret=settings["secret"],
                 require_signature=True,
             )
+            if (runtime_spec.runtime_manifest.shared_kernel_digest is not None
+                    and runtime_spec.runtime_manifest.shared_kernel_digest != ml_kernel_identity()["sourceDigest"]):
+                raise MlStrategyPackageError("ml_inference_shared_kernel_digest_mismatch")
             release = runtime_spec.release_manifest
             if release is None or release.strategy_package_hash != payload.package_hash.removeprefix("sha256:"):
                 raise MlStrategyPackageError("ml_inference_package_hash_mismatch")
@@ -248,70 +259,18 @@ def create_app() -> FastAPI:
                     feature_names=[str(name) for name in members],
                 )
             elif runtime_spec.research_track == "SUPERVISED_SEQUENCE":
-                if model.get("format") != "ONNX" or model.get("pickleAllowed") is not False:
-                    raise MlModelRuntimeError("local_sequence_model_safe_format_required")
-                input_contract = model.get("inputContract")
-                if not isinstance(input_contract, dict):
-                    raise MlModelRuntimeError("local_sequence_input_contract_missing")
-                sequence_length = input_contract.get("sequenceLength")
-                if (
-                    not isinstance(sequence_length, int)
-                    or isinstance(sequence_length, bool)
-                    or sequence_length < 2
-                    or input_contract.get("tensorLayout") != "BATCH_TIME_FEATURE"
-                    or list(input_contract.get("featureNames") or []) != members
-                    or len(rows) < sequence_length
-                ):
+                contract = model.get("inputContract") or {}
+                length = contract.get("sequenceLength")
+                if type(length) is not int or length < 2 or len(rows) < length:
                     raise MlModelRuntimeError("local_sequence_input_contract_invalid")
-                window = rows[-sequence_length:]
-                if any(
-                    row.get(str(name)) is None for row in window for name in members
-                ):
+                window = rows[-length:]
+                if any(row.get(str(name)) is None for row in window for name in members):
                     raise MlFeatureStreamingError("ml_sequence_feature_warmup_incomplete")
-                values = np.asarray(
-                    [[float(row[str(name)]) for name in members] for row in window],
-                    dtype=np.float32,
-                )
-                normalization = input_contract.get("normalization") or {}
-                mean = np.asarray(normalization.get("mean"), dtype=np.float32)
-                scale = np.asarray(normalization.get("scale"), dtype=np.float32)
-                if (
-                    mean.shape != (len(members),)
-                    or scale.shape != (len(members),)
-                    or not np.isfinite(mean).all()
-                    or not np.isfinite(scale).all()
-                    or np.any(scale <= 0)
-                ):
-                    raise MlModelRuntimeError("local_sequence_normalization_invalid")
-                try:
-                    import onnxruntime
-                except ImportError as exc:
-                    raise MlModelRuntimeError(
-                        "local_sequence_onnxruntime_dependency_missing"
-                    ) from exc
-                try:
-                    content = base64.b64decode(
-                        str(model.get("contentBase64") or ""), validate=True
-                    )
-                except (binascii.Error, ValueError) as exc:
-                    raise MlModelRuntimeError("local_sequence_model_content_invalid") from exc
-                if hashlib.sha256(content).hexdigest() != model.get("contentHash"):
-                    raise MlModelRuntimeError("local_sequence_model_content_hash_mismatch")
-                try:
-                    session = onnxruntime.InferenceSession(
-                        content, providers=["CPUExecutionProvider"]
-                    )
-                    output = session.run(
-                        ["score"], {"sequence": ((values - mean) / scale)[None, :, :]}
-                    )[0]
-                except Exception as exc:
-                    raise MlModelRuntimeError("local_sequence_onnx_inference_failed") from exc
-                logit = float(np.asarray(output).reshape(-1)[0])
-                if not math.isfinite(logit):
-                    raise MlModelRuntimeError("local_sequence_score_non_finite")
-                score = 1.0 / (1.0 + math.exp(-logit)) if logit >= 0 else math.exp(logit) / (1.0 + math.exp(logit))
-                latest = window[-1]
-                features = {str(name): float(latest[str(name)]) for name in members}
+                values = [[[row[str(name)] for name in members] for row in window]]
+                logits = sequence_model_logits(model, values, feature_names=members)
+                logit = float(logits[0])
+                score = float(sequence_probabilities(logits)[0])
+                features = {str(name): float(window[-1][str(name)]) for name in members}
             elif runtime_spec.research_track == "OFFLINE_RL":
                 lookback = model.get("observationLookbackBars")
                 model_feature_names = model.get("featureNames")

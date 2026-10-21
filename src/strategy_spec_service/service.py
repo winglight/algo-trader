@@ -465,6 +465,10 @@ class StrategySpecService:
             or expected.contract_version not in list(payload.get("supportedContractVersions") or [payload.get("contractVersion")])
             or payload.get("imageDigest") != expected.image_digest
             or payload.get("sourceRevision") != expected.source_revision
+            or (expected.shared_kernel_digest is not None
+                and (payload.get("sharedKernel") or {}).get("sourceDigest") != expected.shared_kernel_digest)
+            or (ml_runtime.research_track == "SUPERVISED_SEQUENCE"
+                and (payload.get("modelFormats") or {}).get("ONNX_CPU") is not True)
             or ml_runtime.decision_contract
             not in list(payload.get("supportedContracts") or [])
             or payload.get("executionEnvironment") != "container"
