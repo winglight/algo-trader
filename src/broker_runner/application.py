@@ -395,6 +395,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         if broker_account_profile_service is None:
             return
         async with account_binding_lock:
+            previous_binding = getattr(app.state, "active_account_binding", None)
             # A failed reload must leave an explicitly unverified identity.
             app.state.active_account_binding = None
             app.state.active_broker_account_id = ""
@@ -428,6 +429,12 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 profile_id, profile.adapter_type, account_id, account_hash
             )
             app.state.active_broker_account_id = account_id
+            if previous_binding != app.state.active_account_binding:
+                # Payload is only an invalidation signal, never account data.
+                try:
+                    await _publish("account_binding.changed", {"event": "account_binding.changed"})
+                except Exception:
+                    LOGGER.exception("Unable to publish account binding invalidation")
 
     async def _account_summary_with_adapter_identity(
         summary: list[Any], *, requested_account: str | None = None
