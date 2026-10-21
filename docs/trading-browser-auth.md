@@ -65,6 +65,8 @@ Nonbrowser login now correctly uses TOKEN_EXPIRE_MINUTES instead of the nonexist
 
 New optional settings: BROWSER_ACCESS_MINUTES (1–15), BROWSER_REFRESH_IDLE_DAYS (1–7), BROWSER_REFRESH_ABSOLUTE_DAYS (1–30), BROWSER_SESSION_DB_PATH, BROWSER_AUTH_ALLOWED_ORIGINS (exact comma-separated origins), BROWSER_COOKIE_SECURE (default true).
 
+The bundled `.env.example` explicitly allows `http://localhost:5173` and `http://127.0.0.1:5173` for the local frontend proxy. Existing `.env` files need these origins added to `BROWSER_AUTH_ALLOWED_ORIGINS` as well, followed by an API restart. `APP_CORS_ALLOW_ORIGINS=*` does not configure browser authentication. Add the exact public HTTPS origin to the auth allowlist for remote proxy deployments.
+
 Auth trusts exact same origin from the server URL or the dedicated explicit auth allowlist. It never treats general CORS `*`, a sibling/suffix host or `Origin:null` as authorization, and does not read arbitrary forwarded headers. If TLS terminates at a proxy without a preserved trusted origin, configure the exact public HTTPS origin. Remote plaintext browser origins are rejected. Secure=false is permitted only for explicit loopback development with loopback request and Origin hosts. Verify real HTTPS/cookie/origin/mount settings before deployment; this work does not inspect or change production secrets/settings.
 
 ## Verification
