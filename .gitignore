@@ -228,16 +228,7 @@ frontend/.tests-dist
 
 *.pids
 logs/*
-data/optimizer/
-data/market-data/
-data/cache/
-data/analytics_id
-data/artifacts/
-data/options/*
-data/training_summaries/
-data/backtest*
-data/strategy-studio/
-data/news/
+data/*
 docker/tmp/
 *.tmp
 .trae
