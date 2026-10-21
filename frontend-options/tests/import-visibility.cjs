@@ -17,9 +17,11 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
   const calls=[];let failedWorkspaceRead=false;
   global.fetch=async(url,options)=>{
     calls.push({url,signal:options.signal});
+    if(String(url).endsWith('/cloud-selections/selection-fixture/import'))return Response.json({error:{code:'DATA_ENTITLEMENT_DENIED',message:'This source has no explicit Local review export permission'}},{status:403});
     if(failedWorkspaceRead && String(url).endsWith('/baskets/card-fixture'))return new Response(JSON.stringify({error:{code:'TEMPORARILY_UNAVAILABLE',message:'Fixture service restarting'}}),{status:503,headers:{'Content-Type':'application/json'}});
     let payload={items:[],next_cursor:null};
-    if(String(url).includes('/events?'))payload={projection_revision:0};
+    if(String(url).includes('/cloud-selections?'))payload={items:[{selection_id:'selection-fixture',name:'已保存研究组合',underlying:'SPY',structure:'LONG_CALL',expiry:'2026-10-23',updated_at:'2026-10-21T13:37:43Z',leg_summary:[{ratio:1,strike:'769',right:'C',bid:'4.34',ask:'4.37'}]}],next_cursor:null};
+    else if(String(url).includes('/events?'))payload={projection_revision:0};
     else if(String(url).includes('/baskets?'))payload={items:[{basket_id:'card-fixture',underlying:'SPY',status:'DRAFT',structure:'CALL_DEBIT_VERTICAL',execution_target:{broker:'IBKR',environment:'PAPER'},leg_summary:[{ratio:1,strike:'779',right:'C',expiry:'2026-10-16',reference_price:null}]}],counts:{total:1,draft:1,ready:0,running:0},next_cursor:null};
     else if(String(url).endsWith('/baskets/card-fixture'))payload={basket_id:'card-fixture',status:'DRAFT',origin:{selection:{underlying:'SPY',structure:'CALL_DEBIT_VERTICAL',legs:[{leg_id:'buy',ratio:1,contract:{underlying:'SPY',strike:'779',right:'C',expiry:'2026-10-16',multiplier:'100'}}]}},draft:null,plan:null,allowed_actions:[]};
     return new Response(JSON.stringify(payload),{status:200,headers:{'Content-Type':'application/json'}});
@@ -27,6 +29,8 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
   await esbuild.build({entryPoints:[require('node:path').resolve(__dirname,'../src/main.ts')],bundle:true,platform:'node',format:'cjs',outfile:'/tmp/options-import-visibility.cjs',loader:{'.css':'empty'},plugins:[{name:'events',setup(build){build.onResolve({filter:/^\.\/event-sync$/},()=>({path:'events',namespace:'events'}));build.onLoad({filter:/.*/,namespace:'events'},()=>({contents:'export async function followEvents() {}',loader:'js'}));}}]});
   require('/tmp/options-import-visibility.cjs');
   await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(document.querySelector('input[type=file]'),null,'Bound-account import has no signed-file upload control');
+  assert.doesNotMatch(document.body.textContent,/导入 Studio 签名文件/);
   assert.equal(calls.filter(c=>c.url.includes('/cloud-selections')).length,0,'Hidden import dialog must not fetch Cloud cards');
   assert.equal(document.querySelectorAll('.workspace-top-controls').length,1);
   assert.equal(calls.filter(c=>c.url.endsWith('/baskets/card-fixture')).length,0);
@@ -39,6 +43,12 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
   const first=calls.find(c=>c.url.includes('/cloud-selections'));
   assert.ok(first);assert.ok(document.querySelector('dialog[open]'));
   assert.ok(first.url.includes('include_imported=false'));
+  document.querySelector('[data-cloud-import]').click();
+  for(let i=0;i<40 && !document.querySelector('[data-card-error]').textContent;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.match(document.querySelector('[data-card-error]').textContent,/尚未授权本地研究导出/);
+  assert.equal(document.querySelector('[data-cloud-import]').disabled,false,'Failed import remains retryable');
+  assert.equal(document.querySelector('#close-cloud-import').disabled,false,'A rejected import releases the dialog');
+  assert.ok(document.querySelector('#cloud-import-dialog').open,'Rejected import must not pretend to open a local packet');
   const include=document.querySelector('[data-cloud-imported]');assert.equal(include.checked,false);
   include.checked=true;include.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
   await new Promise(resolve=>setImmediate(resolve));
@@ -49,7 +59,7 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
   assert.equal(document.querySelector('dialog[open]'),null);
   document.querySelector('#open-cloud-import').click();
   await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(calls.filter(c=>c.url.includes('/cloud-selections')).length,3,'Reopening performs one current visible read');
+  assert.equal(calls.filter(c=>c.url.includes('/cloud-selections?')).length,3,'Reopening performs one current visible read');
   document.querySelector('#close-cloud-import').click();
   document.querySelector('a[href="/options/baskets"]').click();
   for(let i=0;i<20 && !document.querySelector('.local-basket-card');i++)await new Promise(resolve=>setImmediate(resolve));
