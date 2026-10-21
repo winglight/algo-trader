@@ -39,15 +39,23 @@ def binding_version_provider(repository, selection_provider):
         if not selected:
             raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED", "ACTIVE_PROFILE_MISSING")
         row = await repository.fetch_one(
-            "SELECT p.profile_id, p.adapter_type, p.current_broker_account_id, p.revision "
-            "FROM broker_adapter_profiles p JOIN broker_accounts a "
+            "SELECT p.profile_id, p.adapter_type, p.current_broker_account_id, p.revision, "
+            "a.id AS account_id, a.status AS account_status, a.deleted_at AS account_deleted_at "
+            "FROM broker_adapter_profiles p LEFT JOIN broker_accounts a "
             "ON a.id = p.current_broker_account_id AND a.profile_id = p.id "
-            "WHERE p.profile_id = ? AND p.deleted_at IS NULL "
-            "AND a.deleted_at IS NULL AND a.status = 'verified'",
+            "WHERE p.profile_id = ? AND p.deleted_at IS NULL",
             (selected,),
         )
         if not row:
-            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED")
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED", "PROFILE_NOT_FOUND")
+        if not row.get("current_broker_account_id"):
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED", "ACCOUNT_UNBOUND")
+        if not row.get("account_id"):
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED", "ACCOUNT_NOT_FOUND")
+        if row.get("account_deleted_at") is not None:
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED", "ACCOUNT_DELETED")
+        if row.get("account_status") != "verified":
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED", "ACCOUNT_NOT_VERIFIED")
         revision = row.get("revision")
         if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
             raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED", "PROFILE_REVISION_INVALID")

@@ -138,7 +138,8 @@ def test_binding_read_uses_only_nonsecret_metadata_and_detects_selection_race():
             calls.append(sql)
             assert params == ("paper",)
             assert "secret" not in sql and "broker_account_ref" not in sql and "enabled" not in sql
-            return {"profile_id": "paper", "adapter_type": "ib", "current_broker_account_id": "logical", "revision": 1}
+            return {"profile_id": "paper", "adapter_type": "ib", "current_broker_account_id": "logical", "revision": 1,
+                    "account_id": "logical", "account_status": "verified", "account_deleted_at": None}
         provider = binding_version_provider(SimpleNamespace(fetch_one=row), selected)
         assert await provider() == BindingVersion("paper", "ib", "logical", 1)
         sequence = iter(["paper", "live"])
@@ -146,6 +147,29 @@ def test_binding_read_uses_only_nonsecret_metadata_and_detects_selection_race():
             return next(sequence)
         with pytest.raises(PerformanceScopeError, match="ACCOUNT_SCOPE_CHANGED"):
             await binding_version_provider(SimpleNamespace(fetch_one=row), racing)()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("changes,reason", [
+    ({"current_broker_account_id": None, "account_id": None}, "ACCOUNT_UNBOUND"),
+    ({"account_id": None}, "ACCOUNT_NOT_FOUND"),
+    ({"account_deleted_at": "deleted"}, "ACCOUNT_DELETED"),
+    ({"account_status": "unverified"}, "ACCOUNT_NOT_VERIFIED"),
+])
+def test_binding_metadata_retains_safe_failure_reason(changes, reason):
+    async def run():
+        async def selected():
+            return "paper"
+        async def row(sql, params):
+            assert "LEFT JOIN" in sql
+            return {"profile_id": "paper", "adapter_type": "ib", "current_broker_account_id": "logical",
+                    "revision": 1, "account_id": "logical", "account_status": "verified",
+                    "account_deleted_at": None, **changes}
+        provider = binding_version_provider(SimpleNamespace(fetch_one=row), selected)
+        with pytest.raises(PerformanceScopeError) as error:
+            await provider()
+        assert error.value.detail == {"code": "ACCOUNT_SCOPE_UNVERIFIED", "reason": reason,
+                                      "message": f"ACCOUNT_SCOPE_UNVERIFIED: {reason}"}
     asyncio.run(run())
 
 
