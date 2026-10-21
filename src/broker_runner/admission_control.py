@@ -9,6 +9,7 @@ from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 
 from .options_journal import _row
+from .account_security import account_ref_hash
 
 BROKERS = {"alpaca_paper": "ALPACA", "ibkr_paper": "IBKR"}
 
@@ -41,8 +42,8 @@ class RunnerAdmissionControl:
             require(getattr(active, "submission_gate_version", None) == 1 and all(callable(getattr(active, name, None))
                     for name in ("place_stock_order_guarded", "submit_option_order_guarded", "cancel_option_order_guarded")),
                     "ADMISSION_WRITERS_INCOMPLETE", "Both cash and option native writers must support guarded submission.")
-            identity_hash = self.context.profiles.cipher.account_ref_hash(f"options:{target.broker}:{target.environment}", native)
-            profile_hash = self.context.profiles.cipher.account_ref_hash(active.adapter_id, native)
+            identity_hash = account_ref_hash(f"options:{target.broker}:{target.environment}", native)
+            profile_hash = account_ref_hash(active.adapter_id, native)
             async with self.sessions() as session:
                 if enforce:
                     identity = await _row(session, """SELECT a.*,c.profile_id FROM option_broker_account_identity a
@@ -87,7 +88,7 @@ class RunnerAdmissionControl:
         if not required:
             return
         runtime = self.context
-        require(runtime is not None and runtime.stable_identity_key_configured and runtime.profiles is not None,
+        require(runtime is not None and runtime.profiles is not None,
                 "ADMISSION_CONTEXT_UNAVAILABLE", "Durable admission enforcement requires account identity.")
         await runtime.switch_guard()
         profile_id = runtime.active_profile()
@@ -100,19 +101,27 @@ class RunnerAdmissionControl:
         account = await runtime.profiles.repository.account_view(profile.current_broker_account_id)
         require(account is not None and account.get("deleted_at") is None and account["profile_id"] == profile.id,
                 "ADMISSION_CONTEXT_UNAVAILABLE", "Ordinary writes require a selected account.")
-        if account["broker_account_ref_hash"] in {item["profile_identity_hash"] for item in required}:
+        # Legacy fences used keyed fingerprints. Preserve their enforcement
+        # across keyless registration rather than losing it after an upgrade.
+        async with self.sessions() as session:
+            retained = (await session.execute(
+                "SELECT broker_account_ref_hash FROM broker_accounts WHERE profile_id=:profile",
+                {"profile": profile.id},
+            )).mappings().all()
+        profile_hashes = {item["broker_account_ref_hash"] for item in retained}
+        profile_hashes.add(account.get("broker_account_ref_hash"))
+        if profile_hashes & {item["profile_identity_hash"] for item in required}:
             raise OptionDomainError("ACCOUNT_ADMISSION_REQUIRED", "This account requires the admitted Orders entry point.", status=409)
         # An explicit account cannot bypass the selected account's fence. Pin
         # default broker selection to the independently verified native account.
         if request is not None:
             summaries = await active.get_account_summary(None)
             candidates = {str(item.account).strip() for item in summaries if item.account}
-            matches = [native for native in candidates if runtime.profiles.cipher.account_ref_hash(active.adapter_id, native)
-                       == account["broker_account_ref_hash"]]
+            matches = [native for native in candidates if native == account.get("broker_account_ref")]
             require(len(matches) == 1, "BROKER_ACCOUNT_IDENTITY_MISMATCH", "Native account does not match the selected profile.")
             native = matches[0]
             require(request.account in {None, "", native}, "EXECUTION_TARGET_CHANGED", "Ordinary request cannot override the selected account.")
-            if runtime.profiles.cipher.account_ref_hash(f"options:{broker}:{environment}", native) in {
+            if account_ref_hash(f"options:{broker}:{environment}", native) in {
                     item["native_identity_hash"] for item in required}:
                 raise OptionDomainError("ACCOUNT_ADMISSION_REQUIRED", "Native account requires admitted order entry.", status=409)
             request.account = native

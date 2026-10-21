@@ -72,20 +72,18 @@ async def test_interrupted_deployment_profile_bootstrap_repairs_missing_binding(
     repository = SimpleNamespace(
         bind_broker_account=AsyncMock(return_value=True),
         record_fund_snapshot=AsyncMock(),
-        get_encrypted_secrets=AsyncMock(return_value=None),
+        get_profile_secrets=AsyncMock(return_value=None),
+        account_view=AsyncMock(return_value={"broker_account_ref": snapshot.broker_account_ref}),
         get_profile=AsyncMock(return_value=profile),
     )
+    async def bind(**values):
+        profile.current_broker_account_id = values["account_id"]
+        return True
+    repository.bind_broker_account.side_effect = bind
     factory = SimpleNamespace(probe=AsyncMock(return_value=snapshot))
-    cipher = SimpleNamespace(
-        encrypt_account_ref=lambda profile_id, account_ref: b"encrypted-ref",
-        account_ref_hash=lambda adapter_type, account_ref: b"account-hash",
-        decrypt=lambda profile_id, encrypted: {},
-    )
-
     await bootstrap_broker_profiles._ensure_profile_binding(
         repository=repository,
         factory=factory,
-        cipher=cipher,
         profile=profile,
     )
 
@@ -102,7 +100,6 @@ async def test_unavailable_provider_does_not_block_profile_import() -> None:
     imported = await bootstrap_broker_profiles._try_ensure_profile_binding(
         repository=SimpleNamespace(),
         factory=SimpleNamespace(),
-        cipher=SimpleNamespace(),
         profile=profile,
     )
 

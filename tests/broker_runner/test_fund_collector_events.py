@@ -10,7 +10,6 @@ import httpx
 from src.broker_runner.fund_collector import InactiveProfileFundCollector
 from src.broker_runner.account_models import ManagementMode
 from src.broker_runner.account_service import BrokerAccountProfileService, BrokerAccountManagementError
-from src.broker_runner.account_security import BrokerCredentialCipher
 from src.broker_runner.account_routes import router
 from tests.broker_runner.test_database_account_profiles import _snapshot
 from tests.orders.test_options_journal_push import until
@@ -48,21 +47,20 @@ async def test_inactive_funds_block_when_idle_and_scope_actual_profile_changes_w
 @pytest.mark.asyncio
 @pytest.mark.parametrize('change', [None, 'identity', 'profile'])
 async def test_explicit_funds_refresh_keeps_original_source_times_and_rejects_changed_identity_or_profile(change):
-    cipher = BrokerCredentialCipher(b'k'*32)
     profile = N(profile_id='inactive', id='id', enabled=True, management_mode=ManagementMode.API_MULTI_ACCOUNT,
         current_broker_account_id='bound', adapter_type='opaque-provider', config={}, config_fingerprint='original', revision=1)
     snapshot = _snapshot('2026-10-15T13:00:00+00:00', '1000', 1)
-    repo = N(get_profile=AsyncMock(return_value=profile), get_encrypted_secrets=AsyncMock(return_value=None),
-        account_view=AsyncMock(return_value={'broker_account_ref_hash':cipher.account_ref_hash(profile.adapter_type, snapshot.broker_account_ref)}),
+    repo = N(get_profile=AsyncMock(return_value=profile), get_profile_secrets=AsyncMock(return_value=None),
+        account_view=AsyncMock(return_value={'broker_account_ref': snapshot.broker_account_ref}),
         record_fund_snapshot=AsyncMock(), mark_fund_state_stale=AsyncMock())
     async def probe(*args):
         if change == 'profile':
             repo.get_profile.return_value = N(**{**vars(profile), 'revision':2})
         return snapshot
-    service = BrokerAccountProfileService(repo, cipher, adapter_factory=N(probe=AsyncMock(side_effect=probe)))
+    service = BrokerAccountProfileService(repo, adapter_factory=N(probe=AsyncMock(side_effect=probe)))
     service.get_profile = AsyncMock(return_value={'profile_id':'inactive'})
     if change == 'identity':
-        repo.account_view.return_value = {'broker_account_ref_hash':'other'}
+        repo.account_view.return_value = {'broker_account_ref':'other'}
     if change:
         with pytest.raises(BrokerAccountManagementError) as error:
             await service.refresh_funds('inactive')

@@ -5,7 +5,6 @@ from copy import copy
 from types import SimpleNamespace
 import pytest
 from src.account_scope_diagnostics import account_scope_detail
-from src.broker_runner.account_security import BrokerCredentialCipher
 from src.broker_runner.performance_scope import (
     persisted_performance_scope,
     PerformanceAccountScopeError,
@@ -26,11 +25,9 @@ from src.broker_runner.performance_scope import (
         ("account-profile", "ACCOUNT_PROFILE_MISMATCH"),
         ("account-id", "ACCOUNT_IDENTITY_MISMATCH"),
         ("deleted", "ACCOUNT_DELETED"),
-        ("missing-cipher", "CIPHERTEXT_MISSING"),
-        ("cipher", "CIPHERTEXT_INVALID"),
+        ("missing-account", "ACCOUNT_VALUE_INVALID"),
+        ("invalid-type", "ACCOUNT_VALUE_INVALID"),
         ("value", "ACCOUNT_VALUE_INVALID"),
-        ("hash-format", "ACCOUNT_HASH_INVALID"),
-        ("hash", "ACCOUNT_HASH_MISMATCH"),
         ("revision-race", "PROFILE_REVISION_CHANGED"),
         ("binding-race", "BINDING_CHANGED"),
         ("database", "DATABASE_UNAVAILABLE"),
@@ -38,7 +35,6 @@ from src.broker_runner.performance_scope import (
 )
 @pytest.mark.parametrize("profile_enabled", [True, False])
 def test_exact_reason_and_no_sensitive_values(case, reason, profile_enabled):
-    cipher = BrokerCredentialCipher(b"t" * 32)
     profile = SimpleNamespace(
         id="row-private",
         profile_id="profile-private",
@@ -51,8 +47,7 @@ def test_exact_reason_and_no_sensitive_values(case, reason, profile_enabled):
         "id": "logical-private",
         "profile_id": "row-private",
         "status": "verified",
-        "broker_account_ref_enc": cipher.encrypt_account_ref("profile-private", "PRIVATE-ACCOUNT"),
-        "broker_account_ref_hash": cipher.account_ref_hash("ib", "PRIVATE-ACCOUNT"),
+        "broker_account_ref": "PRIVATE-ACCOUNT",
     }
     reads = 0
 
@@ -73,11 +68,10 @@ def test_exact_reason_and_no_sensitive_values(case, reason, profile_enabled):
         if case == "account":
             return None
         if case == "binding-race" and reads == 2:
-            value["broker_account_ref_enc"] = b"changed-private"
+            value["broker_account_ref"] = "changed-private"
         return value
 
     service = SimpleNamespace(
-        cipher=cipher,
         repository=SimpleNamespace(get_profile=get_profile, account_view=account_view),
     )
     if case == "service":
@@ -96,16 +90,12 @@ def test_exact_reason_and_no_sensitive_values(case, reason, profile_enabled):
         account["id"] = "foreign-private"
     if case == "deleted":
         account["deleted_at"] = "deleted"
-    if case == "missing-cipher":
-        account.pop("broker_account_ref_enc")
-    if case == "cipher":
-        account["broker_account_ref_enc"] = b"private-invalid-cipher"
+    if case == "missing-account":
+        account.pop("broker_account_ref")
+    if case == "invalid-type":
+        account["broker_account_ref"] = b"invalid-type"
     if case == "value":
-        account["broker_account_ref_enc"] = cipher.encrypt_account_ref("profile-private", "")
-    if case == "hash-format":
-        account["broker_account_ref_hash"] = "坏值-private"
-    if case == "hash":
-        account["broker_account_ref_hash"] = "0" * 64
+        account["broker_account_ref"] = " "
     with pytest.raises(PerformanceAccountScopeError) as raised:
         asyncio.run(
             persisted_performance_scope(

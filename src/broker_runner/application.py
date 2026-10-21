@@ -24,7 +24,6 @@ from src.broker_runner.settings import BrokerRunnerSettings
 from src.broker_runner.stream_manager import BrokerStreamManager
 from src.broker_runner.reconciliation_store import RedisBrokerReconciliationStore
 from src.broker_runner.account_repository import BrokerAccountRepository
-from src.broker_runner.account_security import BrokerCredentialCipher
 from src.broker_runner.account_service import (
     BrokerAccountManagementError,
     BrokerAccountProfileService,
@@ -417,15 +416,15 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                     },
                 )
                 return
-            account_hash = str((account or {}).get("broker_account_ref_hash") or "")
+            account_ref = (account or {}).get("broker_account_ref")
             if (
-                not account_hash
+                not isinstance(account_ref, str) or not account_ref or account_ref != account_ref.strip()
                 or str((account or {}).get("profile_id") or "") != profile.id
                 or (account or {}).get("deleted_at") is not None
             ):
                 return
             app.state.active_account_binding = (
-                profile_id, profile.adapter_type, account_id, account_hash
+                profile_id, profile.adapter_type, account_id, account_ref
             )
             app.state.active_broker_account_id = account_id
             if previous_binding != app.state.active_account_binding:
@@ -462,15 +461,13 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             if binding is None:
                 identity_error = "BROKER_ACCOUNT_IDENTITY_UNAVAILABLE"
             else:
-                profile_id, adapter_type, logical_account_id, expected_hash = binding
+                profile_id, adapter_type, logical_account_id, expected_account = binding
                 matches_binding = (
                     profile_id == str(getattr(app.state, "active_profile_id", "") or "")
                     and adapter_type == active.adapter_id
                     and len(account_ids) == 1
                     and all(str(item.account or "").strip() for item in normalized)
-                    and broker_account_profile_service.cipher.account_ref_hash(
-                        adapter_type, account_ids[0]
-                    ) == expected_hash
+                    and account_ids[0] == expected_account
                 )
                 broker_account_id = logical_account_id if matches_binding else ""
                 identity_error = "" if matches_binding else "BROKER_ACCOUNT_IDENTITY_MISMATCH"
@@ -650,11 +647,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 )
             database_engine = create_async_engine(DatabaseSettings.from_env(env=env_map))
             repository = BrokerAccountRepository(create_session_factory(database_engine))
-            cipher = BrokerCredentialCipher.from_base64(
-                str(settings.credential_kek_base64 or ""),
-                kek_version=settings.credential_kek_version,
-                hmac_key_base64=settings.account_hmac_key_base64,
-            )
+            await repository.ensure_account_storage()
             database_adapter_factory = DatabaseProfileAdapterFactory(
                 projectx_state_root=settings.profile_state_root,
                 deployment_settings=deployment_profile_settings(settings, env_map),
@@ -662,7 +655,6 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             )
             broker_account_profile_service = BrokerAccountProfileService(
                 repository,
-                cipher,
                 adapter_factory=database_adapter_factory,
                 allow_controlled=settings.controlled_profiles_enabled,
             )
@@ -687,8 +679,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                     "broker_profile_plugin_unavailable",
                     f"Adapter type is not installed: {active_profile.adapter_type}",
                 )
-            encrypted = await repository.get_encrypted_secrets(active_profile.id)
-            secrets = cipher.decrypt(active_profile.profile_id, encrypted) if encrypted else {}
+            secrets = await repository.get_profile_secrets(active_profile.id) or {}
             active_config = dict(active_profile.config)
             mode_store = BrokerSwitchStore(redis_manager)
             persisted_mode = await mode_store.read_execution_mode(active_profile.profile_id)
@@ -844,7 +835,6 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 profile_service=broker_account_profile_service, active_adapter=_active_adapter,
                 active_profile=lambda: app.state.active_profile_id, selected_profile=selected_option_profile,
                 switch_guard=guard_option_switch,
-                stable_identity_key_configured=bool(settings.account_hmac_key_base64),
                 journal=app.state.option_journal,
                 normalizer=RunnerOptionNormalizer(app.state.option_journal),
                 calendar_rules=BrokerCalendarRules.from_json(settings.options_calendar_rules_json),
@@ -1228,14 +1218,9 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         candidate: Any | None = None
         try:
             if database_profile is not None:
-                encrypted = await broker_account_profile_service.repository.get_encrypted_secrets(
+                secrets = await broker_account_profile_service.repository.get_profile_secrets(
                     database_profile.id
-                )
-                secrets = (
-                    broker_account_profile_service.cipher.decrypt(profile_id, encrypted)
-                    if encrypted
-                    else {}
-                )
+                ) or {}
                 candidate_config = dict(database_profile.config)
                 candidate_config["execution_mode"] = target_mode
                 candidate = database_adapter_factory.load(

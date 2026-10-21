@@ -199,7 +199,7 @@ closes that feed's socket. This adds no broker credentials or separate runtime.
 ## Identity and deployment prerequisites
 
 - Enable the existing database profile registry with its verified account binding and an explicit active profile in Redis. Missing registry, account verification, selection or switch-gate evidence fails closed.
-- Configure `BROKER_RUNNER_ACCOUNT_HMAC_KEY` explicitly. Do not derive options financial identity from the rotating credential encryption key. This stable HMAC key must survive profile recreation, runner restart and credential-key rotation. Changing it requires a controlled account-identity migration; deleting identity/history rows is not a reset procedure.
+- Local broker account identity uses stable keyless SHA-256 indexes. No credential encryption key or account HMAC key is needed. Legacy identity/history rows remain retained; account discovery never relabels them based on a masked display.
 - Apply the `ATI_OPTIONS_V9_RUNNER_CONTEXT` schema block in `data/algo_trader.sql` (also shipped in the public installer). Identity is unique per broker/environment/native-account hash. No raw native account reference is stored in these tables or returned by the API.
 - Inject distinct per-service bearer credentials through `ATI_OPTIONS_SERVICE_TOKENS`. The caller's role comes from its credential, never from caller-supplied headers or JSON. The client must explicitly receive its own `options_service_token`.
 - The active adapter must explicitly declare and implement the optional `options/1.0` extension. Legacy `supports_options` or method existence alone does not enable this API or certify trading.
@@ -634,7 +634,7 @@ input is cleared after a successful save and never populated from server data.
 
 The main Gateway forwards PATCH `/runtime/broker-accounts/{profile_id}/flex`
 to the existing Runner Flex configuration endpoint with the profile revision
-and idempotency key. The existing encrypted credential store and read-only
+and idempotency key. The existing local credential store and read-only
 reader update remain authoritative. Saving only configures the report source;
 it does not activate an account, replace the Gateway connection, download a
 report, submit an order, or grant lifecycle/account certification.
