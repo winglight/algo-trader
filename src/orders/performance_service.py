@@ -32,19 +32,22 @@ class CurrentPerformanceAccountScope:
     profile_id: str
     broker_account_id: str
     account: str = field(repr=False)
+    profile_revision: int = 0
 
 
 class PerformanceService:
     def __init__(self, repository: Any) -> None:
         self.repository = repository
 
-    async def current_account_ledger(self) -> PerformanceLedger:
+    async def current_account_ledger(
+        self, *, as_of: datetime | None = None, matched_reporting: bool = False,
+    ) -> PerformanceLedger:
         """Pin current card totals to a verified account, not all historical accounts."""
         provider = getattr(self.repository, "performance_account_scope_provider", None)
         if provider is None:
             # Standalone repositories retain the strict, single-account contract.
             # The running Orders service always installs the verified provider.
-            return await self.ledger()
+            return await self.ledger(as_of=as_of, matched_reporting=matched_reporting)
 
         async def read_scope():
             try:
@@ -56,7 +59,10 @@ class PerformanceService:
                 raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE") from None
 
         before = await read_scope()
-        ledger = await self.ledger(adapter_id=before.adapter_id, account=before.account)
+        ledger = await self.ledger(
+            as_of=as_of, matched_reporting=matched_reporting,
+            adapter_id=before.adapter_id, account=before.account,
+        )
         if before != await read_scope():
             raise PerformanceScopeError("ACCOUNT_SCOPE_CHANGED")
         return ledger
@@ -285,5 +291,33 @@ def active_account_scope_provider(client_factory):
             broker_account_id=identity["BrokerAccountId"],
             account=account,
         )
+
+    return read
+
+
+def persisted_account_scope_provider(client_factory, *, internal_token: str = ""):
+    """Use the Runner's verified persisted binding, never a live balance request."""
+    async def read():
+        if client_factory is None or not internal_token:
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE")
+        client = client_factory()
+        try:
+            try:
+                payload = await client.get_performance_account_scope(internal_token=internal_token)
+            except Exception as exc:
+                code = getattr(exc, "code", "")
+                if code in {"ACCOUNT_SCOPE_UNVERIFIED", "ACCOUNT_SCOPE_CHANGED"}:
+                    raise PerformanceScopeError(code) from None
+                raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE") from None
+        finally:
+            await client.close()
+        if not isinstance(payload, Mapping) or payload.get("schemaVersion") != "performance-account-scope.v1":
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED")
+        values = [payload.get(key) for key in ("adapterId", "profileId", "brokerAccountId", "account")]
+        revision = payload.get("profileRevision")
+        if (any(not isinstance(value, str) or not value or value != value.strip() for value in values)
+                or isinstance(revision, bool) or not isinstance(revision, int) or revision < 1):
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED")
+        return CurrentPerformanceAccountScope(*values, profile_revision=revision)
 
     return read
