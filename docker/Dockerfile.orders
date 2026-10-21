@@ -20,6 +20,7 @@ RUN --mount=type=cache,id=ati-pip-${TARGETARCH},target=/root/.cache/pip,sharing=
 
 # Copy only required source code
 COPY src/__init__.py ./src/__init__.py
+COPY src/account_scope_diagnostics.py ./src/account_scope_diagnostics.py
 COPY src/broker_runner ./src/broker_runner
 COPY src/config.py ./src/config.py
 COPY src/orders ./src/orders
@@ -49,6 +50,6 @@ RUN ./replace_localhost.sh /app
 RUN chmod +x ./scripts/run/backend.sh
 
 EXPOSE 8101
-RUN python -c "from src.orders.application import create_app"
+RUN python -c "from src.orders.application import create_app; from src.orders.performance_service import PerformanceScopeError; assert PerformanceScopeError('ACCOUNT_SCOPE_UNVERIFIED', 'ACCOUNT_UNBOUND').detail['reason'] == 'ACCOUNT_UNBOUND'"
 
 CMD ["./scripts/run/backend.sh", "orders"]

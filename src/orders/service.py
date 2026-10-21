@@ -6340,7 +6340,8 @@ class OrderExecutionService:
                     break
         if isinstance(message, Mapping) and isinstance(message.get("contract"), Mapping):
             contract = message["contract"]
-            for source, target in (("conId", "contractId"), ("localSymbol", "localSymbol"), ("currency", "currency")):
+            for source, target in (("conId", "contractId"), ("localSymbol", "localSymbol"),
+                                   ("currency", "currency"), ("multiplier", "contractMultiplier")):
                 if contract.get(source) not in (None, "", 0):
                     evidence[target] = contract[source]
         extensions = dict(metadata.get("extensions") or {})
@@ -7151,6 +7152,7 @@ class OrderExecutionService:
             only_missing=False,
         )
         records = await self._without_delivery_stock_orders(records)
+        records = self._current_position_attribution_records(order, records)
         attributions = build_close_order_attributions(
             [self._to_filled_order_snapshot(record) for record in records]
         )
@@ -7274,6 +7276,24 @@ class OrderExecutionService:
         order.pnl = updated.pnl
         return True
 
+    def _current_position_attribution_records(
+        self, order: OrderRecord, records: Sequence[OrderRecord]
+    ) -> list[OrderRecord]:
+        """Bind an explicit position episode before replaying historical inventory."""
+        raw = order.raw_payload if isinstance(order.raw_payload, Mapping) else {}
+        metadata = raw.get("metadata")
+        metadata = metadata if isinstance(metadata, Mapping) else {}
+        opened_at = self._parse_datetime_hint(metadata.get("expected_position_opened_at"))
+        if opened_at is None or not self._order_is_exit_submission(order):
+            return list(records)
+        # The shared attribution replay still handles fills/partials/owners.
+        # Earlier episodes cannot supply lots for this expressly scoped exit.
+        return [record for record in records
+                if record.adapter_id == order.adapter_id
+                and self._same_close_contract(order, record)
+                and (at := self._to_filled_order_snapshot(record).executed_at) is not None
+                and at >= opened_at]
+
     async def _preview_exit_trade_attribution(
         self, order: OrderRecord
     ) -> CloseOrderAttribution | None:
@@ -7295,6 +7315,7 @@ class OrderExecutionService:
         if not records:
             return None
         records = await self._without_delivery_stock_orders(records)
+        records = self._current_position_attribution_records(order, records)
         quantity = self._safe_float(order.quantity)
         side_value = getattr(order.side, "value", order.side) or order.action
         raw_payload = (

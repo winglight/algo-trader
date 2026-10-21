@@ -152,6 +152,22 @@ asyncio.run(check())
 """], "watchdog runtime events")
     else:
         run_python(["-c", f"from src.{package}.application import create_app; assert callable(create_app)"], "application import")
+    if package == "orders":
+        run_python(["-c", """
+from src.orders.performance_service import PerformanceScopeError
+error = PerformanceScopeError('ACCOUNT_SCOPE_UNVERIFIED', 'ACCOUNT_UNBOUND')
+assert error.detail == {
+    'code': 'ACCOUNT_SCOPE_UNVERIFIED', 'reason': 'ACCOUNT_UNBOUND',
+    'message': 'ACCOUNT_SCOPE_UNVERIFIED: ACCOUNT_UNBOUND',
+}
+"""], "daily metrics account scope diagnostics")
+    if package == "broker_runner":
+        run_python(["-c", """
+from src.broker_runner.performance_scope import PerformanceAccountScopeError
+error = PerformanceAccountScopeError('ACCOUNT_SCOPE_UNVERIFIED', 'ACCOUNT_UNBOUND')
+assert error.status_code == 409
+assert error.detail['reason'] == 'ACCOUNT_UNBOUND'
+"""], "persisted account scope diagnostics")
 
 
 def test_compatibility_imports_preserve_shared_class_identity():

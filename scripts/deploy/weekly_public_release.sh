@@ -534,6 +534,13 @@ for service_module in \
     "from src.${service_module##*|}.application import create_app; assert callable(create_app)"
 done
 
+validate_image_import \
+  "ghcr.io/${OWNER}/algo-trader/orders-service:${next_version}" \
+  "from src.orders.performance_service import PerformanceScopeError; assert PerformanceScopeError('ACCOUNT_SCOPE_UNVERIFIED', 'ACCOUNT_UNBOUND').detail['reason'] == 'ACCOUNT_UNBOUND'"
+validate_image_import \
+  "ghcr.io/${OWNER}/algo-trader/broker-runner-service:${next_version}" \
+  "from src.broker_runner.performance_scope import PerformanceAccountScopeError; assert PerformanceAccountScopeError('ACCOUNT_SCOPE_UNVERIFIED', 'ACCOUNT_UNBOUND').detail['reason'] == 'ACCOUNT_UNBOUND'"
+
 echo "Updating the existing public installation non-interactively..."
 set_release_stage "installer"
 ATI_ALLOW_UPDATE=1 ATI_UPDATE_IMAGE_TAG="$next_version" \

@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from src.orders.account_identity import verified_account_from_summary
+from ati_shared_sdk.common.pricing_defaults import resolve_index_future_point_value
 from ati_shared_sdk.common.accounting.performance import (
     PerformanceLedger,
     VERSION,
@@ -20,6 +21,26 @@ from ati_shared_sdk.common.accounting.performance import (
 
 
 MANIFEST_TIMEOUT_SECONDS = 2.0
+
+
+def _execution_contract_multiplier(row: Mapping[str, Any]) -> Any:
+    """Translate stored display price scales into currency per contract point."""
+    evidence = execution_evidence(row.get("fill_metadata"))
+    if evidence.get("contractMultiplier") not in (None, ""):
+        return evidence["contractMultiplier"]
+    metadata = decoded(row.get("fill_metadata"), {})
+    accounting = (metadata.get("extensions") or {}).get("accounting") or {}
+    policy = accounting.get("realizedPnl") or {}
+    if isinstance(policy, Mapping) and policy.get("priceMultiplier") not in (None, ""):
+        return policy["priceMultiplier"]
+    sec_type = str(row.get("sec_type") or row.get("asset_class") or "").upper()
+    if sec_type in {"FUT", "FUTURE"}:
+        point_value = resolve_index_future_point_value(row.get("symbol"))
+        if point_value is not None:
+            return point_value
+    # The legacy price_multiplier column is used to normalize avg fill price.
+    # Preserve existing non-futures behavior; it is not a futures point value.
+    return row.get("execution_multiplier")
 
 
 class PerformanceScopeError(ValueError):
@@ -155,7 +176,7 @@ class PerformanceService:
                     "currency": row.get("execution_currency") or row.get("currency"),
                     "commission_currency": row.get("execution_fee_currency"),
                     "pnl_currency": row.get("execution_pnl_currency"),
-                    "price_multiplier": row.get("execution_multiplier"),
+                    "price_multiplier": _execution_contract_multiplier(row),
                     "adapter_metadata": row.get("fill_metadata"),
                 }
             )

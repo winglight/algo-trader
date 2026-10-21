@@ -28,6 +28,9 @@ def test_weekly_release_script_has_image_and_runtime_health_gates() -> None:
     assert "from src.strategy_spec_service.application import create_app" in source
     assert "from src.strategy_service.application import create_app" not in source
     assert "from src.audit_service.application import create_app" in source
+    assert "from src.orders.performance_service import PerformanceScopeError" in source
+    assert "from src.broker_runner.performance_scope import PerformanceAccountScopeError" in source
+    assert source.index("PerformanceScopeError('ACCOUNT_SCOPE_UNVERIFIED', 'ACCOUNT_UNBOUND')") < source.index('set_release_stage "installer"')
     assert 'ATI_UPDATE_IMAGE_TAG="$next_version"' in source
     assert 'sync_repository "$PUBLIC_SOURCE_DIR" "Algo Trader public installer"' in source
     assert 'bash "${PUBLIC_SOURCE_DIR}/scripts/install.sh" --non-interactive --update' in source
