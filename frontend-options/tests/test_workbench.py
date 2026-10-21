@@ -59,7 +59,7 @@ def test_visible_workbench_import_details_and_navigation():
         browser = playwright.chromium.launch(headless=True, executable_path=os.getenv("CHROMIUM_EXECUTABLE", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
         page = browser.new_page(viewport={"width": 1440, "height": 950})
         page.on("pageerror", lambda error: errors.append(str(error)))
-        page.add_init_script("localStorage.setItem('algoTrader.accessToken','isolated-ui-user');")
+        page.route("**/api/auth/refresh", lambda route: route.fulfill(json={"access_token": "isolated-ui-user", "expires_in": 300}))
         def download_list(kind, expected=None, path=None):
             with page.expect_download() as pending:
                 page.get_by_role('button',name='导出 CSV',exact=True).click()

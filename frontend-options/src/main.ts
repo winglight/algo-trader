@@ -5,7 +5,7 @@ import {protectionObservation} from './protection-observation';
 import {accountLimitsPanel,bindAccountLimits} from './account-limits';
 import {archivePreview,bindArchivePreview} from './archive-preview';
 import {readFailureMarkup} from './read-recovery';
-import {ApiError,request,sessionToken} from './api';
+import {ApiError,request,restoreSession,subscribeSession} from './api';
 import {followEvents} from './event-sync';
 import {importActions,bindImportActions} from './import-actions';
 import {planActions,bindPlanActions} from './plan-actions';
@@ -40,7 +40,6 @@ const labels:Record<string,string>={inbox:'导入与本地复核',baskets:'本�
 const status:Record<string,string>={RECEIVED:'待复核',REVIEW_PENDING:'复核中',REVIEWED:'已复核',ACCEPTED:'已接受',DRAFT:'草案',READY:'就绪',RUNNING:'运行中',
   PREPARING:'准备中',WAITING_TRIGGER:'等待入场条件',OPEN_ACCEPTED:'开仓已受理',PROTECTED:'保护中',CLOSED:'已结束',CANCELED:'已取消',BLOCKED:'已阻断',UNKNOWN:'待对账'};
 let controller=new AbortController(),detailController=new AbortController(), generation=0, selected='', selectedDate:string|undefined, section='inbox', lastCursor=0, dirty=false;
-let lastToken=sessionToken();
 let liveRound:Row|undefined,contentRevision:number|undefined;
 const badge=(value:unknown)=>`<span class="badge">${esc(status[text(value)] || value)}</span>`;
 const stateBadge=(item:Record<string,unknown>)=>badge(item.state==='PREPARING' &&
@@ -181,7 +180,10 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
 }
 async function load(preserveSelection=false){const previous=preserveSelection?selected:'',previousDate=selectedDate;detailController.abort();controller.abort();controller=new AbortController();const revision=++generation;
   const match=location.pathname.match(/^\/options\/(inbox|baskets|rounds|orders|calendar|accounts|templates|health|audit|performance|settings|notifications)(?:\/([^/]+))?\/?$/);section=match?.[1] || 'inbox';selected='';contentRevision=undefined;skeleton();bindInboxImport();
-  if(!sessionToken()){document.querySelector('#content')!.innerHTML='<div class="empty"><h2>请先登录</h2><p>使用主界面的现有本地账户登录后返回。</p><a class="button" href="/">前往登录</a></div>';return;}
+  try{await restoreSession(controller.signal);}catch(error){if(revision!==generation||controller.signal.aborted)return;
+    document.querySelector('#content')!.innerHTML=readFailureMarkup(error,esc);
+    document.querySelector('#retry-list-read')?.addEventListener('click',()=>void load(),{signal:controller.signal});return;}
+  if(revision!==generation||controller.signal.aborted)return;
   bindWorkspaceChrome(root,controller.signal,esc);
   const unfilteredLibrary=section==='baskets' && !match?.[2] && !previous && !location.search;
   if(!unfilteredLibrary)void bindWorkspaceNavigation(controller.signal,esc);
@@ -251,6 +253,6 @@ document.addEventListener('change',async event=>{const input=event.target as HTM
   catch(error){if(revision===generation && !controller.signal.aborted)notice(error instanceof Error?error.message:'文件无法导入',true);}finally{input.disabled=false;}
 });
 window.addEventListener('popstate',()=>void load());
-window.addEventListener('storage',()=>{if(lastToken!==sessionToken()){lastToken=sessionToken();void load();}});
+subscribeSession(()=>{invalidateWorkspaceNavigation();void load();});
 document.addEventListener('visibilitychange',()=>{if(document.hidden){detailController.abort();controller.abort();generation++;}else void load();});
 void load();

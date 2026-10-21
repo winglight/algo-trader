@@ -6,7 +6,7 @@ const esbuild=require(require.resolve('esbuild',{paths:[deps]}));
 (async()=>{
  const dom=new JSDOM('<button id="notifications-read-all">全部标为已读</button><div id="content"></div>',{url:'http://localhost:5173/options/notifications'});
  Object.assign(global,{window:dom.window,document:dom.window.document,localStorage:dom.window.localStorage,sessionStorage:dom.window.sessionStorage,HTMLElement:dom.window.HTMLElement});
- localStorage.setItem('algoTrader.accessToken','fixture-user');
+ require('./browser-session-fixture.cjs').installSession('fixture-user');
  await esbuild.build({entryPoints:[path.resolve(__dirname,'../src/notifications-page.ts')],bundle:true,platform:'node',format:'cjs',outfile:'/tmp/options-notifications.cjs'});
  const {notificationsPage,bindNotifications}=require('/tmp/options-notifications.cjs');
  const page={items:[{sequence:2,is_read:false,event_type:'command.start',event_time:'2026-10-18T02:00:00Z',aggregate_type:'LocalBasket',aggregate_id:'<script>',execution_target:null}],unread_only:false,unread_count:2,head_sequence:3,as_of:'2026-10-18T02:00:00Z',next_cursor:'older'};

@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from src.indicator_library.models import IndicatorWrite
 from src.indicator_library.service import IndicatorLibraryService
 from src.indicator_library.repository import IndicatorLibraryRepository
-from src.server.routes import indicators as indicator_routes
+from src.server.routes import include_routes
 from src.server.security import AuthenticatedUser
 from types import SimpleNamespace
 
@@ -76,7 +76,8 @@ async def test_indicator_library_crud_encrypts_source_in_config_and_checks_revis
         await service.get("alice", created.id)
 
 
-def test_indicator_routes_support_crud_and_if_match() -> None:
+@pytest.mark.parametrize("prefix", ["/indicators", "/api/indicators"])
+def test_indicator_routes_support_crud_and_if_match(prefix: str) -> None:
     app = FastAPI()
     app.state.settings = SimpleNamespace(jwt_secret="route-secret")
     app.state.indicator_library_service = IndicatorLibraryService(
@@ -89,9 +90,9 @@ def test_indicator_routes_support_crud_and_if_match() -> None:
         request.state.user = AuthenticatedUser("alice", (), now, now + timedelta(hours=1))
         return await call_next(request)
 
-    app.include_router(indicator_routes.router)
+    include_routes(app)
     with TestClient(app) as client:
-        empty = client.get("/api/indicators?q=&limit=10")
+        empty = client.get(f"{prefix}?q=&limit=10")
         assert empty.status_code == 200
         assert empty.json() == {"items": [], "nextCursor": None}
         payload = {
@@ -100,19 +101,19 @@ def test_indicator_routes_support_crud_and_if_match() -> None:
             "pineVersion": "6",
             "validationStatus": "valid",
         }
-        created = client.post("/api/indicators", json=payload)
+        created = client.post(prefix, json=payload)
         assert created.status_code == 201
         indicator_id = created.json()["id"]
-        assert client.get("/api/indicators").json()["items"][0]["sourceHash"]
-        assert "sourceCode" not in client.get("/api/indicators").json()["items"][0]
-        duplicate = client.post("/api/indicators", json=payload)
+        assert client.get(prefix).json()["items"][0]["sourceHash"]
+        assert "sourceCode" not in client.get(prefix).json()["items"][0]
+        duplicate = client.post(prefix, json=payload)
         assert duplicate.status_code == 409
         assert duplicate.json()["detail"]["existingId"] == indicator_id
-        assert client.get(f"/api/indicators/{indicator_id}").json()["sourceCode"] == payload["sourceCode"]
+        assert client.get(f"{prefix}/{indicator_id}").json()["sourceCode"] == payload["sourceCode"]
         payload["name"] = "EMA trend"
-        updated = client.put(f"/api/indicators/{indicator_id}", json=payload, headers={"If-Match": "1"})
+        updated = client.put(f"{prefix}/{indicator_id}", json=payload, headers={"If-Match": "1"})
         assert updated.status_code == 200
         assert updated.json()["revision"] == 2
-        stale = client.put(f"/api/indicators/{indicator_id}", json=payload, headers={"If-Match": "1"})
+        stale = client.put(f"{prefix}/{indicator_id}", json=payload, headers={"If-Match": "1"})
         assert stale.status_code == 409
-        assert client.delete(f"/api/indicators/{indicator_id}").status_code == 204
+        assert client.delete(f"{prefix}/{indicator_id}").status_code == 204

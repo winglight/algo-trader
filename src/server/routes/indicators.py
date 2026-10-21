@@ -10,7 +10,8 @@ from src.indicator_library.repository import IndicatorSourceDuplicate
 from ati_shared_sdk.common.http_security import AuthenticatedUser
 
 
-router = APIRouter(prefix="/api/indicators", tags=["indicators"])
+router = APIRouter(prefix="/indicators", tags=["indicators"])
+compat_router = APIRouter(prefix="/api", tags=["indicators"], include_in_schema=False)
 LOGGER = logging.getLogger(__name__)
 
 
@@ -124,3 +125,7 @@ async def delete_indicator(indicator_id: str, request: Request) -> Response:
     except Exception as exc:
         _audit(request, "indicator.definition.deleted", indicator_id=indicator_id, result=str(exc.args[0] if exc.args else type(exc).__name__))
         _raise(exc)
+
+
+# The frontend proxy strips /api; direct backend clients retain the original URL.
+compat_router.include_router(router)
