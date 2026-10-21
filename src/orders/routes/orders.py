@@ -1051,14 +1051,22 @@ async def get_spec_daily_metrics(
     request: Request,
     deployment_ids: List[int] = Query(default_factory=list, description="SPEC deployment ids"),
 ) -> dict[str, Any]:
+    from src.orders.performance_service import PerformanceScopeError
+
     repository = _get_repository(request)
     now = datetime.now(timezone.utc).astimezone(_MARKET_TZ)
     day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    metrics = await repository.list_spec_deployment_daily_metrics(
-        deployment_ids,
-        start_at=day_start.astimezone(timezone.utc),
-        end_at=(day_start + timedelta(days=1)).astimezone(timezone.utc),
-    )
+    try:
+        metrics = await repository.list_spec_deployment_daily_metrics(
+            deployment_ids,
+            start_at=day_start.astimezone(timezone.utc),
+            end_at=(day_start + timedelta(days=1)).astimezone(timezone.utc),
+        )
+    except PerformanceScopeError as exc:
+        code = str(exc)
+        raise HTTPException(
+            503 if code == "ACCOUNT_SCOPE_UNAVAILABLE" else 409, detail=exc.detail,
+        ) from None
     return {
         "items": [
             {
@@ -1155,11 +1163,14 @@ async def get_performance_ledger(
     from src.orders.performance_service import PerformanceService, PerformanceScopeError
 
     try:
-        ledger = await PerformanceService(_get_repository(request)).ledger(
+        ledger = await PerformanceService(_get_repository(request)).current_account_ledger(
             matched_reporting=matched_reporting,
         )
     except PerformanceScopeError as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
+        code = str(exc)
+        raise HTTPException(
+            503 if code == "ACCOUNT_SCOPE_UNAVAILABLE" else 409, detail=exc.detail if "reason" in exc.detail else code,
+        ) from None
     return ledger.to_read_model()
 
 

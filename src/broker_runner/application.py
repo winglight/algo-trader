@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Mapping
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
 from algo_trader_broker_sdk import BrokerError as SDKBrokerError
@@ -997,9 +997,10 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
 
     @app.exception_handler(BrokerAccountManagementError)
     async def _account_identity_error_handler(_request: Request, exc: BrokerAccountManagementError):
+        from .performance_scope import PerformanceAccountScopeError
         return JSONResponse(
             status_code=exc.status_code,
-            content={"code": exc.code, "message": str(exc)},
+            content=exc.detail if isinstance(exc, PerformanceAccountScopeError) else {"code": exc.code, "message": str(exc)},
         )
 
     @app.exception_handler(BrokerError)
@@ -1599,6 +1600,21 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 requested_account=account,
             )
         )
+
+    from .account_routes import _authenticate_internal_service
+
+    @app.get("/broker/account/performance-scope", dependencies=[Depends(_authenticate_internal_service)])
+    async def performance_account_scope() -> dict[str, Any]:
+        from .performance_scope import persisted_performance_scope
+
+        profile_id = str(getattr(app.state, "active_profile_id", "") or "")
+        adapter_id = str(_active_adapter().adapter_id)
+        result = await persisted_performance_scope(broker_account_profile_service, profile_id, adapter_id)
+        if (profile_id != str(getattr(app.state, "active_profile_id", "") or "")
+                or adapter_id != str(_active_adapter().adapter_id)):
+            raise HTTPException(409, detail={"code": "ACCOUNT_SCOPE_CHANGED", "reason": "ACTIVE_PROFILE_CHANGED",
+                                             "message": "ACCOUNT_SCOPE_CHANGED: ACTIVE_PROFILE_CHANGED"})
+        return result
 
     @app.get("/broker/account/pnl")
     async def account_pnl(

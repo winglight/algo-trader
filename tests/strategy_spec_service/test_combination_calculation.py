@@ -1,0 +1,134 @@
+"""Unified calculation discovers facts and atomically reuses durable generations."""
+
+from datetime import date, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+import asyncio
+import json
+import pytest
+
+from src.strategy_spec_service.combination_refresh import (
+    CombinationRefreshService,
+    ReportInputsUnavailable,
+    ReportReplayCapability,
+)
+from tests.strategy_spec_service.test_combination_initial_history import (
+    database,
+    manifests,
+    START,
+    END,
+    REQUEST,
+)
+from tests.strategy_spec_service.test_combination_refresh import SESSION, CLOSE
+
+
+def db_with_receipts():
+    db = database()
+    db.conn.execute(
+        "CREATE TABLE report_combination_calculations(combo_id TEXT,request_id TEXT,result_json TEXT,PRIMARY KEY(combo_id,request_id))"
+    )
+    return db
+
+
+async def submit(db, **changes):
+    args = dict(
+        combo_id="c",
+        snapshot_hash="frozen",
+        manifests=[
+            {**m, "scanPlanHash": "plan", "consumedScanHashes": ["scan"]} for m in manifests()
+        ],
+        skipped=[{"sessionDate": "2026-10-14", "reason": "SCAN_PARTIAL"}],
+        expected_revision=1,
+        request_id=REQUEST,
+        history_anchor=START.isoformat(),
+    )
+    args.update(changes)
+    return await db.repo.enqueue_calculation(**args)
+
+
+@pytest.mark.asyncio
+async def test_parallel_intents_and_retries_share_jobs_and_preserve_frozen_origin():
+    db = db_with_receipts()
+    first, retry = await asyncio.gather(submit(db), submit(db))
+    assert first["jobs"] == retry["jobs"]
+    assert sorted([first["reused"], retry["reused"]]) == [False, True]
+    second = await submit(db, request_id="another-calculation-001", expected_revision=2)
+    assert first["jobs"] == second["jobs"]
+    assert db.conn.execute("SELECT COUNT(*) FROM report_combination_jobs").fetchone()[0] == 2
+    assert db.one("report_combinations")["history_start"] == START.isoformat()
+    assert db.one("report_combinations")["auto_update"] == 0
+
+
+@pytest.mark.asyncio
+async def test_failed_day_retries_but_completed_day_is_reused_and_conflict_is_atomic():
+    db = db_with_receipts()
+    first = await submit(db)
+    db.conn.execute(
+        "UPDATE report_combination_jobs SET state=CASE WHEN session_date=? THEN 'FAILED' ELSE 'COMPLETE' END",
+        (START.isoformat(),),
+    )
+    with pytest.raises(ValueError, match="OPERATION_CONFLICT"):
+        await submit(db, request_id="conflicting-request-01")
+    assert db.conn.execute("SELECT COUNT(*) FROM report_combination_jobs").fetchone()[0] == 2
+    second = await submit(db, expected_revision=2, request_id="next-calculation-001")
+    assert second["jobs"][0]["jobId"] != first["jobs"][0]["jobId"]
+    assert second["jobs"][1]["jobId"] == first["jobs"][1]["jobId"]
+    assert db.one("report_combinations")["history_start"] == START.isoformat()
+
+
+@pytest.mark.asyncio
+async def test_no_complete_archive_creates_no_zero_results_or_frozen_origin():
+    db = db_with_receipts()
+    result = await submit(db, manifests=[], history_anchor=None)
+    assert result["eligibleDays"] == 0 and not result["jobs"]
+    assert result["skipped"][0]["reason"] == "SCAN_PARTIAL"
+    assert db.one("report_combinations")["history_start"] is None
+    assert db.one("report_combinations")["revision"] == 1
+    assert db.conn.execute("SELECT COUNT(*) FROM report_combination_days").fetchone()[0] == 0
+
+
+def service():
+    row = {"combo_id": "c", "revision": 1, "snapshot_hash": "frozen"}
+    value = CombinationRefreshService(
+        SimpleNamespace(session_factory=None, fetch_one=AsyncMock(return_value=row)),
+        screeners_client=None,
+        engine=object(),
+        calendar=SimpleNamespace(session=AsyncMock(return_value=SESSION)),
+        clock=lambda: CLOSE + timedelta(days=3),
+    )
+    value.capability_for_combination = AsyncMock(
+        return_value=ReportReplayCapability(True, engine_digest="engine")
+    )
+    value._archived_dates = AsyncMock(return_value=[START, END])
+    value._read_archive = AsyncMock(
+        side_effect=[ReportInputsUnavailable("SCAN_PARTIAL"), {"planHash": "p"}]
+    )
+    value._selection = Mock(return_value=(None, ["s"]))
+    value.jobs = SimpleNamespace(
+        calculation_result=AsyncMock(return_value=None),
+        current_inputs=AsyncMock(return_value={}),
+        enqueue_calculation=AsyncMock(return_value={"accepted": True}),
+    )
+    return value
+
+
+@pytest.mark.asyncio
+async def test_partial_day_does_not_reject_other_available_days_and_no_market_replay_in_request():
+    value = service()
+    result = await value.request_calculation("c", expected_revision=1, request_id=REQUEST)
+    assert result["accepted"]
+    args = value.jobs.enqueue_calculation.call_args.kwargs
+    assert [m["sessionDate"] for m in args["manifests"]] == [END.isoformat()]
+    assert args["history_anchor"] == END.isoformat()
+    assert args["skipped"] == [{"sessionDate": START.isoformat(), "reason": "SCAN_PARTIAL"}]
+
+
+@pytest.mark.asyncio
+async def test_service_outage_does_not_publish_misleading_empty_success():
+    value = service()
+    value._read_archive = AsyncMock(
+        side_effect=ReportInputsUnavailable("REPORT_SCREENERS_ACCESS_DENIED")
+    )
+    with pytest.raises(ReportInputsUnavailable, match="ACCESS_DENIED"):
+        await value.request_calculation("c", expected_revision=1, request_id=REQUEST)
+    value.jobs.enqueue_calculation.assert_not_awaited()

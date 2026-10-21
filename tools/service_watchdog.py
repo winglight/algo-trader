@@ -58,6 +58,7 @@ DEFAULT_SERVICES = (
     "market_data|http://127.0.0.1:8102/healthz|./scripts/run/backend.sh restart market_data;"
     "risk|http://127.0.0.1:8103/healthz|./scripts/run/backend.sh restart risk;"
 )
+_RETIRED_TRADING_SERVICES = frozenset({"strategy", "strategy-service", "simulation", "simulation-service"})
 
 _LICENSE_SERVICE_NAME_MAP = {
     "audit-service": "audit",
@@ -2869,6 +2870,12 @@ def _parse_services(raw: str | None) -> list[ServiceTarget]:
             _log("skip invalid entry (configuration value omitted)", level="WARNING")
             continue
         name = parts[0]
+        # Old generated env files may outlive the removed trading services.
+        # These exact service names are retired; strategy-spec and the Studio
+        # research/backtest workers are unrelated and remain monitored.
+        if (os.getenv("WATCHDOG_SERVICE_GROUP", "algo_trading").strip() == "algo_trading"
+                and name in _RETIRED_TRADING_SERVICES):
+            continue
         health_url = parts[1] if len(parts) > 1 else ""
         restart_command = parts[2] if len(parts) > 2 and parts[2] else None
         metadata_raw = "|".join(parts[3:]) if len(parts) > 3 else ""
@@ -3071,7 +3078,7 @@ def _inventory_labels(value: Any) -> dict[str, str]:
 
 def _inventory_compose(path: Path, seen: frozenset[tuple[str, str]] = frozenset(), only_service: str | None = None) -> dict[str, Any]:
     # Parse metadata only. Never invoke compose config (which resolves env files),
-    # inspect containers, or return environment, commands, mounts or raw labels.
+    # or return environment, commands, mounts or raw labels.
     import yaml
     document = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(document, Mapping) or not isinstance(document.get("services"), Mapping):
@@ -3114,6 +3121,70 @@ def _inventory_docker_containers() -> list[dict[str, Any]]:
         connection.close()
 
 
+_INVENTORY_INSPECT_MAX_BYTES = 512 * 1024
+_INVENTORY_INSPECT_TIMEOUT = 1.0
+_INVENTORY_INSPECT_BUDGET = 2.0
+_INVENTORY_INSPECT_LIMIT = 128
+_DOCKER_HEALTH_STATES = frozenset({"healthy", "unhealthy", "starting"})
+
+
+def _inventory_docker_health(container_id: str, *, timeout: float) -> dict[str, Any]:
+    """Return only health enums, never the inspect configuration or health log."""
+    if not re.fullmatch(r"[0-9a-f]{64}", container_id):
+        raise ValueError("invalid container identity")
+    connection = _UnixSocketHTTPConnection("/var/run/docker.sock", timeout=timeout)
+    try:
+        # The existing socket already permits container reads. Never request
+        # stats, logs, env resolution, exec, or a mutating Docker endpoint.
+        connection.request("GET", f"/containers/{container_id}/json")
+        response = connection.getresponse()
+        body = response.read(_INVENTORY_INSPECT_MAX_BYTES + 1)
+        if response.status != 200 or len(body) > _INVENTORY_INSPECT_MAX_BYTES:
+            raise ValueError("docker health unavailable")
+        payload = json.loads(body)
+        if not isinstance(payload, Mapping):
+            raise ValueError("invalid docker health")
+        config = payload.get("Config")
+        healthcheck = "unknown"
+        if isinstance(config, Mapping):
+            check = config.get("Healthcheck")
+            if check is None:
+                healthcheck = "missing"
+            elif isinstance(check, Mapping):
+                test = check.get("Test")
+                if test is None or test == []:
+                    healthcheck = "missing"
+                elif test == ["NONE"]:
+                    healthcheck = "disabled"
+                elif (isinstance(test, list) and len(test) > 1
+                      and isinstance(test[0], str) and test[0] in {"CMD", "CMD-SHELL"}
+                      and all(isinstance(value, str) for value in test)):
+                    healthcheck = "configured"
+        state = payload.get("State")
+        health_state = state.get("Health") if isinstance(state, Mapping) else None
+        health = health_state.get("Status") if isinstance(health_state, Mapping) else None
+        if not isinstance(health, str) or health not in _DOCKER_HEALTH_STATES:
+            health = None
+        # Absent/disabled checks do not provide a live health signal. If Config
+        # is unavailable, an actual Docker health observation still proves that
+        # a healthcheck exists; a running lifecycle state alone never does.
+        if healthcheck in {"missing", "disabled"}:
+            health = None
+        elif health is not None:
+            healthcheck = "configured"
+        return {"health": health, "healthcheck": healthcheck, "healthSource": "docker_inspect"}
+    finally:
+        connection.close()
+
+
+def _inventory_list_health(container: Mapping[str, Any]) -> dict[str, Any]:
+    status = container.get("Status")
+    match = re.search(r"\((healthy|unhealthy|health: starting)\)", status) if isinstance(status, str) else None
+    health = match.group(1).removeprefix("health: ") if match else None
+    return {"health": health, "healthcheck": "configured" if health else "unknown",
+            "healthSource": "docker_list" if health else None}
+
+
 def _container_inventory() -> dict[str, Any]:
     result: dict[str, Any] = {"items": [], "checkedAt": _utc_now().isoformat(), "available": True, "errors": [], "sources": []}
     try:
@@ -3130,6 +3201,8 @@ def _container_inventory() -> dict[str, Any]:
         result["errors"].append("docker_inventory_unavailable")
     seen_ids: set[str] = set()
     seen_expected: set[tuple[str | None, str]] = set()
+    inspect_deadline = time.monotonic() + _INVENTORY_INSPECT_BUDGET
+    inspect_count = 0
     for index, source in enumerate(sources):
         source_status = {"group": source.get("group") if isinstance(source, Mapping) and source.get("group") in {"cloud", "algo_trading", "infrastructure"} else None, "available": False}
         result["sources"].append(source_status)
@@ -3192,18 +3265,32 @@ def _container_inventory() -> dict[str, Any]:
                 item_group = safe_labels.get("ati.service.group", group)
                 if item_group not in {"cloud", "algo_trading", "infrastructure"}:
                     item_group = group
+                service_name = _inventory_identifier(safe_labels.get("ati.service.name")) or service
+                if item_group == "algo_trading" and (
+                    service in _RETIRED_TRADING_SERVICES or service_name in _RETIRED_TRADING_SERVICES
+                ):
+                    continue
                 names = container.get("Names") or []
                 name = next((_inventory_identifier(value.lstrip("/")) for value in names if isinstance(value, str) and _inventory_identifier(value.lstrip("/"))), container_id[:12])
                 state = container.get("State")
                 if state not in {"created", "running", "paused", "restarting", "removing", "exited", "dead"}:
                     state = "unknown"
-                # Docker's list response contains health only inside Status.
-                status = container.get("Status")
-                health_match = re.search(r"\((healthy|unhealthy|health: starting)\)", status) if isinstance(status, str) else None
-                health = health_match.group(1).removeprefix("health: ") if health_match else None
+                health = _inventory_list_health(container)
+                remaining = inspect_deadline - time.monotonic()
+                if remaining > 0 and inspect_count < _INVENTORY_INSPECT_LIMIT:
+                    inspect_count += 1
+                    try:
+                        health = _inventory_docker_health(
+                            container_id, timeout=min(_INVENTORY_INSPECT_TIMEOUT, remaining)
+                        )
+                    except Exception:
+                        # Keep each failure local. A denied/missing/timed-out
+                        # inspect is not proof that no healthcheck exists.
+                        # Do not log exception text, URLs, or raw Docker data.
+                        pass
                 result["items"].append({"id": container_id, "name": name, "composeProject": project,
-                    "composeService": service, "state": state, "health": health, "group": item_group,
-                    "serviceName": _inventory_identifier(safe_labels.get("ati.service.name")) or service,
+                    "composeService": service, "state": state, **health, "group": item_group,
+                    "serviceName": service_name,
                     "defined": service in services})
             for service, metadata in services.items():
                 identity = (project, service)
@@ -3212,15 +3299,23 @@ def _container_inventory() -> dict[str, Any]:
                 seen_expected.add(identity)
                 labels = _inventory_labels(metadata.get("labels"))
                 item_group = labels.get("ati.service.group", group)
+                if item_group not in {"cloud", "algo_trading", "infrastructure"}:
+                    item_group = group
+                service_name = _inventory_identifier(labels.get("ati.service.name")) or service
+                if item_group == "algo_trading" and (
+                    service in _RETIRED_TRADING_SERVICES or service_name in _RETIRED_TRADING_SERVICES
+                ):
+                    continue
                 profiles = metadata.get("profiles") or []
                 active_profiles = source.get("profiles") or []
                 profile_disabled = bool(profiles) and "*" not in active_profiles and not set(profiles).intersection(active_profiles)
                 result["items"].append({"id": None,
                     "name": _inventory_identifier(metadata.get("container_name")) or service,
                     "composeProject": project, "composeService": service,
-                    "state": ("profile_disabled" if profile_disabled else "not_created") if docker_available and project else "unknown", "health": None,
+                    "state": ("profile_disabled" if profile_disabled else "not_created") if docker_available and project else "unknown",
+                    "health": None, "healthcheck": "unknown", "healthSource": None,
                     "group": item_group if item_group in {"cloud", "algo_trading", "infrastructure"} else group,
-                    "serviceName": _inventory_identifier(labels.get("ati.service.name")) or service, "defined": True})
+                    "serviceName": service_name, "defined": True})
         except Exception:
             result["errors"].append(f"source_{index}_unavailable")
             source_status["available"] = False

@@ -65,7 +65,8 @@ class _DeploymentUpdateRepository:
 
 
 @pytest.mark.asyncio
-async def test_same_version_deployment_update_clears_old_blocking_error_and_records_spec_hash() -> None:
+@pytest.mark.parametrize("expected_version", [None,2])
+async def test_same_version_deployment_update_clears_old_blocking_error_and_records_spec_hash(expected_version) -> None:
     repository = _DeploymentUpdateRepository()
     service = StrategySpecService(repository=repository)  # type: ignore[arg-type]
     bundle = SimpleNamespace(
@@ -95,7 +96,7 @@ async def test_same_version_deployment_update_clears_old_blocking_error_and_reco
 
     updated = await service.update_deployment(
         9,
-        StrategySpecDeploymentUpdateRequest(versionId=8),
+        StrategySpecDeploymentUpdateRequest(versionId=8,expectedDeploymentVersion=expected_version),
     )
 
     assert repository.updated_runtime_state is not None
@@ -104,6 +105,7 @@ async def test_same_version_deployment_update_clears_old_blocking_error_and_reco
     assert repository.updated_validation is not None
     assert repository.updated_validation["specHash"] == "corrected-hash"
     assert updated.requires_deployment_update is False
+    assert repository.deployment["expected_deployment_version"]==expected_version
 
 
 @pytest.mark.asyncio
@@ -209,3 +211,12 @@ async def test_update_replaces_target_without_validating_old_versions_or_reloadi
     assert repository.updated_validation["validationSource"] == "installed_spec"
     assert calls == ["register", "recover", "wake", "publish"]
     assert not any(e["event_name"] == "spec_runtime.reload_failed" for e in repository.events)
+
+
+@pytest.mark.asyncio
+async def test_rules_deployment_rejects_stale_revision_before_any_validation_or_write():
+    repository=_DeploymentUpdateRepository()
+    service=StrategySpecService(repository=repository)
+    with pytest.raises(ValueError,match="strategy_deployment_revision_conflict"):
+        await service.update_deployment(9,StrategySpecDeploymentUpdateRequest(versionId=8,expectedDeploymentVersion=1))
+    assert repository.updated_runtime_state is None and repository.events==[]
