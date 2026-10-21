@@ -136,6 +136,20 @@ def test_image_build_steps_and_application_import_with_only_packaged_source(tmp_
         assert (tmp_path / "config/risk_service.env").is_file()
     if package == "service_watchdog":
         run_python(["tools/service_watchdog.py", "--help"], "watchdog CLI startup")
+        run_python(["-c", """
+import asyncio
+from tools.watchdog_events import WatchdogEvents
+
+async def check():
+    events = WatchdogEvents()
+    try:
+        events.notify("startup")
+        assert await asyncio.wait_for(events.next(), timeout=1) == {"startup": {"*"}}
+    finally:
+        await events.close()
+
+asyncio.run(check())
+"""], "watchdog runtime events")
     else:
         run_python(["-c", f"from src.{package}.application import create_app; assert callable(create_app)"], "application import")
 

@@ -48,6 +48,7 @@ RUN chmod +x ./scripts/run/backend.sh
 # Copy shared env helpers used by config modules
 COPY scripts/env/_env_shared.py ./scripts/env/_env_shared.py
 COPY tools/service_watchdog.py ./tools/service_watchdog.py
+COPY tools/watchdog_events.py ./tools/watchdog_events.py
 COPY tools/service_scheduler.py ./tools/service_scheduler.py
 COPY tools/studio_worker_desired.py ./tools/studio_worker_desired.py
 COPY scripts/maintenance/cleanup_old_logs.sh ./scripts/maintenance/cleanup_old_logs.sh

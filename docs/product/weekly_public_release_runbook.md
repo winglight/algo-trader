@@ -65,6 +65,13 @@ python -m pytest tests/test_service_import_boundaries.py
 失败容器、状态及探测地址（镜像/版本检查失败则保留对应详情）；完整堆栈仍查看
 `log_file`，不再只有外层 `return 1`。
 
+2026-10-21 的 `0.1.63` 发布还暴露了 watchdog 运行循环的延迟导入缺失：
+backend 镜像未打包 `tools/watchdog_events.py`，入口导入和 `--help` 均通过，
+但实际运行时报 `ModuleNotFoundError: No module named 'tools.watchdog_events'`。
+Dockerfile 需要包含该文件；镜像校验显式导入 `WatchdogEvents`，源码布局回归
+仅使用打包文件运行事件通知和消费检查。已发布的缺文件镜像需要重新构建发布，
+仅重新执行安装或重启容器不能修复。
+
 若 `--status` 只显示 `build_images` 和构建脚本退出码，先查看其 `log_file`
 的末尾；该阶段也包含构建前预检，失败不代表 Docker 已开始构建。
 2026-10-15 的 `0.1.44` 发布被 Strategy Spec 对 Orders、Screeners 的直接

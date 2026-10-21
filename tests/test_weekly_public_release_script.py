@@ -23,6 +23,7 @@ def test_weekly_release_script_has_image_and_runtime_health_gates() -> None:
     assert "submodule status --recursive | grep -Eq '^[-+U]'" in source
     assert "from src.server.application import create_app" in source
     assert "from tools.service_watchdog import main as watchdog_main" in source
+    assert "from tools.watchdog_events import WatchdogEvents" in source
     assert "assert callable(watchdog_main)" in source
     assert "from src.strategy_spec_service.application import create_app" in source
     assert "from src.strategy_service.application import create_app" not in source

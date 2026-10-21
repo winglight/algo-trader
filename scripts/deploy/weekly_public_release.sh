@@ -514,7 +514,7 @@ set_release_stage "image_validation"
 # These checks catch missing COPY directives and mismatched Shared SDK builds.
 validate_image_import \
   "ghcr.io/${OWNER}/algo-trader/backend:${next_version}" \
-  "from src.server.application import create_app; from src.server.config import load_app_settings; from tools.service_watchdog import main as watchdog_main; assert callable(create_app); assert callable(watchdog_main); assert load_app_settings().version == '${next_version}'"
+  "from src.server.application import create_app; from src.server.config import load_app_settings; from tools.service_watchdog import main as watchdog_main; from tools.watchdog_events import WatchdogEvents; assert callable(create_app); assert callable(watchdog_main); assert callable(WatchdogEvents); assert load_app_settings().version == '${next_version}'"
 validate_image_import \
   "ghcr.io/${OWNER}/algo-trader/strategy-spec-service:${next_version}" \
   "from src.strategy_spec_service.application import create_app; assert callable(create_app)"
