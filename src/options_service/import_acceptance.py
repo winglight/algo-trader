@@ -4,7 +4,6 @@ from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import digest, utc_datetime, utc_string
 from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.errors import require
-from ati_shared_sdk.common.options.exchange import SelectionEnvelope
 from ati_shared_sdk.common.options.models import ImportReceipt
 
 from .repository import checked, row, wire
@@ -23,7 +22,7 @@ async def accept_import(service, identity, request, subject, command_id):
         prior = await service.previous(session, subject, command_id, "ACCEPT", body, reserve=False)
     if prior is not None:
         return prior
-    bundle = service.verifier.verify(SelectionEnvelope.model_validate(current["envelope"]))
+    bundle = service.verify_retained(current)
     require(current["context"] == request.context.model_dump(mode="json"), "EXECUTION_TARGET_CHANGED", "Acceptance context differs from the import.")
     await service.guard.guard(request.context)
     selected = {item.selection_id: item for item in bundle.selections}

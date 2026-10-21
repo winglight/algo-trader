@@ -10,7 +10,7 @@ from fastapi.responses import StreamingResponse
 
 from ati_shared_sdk.common.http_security import create_access_token, get_current_user
 from ati_shared_sdk.shared.service_config import ServiceConfigResolver
-from src.server.license import require_runtime_entitlement
+from src.server.license import get_license_manager, require_runtime_entitlement
 from .cloud_gateway import cloud_context_headers_from_request, cloud_gateway_url_from_request
 
 LOGGER = logging.getLogger(__name__)
@@ -81,6 +81,12 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
         # supplied private headers are excluded above and replaced here.
         headers.update(cloud_context_headers_from_request(request))
         headers['x-ati-cloud-gateway-url']=cloud_gateway_url_from_request(request)
+        binding = get_license_manager(request).load_state()
+        lease = binding.get('runtime_lease') or {}
+        for name, value in {'instance-id': binding.get('install_id'),
+                'cloud-user-id': lease.get('user_id'), 'cloud-tenant-id': lease.get('tenant_id')}.items():
+            if value:
+                headers['x-ati-local-' + name] = str(value)
     content = await request.body()
     if len(content) > 1024 * 1024:
         raise HTTPException(413, "Request exceeds 1 MiB")

@@ -91,13 +91,15 @@ def create_runtime(env=None):
     from ati_shared_sdk.common.change_signals import ChangeSignals
     signals = repository.events.signals = ChangeSignals(redis)
     verifier = exchange_verifier(env)
+    # Bound-account research imports obtain their verifier from the authenticated
+    # Gateway per request. Retained review workers do not require static pairing.
     imports = LocalImportService(repository, verifier=verifier, market=market, guard=guard,
-        feed=None) if verifier is not None else None
+        feed=None)
     from ati_shared_sdk.common.options.exchange_client import OptionExchangeClient
     exchange = None
     if env.get("ATI_OPTIONS_EXCHANGE_URL") or env.get("ATI_OPTIONS_PAIRING_TOKEN"):
         exchange = OptionExchangeClient(env.get("ATI_OPTIONS_EXCHANGE_URL"), pairing_token=env.get("ATI_OPTIONS_PAIRING_TOKEN"))
-    require(not env.get("ATI_OPTIONS_EXCHANGE_SUBJECT") or (exchange is not None and imports is not None),
+    require(not env.get("ATI_OPTIONS_EXCHANGE_SUBJECT") or (exchange is not None and verifier is not None),
         "EXCHANGE_PULL_UNCONFIGURED", "Automatic reception requires paired transport and trusted exchange configuration.")
     from .model_inputs import LocalModelSource
     model_path, model_sha = env.get("ATI_OPTIONS_MODEL_REFERENCE_FILE"), env.get("ATI_OPTIONS_MODEL_REFERENCE_SHA256")

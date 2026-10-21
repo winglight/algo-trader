@@ -187,7 +187,8 @@ def install_mcp(app):
             path = path.replace('{'+key+'}', quote(str(arguments[key]), safe=''))
         headers = {key:value for key,value in request.headers.items() if key.lower() in {
             'authorization','x-ati-cloud-authorization','x-ati-cloud-gateway-url',
-            'x-ati-cloud-session-token','x-ati-cloud-session-cookie-name','x-request-id'}}
+            'x-ati-cloud-session-token','x-ati-cloud-session-cookie-name','x-request-id',
+            'x-ati-local-instance-id','x-ati-local-cloud-user-id','x-ati-local-cloud-tenant-id'}}
         if item.method != 'GET':
             headers['Idempotency-Key'] = arguments['idempotency_key']
         query = [(key, part) for key,value in arguments.items() if key not in {*path_keys,'body','idempotency_key'}
