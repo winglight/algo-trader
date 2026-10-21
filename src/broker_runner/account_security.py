@@ -96,6 +96,11 @@ class BrokerCredentialCipher:
             nonce, broker_account_ref.strip().encode("utf-8"), aad
         )
 
+    def decrypt_account_ref(self, profile_id: str, ciphertext: bytes) -> str:
+        aad = f"broker-account-ref:{profile_id.strip()}:v1".encode("utf-8")
+        payload = bytes(ciphertext)
+        return AESGCM(self._kek).decrypt(payload[:12], payload[12:], aad).decode("utf-8")
+
 
 def mask_broker_account_ref(value: str) -> str:
     normalized = value.strip()
