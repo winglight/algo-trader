@@ -138,7 +138,9 @@ async def test_actual_http_failure_is_persisted_and_correlated_without_zero(fail
         persisted = db.one("report_combination_jobs")
         day = db.one("report_combination_days")
         assert persisted["reason"] == day["reason"] == expected
-        assert persisted["state"] == day["state"] == "WAITING_DATA"
+        assert persisted["state"] == day["state"] == ("WAITING_DATA" if failure == "invalid_hash" else "FAILED")
+        if failure != "invalid_hash":
+            assert persisted["next_retry_at"] is None
         assert persisted["input_json"] == before_input
         assert day["net_pnl"] is None and day["trade_count"] is None
         assert db.conn.execute("SELECT count(*) FROM report_combination_day_results").fetchone()[0] == 0
@@ -291,3 +293,46 @@ async def test_discovery_transport_and_cancellation_are_distinct():
     coordinator.screeners = ScreenersServiceClient(base_url_resolver=cancelled)
     with pytest.raises(asyncio.CancelledError):
         await coordinator._read_archive(row, DAY)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('partial', [False, True])
+async def test_unified_calculate_discovers_real_archive_route_without_dates(partial):
+    """HTTP → discovery → archive proof → atomic jobs → existing runner publication."""
+    from types import MethodType
+    from unittest.mock import AsyncMock
+    from src.strategy_spec_service.combination_refresh import CombinationRefreshService
+    from src.strategy_spec_service.reports_api import router as reports_router
+    coordinator,row,store,requests=await route_consumer(selected=True)
+    db=database()
+    try:
+        db.conn.execute('CREATE TABLE report_combination_calculations(combo_id TEXT,request_id TEXT,result_json TEXT,PRIMARY KEY(combo_id,request_id))')
+        coordinator.jobs=db.repo
+        coordinator._archived_dates=MethodType(CombinationRefreshService._archived_dates,coordinator)
+        async def current(*args):
+            return {**row,**db.one('report_combinations')}
+        coordinator.repo.fetch_one=AsyncMock(side_effect=current)
+        if partial:
+            store.connection.execute('DELETE FROM screeners_report_scan_revisions WHERE scheduled_at=(SELECT MIN(scheduled_at) FROM screeners_report_scan_revisions)')
+            store.connection.commit()
+        app=FastAPI();app.state.combination_refresh_service=coordinator;app.include_router(reports_router)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://reports') as client:
+            response=await client.post('/spec/reports/v2/combinations/c/calculate',json={'expectedRevision':1,'requestId':'unified-http-intent-001'})
+            assert response.status_code==202
+            result=response.json()
+            assert any(path.endswith('/report-scan-days') for path,_,_ in requests)
+            if partial:
+                assert result['eligibleDays']==0 and result['skipped'][0]['reason']=='SCAN_COVERAGE_GAP'
+                assert not result['jobs'] and db.one('report_combinations')['history_start'] is None
+                return
+            assert result['eligibleDays']==1 and not result['skipped']
+            first=await db.repo.claim();await coordinator.run_claimed(first)
+            prepared=await db.repo.claim();await coordinator.run_claimed(prepared)
+            assert db.one('report_combination_days')['state']=='COMPLETE'
+            retry=await client.post('/spec/reports/v2/combinations/c/calculate',json={
+                'expectedRevision':db.one('report_combinations')['revision'],'requestId':'unified-http-intent-002'})
+            assert retry.status_code==202
+            assert retry.json()['jobs'][0]['jobId']==prepared['job_id']
+            assert db.conn.execute('SELECT COUNT(*) FROM report_combination_jobs').fetchone()[0]==2
+            assert db.conn.execute('SELECT COUNT(*) FROM report_combination_day_results').fetchone()[0]==1
+    finally:
+        store.connection.close();db.conn.close()

@@ -620,6 +620,17 @@ def create_app(
             await report_refresh.jobs.ensure_schema()
             app.state.combination_refresh_service = report_refresh
             report_refresh.start()
+            from .report_optimization_repository import OptimizationRepository
+            from .report_optimization import ReportOptimizationService
+            optimization_repository = OptimizationRepository(repository.session_factory,
+                storage_codec=repository._bundle_storage_codec,
+                encryption_settings_provider=repository._bundle_encryption_settings_provider)
+            await optimization_repository.ensure_schema()
+            app.state.report_optimization_service = ReportOptimizationService(
+                optimization_repository, repository, app.state.strategy_spec_service,
+                getattr(app.state, "orders_client", None))
+            app.state.report_optimization_service.loop.broker = broker_capability_client
+            app.state.report_optimization_service.loop.start()
             app.state.strategy_spec_service.start_one_shot_candidate_consumer()
 
             async def _warm_package_list_cache() -> None:
@@ -747,6 +758,9 @@ def create_app(
                 LOGGER.exception("Failed to unregister Strategy Spec service from Redis")
         if audit_reporter is not None:
             await audit_reporter.aclose()
+        optimization = getattr(app.state,"report_optimization_service",None)
+        if optimization is not None:
+            await optimization.loop.close()
         service = getattr(app.state, "strategy_spec_service", None)
         if isinstance(service, StrategySpecService):
             await service.shutdown()
@@ -784,6 +798,8 @@ def create_app(
     install_audit_http_middleware(app, service="strategy_spec", reporter=audit_reporter)
     app.include_router(router)
     app.include_router(reports_router)
+    from .report_optimization_api import router as optimization_router
+    app.include_router(optimization_router)
     app.include_router(local_llm_router)
     return app
 

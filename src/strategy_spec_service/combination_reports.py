@@ -208,6 +208,8 @@ class CombinationReports:
             if d["state"] in {"COMPLETE", "COMPLETE_NO_SELECTION", "COMPLETE_NO_TRADES"}
         ]
         values = [d["net_pnl"] for d in valid]
+        eligible = [d for d in days if not str(d.get("reason") or "").startswith("SCAN_")
+                    and d.get("reason") != "REPORT_SCAN_ARCHIVE_UNAVAILABLE"]
         priced_days = [day for day in valid if day["state"] != "COMPLETE_NO_SELECTION"]
         def total_fact(name):
             if not valid or any(day.get(name) is None for day in valid):
@@ -227,6 +229,10 @@ class CombinationReports:
             if not days
             else "COMPLETE"
             if len(valid) == len(days)
+            else "PARTIAL"
+            if valid and len(valid) == len(eligible)
+            else "NO_REPLAYABLE_DATA"
+            if not eligible
             else "WAITING_DATA",
             "netRealizedPnl": str(sum(values)) if valid else None,
             "grossRealizedPnl": total_fact("gross_pnl"),
@@ -240,9 +246,10 @@ class CombinationReports:
             "sharpe": None,
             "lifetimeBacktestDays": len(valid),
             "completeDays": len(valid),
-            "targetDays": len(days),
+            "targetDays": len(eligible),
+            "excludedDays": len(days) - len(eligible),
             "historyStart": str(row["history_start"]) if row["history_start"] else None,
-            "targetDate": str(days[-1]["session_date"]) if days else None,
+            "targetDate": str(eligible[-1]["session_date"]) if eligible else None,
             "updatedAt": str(row["updated_at"]),
             "snapshot": json.loads(row["snapshot_json"]),
             "days": [

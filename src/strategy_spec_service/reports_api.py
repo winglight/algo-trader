@@ -116,6 +116,20 @@ class InitialHistoryRequest(ReplanDayRequest):
     endDate: date
 
 
+@router.post("/combinations/{combo_id}/calculate", status_code=202)
+async def combination_calculate(combo_id: str, payload: ReplanDayRequest, request: Request):
+    refresh = getattr(request.app.state, "combination_refresh_service", None)
+    if refresh is None:
+        raise HTTPException(409, detail="REPORT_HISTORICAL_ENGINE_UNAVAILABLE")
+    try:
+        return await refresh.request_calculation(
+            combo_id, expected_revision=payload.expectedRevision, request_id=payload.requestId)
+    except KeyError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+
+
 @router.post("/combinations/{combo_id}/backfill", status_code=202)
 async def combination_backfill(combo_id: str, payload: InitialHistoryRequest, request: Request):
     refresh = getattr(request.app.state, "combination_refresh_service", None)

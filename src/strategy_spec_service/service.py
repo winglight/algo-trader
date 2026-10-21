@@ -11048,6 +11048,9 @@ class StrategySpecService:
             str(current.get("package_type") or "").strip().upper()
             == "ML_STRATEGY_PACKAGE"
         )
+        if (request.expected_deployment_version is not None
+                and request.expected_deployment_version != int(current["deployment_version"])):
+            raise ValueError("ml_strategy_deployment_revision_conflict" if is_ml_package else "strategy_deployment_revision_conflict")
         if is_ml_package and request.runtime_override is not None:
             raise ValueError("ml_strategy_runtime_override_forbidden")
         runtime_profile_key = (
@@ -11248,8 +11251,11 @@ class StrategySpecService:
                 subscription_bindings=subscription_bindings,
                 compatibility_snapshot=compatibility_snapshot,
                 deployment_validation=deployment_validation,
+                expected_deployment_version=request.expected_deployment_version,
             )
         if row is None:
+            if request.expected_deployment_version is not None:
+                raise ValueError("ml_strategy_deployment_revision_conflict" if is_ml_package else "strategy_deployment_revision_conflict")
             if is_ml_package and version_id != int(current["version_id"]):
                 raise ValueError("ml_strategy_deployment_revision_conflict")
             raise KeyError("deployment not found")
