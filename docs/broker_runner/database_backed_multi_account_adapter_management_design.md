@@ -7,6 +7,9 @@
 
 # Broker Runner 数据库化多账户 Adapter 管理设计
 
+> 2026-10-21 更新：下文的账户 verified 生命周期、验证接口和启用门槛已废止。
+> 运行实现无需账户验证，连接回调自动登记唯一账户身份；当前规则以运维手册为准。
+
 Phase A–F 的部署、迁移、IBKR 单例换号、备份恢复与故障处置见 [数据库化 Broker Profile 运维手册](database_backed_broker_profile_operations.md)。
 
 > 状态：`LOCAL_IMPLEMENTATION_VALIDATED_PENDING_RELEASE`

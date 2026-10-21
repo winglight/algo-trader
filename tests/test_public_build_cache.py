@@ -58,6 +58,16 @@ def test_base_pip_installs_use_the_persistent_cache() -> None:
             assert "--no-cache-dir" not in instruction
 
 
+def test_release_version_does_not_invalidate_dependency_install_layers() -> None:
+    for filename, dependency in [("Dockerfile", "python -m pip install"),
+                                 ("Dockerfile.frontend", "npm ci")]:
+        source = (ROOT / "docker" / filename).read_text()
+        # An ARG is implicitly part of every later RUN's environment, even if
+        # the shell command never mentions it. Bumping only APP_VERSION must
+        # not change the dependency-install layer's cache key.
+        assert source.index("ARG APP_VERSION=") > source.index(dependency), filename
+
+
 def test_successful_release_cleanup_keeps_build_cache() -> None:
     source = (ROOT / "scripts/deploy/weekly_public_release.sh").read_text()
     cleanup = source.split('set_release_stage "cleanup"\n', 1)[1].split(

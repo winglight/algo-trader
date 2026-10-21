@@ -154,7 +154,6 @@ def test_binding_read_uses_only_nonsecret_metadata_and_detects_selection_race():
     ({"current_broker_account_id": None, "account_id": None}, "ACCOUNT_UNBOUND"),
     ({"account_id": None}, "ACCOUNT_NOT_FOUND"),
     ({"account_deleted_at": "deleted"}, "ACCOUNT_DELETED"),
-    ({"account_status": "unverified"}, "ACCOUNT_NOT_VERIFIED"),
 ])
 def test_binding_metadata_retains_safe_failure_reason(changes, reason):
     async def run():
@@ -168,8 +167,8 @@ def test_binding_metadata_retains_safe_failure_reason(changes, reason):
         provider = binding_version_provider(SimpleNamespace(fetch_one=row), selected)
         with pytest.raises(PerformanceScopeError) as error:
             await provider()
-        assert error.value.detail == {"code": "ACCOUNT_SCOPE_UNVERIFIED", "reason": reason,
-                                      "message": f"ACCOUNT_SCOPE_UNVERIFIED: {reason}"}
+        assert error.value.detail == {"code": "ACCOUNT_SCOPE_UNAVAILABLE", "reason": reason,
+                                      "message": f"ACCOUNT_SCOPE_UNAVAILABLE: {reason}"}
     asyncio.run(run())
 
 

@@ -37,12 +37,14 @@ def bound_runtime(runtime_fixture):  # noqa: F811
     return runtime
 
 
+@pytest.mark.parametrize("account_status", ["unverified", "pending", "active", "verified", None])
 @pytest.mark.parametrize("profile_enabled", [True, False])
-def test_real_runner_sdk_orders_spec_chain_never_requests_balances(bound_runtime, monkeypatch, profile_enabled):
+def test_real_runner_sdk_orders_spec_chain_never_requests_balances(bound_runtime, monkeypatch, profile_enabled, account_status):
     runtime = bound_runtime
     with TestClient(runtime.app) as scope_client:
         # Execution enablement must not gate persisted account identity or today's metrics.
         runtime.profile.enabled = profile_enabled
+        runtime.accounts["logical-paper"]["status"] = account_status
         scope = scope_client.get("/broker/account/performance-scope", headers={"X-Broker-Admin-Token": "test-admin"})
         assert scope.status_code == 200
         assert scope.json()["account"] == "PAPER-TEST"
@@ -98,16 +100,16 @@ def test_real_runner_sdk_orders_spec_chain_never_requests_balances(bound_runtime
                 runtime.accounts["logical-paper"].pop("broker_account_ref_enc")
                 with pytest.raises(HTTPException) as error:
                     await StrategySpecService(repository=repo, orders_client=client).list_deployment_performance()
-                assert error.value.status_code == 409
+                assert error.value.status_code == 503
                 assert error.value.detail == {
-                    "code": "ACCOUNT_SCOPE_UNVERIFIED", "reason": "CIPHERTEXT_MISSING",
-                    "message": "ACCOUNT_SCOPE_UNVERIFIED: CIPHERTEXT_MISSING",
+                    "code": "ACCOUNT_SCOPE_UNAVAILABLE", "reason": "CIPHERTEXT_MISSING",
+                    "message": "ACCOUNT_SCOPE_UNAVAILABLE: CIPHERTEXT_MISSING",
                 }
                 with pytest.raises(PerformanceScopeError):
                     await repo.daily_metrics_cache.refresh()
                 async with httpx.AsyncClient(base_url="http://orders", transport=httpx.ASGITransport(app=orders_app)) as api:
                     response = await api.get("/orders/spec-daily-metrics", params={"deployment_ids": 1})
-                assert response.status_code == 409
+                assert response.status_code == 503
                 assert response.json()["detail"] == error.value.detail
                 assert "PAPER-TEST" not in response.text
             finally:
@@ -121,7 +123,6 @@ def test_real_runner_sdk_orders_spec_chain_never_requests_balances(bound_runtime
     [
         "unbound",
         "wrong-profile",
-        "unverified",
         "deleted",
         "hash",
         "ciphertext",
@@ -136,8 +137,6 @@ def test_invalid_persisted_binding_never_returns_previous_account(bound_runtime,
             runtime.profile.current_broker_account_id = None
         if change == "wrong-profile":
             account["profile_id"] = "other-profile"
-        if change == "unverified":
-            account["status"] = "unverified"
         if change == "deleted":
             account["deleted_at"] = "2026-01-01"
         if change == "hash":
@@ -149,7 +148,7 @@ def test_invalid_persisted_binding_never_returns_previous_account(bound_runtime,
                 "other-profile", "PAPER-TEST"
             )
         response = client.get("/broker/account/performance-scope")
-        assert response.status_code == 409
+        assert response.status_code == 503
         assert "PAPER-TEST" not in response.text
         assert "broker_account_ref" not in response.text
 
@@ -159,10 +158,10 @@ def test_profile_switch_and_unbind_do_not_reuse_cached_scope(bound_runtime):
     with TestClient(runtime.app, headers={"X-Broker-Admin-Token": "test-admin"}) as client:
         assert client.get("/broker/account/performance-scope").status_code == 200
         runtime.app.state.active_profile_id = "other-profile"
-        assert client.get("/broker/account/performance-scope").status_code == 409
+        assert client.get("/broker/account/performance-scope").status_code == 503
         runtime.app.state.active_profile_id = "ibkr_paper"
         runtime.profile.current_broker_account_id = None
-        assert client.get("/broker/account/performance-scope").status_code == 409
+        assert client.get("/broker/account/performance-scope").status_code == 503
 
 
 def test_concurrent_profile_revision_change_rejects_scope(bound_runtime):

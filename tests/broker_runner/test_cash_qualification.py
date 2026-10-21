@@ -20,7 +20,7 @@ async def test_native_stock_qualification_is_provider_neutral_and_scoped(environ
     if change=='provider':result=replace(result,provider_id='other',instrument_id='other:opaque')
     if change=='symbol':result=replace(result,symbol='QQQ')
     adapter=N(qualify_cash_stock=AsyncMock(return_value=result),manifest=lambda:N(provider_id=target.broker,environment=environment))
-    runtime=N(scope=RunnerOptionContext.scope,verified_account=AsyncMock(return_value=(adapter,object())),
+    runtime=N(scope=RunnerOptionContext.scope,current_account=AsyncMock(return_value=(adapter,object())),
               guard=AsyncMock(return_value=(object() if change=='connection' else adapter,object())))
     if change:
         with pytest.raises(OptionDomainError):await qualify_cash_stock(runtime,request)

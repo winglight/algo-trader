@@ -1,8 +1,6 @@
 ARG BASE_IMAGE=ghcr.io/winglight/algo-trader/algo-trader-base:latest
 FROM ${BASE_IMAGE}
 
-ARG APP_VERSION="0.1.0"
-
 # Set working directory
 WORKDIR /app
 
@@ -56,6 +54,7 @@ COPY scripts/maintenance/cleanup_old_logs.sh ./scripts/maintenance/cleanup_old_l
 RUN chmod +x ./scripts/maintenance/cleanup_old_logs.sh
 
 # Set environment variables
+ARG APP_VERSION="0.1.0"
 ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/packages/broker-sdk/src:/app/src \
     LOG_DIR=/app/logs \
     DATA_DIR=/app/data \

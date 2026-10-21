@@ -201,14 +201,14 @@ def test_runtime_verifies_selected_native_account_and_reconnects_without_resetti
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("case", ["wrong-native", "disabled", "unverified", "wrong-binding", "disconnected", "wrong-selection", "no-stable-key", "wrong-revision"])
+@pytest.mark.parametrize("case", ["wrong-native", "disabled", "deleted", "wrong-binding", "disconnected", "wrong-selection", "no-stable-key", "wrong-revision"])
 def test_runtime_never_fabricates_a_context_for_unverified_or_changed_connection(case):
     async def scenario():
         async with database() as (repo, native_hash, sessions):
             context, request, adapter, profile, account, selected = runtime(repo, native_hash)
             if case == "wrong-native": adapter.native = "foreign-account"
             if case == "disabled": profile.enabled = False
-            if case == "unverified": account["status"] = "unverified"
+            if case == "deleted": account["deleted_at"] = "deleted"
             if case == "wrong-binding": account["profile_id"] = "another-profile"
             if case == "disconnected": adapter.connected = False
             if case == "wrong-selection": selected[0] = "another-profile"
@@ -538,4 +538,14 @@ def test_runner_account_read_rejects_native_facts_without_the_verified_provider(
                 response = await http.post("/broker/options/v1/account/state", json=dataclass_to_payload(bound.scope),
                     headers={"Authorization":"Bearer "+tokens["account"]})
                 assert response.status_code == expected, response.text
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("status", [None, "unverified", "pending", "active", "verified"])
+def test_current_account_context_has_no_verification_status_gate(status):
+    async def scenario():
+        context, request, adapter, profile, account, selected = runtime(None, "synthetic")
+        account["status"] = status
+        current = await context._current(request.profile_id)
+        assert current[0] is adapter and current[2] is account
     asyncio.run(scenario())

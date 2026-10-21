@@ -111,7 +111,7 @@ def test_spec_deployment_summary_uses_same_current_ledger_not_all_accounts(monke
             "ACCOUNT_SCOPE_UNAVAILABLE",
             503,
         ),
-        ([(200, wire_summary(verified="false"))], "ACCOUNT_SCOPE_UNVERIFIED", 409),
+        ([(200, wire_summary(verified="false"))], "ACCOUNT_SCOPE_UNAVAILABLE", 503),
         (
             [(200, wire_summary()), (200, wire_summary(account="NEXT_TEST_ACCOUNT"))],
             "ACCOUNT_SCOPE_CHANGED",
@@ -119,8 +119,8 @@ def test_spec_deployment_summary_uses_same_current_ledger_not_all_accounts(monke
         ),
         (
             [(200, [wire_summary(), wire_summary(account="OTHER_TEST_ACCOUNT")])],
-            "ACCOUNT_SCOPE_UNVERIFIED",
-            409,
+            "ACCOUNT_SCOPE_UNAVAILABLE",
+            503,
         ),
     ],
 )
@@ -172,7 +172,7 @@ def test_unbind_during_ledger_read_discards_old_results(monkeypatch):
             monkeypatch,
             [
                 (200, wire_summary()),
-                (409, {"code": "ACCOUNT_SCOPE_UNVERIFIED", "message": "Binding removed"}),
+                (503, {"code": "ACCOUNT_SCOPE_UNAVAILABLE", "message": "Binding removed"}),
             ],
         )
         client = performance_client(repo)
@@ -181,8 +181,8 @@ def test_unbind_during_ledger_read_discards_old_results(monkeypatch):
                 await StrategySpecService(
                     repository=repo, orders_client=client
                 ).list_deployment_performance()
-            assert error.value.status_code == 409
-            assert error.value.detail == "ACCOUNT_SCOPE_UNVERIFIED"
+            assert error.value.status_code == 503
+            assert error.value.detail == "ACCOUNT_SCOPE_UNAVAILABLE"
             assert len(repo.calls) == 1 and len(calls) == 2
         finally:
             await client.aclose()
@@ -191,14 +191,14 @@ def test_unbind_during_ledger_read_discards_old_results(monkeypatch):
 
 
 @pytest.mark.parametrize("status,payload,code,reason", [
-    (409, {"code":"ACCOUNT_SCOPE_UNVERIFIED","reason":"CIPHERTEXT_INVALID","message":"PRIVATE-ACCOUNT"},
-     "ACCOUNT_SCOPE_UNVERIFIED","CIPHERTEXT_INVALID"),
+    (503, {"code":"ACCOUNT_SCOPE_UNAVAILABLE","reason":"CIPHERTEXT_INVALID","message":"PRIVATE-ACCOUNT"},
+     "ACCOUNT_SCOPE_UNAVAILABLE","CIPHERTEXT_INVALID"),
     (503, {"detail":{"code":"ACCOUNT_SCOPE_UNAVAILABLE","reason":"DATABASE_UNAVAILABLE","message":"PRIVATE-ACCOUNT"}},
      "ACCOUNT_SCOPE_UNAVAILABLE","DATABASE_UNAVAILABLE"),
     (401, {"detail":{"code":"BROKER_ADMIN_AUTHENTICATION_REQUIRED","message":"PRIVATE-ACCOUNT"}},
      "ACCOUNT_SCOPE_UNAVAILABLE","UPSTREAM_AUTHENTICATION_REQUIRED"),
-    (409, {"code":"ACCOUNT_SCOPE_UNVERIFIED","reason":"PRIVATE-ACCOUNT","message":"PRIVATE-ACCOUNT"},
-     "ACCOUNT_SCOPE_UNVERIFIED",None),
+    (503, {"code":"ACCOUNT_SCOPE_UNAVAILABLE","reason":"PRIVATE-ACCOUNT","message":"PRIVATE-ACCOUNT"},
+     "ACCOUNT_SCOPE_UNAVAILABLE",None),
 ])
 def test_sdk_gateway_only_propagates_allowlisted_diagnostic(monkeypatch, status, payload, code, reason):
     async def run():

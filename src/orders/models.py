@@ -582,7 +582,7 @@ class OrderQuery:
     offset: int = 0
     # Internal only: set after Broker Runner binding verification, never from
     # a caller-provided HTTP flag. Legacy account filters keep their semantics.
-    verified_account_scope: bool = False
+    exact_account_scope: bool = False
 
     def normalized_limit(self) -> int:
         return max(1, min(self.limit, 500))

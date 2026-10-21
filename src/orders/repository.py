@@ -1377,7 +1377,7 @@ class OrderRepository(BaseRepository):
         params: List[Any] = []
         available = await self._get_available_columns()
 
-        if query.verified_account_scope and (
+        if query.exact_account_scope and (
             not query.account or not query.adapter_id
             or not {"account", "adapter_id"} <= available
         ):
@@ -1394,7 +1394,7 @@ class OrderRepository(BaseRepository):
             conditions.append("symbol = ?")
             params.append(query.symbol)
         if query.adapter_id and "adapter_id" in available:
-            if query.verified_account_scope:
+            if query.exact_account_scope:
                 conditions.append("HEX(LOWER(TRIM(adapter_id))) = HEX(?)")
                 params.append(query.adapter_id.strip().lower())
             else:
@@ -1468,7 +1468,7 @@ class OrderRepository(BaseRepository):
         if query.account:
             if "account" not in available:
                 conditions.append("1=0")
-            elif query.verified_account_scope:
+            elif query.exact_account_scope:
                 # Match the supported identity normalization without changing
                 # case. HEX avoids case-insensitive collation broadening;
                 # TRIM/HEX are available in both MySQL and SQLite.

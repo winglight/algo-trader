@@ -42,6 +42,8 @@ Options:
 
 This script only builds images required by public/docker-compose.yml. It does
 not build or publish cloud, Agents, AI Model Ops, or News images.
+BUILDER_NAME (or BUILDX_BUILDER) selects the persistent builder. Default:
+algo-trader-builder. The script never changes the global builder selection.
 EOF
 }
 
@@ -170,14 +172,34 @@ if command -v gh >/dev/null 2>&1; then
   gh auth token | docker login ghcr.io -u "$OWNER" --password-stdin >/dev/null 2>&1 || true
 fi
 
-BUILDER_NAME="${BUILDER_NAME:-algo-trader-public-builder}"
-docker buildx inspect "$BUILDER_NAME" >/dev/null 2>&1 || docker buildx create --name "$BUILDER_NAME" --use >/dev/null 2>&1 || docker buildx use default >/dev/null 2>&1 || true
-docker buildx inspect --bootstrap >/dev/null 2>&1 || true
+# Reuse the VPS builder that holds the existing release cache. Merely
+# inspecting a named builder does not select it for subsequent builds.
+BUILDER_NAME="${BUILDER_NAME:-${BUILDX_BUILDER:-algo-trader-builder}}"
+if ! docker buildx inspect "$BUILDER_NAME" >/dev/null 2>&1; then
+  docker buildx create --name "$BUILDER_NAME" --driver docker-container >/dev/null
+fi
+docker buildx inspect "$BUILDER_NAME" --bootstrap >/dev/null
+echo "Using public image builder: ${BUILDER_NAME}; platforms: ${PLATFORMS}"
+
+run_image_build() {
+  local label="$1" started_seconds="$SECONDS" rc result
+  shift
+  echo "Build started: ${label} started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  if retry_network "$label" "$@"; then
+    rc=0
+    result=success
+  else
+    rc=$?
+    result=failed
+  fi
+  echo "Build finished: ${label} status=${result} elapsed_seconds=$((SECONDS - started_seconds)) finished_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  return "$rc"
+}
 
 if [ "$BASE_IMAGE_EXPLICIT" -eq 0 ]; then
   base_latest="ghcr.io/${OWNER}/algo-trader/algo-trader-base:latest"
   echo "Building ${BASE_IMAGE} from the current Dockerfile.base"
-  base_args=(docker buildx build --platform "$PLATFORMS" -f docker/Dockerfile.base -t "$BASE_IMAGE")
+  base_args=(docker buildx build --builder "$BUILDER_NAME" --platform "$PLATFORMS" -f docker/Dockerfile.base -t "$BASE_IMAGE")
   if [ "$TAG" != "latest" ]; then
     base_args+=(-t "$base_latest")
   fi
@@ -187,7 +209,7 @@ if [ "$BASE_IMAGE_EXPLICIT" -eq 0 ]; then
     base_args+=(--load)
   fi
   base_args+=(.)
-  retry_network "Build/push ${BASE_IMAGE}" "${base_args[@]}"
+  run_image_build "Build/push ${BASE_IMAGE}" "${base_args[@]}"
 else
   echo "Using explicitly supplied base image without rebuilding it: ${BASE_IMAGE}"
 fi
@@ -212,7 +234,7 @@ for item in "${services[@]}"; do
   latest="ghcr.io/${OWNER}/algo-trader/${image}:latest"
 
   echo "Building ${target}"
-  args=(docker buildx build --platform "$PLATFORMS" -f "$dockerfile" -t "$target")
+  args=(docker buildx build --builder "$BUILDER_NAME" --platform "$PLATFORMS" -f "$dockerfile" -t "$target")
   if [ "$TAG" != "latest" ]; then
     args+=(-t "$latest")
   fi
@@ -236,7 +258,7 @@ for item in "${services[@]}"; do
     args+=(--load)
   fi
   args+=(.)
-  retry_network "Build/push ${target}" "${args[@]}"
+  run_image_build "Build/push ${target}" "${args[@]}"
 done
 
 if [ "$PUSH" -eq 1 ] && [ "$NO_PRUNE" -eq 0 ]; then

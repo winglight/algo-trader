@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from src.orders.account_identity import verified_account_from_summary
+from src.orders.account_identity import account_from_summary
 from ati_shared_sdk.common.pricing_defaults import resolve_index_future_point_value
 from ati_shared_sdk.common.accounting.performance import (
     PerformanceLedger,
@@ -66,7 +66,7 @@ class PerformanceService:
     async def current_account_ledger(
         self, *, as_of: datetime | None = None, matched_reporting: bool = False,
     ) -> PerformanceLedger:
-        """Pin current card totals to a verified account, not all historical accounts."""
+        """Pin current card totals to a selected account."""
         provider = getattr(self.repository, "performance_account_scope_provider", None)
         if provider is None:
             # Standalone repositories retain the strict, single-account contract.
@@ -291,26 +291,26 @@ def active_account_scope_provider(client_factory):
         def single(values):
             unique = set(values)
             if len(unique) != 1 or "" in unique:
-                raise ValueError("account identity not verified")
+                raise ValueError("account identity unavailable or inconsistent")
             return next(iter(unique))
 
         try:
             if not isinstance(rows, Sequence) or isinstance(rows, (str, bytes)):
-                raise ValueError("account identity not verified")
+                raise ValueError("account identity unavailable or inconsistent")
             account = single(value(row, "account") for row in rows)
             identity = {
                 tag: single(value(row, "value") for row in rows if value(row, "tag") == tag)
                 for tag in ("BrokerAdapterId", "BrokerProfileId", "BrokerAccountId")
             }
             adapter = identity["BrokerAdapterId"].lower()
-            account = verified_account_from_summary(
+            account = account_from_summary(
                 rows,
                 adapter_id=adapter,
                 broker_account_id=identity["BrokerAccountId"],
                 account_fingerprint=hashlib.sha256(account.encode("utf-8")).hexdigest(),
             )
         except (TypeError, ValueError):
-            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED") from None
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE") from None
         return CurrentPerformanceAccountScope(
             adapter_id=adapter,
             profile_id=identity["BrokerProfileId"],
@@ -322,7 +322,7 @@ def active_account_scope_provider(client_factory):
 
 
 def persisted_account_scope_provider(client_factory, *, internal_token: str = ""):
-    """Use the Runner's verified persisted binding, never a live balance request."""
+    """Use the Runner's persisted binding, never a live balance request."""
     async def read():
         if client_factory is None or not internal_token:
             raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "PROVIDER_UNAVAILABLE")
@@ -336,7 +336,7 @@ def persisted_account_scope_provider(client_factory, *, internal_token: str = ""
                 payload = details.get("payload") if isinstance(details, Mapping) else None
                 detail = payload.get("detail", payload) if isinstance(payload, Mapping) else None
                 reason = detail.get("reason") if isinstance(detail, Mapping) else None
-                if code in {"ACCOUNT_SCOPE_UNVERIFIED", "ACCOUNT_SCOPE_CHANGED"}:
+                if code == "ACCOUNT_SCOPE_CHANGED":
                     raise PerformanceScopeError(code, reason) from None
                 if code == "BROKER_ADMIN_AUTHENTICATION_REQUIRED":
                     reason = "UPSTREAM_AUTHENTICATION_REQUIRED"
@@ -346,13 +346,13 @@ def persisted_account_scope_provider(client_factory, *, internal_token: str = ""
         finally:
             await client.close()
         if not isinstance(payload, Mapping) or payload.get("schemaVersion") != "performance-account-scope.v1":
-            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED", "SCOPE_RESPONSE_INVALID")
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "SCOPE_RESPONSE_INVALID")
         values = [payload.get(key) for key in ("adapterId", "profileId", "brokerAccountId", "account")]
         revision = payload.get("profileRevision")
         if any(not isinstance(value, str) or not value or value != value.strip() for value in values):
-            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED", "SCOPE_FIELDS_INVALID")
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "SCOPE_FIELDS_INVALID")
         if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
-            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED", "SCOPE_REVISION_INVALID")
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "SCOPE_REVISION_INVALID")
         return CurrentPerformanceAccountScope(*values, profile_revision=revision)
 
     return read

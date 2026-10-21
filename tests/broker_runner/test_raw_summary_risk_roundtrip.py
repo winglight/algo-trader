@@ -42,11 +42,12 @@ async def test_raw_account_data_survives_unverified_mapping_and_preserves_actual
     with TestClient(producer.app) as client:
         producer.rows = _rows('PAPER-TEST', value='100000')
         paper_scope = await consume(client.get('/broker/account/summary'))
-        assert forwarded[-1]['broker_account_identity_verified'] is True
+        assert forwarded[-1]['broker_account_id']
+        assert 'broker_account_identity_verified' not in forwarded[-1]
         producer.rows = _rows('LIVE-TEST', value='11040')
         live_scope = await consume(client.get('/broker/account/summary'))
         assert live_scope != paper_scope
-        assert forwarded[-1]['broker_account_identity_verified'] is False
+        assert 'broker_account_identity_verified' not in forwarded[-1]
         assert not forwarded[-1].get('broker_account_id')
         assert forwarded[-1]['metrics']['NetLiquidation'] == 11040
         assert await risk._cache.get_day_peak_equity() == 11040
@@ -56,12 +57,13 @@ async def test_raw_account_data_survives_unverified_mapping_and_preserves_actual
         producer.app.state.active_account_binding = None
         producer.rows = _rows('LIVE-TEST', value='10929.6')
         assert await consume(client.get('/broker/account/summary')) == live_scope
-        assert forwarded[-1]['broker_account_identity_verified'] is True
+        assert forwarded[-1]['broker_account_id']
+        assert 'broker_account_identity_verified' not in forwarded[-1]
         assert await risk._cache.get_day_peak_equity() == 11040
         assert await risk._cache.get_drawdown_ratio() == pytest.approx(.01)
         producer.rows = _rows('PAPER-TEST', value='99000')
         assert await consume(client.get('/broker/account/summary')) == paper_scope
-        assert forwarded[-1]['broker_account_identity_verified'] is False
+        assert 'broker_account_identity_verified' not in forwarded[-1]
         assert await risk._cache.get_day_peak_equity() == 100000
         assert await risk._cache.get_drawdown_ratio() == .01
         assert not await risk._cache.is_daily_halt()

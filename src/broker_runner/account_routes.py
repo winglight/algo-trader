@@ -211,7 +211,6 @@ async def create_profile(
         _service(request).create_profile(
             payload.model_dump(exclude_none=True),
             actor=_actor(request),
-            validate=False,
             idempotency_key=_idempotency_key(idempotency_key),
             correlation_id=str(getattr(request.state, "request_id", None) or ""),
         )
@@ -304,14 +303,6 @@ async def delete_profile(
     return Response(status_code=204)
 
 
-@router.post("/profiles/{profile_id}/validate")
-async def validate_profile(
-    profile_id: str,
-    request: Request,
-) -> dict[str, Any]:
-    return await _domain(_service(request).validate_profile(profile_id))
-
-
 @router.get("/profiles/{profile_id}/fund-state")
 async def get_fund_state(profile_id: str, request: Request) -> Mapping[str, Any]:
     result = await _domain(_service(request).get_profile(profile_id))
@@ -389,7 +380,7 @@ async def deployment_bootstrap_import(payload: dict[str, Any], request: Request)
         _service(request).replace_deployment_account(profile_id, rows, actor=_actor(request))
     )
     # The broker process stays alive during a deployment-account rebind. Its
-    # next HTTP response/callback must use the newly verified logical identity.
+    # next HTTP response/callback must use the new logical identity.
     await request.app.state.refresh_active_account_binding()
     return result
 

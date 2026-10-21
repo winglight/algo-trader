@@ -14,12 +14,11 @@ ENV VITE_WS_URL=${VITE_WS_URL}
 ENV VITE_ALLOW_ANONYMOUS_ACCESS=${VITE_ALLOW_ANONYMOUS_ACCESS}
 ENV VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED=${VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED}
 ENV VITE_OPTIONS_UI_ENABLED=${VITE_OPTIONS_UI_ENABLED}
-ARG APP_VERSION=""
-
 COPY frontend/package.json frontend/package-lock.json* ./
 RUN npm ci --include=dev
 
 COPY frontend/ .
+ARG APP_VERSION=""
 RUN if [ -n "$APP_VERSION" ]; then mkdir -p public && echo "{\"version\": \"$APP_VERSION\"}" > public/version.json; fi
 RUN set -eu; \
     (while :; do sleep 30; echo "[frontend-build] still running at $(date -u +%Y-%m-%dT%H:%M:%SZ)"; done) & \

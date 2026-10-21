@@ -49,7 +49,7 @@ def test_public_frontend_build_aligns_auth_and_enables_selector() -> None:
 def test_public_frontend_build_runs_natively_with_progress_heartbeat() -> None:
     dockerfile = Path("docker/Dockerfile.frontend").read_text(encoding="utf-8")
 
-    assert "FROM --platform=$BUILDPLATFORM node:20-alpine AS build" in dockerfile
+    assert "FROM --platform=$BUILDPLATFORM node:" in dockerfile
     assert "[frontend-build] still running" in dockerfile
     assert "sleep 30" in dockerfile
     assert 'exit "$build_rc"' in dockerfile

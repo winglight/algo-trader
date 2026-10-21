@@ -172,17 +172,16 @@ def test_account_or_binding_change_discards_entire_read(changed):
 
 @pytest.mark.parametrize("unverified", [
     [], None, {}, "invalid summary",
-    summary(verified="false"), summary(verified=" true "),
     summary(logical=""), summary(profile=""),
     [*summary(), SimpleNamespace(account="OTHER_TEST_ACCOUNT", tag="NetLiquidation", value="200")],
     [*summary(), SimpleNamespace(account="CURRENT_TEST_ACCOUNT", tag="BrokerAdapterId", value="another_adapter")],
     summary(account="\tCURRENT_TEST_ACCOUNT\t"),
 ])
-def test_unverified_current_binding_never_queries_history_or_returns_zero(unverified):
+def test_missing_or_inconsistent_binding_never_queries_history_or_returns_zero(unverified):
     app, repository, state = app_with_broker(summaries=[unverified])
     response = request_cards(app)
-    assert response.status_code == 409, response.text
-    assert response.json() == {"detail": {"code": "ACCOUNT_SCOPE_UNVERIFIED"}}
+    assert response.status_code == 503, response.text
+    assert response.json() == {"detail": {"code": "ACCOUNT_SCOPE_UNAVAILABLE"}}
     assert repository.calls == 0 and state.reads == state.closed == 1
     assert "TEST_ACCOUNT" not in response.text
 
@@ -342,7 +341,7 @@ def test_application_lifespan_installs_verified_provider_for_card_route(monkeypa
     assert callable(repository.performance_account_scope_provider)
 
 
-@pytest.mark.parametrize("verified,expected_status", [("true", 200), ("false", 409)])
+@pytest.mark.parametrize("verified,expected_status", [("true", 200), ("false", 200), (None, 200)])
 def test_sdk_and_frontend_proxy_preserve_metrics_and_controlled_scope_error(monkeypatch, verified, expected_status):
     import httpx
     from ati_shared_sdk.common.http_security import get_current_user
@@ -362,10 +361,7 @@ def test_sdk_and_frontend_proxy_preserve_metrics_and_controlled_scope_error(monk
     try:
         response = request_cards(app)
         assert response.status_code == expected_status, response.text
-        if verified == "true":
-            assert [item["dailyPnl"] for item in response.json()["items"]] == [197.5, 96.5]
-        else:
-            assert response.json() == {"detail": {"code": "ACCOUNT_SCOPE_UNVERIFIED"}}
+        assert [item["dailyPnl"] for item in response.json()["items"]] == [197.5, 96.5]
         assert "TEST_ACCOUNT" not in response.text
     finally:
         asyncio.run(orders_client.aclose())
@@ -399,12 +395,12 @@ def test_blank_historical_account_is_not_attributed_to_current_account(blank_acc
     assert [item["dailyPnl"] for item in response.json()["items"]] == [197.5, 96.5]
 
 
-@pytest.mark.parametrize("failure", ["unverified", "changed", "unavailable"])
+@pytest.mark.parametrize("failure", ["missing", "changed", "unavailable"])
 def test_realtime_publisher_does_not_publish_fake_zero_when_scope_fails(failure):
     from src.orders.config import OrdersServiceSettings
     from src.orders.service import OrderExecutionService
     kwargs = {
-        "unverified": {"summaries": [summary(verified="false")]},
+        "missing": {"summaries": [summary(logical="")]},
         "changed": {"summaries": [summary(), summary(account="NEXT_TEST_ACCOUNT")]},
         "unavailable": {"error": RuntimeError("unavailable")},
     }[failure]
@@ -436,6 +432,6 @@ def test_identical_duplicate_identity_tags_are_safe_but_conflicting_tags_are_not
     conflicting = trusted + [SimpleNamespace(account="CURRENT_TEST_ACCOUNT", tag="BrokerProfileId", value="other-profile")]
     app, repository, _ = app_with_broker(summaries=[conflicting])
     response = request_cards(app)
-    assert response.status_code == 409
-    assert response.json() == {"detail": {"code": "ACCOUNT_SCOPE_UNVERIFIED"}}
+    assert response.status_code == 503
+    assert response.json() == {"detail": {"code": "ACCOUNT_SCOPE_UNAVAILABLE"}}
     assert repository.calls == 0

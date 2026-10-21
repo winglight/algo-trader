@@ -71,7 +71,7 @@ async def assignment(target, short, sessions, observed, *, account_http, broker,
     adapter = IBKRPaperAdapter({}, client=native)
     verified = OptionVerifiedAccount(scope, "IBKR", native_account)
     qualified = QualificationResult(contract.canonical_id, "EXACT", binding, contract, ())
-    runtime = SimpleNamespace(verified_account=AsyncMock(return_value=(adapter, verified)),
+    runtime = SimpleNamespace(current_account=AsyncMock(return_value=(adapter, verified)),
         guard=AsyncMock(return_value=(adapter, None)), normalizer=SimpleNamespace(_resolve=AsyncMock(return_value=qualified)))
     app = FastAPI()
     app.state.option_context, app.state.option_lifecycle_archive = runtime, archive

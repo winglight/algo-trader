@@ -292,7 +292,7 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
     for app in (runner_app, market_app):
         app.state.options_service_auth = OptionServiceAuth(credentials)
         app.add_exception_handler(OptionDomainError, option_error_response)
-    runtime = SimpleNamespace(guard=guard, verified_account=verified, _bound=("fixture", target), _nonce="fixture",
+    runtime = SimpleNamespace(guard=guard, current_account=verified, _bound=("fixture", target), _nonce="fixture",
         active_adapter=lambda: native, active_profile=lambda: target.profile_id)
     runtime.guarded_option_order = MethodType(RunnerOptionContext.guarded_option_order, runtime)
     runner_app.state.option_context = runtime

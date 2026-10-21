@@ -226,12 +226,10 @@ async def test_runtime_state_is_isolated_for_two_accounts_on_same_adapter() -> N
     cache = GlobalRiskCache(_FakeRedisManager(client))
     first_scope = await cache.bind_scope(
         adapter_id="sim", account="SIM-001", broker_account_id="account-uuid-a",
-        broker_account_identity_verified=True,
     )
     await cache.set_day_peak_equity(100_000.0)
     second_scope = await cache.bind_scope(
         adapter_id="sim", account="SIM-001", broker_account_id="account-uuid-b",
-        broker_account_identity_verified=True,
     )
     await cache.set_day_peak_equity(25_000.0)
 

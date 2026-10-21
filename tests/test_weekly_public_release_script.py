@@ -361,7 +361,8 @@ transfer() {
             assert ("gate-passed" in result.stdout) == (expected_rc == 0)
 
 
-def test_build_retries_only_the_failed_image(tmp_path: Path) -> None:
+@pytest.mark.parametrize("always_fail", [False, True])
+def test_build_retries_only_the_failed_image(tmp_path: Path, always_fail: bool) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     calls = tmp_path / "calls"
@@ -370,7 +371,7 @@ def test_build_retries_only_the_failed_image(tmp_path: Path) -> None:
     docker.write_text('''#!/usr/bin/env bash
 if [ "$1 $2" = "buildx build" ]; then
   printf '%s\\n' "$*" >> "$TEST_CALLS"
-  if [[ "$*" == *Dockerfile.frontend* ]] && [ ! -e "$TEST_FAILED_ONCE" ]; then
+  if [[ "$*" == *Dockerfile.frontend* ]] && { [ "$TEST_ALWAYS_FAIL" = 1 ] || [ ! -e "$TEST_FAILED_ONCE" ]; }; then
     touch "$TEST_FAILED_ONCE"
     exit 23
   fi
@@ -384,12 +385,58 @@ fi
         ["bash", str(BUILD_SCRIPT), "--version", "1.2.3", "--no-prune", "--load"],
         env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}",
              "TEST_CALLS": str(calls), "TEST_FAILED_ONCE": str(failed_once),
+             "TEST_ALWAYS_FAIL": "1" if always_fail else "0",
+             "BUILDER_NAME": "algo-trader-builder",
              "ATI_RELEASE_RETRY_ATTEMPTS": "3", "ATI_RELEASE_RETRY_DELAY_SECONDS": "0"},
         capture_output=True, text=True, check=False,
     )
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == (23 if always_fail else 0), result.stderr
     builds = calls.read_text().splitlines()
-    assert len(builds) == 12  # Base + 10 services + one frontend retry.
+    assert len(builds) == (13 if always_fail else 12)  # Only frontend is retried.
     assert sum("-f docker/Dockerfile.base " in line for line in builds) == 1
     assert sum("-f docker/Dockerfile " in line for line in builds) == 1
-    assert sum("-f docker/Dockerfile.frontend " in line for line in builds) == 2
+    assert sum("-f docker/Dockerfile.frontend " in line for line in builds) == (3 if always_fail else 2)
+    assert all("--builder algo-trader-builder " in line for line in builds)
+    assert "Build finished: Build/push" in result.stdout
+    assert f"frontend:1.2.3 status={'failed' if always_fail else 'success'} elapsed_seconds=" in result.stdout
+
+
+@pytest.mark.parametrize("exists,bootstrap_rc", [(True, 0), (False, 0), (True, 17)])
+def test_public_build_uses_the_requested_builder_without_switching_global_selection(
+    tmp_path: Path, exists: bool, bootstrap_rc: int,
+) -> None:
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    calls = tmp_path / "calls"
+    docker = binary / "docker"
+    docker.write_text('''#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$TEST_CALLS"
+if [ "$1 $2" = "buildx inspect" ]; then
+  if [ "${4:-}" = "--bootstrap" ]; then exit "$TEST_BOOTSTRAP_RC"; fi
+  exit "$TEST_INSPECT_RC"
+fi
+''')
+    docker.chmod(0o755)
+    gh = binary / "gh"
+    gh.write_text("#!/bin/sh\nexit 1\n")
+    gh.chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(BUILD_SCRIPT), "--version", "1.2.3", "--no-prune", "--load"],
+        env={**os.environ, "PATH": f"{binary}:{os.environ['PATH']}",
+             "BUILDER_NAME": "warm-cache-builder", "BUILDX_BUILDER": "unrelated-builder",
+             "TEST_CALLS": str(calls), "TEST_INSPECT_RC": "0" if exists else "1",
+             "TEST_BOOTSTRAP_RC": str(bootstrap_rc)},
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    commands = calls.read_text().splitlines()
+    assert result.returncode == bootstrap_rc, result.stdout + result.stderr
+    assert "buildx inspect warm-cache-builder --bootstrap" in commands
+    assert not any(line.startswith("buildx use ") or "--use" in line for line in commands)
+    creates = [line for line in commands if line.startswith("buildx create ")]
+    assert bool(creates) is not exists
+    builds = [line for line in commands if line.startswith("buildx build ")]
+    if bootstrap_rc:
+        assert builds == []
+    else:
+        assert len(builds) == 11
+        assert all("--builder warm-cache-builder " in line for line in builds)

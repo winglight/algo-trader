@@ -51,7 +51,7 @@ async def assignment(target, short, sessions, *, status="executed", contracts=1)
     adapter._connected, adapter._account_id = True, native_account
     scope = RunnerAccountEvidence.scope(target)
     verified = OptionVerifiedAccount(scope, "ALPACA", native_account)
-    runtime = SimpleNamespace(verified_account=AsyncMock(return_value=(adapter, verified)),
+    runtime = SimpleNamespace(current_account=AsyncMock(return_value=(adapter, verified)),
         guard=AsyncMock(return_value=(adapter, None)))
     app = FastAPI()
     app.state.option_context, app.state.option_lifecycle_archive = runtime, OptionLifecycleArchive(sessions)

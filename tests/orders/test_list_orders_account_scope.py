@@ -166,8 +166,7 @@ def test_scope_mismatch_never_reads_order_history(setup, changes):
 
 @pytest.mark.parametrize("tag,value", [
     ("BrokerAdapterId", "other_profile"), ("BrokerProfileId", "other_profile"),
-    ("BrokerAccountId", "logical-b"), ("BrokerAccountIdentityVerified", "false"),
-    ("BrokerAccountIdentityVerified", "True"), ("BrokerAccountIdentityVerified", None),
+    ("BrokerAccountId", "logical-b"), ("BrokerAccountId", None),
 ])
 def test_missing_unverified_or_conflicting_binding_fails_closed(setup, tag, value):
     app, repository, state = setup
@@ -263,12 +262,17 @@ def test_official_broker_and_orders_clients_preserve_exact_scope(setup):
     assert clients[0]._client is None
 
 
-def test_marker_must_be_the_exact_true_literal(setup):
+@pytest.mark.parametrize("marker", [None, "false", "True", " true "])
+def test_account_history_needs_no_verification_marker(setup, marker):
     app, repository, state = setup
-    state.rows = [AccountSummaryItem(row.account, row.tag, " true " if row.tag == "BrokerAccountIdentityVerified" else row.value, row.currency) for row in state.rows]
+    state.rows = [row for row in state.rows if row.tag != "BrokerAccountIdentityVerified"]
+    if marker is not None:
+        state.rows.append(AccountSummaryItem(ACCOUNT, "BrokerAccountIdentityVerified", marker, ""))
     with TestClient(app) as client:
         response = client.get("/orders", params=PARAMS)
-    assert response.status_code == 409 and repository.queries == []
+    assert response.status_code == 200
+    assert response.json()["account_scope"] == SCOPE
+    assert repository.queries
 
 
 def test_verification_timeout_closes_read_only_client(setup, monkeypatch):
@@ -312,14 +316,14 @@ def test_unsupported_account_edge_whitespace_cannot_be_verified_as_empty(setup, 
 def test_private_verified_scope_flag_cannot_be_enabled_from_http(setup):
     app, repository, state = setup
     with TestClient(app) as client:
-        response = client.get("/orders", params={"adapter_id": ADAPTER, "status": "FILLED", "verified_account_scope": "true"})
+        response = client.get("/orders", params={"adapter_id": ADAPTER, "status": "FILLED", "exact_account_scope": "true"})
     assert response.status_code == 200
     assert response.json()["total"] == 5
     assert "account_scope" not in response.json()
     assert state.calls == []
     assert all("HEX" not in sql for sql, _ in repository.queries)
     parameters = app.openapi()["paths"]["/orders"]["get"]["parameters"]
-    assert "verified_account_scope" not in {p["name"] for p in parameters}
+    assert "exact_account_scope" not in {p["name"] for p in parameters}
 
 
 def test_legacy_account_filter_keeps_case_insensitive_database_semantics(setup):
@@ -353,7 +357,7 @@ def test_private_scope_flag_without_both_identity_filters_is_rejected(setup, que
     from src.orders.models import OrderQuery
     _, repository, _ = setup
     with pytest.raises(ValueError, match="exact account history filtering unavailable"):
-        asyncio.run(repository.list_for_api(OrderQuery(verified_account_scope=True, **query_kwargs)))
+        asyncio.run(repository.list_for_api(OrderQuery(exact_account_scope=True, **query_kwargs)))
     assert repository.queries == []
 
 

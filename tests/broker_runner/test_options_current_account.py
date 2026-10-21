@@ -57,7 +57,7 @@ async def test_declared_recovery_download_runs_once_per_connection_then_uses_cal
         manifest=lambda: SimpleNamespace(provider_id=broker,environment=environment),
         option_recovery_policy=lambda: OptionRecoveryPolicy('CALLBACK_RECONCILIATION'))
     context = SimpleNamespace(current_target=AsyncMock(return_value=first),
-        scope=RunnerOptionContext.scope, verified_account=AsyncMock(return_value=(adapter, object())),
+        scope=RunnerOptionContext.scope, current_account=AsyncMock(return_value=(adapter, object())),
         guard=AsyncMock(), normalizer=None)
     worker = RunnerOptionActivityWorker(context, None, None, SimpleNamespace(native_request=AsyncMock()))
     await worker.run_once()

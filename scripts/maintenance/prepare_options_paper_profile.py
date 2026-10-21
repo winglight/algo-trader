@@ -2,7 +2,7 @@
 
 Container-only maintenance command. Keeps existing credentials, imports legacy
 profiles without changing the selected broker, and enables the existing database
-registry only after the real Paper account has been verified. No orders are sent.
+registry after the connected Paper account identity is available. No orders are sent.
 """
 import asyncio
 import base64
@@ -63,14 +63,14 @@ async def prepare():
         repository = BrokerAccountRepository(engine.session_factory())
         profile = await repository.get_profile('ibkr_paper')
         if not profile or profile.environment != 'PAPER' or not profile.current_broker_account_id:
-            raise RuntimeError('IB Paper profile needs a verified native account before enabling its registry')
+            raise RuntimeError('IB Paper profile needs a native account before enabling its registry')
         account = await repository.account_view(profile.current_broker_account_id)
-        if not account or account['status'] != 'verified':
-            raise RuntimeError('IB Paper account binding is not verified')
+        if not account or account.get('deleted_at') is not None:
+            raise RuntimeError('IB Paper account binding is unavailable')
         for path in (base, runner):
             set_key(path, 'BROKER_RUNNER_DATABASE_PROFILE_REGISTRY_ENABLED', 'true')
         print(json.dumps(dict(profile_id=profile.profile_id, profile_account_id=profile.current_broker_account_id,
-            profile_revision=profile.revision, environment=profile.environment, verified=True, orders_sent=0)))
+            profile_revision=profile.revision, environment=profile.environment, connected=True, orders_sent=0)))
     finally:
         await engine.dispose()
 
@@ -83,19 +83,19 @@ def establish_context():
         response.raise_for_status()
         profile = response.json()
         if profile.get('environment') != 'PAPER' or not profile.get('active') or not profile.get('current_broker_account_id'):
-            raise RuntimeError('Explicitly select the verified IB Paper profile before establishing its context')
+            raise RuntimeError('Explicitly select the IB Paper profile before establishing its context')
         body = dict(protocol_version='options/1.0', broker='IBKR', environment='paper', profile_id='ibkr_paper',
             profile_account_id=profile['current_broker_account_id'], profile_revision=profile['revision'])
         token = json.loads(values['ATI_OPTIONS_SERVICE_TOKENS'])['options']
         response = client.post('/broker/options/v1/context', json=body, headers={'Authorization': 'Bearer ' + token})
         response.raise_for_status()
         context = response.json()
-        print(json.dumps(dict(verified=True, environment='PAPER', scope=context['scope'], orders_sent=0)))
+        print(json.dumps(dict(connected=True, environment='PAPER', scope=context['scope'], orders_sent=0)))
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--establish-context', action='store_true', help='After Runner restart, bind the explicitly selected verified Paper profile')
+    parser.add_argument('--establish-context', action='store_true', help='After Runner restart, bind the explicitly selected Paper profile')
     args = parser.parse_args()
     if args.establish_context:
         establish_context()

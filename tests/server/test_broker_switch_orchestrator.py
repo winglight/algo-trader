@@ -19,7 +19,6 @@ from src.server.broker_switch import (
     BrokerSwitchConflict,
     HttpBrokerSwitchControl,
     _profile_blockers,
-    _target_probe_blockers,
     build_perpetual_safety_summary,
 )
 
@@ -260,91 +259,6 @@ async def _wait_terminal(store: _Store, operation_id: str, orchestrator=None):
     raise AssertionError("operation did not reach terminal state")
 
 
-def test_target_probe_timeout_is_independent_and_fails_fast() -> None:
-    control = HttpBrokerSwitchControl(
-        broker_runner_url="http://broker-runner",
-        watchdog_url="http://watchdog",
-        service_urls={},
-        timeout=45.0,
-    )
-
-    assert control.timeout == 45.0
-    assert control.target_probe_timeout == 8.0
-    assert control.crypto_target_probe_timeout == 45.0
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('adapter_id', ['ccxt_crypto','third_provider'])
-async def test_crypto_target_probe_uses_cold_start_budget(monkeypatch, adapter_id) -> None:
-    observed: dict[str, float] = {}
-
-    class _Response:
-        status_code = 200
-
-        def json(self):
-            return {"valid": True}
-
-    class _Client:
-        def __init__(self, *, timeout):
-            observed["timeout"] = timeout
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_args):
-            return None
-
-        async def post(self, _url):
-            return _Response()
-
-    monkeypatch.setattr("src.server.broker_switch.httpx.AsyncClient", _Client)
-    control = HttpBrokerSwitchControl(
-        broker_runner_url="http://broker-runner",
-        watchdog_url="http://watchdog",
-        service_urls={},
-    )
-
-    control.profiles = AsyncMock(return_value={'profiles':[dict(profile_id=adapter_id,validation_timeout_seconds=45)]})
-    assert await control.validate_target(adapter_id) == {"valid": True}
-    assert observed["timeout"] == 45.0
-
-
-@pytest.mark.asyncio
-async def test_target_probe_timeout_is_a_structured_validation_blocker(
-    monkeypatch,
-) -> None:
-    class _Client:
-        def __init__(self, *, timeout):
-            self.timeout = timeout
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_args):
-            return None
-
-        async def post(self, _url):
-            raise httpx.ReadTimeout("read timed out")
-
-    monkeypatch.setattr("src.server.broker_switch.httpx.AsyncClient", _Client)
-    control = HttpBrokerSwitchControl(
-        broker_runner_url="http://broker-runner",
-        watchdog_url="http://watchdog",
-        service_urls={},
-    )
-
-    control.profiles = AsyncMock(return_value={'profiles':[dict(profile_id='ccxt_crypto',validation_timeout_seconds=45)]})
-    result = await control.validate_target("ccxt_crypto")
-
-    assert result == {
-        "valid": False,
-        "error": {
-            "code": "broker_switch_target_probe_timeout",
-            "message": "Target broker read-only probe exceeded 45 seconds",
-        },
-    }
-
-
 @pytest.mark.asyncio
 async def test_validate_reports_full_switch_preflight_with_counts() -> None:
     store = _Store()
@@ -385,34 +299,6 @@ async def test_validate_passes_when_target_and_full_preflight_are_ready() -> Non
         "valid": True,
         "blockers": [],
     }
-
-
-def test_target_probe_connection_failure_is_diagnostic_not_a_blocker() -> None:
-    blockers = _target_probe_blockers(
-        {
-            "valid": False,
-            "error": {
-                "code": "broker_connection_error",
-                "message": "OKX Demo load_markets request failed",
-            },
-        }
-    )
-
-    assert blockers == []
-
-
-def test_target_probe_does_not_block_non_zero_asset_holdings() -> None:
-    blockers = _target_probe_blockers(
-        {
-            "valid": True,
-            "manifest": {"adapter_id": "any", "protocol_version": "1.0"},
-            "connection": {"connected": True},
-            "open_orders": [],
-            "positions": [{"symbol": "BTC/USDT", "position": 1}],
-        }
-    )
-
-    assert blockers == []
 
 
 def test_database_profile_selection_only_requires_local_configuration() -> None:
@@ -1233,15 +1119,5 @@ async def test_perpetual_summary_http_queries_only_adapter_declared_targets():
     control._get.assert_any_await('http://runner/broker/v2/position-risk',params={'executionTargetId':'custom-execution'})
 
 
-@pytest.mark.asyncio
-async def test_slow_profile_metadata_does_not_escape_target_probe_budget():
-    control=HttpBrokerSwitchControl(broker_runner_url='http://runner',watchdog_url='http://watchdog',service_urls={})
-    control.target_probe_timeout=.01
-    cancelled=[]
-    async def blocked():
-        try: await asyncio.Event().wait()
-        finally: cancelled.append(True)
-    control.profiles=blocked
-    result=await asyncio.wait_for(control.validate_target('third_provider'),.1)
-    assert result['error']['code']=='broker_switch_target_probe_timeout'
-    assert cancelled==[True]
+def test_account_validation_probe_has_been_removed_from_switch_control():
+    assert not hasattr(HttpBrokerSwitchControl, "validate_target")

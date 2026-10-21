@@ -37,8 +37,25 @@ pip 安装也启用持久缓存，避免依赖层失效时重新下载全部包�
 构建层及 pip 缓存；不再执行 `docker builder prune --all --force`。
 缓存空间由 BuildKit 已配置的垃圾回收策略管理。缓存命名变更后的首次构建
 需要填充新缓存；保留同一 builder 才能让后续发布继续复用。
+构建脚本默认显式使用 VPS 已有的 `algo-trader-builder`，可通过 `BUILDER_NAME`
+或 `BUILDX_BUILDER` 指定其他 builder。检查、启动以及每个 build 均使用同一
+名称，启动失败直接停止，不再静默回退或切换全局 builder。
+每个镜像会记录 `Build started` / `Build finished`、开始/完成时间和
+`elapsed_seconds`（含该镜像的重试时间）。backend 与 frontend 的
+`ARG APP_VERSION` 放在依赖安装之后，避免只升级发布版本就使 pip/npm 安装层失效。
 实现依据见 [Docker 基础镜像固定建议](https://docs.docker.com/build/building/best-practices/#pin-base-image-versions)
 和 [BuildKit 缓存挂载说明](https://docs.docker.com/build/cache/optimize/#use-cache-mounts)。
+
+2026-10-21 的 `0.1.64` 虽已启用摘要固定、架构缓存隔离和缓存保留，整次发布
+仍耗时 92 分 54 秒；七个 ARM64 pip 步骤累计 66 分 22 秒。日志中的
+`Using cached ...whl` 只表示复用了下载包，不能证明 Docker 安装层命中缓存。
+本次属于新缓存的首次填充，且 SDK 版本已变化。性能验收必须比较同一 builder
+上依赖未变、只提升版本号的连续构建，核对昂贵依赖 RUN 是否为 `CACHED`，
+并比较实际总耗时；仅通过配置检查和功能测试不能宣称提速已得到验证。
+同日在原 VPS 的 `algo-trader-builder` 上对未改动的 `Dockerfile.base` 执行
+双架构 `--output type=cacheonly` 复测：所有 apt/pip RUN 均为 `CACHED`，
+构建命令耗时不足一秒（不含镜像推送）。这验证了基础镜像缓存的保留和复用，
+不能据此推算整个发布耗时，也不能代替新版本号下应用镜像的连续构建验收。
 
 这些修改只在后续发布使用新源码时生效。已有发布运行期间不要覆盖 VPS 上的
 脚本或 Dockerfile，也不要切换、删除 builder 或执行缓存清理。

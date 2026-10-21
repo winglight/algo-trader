@@ -2,6 +2,12 @@
 
 本文配套 `database_backed_multi_account_adapter_management_design.md` 的 Phase A–F 实现。它只说明部署、迁移、IBKR 单例换号、备份恢复和故障处置；不授权连接真实账户、提交订单或绕过 controlled-release gate。
 
+> 当前账户规则（2026-10-21）：所有账户均无需 validate/verify。账户验证接口、
+> `verified` 状态门槛和验证标记已删除；旧数据库中的验证状态、时间戳不再参与运行判断。
+> 已连接的 active profile 会自动登记券商返回的唯一账户身份。统计、订单历史和风控
+> 仍按实际账户隔离；缺少或冲突的账户数据报告 unavailable，不要求人工验证。
+> 新安装 schema 不再创建 `first_verified_at` / `last_verified_at`，旧列无需迁移即可使用。
+
 ## 1. 部署前检查
 
 数据库模式要求以下配置：
@@ -25,7 +31,7 @@ BROKER_RUNNER_ADMIN_TOKEN=...
 5. 验证 `/healthz`、`/readyz`、主 API 的 `/runtime/broker-adapter-types` 和 `/runtime/broker-accounts`。
 6. 确认 active Profile 的 Adapter、账户掩码、首个 Broker fund snapshot 和 Redis active selection 一致后，才恢复策略运行。
 
-数据库不可用、KEK/token 缺失、active Profile 未验证或资金快照过期时，数据库模式必须 fail closed；不得静默回退到旧 env 开始交易。只有显式关闭数据库 Profile flag 才会进入 legacy 模式。
+数据库不可用、KEK/token 缺失、active Profile 的真实账户数据缺失或不一致时，数据库模式必须 fail closed；不得静默回退到旧 env 开始交易。只有显式关闭数据库 Profile flag 才会进入 legacy 模式。
 
 ## 2. 安装与迁移
 
@@ -44,11 +50,11 @@ Legacy 导入遵循以下规则：
 
 ## 3. API Profile 日常操作
 
-管理员从顶部 Adapter 下拉框的唯一 “Manage broker accounts…” 入口打开独立弹窗。创建、更新、验证和删除请求必须带 `Idempotency-Key`；更新和删除还必须带当前 revision 的 `If-Match`。revision 冲突时刷新后重新编辑，不能覆盖较新的 credential。
+管理员从顶部 Adapter 下拉框的唯一 “Manage broker accounts…” 入口打开独立弹窗。创建、更新和删除请求必须带 `Idempotency-Key`；更新和删除还必须带当前 revision 的 `If-Match`。revision 冲突时刷新后重新编辑，不能覆盖较新的 credential。
 
 Credential 更新必须显式选择 keep、replace 或 clear。API response、WebSocket operation 和 audit 事件只包含 Profile ID、operation ID、状态和 revision，不包含 secret 或完整 Broker account identity。
 
-Activate 会复用现有 switch gate 和 preflight。Profile 必须同时满足 installed、ready、account verified、Broker fund state 为 good/degraded 且足够新鲜。活动订单、非零持仓、运行策略、账户 HMAC 不一致或 stale snapshot 都会阻止切换。
+Activate 复用现有 switch gate 和 preflight，目标只需要已安装并具有完整的本地配置。活动订单和运行策略继续阻止切换；账户验证、目标预连接和资金快照不作为启用门槛。
 
 删除是 disable + soft delete。active、deployment-managed 或 revision 不匹配的 Profile 不能删除；账户资金、权益快照和 operation 历史保留，Profile ID 不复用。
 
@@ -80,7 +86,7 @@ IBKR 由单一 Gateway 和单一 deployment-managed Profile 管理。网页没�
 2. 恢复数据库、根/中间层 env 和 Profile 状态目录。
 3. 恢复与 ciphertext 对应的 KEK 及版本号。
 4. 启动 Broker Runner，确认 Catalog installed 状态与实际软件一致。
-5. 对 active Profile 做只读验证，核对 masked account/HMAC 和首个 fund snapshot。
+5. 等待 active Profile 的账户数据，核对 masked account/HMAC 和首个 fund snapshot。
 6. 启动依赖服务；全部 ready 后才释放 gate。
 
 回滚到 legacy 模式只允许作为显式部署决策：先停止交易、保留数据库历史，再关闭 `BROKER_RUNNER_DATABASE_PROFILE_REGISTRY_ENABLED` 并恢复旧 env。不得通过数据库故障自动回退。
@@ -95,7 +101,7 @@ IBKR 由单一 Gateway 和单一 deployment-managed Profile 管理。网页没�
 | fund state `stale` / `degraded` | 检查 Broker account API、时钟和 inactive collector；禁止用 Orders PnL 填补权益缺口。 |
 | `BROKER_PROVIDER_API_DISARMED` | 保持 read-only；只能走 ProjectX 专用 attestation、template hash、equity floor、soak 和 canary 审批流程。 |
 | IB 脚本回滚后 gate 保留 | 不手工删除 gate。恢复旧 Gateway，完成账户与资金快照验证后再按受控恢复流程释放。 |
-| KEK 丢失或 ciphertext 无法解密 | 从安全备份恢复同版本 KEK；无法恢复时只能 clear/replace credential 并重新只读验证，不能绕过解密错误。 |
+| KEK 丢失或 ciphertext 无法解密 | 从安全备份恢复同版本 KEK；无法恢复时只能 clear/replace credential 并重新连接获取账户数据，不能绕过解密错误。 |
 
 排障日志只记录错误代码、Profile ID、operation ID 和 correlation ID。不得输出 credential、解密结果、完整账户号、HTTP Authorization/header 或 env 文件内容。
 

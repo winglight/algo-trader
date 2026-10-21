@@ -18,7 +18,7 @@ async def test_real_risk_admission_uses_only_existing_halt(case, stored_halt):
         await r._cache.bind_broker_account('logical')
     elif case == 'no_equity':
         await r._cache.bind_scope(adapter_id='ibkr_paper', account='SYNTHETIC',
-                                  broker_account_id='logical', broker_account_identity_verified=True)
+                                  broker_account_id='logical')
     else:
         await r._update_drawdown_from_account_snapshot(snapshot('SYNTHETIC', 100))
         if case == 'unavailable_history':

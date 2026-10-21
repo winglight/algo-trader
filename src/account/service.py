@@ -305,6 +305,8 @@ def _account_snapshots_from_summary(
 ) -> list[AccountSnapshot]:
     grouped: dict[str, list[AccountSummaryItem]] = {}
     for item in items:
+        if str(item.tag or "").strip().lower() == "brokeraccountidentityverified":
+            continue
         account = str(item.account or "").strip()
         if not account:
             continue
@@ -1350,8 +1352,9 @@ class AccountDataService:
                     for tag in identity_tags:
                         fields.pop(tag, None)
                 else:
-                    # An old/unscoped producer cannot inherit an earlier proof.
-                    fields.pop("BrokerAccountIdentityVerified", None)
+                    # An unscoped producer cannot inherit an earlier account binding.
+                    for tag in identity_tags:
+                        fields.pop(tag, None)
                 fields.update(incoming.fields)
                 metrics = dict(existing.metrics)
                 metrics.update(incoming.metrics)
@@ -1837,13 +1840,6 @@ class AccountDataService:
             payload["broker_profile_id"] = broker_profile_id
         if broker_account_id:
             payload["broker_account_id"] = broker_account_id
-        identity_field = account.fields.get("BrokerAccountIdentityVerified")
-        identity_verified = bool(
-            broker_account_id
-            and isinstance(identity_field, Mapping)
-            and identity_field.get("value") == "true"
-        )
-        payload["broker_account_identity_verified"] = identity_verified
         account_signature_payload = {key: value for key, value in payload.items() if key != "updated_at"}
         if not self._account_update_publish_pending:
             await self._publish_if_changed(
@@ -1865,7 +1861,6 @@ class AccountDataService:
             "adapter_id": adapter_id or None,
             "broker_profile_id": broker_profile_id or None,
             "broker_account_id": broker_account_id or None,
-            "broker_account_identity_verified": identity_verified,
             "updated_at": positions_updated_at.isoformat(),
             "account_updated_at": account.updated_at.isoformat(),
             "positions": [position.to_dict() for position in positions],
