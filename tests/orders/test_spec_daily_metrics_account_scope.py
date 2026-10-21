@@ -123,7 +123,8 @@ def test_account_or_binding_change_discards_entire_read(changed):
     app, repository, state = app_with_broker(summaries=[summary(), changed])
     response = request_cards(app)
     assert response.status_code == 409
-    assert response.json() == {"detail": {"code": "ACCOUNT_SCOPE_CHANGED"}}
+    assert response.json() == {"detail": {"code": "ACCOUNT_SCOPE_CHANGED", "reason": "LEDGER_SCOPE_CHANGED",
+                                         "message": "ACCOUNT_SCOPE_CHANGED: LEDGER_SCOPE_CHANGED"}}
     assert repository.calls == 1 and state.reads == state.closed == 2
     assert "TEST_ACCOUNT" not in response.text
 
@@ -177,7 +178,8 @@ def test_identity_read_timeout_is_bounded_and_closes_client(monkeypatch):
     monkeypatch.setattr(performance_service, "MANIFEST_TIMEOUT_SECONDS", 0.01)
     response = request_cards(app)
     assert response.status_code == 503
-    assert response.json() == {"detail": {"code": "ACCOUNT_SCOPE_UNAVAILABLE"}}
+    assert response.json() == {"detail": {"code": "ACCOUNT_SCOPE_UNAVAILABLE", "reason": "PROVIDER_TIMEOUT",
+                                         "message": "ACCOUNT_SCOPE_UNAVAILABLE: PROVIDER_TIMEOUT"}}
     assert repository.calls == 0 and state.closed == 1
 
 

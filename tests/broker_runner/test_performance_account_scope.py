@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from ati_shared_sdk.common.orders_api import OrderServiceClient
 from src.orders.routes.orders import router
 
@@ -82,6 +82,19 @@ def test_real_runner_sdk_orders_spec_chain_never_requests_balances(bound_runtime
                 assert [item.net_pnl for item in result.items] == [197.5, 96.5]
                 daily = await client.get_spec_daily_metrics([1, 2])
                 assert [item["dailyPnl"] for item in daily["items"]] == [197.5, 96.5]
+                runtime.accounts["logical-paper"].pop("broker_account_ref_enc")
+                with pytest.raises(HTTPException) as error:
+                    await StrategySpecService(repository=repo, orders_client=client).list_deployment_performance()
+                assert error.value.status_code == 409
+                assert error.value.detail == {
+                    "code": "ACCOUNT_SCOPE_UNVERIFIED", "reason": "CIPHERTEXT_MISSING",
+                    "message": "ACCOUNT_SCOPE_UNVERIFIED: CIPHERTEXT_MISSING",
+                }
+                async with httpx.AsyncClient(base_url="http://orders", transport=httpx.ASGITransport(app=orders_app)) as api:
+                    response = await api.get("/orders/spec-daily-metrics", params={"deployment_ids": 1})
+                assert response.status_code == 409
+                assert response.json()["detail"] == error.value.detail
+                assert "PAPER-TEST" not in response.text
             finally:
                 await client.aclose()
 
@@ -155,6 +168,7 @@ def test_concurrent_profile_revision_change_rejects_scope(bound_runtime):
         response = client.get("/broker/account/performance-scope")
         assert response.status_code == 409
         assert response.json()["code"] == "ACCOUNT_SCOPE_CHANGED"
+        assert response.json()["reason"] == "PROFILE_REVISION_CHANGED"
 
 
 @pytest.mark.parametrize("token", [None, "wrong-token"])
@@ -172,4 +186,5 @@ def test_database_unavailable_is_503_not_identity_mismatch(bound_runtime):
         response = client.get("/broker/account/performance-scope")
         assert response.status_code == 503
         assert response.json()["code"] == "ACCOUNT_SCOPE_UNAVAILABLE"
+        assert response.json()["reason"] == "DATABASE_UNAVAILABLE"
         assert "private" not in response.text
