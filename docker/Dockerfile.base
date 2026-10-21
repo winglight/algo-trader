@@ -11,13 +11,15 @@ RUN apt-get update && apt-get install -y \
     gcc \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy and install Python dependencies
+# Registry dependencies must have wheels on both release architectures.
+# Fail immediately instead of silently compiling native extensions under QEMU.
+# Local broker SDK packaging below remains allowed to build from source.
 COPY requirements.txt ./
 COPY requirements-options.lock /tmp/requirements-options.lock
 ARG TARGETARCH
 RUN --mount=type=cache,id=ati-pip-${TARGETARCH},target=/root/.cache/pip,sharing=locked \
     python -c "from pathlib import Path; import re; Path('/tmp/options-runtime-constraints.txt').write_text('\\n'.join(re.findall(r'^[A-Za-z0-9_.-]+==[^ \\n\\\\]+', Path('/tmp/requirements-options.lock').read_text(), re.M)))" \
-    && pip install --timeout 300 --constraint /tmp/options-runtime-constraints.txt \
+    && pip install --only-binary=:all: --timeout 300 --constraint /tmp/options-runtime-constraints.txt \
         -r requirements.txt setuptools wheel
 
 # Broker protocol is a standalone package shared by core and adapter images.
