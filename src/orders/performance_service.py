@@ -23,7 +23,10 @@ MANIFEST_TIMEOUT_SECONDS = 2.0
 
 
 class PerformanceScopeError(ValueError):
-    pass
+    def __init__(self, code: str, reason: str | None = None):
+        from src.account_scope_diagnostics import account_scope_detail
+        super().__init__(code)
+        self.detail = account_scope_detail(code, reason)
 
 
 @dataclass(frozen=True)
@@ -54,6 +57,8 @@ class PerformanceService:
                 return await asyncio.wait_for(provider(), timeout=MANIFEST_TIMEOUT_SECONDS)
             except PerformanceScopeError:
                 raise
+            except TimeoutError:
+                raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "PROVIDER_TIMEOUT") from None
             except Exception:
                 # Broker failures may include account data; expose only a stable code.
                 raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE") from None
@@ -64,7 +69,7 @@ class PerformanceService:
             adapter_id=before.adapter_id, account=before.account,
         )
         if before != await read_scope():
-            raise PerformanceScopeError("ACCOUNT_SCOPE_CHANGED")
+            raise PerformanceScopeError("ACCOUNT_SCOPE_CHANGED", "LEDGER_SCOPE_CHANGED")
         return ledger
 
     async def ledger(
@@ -299,25 +304,34 @@ def persisted_account_scope_provider(client_factory, *, internal_token: str = ""
     """Use the Runner's verified persisted binding, never a live balance request."""
     async def read():
         if client_factory is None or not internal_token:
-            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE")
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "PROVIDER_UNAVAILABLE")
         client = client_factory()
         try:
             try:
                 payload = await client.get_performance_account_scope(internal_token=internal_token)
             except Exception as exc:
                 code = getattr(exc, "code", "")
+                details = getattr(exc, "details", None)
+                payload = details.get("payload") if isinstance(details, Mapping) else None
+                detail = payload.get("detail", payload) if isinstance(payload, Mapping) else None
+                reason = detail.get("reason") if isinstance(detail, Mapping) else None
                 if code in {"ACCOUNT_SCOPE_UNVERIFIED", "ACCOUNT_SCOPE_CHANGED"}:
-                    raise PerformanceScopeError(code) from None
-                raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE") from None
+                    raise PerformanceScopeError(code, reason) from None
+                if code == "BROKER_ADMIN_AUTHENTICATION_REQUIRED":
+                    reason = "UPSTREAM_AUTHENTICATION_REQUIRED"
+                elif not isinstance(detail, Mapping) or detail.get("code") != "ACCOUNT_SCOPE_UNAVAILABLE":
+                    reason = "UPSTREAM_UNAVAILABLE"
+                raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", reason) from None
         finally:
             await client.close()
         if not isinstance(payload, Mapping) or payload.get("schemaVersion") != "performance-account-scope.v1":
-            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED")
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED", "SCOPE_RESPONSE_INVALID")
         values = [payload.get(key) for key in ("adapterId", "profileId", "brokerAccountId", "account")]
         revision = payload.get("profileRevision")
-        if (any(not isinstance(value, str) or not value or value != value.strip() for value in values)
-                or isinstance(revision, bool) or not isinstance(revision, int) or revision < 1):
-            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED")
+        if any(not isinstance(value, str) or not value or value != value.strip() for value in values):
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED", "SCOPE_FIELDS_INVALID")
+        if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED", "SCOPE_REVISION_INVALID")
         return CurrentPerformanceAccountScope(*values, profile_revision=revision)
 
     return read
