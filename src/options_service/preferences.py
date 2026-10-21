@@ -1,5 +1,5 @@
 """Build editable preferences from retained sources; no client contract mapping."""
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel
 from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value, digest, utc_datetime, utc_string
@@ -92,8 +92,18 @@ async def save_preferences(service, basket_id, request, subject, command_id):
             leg_prices=income_leg_references(legs,[ref.model_dump(mode='json') for ref in rule.leg_prices],terms)) if rule else None
         spec_payload['exit_policy'].update(**terms, trailing_enabled=False,
             trailing_activation_profit=None, trailing_distance=None, rule=income_rule, overnight='REVIEW_DAILY')
-    spec = OptionExecutionSpec.model_validate(spec_payload)
-    draft = SaveDraft(workspace_estimate_id=request.workspace_estimate_id, workspace_estimate_hash=request.workspace_estimate_hash, expected_version=request.expected_version, spec=spec, price_inputs=request.price_inputs,
-        adverse_buffer=request.adverse_buffer, total_fee_bound_cash=request.total_fee_bound_cash)
+    try:
+        spec = OptionExecutionSpec.model_validate(spec_payload)
+        draft = SaveDraft(workspace_estimate_id=request.workspace_estimate_id, workspace_estimate_hash=request.workspace_estimate_hash, expected_version=request.expected_version, spec=spec, price_inputs=request.price_inputs,
+            adverse_buffer=request.adverse_buffer, total_fee_bound_cash=request.total_fee_bound_cash)
+    except ValidationError as exc:
+        # This is still read-only preparation: nothing has reached save_draft.
+        # Preserve the financial refusal instead of reporting an unknown write.
+        for issue in exc.errors(include_url=False):
+            cause = issue.get('ctx', {}).get('error')
+            if isinstance(cause, OptionDomainError):
+                raise cause from exc
+        raise OptionDomainError('OPTIONS_PREFERENCES_INVALID',
+            'Execution preferences do not match the fixed-leg plan contract.') from exc
     require(service.proposals is not None, "PROPOSALS_UNCONFIGURED", "Local Market proposals are required.")
     return await service.proposals.save_draft(draft, subject, command_id, receipt_kind="PREFERENCES", receipt_request=body, refresh_context=refresh_context)

@@ -89,6 +89,8 @@ def test_options_namespace_preserves_commands_events_and_entitlement(monkeypatch
                 content=b'{"context":null,"envelope":{}}')
             assert response.status_code == 202
             assert seen[-1].extensions['timeout']['read'] == 90
+        assert client.get('/options-api/v1/baskets/b/preflight',headers=headers).status_code == 200
+        assert seen[-1].extensions['timeout']['read'] == 90
         def timeout(request):
             raise httpx.ReadTimeout('native operation exceeded its budget',request=request)
         timed_client = httpx.AsyncClient(transport=httpx.MockTransport(timeout))
@@ -99,3 +101,39 @@ def test_options_namespace_preserves_commands_events_and_entitlement(monkeypatch
         client.portal.call(timed_client.aclose)
         app.state.options_proxy_client = pooled
     assert pooled.is_closed and app.state.options_proxy_client is None
+
+
+def test_local_mcp_read_and_write_use_independent_license_admission(monkeypatch):
+    monkeypatch.setattr('src.server.routes.options.cloud_context_headers_from_request', lambda request: {
+        'x-ati-cloud-session-token':'verified-bound-session'})
+    monkeypatch.setattr('src.server.routes.options.cloud_gateway_url_from_request', lambda request: 'http://bound-gateway')
+    app, seen = FastAPI(lifespan=options_proxy_lifespan), []
+    manager = make_license_manager('options-mcp-gateway')
+    state = manager.load_state()
+    state.update(license_state='active',activation_required=False,runtime_lease=dict(
+        cloud_lease_id='fixture',user_id='member',tenant_id='tenant',
+        entitlements={'local_trading.enabled':False,'local_trading.monitoring.enabled':True},
+        expires_at=(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat(),
+        offline_hard_deadline_at=(datetime.now(timezone.utc)+timedelta(hours=2)).isoformat()))
+    manager.save_state(state)
+    app.state.license_manager = manager
+    app.state.options_service_resolver = SimpleNamespace(resolve=AsyncMock(return_value=SimpleNamespace(base_url='http://options')))
+    def upstream(request):
+        seen.append(request)
+        assert request.headers['x-ati-cloud-session-token'] == 'verified-bound-session'
+        assert request.headers['x-ati-cloud-gateway-url'] == 'http://bound-gateway'
+        return httpx.Response(200,json={'jsonrpc':'2.0','id':1,'result':{}})
+    app.state.options_service_transport = httpx.MockTransport(upstream)
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser('member',(),datetime.now(timezone.utc),datetime.now(timezone.utc)+timedelta(hours=1))
+    app.include_router(router)
+    with TestClient(app) as client:
+        for method,params in [('tools/list',{}),('tools/call',{'name':'local_options_preflight','arguments':{'basket_id':'b'}})]:
+            response=client.post('/options-api/v1/mcp',headers={'Authorization':'Bearer member',
+                'x-ati-cloud-session-token':'forged'},json={'jsonrpc':'2.0','id':1,'method':method,'params':params})
+            assert response.status_code == 200
+            assert seen[-1].extensions['timeout']['read'] == 120
+        for name in ('local_options_start','local_options_update_limits','unknown_tool'):
+            response=client.post('/options-api/v1/mcp',json={'jsonrpc':'2.0','id':1,'method':'tools/call',
+                'params':{'name':name,'readOnly':True,'arguments':{}}})
+            assert response.status_code == 403
+        assert len(seen) == 2

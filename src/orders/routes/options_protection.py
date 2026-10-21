@@ -9,6 +9,20 @@ from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery, Prot
 
 router = APIRouter(prefix="/internal/options/v1/order-groups", tags=["option-protection-evidence"])
 
+
+@router.post('/retire-expired-unsent')
+async def retire_expired_unsent(request: Request):
+    from ati_shared_sdk.common.options.models import OptionOrderGroupCommand
+    from ..options_expired_unsent import retire
+    auth=getattr(request.app.state,'options_service_auth',None)
+    require(auth is not None,'SERVICE_AUTH_UNCONFIGURED','Recovery requires explicit service authentication.')
+    auth.authenticate(request.headers.get('authorization'),allowed=frozenset({'risk'}))
+    require(not request.query_params,'DISPATCH_REQUEST_INVALID','No query overrides are accepted.')
+    command=OptionOrderGroupCommand.model_validate(strict_json_loads(await request.body()))
+    service=getattr(request.app.state,'option_group_service',None)
+    require(service is not None,'OPTION_DISPATCH_UNAVAILABLE','Orders dispatch service is required.')
+    return await retire(service,command)
+
 @router.post('/identity')
 async def order_identity(request: Request):
     from ati_shared_sdk.common.options.order_identity import OrderIdentityQuery

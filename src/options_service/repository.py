@@ -1,8 +1,7 @@
 """Local basket/plan/round authority; no writes to other services' tables."""
 
-from datetime import datetime, timezone, timedelta
+from datetime import timezone, timedelta
 from uuid import uuid4
-from zoneinfo import ZoneInfo
 
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_datetime, utc_string
@@ -197,17 +196,23 @@ class LocalOptionsRepository:
             review = checked(saved["receipt"], saved["receipt_hash"])
             require(review["review_hash"] == request.review_hash and review["request"]["expected_version"] == request.expected_version,
                     "PLAN_REVIEW_CHANGED", "Confirmation differs from the reviewed basket version.")
-            decision, now = review["decision"], await self.now(session)
-            require(decision["allowed"] and decision["evidence"] is not None,
-                    "PLAN_REVIEW_BLOCKED", "The reviewed plan is not eligible for confirmation.")
-            require(now < utc_datetime(review.get("confirm_until", decision["evidence"]["expires_at"])),
-                    "PLAN_REVIEW_EXPIRED", "Refresh the plan preview.")
+            now = await self.now(session)
+            if 'preparation' in review:
+                from .plan_preparation import conditional_confirmation
+                confirmation_evidence=conditional_confirmation(review,now)
+            else:
+                decision=review['decision']
+                require(decision["allowed"] and decision["evidence"] is not None,
+                        "PLAN_REVIEW_BLOCKED", "The reviewed plan is not eligible for confirmation.")
+                require(now < utc_datetime(review.get("confirm_until", decision["evidence"]["expires_at"])),
+                        "PLAN_REVIEW_EXPIRED", "Refresh the plan preview.")
+                confirmation_evidence=dict(review_snapshot_hash=decision['evidence']['market']['snapshot_hash'],
+                    quote_as_of=min(quote['as_of'] for quote in decision['evidence']['market']['quotes']))
             from copy import deepcopy
             reviewed_spec = review["request"]["spec"]
             spec = deepcopy(reviewed_spec)
             spec["confirmation"] = {**spec["confirmation"], "confirmed_by": subject, "confirmed_at": utc_string(now),
-                "review_snapshot_hash": decision["evidence"]["market"]["snapshot_hash"],
-                "quote_as_of": min(quote["as_of"] for quote in decision["evidence"]["market"]["quotes"])}
+                **confirmation_evidence}
             spec = OptionExecutionSpec.model_validate(spec)
             require(spec.plan_version == basket["plan_version"] + 1, "PLAN_VERSION_CONFLICT", "Plan version must advance once.")
             from .grants import DailyGrantRepository
@@ -220,7 +225,8 @@ class LocalOptionsRepository:
             draft = await row(session, "SELECT * FROM option_local_draft WHERE basket_id=:id", {"id": basket_id})
             from .plan_snapshot import freeze_references
             references = freeze_references(result, reviewed_spec,
-                checked(draft["payload"], draft["payload_hash"]) if draft is not None else None,review["request"].get("model_policy"))
+                checked(draft["payload"], draft["payload_hash"]) if draft is not None else None,review["request"].get("model_policy"),
+                preparation_review_hash=review['review_hash'] if 'preparation' in review else None)
             await session.execute("""INSERT INTO option_local_plan
                 (plan_id,basket_id,version,payload,payload_hash,reference_snapshot,reference_snapshot_hash)
                 VALUES (:id,:basket,:version,:payload,:hash,:references,:references_hash)""", {

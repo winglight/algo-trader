@@ -458,7 +458,7 @@ class HttpBrokerSwitchControl:
     async def _wait_for_healthy(self, service: str) -> None:
         from .dependency_events import wait_for_dependency
         await wait_for_dependency(lambda:self._health_blockers(service),lambda blockers:not blockers,
-            signals=self.signals,services={service,'broker-runner'})
+            signals=self.signals,services={service,'broker-runner'},startup_connect_grace=10)
 
 
 class BrokerAdapterSwitchOrchestrator:

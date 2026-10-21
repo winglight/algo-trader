@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from copy import copy
 from datetime import timezone
 from uuid import uuid4
+from pydantic import ValidationError
 from ati_shared_sdk.common.change_workers import notify_committed
 
 from ati_shared_sdk.common.options.account_evidence import account_key
@@ -43,13 +44,32 @@ class OptionProtectionRepository:
     async def _now(self, session):
         return (await self.exposure._row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
 
-    async def _read(self, session, identity, target=None):
+    async def _read(self, session, identity, target=None, *, closed_archive=False):
         row = await self.exposure._row(session, "SELECT * FROM option_protection_session WHERE session_id=:id", {"id": identity})
         if row is None:
             raise OptionDomainError("PROTECTION_NOT_FOUND", "Protection session does not exist.", status=404)
         data = strict_json_loads(row["payload"])
         require(digest(data) == row["payload_hash"], "PROTECTION_STATE_CONFLICT", "Stored protection state changed.")
-        result = ProtectionDetails.model_validate(data)
+        omitted=[]
+        if closed_archive:
+            retained=ProtectionSession.model_validate(data.get('session'))
+            require(retained.status=='CLOSED' and data.get('terminal_receipt') is not None
+                and not any(leg.signed_contracts for leg in retained.actual_legs),
+                'PROTECTION_ARCHIVE_REQUIRED','Active or unverified protection cannot use historical archive validation.')
+            # The mutable observation cache is not the closure proof. Keep
+            # original storage/hash intact and expose its omission explicitly.
+            # The immutable terminal receipt retains its own Account evidence
+            # and still verifies all original financial/flat reconciliation.
+            if data.get('account_evidence') is not None:
+                omitted=['account_evidence']
+                data=dict(data,account_evidence=None)
+        try:
+            result = ProtectionDetails.model_validate(data,context={'closed_archive_financial_evidence':True} if closed_archive else None)
+        except ValidationError as exc:
+            first=exc.errors(include_input=False,include_url=False)[0]
+            path='/'+ '/'.join(str(part) for part in first['loc'])
+            raise OptionDomainError('PROTECTION_EVIDENCE_INVALID',
+                'Retained protection validation failed at '+path+': '+first['msg'][:180],path=path,status=409) from exc
         state = result.session
         require((row["account_key"], row["round_id"], row["resource_version"], row["status"], row["session_id"]) ==
                 (account_key(state.execution_target), state.round_id, state.resource_version, state.status, state.protection_session_id)
@@ -58,7 +78,7 @@ class OptionProtectionRepository:
                 "PROTECTION_STATE_CONFLICT", "Stored protection identity or frozen plan changed.")
         if target is not None:
             require(state.execution_target == target, "EXECUTION_TARGET_CHANGED", "Protection belongs to another execution context.")
-        return result
+        return (result,row['payload_hash'],omitted) if closed_archive else result
 
     async def _save(self, session, details, kind, *, create=False):
         details = ProtectionDetails.model_validate(details.model_dump(mode="json"))
@@ -189,6 +209,14 @@ class OptionProtectionRepository:
     async def get(self, identity, target):
         async with self.sessions() as session:
             return await self._read(session, identity, target)
+
+    async def closed_archive(self, identity, target):
+        from ati_shared_sdk.common.options.protection import ClosedProtectionArchive
+        async with self.sessions() as session:
+            details,source_hash,omitted=await self._read(session,identity,target,closed_archive=True)
+        return ClosedProtectionArchive.model_validate(dict(details=details.model_dump(mode='json'),
+            retained_payload_hash=source_hash,omitted_observation_fields=omitted),
+            context={'closed_archive_financial_evidence':True})
 
     async def change(self, identity, request):
         model = ProtectionTighten if isinstance(request, ProtectionTighten) else ProtectionCloseRequest
@@ -414,6 +442,42 @@ class OptionProtectionRepository:
             result = self._change(details, session={} if price_only or price_blocked else {"status": "RECOVERING"},
                 health_reasons=sorted(reasons))
             return await self._save(session, result, "PROTECTION_INPUTS_UNAVAILABLE")
+
+    async def retire_expired_unsent(self, proof):
+        from ati_shared_sdk.common.options.cancel import OptionUnsentCancellation
+        proof=OptionUnsentCancellation.model_validate(proof.model_dump(mode='json'))
+        command=proof.original
+        group,target=command.order_group,command.order_group.execution_target
+        require(target.environment=='PAPER' and group.action=='OPEN' and proof.issuer=='risk'
+            and utc_datetime(proof.canceled_at)>=utc_datetime(command.expires_at),
+            'UNSENT_CANCELLATION_INVALID','Only an Orders-proven expired PAPER opening can release its unused claim.')
+        async with self.sessions() as session:
+            await self.exposure._lock(session,account_key(target))
+            details=await self._read(session,group.protection_session_id,target)
+            if details.session.status=='CLOSED':
+                require(details.never_sent_cancellation==proof,'UNSENT_CANCELLATION_INVALID','The retained retirement must match.')
+                return details
+            require(details.entry_authorization is not None and details.entry_authorization.command==command
+                and not any(leg.signed_contracts for leg in details.session.actual_legs)
+                and details.active_close_intent_id is None and details.replacement_receipt is None and details.recovery is None
+                and (details.orders_evidence is None or not details.orders_evidence.opening_fills and not details.orders_evidence.lots),
+                'EXPOSURE_UNRESOLVED','A traded or replaced round requires terminal native reconciliation.')
+            @asynccontextmanager
+            async def bound_session():
+                yield session
+            exposure=copy(self.exposure);exposure.sessions=bound_session
+            scope=AccountScope(broker=target.broker,environment=target.environment,account_id=target.account_id)
+            reservation=await exposure.get(scope,details.reservation_id)
+            require(reservation is not None and reservation['owner_domain']=='OPTIONS' and reservation['owner_id']==group.round_id,
+                'RESERVATION_SCOPE_CONFLICT','The unused claim must belong to the original round.')
+            await exposure.release(scope,details.reservation_id,expected_version=reservation['resource_version'],
+                orders_evidence_ref=proof.command_hash,confirmed_no_exposure=True,
+                terminal_evidence=proof.model_dump(mode='json'))
+            result=self._change(details,session=dict(status='CLOSED',active_close_group_id=None,
+                actual_legs=[dict(leg_id=leg.leg_id,signed_contracts=0) for leg in details.spec.legs]),
+                health_reasons=[],active_close_intent_id=None,requested_groups=None,close_authorization=None,
+                close_reason='CANCELED_BEFORE_NATIVE_ATTEMPT',never_sent_cancellation=proof.model_dump(mode='json'))
+            return await self._save(session,result,'PROTECTION_CLOSED')
 
     async def finalize(self, receipt, orders, account, *, owner, epoch):
         receipt = ProtectionTerminalReceipt.model_validate(receipt.model_dump(mode="json"))

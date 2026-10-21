@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as N
 from unittest.mock import AsyncMock
+import asyncio
 
 import pytest
 
@@ -36,3 +37,72 @@ def test_account_runner_budget_covers_the_complete_native_read():
     from src.account.application import _build_broker_runner_client_factory
     client = _build_broker_runner_client_factory({}, None, options_service_token="a" * 32)()
     assert client._timeout == 60
+
+
+@pytest.mark.asyncio
+async def test_permissions_and_native_capture_overlap_but_ownership_stays_last():
+    target=ExecutionTarget(broker='ALPACA',environment='PAPER',account_id='account',profile_id='profile',expected_generation=1)
+    native_started, permissions_started=asyncio.Event(),asyncio.Event()
+    steps=[]
+    async def observation(value):
+        native_started.set()
+        await permissions_started.wait()
+        steps.append('native-finished')
+        return N(execution_target=value)
+    async def capabilities(value):
+        await native_started.wait()
+        permissions_started.set()
+        return N(execution_target=value,valid_until=(datetime.now(timezone.utc)+timedelta(seconds=30)).isoformat().replace('+00:00','Z'))
+    async def ownership(value):
+        assert steps==['native-finished']
+        steps.append('ownership')
+        return N(execution_target=value)
+    repo=N(record=AsyncMock(),latest=AsyncMock(return_value={'complete':True}))
+    broker=N(guard_target=AsyncMock(),option_account_observation=observation,option_account_capabilities=capabilities)
+    service=OptionAccountEvidenceService(repo,broker=broker,orders=N(option_ownership=ownership))
+    assert await asyncio.wait_for(service.snapshot(target,refresh=True),2)=={'complete':True}
+    assert steps==['native-finished','ownership']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('remaining_seconds,refresh_expected', [(9, True), (-1, True), (25, False)])
+async def test_near_expiry_permissions_are_refreshed_without_reminting_native_financial_time(remaining_seconds, refresh_expected):
+    target=ExecutionTarget(broker='ALPACA',environment='PAPER',account_id='account',profile_id='profile',expected_generation=1)
+    now=datetime.now(timezone.utc)
+    original=N(execution_target=target,valid_until=(now+timedelta(seconds=remaining_seconds)).isoformat().replace('+00:00','Z'))
+    fresh=N(execution_target=target,valid_until=(now+timedelta(seconds=30)).isoformat().replace('+00:00','Z'))
+    observed=N(execution_target=target,as_of='2026-10-20T20:00:00Z')
+    owned=N(execution_target=target)
+    repo=N(record=AsyncMock(),latest=AsyncMock(return_value={'complete':True}))
+    broker=N(guard_target=AsyncMock(),option_account_observation=AsyncMock(return_value=observed),
+        option_account_capabilities=AsyncMock(side_effect=[original,fresh]))
+    service=OptionAccountEvidenceService(repo,broker=broker,orders=N(option_ownership=AsyncMock(return_value=owned)))
+    await service.snapshot(target,refresh=True)
+    assert broker.option_account_capabilities.await_count == (2 if refresh_expected else 1)
+    repo.record.assert_awaited_once_with(observed,owned,fresh if refresh_expected else original)
+    assert observed.as_of == '2026-10-20T20:00:00Z'
+    broker.option_account_observation.assert_awaited_once_with(target)
+
+
+@pytest.mark.asyncio
+async def test_account_waits_for_catalog_before_native_capture_without_reusing_financial_evidence(monkeypatch):
+    from contextlib import asynccontextmanager
+    from ati_shared_sdk.common.options.account_evidence import account_key
+    from src.account.options_projection import RunnerAccountEvidence
+    target=ExecutionTarget(broker='ALPACA',environment='PAPER',account_id='account',profile_id='profile',expected_generation=1)
+    entered,release=asyncio.Event(),asyncio.Event()
+    observed=[]
+    @asynccontextmanager
+    async def catalog(key,profile,generation,*,wait_seconds):
+        observed.append((key,profile,generation,wait_seconds));entered.set()
+        await release.wait();yield
+    monkeypatch.setattr('ati_shared_sdk.common.broker.option_catalog_lock.option_catalog_lock',catalog)
+    client=N(option_account_state=AsyncMock(side_effect=RuntimeError('Fresh native capture starts here')))
+    reader=RunnerAccountEvidence(client)
+    task=asyncio.create_task(reader.option_account_observation(target))
+    await entered.wait()
+    client.option_account_state.assert_not_awaited()
+    release.set()
+    with pytest.raises(RuntimeError,match='Fresh native capture starts here'):await task
+    assert observed==[(account_key(target),'profile',1,30)]
+    client.option_account_state.assert_awaited_once_with(reader.scope(target))

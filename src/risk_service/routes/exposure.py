@@ -49,6 +49,13 @@ async def read_account_limits(request: Request, target=Depends(limit_context)):
     return (await service(request).repository.account_limits(target)).model_dump(mode='json')
 
 
+@activation_router.get('/readiness', dependencies=[Depends(limits_auth)])
+async def read_account_readiness(request: Request,target=Depends(limit_context)):
+    activation = getattr(request.app.state,'account_admission_activation',None)
+    require(activation is not None,'ADMISSION_WRITERS_INCOMPLETE','Risk readiness is not configured.')
+    return (await activation.readiness(target)).model_dump(mode='json')
+
+
 @activation_router.post('/limits', dependencies=[Depends(limits_auth)])
 async def save_account_limits(request: Request):
     from ati_shared_sdk.common.options.account_limits import AccountLimitsUpdate
@@ -64,6 +71,14 @@ async def activate_account(request: Request):
     activation = getattr(request.app.state, "account_admission_activation", None)
     require(activation is not None, "ADMISSION_WRITERS_INCOMPLETE", "Risk account activation is not configured.")
     return (await activation.activate(await body(request, AccountAdmissionActivate))).model_dump(mode="json")
+
+
+@activation_router.post('/reconcile', dependencies=[Depends(limits_auth)])
+async def reconcile_account_context(request: Request):
+    from ati_shared_sdk.common.options.admission_activation import AccountAdmissionActivate
+    activation = getattr(request.app.state,'account_admission_activation',None)
+    require(activation is not None,'ADMISSION_WRITERS_INCOMPLETE','Risk account reconciliation is not configured.')
+    return (await activation.reconcile(await body(request,AccountAdmissionActivate))).model_dump(mode='json')
 
 
 @dispatch_router.post("/authorize")

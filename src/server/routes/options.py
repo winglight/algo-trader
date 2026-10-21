@@ -28,9 +28,20 @@ async def options_proxy_lifespan(app):
 router = APIRouter(tags=["options"])
 
 
-@router.api_route("/options-api/v1/{path:path}", methods=["GET", "POST"])
+@router.api_route("/options-api/v1/{path:path}", methods=["GET", "POST", "DELETE"])
 async def proxy_options(path: str, request: Request, user=Depends(get_current_user)):
-    require_runtime_entitlement(request, "local_trading.monitoring.enabled" if request.method == "GET"
+    read_only = request.method == 'GET'
+    if path == 'mcp':
+        from ati_shared_sdk.common.options.local_mcp import mcp_write_required
+        if len(await request.body()) > 1024 * 1024:
+            raise HTTPException(413, 'Request exceeds 1 MiB')
+        try:
+            read_only = not mcp_write_required(await request.json()) if request.method == 'POST' else True
+        except ValueError:
+            read_only = False
+    elif request.method == 'DELETE':
+        raise HTTPException(405, 'Method not allowed')
+    require_runtime_entitlement(request, "local_trading.monitoring.enabled" if read_only
         else "local_trading.enabled", label="期权交易")
     if any(part in {".", ".."} for part in path.split("/")):
         raise HTTPException(404, "Not found")
@@ -52,7 +63,7 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
         {"authorization", "accept", "content-type", "idempotency-key", "last-event-id", "x-request-id"}}
     if "authorization" not in headers and request.cookies.get("access_token"):
         headers["authorization"] = "Bearer " + request.cookies["access_token"]
-    if path=='cloud-selections' or path.startswith('cloud-selections/') or (
+    if path=='mcp' or path=='cloud-selections' or path.startswith('cloud-selections/') or (
             path.startswith('imports/') and path.endswith('/cloud-reference') and len(path.split('/')) == 3):
         # Reuse the SPEC Runtime bound-account forwarding contract. Browser
         # supplied private headers are excluded above and replaced here.
@@ -70,7 +81,8 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
         or len(parts) >= 3 and parts[0] == 'baskets' and '/'.join(parts[2:]) in {
             'workspace/estimate', 'preferences', 'proposals', 'research-proposals',
             'server-research-proposals', 'plans/preview', 'plans/confirm'})
-    read_timeout = 90 if native_command else 30
+    native_preflight = request.method == 'GET' and len(parts) == 3 and parts[0] == 'baskets' and parts[2] == 'preflight'
+    read_timeout = 120 if path == 'mcp' else 90 if native_command or native_preflight else 30
     # Reuse connections and the TLS context. Creating a client on every request
     # blocks the event loop loading trust stores and discards HTTP keep-alive.
     # Identity and per-operation timeouts remain request-scoped, including SSE.

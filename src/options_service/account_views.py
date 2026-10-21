@@ -1,5 +1,6 @@
 """Display current Account/adapter evidence without activating or authorizing it."""
 import asyncio
+from typing import Literal
 from pydantic import Field, field_validator
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel
 from ati_shared_sdk.common.options.account_limits import AccountLimitsUpdate
@@ -87,3 +88,27 @@ class SaveAccountLimits(EvidenceModel):
     @classmethod
     def amounts(cls, value):
         return AccountLimitsUpdate.amounts(value)
+
+
+class ReconcileAccount(EvidenceModel):
+    context: ExecutionTarget
+
+
+class ActivateAccount(ReconcileAccount):
+    paper_phase: Literal['S19_CASH_SECURED_PUT'] | None = None
+
+
+async def reconcile_account(service, command, subject, key):
+    from ati_shared_sdk.common.options.admission_activation import AccountAdmissionActivate
+    from ati_shared_sdk.common.options.canonical import digest
+    target = command.context
+    await service.guard.guard(target)
+    require(await service.guard.current() == target, 'EXECUTION_TARGET_CHANGED',
+        'Refresh the current account before reconciling it.')
+    receipt = await service.risk.reconcile_account(AccountAdmissionActivate(context=target,
+        command_id=digest(['LOCAL_ACCOUNT_RECONCILE', subject, key])))
+    require(receipt.context == target, 'ADMISSION_RECEIPT_CONFLICT', 'Risk reconciled another account.')
+    await service.guard.guard(target)
+    require(await service.guard.current() == target, 'EXECUTION_TARGET_CHANGED',
+        'The current account changed during reconciliation; read current state before retrying.')
+    return dict(receipt=receipt.model_dump(mode='json'), execution_authority=False)

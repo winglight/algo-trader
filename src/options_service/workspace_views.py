@@ -4,7 +4,7 @@ from datetime import date, datetime, timezone, timedelta
 from ati_shared_sdk.common.options.canonical import utc_datetime, utc_string
 from .retained_preparation import round_preparation_session
 from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
-from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.errors import require, OptionDomainError
 from ati_shared_sdk.common.options.models import OptionExecutionSpec
 from ati_shared_sdk.common.options.position_value import position_value
 from .execution_views import round_orders_evidence
@@ -49,7 +49,22 @@ async def load_workspace(service, basket_id, subject, plan_id, spec=None):
         require(service.protection is not None, "PROTECTION_UNAVAILABLE", "Current Guardian evidence is unavailable.")
         if not completed:
             await service.guard.guard(entry.context)
-        details = await service.protection.get(prepared.protection_session_id, entry.context)
+        if completed:
+            try:
+                archive=await service.protection.closed_archive(prepared.protection_session_id,entry.context)
+                details=archive.details
+                source['archive_basis']=archive.basis
+                source['archive_payload_hash']=archive.retained_payload_hash
+                source['archive_omitted_observations']=archive.omitted_observation_fields
+            except OptionDomainError as exc:
+                if exc.code!='PROTECTION_ARCHIVE_REQUIRED':
+                    raise
+                # A late native fill may reopen Risk after Local's CLOSED
+                # observation. Read that active state strictly; never apply
+                # historical validation or hide the renewed exposure.
+                details=await service.protection.get(prepared.protection_session_id,entry.context)
+        else:
+            details = await service.protection.get(prepared.protection_session_id, entry.context)
         require(details.spec == observed_spec and details.session.round_id == current["round_id"] and
             details.session.protection_session_id == prepared.protection_session_id and
             details.session.execution_target == entry.context,
@@ -143,7 +158,8 @@ def workspace_view(source, quotes, *, now, feed):
                     and evidence.protection.ownership.complete and not result["position"]["quality_reasons"])
         if archived:
             result.update(stage="archive", archive=dict(checked_at=terminal.checked_at,
-                close_reason=details.close_reason, plan_version=spec.plan_version),
+                close_reason=details.close_reason, plan_version=spec.plan_version,basis=source.get('archive_basis'),
+                retained_payload_hash=source.get('archive_payload_hash'),omitted_observation_fields=source.get('archive_omitted_observations',[])),
                 next_action_at=None, next_action_reason="本轮已完成；下一轮须重新开始")
         elif current["state"] == "CLOSED":
             result.update(stage="position", next_action_at=None, next_action_reason="终态事实待核对")

@@ -11,7 +11,7 @@ class OptionReadCache:
         self.values = OrderedDict()
         self.pending = {}
 
-    async def read(self, key, load, *, ttl, valid):
+    def cached(self, key, *, valid):
         cached = self.values.get(key)
         if cached is not None:
             until, value = cached
@@ -19,6 +19,12 @@ class OptionReadCache:
                 self.values.move_to_end(key)
                 return value
             self.values.pop(key, None)
+        return None
+
+    async def read(self, key, load, *, ttl, valid):
+        cached = self.cached(key, valid=valid)
+        if cached is not None:
+            return cached
 
         task = self.pending.get(key)
         if task is None:

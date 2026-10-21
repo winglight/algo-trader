@@ -4,7 +4,7 @@ from datetime import date, datetime, timezone
 from decimal import localcontext
 from typing import Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, field_validator, model_validator, model_serializer
 
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Identifier, account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value, digest, strict_json_loads, utc_datetime
@@ -17,6 +17,7 @@ from .exposure_repository import AccountScope
 
 
 class OptionEntryPolicyRule(EvidenceModel):
+    funding_model: Literal['GROSS_DELIVERY','ALPACA_NATIVE_MLEG'] = 'GROSS_DELIVERY'
     account: AccountScope
     policy_id: Identifier
     revision: int = Field(ge=1, le=2**53 - 1)
@@ -42,6 +43,12 @@ class OptionEntryPolicyRule(EvidenceModel):
     as_of: str
     expires_at: str
 
+    @model_serializer(mode='wrap')
+    def preserve_original_rules(self,handler):
+        result=handler(self)
+        if self.funding_model=='GROSS_DELIVERY':result.pop('funding_model',None)
+        return result
+
     @field_validator("strike_min", "strike_max", "max_abs_entry_price", "required_cash_per_group",
         "required_buying_power_per_group", "incremental_risk_cash_per_group", "assignment_cash_per_group",
         "opening_fee_fixed_cash", "opening_fee_per_contract", "closing_fee_fixed_cash", "closing_fee_per_contract")
@@ -52,6 +59,10 @@ class OptionEntryPolicyRule(EvidenceModel):
 
     @model_validator(mode="after")
     def coverage(self):
+        require(self.funding_model!='ALPACA_NATIVE_MLEG' or
+            self.account.broker=='ALPACA' and self.account.environment=='PAPER'
+            and self.structure in {'CALL_DEBIT_VERTICAL','PUT_DEBIT_VERTICAL','CALL_CREDIT_VERTICAL','PUT_CREDIT_VERTICAL','CALL_BUTTERFLY','IRON_CONDOR','IRON_BUTTERFLY'},
+            'EXPOSURE_POLICY_INVALID','Native MLeg funding is an explicitly scoped Alpaca PAPER hedged-structure policy.')
         require(self.structure in SUPPORTED_STRUCTURES, "EXPOSURE_POLICY_INVALID", "Policy needs a supported structure.")
         require(date.fromisoformat(self.expiry_from).isoformat() == self.expiry_from
                 and date.fromisoformat(self.expiry_through).isoformat() == self.expiry_through
@@ -92,6 +103,21 @@ class OptionEntryPolicyRule(EvidenceModel):
             for side in ("opening", "closing"):
                 amounts[side + "_fee_cash"] = decimal_string(decimal_value(getattr(self, side + "_fee_fixed_cash"))
                     + decimal_value(getattr(self, side + "_fee_per_contract")) * contracts)
+            if self.funding_model=='ALPACA_NATIVE_MLEG':
+                from ati_shared_sdk.common.options.economics import expiry_risk
+                legs=request.spec.legs
+                require(len({(leg.contract.underlying,leg.contract.expiry,leg.contract.multiplier) for leg in legs})==1,
+                    'EXPOSURE_ESTIMATE_UNAVAILABLE','MLeg offsets require the same underlying, expiry and multiplier.')
+                intrinsic=expiry_risk(legs,entry_signed_price='0',groups=groups,total_fee_bound_cash='0')
+                require(not intrinsic.unbounded and intrinsic.max_loss_cash is not None,
+                    'UNBOUNDED_RISK','Native MLeg funding cannot cover an unhedged payoff.')
+                price=decimal_value(request.spec.order_policy.entry_signed_limit)+decimal_value(request.spec.order_policy.max_adverse_slippage)
+                premium=max(decimal_value('0'),price*groups*legs[0].contract.multiplier)
+                fees=decimal_value(amounts['opening_fee_cash'])*request.spec.order_policy.max_attempts+decimal_value(amounts['closing_fee_cash'])
+                # Alpaca documents maintenance on worst intrinsic payoff,
+                # ignoring credit premiums. Add debit and both fee bounds.
+                funded=decimal_string(intrinsic.max_loss_cash+premium+fees)
+                amounts.update(required_cash_bound=funded,required_buying_power_bound=funded,assignment_cash_requirement='0')
         return OptionEntryPolicyEvidence(context=request.context,
             plan_hash=content_hash("OptionExecutionSpec", request.spec.model_dump(mode="json")),
             policy_id=self.policy_id, revision=self.revision, source_ref="policy_" + digest(self.model_dump(mode="json")),

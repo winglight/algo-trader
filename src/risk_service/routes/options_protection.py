@@ -10,7 +10,7 @@ from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import ExecutionTarget
 from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionTighten
 
-from .exposure import body
+from .exposure import body, limit_context
 
 
 async def authenticate(request: Request):
@@ -48,6 +48,13 @@ async def get(request: Request, session_id: str = Depends(identity),
         raise OptionDomainError("PROTECTION_REQUEST_INVALID", "A complete execution context is required.") from exc
     require(account_key(target) == execution_target, "EXECUTION_TARGET_CHANGED", "Execution target hash differs.")
     return await repository(request).get(session_id, target)
+
+
+@router.get('/{session_id}/archive')
+async def closed_archive(request: Request, session_id: str = Depends(identity),
+        target: ExecutionTarget = Depends(limit_context)):
+    require(not await request.body(),'PROTECTION_REQUEST_INVALID','Archive reads accept only the exact execution context query.')
+    return await repository(request).closed_archive(session_id,target)
 
 
 @router.post("/{session_id}/tighten")

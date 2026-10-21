@@ -57,6 +57,18 @@ async def evaluate(request: Request):
     return await entry_service(request).evaluate(await body(request, OptionEntryRequest))
 
 
+@preparation_router.post('/plan-preparations')
+async def review_preparation(request: Request):
+    from ..plan_preparation import review_preparation as review
+    return await review(entry_service(request),await body(request,OptionEntryRequest))
+
+
+@preparation_router.post('/broker-previews')
+async def broker_plan_preview(request:Request):
+    from ..broker_plan_preview import preview_plan
+    return await preview_plan(entry_service(request),await body(request,OptionEntryRequest))
+
+
 @preparation_router.post("/reservations")
 async def prepare(request: Request):
     return await entry_service(request).prepare(await body(request, OptionEntryRequest))
@@ -76,3 +88,8 @@ async def prepare_outcome(request: Request):
 @preparation_router.post("/entry-preparations/cancel")
 async def cancel_preparation(request: Request):
     return await entry_service(request).outcome(await body(request, OptionEntryRequest), cancel=True)
+
+
+@preparation_router.post('/entry-preparations/retire-expired-unsent')
+async def retire_expired_unsent(request: Request):
+    return await entry_service(request).retire_expired_unsent(await body(request,OptionEntryRequest))

@@ -82,9 +82,13 @@ class OptionGroupService:
     async def dispatch(self, command):
         require(self.runner is not None and self.guard is not None, "OPTION_DISPATCH_UNAVAILABLE", "An authenticated Runner transport is required.")
         group = command.order_group
-        await self.guard.guard(group.execution_target)
         state = await self.repository.details(group.execution_target, group.order_group_id)
         recover = state["order_group"]["status"] in {"SENDING", "SUBMISSION_UNKNOWN"}
+        # Retained-receipt recovery cannot send. It must remain available when
+        # the original connection generation has retired. A NOT_FOUND result
+        # can expire an attempt only through the existing atomic no-send proof.
+        if not recover:
+            await self.guard.guard(group.execution_target)
         require(recover or (state["order_group"]["status"] == "PENDING" and state["admission_phase"] == "PENDING"),
                 "DISPATCH_NOT_PENDING", "A canceled or terminal group cannot claim funds or start sending.")
         if not recover:

@@ -36,3 +36,11 @@ def test_unrelated_draft_or_missing_quote_never_supplies_a_confirmed_price():
     draft["price_layers"] = [dict(leg_id=leg["leg_id"], selected_source="MANUAL", effective_reference_price="99") for leg in reviewed["legs"]]
     assert all(leg["selected_source"] is None and leg["entry_reference_price"] is None
                for leg in freeze_references(plan, reviewed, draft)["legs"])
+
+
+def test_conditional_confirmation_keeps_its_pending_entry_basis():
+    plan, reviewed = inputs()
+    frozen=freeze_references(plan,reviewed,None,preparation_review_hash='b'*64)
+    assert frozen['confirmation_basis']=='CONDITIONAL_PLAN_PREPARATION'
+    assert frozen['preparation_review_hash']=='b'*64
+    assert 'preparation_review_hash' not in freeze_references(plan,reviewed,None)

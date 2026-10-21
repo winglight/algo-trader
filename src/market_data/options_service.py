@@ -24,19 +24,31 @@ class OptionMarketService:
         self.model_source = model_source
         self.read_cache = OptionReadCache()
 
+    @staticmethod
+    def _qualification_current(value):
+        now=datetime.now(timezone.utc)
+        return all(item.status == 'EXACT' and item.binding is not None
+            and 0 <= (now-utc_datetime(item.binding.qualified_at)).total_seconds() < (
+                240 if getattr(item.binding, 'adapter_id', None) == 'alpaca_paper' else 28)
+            for item in value.results)
+
     async def _native_cached(self, method, request):
         # Keys include the entire account/profile/generation, feed, contracts
         # and requested quality bounds. A hit never renews broker timestamps.
         key = (method, digest(dataclass_to_payload(request)))
         now = lambda: datetime.now(timezone.utc)
         if method == "option_capabilities":
-            ttl = 30
-            valid = lambda value: utc_datetime(value.observed_at) <= now() < utc_datetime(value.expires_at)
+            # Metadata may remain valid for 30s, but handing a nearly expired
+            # cached copy to qualification + Account collection exhausts it.
+            # Re-read the native source; never extend its original clocks.
+            ttl = 5
+            valid = lambda value: utc_datetime(value.observed_at) <= now() < utc_datetime(value.expires_at) and (now()-utc_datetime(value.observed_at)).total_seconds()<5
         elif method == "qualify_option_contracts":
-            ttl = 25
-            valid = lambda value: all(item.status == "EXACT" and item.binding is not None
-                and 0 <= (now() - utc_datetime(item.binding.qualified_at)).total_seconds() < 25
-                for item in value.results)
+            # Static Alpaca contract metadata has a native five-minute bound.
+            # Keep its original clock and leave a full minute for admission.
+            # Other adapters retain their shorter qualification window.
+            ttl = 240
+            valid = self._qualification_current
         elif method == "option_snapshot":
             ttl = min(1, request.max_age_ms / 1000)
             valid = lambda value: value.complete and bool(value.quotes) and all(
@@ -77,8 +89,13 @@ class OptionMarketService:
         await self.runner.guard_option_context(scope)
         if method == 'qualify_option_contracts':
             from ati_shared_sdk.common.broker.option_catalog_lock import option_catalog_lock
-            async with option_catalog_lock(scope.execution_target, scope.profile_id, scope.expected_generation):
-                result = await self._native_cached(method, request)
+            # Qualification starts before any quote/account admission proof.
+            # Queue behind a slow account capture rather than making every
+            # independent basket fail after the shorter execution-read wait.
+            result = self.read_cache.cached((method,digest(dataclass_to_payload(request))), valid=self._qualification_current)
+            if result is None:
+                async with option_catalog_lock(scope.execution_target, scope.profile_id, scope.expected_generation, wait_seconds=30):
+                    result = await self._native_cached(method, request)
         else:
             result = await self._native_cached(method, request)
         await self.runner.guard_option_context(scope)
@@ -115,14 +132,14 @@ class OptionMarketService:
             account=target.account_id, environment=target.environment.lower(), expected_generation=target.expected_generation)
         guard = OptionScope(**scope)
         await self.runner.guard_option_context(guard)
-        capabilities = await self._native_cached("option_capabilities", guard)
-        now = datetime.now(timezone.utc)
-        require(utc_datetime(capabilities.observed_at) <= now < utc_datetime(capabilities.expires_at),
-                "CAPABILITY_EXPIRED", "Market capabilities need refresh.")
         contracts = tuple(OptionContract(canonical_id=leg.contract.contract_id,
             key=OptionContractKey(**leg.contract.model_dump(exclude={"contract_id"})), last_trade_at=None,
             exercise_cutoff_at=None, calendar_version=None, status="UNKNOWN") for leg in query.legs)
         qualified = await self._native_cached("qualify_option_contracts", QualificationRequest(**scope, contracts=contracts))
+        capabilities = await self._native_cached("option_capabilities", guard)
+        now = datetime.now(timezone.utc)
+        require(utc_datetime(capabilities.observed_at) <= now < utc_datetime(capabilities.expires_at),
+                "CAPABILITY_EXPIRED", "Market capabilities need refresh.")
         by_id = {binding.contract_id: binding for binding in query.bindings}
         bindings = []
         for result in qualified.results:

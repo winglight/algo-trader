@@ -17,7 +17,7 @@ def test_current_writer_check_retains_enforcement_before_native_collection():
     fence = N(context=target, required=True, checked_at=utc_string(now-timedelta(milliseconds=100)), valid_until=utc_string(now+timedelta(seconds=4)))
     orders = N(context=target, checked_at=fence.checked_at, valid_until=fence.valid_until)
     account = N(observation=N(execution_target=target, as_of=utc_string(now-timedelta(seconds=1))),
-        complete=True, require_fresh=Mock())
+        complete=True, blocking_reasons=[], require_fresh=Mock())
     AccountAdmissionActivation._check(target, orders, fence, account, now, enforced_before=initial)
     account.require_fresh.assert_called_once_with(now)
     account.observation.as_of = utc_string(now-timedelta(seconds=22))

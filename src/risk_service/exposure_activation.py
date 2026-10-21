@@ -1,19 +1,21 @@
 """Activate shared admission from independent service proofs and Risk policy."""
 
 from typing import Literal
+from decimal import Decimal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, field_validator, model_validator, model_serializer
 
 from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Identifier, account_key
 from ati_shared_sdk.common.options.admission_activation import AccountAdmissionActivate, AccountAdmissionReceipt, OrdersAdmissionEvidence, RunnerAdmissionFence
 from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value, digest, strict_json_loads, utc_datetime, utc_string
-from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
 
 from .exposure_repository import AccountScope
 
 
 class AccountAdmissionPolicy(EvidenceModel):
+    paper_phase: Literal['S19_CASH_SECURED_PUT'] | None = None
     account: AccountScope
     policy_id: Identifier
     revision: int = Field(ge=1)
@@ -25,6 +27,12 @@ class AccountAdmissionPolicy(EvidenceModel):
     as_of: str
     expires_at: str
 
+    @model_serializer(mode='wrap')
+    def preserve_existing_policy(self,handler):
+        result=handler(self)
+        if self.paper_phase is None:result.pop('paper_phase',None)
+        return result
+
     @field_validator("baseline_open_risk_cash", "max_open_risk_cash", "bp_limit_cash")
     @classmethod
     def amounts(cls, value):
@@ -33,6 +41,8 @@ class AccountAdmissionPolicy(EvidenceModel):
 
     @model_validator(mode="after")
     def bounded(self):
+        require(self.paper_phase is None or self.account.environment=='PAPER',
+            'ADMISSION_POLICY_INVALID','Separate phases are restricted to PAPER.')
         require(decimal_value(self.max_open_risk_cash) >= decimal_value(self.baseline_open_risk_cash)
                 and decimal_value(self.max_open_risk_cash) > 0 and decimal_value(self.bp_limit_cash) > 0
                 and utc_datetime(self.as_of) < utc_datetime(self.expires_at),
@@ -45,10 +55,10 @@ class AccountAdmissionPolicies:
         values = strict_json_loads(raw) if raw is not None else []
         require(isinstance(values, list) and len(values) <= 1000, "ADMISSION_POLICY_INVALID", "Account policies must be a bounded list.")
         self.rules = tuple(AccountAdmissionPolicy.model_validate(value) for value in values)
-        require(len({rule.account.key for rule in self.rules}) == len(self.rules), "ADMISSION_POLICY_INVALID", "One current policy per account is required.")
+        require(len({(rule.account.key,rule.paper_phase) for rule in self.rules}) == len(self.rules), "ADMISSION_POLICY_INVALID", "One current policy per account and phase is required.")
 
-    def resolve(self, target, now):
-        rules = [rule for rule in self.rules if rule.account.key == account_key(target)]
+    def resolve(self, target, now, *, paper_phase=None):
+        rules = [rule for rule in self.rules if rule.account.key == account_key(target) and rule.paper_phase==paper_phase]
         require(len(rules) == 1 and utc_datetime(rules[0].as_of) <= now < utc_datetime(rules[0].expires_at),
                 "ADMISSION_POLICY_UNAVAILABLE", "Risk has no current activation policy for this account.")
         return rules[0]
@@ -59,6 +69,102 @@ class AccountAdmissionActivation:
         self.exposure, self.policies, self.orders, self.runner = exposure, policies, orders, runner
         exposure.admission_policies = policies
         exposure.repository.admission_policies = policies
+
+    async def check_entry_phase(self,spec):
+        from .paper_option_phase import require_entry_phase
+        repo=self.exposure.repository
+        async with repo.sessions() as session:
+            require_entry_phase(await repo._lock(session,account_key(spec.execution_target)),spec)
+
+    async def readiness(self, target):
+        from ati_shared_sdk.common.options.admission_activation import AccountAdmissionState
+        from ati_shared_sdk.common.options.models import ExecutionTarget
+        repo, scope = self.exposure.repository, self.exposure.scope(target)
+        async with repo.sessions() as session:
+            budget = await repo._lock(session,scope.key)
+        retained = (ExecutionTarget(**scope.model_dump(),profile_id=budget['profile_id'],expected_generation=budget['generation'])
+            if budget['profile_id'] and budget['generation'] > 0 else None)
+        reasons = set()
+        if retained != target:
+            reasons.add('EXECUTION_TARGET_CHANGED')
+        policy = None
+        if budget.get('admission_evidence'):
+            evidence = strict_json_loads(budget['admission_evidence'])
+            require(digest(evidence) == budget['admission_evidence_hash'],'ADMISSION_EVIDENCE_INVALID','Admission evidence changed.')
+            policy = evidence.get('policy')
+        try:
+            self.policies.resolve(target,repo.clock(),paper_phase=(policy or {}).get('paper_phase'))
+        except OptionDomainError as exc:
+            reasons.add(exc.code)
+        try:
+            repo._ready(budget,repo._now())
+        except OptionDomainError as exc:
+            reasons.add(exc.code)
+        return AccountAdmissionState(context=target,retained_context=retained,reason_codes=sorted(reasons),
+            policy_id=policy.get('policy_id') if policy else None,policy_expires_at=policy.get('expires_at') if policy else None,
+            as_of=utc_string(repo.clock()))
+
+    async def reconcile(self, request):
+        """Refresh a retained connection without renewing any trading policy.
+
+        In particular, an expired policy stays expired. Context maintenance
+        must not require a new budget or grant entry authority as a side effect.
+        """
+        from ati_shared_sdk.common.options.admission_activation import AccountContextReceipt
+        request = AccountAdmissionActivate.model_validate(request.model_dump(mode='json'))
+        target, body = request.context, request.model_dump(mode='json')
+        repo, scope = self.exposure.repository, self.exposure.scope(target)
+        previous = await repo.command_receipt(scope, request.command_id, 'RECONCILE', body)
+        if previous is not None:
+            return AccountContextReceipt.model_validate(previous)
+        async with repo.sessions() as session:
+            current = await repo._lock(session, scope.key)
+            self._reconcilable(current, target)
+        require(self.orders is not None and self.runner is not None and self.exposure.account is not None,
+            'ADMISSION_WRITERS_INCOMPLETE', 'Reconciliation requires independent Orders, Runner and Account clients.')
+        # Enforcement starts before the native Account refresh. Never submit,
+        # cancel or acquire a writer lease as part of account maintenance.
+        before = RunnerAdmissionFence.model_validate((await self.runner.admission_fence(target, enforce=True)).model_dump(mode='json'))
+        account = AccountEvidenceSnapshot.model_validate((await self.exposure.account.snapshot(target, refresh=True)).model_dump(mode='json'))
+        orders = OrdersAdmissionEvidence.model_validate((await self.orders.admission_readiness(target)).model_dump(mode='json'))
+        fence = RunnerAdmissionFence.model_validate((await self.runner.admission_fence(target, enforce=False)).model_dump(mode='json'))
+        self._check(target, orders, fence, account, repo.clock(), enforced_before=before)
+        proof = dict(account=account.model_dump(mode='json'), orders=orders.model_dump(mode='json'),
+            runner=fence.model_dump(mode='json'), runner_enforced_before=before.model_dump(mode='json'))
+        async def execute(bound):
+            self._check(target, orders, fence, account, bound.clock(), enforced_before=before)
+            async with bound.sessions() as session:
+                current = await bound._lock(session, scope.key)
+                self._reconcilable(current, target)
+                if current['generation'] != target.expected_generation:
+                    claims = await bound._row(session, """SELECT COUNT(*) AS n FROM account_exposure_claims
+                        WHERE account_key=:key AND status IN ('HELD','COMMITTED','REFLECTED')""", {'key': scope.key})
+                    require(claims['n'] == 0, 'ACCOUNT_RECOVERY_REQUIRED', 'Reconnect must reconcile existing exposure first.')
+                    await session.execute('UPDATE account_exposure_budget SET profile_id=:profile,generation=:generation WHERE account_key=:key',
+                        dict(key=scope.key,profile=target.profile_id,generation=target.expected_generation))
+                await bound.refresh_account(account)
+                budget = await bound._lock(session, scope.key)
+                receipt = AccountContextReceipt(context=target,command_id=request.command_id,request_hash=digest(body),
+                    account_checkpoint=account.checkpoint,budget_revision=budget['revision'],evidence_hash=digest(proof),
+                    reconciled_at=utc_string(bound.clock()))
+                await bound._event(session,scope.key,request.command_id,'ACCOUNT_CONTEXT_RECONCILED',
+                    dict(receipt=receipt.model_dump(mode='json'),proof=proof))
+                return receipt.model_dump(mode='json')
+        return AccountContextReceipt.model_validate(await repo.public_command(scope,request.command_id,
+            'RECONCILE',body,execute))
+
+    @staticmethod
+    def _reconcilable(current, target):
+        require(not current['options_enabled'] or current.get('admission_evidence') is not None,
+            'ACCOUNT_ADMISSION_UNAVAILABLE', 'An enabled legacy account needs independent admission before connection maintenance.')
+        require(not current['global_halt'] and not current.get('option_recovery_required', False),
+            'ACCOUNT_RECOVERY_REQUIRED', 'Context maintenance cannot clear halt or recovery.')
+        dormant = current['profile_id'] is None and current['generation'] == 0 and not current['options_enabled']
+        require((dormant or current['profile_id'] == target.profile_id) and current['generation'] <= target.expected_generation,
+            'EXECUTION_TARGET_CHANGED', 'Context maintenance cannot switch profiles or roll back a connection.')
+        if current.get('admission_evidence') is not None:
+            require(digest(strict_json_loads(current['admission_evidence'])) == current['admission_evidence_hash'],
+                'ADMISSION_EVIDENCE_INVALID', 'The retained admission proof changed.')
 
     async def activate(self, request):
         request = AccountAdmissionActivate.model_validate(request.model_dump(mode="json"))
@@ -74,7 +180,7 @@ class AccountAdmissionActivation:
         previous = await repo.command_receipt(scope, request.command_id, "ACTIVATE", body)
         if previous is not None:
             return AccountAdmissionReceipt.model_validate(previous)
-        policy = self.policies.resolve(target, repo.clock())
+        policy = self.policies.resolve(target, repo.clock(),paper_phase=request.paper_phase)
         require(self.orders is not None and self.runner is not None and self.exposure.account is not None,
                 "ADMISSION_WRITERS_INCOMPLETE", "Activation requires independent Orders, Runner and Account clients.")
         orders = OrdersAdmissionEvidence.model_validate((await self.orders.admission_readiness(target)).model_dump(mode="json"))
@@ -90,7 +196,7 @@ class AccountAdmissionActivation:
             runner=fence.model_dump(mode="json"), runner_enforced_before=enforced_before.model_dump(mode="json"), account=account.model_dump(mode="json"))
         async def execute(bound):
             self._check(target, orders, fence, account, bound.clock(), enforced_before=enforced_before)
-            require(self.policies.resolve(target, bound.clock()) == policy, "ADMISSION_POLICY_UNAVAILABLE", "Policy changed during activation.")
+            require(self.policies.resolve(target, bound.clock(),paper_phase=request.paper_phase) == policy, "ADMISSION_POLICY_UNAVAILABLE", "Policy changed during activation.")
             async with bound.sessions() as session:
                 current = await bound._lock(session, scope.key)
                 require(not current["global_halt"] and not current.get("option_recovery_required", False),
@@ -98,12 +204,28 @@ class AccountAdmissionActivation:
                 if current["options_enabled"]:
                     retained = strict_json_loads(current["admission_evidence"]) if current.get("admission_evidence") else None
                     require(retained is not None and digest(retained) == current["admission_evidence_hash"]
-                            and retained["policy"] == proof["policy"]
                             and current["profile_id"] == target.profile_id
                             and current["generation"] <= target.expected_generation,
                             "ADMISSION_POLICY_CONFLICT", "An active account cannot replace its policy or context through activation.")
+                    renewal = retained['policy'] != proof['policy']
+                    if renewal:
+                        if retained['policy'].get('paper_phase')!=policy.paper_phase:
+                            self._flat_paper_phase_change(current,retained['policy'],policy,account)
+                        else:
+                            self._flat_paper_renewal(current, retained['policy'], policy, account, bound.clock())
+                        claims = await bound._row(session, """SELECT COUNT(*) AS n FROM account_exposure_claims
+                            WHERE account_key=:key AND status IN ('HELD','COMMITTED','REFLECTED')""", {'key':scope.key})
+                        require(claims['n']==0,'ACCOUNT_RECOVERY_REQUIRED','Policy renewal cannot replace active exposure claims.')
+                        evidence_hash=digest(proof)
+                        await session.execute("""UPDATE account_exposure_budget SET generation=:generation,
+                            max_open_risk_cash=:maximum,bp_limit_cash=:bp,admission_evidence=:proof,
+                            admission_evidence_hash=:hash WHERE account_key=:key""",
+                            dict(key=scope.key,generation=target.expected_generation,maximum=policy.max_open_risk_cash,
+                                bp=policy.bp_limit_cash,proof=canonical_bytes(proof).decode(),hash=evidence_hash))
                     evidence_hash = current["admission_evidence_hash"]
-                    if current["generation"] != target.expected_generation:
+                    if renewal:
+                        evidence_hash=digest(proof)
+                    elif current["generation"] != target.expected_generation:
                         claims = await bound._row(session, """SELECT COUNT(*) AS n FROM account_exposure_claims
                             WHERE account_key=:key AND status IN ('HELD','COMMITTED','REFLECTED')""", {"key": scope.key})
                         require(claims["n"] == 0, "ACCOUNT_RECOVERY_REQUIRED", "Reconnect must reconcile existing exposure first.")
@@ -137,6 +259,35 @@ class AccountAdmissionActivation:
         return AccountAdmissionReceipt.model_validate(await repo.public_command(scope, request.command_id, "ACTIVATE", body, execute))
 
     @staticmethod
+    def _flat_paper_phase_change(current,old,policy,account):
+        observation=account.observation
+        stocks=observation.stock_inventory
+        require(observation.execution_target.environment=='PAPER' and policy.account.environment=='PAPER'
+            and old['account']==policy.account.model_dump(mode='json')
+            and old.get('cash_estimator_certification')==policy.cash_estimator_certification
+            and old.get('paper_phase')!=policy.paper_phase
+            and decimal_value(policy.baseline_open_risk_cash)==Decimal(str(current['open_risk_cash']))==0
+            and not observation.positions and not observation.unresolved_positions and not observation.open_order_refs
+            and stocks is not None and stocks.complete and not stocks.positions,
+            'ADMISSION_POLICY_CONFLICT','A configured PAPER phase change needs independent flatness and the same account. Active claims are never replaced.')
+
+    @staticmethod
+    def _flat_paper_renewal(current, old, policy, account, now):
+        """A new configured daily policy can only narrow a flat PAPER account."""
+        observation=account.observation
+        stocks=observation.stock_inventory
+        require(observation.execution_target.environment=='PAPER'
+            and utc_datetime(old['expires_at'])<=now
+            and old['account']==policy.account.model_dump(mode='json')
+            and old.get('cash_estimator_certification')==policy.cash_estimator_certification
+            and decimal_value(policy.baseline_open_risk_cash)==Decimal(str(current['open_risk_cash']))==0
+            and decimal_value(policy.max_open_risk_cash)<=Decimal(str(current['max_open_risk_cash']))
+            and decimal_value(policy.bp_limit_cash)<=Decimal(str(current['bp_limit_cash']))
+            and not observation.positions and not observation.unresolved_positions and not observation.open_order_refs
+            and stocks is not None and stocks.complete and not stocks.positions,
+            'ADMISSION_POLICY_CONFLICT','Renewal requires an expired policy, independently flat PAPER account and non-increasing risk limits.')
+
+    @staticmethod
     def _check(target, orders, fence, account, now, *, enforced_before=None):
         enforced_before = enforced_before or fence
         require(orders.context == fence.context == account.observation.execution_target == target and fence.required,
@@ -148,5 +299,7 @@ class AccountAdmissionActivation:
         require(enforced_before.context == target and enforced_before.required
                 and utc_datetime(enforced_before.checked_at) <= utc_datetime(fence.checked_at),
                 "EXECUTION_TARGET_CHANGED", "Initial writer enforcement differs from the current account.")
-        require(account.complete and utc_datetime(account.observation.as_of) >= utc_datetime(enforced_before.checked_at),
-                "ACCOUNT_RECONCILIATION_REQUIRED", "Activation requires complete Account evidence collected after Runner enforcement.")
+        require(account.complete, 'ACCOUNT_RECONCILIATION_REQUIRED',
+                'Account evidence is incomplete: '+', '.join(account.blocking_reasons))
+        require(utc_datetime(account.observation.as_of) >= utc_datetime(enforced_before.checked_at),
+                "ACCOUNT_RECONCILIATION_REQUIRED", "Account evidence must be collected after Runner enforcement.")

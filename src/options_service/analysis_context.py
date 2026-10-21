@@ -36,8 +36,10 @@ async def resolve_legs(service, legs, target):
 
 async def execution_bindings(service, legs, target):
     from .preferences import single_contract_tick
-    capabilities = await service.proposals.market.capabilities(target)
     found = await resolve_legs(service, legs, target)
+    # Native qualification can outlast the short capability TTL. Read the
+    # adapter metadata after it finishes, retaining the original source clock.
+    capabilities = await service.proposals.market.capabilities(target)
     async with service.repository.sessions() as session:
         now = await service.repository.now(session)
     require(utc_datetime(capabilities.observed_at) <= now < utc_datetime(capabilities.expires_at),
