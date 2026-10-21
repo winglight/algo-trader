@@ -492,11 +492,13 @@ def create_app(
 
         app.state.order_service = service
         from src.orders.performance_service import (
-            active_account_scope_provider, active_adapter_provider, active_manifest_provider,
+            persisted_account_scope_provider, active_adapter_provider, active_manifest_provider,
         )
         repository_obj.performance_adapter_provider = active_adapter_provider(resources.redis_manager)
         repository_obj.performance_manifest_provider = active_manifest_provider(resources.ib_client_factory)
-        repository_obj.performance_account_scope_provider = active_account_scope_provider(resources.ib_client_factory)
+        repository_obj.performance_account_scope_provider = persisted_account_scope_provider(
+            resources.ib_client_factory, internal_token=str(env_map.get("BROKER_RUNNER_ADMIN_TOKEN") or ""),
+        )
         app.state.order_repository = repository_obj
         app.state.trade_log_repository = trade_log_repository
         app.state.resources = resources

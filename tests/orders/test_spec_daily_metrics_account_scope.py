@@ -260,9 +260,15 @@ def test_application_lifespan_installs_verified_provider_for_card_route(monkeypa
             return summary()
         async def close(self):
             pass
+    async def persisted_scope(self, *, internal_token):
+        assert internal_token == "test-admin"
+        return {"schemaVersion": "performance-account-scope.v1", "adapterId": "ib",
+                "profileId": "paper-connection", "brokerAccountId": "logical-current",
+                "profileRevision": 1, "account": "CURRENT_TEST_ACCOUNT"}
+    Broker.get_performance_account_scope = persisted_scope
     monkeypatch.setattr(application, "OrderExecutionService", Service)
     monkeypatch.setattr(application, "load_orders_example_defaults", lambda: {})
-    monkeypatch.setattr(application.os, "environ", {})
+    monkeypatch.setattr(application.os, "environ", {"BROKER_RUNNER_ADMIN_TOKEN": "test-admin"})
     monkeypatch.setattr(application, "build_audit_reporter_from_env", lambda *a, **kw: None)
     app = application.create_app(
         settings=OrdersServiceSettings(service_registry_enabled=False),
