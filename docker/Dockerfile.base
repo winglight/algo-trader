@@ -13,14 +13,17 @@ RUN apt-get update && apt-get install -y \
 
 # Copy and install Python dependencies
 COPY requirements.txt ./
+COPY requirements-options.lock /tmp/requirements-options.lock
 ARG TARGETARCH
 RUN --mount=type=cache,id=ati-pip-${TARGETARCH},target=/root/.cache/pip,sharing=locked \
-    pip install --timeout 300 -r requirements.txt
+    python -c "from pathlib import Path; import re; Path('/tmp/options-runtime-constraints.txt').write_text('\\n'.join(re.findall(r'^[A-Za-z0-9_.-]+==[^ \\n\\\\]+', Path('/tmp/requirements-options.lock').read_text(), re.M)))" \
+    && pip install --timeout 300 --constraint /tmp/options-runtime-constraints.txt \
+        -r requirements.txt setuptools wheel
 
 # Broker protocol is a standalone package shared by core and adapter images.
 COPY packages/broker-sdk /tmp/algo-trader-broker-sdk
 RUN --mount=type=cache,id=ati-pip-${TARGETARCH},target=/root/.cache/pip,sharing=locked \
-    pip install /tmp/algo-trader-broker-sdk \
+    pip install --no-build-isolation --constraint /tmp/options-runtime-constraints.txt /tmp/algo-trader-broker-sdk \
     && rm -rf /tmp/algo-trader-broker-sdk
 
 # This base image will be extended by specific service images
