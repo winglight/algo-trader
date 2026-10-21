@@ -25,7 +25,6 @@ from src.broker_runner.performance_scope import (
         ("account", "ACCOUNT_NOT_FOUND"),
         ("account-profile", "ACCOUNT_PROFILE_MISMATCH"),
         ("account-id", "ACCOUNT_IDENTITY_MISMATCH"),
-        ("unverified", "ACCOUNT_NOT_VERIFIED"),
         ("deleted", "ACCOUNT_DELETED"),
         ("missing-cipher", "CIPHERTEXT_MISSING"),
         ("cipher", "CIPHERTEXT_INVALID"),
@@ -95,8 +94,6 @@ def test_exact_reason_and_no_sensitive_values(case, reason, profile_enabled):
         account["profile_id"] = "foreign-private"
     if case == "account-id":
         account["id"] = "foreign-private"
-    if case == "unverified":
-        account["status"] = "unverified"
     if case == "deleted":
         account["deleted_at"] = "deleted"
     if case == "missing-cipher":
@@ -117,13 +114,13 @@ def test_exact_reason_and_no_sensitive_values(case, reason, profile_enabled):
         )
     error = raised.value
     assert error.detail["reason"] == reason
-    assert error.status_code == (503 if case == "database" else 409)
+    assert error.status_code == (409 if case in {"revision-race", "binding-race"} else 503)
     assert set(error.detail) == {"code", "reason", "message"}
     assert "PRIVATE" not in str(error.detail) and "private" not in str(error.detail)
     assert account.get("broker_account_ref_hash", "not-a-hash") not in str(error.detail)
 
 
 def test_unknown_reason_never_crosses_boundary():
-    assert account_scope_detail("ACCOUNT_SCOPE_UNVERIFIED", "PRIVATE-ACCOUNT") == {
-        "code": "ACCOUNT_SCOPE_UNVERIFIED"
+    assert account_scope_detail("ACCOUNT_SCOPE_UNAVAILABLE", "PRIVATE-ACCOUNT") == {
+        "code": "ACCOUNT_SCOPE_UNAVAILABLE"
     }

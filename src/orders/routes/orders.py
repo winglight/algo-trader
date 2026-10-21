@@ -27,7 +27,7 @@ from ati_shared_sdk.common.strategy_performance import StrategyPerformanceQuery
 from src.orders.strategy_performance import OrdersStrategyPerformanceRepository
 from src.orders.repository import OrderRepository
 from src.orders.account_identity import (
-    ACCOUNT_IDENTITY_READ_TIMEOUT_SECONDS, verified_account_from_summary,
+    ACCOUNT_IDENTITY_READ_TIMEOUT_SECONDS, account_from_summary,
 )
 from src.orders.order_performance import enrich_order_payloads
 from src.orders.service import (
@@ -884,14 +884,14 @@ async def _spec_exit_admission_capability(repository: OrderRepository) -> dict[s
     return {"supported": True, "version": "v1"}
 
 
-async def _verified_account_history_scope(
+async def _account_history_scope(
     request: Request,
     *,
     adapter_id: str | None,
     broker_account_id: str | None,
     account_fingerprint: str | None,
 ) -> tuple[str, dict[str, str]]:
-    """Resolve an exact account only from the Broker Runner's verified binding.
+    """Resolve an exact account only from the Broker Runner's binding.
 
     The actual account stays inside this service. The public request and receipt
     carry its SHA256 fingerprint, never the account or the broker's HMAC key.
@@ -904,7 +904,7 @@ async def _verified_account_history_scope(
 
     factory = getattr(request.app.state, "ib_client_factory", None)
     if not callable(factory):
-        raise HTTPException(503, detail="account history scope verification unavailable")
+        raise HTTPException(503, detail="account history scope unavailable")
 
     async def read_summary():
         client = factory()
@@ -918,15 +918,15 @@ async def _verified_account_history_scope(
         rows = await asyncio.wait_for(read_summary(), timeout=_ACCOUNT_HISTORY_SCOPE_TIMEOUT_SECONDS)
     except Exception:
         # Broker errors may contain account data. Do not expose or log them.
-        raise HTTPException(503, detail="account history scope verification unavailable") from None
+        raise HTTPException(503, detail="account history scope unavailable") from None
 
     try:
-        account = verified_account_from_summary(
+        account = account_from_summary(
             rows, adapter_id=adapter, broker_account_id=logical_id,
             account_fingerprint=fingerprint,
         )
     except (TypeError, ValueError):
-        raise HTTPException(409, detail="account history scope is not verified") from None
+        raise HTTPException(409, detail="account history scope does not match the selected account") from None
     return account, {
         "schemaVersion": "account-order-history.v1",
         "adapter_id": adapter,
@@ -943,8 +943,8 @@ async def list_orders(
     symbol: str | None = Query(None, description="Filter by symbol"),
     adapter_id: str | None = Query(None, description="Filter by broker adapter"),
     account: str | None = Query(None, description="Filter by exact financial account"),
-    broker_account_id: str | None = Query(None, description="Verified logical account id; requires account_fingerprint and adapter_id"),
-    account_fingerprint: str | None = Query(None, description="SHA256 of the verified actual account; requires broker_account_id and adapter_id"),
+    broker_account_id: str | None = Query(None, description="Selected logical account id; requires account_fingerprint and adapter_id"),
+    account_fingerprint: str | None = Query(None, description="SHA256 of the selected actual account; requires broker_account_id and adapter_id"),
     decision_trace_id: str | None = Query(None, description="Filter by decision trace id"),
     sim_run_id: str | None = Query(None, description="Filter by simulation run id"),
     exec_plan_id: str | None = Query(None, description="Filter by execution plan id"),
@@ -989,7 +989,7 @@ async def list_orders(
     statuses = _combine_status_filters(request, list(status))
     account_scope = None
     if broker_account_id is not None or account_fingerprint is not None:
-        account, account_scope = await _verified_account_history_scope(
+        account, account_scope = await _account_history_scope(
             request, adapter_id=adapter_id, broker_account_id=broker_account_id,
             account_fingerprint=account_fingerprint,
         )
@@ -1003,7 +1003,7 @@ async def list_orders(
         symbol=symbol,
         adapter_id=adapter_id,
         account=account,
-        verified_account_scope=account_scope is not None,
+        exact_account_scope=account_scope is not None,
         statuses=statuses or None,
         strategy=strategy,
         decision_trace_id=decision_trace_id,
@@ -1145,7 +1145,7 @@ async def get_order(order_id: int, request: Request) -> dict[str, Any]:
             if not active_adapter_id:
                 raise ValueError("active adapter unavailable")
         except Exception:
-            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="order scope verification unavailable") from None
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="order scope unavailable") from None
         if (record.adapter_id != active_adapter_id
                 or not OrderExecutionService.spec_exit_record_matches_scope(record, scope)):
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"order {order_id} not found")

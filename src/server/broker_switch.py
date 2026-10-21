@@ -146,8 +146,6 @@ class HttpBrokerSwitchControl:
         watchdog_url: str,
         service_urls: Mapping[str, str],
         timeout: float = 10.0,
-        target_probe_timeout: float = 8.0,
-        crypto_target_probe_timeout: float = 45.0,
         redis_manager=None,
         signals=None,
     ) -> None:
@@ -159,15 +157,6 @@ class HttpBrokerSwitchControl:
             from ati_shared_sdk.common.change_signals import ChangeSignals
             signals = ChangeSignals(redis_manager)
         self.signals = signals
-        # Target connection probes must fail fast even when ordinary service
-        # calls are configured with a longer timeout. In particular, an
-        # offline IB Gateway otherwise leaves its adapter retry loop running.
-        self.target_probe_timeout = max(float(target_probe_timeout), 1.0)
-        # Retained constructor alias for existing callers; native profile
-        # metadata now declares each target's actual read-only probe budget.
-        self.crypto_target_probe_timeout = max(
-            float(crypto_target_probe_timeout), self.target_probe_timeout
-        )
 
     async def _get(self, url: str, **kwargs: Any) -> Any:
         async with httpx.AsyncClient(timeout=self.timeout) as client:
@@ -239,40 +228,6 @@ class HttpBrokerSwitchControl:
 
     async def flatten_provider(self) -> dict[str, Any]:
         return await self._post_json("/broker/provider/flatten", {"confirm": True})
-
-    async def validate_target(self, target: str) -> dict[str, Any]:
-        timeout = self.target_probe_timeout
-        try:
-            profiles = await asyncio.wait_for(self.profiles(), timeout=self.target_probe_timeout)
-            target_state = _profile_state(profiles, target) or {}
-            declared = target_state.get("validation_timeout_seconds")
-            if isinstance(declared, (int,float)) and not isinstance(declared,bool):
-                timeout = min(90.0,max(1.0,float(declared)))
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                response = await client.post(
-                    f"{self.broker_runner_url}/broker/profiles/{quote(target, safe='')}/validate"
-                )
-        except (httpx.TimeoutException, TimeoutError):
-            return {
-                "valid": False,
-                "error": {
-                    "code": "broker_switch_target_probe_timeout",
-                    "message": f"Target broker read-only probe exceeded {timeout:g} seconds",
-                },
-            }
-        except httpx.HTTPError as exc:
-            return {
-                "valid": False,
-                "error": {
-                    "code": "broker_switch_target_probe_unavailable",
-                    "message": str(exc)
-                    or "Target broker read-only probe is unavailable",
-                },
-            }
-        if response.status_code >= 400:
-            detail = response.json().get("detail") if response.content else None
-            return {"valid": False, "error": detail or "target probe failed"}
-        return dict(response.json())
 
     async def validate_execution_mode(
         self,
@@ -1166,19 +1121,6 @@ def _profile_blockers(state: Mapping[str, Any] | None, target: str) -> list[Brok
     if not state.get("configured"):
         return [_blocker("broker_switch_target_not_configured", "profile", f"Target adapter {target} is not configured")]
     return []
-
-
-def _target_probe_blockers(probe: Mapping[str, Any]) -> list[BrokerSwitchBlocker]:
-    # Connectivity/credential failures are diagnostics, not selection gates.
-    # We only retain a provider-side open-order safety gate when the read-only
-    # probe was able to return authoritative data.
-    if not probe.get("valid"):
-        return []
-    connection = probe.get("connection")
-    if not isinstance(connection, Mapping) or not bool(connection.get("connected")):
-        return []
-    blockers = _order_blockers(probe.get("open_orders") or [], source="target-broker")
-    return blockers
 
 
 def _order_blockers(items: Any, *, source: str) -> list[BrokerSwitchBlocker]:

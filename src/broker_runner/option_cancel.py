@@ -82,7 +82,7 @@ class GuardedOptionCancel:
         native = OptionCancelRequest(**dataclass_to_payload(scope), command_id=command.request.command_id,
             parent_order_ref=command.parent_order_ref, authorization_ref=command.command_hash,
             valid_until=utc_string(datetime.now(timezone.utc) + timedelta(seconds=30)))
-        active, _ = await dispatch.context.verified_account(scope)
+        active, _ = await dispatch.context.current_account(scope)
         native_options = {}
         if getattr(active, "option_native_cancel_preparation_version", None) == 1:
             async def retain_native(payload):

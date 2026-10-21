@@ -1,4 +1,4 @@
-"""Verified, read-only Broker Runner identity checks shared by Orders callers."""
+"""Read-only Broker Runner identity checks shared by Orders callers."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import Any, Mapping, Sequence
 ACCOUNT_IDENTITY_READ_TIMEOUT_SECONDS = 2.0
 
 
-def verified_account_from_summary(
+def account_from_summary(
     rows: Sequence[Any],
     *,
     adapter_id: str,
@@ -24,7 +24,7 @@ def verified_account_from_summary(
         or not logical
         or re.fullmatch(r"[0-9a-f]{64}", account_fingerprint or "") is None
     ):
-        raise ValueError("account identity not verified")
+        raise ValueError("account identity unavailable or inconsistent")
 
     def field(row: Any, name: str, *, strip: bool = True) -> str:
         value = row.get(name) if isinstance(row, Mapping) else getattr(row, name, None)
@@ -35,14 +35,14 @@ def verified_account_from_summary(
     # SQL TRIM supports ordinary spaces. Refuse other edge whitespace instead
     # of certifying an empty history after a differing Python normalization.
     if any(account.strip(" ") != account.strip() for account in raw_accounts):
-        raise ValueError("account identity not verified")
+        raise ValueError("account identity unavailable or inconsistent")
     accounts = {account.strip(" ") for account in raw_accounts}
     if len(accounts) != 1 or "" in accounts:
-        raise ValueError("account identity not verified")
+        raise ValueError("account identity unavailable or inconsistent")
     account = next(iter(accounts))
     tags = {
         tag: {
-            field(row, "value", strip=tag != "BrokerAccountIdentityVerified")
+            field(row, "value")
             for row in rows
             if field(row, "tag") == tag
         }
@@ -50,7 +50,6 @@ def verified_account_from_summary(
             "BrokerAdapterId",
             "BrokerProfileId",
             "BrokerAccountId",
-            "BrokerAccountIdentityVerified",
         )
     }
     if (
@@ -61,8 +60,7 @@ def verified_account_from_summary(
         or len(tags["BrokerProfileId"]) != 1
         or "" in tags["BrokerProfileId"]
         or tags["BrokerAccountId"] != {logical}
-        or tags["BrokerAccountIdentityVerified"] != {"true"}
         or hashlib.sha256(account.encode("utf-8")).hexdigest() != account_fingerprint
     ):
-        raise ValueError("account identity not verified")
+        raise ValueError("account identity unavailable or inconsistent")
     return account

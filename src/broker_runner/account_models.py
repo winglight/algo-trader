@@ -25,7 +25,6 @@ class ReleaseTier(StrEnum):
 
 class ProfileLifecycle(StrEnum):
     DRAFT = "draft"
-    VALIDATING = "validating"
     READY = "ready"
     DEGRADED = "degraded"
     DISABLED = "disabled"
@@ -108,8 +107,8 @@ class BrokerProfile:
     @property
     def configured(self) -> bool:
         # ``configuration_status`` predates the separation between local
-        # configuration and a remote connectivity probe.  An unverified
-        # profile is still configured; only a locally invalid profile is not.
+        # configuration and remote connectivity. Only a locally invalid
+        # configuration is unavailable for selection.
         return self.configuration_status != "invalid"
 
     def to_view(self, *, active: bool = False, secrets_configured: bool = False) -> dict[str, Any]:

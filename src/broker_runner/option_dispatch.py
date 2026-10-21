@@ -123,7 +123,7 @@ class GuardedOptionDispatch:
         group = command.order_group
         scope = RunnerOptionContext.scope(group.execution_target)
         approval = await self.orders.authorize_option(command)
-        active, verified = await self.context.verified_account(scope)
+        active, verified = await self.context.current_account(scope)
         active.bind_option_account(verified)
         caps = await self.context.capability_read(scope) if isinstance(self.context, RunnerOptionContext) else await active.option_capabilities(scope)
         now = datetime.now(timezone.utc)

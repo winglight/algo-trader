@@ -31,7 +31,6 @@ def scenario():
     redis = Redis()
     scope, identity = build_account_risk_scope(
         adapter_id=ADAPTER, account=ACCOUNT, broker_account_id=LOGICAL,
-        source_binding_verified=True,
     )
     redis.values = {
         f"risk:global:adapter_scope:{ADAPTER}": scope,
@@ -43,7 +42,7 @@ def scenario():
     service = OrderExecutionService(
         repository=SimpleNamespace(), settings=OrdersServiceSettings(), redis_manager=manager,
     )
-    service._broker_manifest_cache = {"adapter_id": ADAPTER, "environment": "PAPER"}
+    service._broker_manifest_cache = {"adapter_id": ADAPTER, "environment": "PAPER", "capabilities": {"requires_explicit_asset_class": False, "asset_classes": ["STK"], "order_types": ["MKT"], "time_in_force": ["DAY"]}}
     broker = SimpleNamespace(get_account_summary=AsyncMock(side_effect=AssertionError(
         "Admission must not request a new Broker identity proof")), close=AsyncMock())
     service._ib_client = broker
@@ -149,7 +148,6 @@ def test_old_logical_scope_halt_is_not_inherited_by_new_actual_account():
     redis.values[f"risk:global:halt:daily_active:account:{LOGICAL}"] = "1"
     old_scope, _ = build_account_risk_scope(
         adapter_id=ADAPTER, account="SYNTHETIC_PREVIOUS_ACCOUNT", broker_account_id=LOGICAL,
-        source_binding_verified=True,
     )
     redis.values[f"risk:global:halt:daily_active:{old_scope}"] = "1"
     before = dict(redis.values)

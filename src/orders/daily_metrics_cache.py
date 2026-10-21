@@ -37,31 +37,29 @@ def binding_version_provider(repository, selection_provider):
     async def read():
         selected = await selection_provider()
         if not selected:
-            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED", "ACTIVE_PROFILE_MISSING")
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "ACTIVE_PROFILE_MISSING")
         row = await repository.fetch_one(
             "SELECT p.profile_id, p.adapter_type, p.current_broker_account_id, p.revision, "
-            "a.id AS account_id, a.status AS account_status, a.deleted_at AS account_deleted_at "
+            "a.id AS account_id, a.deleted_at AS account_deleted_at "
             "FROM broker_adapter_profiles p LEFT JOIN broker_accounts a "
             "ON a.id = p.current_broker_account_id AND a.profile_id = p.id "
             "WHERE p.profile_id = ? AND p.deleted_at IS NULL",
             (selected,),
         )
         if not row:
-            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED", "PROFILE_NOT_FOUND")
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "PROFILE_NOT_FOUND")
         if not row.get("current_broker_account_id"):
-            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED", "ACCOUNT_UNBOUND")
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "ACCOUNT_UNBOUND")
         if not row.get("account_id"):
-            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED", "ACCOUNT_NOT_FOUND")
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "ACCOUNT_NOT_FOUND")
         if row.get("account_deleted_at") is not None:
-            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED", "ACCOUNT_DELETED")
-        if row.get("account_status") != "verified":
-            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED", "ACCOUNT_NOT_VERIFIED")
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "ACCOUNT_DELETED")
         revision = row.get("revision")
         if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
-            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED", "PROFILE_REVISION_INVALID")
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "PROFILE_REVISION_INVALID")
         values = [row.get(k) for k in ("profile_id", "adapter_type", "current_broker_account_id")]
         if any(not isinstance(v, str) or not v or v != v.strip() for v in values):
-            raise PerformanceScopeError("ACCOUNT_SCOPE_UNVERIFIED")
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE")
         if values[0] != selected or selected != await selection_provider():
             raise PerformanceScopeError("ACCOUNT_SCOPE_CHANGED", "ACTIVE_PROFILE_CHANGED")
         return BindingVersion(*values, revision)

@@ -91,11 +91,9 @@ class GlobalRiskCache:
         adapter_id: str,
         account: str,
         broker_account_id: str | None = None,
-        broker_account_identity_verified: bool = False,
     ) -> str:
         scope, metadata = build_account_risk_scope(
             adapter_id=adapter_id, account=account, broker_account_id=broker_account_id,
-            source_binding_verified=broker_account_identity_verified,
         )
         normalized_adapter = metadata["adapter_id"]
         normalized_broker_account_id = metadata["broker_account_id"]
@@ -436,7 +434,7 @@ class GlobalRiskCache:
     ) -> dict[str, Any]:
         scope = await self.active_scope()
         if not scope or await self.scope_identity() is None:
-            raise ValueError("account risk identity is not verified")
+            raise ValueError("account risk identity is unavailable")
         client = await self._client()
         ledger_key = f"{_KEY_DAILY_EQUITY_LEDGER}:{scope}:{date_key}"
         raw = await client.get(ledger_key)
@@ -1032,12 +1030,11 @@ class GlobalRiskRuntime:
         broker_account_id = self._field_text(
             payload, fields, "broker_account_id", "BrokerAccountId"
         )
-        if broker_account_id and self._broker_binding_verified(payload, fields):
+        if broker_account_id:
             await self._cache.bind_scope(
                 adapter_id=adapter_id,
                 account=account,
                 broker_account_id=broker_account_id,
-                broker_account_identity_verified=True,
             )
         else:
             await self._cache.bind_scope(adapter_id=adapter_id, account=account)
@@ -1086,13 +1083,6 @@ class GlobalRiskRuntime:
         await self._cache.set_day_peak_equity(peak)
         await self._cache.set_drawdown_ratio(ratio)
         await self._evaluate_daily_halt()
-
-    @staticmethod
-    def _broker_binding_verified(payload: Mapping[str, Any], fields: Mapping[str, Any]) -> bool:
-        if payload.get("broker_account_identity_verified") is True:
-            return True
-        raw = fields.get("BrokerAccountIdentityVerified")
-        return (raw.get("value") if isinstance(raw, Mapping) else raw) == "true"
 
     @staticmethod
     def _field_text(
@@ -1177,14 +1167,11 @@ class GlobalRiskRuntime:
                     continue
                 self._account_identity = (adapter_id, account)
                 broker_account_id = str(payload.get("broker_account_id") or "").strip()
-                if payload.get("broker_account_identity_verified") is not True:
-                    broker_account_id = ""
                 if broker_account_id:
                     await self._cache.bind_scope(
                         adapter_id=adapter_id,
                         account=account,
                         broker_account_id=broker_account_id,
-                        broker_account_identity_verified=True,
                     )
                 else:
                     await self._cache.bind_scope(adapter_id=adapter_id, account=account)

@@ -235,7 +235,7 @@ async def test_generic_profile_service_accepts_reviewed_third_provider_in_user_s
     service = BrokerAccountProfileService(repository, BrokerCredentialCipher(b'k'*32))
     created = await service.create_profile(dict(profile_id='custom_account', adapter_type='provider_v3',
         environment=environment, config={'data_feed':'current'}, secrets={'api_key':'fixture-key','secret':'fixture-secret'}),
-        actor='admin', validate=False)
+        actor='admin')
     assert created['environment'] == environment and created['configured'] is True
     profile = repository.profiles['custom_account']
     encrypted = repository.secrets[profile.id]
@@ -256,7 +256,6 @@ async def test_create_separates_secrets_and_rejects_install_injection() -> None:
                 "secrets": {"api_key": "a", "secret": "b"},
             },
             actor="admin",
-            validate=False,
         )
     assert error.value.code == "BROKER_PROFILE_CONFIG_INVALID"
 
@@ -269,7 +268,6 @@ async def test_create_separates_secrets_and_rejects_install_injection() -> None:
             "secrets": {"api_key": "a", "secret": "b"},
         },
         actor="admin",
-        validate=False,
     )
     assert created["credentials"] == {"configured": True}
     assert created["configured"] is True
@@ -296,7 +294,6 @@ async def test_required_credentials_reject_empty_values() -> None:
                 "secrets": {"api_key": "", "secret": "b"},
             },
             actor="admin",
-            validate=False,
         )
 
     assert error.value.code == "BROKER_PROFILE_SECRET_INVALID"
@@ -315,7 +312,6 @@ async def test_stale_update_cannot_replace_profile_credentials() -> None:
             "secrets": {"api_key": "original", "secret": "original-secret"},
         },
         actor="admin",
-        validate=False,
     )
 
     with pytest.raises(BrokerAccountManagementError) as error:
@@ -420,88 +416,62 @@ async def test_ib_flex_configuration_http_to_encrypted_reader(monkeypatch) -> No
 
 
 @pytest.mark.asyncio
-async def test_successful_profile_validation_is_read_only() -> None:
+async def test_account_creation_never_probes_or_requires_verification() -> None:
     repository = _Repository(_catalog())
-    service = BrokerAccountProfileService(
-        repository,
-        BrokerCredentialCipher(b"k" * 32),
-        adapter_factory=_ProbeFactory(
-            _snapshot("2026-09-20T01:00:00+00:00", "1000", 1)
-        ),
-    )
-    created = await service.create_profile(
-        {
-            "profile_id": "alpaca_main",
-            "adapter_type": "alpaca_paper",
-            "config": {"data_feed": "iex"},
-            "secrets": {"api_key": "a", "secret": "b"},
-        },
-        actor="admin",
-        validate=False,
-    )
-    before = repository.profiles["alpaca_main"]
-
-    result = await service.validate_profile("alpaca_main")
-
-    assert result["valid"] is True
-    assert result["revision"] == created["revision"]
-    assert repository.profiles["alpaca_main"] == before
+    factory = _ProbeFactory(_ProbeError("offline"))
+    from unittest.mock import AsyncMock
+    factory.probe = AsyncMock(side_effect=AssertionError("No account verification"))
+    service = BrokerAccountProfileService(repository, BrokerCredentialCipher(b"k" * 32),
+                                          adapter_factory=factory)
+    result = await service.create_profile({
+        "profile_id": "alpaca_main", "adapter_type": "alpaca_paper",
+        "config": {"data_feed": "iex"}, "secrets": {"api_key": "a", "secret": "b"},
+    }, actor="admin")
+    assert result["configured"] is True
+    assert result["lifecycle_status"] == "ready"
+    factory.probe.assert_not_awaited()
+    assert not hasattr(service, "validate_profile")
 
 
 @pytest.mark.asyncio
-async def test_failed_profile_validation_is_read_only() -> None:
+async def test_first_connected_account_is_registered_without_a_verification_step():
     repository = _Repository(_catalog())
-    service = BrokerAccountProfileService(
-        repository,
-        BrokerCredentialCipher(b"k" * 32),
-        adapter_factory=_ProbeFactory(_ProbeError("rejected")),
-    )
-    await service.create_profile(
-        {
-            "profile_id": "alpaca_main",
-            "adapter_type": "alpaca_paper",
-            "config": {"data_feed": "iex"},
-            "secrets": {"api_key": "a", "secret": "b"},
-        },
-        actor="admin",
-        validate=False,
-    )
-    before = repository.profiles["alpaca_main"]
-
-    with pytest.raises(BrokerAccountManagementError) as error:
-        await service.validate_profile("alpaca_main")
-
-    assert error.value.code == "broker_credentials_rejected"
-    assert repository.profiles["alpaca_main"] == before
+    service = BrokerAccountProfileService(repository, BrokerCredentialCipher(b"k" * 32))
+    await service.create_profile({
+        "profile_id": "alpaca_main", "adapter_type": "alpaca_paper",
+        "config": {"data_feed": "iex"}, "secrets": {"api_key": "a", "secret": "b"},
+    }, actor="admin")
+    from unittest.mock import AsyncMock
+    async def bind(**kwargs):
+        repository.profiles["alpaca_main"] = replace(
+            repository.profiles["alpaca_main"], current_broker_account_id=kwargs["account_id"],
+            revision=2)
+        return True
+    repository.bind_broker_account = AsyncMock(side_effect=bind)
+    rows = [AccountSummaryItem(account="TEST-A", tag="NetLiquidation", value="100", currency="USD")]
+    account_id = await service.ensure_account_binding("alpaca_main", rows)
+    assert account_id
+    assert await service.ensure_account_binding("alpaca_main", rows) == account_id
+    # A later different account cannot replace the selected identity implicitly.
+    assert await service.ensure_account_binding("alpaca_main", [
+        AccountSummaryItem(account="OTHER", tag="NetLiquidation", value="20", currency="USD")]) == account_id
+    repository.bind_broker_account.assert_awaited_once()
+    kwargs = repository.bind_broker_account.await_args.kwargs
+    assert service.cipher.decrypt_account_ref("alpaca_main", kwargs["encrypted_ref"]) == "TEST-A"
+    assert kwargs["updated_by"] == "runtime-account-discovery"
 
 
 @pytest.mark.asyncio
-async def test_failed_connection_does_not_make_configured_profile_unavailable() -> None:
+@pytest.mark.parametrize("accounts", [[], [""], ["TEST-A", "TEST-B"], ["TEST-A", ""]])
+async def test_automatic_registration_never_selects_an_ambiguous_account(accounts):
     repository = _Repository(_catalog())
-    service = BrokerAccountProfileService(
-        repository,
-        BrokerCredentialCipher(b"k" * 32),
-        adapter_factory=_ProbeFactory(_ProbeError("offline")),
-    )
-    created = await service.create_profile(
-        {
-            "profile_id": "alpaca_main",
-            "adapter_type": "alpaca_paper",
-            "config": {"data_feed": "iex"},
-            "secrets": {"api_key": "a", "secret": "b"},
-        },
-        actor="admin",
-        validate=False,
-    )
-
-    with pytest.raises(BrokerAccountManagementError):
-        await service.validate_profile("alpaca_main")
-
-    viewed = await service.get_profile("alpaca_main")
-    assert viewed["configured"] is True
-    assert viewed["configuration_status"] == "valid"
-    assert viewed["lifecycle_status"] == "ready"
-    assert viewed["revision"] == created["revision"]
+    service = BrokerAccountProfileService(repository, BrokerCredentialCipher(b"k" * 32))
+    await service.create_profile({
+        "profile_id": "alpaca_main", "adapter_type": "alpaca_paper",
+        "config": {"data_feed": "iex"}, "secrets": {"api_key": "a", "secret": "b"},
+    }, actor="admin")
+    rows = [AccountSummaryItem(account=a, tag="NetLiquidation", value="100", currency="USD") for a in accounts]
+    assert await service.ensure_account_binding("alpaca_main", rows) is None
 
 
 @pytest.mark.asyncio
@@ -516,7 +486,6 @@ async def test_clearing_required_credentials_is_the_only_local_unconfigured_stat
             "secrets": {"api_key": "a", "secret": "b"},
         },
         actor="admin",
-        validate=False,
     )
 
     updated = await service.update_profile(
@@ -578,7 +547,6 @@ async def test_projectx_account_identity_is_never_returned_in_profile_config() -
             },
         },
         actor="admin",
-        validate=False,
     )
     profile = repository.profiles["projectx_eval_a"]
     repository.profiles["projectx_eval_a"] = replace(
@@ -621,7 +589,7 @@ def test_alpaca_environment_profiles_keep_separate_credentials_and_fixed_scope()
             secrets = {'alpaca_api_key_id': environment + '-key', 'alpaca_secret_key': environment + '-secret'}
             created = await service.create_profile(dict(profile_id='alpaca_' + environment,
                 adapter_type='alpaca_paper', environment=environment.upper(), config=config, secrets=secrets),
-                actor='admin', validate=False)
+                actor='admin')
             assert created['environment'] == environment.upper()
             assert created['credentials'] == {'configured': True} and 'secrets' not in created
             profile = repository.profiles['alpaca_' + environment]
@@ -635,8 +603,34 @@ def test_alpaca_environment_profiles_keep_separate_credentials_and_fixed_scope()
         with pytest.raises(BrokerAccountManagementError) as error:
             await service.create_profile(dict(profile_id='alpaca_mismatch', adapter_type='alpaca_paper', environment='LIVE',
                 config={'alpaca_data_feed': 'iex'}, secrets={'alpaca_api_key_id': 'key', 'alpaca_secret_key': 'secret'}),
-                actor='admin', validate=False)
+                actor='admin')
         assert error.value.code == 'BROKER_PROFILE_ENVIRONMENT_INVALID'
         assert set(repository.profiles) == {'alpaca_paper', 'alpaca_live'}
         assert len(repository.secrets) == 2
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("status", [None, "verified", "unverified", "pending"])
+def test_public_account_has_no_legacy_verification_state(status):
+    view = BrokerAccountProfileService._public_account({
+        "id": "logical", "status": status, "last_verified_at": "old", "first_verified_at": "old",
+    })
+    assert view["status"] == "active"
+    assert "last_verified_at" not in view and "first_verified_at" not in view
+
+
+@pytest.mark.asyncio
+async def test_legacy_validating_profile_can_be_loaded_without_verification():
+    from dataclasses import asdict
+    from src.broker_runner.account_repository import BrokerAccountRepository
+    repository = _Repository(_catalog())
+    service = BrokerAccountProfileService(repository, BrokerCredentialCipher(b"k" * 32))
+    await service.create_profile({
+        "profile_id": "alpaca_main", "adapter_type": "alpaca_paper",
+        "config": {"data_feed": "iex"}, "secrets": {"api_key": "a", "secret": "b"},
+    }, actor="admin")
+    row = asdict(repository.profiles["alpaca_main"])
+    row["lifecycle_status"] = "validating"
+    row["config_json"] = row["config"]
+    loaded = BrokerAccountRepository._profile(row)
+    assert loaded.lifecycle_status is ProfileLifecycle.READY and loaded.configured

@@ -1,4 +1,4 @@
-"""Application service for safe broker account profile CRUD and validation."""
+"""Application service for safe broker account profile CRUD and account registration."""
 
 from __future__ import annotations
 
@@ -13,11 +13,9 @@ from src.broker_adapters.profile_management import (
     creation_environment, allows_deployment_edits, normalize_update_config,
     normalize_update_secrets, validate_statement_config, require_statement_profile,
     apply_statement_configuration,
-    profile_validation_timeout,
 )
 from .account_models import (
     BrokerProfile,
-    FundSnapshot,
     ManagementMode,
     ProfileLifecycle,
     ReleaseTier,
@@ -74,7 +72,6 @@ class BrokerAccountProfileService:
             )
             view["installed"] = bool(adapter_type and adapter_type.available)
             if adapter_type is not None:
-                view["validation_timeout_seconds"] = profile_validation_timeout(profile.adapter_type, adapter_type.capabilities)
                 configured = self._is_configured(
                     profile, adapter_type.config_schema, encrypted is not None
                 )
@@ -105,7 +102,6 @@ class BrokerAccountProfileService:
         )
         view["installed"] = bool(adapter_type and adapter_type.available)
         if adapter_type is not None:
-            view["validation_timeout_seconds"] = profile_validation_timeout(profile.adapter_type, adapter_type.capabilities)
             configured = self._is_configured(
                 profile, adapter_type.config_schema, encrypted is not None
             )
@@ -128,7 +124,6 @@ class BrokerAccountProfileService:
         payload: Mapping[str, Any],
         *,
         actor: str,
-        validate: bool = True,
         idempotency_key: str | None = None,
         correlation_id: str | None = None,
     ) -> dict[str, Any]:
@@ -229,10 +224,7 @@ class BrokerAccountProfileService:
                 await self.repository.put_encrypted_secrets(
                     profile.id, self.cipher.encrypt(profile.profile_id, secrets), updated_by=actor
                 )
-            if validate:
-                result = await self.validate_profile(profile.profile_id)
-            else:
-                result = await self.get_profile(profile.profile_id)
+            result = await self.get_profile(profile.profile_id)
         except Exception as exc:
             if operation is not None:
                 await self.repository.fail_operation(
@@ -390,62 +382,6 @@ class BrokerAccountProfileService:
                 secrets = self.cipher.decrypt(profile_id, encrypted) if encrypted else {}
                 apply_statement_configuration(active_adapter, current.config, secrets)
             return result
-
-    async def validate_profile(
-        self,
-        profile_id: str,
-    ) -> dict[str, Any]:
-        """Probe a profile without changing any persisted state."""
-
-        profile = await self._require_profile(profile_id)
-        snapshot = await self._validate_profile(profile)
-        result = await self.get_profile(profile_id)
-        result["valid"] = True
-        result["validation"] = {
-            "status": "valid",
-            "broker_account_masked": mask_broker_account_ref(snapshot.broker_account_ref),
-            "currency": snapshot.currency,
-            "broker_observed_at": snapshot.broker_observed_at.isoformat(),
-        }
-        return result
-
-    async def _validate_profile(
-        self, profile: BrokerProfile
-    ) -> FundSnapshot:
-        if profile.management_mode is ManagementMode.DEPLOYMENT_SINGLETON:
-            raise BrokerAccountManagementError(
-                "DEPLOYMENT_MANAGED_ADAPTER", "Deployment-managed adapters are validated by maintenance."
-            )
-        if self.adapter_factory is None:
-            raise BrokerAccountManagementError(
-                "BROKER_PROFILE_VALIDATION_UNAVAILABLE",
-                "Broker account validation is not configured.",
-                status_code=503,
-            )
-        encrypted = await self.repository.get_encrypted_secrets(profile.id)
-        secrets = self.cipher.decrypt(profile.profile_id, encrypted) if encrypted else {}
-        try:
-            snapshot: FundSnapshot = await self.adapter_factory.probe(
-                profile.adapter_type, profile.profile_id, profile.config, secrets
-            )
-        except Exception as exc:  # noqa: BLE001 - secret-free domain response
-            raise BrokerAccountManagementError(
-                getattr(exc, "code", "BROKER_ACCOUNT_VALIDATION_FAILED"),
-                "Broker account validation failed; verify the profile configuration and credentials.",
-                status_code=422,
-            ) from exc
-        account_hash = self.cipher.account_ref_hash(
-            profile.adapter_type, snapshot.broker_account_ref
-        )
-        existing_account = None
-        if profile.current_broker_account_id:
-            existing_account = await self.repository.account_view(profile.current_broker_account_id)
-        if existing_account and str(existing_account.get("broker_account_ref_hash") or "") != account_hash:
-            raise BrokerAccountManagementError(
-                "BROKER_ACCOUNT_IDENTITY_CHANGED",
-                "Validated account differs from the profile binding; create a new profile.",
-            )
-        return snapshot
 
     async def delete_profile(
         self,
@@ -645,6 +581,36 @@ class BrokerAccountProfileService:
             "items": items,
         }
 
+    async def ensure_account_binding(self, profile_id: str, rows: list[Any]) -> str | None:
+        """Register the first account reported by the active connection automatically.
+
+        A changed or ambiguous native account never replaces an existing binding.
+        Selection and account separation use identities, not an approval status.
+        """
+        async with self._fund_locks.setdefault(profile_id, asyncio.Lock()):
+            profile = await self._require_profile(profile_id)
+            if profile.current_broker_account_id:
+                return profile.current_broker_account_id
+            accounts = {str(getattr(row, "account", "") or "").strip() for row in rows}
+            if len(accounts) != 1 or "" in accounts:
+                return None
+            actual = next(iter(accounts))
+            currency = next((str(getattr(row, "currency", "") or "").strip()
+                             for row in rows if getattr(row, "currency", None)), "USD")
+            account_id = str(uuid4())
+            bound = await self.repository.bind_broker_account(
+                account_id=account_id, profile=profile,
+                encrypted_ref=self.cipher.encrypt_account_ref(profile_id, actual),
+                account_hash=self.cipher.account_ref_hash(profile.adapter_type, actual),
+                masked=mask_broker_account_ref(actual), currency=currency,
+                updated_by="runtime-account-discovery",
+            )
+            if not bound:
+                current = await self._require_profile(profile_id)
+                return current.current_broker_account_id
+            self.profile_changed(profile_id)
+            return account_id
+
     async def record_active_account_summary(
         self, profile_id: str, rows: list[Any]
     ) -> bool:
@@ -652,7 +618,10 @@ class BrokerAccountProfileService:
 
         profile = await self._require_profile(profile_id)
         if not profile.current_broker_account_id:
-            return False
+            await self.ensure_account_binding(profile_id, rows)
+            profile = await self._require_profile(profile_id)
+            if not profile.current_broker_account_id:
+                return False
         snapshot = normalize_account_summary(profile.adapter_type, rows)
         account = await self.repository.account_view(profile.current_broker_account_id)
         expected_hash = str((account or {}).get("broker_account_ref_hash") or "")
@@ -663,7 +632,7 @@ class BrokerAccountProfileService:
             await self.repository.mark_fund_state_stale(profile.current_broker_account_id)
             raise BrokerAccountManagementError(
                 "BROKER_ACCOUNT_IDENTITY_MISMATCH",
-                "Active Broker account identity differs from the verified profile binding.",
+                "Active Broker account identity differs from the profile binding.",
             )
         return await self.repository.record_fund_snapshot(
             profile.current_broker_account_id, snapshot
@@ -701,7 +670,7 @@ class BrokerAccountProfileService:
             raise BrokerAccountManagementError('BROKER_FUNDS_UNAVAILABLE', 'Native funding source is not configured.', status_code=503)
         profile = await self._require_profile(profile_id)
         if not profile.enabled or profile.management_mode is not ManagementMode.API_MULTI_ACCOUNT or not profile.current_broker_account_id:
-            raise BrokerAccountManagementError('BROKER_FUNDS_UNAVAILABLE', 'Fund refresh needs an enabled API profile with a verified account identity.')
+            raise BrokerAccountManagementError('BROKER_FUNDS_UNAVAILABLE', 'Fund refresh needs an enabled API profile with an account identity.')
         try:
             await self.collect_profile_funds(profile)
         except BrokerAccountManagementError:
@@ -917,8 +886,8 @@ class BrokerAccountProfileService:
             "masked": row.get("broker_account_masked"),
             "display_name": row.get("display_name"),
             "currency": row.get("base_currency"),
-            "status": row.get("status"),
-            "last_verified_at": row.get("last_verified_at"),
+            "status": ("active" if row.get("status") in {None, "verified", "unverified", "pending"}
+                       else row.get("status")),
             "last_snapshot_at": row.get("last_snapshot_at"),
         }
 

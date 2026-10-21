@@ -88,7 +88,7 @@ class RunnerAdmissionControl:
             return
         runtime = self.context
         require(runtime is not None and runtime.stable_identity_key_configured and runtime.profiles is not None,
-                "ADMISSION_CONTEXT_UNAVAILABLE", "Durable admission enforcement requires verified account identity.")
+                "ADMISSION_CONTEXT_UNAVAILABLE", "Durable admission enforcement requires account identity.")
         await runtime.switch_guard()
         profile_id = runtime.active_profile()
         require(await runtime.selected_profile() == profile_id and runtime.active_adapter() is active,
@@ -96,10 +96,10 @@ class RunnerAdmissionControl:
         profile = await runtime.profiles.repository.get_profile(profile_id)
         require(profile is not None and profile.enabled and profile.deleted_at is None and profile.configuration_status == "valid"
                 and profile.adapter_type == active.adapter_id and profile.environment == environment,
-                "ADMISSION_CONTEXT_UNAVAILABLE", "Ordinary writes require a verified current broker profile.")
+                "ADMISSION_CONTEXT_UNAVAILABLE", "Ordinary writes require a current broker profile.")
         account = await runtime.profiles.repository.account_view(profile.current_broker_account_id)
-        require(account is not None and account["status"] == "verified" and account["profile_id"] == profile.id,
-                "ADMISSION_CONTEXT_UNAVAILABLE", "Ordinary writes require a verified selected account.")
+        require(account is not None and account.get("deleted_at") is None and account["profile_id"] == profile.id,
+                "ADMISSION_CONTEXT_UNAVAILABLE", "Ordinary writes require a selected account.")
         if account["broker_account_ref_hash"] in {item["profile_identity_hash"] for item in required}:
             raise OptionDomainError("ACCOUNT_ADMISSION_REQUIRED", "This account requires the admitted Orders entry point.", status=409)
         # An explicit account cannot bypass the selected account's fence. Pin

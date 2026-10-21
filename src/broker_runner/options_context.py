@@ -52,7 +52,7 @@ class RunnerOptionContext:
 
     async def _current(self, profile_id):
         require(self.stable_identity_key_configured, "STABLE_ACCOUNT_KEY_UNCONFIGURED", "Options requires an explicit stable account HMAC key.")
-        require(self.profiles is not None, "ACCOUNT_REGISTRY_UNAVAILABLE", "Verified account registry is required.")
+        require(self.profiles is not None, "ACCOUNT_REGISTRY_UNAVAILABLE", "Account registry is required.")
         await self.switch_guard()
         require(self.active_profile() == profile_id and await self.selected_profile() == profile_id,
                 "EXECUTION_TARGET_CHANGED", "The selected broker profile changed.")
@@ -60,17 +60,17 @@ class RunnerOptionContext:
         require_options_extension(active)
         profile = await self.profiles.repository.get_profile(profile_id)
         require(profile is not None and profile.enabled and profile.current_broker_account_id and profile.deleted_at is None,
-                "ACCOUNT_REGISTRY_UNAVAILABLE", "The selected profile has no enabled verified account.")
-        require(profile.configuration_status == "valid", "ACCOUNT_PROFILE_UNREADY", "Broker profile configuration is not verified.")
+                "ACCOUNT_REGISTRY_UNAVAILABLE", "The selected profile has no enabled account.")
+        require(profile.configuration_status == "valid", "ACCOUNT_PROFILE_UNREADY", "Broker profile configuration is incomplete.")
         manifest = active.manifest()
         broker = getattr(manifest, "provider_id", None)
         require(broker is not None and active.adapter_id == profile.adapter_type and manifest.adapter_id == profile.adapter_type,
-                "EXECUTION_TARGET_CHANGED", "Active adapter does not match the verified profile.")
+                "EXECUTION_TARGET_CHANGED", "Active adapter does not match the profile.")
         require(manifest.environment == profile.environment and manifest.environment in {"PAPER", "LIVE"},
                 "EXECUTION_TARGET_CHANGED", "Broker and profile environments differ.")
         account = await self.profiles.repository.account_view(profile.current_broker_account_id)
-        require(account is not None and account["status"] == "verified" and account["profile_id"] == profile.id,
-                "ACCOUNT_REGISTRY_UNAVAILABLE", "The selected profile account binding is not verified.")
+        require(account is not None and account.get("deleted_at") is None and account["profile_id"] == profile.id,
+                "ACCOUNT_REGISTRY_UNAVAILABLE", "The selected profile account binding is unavailable.")
         state = active.connection_state_snapshot()
         require(state.connected and state.connected_since is not None and state.connected_since.tzinfo is not None,
                 "BROKER_CONNECTION_UNAVAILABLE", "An observed live broker connection is required.")
@@ -111,7 +111,7 @@ class RunnerOptionContext:
                     candidates = {str(item.account).strip() for item in summaries if item.account}
                 matches = [native for native in candidates if self.profiles.cipher.account_ref_hash(profile.adapter_type, native)
                            == account["broker_account_ref_hash"]]
-                require(len(matches) == 1, "BROKER_ACCOUNT_IDENTITY_MISMATCH", "Connected broker account does not match the verified profile binding.")
+                require(len(matches) == 1, "BROKER_ACCOUNT_IDENTITY_MISMATCH", "Connected broker account does not match the profile binding.")
                 native = matches[0]
                 proof = VerifiedOptionConnection(broker=broker, environment=profile.environment,
                     native_identity_hash=self.profiles.cipher.account_ref_hash(f"options:{broker}:{profile.environment}", native),
@@ -178,7 +178,7 @@ class RunnerOptionContext:
                 "EXECUTION_TARGET_CHANGED", "Connection changed while checking its durable generation.")
         return current[0], native
 
-    async def verified_account(self, scope: OptionScope):
+    async def current_account(self, scope: OptionScope):
         active, native = await self.guard(scope)
         return active, OptionVerifiedAccount(scope, self._bound[1].broker, native)
 
@@ -203,7 +203,7 @@ class RunnerOptionContext:
         from algo_trader_broker_sdk.options_account import OptionAccountPermissions
         from algo_trader_broker_sdk.options_capabilities import OptionCapabilities
         from ati_shared_sdk.common.broker.options_validation import validate_read_response
-        active, verified = await self.verified_account(scope)
+        active, verified = await self.current_account(scope)
         active.bind_option_account(verified)
         if permissions:
             result = option_from_payload(OptionAccountPermissions,
@@ -230,7 +230,7 @@ class RunnerOptionContext:
         from ati_shared_sdk.common.options.canonical import canonical_bytes
         from .options_lifecycle import OptionLifecycleArchive
         scope = scope_of(query)
-        active, verified = await self.verified_account(scope)
+        active, verified = await self.current_account(scope)
         target = self._bound[1]
         active.bind_option_account(verified)
         native = option_from_payload(OptionCalendar, dataclass_to_payload(await active.option_calendar(query)))
@@ -285,7 +285,8 @@ class RunnerOptionContext:
                     self.active_adapter() is active and self.active_profile() == target.profile_id,
                     "EXECUTION_TARGET_CHANGED", "Connection changed before native send.")
             require(order_fingerprint(prepared) == fingerprint, "CONTENT_HASH_CONFLICT", "Prepared order changed before native send.")
-            if check_authority is not None: check_authority()
+            if check_authority is not None:
+                check_authority()
 
         async def validate():
             checked, account = await self.guard(scope)
@@ -310,7 +311,7 @@ class RunnerOptionContext:
 
     async def guarded_option_order(self, scope, request, *, authorize, check_authority, cancel_original=None,
                                    retain_native=None, option_shape=None):
-        active, verified = await self.verified_account(scope)
+        active, verified = await self.current_account(scope)
         operation = "submit_option_order_guarded" if cancel_original is None else "cancel_option_order_guarded"
         require(getattr(active, "submission_gate_version", None) == 1 and callable(getattr(active, operation, None)),
                 "BROKER_SUBMISSION_GUARD_UNAVAILABLE", "Adapter needs an explicit native option submission gate.")
@@ -328,10 +329,10 @@ class RunnerOptionContext:
                     "EXECUTION_TARGET_CHANGED", "Connection or exact native command changed before send.")
             check_authority()
         async def validate():
-            checked, account = await self.verified_account(scope)
+            checked, account = await self.current_account(scope)
             require(checked is active and account == verified, "EXECUTION_TARGET_CHANGED", "Native option account changed.")
             await authorize()
-            checked, account = await self.verified_account(scope)
+            checked, account = await self.current_account(scope)
             require(checked is active and account == verified, "EXECUTION_TARGET_CHANGED", "Native option account changed during authorization.")
             current()
         gate = SubmissionGate(validate, current, retain_native=retain_native, option_shape=option_shape)

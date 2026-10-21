@@ -12,7 +12,7 @@ from src.account.service import AccountDataService, AccountSnapshot
     (True, "account-1", False), ("TRUE", "account-1", False),
     (None, "account-1", False), ("true", "", False),
 ])
-async def test_verified_identity_forwarded_as_strict_boolean_to_both_risk_channels(value, logical_id, expected):
+async def test_account_identity_forwarded_without_a_verification_flag(value, logical_id, expected):
     published = []
 
     async def publish(channel, payload, signature, **kwargs):
@@ -39,7 +39,8 @@ async def test_verified_identity_forwarded_as_strict_boolean_to_both_risk_channe
     await AccountDataService._publish(service, account, [])
     assert len(published) == 2
     for channel, payload in published:
-        assert payload["broker_account_identity_verified"] is expected
+        assert "broker_account_identity_verified" not in payload
+        assert payload.get("broker_account_id") == (logical_id or None)
         assert payload["account"] == "REAL-TEST"
 
 

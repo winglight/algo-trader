@@ -107,7 +107,7 @@ class GuardedStockControl:
         await self.repository.original(command)
         query = command.native_query()
         runtime = self.dispatch.context
-        adapter, verified = await runtime.verified_account(runtime.scope(command.context))
+        adapter, verified = await runtime.current_account(runtime.scope(command.context))
         require(getattr(adapter, "cash_order_control_version", None) == 1,
                 "CASH_ORDER_CONTROL_UNAVAILABLE", "Adapter has no admitted cash-order control extension.")
         adapter.bind_option_account(verified)
@@ -125,7 +125,7 @@ class GuardedStockControl:
             return before
         require(self.dispatch.orders is not None, "CANCEL_AUTHORITY_UNAVAILABLE", "Orders must authorize the exact original order.")
         runtime, query = self.dispatch.context, command.native_query()
-        adapter, verified = await runtime.verified_account(runtime.scope(command.context))
+        adapter, verified = await runtime.current_account(runtime.scope(command.context))
         adapter.bind_option_account(verified)
         binding = runtime._bound
         authority, started = None, False

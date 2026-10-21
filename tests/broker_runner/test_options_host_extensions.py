@@ -68,7 +68,7 @@ async def test_native_statement_route_rejects_undeclared_format_after_verifying_
     target=ExecutionTarget(broker='provider-v3',environment='LIVE',account_id='account',profile_id='profile',expected_generation=1)
     adapter=N(adapter_id='provider-v3',manifest=lambda:N(provider_id='provider-v3'),bind_option_account=lambda _:None,
         import_option_flex_statement=AsyncMock())
-    runtime=N(verified_account=AsyncMock(return_value=(adapter,N(broker=target.broker))),normalizer=N(_resolve=AsyncMock()))
+    runtime=N(current_account=AsyncMock(return_value=(adapter,N(broker=target.broker))),normalizer=N(_resolve=AsyncMock()))
     app=FastAPI()
     app.state.options_service_auth=OptionServiceAuth({'account':'a'*32})
     app.state.option_context=runtime
@@ -80,6 +80,6 @@ async def test_native_statement_route_rejects_undeclared_format_after_verifying_
         response=await http.post('/broker/options/v1/lifecycle/flex/import',json=dict(context=target.model_dump(mode='json'),
             file_hash=sha256(raw).hexdigest(),xml_base64=base64.b64encode(raw).decode()),headers={'authorization':'Bearer '+'a'*32})
     assert response.status_code==422 and response.json()['error']['code']=='FLEX_BROKER_INVALID',response.text
-    runtime.verified_account.assert_awaited_once()
+    runtime.current_account.assert_awaited_once()
     adapter.import_option_flex_statement.assert_not_awaited()
     app.state.option_lifecycle_archive.retain.assert_not_awaited()

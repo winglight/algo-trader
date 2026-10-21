@@ -31,7 +31,7 @@ async def subscribe(request: Request):
     runtime = _authorize(request, MARKET)
     parsed = await _parse(request, QuoteSubscription)
     scope = scope_of(parsed)
-    active, verified = await runtime.verified_account(scope)
+    active, verified = await runtime.current_account(scope)
     require(all(binding.adapter_id == active.adapter_id for binding in parsed.bindings), "EXECUTION_TARGET_CHANGED", "Quote bindings belong to another adapter.")
     active.bind_option_account(verified)
     manager = _manager(request)

@@ -24,7 +24,7 @@ def test_legacy_profile_api_projects_only_active_manifest() -> None:
     assert [item["profile_id"] for item in payload["profiles"]] == ["sim"]
     assert "entrypoint" not in payload["profiles"][0]
     assert "native" not in payload["profiles"][0]["capabilities"]
-    assert validation.status_code == 409
+    assert validation.status_code == 404
     assert streams.status_code == 200
     assert streams.json() == {
         "active_stream_count": 0,
@@ -57,11 +57,7 @@ def test_registry_profile_api_keeps_single_active_adapter(monkeypatch) -> None:
         "sim",
         "ibkr_paper",
     }
-    assert validation.status_code == 200
-    assert validation.json()["valid"] is True
-    assert validation.json()["profile_id"] == "sim"
-    assert validation.json()["open_orders"] == []
-    assert validation.json()["positions"] == []
+    assert validation.status_code == 404
 
 
 def test_broker_admin_api_requires_internal_service_authentication() -> None:

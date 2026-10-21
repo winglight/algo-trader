@@ -63,7 +63,7 @@ async def _invoke(request, request_type, response_type, method, *, allowed=READE
     parsed = await _parse(request, request_type)
     scope = scope_of(parsed)
     try:
-        active, verified = await runtime.verified_account(scope)
+        active, verified = await runtime.current_account(scope)
         for binding in nested(parsed, BrokerOptionBinding):
             require(binding.account_scope == scope.account and binding.environment == scope.environment and binding.adapter_id == active.adapter_id,
                     "EXECUTION_TARGET_CHANGED", "Request binding belongs to another execution target.")
@@ -273,7 +273,7 @@ async def import_flex_statement(request: Request):
         raise OptionDomainError("FLEX_FILE_INVALID", "A scoped original XML file and hash are required.") from exc
     scope = RunnerOptionContext.scope(upload.context)
     try:
-        active, verified = await runtime.verified_account(scope)
+        active, verified = await runtime.current_account(scope)
         from src.broker_adapters.options import state_extension
         extension = state_extension(active)
         archive = getattr(request.app.state, "option_lifecycle_archive", None)
@@ -310,7 +310,7 @@ async def flex_coverage(request: Request):
         raise OptionDomainError("FLEX_COVERAGE_INVALID", "Use a scoped native account and bounded report dates.") from exc
     scope = RunnerOptionContext.scope(query.context)
     try:
-        active, verified = await runtime.verified_account(scope)
+        active, verified = await runtime.current_account(scope)
         from src.broker_adapters.options import state_extension
         extension = state_extension(active)
         archive = getattr(request.app.state, "option_lifecycle_archive", None)

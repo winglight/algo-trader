@@ -257,21 +257,6 @@ async def delete_broker_account(
     return Response(status_code=204)
 
 
-@router.post("/broker-accounts/{profile_id}/validate")
-async def validate_broker_account(
-    profile_id: str,
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-):
-    _require_admin(user)
-    _, payload, _ = await _proxy(
-        request,
-        "POST",
-        f"/broker/admin/profiles/{quote(profile_id, safe='')}/validate",
-    )
-    return payload
-
-
 @router.post("/broker-accounts/{profile_id}/activate", status_code=status.HTTP_202_ACCEPTED)
 async def activate_broker_account(
     profile_id: str,

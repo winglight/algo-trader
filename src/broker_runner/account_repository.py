@@ -408,10 +408,8 @@ class BrokerAccountRepository(BaseRepository):
                 """
                 INSERT INTO broker_accounts (
                     id, profile_id, broker_account_ref_enc, broker_account_ref_hash,
-                    broker_account_masked, base_currency, status, first_verified_at,
-                    last_verified_at, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 'verified', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6),
-                    UTC_TIMESTAMP(6), UTC_TIMESTAMP(6))
+                    broker_account_masked, base_currency, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'active', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6))
                 """,
                 (
                     account_id,
@@ -438,13 +436,6 @@ class BrokerAccountRepository(BaseRepository):
             await session.commit()
             return True
 
-    async def touch_account_verified(self, account_id: str) -> None:
-        await self.execute(
-            "UPDATE broker_accounts SET last_verified_at = UTC_TIMESTAMP(6), "
-            "updated_at = UTC_TIMESTAMP(6) WHERE id = ? AND deleted_at IS NULL",
-            (account_id,),
-        )
-
     async def replace_deployment_binding(
         self,
         *,
@@ -467,7 +458,7 @@ class BrokerAccountRepository(BaseRepository):
             await session.execute(
                 """
                 UPDATE broker_accounts SET status = 'disabled', updated_at = UTC_TIMESTAMP(6)
-                WHERE profile_id = ? AND status = 'verified' AND deleted_at IS NULL
+                WHERE profile_id = ? AND deleted_at IS NULL
                 """,
                 (profile.id,),
             )
@@ -475,14 +466,12 @@ class BrokerAccountRepository(BaseRepository):
                 """
                 INSERT INTO broker_accounts (
                     id, profile_id, broker_account_ref_enc, broker_account_ref_hash,
-                    broker_account_masked, base_currency, status, first_verified_at,
-                    last_verified_at, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 'verified', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6),
-                    UTC_TIMESTAMP(6), UTC_TIMESTAMP(6))
+                    broker_account_masked, base_currency, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'active', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6))
                 ON DUPLICATE KEY UPDATE broker_account_ref_enc = VALUES(broker_account_ref_enc),
                     broker_account_masked = VALUES(broker_account_masked),
-                    base_currency = VALUES(base_currency), status = 'verified',
-                    last_verified_at = UTC_TIMESTAMP(6), updated_at = UTC_TIMESTAMP(6)
+                    base_currency = VALUES(base_currency), status = 'active',
+                    updated_at = UTC_TIMESTAMP(6)
                 """,
                 (
                     effective_account_id,
@@ -740,7 +729,8 @@ class BrokerAccountRepository(BaseRepository):
             environment=str(row["environment"]),
             management_mode=ManagementMode(str(row["management_mode"])),
             enabled=bool(row["enabled"]),
-            lifecycle_status=ProfileLifecycle(str(row["lifecycle_status"])),
+            lifecycle_status=(ProfileLifecycle.READY if row["lifecycle_status"] == "validating"
+                              else ProfileLifecycle(str(row["lifecycle_status"]))),
             configuration_status=str(row["configuration_status"]),
             diagnostic_codes=tuple(_json(row.get("diagnostic_codes_json"), [])),
             config_schema_version=str(row["config_schema_version"]),

@@ -20,7 +20,7 @@ async def test_custom_provider_activity_pages_run_in_each_environment(environmen
     adapter=N(manifest=lambda:N(provider_id=target.broker,environment=environment),
               option_recovery_policy=lambda:policy,bind_option_account=lambda _:None)
     context=N(current_target=AsyncMock(return_value=target),scope=RunnerOptionContext.scope,
-              verified_account=AsyncMock(return_value=(adapter,object())),guard=AsyncMock(),normalizer=None)
+              current_account=AsyncMock(return_value=(adapter,object())),guard=AsyncMock(),normalizer=None)
     backfill=N(collect=AsyncMock(return_value='collected'))
     interpreter=N(replay=AsyncMock(return_value='replayed'))
     worker=RunnerOptionActivityWorker(context,backfill,interpreter,None)

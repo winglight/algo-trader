@@ -101,7 +101,7 @@ def test_ib_opt_and_bag_retain_native_identity_before_socket_send(monkeypatch):
                 async def verified(checked):
                     await guard(checked)
                     return adapter, adapter._option_account_binding
-                runtime.guard, runtime.verified_account = guard, verified
+                runtime.guard, runtime.current_account = guard, verified
                 legs, bindings = [], []
                 for index, binding in enumerate(request.bindings):
                     contract = adapter._option_catalog[binding.broker_contract_id][1]
@@ -132,7 +132,7 @@ def test_ib_opt_and_bag_retain_native_identity_before_socket_send(monkeypatch):
                 async def verified(checked):
                     await guard(checked)
                     return adapter, adapter._option_account_binding
-                runtime = SimpleNamespace(guard=guard, verified_account=verified)
+                runtime = SimpleNamespace(guard=guard, current_account=verified)
                 async with runner_http(journal, runtime, role="risk") as (client, _, _):
                     return await client.preview_option_order(request)
 
@@ -148,7 +148,7 @@ def test_ib_opt_and_bag_retain_native_identity_before_socket_send(monkeypatch):
                 # The walkthrough already binds an explicit fixture account;
                 # acquisition/replay and retained order lookup are real.
                 runtime = SimpleNamespace(current_target=current_target, scope=RunnerOptionContext.scope,
-                    guard=guard, verified_account=verified, normalizer=normalizer)
+                    guard=guard, current_account=verified, normalizer=normalizer)
                 progress = await RunnerOptionActivityWorker(runtime, None, None, repository).run_once()
                 return progress["reconciliation"]
 
@@ -165,7 +165,7 @@ def test_ib_opt_and_bag_retain_native_identity_before_socket_send(monkeypatch):
                 async def verified(scope):
                     assert scope == RunnerOptionContext.scope(target)
                     return adapter, adapter._option_account_binding
-                context.verified_account = verified
+                context.current_account = verified
                 async def authorize(checked):
                     assert checked == command
                     now = datetime.now(timezone.utc)
@@ -351,7 +351,7 @@ async def flex_cancellation_flow(journal, normalizer, collector, groups, session
     async def verified(checked):
         await guard(checked)
         return adapter, adapter._option_account_binding
-    runtime = SimpleNamespace(guard=guard, verified_account=verified, normalizer=normalizer)
+    runtime = SimpleNamespace(guard=guard, current_account=verified, normalizer=normalizer)
     before = (await journal.page(query(target))).head_sequence
     request = FlexStatementImport(context=target, file_hash=sha256(raw).hexdigest(), xml_base64=base64.b64encode(raw).decode())
     async with runner_http(journal, runtime, role="account") as (client, _, app):

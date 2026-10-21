@@ -12,7 +12,6 @@ from typing import Any, Awaitable, Callable, Mapping
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
-from algo_trader_broker_sdk import BrokerError as SDKBrokerError
 
 from ati_shared_sdk.app_logging.environment import build_logging_config
 from ati_shared_sdk.app_logging.setup import setup_logging
@@ -391,12 +390,12 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         )
 
     async def _refresh_active_account_binding() -> None:
-        """Reload the verified binding at startup/rebind, never on every callback."""
+        """Reload the binding at startup/rebind, never on every callback."""
         if broker_account_profile_service is None:
             return
         async with account_binding_lock:
             previous_binding = getattr(app.state, "active_account_binding", None)
-            # A failed reload must leave an explicitly unverified identity.
+            # A failed reload must leave an unavailable identity.
             app.state.active_account_binding = None
             app.state.active_broker_account_id = ""
             profile_id = str(getattr(app.state, "active_profile_id", "") or "")
@@ -422,7 +421,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             if (
                 not account_hash
                 or str((account or {}).get("profile_id") or "") != profile.id
-                or str((account or {}).get("status") or "") != "verified"
+                or (account or {}).get("deleted_at") is not None
             ):
                 return
             app.state.active_account_binding = (
@@ -461,7 +460,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 await _refresh_active_account_binding()
                 binding = getattr(app.state, "active_account_binding", None)
             if binding is None:
-                identity_error = "BROKER_ACCOUNT_IDENTITY_UNVERIFIED"
+                identity_error = "BROKER_ACCOUNT_IDENTITY_UNAVAILABLE"
             else:
                 profile_id, adapter_type, logical_account_id, expected_hash = binding
                 matches_binding = (
@@ -479,7 +478,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 LOGGER.warning(
                     "Broker logical account identity unavailable; retaining raw account data",
                     extra={
-                        "event": "broker.account.identity_unverified",
+                        "event": "broker.account.identity_unavailable",
                         "broker.error_code": identity_error,
                     },
                 )
@@ -514,14 +513,6 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                         currency="",
                     )
                 )
-                normalized.append(
-                    AccountSummaryItem(
-                        account=account_id,
-                        tag="BrokerAccountIdentityVerified",
-                        value="true",
-                        currency="",
-                    )
-                )
         return normalized
 
     async def _handle_account_summary(summary: list[Any]) -> None:
@@ -537,6 +528,20 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             if accounts == {"okx-demo"}
             else None
         )
+        if (broker_account_profile_service is not None and len(accounts) == 1
+                and not getattr(app.state, "active_broker_account_id", "")):
+            try:
+                await broker_account_profile_service.ensure_account_binding(
+                    str(getattr(app.state, "active_profile_id", "")), summary
+                )
+                if getattr(app.state, "active_account_binding", None) is None:
+                    await _refresh_active_account_binding()
+            except Exception as exc:
+                LOGGER.warning(
+                    "Broker account registration unavailable; retaining raw account data",
+                    extra={"event": "broker.account.registration_unavailable",
+                           "broker.error_type": type(exc).__name__},
+                )
         # Logical identity is optional metadata. Publish the actual account data
         # even when its mapping is unavailable or refers to a different account.
         account_summary = await _account_summary_with_adapter_identity(summary)
@@ -1151,120 +1156,6 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             ),
         }
 
-    @app.post("/broker/profiles/{profile_id}/validate")
-    async def validate_profile(profile_id: str) -> dict[str, Any]:
-        """Run a bounded read-only probe without changing the active adapter."""
-
-        if broker_account_profile_service is not None:
-            try:
-                result = await broker_account_profile_service.validate_profile(
-                    profile_id
-                )
-            except BrokerAccountManagementError as exc:
-                raise HTTPException(
-                    status_code=exc.status_code,
-                    detail={"code": exc.code, "message": str(exc)},
-                ) from exc
-            candidate_profile = await broker_account_profile_service.repository.get_profile(
-                profile_id
-            )
-            if candidate_profile is None:
-                raise HTTPException(status_code=404, detail="Broker profile not found")
-            encrypted = await broker_account_profile_service.repository.get_encrypted_secrets(
-                candidate_profile.id
-            )
-            candidate = (
-                _active_adapter()
-                if profile_id == str(getattr(app.state, "active_profile_id", ""))
-                else database_adapter_factory.load(
-                    candidate_profile.adapter_type,
-                    candidate_profile.profile_id,
-                    candidate_profile.config,
-                    broker_account_profile_service.cipher.decrypt(
-                        candidate_profile.profile_id, encrypted
-                    )
-                    if encrypted
-                    else {},
-                )
-            )
-            owns_candidate = candidate is not _active_adapter()
-            try:
-                if owns_candidate:
-                    await candidate.start()
-                manifest_payload = dataclass_to_payload(candidate.manifest())
-                connection_payload = dataclass_to_payload(candidate.connection_state_snapshot())
-                return {
-                    "profile_id": profile_id,
-                    "valid": result.get("valid") is True,
-                    "private_state_verified": True,
-                    "manifest": {
-                        "adapter_id": manifest_payload.get("adapter_id"),
-                        "profile_id": profile_id,
-                        "protocol_version": manifest_payload.get("protocol_version"),
-                        "environment": manifest_payload.get("environment"),
-                    },
-                    "connection": connection_payload,
-                    "open_orders": dataclass_to_payload(await candidate.request_open_orders()),
-                    "positions": dataclass_to_payload(await candidate.get_positions()),
-                }
-            finally:
-                if owns_candidate:
-                    await candidate.close()
-        if profile_registry is None:
-            raise HTTPException(status_code=409, detail="Broker profile registry is disabled")
-        active_profile_id = str(getattr(app.state, "active_profile_id", ""))
-        candidate = _active_adapter() if profile_id == active_profile_id else None
-        owns_candidate = candidate is None
-        try:
-            if candidate is None:
-                candidate = profile_registry.load(profile_id)
-                await candidate.start()
-            manifest_payload = dataclass_to_payload(candidate.manifest())
-            if str(manifest_payload.get("adapter_id") or "") != profile_id:
-                raise AdapterProfileError(
-                    "broker_profile_identity_mismatch",
-                    "Broker adapter profile identity does not match the requested profile",
-                )
-            connection_payload = dataclass_to_payload(
-                candidate.connection_state_snapshot()
-            )
-            private_reads_enabled = _profile_private_reads_enabled(manifest_payload)
-            if private_reads_enabled:
-                open_orders = await candidate.request_open_orders()
-                positions = await candidate.get_positions()
-            else:
-                # An inactive, no-I/O profile can be staged for public-data
-                # certification without pretending that account state was
-                # verified. The switch response exposes this distinction.
-                open_orders = []
-                positions = []
-            return {
-                "profile_id": profile_id,
-                "valid": True,
-                "private_state_verified": private_reads_enabled,
-                "manifest": {
-                    "adapter_id": manifest_payload.get("adapter_id"),
-                    "protocol_version": manifest_payload.get("protocol_version"),
-                    "environment": manifest_payload.get("environment"),
-                },
-                "connection": connection_payload,
-                "open_orders": dataclass_to_payload(open_orders),
-                "positions": dataclass_to_payload(positions),
-            }
-        except AdapterProfileError as exc:
-            raise HTTPException(
-                status_code=409,
-                detail={"code": exc.code, "message": str(exc)},
-            ) from exc
-        except SDKBrokerError as exc:
-            raise HTTPException(
-                status_code=409,
-                detail={"code": exc.code, "message": str(exc)},
-            ) from exc
-        finally:
-            if owns_candidate and candidate is not None:
-                await candidate.close()
-
     @app.post("/broker/profiles/{profile_id}/execution-mode/validate")
     async def validate_execution_mode(
         profile_id: str, payload: Mapping[str, Any]
@@ -1280,14 +1171,11 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 },
             )
         active_profile_id = str(getattr(app.state, "active_profile_id", ""))
-        adapter_type = profile_id
         database_profile = None
         if broker_account_profile_service is not None:
             database_profile = await broker_account_profile_service.repository.get_profile(
                 profile_id
             )
-            if database_profile is not None:
-                adapter_type = database_profile.adapter_type
         current_manifest = dataclass_to_payload(_active_adapter().manifest())
         current_mode = _execution_mode_from_manifest(current_manifest)
         if active_profile_id != profile_id or current_mode not in {"dry_run", "read_only", "provider_api"}:
@@ -1647,7 +1535,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             raise HTTPException(status_code=409, detail="Active broker profile changed after order preparation")
         service = getattr(app.state, "broker_account_profile_service", None)
         if service is None:
-            raise HTTPException(status_code=503, detail="Verified broker account context is unavailable")
+            raise HTTPException(status_code=503, detail="Broker account context is unavailable")
         profile = await service.repository.get_profile(profile_id)
         if profile is None or str(profile.current_broker_account_id or "") != context["accountId"]:
             raise HTTPException(status_code=409, detail="Broker account changed after order preparation")

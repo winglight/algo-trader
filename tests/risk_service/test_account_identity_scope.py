@@ -121,10 +121,10 @@ async def test_unknown_binding_and_positions_only_identity_do_not_create_halt():
     c = GlobalRiskCache(Manager())
     await c.bind_broker_account("unknown")
     assert not await c.is_daily_halt()
-    with pytest.raises(ValueError, match="not verified"):
+    with pytest.raises(ValueError, match="unavailable"):
         await c.record_daily_equity(date_key="2026-10-19", equity=1,
               observed_at=datetime.now(timezone.utc), broker_daily_pnl=None)
-    await c.bind_scope(adapter_id="ibkr_paper", account="live", broker_account_id="known", broker_account_identity_verified=True)
+    await c.bind_scope(adapter_id="ibkr_paper", account="live", broker_account_id="known")
     assert not await c.is_daily_halt()  # baseline readiness is diagnostic only
     assert (await c.identity_diagnostics())["equityBaselineReady"] is False
 
@@ -189,7 +189,7 @@ async def test_parallel_accounts_do_not_change_task_local_scope_between_awaits()
 async def test_settings_still_resolve_logical_account_and_adapter_fallback():
     c = GlobalRiskCache(Manager())
     await c.save_settings(GlobalRiskSettings(.07, 4, 3, 2), broker_account_id="logical")
-    await c.bind_scope(adapter_id="ibkr_paper", account="live", broker_account_id="logical", broker_account_identity_verified=True)
+    await c.bind_scope(adapter_id="ibkr_paper", account="live", broker_account_id="logical")
     assert (await c.load_settings()).max_drawdown_ratio == .07
     await c.save_settings(GlobalRiskSettings(.09, 4, 3, 2))
     assert (await c.load_settings(broker_account_id="logical")).max_drawdown_ratio == .09
@@ -199,8 +199,8 @@ async def test_settings_still_resolve_logical_account_and_adapter_fallback():
 async def test_read_only_broker_lookup_does_not_replace_active_account():
     m = Manager()
     c = GlobalRiskCache(m)
-    await c.bind_scope(adapter_id="ib", account="a", broker_account_id="A", broker_account_identity_verified=True)
-    active = await c.bind_scope(adapter_id="ib", account="b", broker_account_id="B", broker_account_identity_verified=True)
+    await c.bind_scope(adapter_id="ib", account="a", broker_account_id="A")
+    active = await c.bind_scope(adapter_id="ib", account="b", broker_account_id="B")
     reader = GlobalRiskCache(m)
     await reader.bind_broker_account("A")
     assert m.client.values["risk:global:active_scope"] == active
@@ -209,7 +209,7 @@ async def test_read_only_broker_lookup_does_not_replace_active_account():
 @pytest.mark.asyncio
 async def test_identity_metadata_tamper_fails_closed_without_account_in_keys():
     c = GlobalRiskCache(Manager())
-    scope = await c.bind_scope(adapter_id="ib", account="SYNTHETIC_PRIVATE_ACCOUNT", broker_account_id="A", broker_account_identity_verified=True)
+    scope = await c.bind_scope(adapter_id="ib", account="SYNTHETIC_PRIVATE_ACCOUNT", broker_account_id="A")
     assert "SYNTHETIC_PRIVATE_ACCOUNT" not in json.dumps(c._manager.client.values)
     key = "risk:global:scope_identity:" + scope
     value = json.loads(c._manager.client.values[key])
@@ -230,14 +230,14 @@ async def test_unknown_adapter_diagnostics_does_not_invent_halt():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("marker", [None, False, "true", "false", 1])
-async def test_unverified_logical_binding_uses_actual_account_without_false_logical_proof(marker):
+async def test_account_scope_ignores_legacy_verification_marker(marker):
     r = runtime()
     value = snapshot("live", 100)
     value["broker_account_identity_verified"] = marker
     await r._update_drawdown_from_account_snapshot(value)
     identity = await r._cache.scope_identity()
-    assert identity["broker_account_id"] is None
-    assert "routing_broker_account_id" not in identity
+    assert identity["broker_account_id"] == "logical"
+    assert identity["routing_broker_account_id"] == "logical"
     assert await r._cache.get_day_peak_equity() == 100
     assert not await r._cache.is_daily_halt()
 

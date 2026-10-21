@@ -12,7 +12,7 @@ from ati_shared_sdk.common.options.errors import require
 
 async def qualify_cash_stock(runtime, request):
     scope = runtime.scope(request.context)
-    active, _ = await runtime.verified_account(scope)
+    active, _ = await runtime.current_account(scope)
     started = datetime.now(timezone.utc)
     qualify = getattr(active, 'qualify_cash_stock', None)
     require(callable(qualify), 'EXPOSURE_ESTIMATE_UNAVAILABLE', 'Adapter does not implement stock qualification.')

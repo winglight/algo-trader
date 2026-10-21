@@ -67,7 +67,7 @@ class RunnerOptionActivityWorker:
         if keys is not None and account_key(target) not in keys and '*' not in keys:
             return None
         scope = self.runtime.scope(target)
-        adapter, verified = await self.runtime.verified_account(scope)
+        adapter, verified = await self.runtime.current_account(scope)
         adapter.bind_option_account(verified)
         policy = recovery_policy(adapter, target)
         progress = {}
