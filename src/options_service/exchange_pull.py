@@ -18,7 +18,7 @@ class LocalInboxPuller:
         require(type(subject) is str and 0 < len(subject) <= 128,
                 "EXCHANGE_SUBJECT_UNCONFIGURED", "Bind the paired inbox to an explicit local user.")
         self.repository, self.imports, self.transport, self.subject = repository, imports, transport, subject
-        self.scope = digest([transport.base_url, asdict(imports.verifier.audience), subject])
+        self.scope = digest([transport.base_url, asdict(imports.reader.audience), subject])
 
     async def _state(self, session):
         await session.execute("""INSERT INTO option_local_exchange_pull (scope_hash,subject)
@@ -72,7 +72,7 @@ class LocalInboxPuller:
             cursor, seen = None, set()
             while True:
                 page = await self.transport.list_bundles(cursor=cursor, limit=50)
-                wanted = self.imports.verifier.audience
+                wanted = self.imports.reader.audience
                 require(all((item.instance_id, item.environment) == (wanted.instance_id, wanted.environment) for item in page.items),
                     'EXCHANGE_AUDIENCE_MISMATCH', 'Bundle page belongs to another installation.')
                 require(page.next_cursor is None or page.next_cursor not in seen | {cursor},
@@ -127,7 +127,7 @@ class LocalInboxPuller:
         while True:
             source = pending = waiting = None
             try:
-                audience = self.imports.verifier.audience
+                audience = self.imports.reader.audience
                 source = self.transport.exchange_events(cursor=cursor, instance_id=audience.instance_id, environment=audience.environment)
                 while True:
                     if pending is None:
@@ -188,13 +188,13 @@ class LocalInboxPuller:
             async with self.repository.sessions() as session:
                 now = await self.repository.now(session)
             require(now < utc_datetime(summary["expires_at"]), "BUNDLE_EXPIRED", "Advertised bundle has expired.")
-            signed = await self.transport.download_bundle(item["bundle_id"])
-            envelope = signed.model_dump(mode="json")
+            delivery = await self.transport.download_bundle(item["bundle_id"])
+            envelope = delivery.model_dump(mode="json")
             envelope_hash = digest(envelope)
-            bundle = self.imports.verifier.verify(signed)
+            bundle = self.imports.reader.read(delivery)
             require((bundle.bundle_id, bundle.payload_hash) == (item["bundle_id"], summary["payload_hash"]),
-                    "EXCHANGE_REPLAY_CONFLICT", "Signed payload differs from the advertised bundle.")
-            result = await self.imports.receive(ReceiveImport(envelope=signed), self.subject,
+                    "EXCHANGE_REPLAY_CONFLICT", "Definition payload differs from the advertised bundle.")
+            result = await self.imports.receive(ReceiveImport(delivery=delivery), self.subject,
                 "pull_" + digest([self.scope, bundle.bundle_id, bundle.payload_hash]))
             status = "QUARANTINED" if result["status"] == "QUARANTINED" else "RECEIVED"
             error = "EXCHANGE_REPLAY_CONFLICT" if status == "QUARANTINED" else None

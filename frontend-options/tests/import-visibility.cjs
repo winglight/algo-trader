@@ -17,7 +17,7 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
   const calls=[];let failedWorkspaceRead=false;
   global.fetch=async(url,options)=>{
     calls.push({url,signal:options.signal});
-    if(String(url).endsWith('/cloud-selections/selection-fixture/import'))return Response.json({error:{code:'DATA_ENTITLEMENT_DENIED',message:'This source has no explicit Local review export permission'}},{status:403});
+    if(String(url).endsWith('/cloud-selections/selection-fixture/import'))return Response.json({error:{code:'SNAPSHOT_HASH_CONFLICT',message:'研究组合来源已变化，请重新选择组合。'}},{status:403});
     if(failedWorkspaceRead && String(url).endsWith('/baskets/card-fixture'))return new Response(JSON.stringify({error:{code:'TEMPORARILY_UNAVAILABLE',message:'Fixture service restarting'}}),{status:503,headers:{'Content-Type':'application/json'}});
     let payload={items:[],next_cursor:null};
     if(String(url).includes('/cloud-selections?'))payload={items:[{selection_id:'selection-fixture',name:'已保存研究组合',underlying:'SPY',structure:'LONG_CALL',expiry:'2026-10-23',updated_at:'2026-10-21T13:37:43Z',leg_summary:[{ratio:1,strike:'769',right:'C',bid:'4.34',ask:'4.37'}]}],next_cursor:null};
@@ -45,7 +45,7 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
   assert.ok(first.url.includes('include_imported=false'));
   document.querySelector('[data-cloud-import]').click();
   for(let i=0;i<40 && !document.querySelector('[data-card-error]').textContent;i++)await new Promise(resolve=>setImmediate(resolve));
-  assert.match(document.querySelector('[data-card-error]').textContent,/尚未授权本地研究导出/);
+  assert.match(document.querySelector('[data-card-error]').textContent,/研究组合来源已变化/);
   assert.equal(document.querySelector('[data-cloud-import]').disabled,false,'Failed import remains retryable');
   assert.equal(document.querySelector('#close-cloud-import').disabled,false,'A rejected import releases the dialog');
   assert.ok(document.querySelector('#cloud-import-dialog').open,'Rejected import must not pretend to open a local packet');

@@ -1,4 +1,4 @@
-"""Signed selection inbox and explicit draft acceptance, with read-only review."""
+"""Account-bound selection inbox and explicit draft acceptance, with read-only review."""
 
 from datetime import datetime, timedelta, timezone
 import logging
@@ -10,19 +10,16 @@ from pydantic import Field, field_validator
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Hash, Identifier
 from ati_shared_sdk.common.options.canonical import digest, utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
-from ati_shared_sdk.common.options.exchange import SelectionEnvelope
+from ati_shared_sdk.common.options.exchange import SelectionDelivery
 from ati_shared_sdk.common.options.market_reads import market_scope
 from ati_shared_sdk.common.options.models import ExecutionTarget
 
 from .repository import checked, row, wire
 
 
-def cloud_scope_verifier(scope):
-    from cryptography.hazmat.primitives.serialization import load_pem_public_key
-    from ati_shared_sdk.common.options.exchange import ExchangeAudience, SelectionExchangeVerifier, TrustedExchangeKey
-    return SelectionExchangeVerifier(ExchangeAudience(scope['tenant_id'], scope['instance_id'],
-        scope['environment'], scope['audience']), {scope['kid']: TrustedExchangeKey(scope['issuer'],
-            load_pem_public_key(scope['public_key_pem'].encode()))})
+def cloud_delivery_reader(scope):
+    from ati_shared_sdk.common.options.exchange import ExchangeAudience, SelectionDeliveryReader
+    return SelectionDeliveryReader(ExchangeAudience(scope['tenant_id'], scope['instance_id'], scope['environment'], scope['audience']))
 
 
 def check_review_reconnection(current, target):
@@ -35,7 +32,7 @@ def check_review_reconnection(current, target):
 
 class ReceiveImport(EvidenceModel):
     context: ExecutionTarget | None = None
-    envelope: SelectionEnvelope
+    delivery: SelectionDelivery
 
 
 class ReviewImport(EvidenceModel):
@@ -56,17 +53,15 @@ class AcceptImport(ReviewImport):
 
 
 class LocalImportService:
-    def __init__(self, repository, *, verifier, market, guard, feed, cloud_trust=None):
+    def __init__(self, repository, *, reader, market, guard, feed, cloud_scope=None):
         self.repository, self.sessions = repository, repository.sessions
-        self.verifier, self.market, self.guard, self.feed = verifier, market, guard, feed
-        self.cloud_trust = cloud_trust
+        self.reader, self.market, self.guard, self.feed = reader, market, guard, feed
+        self.cloud_scope = cloud_scope
 
-    def verify_retained(self, current):
-        # This metadata was fetched by the server through the bound HTTPS
-        # session and stored inside the checksummed inbox, never from an upload.
-        verifier = cloud_scope_verifier(current['cloud_trust']) if current.get('cloud_trust') else self.verifier
-        require(verifier is not None, 'EXCHANGE_UNCONFIGURED', 'This import has no retained signing trust.')
-        return verifier.verify(SelectionEnvelope.model_validate(current['envelope']))
+    def read_retained(self, current):
+        delivery = SelectionDelivery.model_validate(current['delivery'])
+        reader = cloud_delivery_reader(current['cloud_scope']) if current.get('cloud_scope') else self.reader
+        return reader.read(delivery) if reader is not None else delivery.payload
 
     @staticmethod
     def identity(subject, command_id):
@@ -142,14 +137,12 @@ class LocalImportService:
         return payload
 
     async def receive(self, request, subject, command_id):
-        require(self.verifier is not None, 'EXCHANGE_UNCONFIGURED',
-            'Signed file reception requires trusted exchange configuration; import saved research through the bound Cloud account.')
         body = request.model_dump(mode="json")
         async with self.sessions() as session:
             prior = await self.previous(session, subject, command_id, "RECEIVE", body, reserve=False)
         if prior is not None:
             return prior
-        bundle = self.verifier.verify(request.envelope)
+        bundle = self.reader.read(request.delivery) if self.reader is not None else request.delivery.payload
         if request.context is not None:
             require(bundle.environment == request.context.environment, "EXCHANGE_AUDIENCE_MISMATCH", "Bundle and execution environment differ.")
             await self.guard.guard(request.context)
@@ -198,7 +191,7 @@ class LocalImportService:
                     status_url='/options-api/v1/imports/'+existing['import_id'])
                 await self.receipt(session,subject,command_id,'RECEIVE',body,result,existing['import_id'])
                 return result
-            # The inbox row serializes both the bundle and its permanent jti.
+            # The inbox row serializes the definition and its permanent delivery identity.
             await session.execute("""INSERT INTO option_local_import
                 (import_id,replay_key,subject,bundle_hash,payload,payload_hash)
                 VALUES (:id,:replay,:subject,:bundle,'{}',:empty)
@@ -218,11 +211,11 @@ class LocalImportService:
                 await self.receipt(session, subject, command_id, "RECEIVE", body, result, saved["import_id"])
                 return result
             if not payload:
-                payload = dict(import_id=identity, subject=subject, context=body["context"], envelope=body["envelope"],
+                payload = dict(import_id=identity, subject=subject, context=body["context"], delivery=body["delivery"],
                     bundle=bundle.model_dump(mode="json", by_alias=True), resource_version=0, status="RECEIVED",
                     review=None, last_receipt=None, receipt_revision=0, reasons=[])
-                if self.cloud_trust is not None:
-                    payload['cloud_trust'] = self.cloud_trust
+                if self.cloud_scope is not None:
+                    payload['cloud_scope'] = self.cloud_scope
                 await self.stage_receipt(session, payload, "RECEIVED")
                 payload = await self.save(session, payload)
             result = dict(import_id=identity, status=payload["status"], resource_version=payload["resource_version"],
@@ -270,7 +263,7 @@ class LocalImportService:
             return
         if current["context"] is None:
             return
-        bundle = self.verify_retained(current)
+        bundle = self.read_retained(current)
         target = ExecutionTarget.model_validate(current["context"])
         await self.guard.guard(target)
         from ati_shared_sdk.common.options.market_reads import select_option_feed

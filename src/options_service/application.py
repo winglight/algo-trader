@@ -258,7 +258,7 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     def import_reader():
         # Retained inbox data belongs to this Local user. Reading it does not
         # receive or verify a new envelope and must work before Studio pairing.
-        return service.imports or LocalImportService(service.repository, verifier=None,
+        return service.imports or LocalImportService(service.repository, reader=None,
             market=None, guard=None, feed=None)
 
     @app.get('/options-api/v1/cloud-selections')

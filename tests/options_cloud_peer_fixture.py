@@ -7,7 +7,6 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 
-from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 import httpx
 
 
@@ -34,7 +33,7 @@ class CloudPeerTransport(httpx.AsyncBaseTransport):
 
 class CloudFlowPeer:
     @classmethod
-    async def start(cls, payload, key, subject):
+    async def start(cls, payload, subject):
         self = cls()
         self.temporary = TemporaryDirectory(prefix='options-cloud-local-peer-', dir='/private/tmp')
         root = Path(self.temporary.name)
@@ -42,7 +41,6 @@ class CloudFlowPeer:
         token = 'fixture-pairing-only'
         seed = root / 'seed.json'
         seed.write_text(json.dumps(dict(payload=payload, gateway_secret='local-flow-cloud-fixture-only-secret',
-            private_key=key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()).decode(),
             pair=dict(tenant_id=payload['tenant_id'], owner_user_id=subject, instance_id=payload['instance_id'],
                 environment=payload['environment'], audience=payload['aud'], token_sha256=sha256(token.encode()).hexdigest()))))
         seed.chmod(0o600)
@@ -58,7 +56,7 @@ class CloudFlowPeer:
             ready = await asyncio.wait_for(self.process.stdout.readline(), 30)
             assert ready, self.log.read_text()[-4000:]
             value = json.loads(ready)
-            self.url, self.envelope = value['url'], value['envelope']
+            self.url, self.delivery = value['url'], value['delivery']
             return self
         except BaseException:
             await self.close()

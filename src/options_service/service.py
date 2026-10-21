@@ -37,7 +37,7 @@ class LocalOptionsService:
         self.inbox_pull = LocalInboxPuller(repository, imports, exchange, exchange_subject) if (
             exchange is not None and imports is not None and exchange_subject is not None) else None
         from .research import LocalResearchService
-        self.research = LocalResearchService(self, exchange, imports.verifier.audience, exchange_subject) if self.inbox_pull is not None else None
+        self.research = LocalResearchService(self, exchange, imports.reader.audience, exchange_subject) if self.inbox_pull is not None else None
 
     async def create(self, request, subject, command_id):
         await self.guard.guard(request.execution_target)

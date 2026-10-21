@@ -36,7 +36,7 @@ def test_push_replay_drains_catalog_and_saved_pages_once_without_failed_item_sta
                 return ExchangeBundlePage(items=items[start:start+limit], next_cursor=str(start+limit) if start+limit<len(items) else None,
                     as_of=utc_string(datetime.now(timezone.utc)), projection_revision=1)
             transport = N(base_url='http://synthetic-exchange', list_bundles=AsyncMock(side_effect=listing))
-            imports = N(verifier=N(audience=audience))
+            imports = N(reader=N(audience=audience))
             puller = LocalInboxPuller(LocalOptionsRepository(sessions), imports, transport, scope.account_id)
             visited = []
             async def receive(item):

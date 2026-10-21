@@ -22,11 +22,11 @@ async def accept_import(service, identity, request, subject, command_id):
         prior = await service.previous(session, subject, command_id, "ACCEPT", body, reserve=False)
     if prior is not None:
         return prior
-    bundle = service.verify_retained(current)
+    bundle = service.read_retained(current)
     require(current["context"] == request.context.model_dump(mode="json"), "EXECUTION_TARGET_CHANGED", "Acceptance context differs from the import.")
     await service.guard.guard(request.context)
     selected = {item.selection_id: item for item in bundle.selections}
-    require(set(request.item_ids) <= selected.keys(), "IMPORT_ITEMS_INVALID", "Selections must belong to this signed bundle.")
+    require(set(request.item_ids) <= selected.keys(), "IMPORT_ITEMS_INVALID", "Selections must belong to this definition delivery.")
     review = current["review"]
     require(review is not None and review["review_version"] == request.review_version and review["review_hash"] == request.review_hash,
             "IMPORT_REVIEW_CHANGED", "Acceptance must name the retained review.")
