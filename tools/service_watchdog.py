@@ -1287,11 +1287,16 @@ class EventCollector:
                         if raw_source:
                             source = raw_source
                     if action == "restart":
+                        completion = payload.get("completion", "readiness") if isinstance(payload, Mapping) else "readiness"
+                        if completion not in ("readiness", "container"):
+                            self._send_json(400, {"detail": "Unsupported IB restart completion mode"})
+                            return
                         result = asyncio.run(
                             _restart_ib_gateway(
                                 watchdog_config,
                                 reason=reason,
                                 source=source,
+                                completion=completion,
                             )
                         )
                     else:
@@ -2546,11 +2551,56 @@ async def _wait_for_ib_gateway_ready(
             await client.aclose()
 
 
+async def _restart_ib_gateway_container(
+    config: IBGatewayWatchdogConfig,
+    controller: DockerRuntimeController,
+) -> dict[str, Any]:
+    """A single Docker restart, verified independently of broker login/readiness.
+
+    Never repeat a mutation after a timeout or a missing acknowledgement. Docker
+    may already have restarted the container even when the response was lost.
+    """
+    result: dict[str, Any] = {
+        "container": config.container, "action": "restart", "succeeded": False,
+        "restart_attempts": 0, "completion": "container",
+    }
+    async def run() -> dict[str, Any]:
+        before = await controller.fetch_container_status(config.container)
+        before_started = _parse_timestamp(before.get("started_at"))
+        if not before.get("exists") or before_started is None:
+            return {**result, "detail": "Container start time unavailable; restart was not sent"}
+        result["restart_attempts"] = 1
+        receipt = dict(await controller.container_action(config.container, "restart"))
+        result.update(receipt)
+        # A 304 means no action, not a completed restart.
+        if receipt.get("succeeded") is not True or receipt.get("status_code") not in {200, 204}:
+            return {**result, "succeeded": False,
+                    "detail": "Docker did not confirm the restart; inspect status before retrying"}
+        after = await controller.fetch_container_status(config.container)
+        after_started = _parse_timestamp(after.get("started_at"))
+        verified = (after.get("exists") is True and after.get("running") is True
+                    and after_started is not None and after_started > before_started)
+        return {**result, "succeeded": verified,
+                "verification": {"kind": "container_restart", "verified": verified,
+                                 "beforeStartedAt": before.get("started_at"),
+                                 "afterStartedAt": after.get("started_at")},
+                "detail": ("IB Gateway container restart verified; broker login and API readiness are not yet confirmed"
+                           if verified else "Container restart was not verified; inspect status before retrying")}
+    try:
+        # Keep the complete operation below the Platform/Gateway request budget.
+        return await asyncio.wait_for(run(), timeout=90.0)
+    except Exception:
+        return {**result, "succeeded": False,
+                "detail": ("IB Gateway restart outcome is unknown; inspect status before retrying"
+                           if result["restart_attempts"] else "Container inspection failed; restart was not sent")}
+
+
 async def _restart_ib_gateway(
     config: IBGatewayWatchdogConfig,
     *,
     reason: str,
     source: str = "service-watchdog",
+    completion: str = "readiness",
 ) -> dict[str, Any]:
     now = _utc_now()
     allowed, blocked_reason, retry_at = _ib_gateway_restart_allowed(
@@ -2621,18 +2671,17 @@ async def _restart_ib_gateway(
         return result
 
     controller = DockerRuntimeController(host=config.docker_host, timeout=config.restart_timeout)
-    result: dict[str, Any] = {}
-    readiness: dict[str, Any] | None = None
-    attempts_used = 0
-    attempts_used = 1
-    result = dict(await controller.container_action(config.container, "restart"))
-    if result.get("succeeded"):
-        readiness = await _wait_for_ib_gateway_ready(config, controller)
-        result["succeeded"] = bool(readiness.get("ready"))
-        result["detail"] = str(readiness.get("detail") or "Runner readiness is pending")
-    result["restart_attempts"] = attempts_used
-    if readiness is not None:
-        result["readiness"] = readiness
+    if completion == "container":
+        result = await _restart_ib_gateway_container(config, controller)
+    else:
+        # Preserve the automatic watchdog's existing readiness semantics.
+        result = dict(await controller.container_action(config.container, "restart"))
+        if result.get("succeeded"):
+            readiness = await _wait_for_ib_gateway_ready(config, controller)
+            result["succeeded"] = bool(readiness.get("ready"))
+            result["detail"] = str(readiness.get("detail") or "Runner readiness is pending")
+            result["readiness"] = readiness
+        result["restart_attempts"] = 1
     result["reason"] = reason
     succeeded = bool(result.get("succeeded"))
     detail = str(result.get("detail") or "")
@@ -4318,3 +4367,4 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
