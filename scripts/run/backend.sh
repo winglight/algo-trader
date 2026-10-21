@@ -76,7 +76,8 @@ USAGE
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 project_root="$(cd "${script_dir}/../.." && pwd)"
 cd "$project_root"
-export PYTHONPATH="${project_root}/packages/ati-shared-sdk/src:${project_root}/packages/broker-sdk/src:${project_root}:${project_root}/src${PYTHONPATH:+:${PYTHONPATH}}"
+readonly source_pythonpath="${project_root}/packages/ati-shared-sdk/src:${project_root}/packages/broker-sdk/src:${project_root}:${project_root}/src${PYTHONPATH:+:${PYTHONPATH}}"
+export PYTHONPATH="$source_pythonpath"
 
 PYTHON_BIN="${BACKEND_PYTHON:-python}"
 DEFAULT_HOST="${BACKEND_HOST:-0.0.0.0}"
@@ -641,6 +642,10 @@ load_env_file() {
 
 apply_service_runtime_defaults() {
   local key="$1"
+  # Service env files may contain a legacy PYTHONPATH. Keep the checked-out
+  # SDK and Compose's adapter sources ahead of older installed wheels after
+  # loading those files, while retaining any service-specific search paths.
+  export PYTHONPATH="${source_pythonpath}${PYTHONPATH:+:${PYTHONPATH}}"
   # Service env files are shared with host runs and loaded after Compose's
   # environment. Normalize loopback only after that final load.
   if [ -f "/.dockerenv" ]; then
