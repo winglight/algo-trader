@@ -252,12 +252,12 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         return await batch_detail(research(), user.username, batch_id)
 
     def importer():
-        require(service.imports is not None, "EXCHANGE_UNCONFIGURED", "Trusted exchange configuration is required.")
+        require(service.imports is not None, "LOCAL_IMPORTS_UNAVAILABLE", "Local definition import service is unavailable.")
         return service.imports
 
     def import_reader():
         # Retained inbox data belongs to this Local user. Reading it does not
-        # receive or verify a new envelope and must work before Studio pairing.
+        # fetch a new definition or depend on a current Cloud connection.
         return service.imports or LocalImportService(service.repository, reader=None,
             market=None, guard=None, feed=None)
 
