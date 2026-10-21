@@ -25,7 +25,7 @@ def receiver():
     puller = object.__new__(LocalInboxPuller)
     puller.transport = Transport()
     puller.repository = N(events=N(signals=None))
-    puller.imports = N(verifier=N(audience=N(instance_id='local', environment='LIVE')))
+    puller.imports = N(reader=N(audience=N(instance_id='local', environment='LIVE')))
     puller.replay, puller.failed = AsyncMock(return_value=None), AsyncMock()
     return puller
 

@@ -1,5 +1,5 @@
 import {optionLabel} from './contract-labels';
-import {ApiError,request} from './api';
+import {request} from './api';
 import './cloud-catalog.css';
 
 type Item={selection_id:string;name:string;underlying:string;structure:string;expiry:string;expires_at:string;updated_at:string;
@@ -25,10 +25,7 @@ export async function cloudSelectionCards(root:HTMLElement,signal:AbortSignal,es
       root.querySelectorAll<HTMLButtonElement>('[data-cloud-import]').forEach(button=>button.addEventListener('click',async()=>{
         button.disabled=true;button.textContent='正在导入…';busy(true);
         try{const result=await request<{import_id:string}>('/cloud-selections/'+encodeURIComponent(button.dataset.cloudImport!)+'/import',signal,{});if(!signal.aborted){open(result.import_id);}}
-        catch(error){if(!signal.aborted && button.isConnected){button.disabled=false;button.textContent='导入本地';button.closest('article')!.querySelector('[data-card-error]')!.textContent=
-          error instanceof ApiError && error.code==='DATA_ENTITLEMENT_DENIED'
-            ?'该组合的数据源尚未授权本地研究导出。请在云平台确认数据源授权后，重新生成研究组合。'
-            :error instanceof Error?error.message:'导入失败';}}
+        catch(error){if(!signal.aborted && button.isConnected){button.disabled=false;button.textContent='导入本地';button.closest('article')!.querySelector('[data-card-error]')!.textContent=error instanceof Error?error.message:'导入失败';}}
         finally{busy(false);}
       }));
     }catch(error){if(!signal.aborted && root.isConnected)root.innerHTML=`<h2>云端研究组合</h2><p role="alert">${esc(error instanceof Error?error.message:'查询云端组合失败')}</p><button data-cloud-retry>重新查询云端组合</button>`;root.querySelector('[data-cloud-retry]')?.addEventListener('click',()=>void render());}

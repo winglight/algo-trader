@@ -1,4 +1,4 @@
-"""Local runtime factory: discovery, encrypted service credentials and SQL pool."""
+"""Local runtime factory: discovery, authorized service credentials and SQL pool."""
 
 import os
 from urllib.parse import urlparse
@@ -26,25 +26,10 @@ from .service import LocalOptionsService
 from .imports import LocalImportService
 
 
-def exchange_verifier(env):
-    if not env.get("ATI_OPTIONS_EXCHANGE_TRUST"):
-        return None
-    from cryptography.hazmat.primitives.serialization import load_pem_public_key
-    from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Identifier
-    from ati_shared_sdk.common.options.exchange import ExchangeAudience, SelectionExchangeVerifier, TrustedExchangeKey
-    class KeyConfig(EvidenceModel):
-        issuer: Identifier
-        public_key_pem: str
-        revoked: bool = False
-    raw = strict_json_loads(env["ATI_OPTIONS_EXCHANGE_TRUST"])
-    require(isinstance(raw, dict), "EXCHANGE_TRUST_UNCONFIGURED", "Exchange trust must map kid to an issuer/public key.")
-    keys = {}
-    for kid, value in raw.items():
-        config = KeyConfig.model_validate(value)
-        keys[kid] = TrustedExchangeKey(config.issuer, load_pem_public_key(config.public_key_pem.encode()), config.revoked)
-    audience = ExchangeAudience(env.get("ATI_OPTIONS_TENANT_ID"), env.get("ATI_OPTIONS_INSTANCE_ID"),
-        env.get("ATI_OPTIONS_ENVIRONMENT"), env.get("ATI_OPTIONS_EXCHANGE_AUDIENCE"))
-    return SelectionExchangeVerifier(audience, keys)
+def delivery_reader(env):
+    from ati_shared_sdk.common.options.exchange import ExchangeAudience, SelectionDeliveryReader
+    scope = [env.get(key) for key in ('ATI_OPTIONS_TENANT_ID', 'ATI_OPTIONS_INSTANCE_ID', 'ATI_OPTIONS_ENVIRONMENT', 'ATI_OPTIONS_EXCHANGE_AUDIENCE')]
+    return SelectionDeliveryReader(ExchangeAudience(*scope)) if all(scope) else None
 
 
 class RunnerGuard:
@@ -90,17 +75,13 @@ def create_runtime(env=None):
     repository, guard = LocalOptionsRepository(engine.session_factory()), RunnerGuard(runner)
     from ati_shared_sdk.common.change_signals import ChangeSignals
     signals = repository.events.signals = ChangeSignals(redis)
-    verifier = exchange_verifier(env)
-    # Bound-account research imports obtain their verifier from the authenticated
-    # Gateway per request. Retained review workers do not require static pairing.
-    imports = LocalImportService(repository, verifier=verifier, market=market, guard=guard,
-        feed=None)
+    imports = LocalImportService(repository, reader=delivery_reader(env), market=market, guard=guard, feed=None)
     from ati_shared_sdk.common.options.exchange_client import OptionExchangeClient
     exchange = None
     if env.get("ATI_OPTIONS_EXCHANGE_URL") or env.get("ATI_OPTIONS_PAIRING_TOKEN"):
         exchange = OptionExchangeClient(env.get("ATI_OPTIONS_EXCHANGE_URL"), pairing_token=env.get("ATI_OPTIONS_PAIRING_TOKEN"))
-    require(not env.get("ATI_OPTIONS_EXCHANGE_SUBJECT") or (exchange is not None and verifier is not None),
-        "EXCHANGE_PULL_UNCONFIGURED", "Automatic reception requires paired transport and trusted exchange configuration.")
+    require(not env.get("ATI_OPTIONS_EXCHANGE_SUBJECT") or (exchange is not None and imports.reader is not None),
+        "EXCHANGE_PULL_UNCONFIGURED", "Automatic reception requires authenticated transport and an account delivery scope.")
     from .model_inputs import LocalModelSource
     model_path, model_sha = env.get("ATI_OPTIONS_MODEL_REFERENCE_FILE"), env.get("ATI_OPTIONS_MODEL_REFERENCE_SHA256")
     model_source = LocalModelSource(model_path or None,model_sha or None)

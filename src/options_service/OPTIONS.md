@@ -191,7 +191,7 @@ The original M3 engineering flow can run with the sibling workspace mounted at
 `--only cloud` in the Studio image and `--only local` in the Runner image. Each
 uses fresh owned UUID databases in the existing test MariaDB and removes them
 afterwards; all HTTP peers run inside the test container. Local verification stops
-after signed reception, review, draft acceptance, proposal and confirmed plan,
+after JSON reception, review, draft acceptance, proposal and confirmed plan,
 before any submission. Use `--only local --full-local` in the Runner image to
 continue through the full original daily-grant, order, protection and research
 return regression with the same synthetic broker facts. Its execution acceptance
@@ -199,7 +199,7 @@ is separate from the pre-order checkpoint and from actual Paper certification.
 Use `--only m4` in the same Runner image for the original two-broker lifecycle/
 fee attribution flow and existing fill correction/bust regression. These retain
 the original controlled sources and do not query real Flex reports or place orders.
-Use `--only templates` for the same signed reception/acceptance/template installation
+Use `--only templates` for the same JSON reception/acceptance/template installation
 flow through installed-version pagination, ending before model plan research.
 
 The checked local dependency set is `requirements-options.lock` (Python 3.11,
@@ -251,7 +251,7 @@ its existing `ATI_OPTIONS_NETWORK_TEST=true` and isolated test database settings
 Set `ATI_OPTIONS_CLOUD_RUNTIME_SITE_PACKAGES` to the installed Shared SDK runtime
 site-packages directory. The Cloud peer fixture remains in the Cloud repository;
 Local interacts with it through HTTP and an owned process control channel.
-It seeds only the original frozen selection/bundle, then uses real signing,
+It seeds only the original frozen selection/bundle, then prepares plain JSON,
 three-stage receipt persistence and research intake. Strategy generation and
 final user confirmation retain their separate Studio flow. The original native
 broker fixtures, eleven synthetic submissions and financial assertions remain;
@@ -264,24 +264,19 @@ actual Local repository after upgrading. This is schema/data retention evidence;
 it does not claim the full operator installation, live market network or actual
 Paper account certification is complete.
 
-Saved research combinations imported from the bound Cloud account reuse that
-account's authenticated Gateway session. No manual Options pairing is required.
-The Local Gateway supplies the licensed installation, owner and tenant; Options
-obtains the public signing key and environment-specific audience through that same
-Cloud session, verifies the signed bundle, and retains its public trust metadata
-inside the checksummed inbox for subsequent review and restart recovery. This
-creates only a research import. Independent contract review, draft acceptance,
-Risk review and final trading confirmation remain separate.
+Saved research combinations reuse the bound Cloud account's authenticated Gateway
+session. The Gateway supplies the licensed installation, owner and tenant; Options
+checks that account scope and receives a plain JSON definition (`options.exchange/2.0`,
+transport `2.0`). No data-export license, signing keys, signature verification or
+manual file import is required. Cloud and Local use their own market-data sources.
+Only the combination definition is delivered. Contract qualification, Local quotes,
+draft acceptance, Risk review and final plan confirmation remain independent.
 
-Direct signed-file reception and automatic paired exchange require
-`ATI_OPTIONS_EXCHANGE_TRUST`, a JSON mapping from
-`kid` to `{issuer, public_key_pem, revoked?}`, using only Ed25519 public keys.
-Configure `ATI_OPTIONS_TENANT_ID`, `ATI_OPTIONS_INSTANCE_ID`,
-`ATI_OPTIONS_ENVIRONMENT`, `ATI_OPTIONS_EXCHANGE_AUDIENCE` and an explicit
-the adapter-declared default feed. Missing trust disables import endpoints; partial or
-invalid trust configuration fails assembly. No private signing key is installed
-in Local. Restart with updated key configuration to rotate/revoke trust; original
-inbox evidence remains available for audit.
+Previous JWS formats are removed without compatibility decoding. Update both Cloud
+and Local with the shared SDK when deploying this contract. Existing Local account
+licensing, user authentication and service credentials retain their protection.
+Optional background delivery uses its existing authorization credentials and explicit
+account/environment scope; it does not sign the transferred content.
 
 The API verifies existing Local user JWTs and scopes each basket to its original
 user and explicit execution target. Writes require `Idempotency-Key`; mutation
@@ -291,7 +286,7 @@ conflict. Basket revision conflicts return HTTP 409.
 |Endpoint|Input / behavior|
 |---|---|
 |POST `/options-api/v1/imports`|Production `SelectionEnvelope`, optional `context`; verify signature/issuer/audience/claims/rights/hash and retain original; without context wait for explicit review|
-|GET `/options-api/v1/imports`|User-scoped summary page, `cursor` and `limit` 1..200; no signed envelope or selection details|
+|GET `/options-api/v1/imports`|User-scoped summary page, `cursor` and `limit` 1..200; no definition payload or selection details|
 |GET `/options-api/v1/imports/{id}`|User-scoped original envelope/bundle, context, current immutable review and latest ImportReceipt|
 |POST `/options-api/v1/imports/{id}/review`|Complete `context`, `expected_version`; invalidate the old review and queue fresh read-only qualification/quote observations|
 |POST `/options-api/v1/imports/{id}/accept`|Complete `context`, `expected_version`, `review_version`, `review_hash`, unique `item_ids`; explicit user acceptance creates only DRAFT baskets|
@@ -313,13 +308,10 @@ conflict. Basket revision conflicts return HTTP 409.
 |GET `/options-api/v1/rounds/{id}/writer`|Current Orders writer lease/version and latest emergency status, scoped to the frozen round and authenticated owner|
 |GET `/options-api/v1/controls/{id}`|User-scoped retained request, authenticated audit, phase, backend evidence/result and error codes|
 
-The inbox permanently binds issuer/bundle and issuer/jti within the installation
-audience. Exact replays return their original receipt. Same identity with changed
-signed content is quarantined without overwriting the original. EdDSA, trusted
-issuer/kid, tenant/instance/environment/audience, bounded UTC claims, sorted
-selections and RFC8785 hashes are independently verified. DEMO and unknown fields
-cannot enter the production DTO. Key revocation stops new accept actions; already
-completed command receipts remain replayable as historical results.
+The inbox binds the source, definition identity and account/environment scope.
+Exact replays return the original receipt. A changed definition under the same
+identity is quarantined. Closed DTOs, option expiry and immutable content hashes
+remain validated; no signature or export-permission mechanism is involved.
 
 The review worker reads each selection's exact contracts through Market/Runner,
 retains native qualifications and current research quote observations, and blocks
@@ -817,17 +809,15 @@ activate certification, fetch funds or submit orders.
 GET `/templates/installed` lists the actual Local release T01 pin and owner-scoped
 confirmed/current-plan references. GET `/templates/installed/{id}/{version}`
 explicitly reads the matching definition; unsupported versions return 404.
-Confirmed plans remain immutable. Account-level limit editing remains open. Signed policy installation is described below.
+Confirmed plans remain immutable. Account-level limit editing remains open. JSON policy installation is described below.
 
-## Signed policy templates
+## JSON policy templates
 
-POST `/templates/install` requires the authenticated Local administrator role and
-an Ed25519 template envelope. It reuses the configured exchange trust and exact
-tenant/instance/environment audience, with a separate template content type and
-protected header. Unknown algorithms, bad signatures, wrong audiences, expired
-packages and changed immutable version hashes are rejected. The source envelope,
-package and publication basis are retained. Installation is owner scoped, durable,
-idempotent and audited; it does not change baskets, confirmed plans or trades.
+POST `/templates/install` requires the authenticated Local administrator role and a
+plain JSON template definition. Account/environment scope, supported algorithms,
+expiry and immutable version hashes are checked. The definition and publication
+basis are retained. Installation is owner scoped, durable, idempotent and audited;
+it does not change baskets, confirmed plans or trades.
 
 GET `/templates/installed` returns owner-scoped summary pages; details are explicit.
 The list accepts the original `ListOptions` filters and policy kind. Account,
@@ -979,9 +969,9 @@ certification, limit and emergency-exit requirements.
 
 ### 接收箱筛选与导出
 
-`GET /options-api/v1/imports` 使用与其他业务列表相同的 `ListOptions`：日期按接收创建 UTC 日，状态按导入状态，环境来自签名包；账户/券商来自已经保存的本地复核绑定。标的匹配包中方案，组合/计划匹配同一方案已经接受后的当前本地组合，模板匹配其当前计划或草案 pins。尚未绑定/接受的方案不冒充本地账户或模板。游标绑定用户与完整查询范围，列表只返回摘要，打开详情才返回原件。
+`GET /options-api/v1/imports` 使用与其他业务列表相同的 `ListOptions`：日期按接收创建 UTC 日，状态按导入状态，环境来自组合定义；账户/券商来自已经保存的本地复核绑定。标的匹配包中方案，组合/计划匹配同一方案已经接受后的当前本地组合，模板匹配其当前计划或草案 pins。尚未绑定/接受的方案不冒充本地账户或模板。游标绑定用户与完整查询范围，列表只返回摘要，打开详情才返回原件。
 
-`GET /options-api/v1/imports/export` 复用相同查询/权限与既有有界 CSV 导出（最多10000行），带读取时刻、投影版本和筛选条件；发生本地事件版本变更则409。导出不含签名包、复核正文、完整方案或凭据。前端按当前已提交查询条件导出，不读取未提交筛选，不触发复核、交易或研究上传。
+`GET /options-api/v1/imports/export` 复用相同查询/权限与既有有界 CSV 导出（最多10000行），带读取时刻、投影版本和筛选条件；发生本地事件版本变更则409。导出不含组合定义、复核正文、完整方案或凭据。前端按当前已提交查询条件导出，不读取未提交筛选，不触发复核、交易或研究上传。
 
 
 ### 保护观察失败与运行健康
@@ -1027,7 +1017,7 @@ It did not perform an actual stack startup or certify any account.
 
 Studio trust/pairing and licensed model reference file/hash are not configured.
 Their existing interfaces remain implemented; install actual authorized inputs
-before validating those paths. Do not substitute fixture signing keys or reference
+before validating those paths. Do not substitute fixture authorization credentials or reference
 papers for a real installation. Market-hour Paper, lifecycle/Live and original
 vendor/PIT qualifications remain pending.
 

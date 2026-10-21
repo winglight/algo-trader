@@ -6,11 +6,11 @@ from ati_shared_sdk.common.options.canonical import digest, utc_string
 from ati_shared_sdk.common.options.errors import require, OptionDomainError
 from ati_shared_sdk.common.options.models import TemplatePin, OptionExecutionSpec
 from ati_shared_sdk.common.options.policy_templates import EDITABLE, require_execution_template
-from ati_shared_sdk.common.options.template_exchange import TemplateEnvelope, TemplatePackage, verify_template_package
+from ati_shared_sdk.common.options.template_exchange import TemplateDelivery, TemplatePackage, read_template_package
 from .repository import checked, row, wire
 
 class InstallTemplate(EvidenceModel):
-    envelope: TemplateEnvelope
+    delivery: TemplateDelivery
 
 class ApplyInstalledTemplate(EvidenceModel):
     expected_version: int = Field(ge=1)
@@ -36,9 +36,9 @@ async def install_template(service,request,subject,command_id):
         if prior and prior['receipt'] is not None:
             require(prior['subject']==subject and prior['request_hash']==digest(body),'IDEMPOTENCY_CONFLICT','Install command already has different content.')
             return checked(prior['receipt'],prior['receipt_hash'])
-    verifier=getattr(service.imports,'verifier',None)
-    package=verify_template_package(request.envelope,verifier)
-    # The distribution remains bound to the configured environment and signing
+    reader=getattr(service.imports,'reader',None)
+    package=read_template_package(request.delivery,reader)
+    # The distribution remains bound to the configured environment and account
     # audience; it does not inherit broker execution or certification authority.
     pin=package.pin();payload=package.model_dump(mode='json',by_alias=True)
     require(pin['template_id']!='T01' and not pin['template_id'].startswith('local-release:'),
@@ -53,7 +53,7 @@ async def install_template(service,request,subject,command_id):
         if prior['receipt'] is not None:return checked(prior['receipt'],prior['receipt_hash'])
         await session.execute('''INSERT INTO option_local_template (subject,template_id,version,payload,payload_hash,source_envelope,source_envelope_hash)
             VALUES (:subject,:id,:version,:payload,:hash,:envelope,:envelope_hash) ON DUPLICATE KEY UPDATE template_id=template_id''',
-            dict(subject=subject,id=package.template_id,version=package.version,payload=wire(payload),hash=digest(payload),envelope=wire(body['envelope']),envelope_hash=digest(body['envelope'])))
+            dict(subject=subject,id=package.template_id,version=package.version,payload=wire(payload),hash=digest(payload),envelope=wire(body['delivery']),envelope_hash=digest(body['delivery'])))
         stored=await installed_definition(repository,subject,pin,session)
         require(stored.definition.model_dump(mode='json',by_alias=True)==payload['definition'],
             'TEMPLATE_HASH_MISMATCH','Installed versions are immutable.')

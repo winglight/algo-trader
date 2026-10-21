@@ -49,7 +49,7 @@ from src.options_service.application import create_app as local_options_app
 from src.options_service.repository import LocalOptionsRepository
 from src.options_service.service import LocalOptionsService
 from src.options_service.imports import LocalImportService
-from ati_shared_sdk.common.options.exchange import ExchangeAudience, SelectionExchangeVerifier, TrustedExchangeKey, sign_selection_bundle
+from ati_shared_sdk.common.options.exchange import ExchangeAudience, SelectionDeliveryReader, SelectionDelivery
 from ati_shared_sdk.common.options.market import OptionMarketClient
 from ati_shared_sdk.common.options.models import OptionSelection, SelectionBundlePayload
 from ati_shared_sdk.common.options.emergency import OptionEmergencyState
@@ -431,12 +431,10 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             # The existing successful round now enters through
                             # actual Local create/preview/confirm/start HTTP.
                             local_repository = LocalOptionsRepository(sessions)
-                            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-                            signing_key = Ed25519PrivateKey.generate()
-                            verifier = SelectionExchangeVerifier(ExchangeAudience("fixture-tenant", "fixture-instance", "PAPER", "fixture-paper"),
-                                {"fixture-key": TrustedExchangeKey("fixture-studio", signing_key.public_key())})
+
+                            reader = SelectionDeliveryReader(ExchangeAudience("fixture-tenant", "fixture-instance", "PAPER", "fixture-paper"),)
                             paper_feed = os.getenv('ATI_OPTIONS_TEST_PAPER_FEED') or 'OPRA'
-                            imports = LocalImportService(local_repository, verifier=verifier, guard=guard, feed=paper_feed,
+                            imports = LocalImportService(local_repository, reader=reader, guard=guard, feed=paper_feed,
                                 market=OptionMarketClient("http://market", service_token=tokens["options"], client=market.client._client))
                             local = LocalOptionsService(local_repository, risk=entry_client, orders=options, guard=guard,
                                 protection=OptionProtectionClient("http://risk", service_token=tokens["options"], client=risk_http), imports=imports,
@@ -456,24 +454,21 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 selection_wire["content_hash"] = content_hash("OptionSelection", selection_wire)
                                 selection = OptionSelection.model_validate(selection_wire)
                                 issued = datetime.now(timezone.utc)
-                                bundle_wire = dict(schema="options.exchange/1.0", kind="SELECTION_BUNDLE", bundle_id="bundle_" + str(uuid4()),
+                                bundle_wire = dict(schema="options.exchange/2.0", kind="SELECTION_BUNDLE", bundle_id="bundle_" + str(uuid4()),
                                     iss="fixture-studio", aud="fixture-paper", tenant_id="fixture-tenant", instance_id="fixture-instance", environment="PAPER",
                                     jti=str(uuid4()), iat=int(issued.timestamp()), nbf=int(issued.timestamp()), exp=int(issued.timestamp()) + 600,
-                                    payload_hash="0" * 64, selections=[selection.model_dump(mode="json", by_alias=True)],
-                                    rights=dict(license_reference="fixture-license", purpose="LOCAL_REVIEW", exported_fields=["selections"],
-                                        retain_until=utc_string(issued + timedelta(hours=1)), raw_market_data_included=False))
+                                    payload_hash="0" * 64, selections=[selection.model_dump(mode="json", by_alias=True)])
                                 bundle_wire["payload_hash"] = content_hash("SelectionBundlePayload", bundle_wire)
-                                signed = sign_selection_bundle(SelectionBundlePayload.model_validate(bundle_wire), private_key=signing_key,
-                                    kid="fixture-key", request_id="fixture-import")
+                                delivery = SelectionDelivery(payload=SelectionBundlePayload.model_validate(bundle_wire), request_id="fixture-import")
                                 from ati_shared_sdk.common.options.exchange_client import OptionExchangeClient
                                 from src.options_service.exchange_pull import LocalInboxPuller
                                 from src.options_service.events import LocalReceiptDelivery
                                 delivered_receipts, downloads, research_consents, research_batches = [], [], [], []
                                 if os.environ.get('ATI_OPTIONS_CLOUD_LOCAL_PEER_TEST', '').lower() == 'true':
                                     from tests.options_cloud_peer_fixture import CloudFlowPeer
-                                    from ati_shared_sdk.common.options.exchange import SelectionEnvelope
-                                    cloud_peer = await CloudFlowPeer.start(bundle_wire, signing_key, subject)
-                                    signed = SelectionEnvelope.model_validate(cloud_peer.envelope)
+                                    from ati_shared_sdk.common.options.exchange import SelectionDelivery
+                                    cloud_peer = await CloudFlowPeer.start(bundle_wire, subject)
+                                    delivery = SelectionDelivery.model_validate(cloud_peer.delivery)
                                 async def paired_exchange(request):
                                     assert request.headers["authorization"] == "Bearer fixture-pairing-only"
                                     from ati_shared_sdk.common.options.research_exchange import ResearchConsent, ResearchBatch
@@ -498,7 +493,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                             "next_cursor": None, "as_of": utc_string(datetime.now(timezone.utc)), "projection_revision": 1})
                                     if request.method == "GET" and request.url.path == base + "/" + bundle_wire["bundle_id"]:
                                         downloads.append(bundle_wire["bundle_id"])
-                                        return httpx.Response(200, json=signed.model_dump(mode="json"))
+                                        return httpx.Response(200, json=delivery.model_dump(mode="json"))
                                     assert request.method == "POST" and request.url.path == "/strategy-studio/options/v1/exchange/receipts"
                                     received = json.loads(request.content)
                                     assert received["bundle_id"] == bundle_wire["bundle_id"]
@@ -534,7 +529,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 await local.run_once()
                                 assert downloads == [bundle_wire["bundle_id"]]
                                 received_import = await local_http.post("/options-api/v1/imports", headers={"Idempotency-Key": "receive-import"},
-                                    json={"envelope": signed.model_dump(mode="json")})
+                                    json={"envelope": delivery.model_dump(mode="json")})
                                 assert received_import.status_code == 202 and received_import.json()["status_url"] == import_path
                                 current_context = (await local_http.get("/options-api/v1/execution-context")).json()
                                 assert current_context["execution_target"] == target.model_dump(mode="json")
@@ -618,7 +613,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert saved_draft.json()["spec"]["legs"] == selection_wire["legs"]
                                 assert saved_draft.json()["spec"]["selection_hash"] == selection.content_hash
                                 assert (await local_http.post(path + "/preferences", headers={"Idempotency-Key": "draft"}, json=preferences_body)).json() == saved_draft.json()
-                                from ati_shared_sdk.common.options.template_exchange import TemplatePackage,sign_template_package
+                                from ati_shared_sdk.common.options.template_exchange import TemplatePackage,create_template_delivery
                                 definition=dict(schema='option.pricing-template/v1',algorithm_version='quote-boundary/1',
                                     economic_hypothesis='Explicit quote defaults',falsification_conditions=['Quotes missing'],underlying_scope=['SPY'],
                                     required_data=['CONTRACT_MASTER','QUOTE'],editable_parameters=['adverse_buffer'],
@@ -628,7 +623,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                     tenant_id='fixture-tenant',instance_id='fixture-instance',environment='PAPER',jti='template-'+str(uuid4()),
                                     iat=issued,nbf=issued,exp=issued+600,template_id='pricing-'+str(uuid4()),version=1,name='Installed quote defaults',
                                     content_hash=digest(dict(kind='PRICING',definition=definition)),definition=definition,certification='RESEARCH_ONLY',publication=dict(review_note='Fixture review')))
-                                template_body=dict(envelope=sign_template_package(package,private_key=signing_key,kid='fixture-key').model_dump(mode='json'))
+                                template_body=dict(delivery=create_template_delivery(package).model_dump(mode='json'))
                                 install_path='/options-api/v1/templates/install'
                                 assert (await local_http.post(install_path,json=template_body,headers={'Idempotency-Key':'install'})).status_code == 403
                                 admin=create_access_token(subject,roles=['admin'],secret='local-fixture-only',expire_minutes=5)
@@ -691,7 +686,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                         jti='model-'+str(uuid4()),template_id='model-'+kind+'-'+str(uuid4()),name=kind+' research',
                                         definition=model_definition,content_hash=digest(dict(kind='PRICING',definition=model_definition))))
                                     model_packages[kind]=model_package
-                                    model_body=dict(envelope=sign_template_package(model_package,private_key=signing_key,kid='fixture-key').model_dump(mode='json'))
+                                    model_body=dict(delivery=create_template_delivery(model_package).model_dump(mode='json'))
                                     model_installed=await local_http.post(install_path,json=model_body,
                                         headers=dict(install_headers,**{'Idempotency-Key':'install-'+kind}))
                                     assert model_installed.status_code==202,model_installed.text
@@ -2306,7 +2301,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             from ati_shared_sdk.common.options.research_exchange import sample_projection
                             peer_http = httpx.AsyncClient(transport=cloud_peer.transport(paired_exchange) if cloud_peer else httpx.MockTransport(paired_exchange))
                             exchange = OptionExchangeClient("http://paired-studio", pairing_token="fixture-pairing-only", client=peer_http)
-                            local.research = LocalResearchService(local, exchange, verifier.audience, subject)
+                            local.research = LocalResearchService(local, exchange, reader.audience, subject)
                             writer_app = local_options_app(local, jwt_secret="local-fixture-only", worker_enabled=False)
                             async with options_http_client(writer_app, "http://options",
                                     headers={"Authorization": "Bearer " + authorization}) as writer_http:
@@ -2374,7 +2369,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert (await writer_http.get(batches_path + '/' + batch_id, headers={'Authorization':'Bearer '+foreign})).status_code == 403
                                 # Resume the same producer; unchanged facts keep
                                 # their revision. A real Orders fee update restates it.
-                                local.research = LocalResearchService(local, exchange, verifier.audience, subject)
+                                local.research = LocalResearchService(local, exchange, reader.audience, subject)
                                 async def poll_research_round():
                                     async with sessions() as session:
                                         await session.execute("INSERT IGNORE INTO option_local_research_round (scope_hash,round_id) SELECT :scope,r.round_id FROM option_local_round r JOIN option_local_basket b ON b.basket_id=r.basket_id WHERE b.subject=:subject", {"scope": local.research.scope, "subject": subject})
