@@ -1065,7 +1065,7 @@ async def get_spec_daily_metrics(
     except PerformanceScopeError as exc:
         code = str(exc)
         raise HTTPException(
-            503 if code == "ACCOUNT_SCOPE_UNAVAILABLE" else 409, detail={"code": code},
+            503 if code == "ACCOUNT_SCOPE_UNAVAILABLE" else 409, detail=exc.detail,
         ) from None
     return {
         "items": [
@@ -1169,7 +1169,7 @@ async def get_performance_ledger(
     except PerformanceScopeError as exc:
         code = str(exc)
         raise HTTPException(
-            503 if code == "ACCOUNT_SCOPE_UNAVAILABLE" else 409, detail=code,
+            503 if code == "ACCOUNT_SCOPE_UNAVAILABLE" else 409, detail=exc.detail if "reason" in exc.detail else code,
         ) from None
     return ledger.to_read_model()
 

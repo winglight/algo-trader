@@ -135,7 +135,8 @@ def test_spec_preserves_controlled_scope_errors_without_private_details(
             with pytest.raises(HTTPException) as error:
                 await service.list_deployment_performance()
             assert error.value.status_code == status
-            assert error.value.detail == code
+            assert error.value.detail["code"] == code
+            assert "private" not in str(error.value.detail)
         finally:
             await client.aclose()
 
@@ -156,7 +157,8 @@ def test_same_account_binding_change_during_ledger_read_is_rejected(monkeypatch,
             with pytest.raises(HTTPException) as error:
                 await service.list_deployment_performance()
             assert error.value.status_code == 409
-            assert error.value.detail == "ACCOUNT_SCOPE_CHANGED"
+            assert error.value.detail["code"] == "ACCOUNT_SCOPE_CHANGED"
+            assert error.value.detail["reason"] == "LEDGER_SCOPE_CHANGED"
             assert len(repo.calls) == 1 and len(calls) == 2
         finally:
             await client.aclose()
@@ -185,4 +187,32 @@ def test_unbind_during_ledger_read_discards_old_results(monkeypatch):
         finally:
             await client.aclose()
 
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("status,payload,code,reason", [
+    (409, {"code":"ACCOUNT_SCOPE_UNVERIFIED","reason":"CIPHERTEXT_INVALID","message":"PRIVATE-ACCOUNT"},
+     "ACCOUNT_SCOPE_UNVERIFIED","CIPHERTEXT_INVALID"),
+    (503, {"detail":{"code":"ACCOUNT_SCOPE_UNAVAILABLE","reason":"DATABASE_UNAVAILABLE","message":"PRIVATE-ACCOUNT"}},
+     "ACCOUNT_SCOPE_UNAVAILABLE","DATABASE_UNAVAILABLE"),
+    (401, {"detail":{"code":"BROKER_ADMIN_AUTHENTICATION_REQUIRED","message":"PRIVATE-ACCOUNT"}},
+     "ACCOUNT_SCOPE_UNAVAILABLE","UPSTREAM_AUTHENTICATION_REQUIRED"),
+    (409, {"code":"ACCOUNT_SCOPE_UNVERIFIED","reason":"PRIVATE-ACCOUNT","message":"PRIVATE-ACCOUNT"},
+     "ACCOUNT_SCOPE_UNVERIFIED",None),
+])
+def test_sdk_gateway_only_propagates_allowlisted_diagnostic(monkeypatch, status, payload, code, reason):
+    async def run():
+        repo, _ = setup(monkeypatch, [(status, payload)])
+        client = performance_client(repo)
+        try:
+            with pytest.raises(HTTPException) as raised:
+                await StrategySpecService(repository=repo, orders_client=client).list_deployment_performance()
+            detail = raised.value.detail
+            if reason:
+                assert detail == {"code":code,"reason":reason,"message":f"{code}: {reason}"}
+            else:
+                assert detail == code
+            assert "PRIVATE-ACCOUNT" not in str(detail)
+        finally:
+            await client.aclose()
     asyncio.run(run())
