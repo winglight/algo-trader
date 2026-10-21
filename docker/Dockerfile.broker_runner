@@ -49,6 +49,7 @@ WORKDIR /app
 COPY --from=ati_shared_sdk . ./packages/ati-shared-sdk
 
 COPY src/__init__.py ./src/__init__.py
+COPY src/account_scope_diagnostics.py ./src/account_scope_diagnostics.py
 COPY src/config.py ./src/config.py
 COPY src/broker_runner ./src/broker_runner
 COPY src/broker_adapters ./src/broker_adapters
@@ -98,7 +99,7 @@ ENV PYTHONPATH=/app:/app/packages/ati-shared-sdk/src:/app/src \
     DATA_DIR=/app/data
 
 EXPOSE 8115
-RUN python -c "from src.broker_runner.application import create_app"
+RUN python -c "from src.broker_runner.application import create_app; from src.broker_runner.performance_scope import PerformanceAccountScopeError; assert PerformanceAccountScopeError('ACCOUNT_SCOPE_UNVERIFIED', 'ACCOUNT_UNBOUND').detail['reason'] == 'ACCOUNT_UNBOUND'"
 
 CMD ["./scripts/run/backend.sh", "broker_runner"]
 
