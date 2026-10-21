@@ -33,6 +33,10 @@ def deployment(tmp_path):
         git(source, "init", "-q", "-b", "main")
         (source / "content.txt").write_text("initial\n")
         if name == "cloud":
+            # The regular-update fixture aliases ROOT_DIR to this checkout.
+            helper = source / "scripts/deploy/native_build_platform.sh"
+            helper.parent.mkdir(parents=True)
+            helper.write_text((SCRIPT.parent / helper.name).read_text())
             (source / "docker").mkdir()
             (source / "config").mkdir()
             (source / "docker/docker-compose.product-sites.yml").write_text("services: {}\n")

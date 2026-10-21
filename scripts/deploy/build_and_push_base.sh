@@ -100,6 +100,7 @@ print_status "完整镜像名: $IMAGE_NAME:$TAG"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 cd "$PROJECT_ROOT"
+source "${SCRIPT_DIR}/native_build_platform.sh"
 
 # Login to GHCR using GitHub CLI token
 print_status "使用 GitHub CLI 登录到 GHCR..."
@@ -112,8 +113,8 @@ else
 fi
 
 # Build the base image
-PLATFORMS="${PLATFORMS:-linux/amd64,linux/arm64}"
-print_status "构建并推送多平台基础镜像: $PLATFORMS"
+PLATFORMS="${PLATFORMS:-$(native_build_platform)}"
+print_status "构建并推送基础镜像: $PLATFORMS"
 
 if ! docker buildx version >/dev/null 2>&1; then
     print_error "Docker Buildx 未安装"
@@ -127,7 +128,9 @@ else
     docker buildx use "$BUILDER" >/dev/null 2>&1 || true
 fi
 docker buildx inspect --bootstrap >/dev/null 2>&1 || true
-docker run --privileged --rm tonistiigi/binfmt --install arm64 >/dev/null 2>&1 || true
+if [[ ",${PLATFORMS}," == *,linux/arm64,* && "$(native_build_platform)" != linux/arm64 ]]; then
+    docker run --privileged --rm tonistiigi/binfmt --install arm64 >/dev/null 2>&1 || true
+fi
 
 docker buildx build \
     --platform "$PLATFORMS" \

@@ -1,7 +1,9 @@
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+import re
 import subprocess
+import pytest
 
 
 SCRIPT = Path("scripts/deploy/deploy_update_cloud.sh")
@@ -110,7 +112,8 @@ def test_cloud_deploy_script_rebuilds_dependency_image_for_all_dependency_inputs
     assert "refresh_strategy_studio_dependency_images" in deploy_block
     assert "dependency base image rebuild skipped" in deploy_block
     assert '"$ROOT_DIR/scripts/deploy/build_and_push_base.sh" --tag "$image_tag"' in refresh_block
-    assert '"$CLOUD_DIR/scripts/build_strategy_studio_base.sh" --push' in refresh_block
+    assert 'run env PLATFORMS="$(native_build_platform)" "$ROOT_DIR/scripts/deploy/build_and_push_base.sh"' in refresh_block
+    assert '"$CLOUD_DIR/scripts/build_strategy_studio_base.sh" --push --platforms "$(native_build_platform)"' in refresh_block
     assert '\n  printf \'%s\\n\' "$sdk_revision" >"$SDK_IMAGE_REVISION_FILE"' in refresh_block
     assert '\n  printf \'%s\\n\' "$dependency_fingerprint" >"$STRATEGY_STUDIO_IMAGE_FINGERPRINT_FILE"' in refresh_block
     assert image_refresh_block.index("build_and_push_base.sh") < image_refresh_block.index(
@@ -122,6 +125,41 @@ def test_cloud_deploy_script_rebuilds_dependency_image_for_all_dependency_inputs
     assert deploy_block.index('verify_production_frontend "BroYu Studio official website"') < deploy_block.index(
         'record_strategy_studio_image_fingerprint "$strategy_studio_image_fingerprint"'
     )
+
+
+@pytest.mark.parametrize("machine,expected", [("x86_64", "linux/amd64"), ("aarch64", "linux/arm64")])
+def test_studio_dependency_refresh_overrides_inherited_multi_platforms(
+    tmp_path: Path, machine: str, expected: str,
+) -> None:
+    root = tmp_path / "root"
+    cloud = tmp_path / "cloud"
+    calls = tmp_path / "calls"
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    uname = binary / "uname"
+    uname.write_text('#!/bin/sh\nprintf "%s\\n" "$TEST_MACHINE"\n')
+    uname.chmod(0o755)
+    base = root / "scripts/deploy/build_and_push_base.sh"
+    studio = cloud / "scripts/build_strategy_studio_base.sh"
+    for path, label in [(base, "base"), (studio, "studio")]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f'#!/bin/sh\nprintf "%s\\n" "{label}: platforms=$PLATFORMS args=$*" >> "$CALLS"\n')
+        path.chmod(0o755)
+    function = re.search(r"^refresh_strategy_studio_dependency_images\(\) \{.*?^\}",
+                         SCRIPT.read_text(), re.M | re.S).group()
+    result = subprocess.run(
+        ["bash", "-c", 'set -euo pipefail\nDRY_RUN=0\nlog() { :; }\nrun() { "$@"; }\n'
+         + (SCRIPT.parent / "native_build_platform.sh").read_text() + '\n'
+         + function + '\nrefresh_strategy_studio_dependency_images 1 fixture-sdk fingerprint\n'],
+        env={**os.environ, "ROOT_DIR": str(root), "CLOUD_DIR": str(cloud),
+             "PLATFORMS": "linux/amd64,linux/arm64", "CALLS": str(calls),
+             "PATH": f"{binary}:{os.environ['PATH']}", "TEST_MACHINE": machine},
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    lines = calls.read_text().splitlines()
+    assert lines[0] == f"base: platforms={expected} args=--tag sdk-fixture-sdk"
+    assert lines[1].endswith(f"args=--push --platforms {expected}")
 
 
 def test_external_repositories_are_not_updated_as_submodules() -> None:

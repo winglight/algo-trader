@@ -2,14 +2,47 @@
 from __future__ import annotations
 
 import re
+import os
 import shlex
 import subprocess
 import sys
 from pathlib import Path
 from string import Template
+import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.parametrize("machine,expected", [("x86_64", "linux/amd64"), ("aarch64", "linux/arm64")])
+def test_shared_base_build_is_native_without_installing_emulation(
+    tmp_path: Path, machine: str, expected: str,
+) -> None:
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    calls = tmp_path / "calls"
+    commands = {
+        "uname": 'printf "%s\\n" "$TEST_MACHINE"\n',
+        "gh": 'if [ "$1" = api ]; then echo fixture-owner; fi\nexit 0\n',
+        "docker": 'printf "%s\\n" "$*" >> "$TEST_CALLS"\n',
+    }
+    for name, body in commands.items():
+        command = binary / name
+        command.write_text("#!/bin/sh\n" + body)
+        command.chmod(0o755)
+    env = {**os.environ, "PATH": f"{binary}:{os.environ['PATH']}",
+           "TEST_MACHINE": machine, "TEST_CALLS": str(calls)}
+    env.pop("PLATFORMS", None)
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/deploy/build_and_push_base.sh"), "--tag", "fixture"],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = calls.read_text().splitlines()
+    builds = [line for line in commands if line.startswith("buildx build ")]
+    assert len(builds) == 1
+    assert f"--platform {expected} " in builds[0]
+    assert not any("binfmt" in line or "--privileged" in line for line in commands)
 
 
 def test_python_base_is_pinned_to_a_manifest_digest() -> None:
@@ -58,6 +91,17 @@ def test_base_pip_installs_use_the_persistent_cache() -> None:
         if instruction.startswith("RUN ") and "pip install" in instruction:
             assert "--mount=type=cache," in instruction
             assert "--no-cache-dir" not in instruction
+
+
+def test_base_registry_dependencies_cannot_fall_back_to_source_builds() -> None:
+    source = (ROOT / "docker/Dockerfile.base").read_text().replace("\\\n", " ")
+    registry_install = next(part for line in source.splitlines() if line.startswith("RUN ")
+                            for part in line.split("&&") if "-r requirements.txt" in part)
+    assert "--only-binary=:all:" in registry_install
+    # 0.2.10 has no CPython 3.11 Linux ARM64 wheel and took 26 minutes to
+    # compile under QEMU. Keep the wheel-capable pin shared by every image.
+    lock = (ROOT / "requirements-options.lock").read_text()
+    assert re.search(r"^asyncmy==0\.2\.16\s", lock, re.M)
 
 
 def test_release_version_does_not_invalidate_dependency_install_layers() -> None:

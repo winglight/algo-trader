@@ -10,11 +10,26 @@ SCRIPT=ROOT/'scripts/deploy/deploy_update_cloud.sh'
 CLOUD=ROOT.parent/'cloud'
 def functions():
     names=['verify_frontend_build_definitions','frontend_dependency_fingerprint','frontend_dependency_images_changed','refresh_frontend_dependency_images','record_frontend_dependency_images','deploy_cloud']
-    return '\n'.join(re.search(r'^'+n+r'\(\) \{.*?^\}',SCRIPT.read_text(),re.M|re.S)[0] for n in names)
+    return (SCRIPT.parent/'native_build_platform.sh').read_text()+'\n'+'\n'.join(re.search(r'^'+n+r'\(\) \{.*?^\}',SCRIPT.read_text(),re.M|re.S)[0] for n in names)
 @pytest.fixture
 def env(tmp_path):
-    cloud=tmp_path/'cloud';shutil.copytree(CLOUD,cloud)
+    cloud=tmp_path/'cloud'
+    # These checks need build manifests and scripts, not node_modules, Git
+    # history or local artifacts from the real Cloud checkout.
+    inputs = [
+        'frontend/package.json', 'frontend/package-lock.json',
+        'frontend-studio/package.json', 'frontend-studio/package-lock.json',
+        'docker/Dockerfile.frontend', 'docker/Dockerfile.frontend-studio',
+        'docker/Dockerfile.frontend-build-base', 'docker/docker-compose.cloud-platform.yml',
+        'docker/nginx.frontend.conf', 'docker/nginx.frontend-studio.conf',
+        'scripts/build_frontend_bases.sh',
+        'scripts/native_build_platform.sh',
+    ]
+    for name in inputs:
+        destination=cloud/name;destination.parent.mkdir(parents=True,exist_ok=True)
+        shutil.copy2(CLOUD/name,destination)
     bindir=tmp_path/'bin';bindir.mkdir();docker=bindir/'docker'
+    uname=bindir/'uname';uname.write_text('#!/bin/sh\nprintf "%s\\n" "${TEST_MACHINE:-x86_64}"\n');uname.chmod(0o755)
     docker.write_text('''#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$CALLS"
 if [[ "$*" == *"buildx build"* && "${FAIL_BASE:-0}" == 1 ]]; then exit 19; fi
@@ -49,7 +64,8 @@ def test_first_deploy_builds_both_bases_before_service_then_records(env):
     deploy(env);out=calls(env)
     assert out.count('buildx build')==2
     assert '--target cloud-frontend ' in out and '--target cloud-frontend-studio ' in out
-    assert '--push' in out and '--platform linux/amd64,linux/arm64' in out
+    assert '--push' in out and '--platform linux/amd64 ' in out
+    assert 'arm64' not in out
     assert out.index('--target cloud-frontend-studio')<out.index('compose')
     assert sorted(p.name for p in Path(env['FRONTEND_IMAGE_STATE_DIR']).iterdir())==['cloud-frontend','cloud-frontend-studio']
     assert 'strategy-studio-base' not in out
@@ -65,10 +81,19 @@ def test_code_only_change_reuses_bases(env):
     (Path(env['CLOUD_DIR'])/'frontend/example.ts').write_text('export const unrelated=1;')
     assert execute(env,'frontend_dependency_images_changed').returncode==1
     deploy(env);assert 'buildx build' not in calls(env)
-@pytest.mark.parametrize('variable,value',[('NODE_BASE_IMAGE','node:22-slim'),('PLATFORMS','linux/arm64')])
-def test_node_or_platform_change_invalidates_both_bases(env,variable,value):
-    deploy(env);Path(env['CALLS']).write_text('');env[variable]=value
+def test_node_change_invalidates_both_bases(env):
+    deploy(env);Path(env['CALLS']).write_text('');env['NODE_BASE_IMAGE']='node:22-slim'
     deploy(env);assert calls(env).count('buildx build')==2
+
+@pytest.mark.parametrize('machine,expected',[('x86_64','linux/amd64'),('aarch64','linux/arm64')])
+def test_inherited_platform_cannot_enable_multi_arch_or_invalidate_native_cache(env,machine,expected):
+    env['TEST_MACHINE']=machine
+    env['PLATFORMS']='linux/amd64,linux/arm64'
+    deploy(env)
+    assert f'--platform {expected} ' in calls(env)
+    assert '--platform linux/amd64,linux/arm64 ' not in calls(env)
+    Path(env['CALLS']).write_text('');env['PLATFORMS']='linux/arm64'
+    deploy(env);assert 'buildx build' not in calls(env)
 
 def test_configured_image_tag_is_fingerprinted_and_given_to_actual_builder(env):
     deploy(env);Path(env['CALLS']).write_text('');env['CLOUD_FRONTEND_BUILD_BASE_IMAGE']='example.invalid/private/base:fixture'

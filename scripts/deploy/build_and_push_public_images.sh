@@ -4,6 +4,7 @@ IFS=$'\n\t'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/retry_network.sh"
+source "${SCRIPT_DIR}/native_build_platform.sh"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 SDK_DIR="${ATI_SHARED_SDK_DIR:-$(cd "${PROJECT_ROOT}/.." && pwd)/ati-shared-sdk}"
 [[ -f "${SDK_DIR}/pyproject.toml" ]] || {
@@ -16,7 +17,7 @@ OWNER="${GHCR_USERNAME:-winglight}"
 VERSION=""
 CURRENT_VERSION=""
 TAG="${IMAGE_TAG:-}"
-PLATFORMS="${PLATFORMS:-linux/amd64,linux/arm64}"
+PLATFORMS="${PLATFORMS:-$(native_build_platform)}"
 BASE_IMAGE="${BASE_IMAGE:-}"
 BASE_IMAGE_EXPLICIT=0
 PUSH=1
@@ -33,7 +34,7 @@ Options:
   --version <version>   Image version to publish. Required unless --current-version or IMAGE_TAG is set.
   --current-version <v> Bump the patch version from the currently published version.
   --tag <tag>           Alias for --version.
-  --platforms <list>    Buildx platforms. Default: linux/amd64,linux/arm64.
+  --platforms <list>    Buildx platforms. Default: native build-host architecture.
   --base-image <image>  Private builder base image available to the maintainer.
   --prune-keep <count>  Keep newest N GHCR package versions for this tag after push. Default: 1.
   --prune               Run GHCR duplicate cleanup after push. Enabled by default.
@@ -46,6 +47,7 @@ BUILDER_NAME (or BUILDX_BUILDER) selects the persistent builder. Default:
 algo-trader-builder. The script never changes the global builder selection.
 Unchanged base inputs reuse a build-<fingerprint> image and receive the release
 tag without rebuilding the index. --base-image bypasses automatic base builds.
+Versioned single-platform releases leave the shared base:latest unchanged.
 EOF
 }
 
@@ -105,7 +107,7 @@ while [ "$#" -gt 0 ]; do
       ;;
     --load)
       PUSH=0
-      PLATFORMS="linux/$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
+      PLATFORMS="$(native_build_platform)"
       shift
       ;;
     --help|-h)
@@ -200,6 +202,12 @@ run_image_build() {
 
 if [ "$BASE_IMAGE_EXPLICIT" -eq 0 ]; then
   base_latest="ghcr.io/${OWNER}/algo-trader/algo-trader-base:latest"
+  # Studio's separate dependency build manages base:latest. Versioned trading
+  # releases use their own immutable base instead of updating that shared tag.
+  publish_base_latest=0
+  if [[ ",${PLATFORMS}," == *,linux/amd64,* && ",${PLATFORMS}," == *,linux/arm64,* ]]; then
+    publish_base_latest=1
+  fi
   base_cache_image=""
   base_reused=0
   if [ "$PUSH" -eq 1 ]; then
@@ -209,7 +217,9 @@ if [ "$BASE_IMAGE_EXPLICIT" -eq 0 ]; then
       # Copy the existing index, including provenance, rather than emitting a
       # new index for unchanged layers on every release.
       alias_args=(docker buildx imagetools create --prefer-index=false -t "$BASE_IMAGE")
-      if [ "$TAG" != "latest" ]; then alias_args+=(-t "$base_latest"); fi
+      if [ "$TAG" != "latest" ] && [ "$publish_base_latest" -eq 1 ]; then
+        alias_args+=(-t "$base_latest")
+      fi
       alias_args+=("$base_cache_image")
       run_image_build "Reuse base ${base_cache_image}" "${alias_args[@]}"
       BASE_IMAGE="$base_cache_image"
@@ -219,7 +229,7 @@ if [ "$BASE_IMAGE_EXPLICIT" -eq 0 ]; then
   if [ "$base_reused" -eq 0 ]; then
     echo "Building ${BASE_IMAGE} from the current Dockerfile.base"
     base_args=(docker buildx build --builder "$BUILDER_NAME" --platform "$PLATFORMS" -f docker/Dockerfile.base -t "$BASE_IMAGE")
-    if [ "$TAG" != "latest" ]; then
+    if [ "$TAG" != "latest" ] && [ "$publish_base_latest" -eq 1 ]; then
       base_args+=(-t "$base_latest")
     fi
     if [ "$PUSH" -eq 1 ]; then

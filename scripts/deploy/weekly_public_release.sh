@@ -13,6 +13,7 @@ print_error() {
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_PATH="${SCRIPT_DIR}/$(basename "${BASH_SOURCE[0]}")"
 source "${SCRIPT_DIR}/retry_network.sh"
+source "${SCRIPT_DIR}/native_build_platform.sh"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 WORKSPACE_DIR="$(cd "${PROJECT_ROOT}/.." && pwd)"
 SDK_DIR="${ATI_SHARED_SDK_DIR:-${WORKSPACE_DIR}/ati-shared-sdk}"
@@ -46,6 +47,7 @@ The release job updates the Algo Trader and ATI Shared SDK main branches with
 ff-only pulls, publishes the next public image version, validates application
 imports, updates every VPS application container to the immutable release tag,
 and requires full image and health checks before cleanup.
+Scheduled public releases build only the native architecture of the build host.
 
 The default invocation starts an SSH-safe background release (--detach).
 Use --foreground for cron or supervised execution with a synchronous exit code.
@@ -506,7 +508,7 @@ next_version="$(bump_version "$current_version")"
 release_version="$next_version"
 echo "Publishing public images: ${current_version} -> ${next_version}"
 set_release_stage "build_images"
-"$BUILD_SCRIPT" --owner "$OWNER" --version "$next_version"
+"$BUILD_SCRIPT" --owner "$OWNER" --version "$next_version" --platforms "$(native_build_platform)"
 
 set_release_stage "image_validation"
 # Import the exact immutable tag before it is allowed to replace the runtime.

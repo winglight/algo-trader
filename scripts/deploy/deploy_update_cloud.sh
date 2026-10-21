@@ -602,9 +602,9 @@ frontend_dependency_fingerprint() {
     *) die "Unknown frontend dependency target: $target" ;;
   esac
   {
-    printf 'target=%s\nimage=%s\nnode=%s\nplatforms=%s\n' "$target" "$image" "${NODE_BASE_IMAGE:-node:20-slim}" "${PLATFORMS:-linux/amd64,linux/arm64}"
+    printf 'target=%s\nimage=%s\nnode=%s\nplatforms=%s\n' "$target" "$image" "${NODE_BASE_IMAGE:-node:20-slim}" "$(native_build_platform)"
     for relative_path in "$frontend_dir/package.json" "$frontend_dir/package-lock.json" \
-        docker/Dockerfile.frontend-build-base scripts/build_frontend_bases.sh; do
+        docker/Dockerfile.frontend-build-base scripts/build_frontend_bases.sh scripts/native_build_platform.sh; do
       [[ -f "$CLOUD_DIR/$relative_path" ]] || die "Frontend dependency input is missing: $relative_path"
       file_digest="$(sha256sum "$CLOUD_DIR/$relative_path" | awk '{print $1}')"
       printf '%s=%s\n' "$relative_path" "$file_digest"
@@ -634,7 +634,7 @@ refresh_frontend_dependency_images() {
     [[ ! -f "$FRONTEND_IMAGE_STATE_DIR/$target" ]] || previous="$(cat "$FRONTEND_IMAGE_STATE_DIR/$target")"
     if [[ "$current" != "$previous" ]]; then
       log "Frontend dependency inputs changed: $target (${current:0:12}); rebuilding dependency base before service images"
-      run bash "$CLOUD_DIR/scripts/build_frontend_bases.sh" --target "$target" --push || return 1
+      run bash "$CLOUD_DIR/scripts/build_frontend_bases.sh" --target "$target" --push --platforms "$(native_build_platform)" || return 1
     else
       log "Frontend dependency inputs unchanged: $target; base rebuild skipped"
     fi
@@ -662,10 +662,11 @@ strategy_studio_dependency_fingerprint() {
     "docker/Dockerfile.strategy-studio-base"
     "docker/install_strategy_studio_base_dependencies.py"
     "scripts/build_strategy_studio_base.sh"
+    "scripts/native_build_platform.sh"
   )
 
   {
-    printf 'shared-sdk-revision=%s\n' "$sdk_revision"
+    printf 'platforms=%s\nshared-sdk-revision=%s\n' "$(native_build_platform)" "$sdk_revision"
     for relative_path in "${dependency_inputs[@]}"; do
       path="$CLOUD_DIR/$relative_path"
       [[ -f "$path" ]] || die "Strategy Studio dependency input is missing: $path"
@@ -691,11 +692,11 @@ refresh_strategy_studio_dependency_images() {
 
   if [[ "$sdk_changed" -eq 1 ]]; then
     log "Shared SDK changed; rebuilding backend base image before Strategy Studio dependency base (tag: $image_tag)"
-    run "$ROOT_DIR/scripts/deploy/build_and_push_base.sh" --tag "$image_tag"
+    run env PLATFORMS="$(native_build_platform)" "$ROOT_DIR/scripts/deploy/build_and_push_base.sh" --tag "$image_tag"
   else
     log "Strategy Studio dependency inputs changed without a shared SDK revision change; keeping the current backend base image."
   fi
-  run "$CLOUD_DIR/scripts/build_strategy_studio_base.sh" --push
+  run "$CLOUD_DIR/scripts/build_strategy_studio_base.sh" --push --platforms "$(native_build_platform)"
 }
 
 record_strategy_studio_sdk_image_revision() {
@@ -1011,6 +1012,7 @@ main() {
     update_product_sites_only
     return
   fi
+  source "${ROOT_DIR}/scripts/deploy/native_build_platform.sh"
   local root_before cloud_before sdk_before ib_before website_before
   local root_after cloud_after sdk_after ib_after website_after
   local sdk_image_revision="" strategy_studio_image_fingerprint=""

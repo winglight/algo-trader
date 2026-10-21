@@ -60,7 +60,7 @@ def test_weekly_release_script_has_image_and_runtime_health_gates() -> None:
     assert 'find "$log_dir" -xdev -type d ! -writable' in source
     assert 'sudo -n find "$log_dir" -xdev -type d -exec chown' in source
     assert "release remains healthy" not in source
-    assert '"$BUILD_SCRIPT" --owner "$OWNER" --version "$next_version"' in source
+    assert '"$BUILD_SCRIPT" --owner "$OWNER" --version "$next_version" --platforms "$(native_build_platform)"' in source
     assert "load_app_settings().version == '${next_version}'" in source
     assert source.index('validate_all_services "$next_version"') < source.index(
         "Recorded validated running version"
@@ -291,9 +291,8 @@ def test_default_release_survives_launcher_session_hangup(tmp_path: Path) -> Non
         + '\nprintf "%s\\n" "$$" > "$PID_FILE"\n'
         + 'sleep 2\necho worker-finished\nprintf "completed\\n" > "$TEST_COMPLETED"\n'
     )
-    (deploy_dir / "retry_network.sh").write_text(
-        (SCRIPT.parent / "retry_network.sh").read_text()
-    )
+    for helper in ("retry_network.sh", "native_build_platform.sh"):
+        (deploy_dir / helper).write_text((SCRIPT.parent / helper).read_text())
     pid_file = tmp_path / "pid"
     completed = tmp_path / "completed"
     log = tmp_path / "release.log"
@@ -443,9 +442,19 @@ fi
         assert all("--builder warm-cache-builder " in line for line in builds)
 
 
-def test_unchanged_base_is_reused_across_release_versions(tmp_path: Path) -> None:
+@pytest.mark.parametrize("machine,platforms,expected", [
+    ("x86_64", None, "linux/amd64"),
+    ("aarch64", None, "linux/arm64"),
+    ("x86_64", "linux/amd64,linux/arm64", "linux/amd64,linux/arm64"),
+])
+def test_unchanged_base_is_reused_across_release_versions(
+    tmp_path: Path, machine: str, platforms: str | None, expected: str,
+) -> None:
     binary = tmp_path / "bin"
     binary.mkdir()
+    uname = binary / "uname"
+    uname.write_text('#!/bin/sh\nprintf "%s\\n" "$TEST_MACHINE"\n')
+    uname.chmod(0o755)
     calls = tmp_path / "calls"
     ready = tmp_path / "cache-ready"
     docker = binary / "docker"
@@ -465,12 +474,16 @@ exit 0
     gh.chmod(0o755)
     env = {**os.environ, "PATH": f"{binary}:{os.environ['PATH']}",
            "TEST_CALLS": str(calls), "TEST_CACHE_READY": str(ready),
-           "BUILDER_NAME": "algo-trader-builder"}
+           "BUILDER_NAME": "algo-trader-builder", "TEST_MACHINE": machine}
+    env.pop("PLATFORMS", None)
     runs = []
     for version in ("1.2.3", "1.2.4"):
         calls.write_text("")
+        args = ["bash", str(BUILD_SCRIPT), "--version", version, "--no-prune"]
+        if platforms:
+            args += ["--platforms", platforms]
         result = subprocess.run(
-            ["bash", str(BUILD_SCRIPT), "--version", version, "--no-prune"],
+            args,
             env=env, capture_output=True, text=True, check=False, timeout=30,
         )
         assert result.returncode == 0, result.stdout + result.stderr
@@ -483,6 +496,10 @@ exit 0
     assert len(cache_refs) == 1
     base = cache_refs.pop()
     for run in runs:
+        builds = [line for line in run if line.startswith("buildx build ")]
+        assert all(f"--platform {expected} " in line for line in builds)
+        if platforms is None:
+            assert not any("--platform linux/amd64,linux/arm64" in line for line in builds)
         services = [line for line in run if line.startswith("buildx build ")
                     and "-f docker/Dockerfile.base " not in line
                     and "-f docker/Dockerfile.frontend " not in line]
@@ -493,3 +510,7 @@ exit 0
     assert "--prefer-index=false" in aliases[0]
     assert "-t ghcr.io/winglight/algo-trader/algo-trader-base:1.2.4 " in aliases[0]
     assert aliases[0].endswith(base)
+    # Single-platform trading releases preserve Studio's separately managed base.
+    latest = "-t ghcr.io/winglight/algo-trader/algo-trader-base:latest "
+    assert any(latest in line for line in first) is bool(platforms)
+    assert (latest in aliases[0]) is bool(platforms)

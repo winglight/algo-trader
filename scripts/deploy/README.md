@@ -1,4 +1,21 @@
+# Public trading releases
+
+`weekly_public_release.sh` explicitly builds only the build host's architecture,
+including the release base and every application image. The standalone public
+and base builders use the same native default: `x86_64` maps to `linux/amd64`,
+and `aarch64`/`arm64` map to `linux/arm64`. Existing BuildKit caches remain available.
+
+Single-platform releases publish their base under the release and content-derived
+tags, preserving the shared `algo-trader-base:latest` tag managed by Studio's
+separate dependency-image build.
+Each release contains only the architecture of the machine that builds it.
+
 # VPS Cloud and website updates
+
+Dependency builds select the build host's architecture, including the shared
+backend base, Strategy Studio's Python/Chromium base and both frontend dependency
+bases. The update entrypoint passes that single platform explicitly so an
+inherited multi-platform `PLATFORMS` setting cannot enable extra architectures.
 
 The VPS entrypoint `~/deploy_update.sh` is installed from
 `scripts/deploy/deploy_update_cloud.sh`. Update this tracked source locally,
