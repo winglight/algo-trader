@@ -4,6 +4,7 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
+from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, Query, Request
 from fastapi.responses import StreamingResponse, Response
@@ -23,6 +24,7 @@ from .proposals import AdoptProposal, SaveDraft, T01, T01_PIN
 from .research_proposals import CreateResearchProposal
 from .queries import ListOptions, LocalQueries
 from .account_views import account_capabilities
+from .unsent_retirement import RetireUnsent
 from .installed_templates import TemplateQuery, installed_templates, template_detail, template_export
 from .model_plan import ModelPlanInput
 from .template_installation import InstallTemplate, ApplyInstalledTemplate, install_template, apply_template
@@ -59,6 +61,11 @@ class ArchiveBasket(EvidenceModel):
 class ReviewPlan(ModelPlanInput):
     expected_version: int = Field(ge=1)
     spec: OptionExecutionSpec
+
+
+class PreparePlan(ReviewPlan):
+    reference_snapshot_hash: Hash
+    reference_quote_as_of: str
 
 
 class ConfirmPlan(EvidenceModel):
@@ -287,6 +294,69 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
             command_id=digest([user.username, key]), actor=user.username))
         return result.model_dump(mode='json')
 
+    @app.post('/options-api/v1/accounts/current/reconcile')
+    async def reconcile_current_account(request:Request,user=Depends(get_current_user),key=Depends(command_id)):
+        from .account_views import ReconcileAccount, reconcile_account
+        if not set(user.roles) & {'admin','super_admin'}:
+            raise OptionDomainError('ACCOUNT_RECONCILE_FORBIDDEN', 'Account reconciliation requires a Local administrator.', status=403)
+        return await reconcile_account(service, await body(request, ReconcileAccount), user.username, key)
+
+    @app.get('/options-api/v1/accounts/current/readiness')
+    async def current_account_readiness(user=Depends(get_current_user)):
+        target = await service.guard.current()
+        await service.guard.guard(target)
+        result = await service.risk.account_readiness(target)
+        await service.guard.guard(target)
+        require(await service.guard.current() == target,'EXECUTION_TARGET_CHANGED','Current account changed during the read.')
+        return result.model_dump(mode='json')
+
+    @app.post('/options-api/v1/accounts/current/activate')
+    async def activate_current_account(request:Request,user=Depends(get_current_user),key=Depends(command_id)):
+        from .account_views import ActivateAccount
+        from ati_shared_sdk.common.options.admission_activation import AccountAdmissionActivate
+        from ati_shared_sdk.common.options.canonical import digest
+        if not set(user.roles)&{'admin','super_admin'}:
+            raise OptionDomainError('ACCOUNT_ACTIVATION_FORBIDDEN','Account activation requires a Local administrator.',status=403)
+        command=await body(request,ActivateAccount)
+        await service.guard.guard(command.context)
+        require(await service.guard.current()==command.context,'EXECUTION_TARGET_CHANGED','Refresh current account before activation.')
+        result=await service.risk.activate_account(AccountAdmissionActivate(context=command.context,
+            command_id=digest(['LOCAL_ACCOUNT_ACTIVATE',user.username,key]),paper_phase=command.paper_phase))
+        return result.model_dump(mode='json')
+
+    @app.get('/options-api/v1/accounts/current/reconciliation')
+    async def current_account_reconciliation(user=Depends(get_current_user)):
+        target=await service.guard.current()
+        await service.guard.guard(target)
+        value=await service.account.snapshot(target,refresh=True)
+        await service.guard.guard(target)
+        require(await service.guard.current()==target,'EXECUTION_TARGET_CHANGED','Current account changed during reconciliation read.')
+        observed=value.observation
+        return dict(context=target.model_dump(mode='json'),complete=value.complete,blocking_reasons=value.blocking_reasons,
+            account_sequence=value.account_sequence,checkpoint=value.checkpoint,recorded_at=value.recorded_at,
+            broker_as_of=observed.as_of,ownership_as_of=value.ownership.as_of,
+            positions_count=len(observed.positions),unresolved_positions_count=len(observed.unresolved_positions),
+            unowned_orders_count=len(value.unowned_order_refs),position_diffs=[item.model_dump(mode='json') for item in value.position_diffs],
+            unallocated_lifecycle_count=len(value.unallocated_lifecycle),ownership_complete=value.ownership.complete,
+            broker_quality_reasons=observed.quality_reasons,
+            funds=dict(currency=observed.currency,equity_cash=observed.equity_cash,cash_available=observed.cash_available,
+                option_buying_power=observed.option_buying_power,bp_semantics=observed.bp_semantics,
+                as_of=observed.as_of,received_at=observed.received_at,source_checkpoint=observed.source_checkpoint),
+            execution_authority=False)
+
+    @app.post('/options-api/v1/accounts/current/journal/sync')
+    async def sync_current_account_journal(request:Request,user=Depends(get_current_user),key=Depends(command_id)):
+        from .account_views import ReconcileAccount
+        if not set(user.roles)&{'admin','super_admin'}:
+            raise OptionDomainError('ACCOUNT_RECONCILE_FORBIDDEN','Journal reconciliation requires a Local administrator.',status=403)
+        command=await body(request,ReconcileAccount)
+        await service.guard.guard(command.context)
+        require(await service.guard.current()==command.context,'EXECUTION_TARGET_CHANGED','Refresh the current account before collecting events.')
+        result=await service.orders.sync_events(command.context)
+        await service.guard.guard(command.context)
+        require(await service.guard.current()==command.context,'EXECUTION_TARGET_CHANGED','Current account changed during event collection.')
+        return dict(progress=result.model_dump(mode='json'),execution_authority=False)
+
     @app.get('/options-api/v1/templates/installed')
     async def list_installed_templates(query:TemplateQuery=Depends(),user=Depends(get_current_user)):
         return await installed_templates(service.repository,user.username,query)
@@ -442,6 +512,28 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     async def get_calendar(basket_id: str, trade_date: date | None = None, user=Depends(get_current_user)):
         return await calendar_details(service, basket_id, user.username, trade_date)
 
+    @app.get("/options-api/v1/baskets/{basket_id}/preflight")
+    async def preflight(basket_id: Identifier, feed: Literal['OPRA', 'INDICATIVE'] | None = None, user=Depends(get_current_user)):
+        from .preflight import basket_preflight
+        return await basket_preflight(service, basket_id, user.username, feed=feed)
+
+    @app.post('/options-api/v1/baskets/{basket_id}/plans/broker-preview')
+    async def broker_preview(basket_id:Identifier,request:Request,user=Depends(get_current_user),key=Depends(command_id)):
+        from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
+        from ati_shared_sdk.common.options.canonical import digest
+        command=await body(request,ReviewPlan)
+        require(command.spec.basket_id==basket_id,'PLAN_SOURCE_CHANGED','Preview belongs to another basket.')
+        current=await service.check_plan_source(command.spec,user.username,model_policy=command.model_policy)
+        require(current['resource_version']==command.expected_version and current.get('draft') is not None
+            and current['draft']['spec']==command.spec.model_dump(mode='json'),'PLAN_DRAFT_CHANGED','Save the exact draft before native preview.')
+        await service.guard.guard(command.spec.execution_target)
+        identity=digest([user.username,basket_id,key])
+        result=await service.risk.broker_preview(OptionEntryRequest(context=command.spec.execution_target,spec=command.spec,
+            command_id='preview_'+identity,round_id='preview_round_'+identity,order_group_id='preview_group_'+identity,
+            intent_id='preview_intent_'+identity,assessment_phase='PLAN_REVIEW',model_policy=command.model_policy))
+        await service.guard.guard(command.spec.execution_target)
+        return result
+
     @app.get("/options-api/v1/baskets/{basket_id}/workspace")
     async def workspace(basket_id: str, plan_id: str, user=Depends(get_current_user)):
         return await workspace_page(service, basket_id, user.username, plan_id)
@@ -470,6 +562,13 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         payload = await body(request, ReviewPlan)
         require(payload.spec.basket_id == basket_id, "BASKET_CHANGED", "URL and plan basket differ.")
         return await service.review(payload, user.username, key)
+
+    @app.post('/options-api/v1/baskets/{basket_id}/plans/preparation')
+    async def prepare_plan(basket_id: Identifier, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        from .plan_preparation import review_preparation
+        payload=await body(request,PreparePlan)
+        require(payload.spec.basket_id==basket_id,'BASKET_CHANGED','URL and prepared plan differ.')
+        return await review_preparation(service,payload,user.username,key)
 
     def proposer():
         require(service.proposals is not None, "PROPOSALS_UNCONFIGURED", "Local Market proposal configuration is required.")
@@ -554,6 +653,12 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     @app.get("/options-api/v1/rounds/{round_id}/control-context")
     async def round_control_context(round_id: str, user=Depends(get_current_user)):
         return await read_round(service, round_id, user.username, fresh=True)
+
+    @app.post('/options-api/v1/rounds/{round_id}/retire-unsent')
+    async def retire_unsent(round_id:Identifier,request:Request,user=Depends(get_current_user),key=Depends(command_id)):
+        from .unsent_retirement import retire
+        require(bool(set(user.roles)&{'admin','super_admin'}),'SERVICE_SCOPE_DENIED','Only an administrator may retire an expired unsent entry.')
+        return await retire(service,round_id,await body(request,RetireUnsent),user.username,key)
 
     @app.get("/options-api/v1/rounds/{round_id}/execution")
     async def round_execution(round_id: Identifier, query: ExecutionQuery = Depends(), user=Depends(get_current_user)):
@@ -650,4 +755,6 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     async def control_details(control_id: str, user=Depends(get_current_user)):
         return await service.controls.get(control_id, user.username)
 
+    from .mcp_api import install_mcp
+    install_mcp(app)
     return app

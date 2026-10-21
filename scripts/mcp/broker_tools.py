@@ -1,0 +1,81 @@
+"""MCP account selection using the original authenticated Gateway controls."""
+import re
+
+
+IDENTITY = dict(type='string', minLength=1, maxLength=128, pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:-]*$')
+
+
+def schema(properties, required=()):
+    return dict(type='object', properties=properties, required=list(required), additionalProperties=False)
+
+
+def entry(name, description, properties, required=(), *, read=True):
+    return dict(name='local_broker_'+name, description=description, inputSchema=schema(properties, required),
+        annotations=dict(readOnlyHint=read, destructiveHint=not read, idempotentHint=True, openWorldHint=True))
+
+
+TOOLS = [
+    entry('dependencies', 'Read the original Gateway managed-service health observations.', {}),
+    entry('profiles', 'Read configured broker summaries and the current switch operation; no secrets, connection or account changes.', {}),
+    entry('funds', 'Read the retained native funding state for one configured profile; preserve source clocks.', dict(profile_id=IDENTITY), ['profile_id']),
+    entry('switch', 'Read the original guarded account-switch operation by its durable ID.', dict(operation_id=IDENTITY), ['operation_id']),
+    entry('recover_paper_switch', 'Repair an explicitly authorized failed PAPER switch through the original rollback_previous control. Retains gate, ownership checks and durable operation identity; never grants order authority.',
+        dict(operation_id=IDENTITY), ['operation_id'], read=False),
+    entry('activate_paper', 'Explicitly authorized PAPER account switch through the original Gateway orchestrator. Preserves active-order/position/recovery gates. Never selects LIVE, submits orders or grants entry. Read profiles and recover the same operation/key on unknown outcomes.',
+        dict(profile_id=IDENTITY, expected_current_profile_id=IDENTITY,
+            idempotency_key=dict(type='string', minLength=8, maxLength=128, pattern=r'^[A-Za-z0-9_.:-]+$')),
+        ['profile_id', 'expected_current_profile_id', 'idempotency_key'], read=False),
+]
+BY_NAME = {item['name']:item for item in TOOLS}
+
+
+def checked_arguments(name, arguments):
+    definition = BY_NAME[name]['inputSchema']
+    if not isinstance(arguments, dict) or set(arguments)-set(definition['properties']) or not set(definition['required']) <= set(arguments):
+        raise ValueError('Invalid broker MCP arguments')
+    for key, value in arguments.items():
+        spec = definition['properties'][key]
+        if not isinstance(value, str) or not spec['minLength'] <= len(value) <= spec['maxLength'] or not re.fullmatch(spec['pattern'], value):
+            raise ValueError('Invalid broker MCP identity')
+    return arguments
+
+
+async def call(client, name, arguments):
+    args = checked_arguments(name, arguments)
+    async def request(method, path, **kwargs):
+        response = await client.request(method, path, **kwargs)
+        response.raise_for_status()
+        return response.json()
+    if name == 'local_broker_dependencies':
+        data = await request('GET', '/services')
+    elif name in {'local_broker_switch', 'local_broker_recover_paper_switch'}:
+        data = await request('GET', '/runtime/broker-adapter-switches/'+args['operation_id'])
+        if name == 'local_broker_recover_paper_switch':
+            state = await request('GET', '/runtime/broker-adapters')
+            previous = next((p for p in state.get('profiles',[]) if p.get('profile_id')==data.get('previous_adapter_id')),None)
+            if previous is None or str(previous.get('environment','')).upper()!='PAPER':
+                raise ValueError('Recovery target must be an existing PAPER profile')
+            data = await request('POST','/runtime/broker-adapter-switches/'+args['operation_id']+'/recover',json=dict(action='rollback_previous'))
+    elif name == 'local_broker_funds':
+        data = await request('GET', '/runtime/broker-accounts/'+args['profile_id']+'/fund-state')
+    else:
+        state = await request('GET', '/runtime/broker-adapters')
+        if name == 'local_broker_profiles':
+            # Runtime profiles may include configuration. Return visible summaries only.
+            keys = {'profile_id','adapter_id','adapter_type','display_name','environment','enabled','installed','configured',
+                'configuration_status','active','adapter_version','execution_mode','dry_run','diagnostic_codes'}
+            data = {key:state.get(key) for key in ('active_profile_id','active_adapter_id','switch','gate_active','control_plane_available','error')}
+            data['profiles'] = [{key:value for key,value in item.items() if key in keys} for item in state.get('profiles', [])]
+        else:
+            if state.get('active_profile_id') != args['expected_current_profile_id']:
+                raise ValueError('Current profile changed; read profiles before another switch')
+            profile = next((p for p in state.get('profiles', []) if p.get('profile_id') == args['profile_id']), None)
+            if profile is None or str(profile.get('environment', '')).upper() != 'PAPER':
+                raise ValueError('The selected target is not a verified PAPER profile')
+            if not all(profile.get(key) is True for key in ('enabled', 'installed', 'configured')):
+                raise ValueError('The selected PAPER profile is unavailable')
+            data = await request('POST', '/runtime/broker-accounts/'+args['profile_id']+'/activate',
+                headers={'Idempotency-Key':args['idempotency_key']})
+    result = dict(ok=True, data=data)
+    import json
+    return dict(structuredContent=result, content=[dict(type='text', text=json.dumps(result))], isError=False)

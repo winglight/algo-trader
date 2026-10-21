@@ -65,3 +65,67 @@ async def test_failed_load_does_not_poison_later_read():
     with pytest.raises(RuntimeError):
         await cache.read("key", load, ttl=1, valid=lambda value: True)
     assert await cache.read("key", load, ttl=1, valid=lambda value: True) == "recovered"
+
+
+@pytest.mark.asyncio
+async def test_nearly_expired_capability_is_reloaded_without_renewing_its_source_clock():
+    scope=OptionScope('options/1.0','a'*64,'profile',1,'account','paper')
+    now=datetime.now(timezone.utc)
+    old=N(observed_at=utc_string(now-timedelta(seconds=25)),expires_at=utc_string(now+timedelta(seconds=5)))
+    fresh=N(observed_at=utc_string(now),expires_at=utc_string(now+timedelta(seconds=30)))
+    runner=N(option_capabilities=AsyncMock(side_effect=[old,fresh]))
+    service=OptionMarketService(runner)
+    assert await service._native_cached('option_capabilities',scope) is old
+    assert await service._native_cached('option_capabilities',scope) is fresh
+    assert runner.option_capabilities.await_count==2
+    assert old.observed_at==utc_string(now-timedelta(seconds=25))
+
+
+@pytest.mark.asyncio
+async def test_qualification_cache_survives_collection_but_keeps_native_binding_clock():
+    scope=OptionScope('options/1.0','a'*64,'profile',1,'account','paper')
+    at=utc_string(datetime.now(timezone.utc)-timedelta(seconds=26))
+    reply=N(results=[N(status='EXACT',binding=N(qualified_at=at))])
+    runner=N(qualify_option_contracts=AsyncMock(return_value=reply))
+    service=OptionMarketService(runner)
+    await service._native_cached('qualify_option_contracts',scope)
+    await service._native_cached('qualify_option_contracts',scope)
+    assert runner.qualify_option_contracts.await_count==1
+    assert reply.results[0].binding.qualified_at==at
+    reply.results[0].binding.qualified_at=utc_string(datetime.now(timezone.utc)-timedelta(seconds=29))
+    await service._native_cached('qualify_option_contracts',scope)
+    assert runner.qualify_option_contracts.await_count==2
+
+
+@pytest.mark.asyncio
+async def test_alpaca_static_metadata_survives_slow_account_without_renewing_qualification():
+    scope=OptionScope('options/1.0','a'*64,'profile',1,'account','paper')
+    at=utc_string(datetime.now(timezone.utc)-timedelta(seconds=120))
+    reply=N(results=[N(status='EXACT',binding=N(adapter_id='alpaca_paper',qualified_at=at))])
+    runner=N(qualify_option_contracts=AsyncMock(return_value=reply))
+    service=OptionMarketService(runner)
+    await service._native_cached('qualify_option_contracts',scope)
+    await service._native_cached('qualify_option_contracts',scope)
+    assert runner.qualify_option_contracts.await_count==1
+    assert reply.results[0].binding.qualified_at==at
+    reply.results[0].binding.qualified_at=utc_string(datetime.now(timezone.utc)-timedelta(seconds=241))
+    await service._native_cached('qualify_option_contracts',scope)
+    assert runner.qualify_option_contracts.await_count==2
+
+
+@pytest.mark.asyncio
+async def test_retained_qualification_does_not_wait_for_a_native_catalog_write(monkeypatch):
+    scope=OptionScope('options/1.0','a'*64,'profile',1,'account','paper')
+    reply=N(results=[N(status='EXACT',binding=N(qualified_at=utc_string(datetime.now(timezone.utc))))])
+    runner=N(qualify_option_contracts=AsyncMock(return_value=reply),guard_option_context=AsyncMock())
+    service=OptionMarketService(runner)
+    await service._native_cached('qualify_option_contracts',scope)
+    def contended(*args,**kwargs):
+        raise AssertionError('An immutable cache hit must not request the native catalog write lock')
+    monkeypatch.setattr('ati_shared_sdk.common.broker.option_catalog_lock.option_catalog_lock',contended)
+    assert await service.native_read(scope,'qualify_option_contracts') is reply
+    assert runner.qualify_option_contracts.await_count==1
+    assert runner.guard_option_context.await_count==2
+    reply.results[0].binding.qualified_at=utc_string(datetime.now(timezone.utc)-timedelta(seconds=29))
+    with pytest.raises(AssertionError,match='immutable cache hit'):
+        await service.native_read(scope,'qualify_option_contracts')

@@ -40,12 +40,17 @@ class PlanReferenceSnapshot(EvidenceModel):
     spec_hash: Hash
     legs: list[LegReference] = Field(min_length=1, max_length=4)
     model_policy: OptionModelEntryPolicy | None = None
+    preparation_review_hash: Hash | None = None
+    confirmation_basis: Literal['CONDITIONAL_PLAN_PREPARATION'] | None = None
 
     @model_serializer(mode="wrap")
     def quote_metadata(self, handler):
         wire=handler(self)
         if self.model_policy is None:
             wire.pop("model_policy",None)
+        if self.preparation_review_hash is None:
+            wire.pop('preparation_review_hash',None)
+            wire.pop('confirmation_basis',None)
         return wire
 
     def check(self, plan):
@@ -56,11 +61,13 @@ class PlanReferenceSnapshot(EvidenceModel):
                 and [leg.leg_id for leg in self.legs] == [leg["leg_id"] for leg in spec["legs"]],
                 "PLAN_REFERENCE_CHANGED", "Display references must belong to the exact frozen plan.")
         from .model_plan import check_policy
+        require((self.preparation_review_hash is None)==(self.confirmation_basis is None),
+            'PLAN_REFERENCE_CHANGED','Conditional preparation metadata is incomplete.')
         check_policy(OptionExecutionSpec.model_validate(spec),self.model_policy)
         return self
 
 
-def freeze_references(plan, reviewed_spec, draft, model_policy=None):
+def freeze_references(plan, reviewed_spec, draft, model_policy=None, *, preparation_review_hash=None):
     # A direct API preview can differ from the current draft. Its confirmed
     # execution spec is valid, but draft references must never be relabelled.
     matched = draft is not None and draft["spec"] == reviewed_spec
@@ -87,5 +94,7 @@ def freeze_references(plan, reviewed_spec, draft, model_policy=None):
         policy=OptionModelEntryPolicy.model_validate(model_policy)
         policy.check_spec(OptionExecutionSpec.model_validate(reviewed_spec))
         frozen=OptionModelEntryPolicy.model_validate({**policy.model_dump(mode="json"),"spec_hash":content_hash("OptionExecutionSpec",plan["spec"])})
-    return PlanReferenceSnapshot(model_policy=frozen,plan_id=plan["plan_id"], basket_id=plan["basket_id"], plan_version=plan["version"],
+    return PlanReferenceSnapshot(model_policy=frozen,preparation_review_hash=preparation_review_hash,
+        confirmation_basis='CONDITIONAL_PLAN_PREPARATION' if preparation_review_hash else None,
+        plan_id=plan["plan_id"], basket_id=plan["basket_id"], plan_version=plan["version"],
         spec_hash=content_hash("OptionExecutionSpec", plan["spec"]), legs=legs).check(plan).model_dump(mode="json")

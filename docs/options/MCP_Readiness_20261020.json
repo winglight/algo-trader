@@ -1,0 +1,2749 @@
+{
+  "schema": "ati.options.mcp-readiness/v1",
+  "as_of": "2026-10-20T12:04:37.139847+00:00",
+  "main_merges": [
+    {
+      "repository": "algo-trader",
+      "head": "9d3e06485d3d067eebcabf22b2c8768394d91fc0",
+      "main": "8759a6f25562163a311fd3b59d8f9535ce190d30",
+      "main_is_ancestor": true
+    },
+    {
+      "repository": "cloud",
+      "head": "1326cfb033f391b6e06d68fe3e08943833a9df0b",
+      "main": "b95c03eac7f26f6514c9edd2b004933df4ae5b44",
+      "main_is_ancestor": true
+    },
+    {
+      "repository": "ati-shared-sdk",
+      "head": "9f29d3828891e1aee5f1a2b092640e7b3ab8f59a",
+      "main": "67a6a140f5a1d757fdb11c46807c570651db9dba",
+      "main_is_ancestor": true
+    },
+    {
+      "repository": "algo-trader-ib",
+      "head": "a682e995f71ae3b79abaa90b18a6c7d29ae11ca6",
+      "main": "9c3b991a82b55d588d2ede13e9efcac9028a6793",
+      "main_is_ancestor": true
+    },
+    {
+      "repository": "ati-worker-orchestrator",
+      "head": "4712296956a29d1ca8704c4021721bbf696e5c2c",
+      "main": "4712296956a29d1ca8704c4021721bbf696e5c2c",
+      "main_is_ancestor": true
+    },
+    {
+      "repository": "algo-trader/frontend",
+      "head": "bd1573a1c223f42c4c5ec2dd1907b450550bd802",
+      "main": "eb41382bdb81e6ddd62b988f83d781016a205357",
+      "main_is_ancestor": true
+    },
+    {
+      "repository": "algo-trader/adapters",
+      "head": "ecca0ba001a3d7d443d2eab5ab9367c34c2f03b6",
+      "main": "95c462c1ebe58428115344abc5deb92e2665d16b",
+      "main_is_ancestor": true
+    }
+  ],
+  "implementation": {
+    "local_mcp_tools": 65,
+    "transport": "MCP_STDIO_AND_AUTHENTICATED_LOCAL_GATEWAY_JSONRPC",
+    "registered_server": "ati-options-local",
+    "native_client_catalog_refresh_required": true,
+    "source_changes_committed": false,
+    "studio_options_mcp_tools": 20
+  },
+  "actual_mcp": {
+    "schema": "option.local-mcp-verification/v1",
+    "as_of": "2026-10-20T11:50:09.218122+00:00",
+    "protocol": "MCP_STDIO",
+    "server": {
+      "name": "ati-local-options",
+      "version": "1.0.0+catalog.d34c376f25356a2d"
+    },
+    "tool_count": 65,
+    "catalog_hash": "0f6a5bd8d6e90ae28a65ac76afd510d77b7a0d407aaab6f07212bd1f4d205b5b",
+    "mutations_performed": false,
+    "calls": [
+      {
+        "tool": "local_options_context",
+        "ok": true,
+        "http_status": 200,
+        "context": {
+          "broker": "ALPACA",
+          "environment": "PAPER",
+          "expected_generation": 20
+        }
+      },
+      {
+        "tool": "local_options_baskets",
+        "ok": true,
+        "http_status": 200,
+        "count": 26,
+        "more": false
+      },
+      {
+        "tool": "local_options_cloud_selections",
+        "ok": true,
+        "http_status": 200,
+        "count": 0,
+        "more": true
+      },
+      {
+        "tool": "local_options_limits",
+        "ok": true,
+        "http_status": 200,
+        "error_code": null
+      }
+    ],
+    "complete_cloud_selection_inventory": {
+      "pagination_exhausted": true,
+      "unimported_selections": 0,
+      "evidence": "data/options/acceptance/renewal-20261020/preparation-final-audit.json"
+    }
+  },
+  "actual_preflight": {
+    "schema": "option.basket-preflight/v1",
+    "basket_id": "basket_55333f18c76349e78a8783d7642bd9cbba0b09e557644a85ca2bc96dbfeedc5a",
+    "resource_version": 5,
+    "status": "READY",
+    "selection_id": "option-selection-e8b094fc9583f3356b7f00c62b677f1cdd249394",
+    "strategy_id": "option-strategy-cf819057288e480daaf3fd39527d67e8",
+    "strategy_version": 1,
+    "structure": "PUT_CREDIT_VERTICAL",
+    "expiries": [
+      "2026-10-21"
+    ],
+    "leg_count": 2,
+    "trade_date": "2026-10-20",
+    "execution_target": {
+      "account_id": "oa_693f6b94-8135-4a79-98f5-3d84c6037a24",
+      "broker": "ALPACA",
+      "environment": "PAPER",
+      "profile_id": "alpaca_paper",
+      "expected_generation": 20
+    },
+    "as_of": "2026-10-20T12:04:36.974506Z",
+    "atomic_snapshot": false,
+    "state": "BLOCKED",
+    "reason_codes": [
+      "MARKET_SESSION_CLOSED",
+      "QUOTE_LEG_SKEW",
+      "QUOTE_NOT_EXECUTABLE:L1",
+      "QUOTE_NOT_EXECUTABLE:L2",
+      "QUOTE_STALE",
+      "QUOTE_STALE:L1",
+      "QUOTE_STALE:L2"
+    ],
+    "checks": {
+      "execution_context": {
+        "state": "OBSERVED"
+      },
+      "account_limits": {
+        "state": "OBSERVED",
+        "configured": true,
+        "resource_version": 1,
+        "as_of": "2026-10-20T12:04:29.225117Z"
+      },
+      "account_admission": {
+        "state": "OBSERVED",
+        "context": {
+          "account_id": "oa_693f6b94-8135-4a79-98f5-3d84c6037a24",
+          "broker": "ALPACA",
+          "environment": "PAPER",
+          "profile_id": "alpaca_paper",
+          "expected_generation": 20
+        },
+        "retained_context": {
+          "account_id": "oa_693f6b94-8135-4a79-98f5-3d84c6037a24",
+          "broker": "ALPACA",
+          "environment": "PAPER",
+          "profile_id": "alpaca_paper",
+          "expected_generation": 20
+        },
+        "reason_codes": [],
+        "policy_id": "approved-paper-preparation-20261020",
+        "policy_expires_at": "2026-10-20T20:00:00Z",
+        "as_of": "2026-10-20T12:04:29.23426Z",
+        "execution_authority": false
+      },
+      "capabilities": {
+        "state": "OBSERVED",
+        "feed": "INDICATIVE",
+        "account_state": "CURRENT",
+        "adapter_state": "CURRENT",
+        "account_expires_at": "2026-10-20T12:05:01.211177Z",
+        "adapter_expires_at": "2026-10-20T12:04:59.289832Z"
+      },
+      "market": {
+        "state": "BLOCKED",
+        "observed_at": "2026-10-20T12:04:35.505515Z",
+        "expires_at": "2026-10-19T20:15:00.333097Z",
+        "feed": "INDICATIVE",
+        "quote_count": 2,
+        "snapshot_hash": "20c5f9842520c2c2dfa95e35e7b5c03675dee5626d1f6e1d88d1664288656289",
+        "reason_codes": [
+          "QUOTE_LEG_SKEW",
+          "QUOTE_NOT_EXECUTABLE:L1",
+          "QUOTE_NOT_EXECUTABLE:L2",
+          "QUOTE_STALE",
+          "QUOTE_STALE:L1",
+          "QUOTE_STALE:L2"
+        ]
+      },
+      "calendar": {
+        "state": "OBSERVED",
+        "expires_at": "2026-10-20T12:05:05.539223Z",
+        "entry_deadline": "2026-10-20T19:30:00Z",
+        "due_at": "2026-10-20T19:45:00Z",
+        "reason_codes": []
+      },
+      "execution_context_final": {
+        "state": "OBSERVED"
+      },
+      "execution_context_current": {
+        "state": "OBSERVED"
+      }
+    },
+    "execution_authority": false,
+    "unverified": [
+      "ACCOUNT_FUNDS_RECONCILIATION",
+      "RISK_PLAN_REVIEW",
+      "ENTRY_AUTHORIZATION",
+      "GUARDIAN_SEND_READINESS",
+      "BROKER_ACCEPTANCE"
+    ],
+    "content_hash": "fc655a1e37e5a73c9be69c087bfc4b5b8f673836312393562e6e6faeb7f8c7d5"
+  },
+  "trading_ready": false,
+  "unverified": [
+    "Executable coherent quotes and current Greeks at entry; current preflight remains BLOCKED.",
+    "S09/S10/S11: four drafts exceed current independent account funding under conservative delivery bounds.",
+    "S07M/S08M/S18/S19: no qualified new market-data selection.",
+    "Actual broker order acceptance, fills and exits were not exercised because the user authorized no orders."
+  ],
+  "validation": {
+    "local_mcp_and_boundaries": "46 passed",
+    "studio_mcp_contracts": "65 passed",
+    "sdk_ai_and_account_contracts": "156 passed",
+    "options_frontend": "TypeScript and Vite build passed",
+    "local_full_fixture": "PASS: original isolated six-service trading/recovery and actual Cloud peer flow, 119.52s; no real broker orders",
+    "cloud_full_fixture": "PASS: isolated Studio research/exchange, forward observation and paired Gateway flow; 1 passed in 21.14s; no real broker orders",
+    "broader_platform_suite": "FAILED: older tests omit current browser Origin/JSON contract and contain a fixed credit expectation; full platform release suite is not claimed passed",
+    "local_protocol_final": "23 passed after final catalog-version and key validation changes",
+    "fixture_compatibility_updates": [
+      "Cloud source and snapshot admission use one synthetic clock",
+      "Cloud synthetic expiry lies within the current five-day short-profile ceiling",
+      "Cloud synthetic references cover the explicit 0..15 DTE query",
+      "Local performance CSV is parsed by fields including main coverage columns"
+    ],
+    "docker_source_copy_boundary": "1 passed after final Dockerfile change",
+    "repair_unit_and_contracts": "55 passed in 30.56s",
+    "context_transactions_mariadb": "3 passed; isolated synthetic database; temporary database container removed",
+    "sdk_context_client": "6 passed after final formatting change",
+    "studio_mcp_current_sdk": "108 passed in 8.38s",
+    "diff_check": "Local, SDK and Cloud passed",
+    "preparation_mcp_quote_model_contracts": "41 passed in 8.77s",
+    "prototype_local_dom_scripts": "22 scripts passed; includes research time in 3 timezones",
+    "prototype_studio_dom_scripts": "16 scripts passed; initial income test needed its existing read-only backend catalog mounted, then passed in a no-network container",
+    "prototype_studio_build": "TypeScript/Vite production build passed in 20.62s",
+    "prototype_changed_pages_lint": "Passed with zero warnings",
+    "prototype_mcp_ruff": "Local facade, its tests and shared registry passed",
+    "prototype_final_budget_guard": "Passed targeted DOM regression after the broader 16-script audit; final production build and changed-page lint passed",
+    "preparation_followup": {
+      "original_full_local_flow": {
+        "status": "PASS",
+        "seconds": 119.44,
+        "isolated_database": true,
+        "real_orders": false,
+        "evidence": "data/options/acceptance/renewal-20261020/original-flow-final.log"
+      },
+      "local_backend_batch": {
+        "passed": 44
+      },
+      "sdk_account_financial_batch": {
+        "passed": 59
+      },
+      "sdk_cloud_direct_consumer": {
+        "passed": 132
+      },
+      "studio_options_mcp": {
+        "passed": 125
+      },
+      "alpaca_streams": {
+        "passed": 7
+      },
+      "conditional_plan_dom": "PASS",
+      "local_frontend_production_build": "PASS",
+      "notes": "Batches overlap; counts must not be summed. First full-flow failure was repaired and retained separately."
+    }
+  },
+  "safety": {
+    "real_or_paper_broker_orders_submitted": false,
+    "account_switch": false,
+    "account_limit_change": true,
+    "existing_entry_switch_preserved": true,
+    "policy_renewed": true,
+    "plans_confirmed": true,
+    "risk_service_restarted": true,
+    "broker_runner_restarted": true,
+    "orders_service_restarted": false,
+    "account_service_restarted": false,
+    "research_days_closed_this_turn": false,
+    "confirmed_plan_count": 22,
+    "confirmation_basis": "CONDITIONAL_PLAN_PREPARATION",
+    "entry_grants_issued": false
+  },
+  "evidence": {
+    "stdio": "data/options/acceptance/prototype-parity-20261020/stdio-verification.json",
+    "all_local_baskets": "data/options/acceptance/renewal-20261020/all-baskets-preflight.json",
+    "local_full_fixture": "data/options/acceptance/verification-20261020/ati-options-local-e2e-20261020.txt",
+    "cloud_full_fixture": "data/options/acceptance/verification-20261020/ati-options-cloud-e2e-20261020.txt",
+    "local_mcp_tests": "data/options/acceptance/verification-20261020/ati-final-local-mcp-tests.txt",
+    "final_protocol_tests": "data/options/acceptance/verification-20261020/ati-final-protocol-tests.txt",
+    "studio_mcp_tests": "data/options/acceptance/verification-20261020/ati-final-cloud-mcp-tests.txt",
+    "sdk_tests": "data/options/acceptance/verification-20261020/ati-final-sdk-tests.txt",
+    "frontend_build": "data/options/acceptance/verification-20261020/ati-options-build.txt",
+    "research": "data/options/acceptance/renewal-20261020/studio-mcp-research.json",
+    "chain_reference": "data/options/acceptance/renewal-20261020/chain-reference-research.json",
+    "local_drafts": "data/options/acceptance/renewal-20261020/local-draft-journal.json",
+    "journal_sync": "data/options/acceptance/renewal-20261020/journal-sync-progress.json",
+    "account_reconciled": "data/options/acceptance/renewal-20261020/ati-account-reconciled.json",
+    "preflight_read_rechecks": "data/options/acceptance/renewal-20261020/preflight-rechecks.json",
+    "cloud_selection_inventory": "data/options/acceptance/renewal-20261020/cloud-selection-inventory.json",
+    "preparation_coverage": "data/options/acceptance/prototype-parity-20261020/preparation-coverage.json",
+    "native_history_pagination": "data/options/acceptance/prototype-parity-20261020/native-history-pagination.json",
+    "historical_workspace_smoke": "data/options/acceptance/prototype-parity-20261020/historical-workspace-mcp.json",
+    "prototype_ui_log": "data/options/acceptance/prototype-parity-20261020/ati-prototype-final-ui-build.txt",
+    "local_ui_log": "data/options/acceptance/prototype-parity-20261020/ati-local-prototype-ui-tests.txt",
+    "studio_all_ui": "data/options/acceptance/prototype-parity-20261020/studio-all-ui-results.json",
+    "final_budget_guard": "data/options/acceptance/prototype-parity-20261020/ati-prototype-final-budget-build.txt",
+    "preparation_final_audit": "data/options/acceptance/renewal-20261020/preparation-final-audit.json",
+    "conditional_plan_commands": "data/options/acceptance/renewal-20261020/conditional-confirmation-g20.json",
+    "expired_archive_commands": "data/options/acceptance/renewal-20261020/archive-expired.json",
+    "risk_policy_transition": "data/options/acceptance/renewal-20261020/risk-policy-transition.json",
+    "historical_workspace": "data/options/acceptance/renewal-20261020/historical-workspace-final.json",
+    "studio_template_exchange": "../cloud/data/options/acceptance/template-preparation-20261020"
+  },
+  "baseline_before_repair": {
+    "as_of": "2026-10-20T09:14:43.658797+00:00",
+    "actual_preflight": {
+      "protocol": "MCP_JSONRPC",
+      "scope": "ALL_OWNED_NON_ARCHIVED_LOCAL_BASKETS",
+      "listed": 18,
+      "checked": 18,
+      "states": {
+        "BLOCKED": 18
+      },
+      "reasons": {
+        "EXECUTION_TARGET_CHANGED": 18,
+        "MARKET_SESSION_CLOSED": 6,
+        "PLAN_CONFIRMATION_REQUIRED": 18,
+        "PLAN_DRAFT_REQUIRED": 9,
+        "QUOTE_LEG_SKEW": 2,
+        "QUOTE_NOT_EXECUTABLE:L1": 6,
+        "QUOTE_NOT_EXECUTABLE:L2": 5,
+        "QUOTE_STALE": 6,
+        "QUOTE_STALE:L1": 6,
+        "QUOTE_STALE:L2": 5,
+        "CAPABILITY_EXPIRED": 2,
+        "CAPABILITY_OR_SNAPSHOT_TIME_INVALID": 1,
+        "QUOTE_NOT_EXECUTABLE:L3": 1,
+        "QUOTE_NOT_EXECUTABLE:L4": 1,
+        "QUOTE_STALE:L3": 1,
+        "QUOTE_STALE:L4": 1,
+        "CONTRACT_EXPIRED": 12,
+        "CAPABILITY_EVIDENCE_UNAVAILABLE": 1
+      }
+    },
+    "account_limits_error": "EXECUTION_TARGET_CHANGED"
+  },
+  "account_repair": {
+    "protocol": "MCP_JSONRPC_AND_STDIO",
+    "broker": "ALPACA",
+    "environment": "PAPER",
+    "profile_id": "alpaca_paper",
+    "generation": 19,
+    "journal_events_drained": 3166,
+    "journal_head": 9666,
+    "journal_unresolved": 0,
+    "independent_account_complete": true,
+    "unresolved_positions": 0,
+    "unowned_orders": 0,
+    "risk_retained_context_matches_current": true,
+    "limits_http_status": 200,
+    "limits_configured": false,
+    "max_open_risk_cash": "0",
+    "bp_limit_cash": "0",
+    "options_enabled": false,
+    "policy_renewed": false,
+    "original_expired_policy": "approved-paper-batch-20261015",
+    "current_reasons": [
+      "ACCOUNT_OPTIONS_DISABLED",
+      "ADMISSION_POLICY_UNAVAILABLE"
+    ],
+    "latest_connection_maintenance": {
+      "receipt": {
+        "context": {
+          "account_id": "oa_693f6b94-8135-4a79-98f5-3d84c6037a24",
+          "broker": "ALPACA",
+          "environment": "PAPER",
+          "profile_id": "alpaca_paper",
+          "expected_generation": 20
+        },
+        "command_id": "828d0fdcf09249bf3a41b694e59296d242cb93028b387e3eec2c2ffeeb36af8a",
+        "request_hash": "c6ea00cb91be1567e370b53500b633774d39f6e2ec0ec741681b5da689c61045",
+        "account_checkpoint": "239fed07668acf9615bb8a5a6f3afb4aa207e28e4b0f369fe92924db23f50cd4",
+        "budget_revision": 45,
+        "evidence_hash": "65e546e2d87588d1a06e449855993cb6ed5281af774203a89382370567751479",
+        "reconciled_at": "2026-10-20T11:50:05.94095Z",
+        "execution_authority": false
+      },
+      "execution_authority": false
+    }
+  },
+  "research": {
+    "protocol": "NATIVE_STUDIO_MCP",
+    "underlying": "SPY",
+    "profiles": 21,
+    "profiles_with_new_reference": 17,
+    "new_reference_dte": [
+      1,
+      3
+    ],
+    "new_reference_selections": 17,
+    "previous_pending_selections_imported": 3,
+    "all_local_baskets": 38,
+    "original_local_baskets": 18,
+    "expired_historical_baskets": 12,
+    "prior_expired_economic_legs_overwritten": false,
+    "ai_recommendation_source": "EXTERNAL_UNVERIFIED",
+    "execution_authority": false,
+    "direction": "CONDITIONAL_BEARISH_AND_RANGE_SCENARIOS",
+    "chain_reference_contracts": 342,
+    "realized_volatility_20_completed_returns": "0.089228039921",
+    "primary_event_sources": [
+      "https://www.bls.gov/schedule/2026/10_sched.htm",
+      "https://www.federalreserve.gov/releases/g17/20261016/default.htm",
+      "https://www.federalreserve.gov/feeds/G17.html"
+    ],
+    "research_filter_exception": {
+      "profiles": [
+        "S02",
+        "S12",
+        "S15"
+      ],
+      "max_expiry_loss_usd_per_group": "1500",
+      "account_budget_changed": false,
+      "original_500_filter_results_retained": true
+    },
+    "unavailable_profiles": {
+      "S07M": [
+        "GREEKS_MISSING",
+        "GREEKS_TIME_SKEW"
+      ],
+      "S08M": [
+        "GREEKS_TIME_SKEW"
+      ],
+      "S19": [
+        "GREEKS_MISSING",
+        "GREEKS_TIME_SKEW"
+      ],
+      "S18": [
+        "ZERO_DTE_QUOTES_STALE"
+      ]
+    },
+    "limitation": "Indicative research snapshots include old source clocks; observation/refresh time is not source quote freshness. Scenario samples are not forecasts or guaranteed risk caps. Fees may erase small credits. No order recommendation or trading readiness is established.",
+    "scans": {
+      "S08M": {
+        "state": "SUCCEEDED",
+        "scan_id": "option-scan-9991b9fe37a546aba4fa14e6f546ec2f",
+        "candidates_retained": 0,
+        "parameters": {
+          "dte_calendar": null,
+          "max_expiry_loss_usd_per_group": null
+        },
+        "exclusions": [
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "GREEKS_TIME_SKEW",
+            "count": 156
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_BELOW_MINIMUM",
+            "count": 96
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_UNKNOWN",
+            "count": 52
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "QUOTE_MISSING",
+            "count": 32
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "QUOTE_STALE",
+            "count": 31
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "RELATIVE_SPREAD_EXCEEDED",
+            "count": 30
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "ZERO_BID",
+            "count": 2
+          }
+        ]
+      },
+      "S11": {
+        "state": "SUCCEEDED",
+        "scan_id": "option-scan-ec45fae3f8694a738b2aba46966ac515",
+        "candidates_retained": 67,
+        "parameters": {
+          "dte_calendar": null,
+          "max_expiry_loss_usd_per_group": null
+        },
+        "exclusions": [
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "NO_POSITIVE_EXPIRY_PAYOFF",
+            "count": 3
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "QUOTE_LEG_SKEW",
+            "count": 3
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_BELOW_MINIMUM",
+            "count": 202
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_UNKNOWN",
+            "count": 160
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "QUOTE_STALE",
+            "count": 425
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "RELATIVE_SPREAD_EXCEEDED",
+            "count": 43
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "ZERO_BID",
+            "count": 61
+          }
+        ]
+      },
+      "S13": {
+        "state": "SUCCEEDED",
+        "scan_id": "option-scan-0915da2673154d56a3e1d6bf0d69be76",
+        "candidates_retained": 3,
+        "parameters": {
+          "dte_calendar": null,
+          "max_expiry_loss_usd_per_group": null
+        },
+        "exclusions": [
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "DELTA_OUTSIDE_RANGE",
+            "count": 1088
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "EXPIRY_LOSS_BUDGET_EXCEEDED",
+            "count": 48
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_BELOW_MINIMUM",
+            "count": 202
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_UNKNOWN",
+            "count": 160
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "QUOTE_STALE",
+            "count": 425
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "RELATIVE_SPREAD_EXCEEDED",
+            "count": 43
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "ZERO_BID",
+            "count": 61
+          }
+        ]
+      },
+      "S07M": {
+        "state": "SUCCEEDED",
+        "scan_id": "option-scan-6187422999c34db49f876eabdd247f4c",
+        "candidates_retained": 0,
+        "parameters": {
+          "dte_calendar": null,
+          "max_expiry_loss_usd_per_group": null
+        },
+        "exclusions": [
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "GREEKS_MISSING",
+            "count": 5
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "GREEKS_TIME_SKEW",
+            "count": 431
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_BELOW_MINIMUM",
+            "count": 96
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_UNKNOWN",
+            "count": 52
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "QUOTE_MISSING",
+            "count": 32
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "QUOTE_STALE",
+            "count": 31
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "RELATIVE_SPREAD_EXCEEDED",
+            "count": 30
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "ZERO_BID",
+            "count": 2
+          }
+        ]
+      },
+      "S01": {
+        "state": "SUCCEEDED",
+        "scan_id": "option-scan-21f3759d58bc44ffb487148372389eb1",
+        "candidates_retained": 4,
+        "parameters": {
+          "dte_calendar": null,
+          "max_expiry_loss_usd_per_group": null
+        },
+        "exclusions": [
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "DELTA_OUTSIDE_RANGE",
+            "count": 76
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "EXPIRY_LOSS_BUDGET_EXCEEDED",
+            "count": 16
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_BELOW_MINIMUM",
+            "count": 202
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_UNKNOWN",
+            "count": 160
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "QUOTE_STALE",
+            "count": 425
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "RELATIVE_SPREAD_EXCEEDED",
+            "count": 43
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "ZERO_BID",
+            "count": 61
+          }
+        ]
+      },
+      "S19": {
+        "state": "SUCCEEDED",
+        "scan_id": "option-scan-9e1655e9f3ba4b49804d9a83ba9ee62e",
+        "candidates_retained": 0,
+        "parameters": {
+          "dte_calendar": null,
+          "max_expiry_loss_usd_per_group": null
+        },
+        "exclusions": [
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "GREEKS_MISSING",
+            "count": 6
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "GREEKS_TIME_SKEW",
+            "count": 148
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_BELOW_MINIMUM",
+            "count": 96
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_UNKNOWN",
+            "count": 52
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "QUOTE_MISSING",
+            "count": 32
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "QUOTE_STALE",
+            "count": 31
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "RELATIVE_SPREAD_EXCEEDED",
+            "count": 30
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "ZERO_BID",
+            "count": 2
+          }
+        ]
+      },
+      "S09": {
+        "state": "SUCCEEDED",
+        "scan_id": "option-scan-a7ddf85fc5ab4ee3aba26dc366334b0a",
+        "candidates_retained": 2652,
+        "parameters": {
+          "dte_calendar": null,
+          "max_expiry_loss_usd_per_group": null
+        },
+        "exclusions": [
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "DELTA_OUTSIDE_RANGE",
+            "count": 1498
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "EXPIRY_LOSS_BUDGET_EXCEEDED",
+            "count": 23
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "GREEKS_MISSING",
+            "count": 171
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "NO_POSITIVE_EXPIRY_PAYOFF",
+            "count": 78
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "QUOTE_LEG_SKEW",
+            "count": 307
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_BELOW_MINIMUM",
+            "count": 202
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_UNKNOWN",
+            "count": 160
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "QUOTE_STALE",
+            "count": 425
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "RELATIVE_SPREAD_EXCEEDED",
+            "count": 43
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "ZERO_BID",
+            "count": 61
+          }
+        ]
+      },
+      "S18": {
+        "state": "SUCCEEDED",
+        "scan_id": "option-scan-e1d2d026b38b442487fcc5dd7beb60ea",
+        "candidates_retained": 0,
+        "parameters": {
+          "dte_calendar": null,
+          "max_expiry_loss_usd_per_group": null
+        },
+        "exclusions": [
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "DTE_OUTSIDE_RANGE",
+            "count": 936
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "QUOTE_STALE",
+            "count": 292
+          }
+        ]
+      },
+      "S08": {
+        "state": "SUCCEEDED",
+        "scan_id": "option-scan-c98cf4b5970b4de799fd6a8305c1d2a5",
+        "candidates_retained": 42,
+        "parameters": {
+          "dte_calendar": null,
+          "max_expiry_loss_usd_per_group": null
+        },
+        "exclusions": [
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "DELTA_OUTSIDE_RANGE",
+            "count": 193
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_BELOW_MINIMUM",
+            "count": 202
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_UNKNOWN",
+            "count": 160
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "QUOTE_STALE",
+            "count": 425
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "RELATIVE_SPREAD_EXCEEDED",
+            "count": 43
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "ZERO_BID",
+            "count": 61
+          }
+        ]
+      },
+      "S06": {
+        "state": "SUCCEEDED",
+        "scan_id": "option-scan-2e91b24336d84822a6eaea1adfe413c0",
+        "candidates_retained": 729,
+        "parameters": {
+          "dte_calendar": null,
+          "max_expiry_loss_usd_per_group": null
+        },
+        "exclusions": [
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "ENTRY_SIGN_MISMATCH",
+            "count": 12
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "EXPIRY_LOSS_BUDGET_EXCEEDED",
+            "count": 23
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "NO_POSITIVE_EXPIRY_PAYOFF",
+            "count": 94
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "QUOTE_LEG_SKEW",
+            "count": 32
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_BELOW_MINIMUM",
+            "count": 202
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_UNKNOWN",
+            "count": 160
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "QUOTE_STALE",
+            "count": 425
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "RELATIVE_SPREAD_EXCEEDED",
+            "count": 43
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "ZERO_BID",
+            "count": 61
+          }
+        ]
+      },
+      "S02": {
+        "state": "SUCCEEDED",
+        "scan_id": "option-scan-5d8b75e4eba346fa97b01a93357cb850",
+        "candidates_retained": 9,
+        "parameters": {
+          "dte_calendar": {
+            "min": 1,
+            "max": 5
+          },
+          "max_expiry_loss_usd_per_group": "1500"
+        },
+        "exclusions": [
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "DELTA_OUTSIDE_RANGE",
+            "count": 84
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "EXPIRY_LOSS_BUDGET_EXCEEDED",
+            "count": 3
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_BELOW_MINIMUM",
+            "count": 202
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_UNKNOWN",
+            "count": 160
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "QUOTE_STALE",
+            "count": 133
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "RELATIVE_SPREAD_EXCEEDED",
+            "count": 43
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "ZERO_BID",
+            "count": 61
+          }
+        ]
+      },
+      "S07": {
+        "state": "SUCCEEDED",
+        "scan_id": "option-scan-7a91d0aabc9944c9b1d093525fdcde2e",
+        "candidates_retained": 78,
+        "parameters": {
+          "dte_calendar": null,
+          "max_expiry_loss_usd_per_group": null
+        },
+        "exclusions": [
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "DELTA_OUTSIDE_RANGE",
+            "count": 554
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "GREEKS_MISSING",
+            "count": 23
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_BELOW_MINIMUM",
+            "count": 202
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_UNKNOWN",
+            "count": 160
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "QUOTE_STALE",
+            "count": 425
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "RELATIVE_SPREAD_EXCEEDED",
+            "count": 43
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "ZERO_BID",
+            "count": 61
+          }
+        ]
+      },
+      "S03": {
+        "state": "SUCCEEDED",
+        "scan_id": "option-scan-701076aa4bdd4c15ad8b1af5b9e43491",
+        "candidates_retained": 1,
+        "parameters": {
+          "dte_calendar": null,
+          "max_expiry_loss_usd_per_group": null
+        },
+        "exclusions": [
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "DELTA_OUTSIDE_RANGE",
+            "count": 203
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "EXPIRY_LOSS_BUDGET_EXCEEDED",
+            "count": 20
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "GREEKS_MISSING",
+            "count": 17
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_BELOW_MINIMUM",
+            "count": 202
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_UNKNOWN",
+            "count": 160
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "QUOTE_STALE",
+            "count": 425
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "RELATIVE_SPREAD_EXCEEDED",
+            "count": 43
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "ZERO_BID",
+            "count": 61
+          }
+        ]
+      },
+      "S12": {
+        "state": "SUCCEEDED",
+        "scan_id": "option-scan-e59b5e59acdd4e37b2aea81e82c7bcac",
+        "candidates_retained": 55,
+        "parameters": {
+          "dte_calendar": {
+            "min": 1,
+            "max": 5
+          },
+          "max_expiry_loss_usd_per_group": "1500"
+        },
+        "exclusions": [
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "EXPIRY_LOSS_BUDGET_EXCEEDED",
+            "count": 30
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "QUOTE_LEG_SKEW",
+            "count": 3
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_BELOW_MINIMUM",
+            "count": 202
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_UNKNOWN",
+            "count": 160
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "QUOTE_STALE",
+            "count": 133
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "RELATIVE_SPREAD_EXCEEDED",
+            "count": 43
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "ZERO_BID",
+            "count": 61
+          }
+        ]
+      },
+      "S04": {
+        "state": "SUCCEEDED",
+        "scan_id": "option-scan-a32bb0d75f45428da02ec51a1b849070",
+        "candidates_retained": 206,
+        "parameters": {
+          "dte_calendar": null,
+          "max_expiry_loss_usd_per_group": null
+        },
+        "exclusions": [
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "EXPIRY_LOSS_BUDGET_EXCEEDED",
+            "count": 6
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "NO_POSITIVE_EXPIRY_PAYOFF",
+            "count": 18
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "QUOTE_LEG_SKEW",
+            "count": 5
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_BELOW_MINIMUM",
+            "count": 202
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_UNKNOWN",
+            "count": 160
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "QUOTE_STALE",
+            "count": 425
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "RELATIVE_SPREAD_EXCEEDED",
+            "count": 43
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "ZERO_BID",
+            "count": 61
+          }
+        ]
+      },
+      "S05": {
+        "state": "SUCCEEDED",
+        "scan_id": "option-scan-dd8dc36b99db497d9376a4679148a4cf",
+        "candidates_retained": 523,
+        "parameters": {
+          "dte_calendar": null,
+          "max_expiry_loss_usd_per_group": null
+        },
+        "exclusions": [
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "ENTRY_SIGN_MISMATCH",
+            "count": 12
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "EXPIRY_LOSS_BUDGET_EXCEEDED",
+            "count": 17
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "NO_POSITIVE_EXPIRY_PAYOFF",
+            "count": 76
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "QUOTE_LEG_SKEW",
+            "count": 27
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_BELOW_MINIMUM",
+            "count": 202
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_UNKNOWN",
+            "count": 160
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "QUOTE_STALE",
+            "count": 425
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "RELATIVE_SPREAD_EXCEEDED",
+            "count": 43
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "ZERO_BID",
+            "count": 61
+          }
+        ]
+      },
+      "S10": {
+        "state": "SUCCEEDED",
+        "scan_id": "option-scan-d3d04d0747714b15a4825faaeb62e13b",
+        "candidates_retained": 56,
+        "parameters": {
+          "dte_calendar": null,
+          "max_expiry_loss_usd_per_group": null
+        },
+        "exclusions": [
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "NO_POSITIVE_EXPIRY_PAYOFF",
+            "count": 17
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "QUOTE_LEG_SKEW",
+            "count": 2
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_BELOW_MINIMUM",
+            "count": 202
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_UNKNOWN",
+            "count": 160
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "QUOTE_STALE",
+            "count": 425
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "RELATIVE_SPREAD_EXCEEDED",
+            "count": 43
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "ZERO_BID",
+            "count": 61
+          }
+        ]
+      },
+      "S14": {
+        "state": "SUCCEEDED",
+        "scan_id": "option-scan-6d8c86baeb2c4934bcf2091a7ac57a33",
+        "candidates_retained": 295,
+        "parameters": {
+          "dte_calendar": {
+            "min": 1,
+            "max": 5
+          },
+          "max_expiry_loss_usd_per_group": null
+        },
+        "exclusions": [
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "ENTRY_SIGN_MISMATCH",
+            "count": 12
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "EXPIRY_LOSS_BUDGET_EXCEEDED",
+            "count": 120
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "NO_POSITIVE_EXPIRY_PAYOFF",
+            "count": 94
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "PROFILE_DIRECTION_MISMATCH",
+            "count": 105
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "PROFILE_HORIZON_OUTSIDE_CONTRACT",
+            "count": 569
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "QUOTE_LEG_SKEW",
+            "count": 32
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_BELOW_MINIMUM",
+            "count": 202
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_UNKNOWN",
+            "count": 160
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "QUOTE_STALE",
+            "count": 133
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "RELATIVE_SPREAD_EXCEEDED",
+            "count": 43
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "ZERO_BID",
+            "count": 61
+          }
+        ]
+      },
+      "S15": {
+        "state": "SUCCEEDED",
+        "scan_id": "option-scan-2a321d1f3815423d90d1ffc5e3bd7b52",
+        "candidates_retained": 467,
+        "parameters": {
+          "dte_calendar": {
+            "min": 1,
+            "max": 5
+          },
+          "max_expiry_loss_usd_per_group": "1500"
+        },
+        "exclusions": [
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "EXPIRY_LOSS_BUDGET_EXCEEDED",
+            "count": 291
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "PROFILE_HORIZON_OUTSIDE_CONTRACT",
+            "count": 785
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "QUOTE_LEG_SKEW",
+            "count": 21
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_BELOW_MINIMUM",
+            "count": 202
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_UNKNOWN",
+            "count": 160
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "QUOTE_STALE",
+            "count": 133
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "RELATIVE_SPREAD_EXCEEDED",
+            "count": 43
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "ZERO_BID",
+            "count": 61
+          }
+        ]
+      },
+      "S16": {
+        "state": "SUCCEEDED",
+        "scan_id": "option-scan-60d6157118274b17ad74b8e890292a74",
+        "candidates_retained": 2245,
+        "parameters": {
+          "dte_calendar": {
+            "min": 1,
+            "max": 5
+          },
+          "max_expiry_loss_usd_per_group": null
+        },
+        "exclusions": [
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "ENTRY_SIGN_MISMATCH",
+            "count": 133
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "EXPIRY_LOSS_BUDGET_EXCEEDED",
+            "count": 116
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "NO_POSITIVE_EXPIRY_PAYOFF",
+            "count": 188
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "PROFILE_HORIZON_OUTSIDE_CONTRACT",
+            "count": 2390
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "QUOTE_LEG_SKEW",
+            "count": 547
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_BELOW_MINIMUM",
+            "count": 202
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_UNKNOWN",
+            "count": 160
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "QUOTE_STALE",
+            "count": 133
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "RELATIVE_SPREAD_EXCEEDED",
+            "count": 43
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "ZERO_BID",
+            "count": 61
+          }
+        ]
+      },
+      "S17": {
+        "state": "SUCCEEDED",
+        "scan_id": "option-scan-604d6c8c090141ef9708e1b11e1612f2",
+        "candidates_retained": 557,
+        "parameters": {
+          "dte_calendar": {
+            "min": 1,
+            "max": 5
+          },
+          "max_expiry_loss_usd_per_group": null
+        },
+        "exclusions": [
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "ENTRY_SIGN_MISMATCH",
+            "count": 145
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "EXPIRY_LOSS_BUDGET_EXCEEDED",
+            "count": 107
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "NO_POSITIVE_EXPIRY_PAYOFF",
+            "count": 94
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "PROFILE_HORIZON_OUTSIDE_CONTRACT",
+            "count": 813
+          },
+          {
+            "stage": "COMBINATION_FILTER",
+            "reason": "QUOTE_LEG_SKEW",
+            "count": 64
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_BELOW_MINIMUM",
+            "count": 202
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "OPEN_INTEREST_UNKNOWN",
+            "count": 160
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "QUOTE_STALE",
+            "count": 133
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "RELATIVE_SPREAD_EXCEEDED",
+            "count": 43
+          },
+          {
+            "stage": "CONTRACT_FILTER",
+            "reason": "ZERO_BID",
+            "count": 61
+          }
+        ]
+      }
+    },
+    "local_drafts": [
+      {
+        "profile": "S11",
+        "selection_id": "option-selection-51e9b2a6e5be1dfe1bcdfdb76aae65173f4a5403",
+        "basket_id": "basket_76969adc0ab601e22576841a4891f9d061cedf1956778410d206ad67588b4596",
+        "status": "ACCEPTED_AS_DRAFT"
+      },
+      {
+        "profile": "S13",
+        "selection_id": "option-selection-55861a14ae4011fb9b93c6c80eef258a07759eb8",
+        "basket_id": "basket_60fe303916d4cf5fa5f3e26f538bb2fd8f3447b10c2d777be0862079ccc2c297",
+        "status": "ACCEPTED_AS_DRAFT"
+      },
+      {
+        "profile": "S01",
+        "selection_id": "option-selection-895b8d15401874a0d9fef17e1f2b3b314c2e3d00",
+        "basket_id": "basket_5a9ce28b2d3bb0468f7080b6eb37aa216607d70ae12adc2f91decc1ee7c2bea6",
+        "status": "ACCEPTED_AS_DRAFT"
+      },
+      {
+        "profile": "S09",
+        "selection_id": "option-selection-557ef985e899b8229972acdec333b01867156bb2",
+        "basket_id": "basket_f9b95aea3a3d602cd596076fa9a3f41e196c5c6161ef7d5899c73d65f7276b77",
+        "status": "ACCEPTED_AS_DRAFT"
+      },
+      {
+        "profile": "S08",
+        "selection_id": "option-selection-22cc1438fc5134ae64b31db5f556b8618caad37d",
+        "basket_id": "basket_a2d942f6b220bab4b7294e2d15025229a05cc3aaf2a28654040cfb060bedbf91",
+        "status": "ACCEPTED_AS_DRAFT"
+      },
+      {
+        "profile": "S06",
+        "selection_id": "option-selection-632b57337b145c83a23dcc8a0980dbb37bdc06b5",
+        "basket_id": "basket_6824dff32af12206d123fd22368102712c018b91f9f66ec3b49e132d0730580c",
+        "status": "ACCEPTED_AS_DRAFT"
+      },
+      {
+        "profile": "S07",
+        "selection_id": "option-selection-322cb8fa705649a0e30c1486cb75a7dd97aadc4c",
+        "basket_id": "basket_bc92b90ae338a5f05dda8c12e7457d7fe88d5b38e04ce5dd58437f6b534509e6",
+        "status": "ACCEPTED_AS_DRAFT"
+      },
+      {
+        "profile": "S03",
+        "selection_id": "option-selection-000227f7252ed69ad1ecdda1b7fbc26f657139b8",
+        "basket_id": "basket_ccfebf83c6e2b3dc0b22b760df3486c100c39177896580ef9b091815e4462705",
+        "status": "ACCEPTED_AS_DRAFT"
+      },
+      {
+        "profile": "S04",
+        "selection_id": "option-selection-c3f2940af2e601f661138e5a5a2fcae8a0107ce4",
+        "basket_id": "basket_89aa93b41c4f3d72fff67f936140a1a6072b882581e902f9e8f94647cc11179f",
+        "status": "ACCEPTED_AS_DRAFT"
+      },
+      {
+        "profile": "S05",
+        "selection_id": "option-selection-a40fabbe1dba27d7304cc946bd89ea049799e774",
+        "basket_id": "basket_9bd3ee1ebac87b90dd64d071f7b722a457bb9110b5529064967bb88b5052f471",
+        "status": "ACCEPTED_AS_DRAFT"
+      },
+      {
+        "profile": "S10",
+        "selection_id": "option-selection-6c83c3eba320d97d6c7402d2f0394d684c4df129",
+        "basket_id": "basket_fbe8cf8ba8bd4f58b22c4691c18db0e1a7a1c242ce56f841a241f00a2f784cef",
+        "status": "ACCEPTED_AS_DRAFT"
+      },
+      {
+        "profile": "S14",
+        "selection_id": "option-selection-146be046f0220317cff1e09a64c4f598634f2c40",
+        "basket_id": "basket_6e1dc0e603dcee1781b029a3d7af733869653a878c85d0f3bba505abd9648df9",
+        "status": "ACCEPTED_AS_DRAFT"
+      },
+      {
+        "profile": "S16",
+        "selection_id": "option-selection-2a7aa0780c353fbc5f1159fc9554f9c831fc02ca",
+        "basket_id": "basket_3da24d5aa9ea20516500ce43d4f29defd0dd3b7569aee971fa95e055b13f60a5",
+        "status": "ACCEPTED_AS_DRAFT"
+      },
+      {
+        "profile": "S17",
+        "selection_id": "option-selection-992ba02f18bbe1f6bb1607e81cf0111146f02219",
+        "basket_id": "basket_67db21821ae4effd3f0ec11c135e189170dc5e4a500d9fa8bac4d09df3ea8058",
+        "status": "ACCEPTED_AS_DRAFT"
+      },
+      {
+        "profile": "S02",
+        "selection_id": "option-selection-33d5901c30844f4479744dac116e9c0cad36a377",
+        "basket_id": "basket_1e56c68eb200367d87346e66b3c1ff45abc9874ef6f1f6a45ce8dd534de2d772",
+        "status": "ACCEPTED_AS_DRAFT"
+      },
+      {
+        "profile": "S12",
+        "selection_id": "option-selection-95469236a7297270750b7284720aa9beb15713e8",
+        "basket_id": "basket_903d32d64bf825af567ae56138101c8387f6f22c7ce7037f25b3738eaa09a044",
+        "status": "ACCEPTED_AS_DRAFT"
+      },
+      {
+        "profile": "S15",
+        "selection_id": "option-selection-72ac08dd548c448b6b7056ce2663678686f9ebdd",
+        "basket_id": "basket_59a9d45a5fd7838b19bfc3ae16d78b9b677633571c12a0cdd5ba31a502a1b01d",
+        "status": "ACCEPTED_AS_DRAFT"
+      },
+      {
+        "profile": "S17-existing",
+        "selection_id": "option-selection-d04be5ec25b7d9f243ab54081baa06ca6476facf",
+        "basket_id": "basket_0427ba09ec5c82b67a7633b74fb0869454d8fbe35f95dec669e1df6ef39bed56",
+        "status": "ACCEPTED_AS_DRAFT"
+      },
+      {
+        "profile": "S16-existing",
+        "selection_id": "option-selection-e8b094fc9583f3356b7f00c62b677f1cdd249394",
+        "basket_id": "basket_55333f18c76349e78a8783d7642bd9cbba0b09e557644a85ca2bc96dbfeedc5a",
+        "status": "ACCEPTED_AS_DRAFT"
+      },
+      {
+        "profile": "S15-existing",
+        "selection_id": "option-selection-33af43cf2f49bc8cd3b395f8aa6b54cc38c24ea0",
+        "basket_id": "basket_99e13a5a7b4becef96878ecd7d2df18de3af60219ffaa81e706a3f56a8d30314",
+        "status": "ACCEPTED_AS_DRAFT"
+      }
+    ]
+  },
+  "verification_before_prototype_review": {
+    "as_of": "2026-10-20T10:04:38.787398+00:00",
+    "actual_mcp": {
+      "schema": "option.local-mcp-verification/v1",
+      "as_of": "2026-10-20T10:02:53.559714+00:00",
+      "protocol": "MCP_STDIO",
+      "server": {
+        "name": "ati-local-options",
+        "version": "1.0.0+catalog.fc456f3ee2f4a9f4"
+      },
+      "tool_count": 59,
+      "catalog_hash": "03aa985f5d97100222e24eccfafc101d92d67a41b430b102422c9372a4c3b3ef",
+      "mutations_performed": false,
+      "calls": [
+        {
+          "tool": "local_options_context",
+          "ok": true,
+          "http_status": 200,
+          "context": {
+            "broker": "ALPACA",
+            "environment": "PAPER",
+            "expected_generation": 19
+          }
+        },
+        {
+          "tool": "local_options_baskets",
+          "ok": true,
+          "http_status": 200,
+          "count": 38,
+          "more": false
+        },
+        {
+          "tool": "local_options_cloud_selections",
+          "ok": true,
+          "http_status": 200,
+          "count": 0,
+          "more": true
+        },
+        {
+          "tool": "local_options_limits",
+          "ok": true,
+          "http_status": 200,
+          "error_code": null
+        }
+      ],
+      "verification_read_only": true,
+      "complete_cloud_selection_inventory": {
+        "limit": 50,
+        "not_imported_valid_selections": 0,
+        "next_cursor": null,
+        "as_of": "2026-10-20T10:03:11.257191Z"
+      },
+      "business_mutations_performed_separately": [
+        "NATIVE_JOURNAL_COLLECTION",
+        "ACCOUNT_CONTEXT_RECONCILIATION",
+        "RESEARCH_SAVE",
+        "REVIEWED_IMPORT_AS_DRAFT"
+      ]
+    }
+  },
+  "current_preparation_audit": {
+    "schema": "ati.options.preparation-final/v1",
+    "as_of": "2026-10-20T12:04:37.139847+00:00",
+    "transport": "MCP_STDIO",
+    "tools": 65,
+    "archived_expired": 12,
+    "active_baskets": 26,
+    "saved_reference_pricing_drafts": 26,
+    "conditional_confirmations": 22,
+    "unconfirmed": 4,
+    "risk_context_aligned": true,
+    "account": {
+      "broker": "ALPACA",
+      "environment": "PAPER",
+      "profile_id": "alpaca_paper",
+      "expected_generation": 20
+    },
+    "limits": {
+      "context": {
+        "account_id": "oa_693f6b94-8135-4a79-98f5-3d84c6037a24",
+        "broker": "ALPACA",
+        "environment": "PAPER",
+        "profile_id": "alpaca_paper",
+        "expected_generation": 20
+      },
+      "resource_version": 1,
+      "configured": true,
+      "max_open_risk_cash": "13500",
+      "bp_limit_cash": "1000000",
+      "server_max_open_risk_cash": "13500",
+      "server_bp_limit_cash": "1000000",
+      "open_risk_cash": "0",
+      "claimed_risk_cash": "0",
+      "claimed_bp_cash": "0",
+      "updated_by": "chy",
+      "updated_at": "2026-10-20T11:08:15.289972Z",
+      "as_of": "2026-10-20T12:04:07.402429Z",
+      "can_edit": true
+    },
+    "account_reconciliation": {
+      "context": {
+        "account_id": "oa_693f6b94-8135-4a79-98f5-3d84c6037a24",
+        "broker": "ALPACA",
+        "environment": "PAPER",
+        "profile_id": "alpaca_paper",
+        "expected_generation": 20
+      },
+      "complete": true,
+      "blocking_reasons": [],
+      "account_sequence": 81,
+      "checkpoint": "fbb5f406b09fd334f9778f534592970739c281d87bc23582bc8f2a0faecd6f0d",
+      "recorded_at": "2026-10-20T12:04:28.027564Z",
+      "broker_as_of": "2026-10-20T12:04:26.579678Z",
+      "ownership_as_of": "2026-10-20T12:04:26.742305Z",
+      "positions_count": 0,
+      "unresolved_positions_count": 0,
+      "unowned_orders_count": 0,
+      "position_diffs": [],
+      "unallocated_lifecycle_count": 0,
+      "ownership_complete": true,
+      "broker_quality_reasons": [],
+      "execution_authority": false
+    },
+    "installed_models": [
+      {
+        "template_id": "option-template-132b94f51dbb400ebbb7189aaad9a63b",
+        "version": 1,
+        "kind": "PRICING",
+        "content_hash": "080e2343f4177dcd58a32af37613c4cad943dc2c203d0d298273011dbc61eb36",
+        "name": "T05 AI model reference",
+        "algorithm": "model-pricing/1",
+        "source": "SIGNED_PACKAGE",
+        "execution_available": true,
+        "model_kind": "T05",
+        "reason_codes": [],
+        "status": "INSTALLED",
+        "created_at": "2026-10-20T11:15:30.986847Z",
+        "certification": "RESEARCH_ONLY",
+        "references": {
+          "confirmed_versions": 0,
+          "current_baskets": 0
+        }
+      },
+      {
+        "template_id": "option-template-a6ab3f24dd444d1e85712c1fecfdf154",
+        "version": 1,
+        "kind": "PRICING",
+        "content_hash": "c30207432f51d5f0e15ffde166c3e0112988facb86f8ee9e0ded98fa523d71be",
+        "name": "T03 AI model reference",
+        "algorithm": "model-pricing/1",
+        "source": "SIGNED_PACKAGE",
+        "execution_available": true,
+        "model_kind": "T03",
+        "reason_codes": [],
+        "status": "INSTALLED",
+        "created_at": "2026-10-20T11:15:19.150995Z",
+        "certification": "RESEARCH_ONLY",
+        "references": {
+          "confirmed_versions": 0,
+          "current_baskets": 0
+        }
+      }
+    ],
+    "installed_template_count": 10,
+    "reference_pricing_only": true,
+    "all_execution_ready": false,
+    "orders_submitted": false,
+    "entry_grants_issued": false,
+    "profile_coverage": {
+      "S16": {
+        "baskets": 2,
+        "pricing_drafts": 2,
+        "conditional_confirmations": 2,
+        "blocked": 0
+      },
+      "S15": {
+        "baskets": 2,
+        "pricing_drafts": 2,
+        "conditional_confirmations": 2,
+        "blocked": 0
+      },
+      "S17": {
+        "baskets": 2,
+        "pricing_drafts": 2,
+        "conditional_confirmations": 2,
+        "blocked": 0
+      },
+      "S12": {
+        "baskets": 1,
+        "pricing_drafts": 1,
+        "conditional_confirmations": 1,
+        "blocked": 0
+      },
+      "S02": {
+        "baskets": 1,
+        "pricing_drafts": 1,
+        "conditional_confirmations": 1,
+        "blocked": 0
+      },
+      "S14": {
+        "baskets": 3,
+        "pricing_drafts": 3,
+        "conditional_confirmations": 3,
+        "blocked": 0
+      },
+      "S10": {
+        "baskets": 1,
+        "pricing_drafts": 1,
+        "conditional_confirmations": 0,
+        "blocked": 1
+      },
+      "S05": {
+        "baskets": 1,
+        "pricing_drafts": 1,
+        "conditional_confirmations": 1,
+        "blocked": 0
+      },
+      "S13": {
+        "baskets": 2,
+        "pricing_drafts": 2,
+        "conditional_confirmations": 2,
+        "blocked": 0
+      },
+      "S11": {
+        "baskets": 1,
+        "pricing_drafts": 1,
+        "conditional_confirmations": 0,
+        "blocked": 1
+      },
+      "S04": {
+        "baskets": 1,
+        "pricing_drafts": 1,
+        "conditional_confirmations": 1,
+        "blocked": 0
+      },
+      "S03": {
+        "baskets": 2,
+        "pricing_drafts": 2,
+        "conditional_confirmations": 2,
+        "blocked": 0
+      },
+      "S07": {
+        "baskets": 1,
+        "pricing_drafts": 1,
+        "conditional_confirmations": 1,
+        "blocked": 0
+      },
+      "S06": {
+        "baskets": 1,
+        "pricing_drafts": 1,
+        "conditional_confirmations": 1,
+        "blocked": 0
+      },
+      "S08": {
+        "baskets": 2,
+        "pricing_drafts": 2,
+        "conditional_confirmations": 2,
+        "blocked": 0
+      },
+      "S09": {
+        "baskets": 2,
+        "pricing_drafts": 2,
+        "conditional_confirmations": 0,
+        "blocked": 2
+      },
+      "S01": {
+        "baskets": 1,
+        "pricing_drafts": 1,
+        "conditional_confirmations": 1,
+        "blocked": 0
+      }
+    },
+    "profiles_without_prepared_baskets": [
+      "S07M",
+      "S08M",
+      "S18",
+      "S19"
+    ],
+    "pending_cloud_selections": 0,
+    "pending_live_checks": [
+      "EXECUTABLE_QUOTES",
+      "CURRENT_GREEKS",
+      "ENTRY_TRIGGERS",
+      "CURRENT_FUNDING",
+      "GUARDIAN_AND_WRITER"
+    ],
+    "items": [
+      {
+        "basket_id": "basket_55333f18c76349e78a8783d7642bd9cbba0b09e557644a85ca2bc96dbfeedc5a",
+        "selection_id": "option-selection-e8b094fc9583f3356b7f00c62b677f1cdd249394",
+        "profile": "S16",
+        "strategy_name": "S16 · 事件后波动回落信用",
+        "structure": "PUT_CREDIT_VERTICAL",
+        "expiries": [
+          "2026-10-21"
+        ],
+        "status": "READY",
+        "resource_version": 5,
+        "saved_pricing": true,
+        "confirmed_plan": "plan_b078ee73-1ec9-4bca-b512-b31adef0007e",
+        "plan_version": 2,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "-1.4",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": "2026-10-16T20:14:59.047867Z",
+        "confirmation_basis": "CONDITIONAL_PLAN_PREPARATION",
+        "blocking_reasons": [],
+        "expiry_max_loss_with_fees_cash": "362.6"
+      },
+      {
+        "basket_id": "basket_99e13a5a7b4becef96878ecd7d2df18de3af60219ffaa81e706a3f56a8d30314",
+        "selection_id": "option-selection-33af43cf2f49bc8cd3b395f8aa6b54cc38c24ea0",
+        "profile": "S15",
+        "strategy_name": "S15 · 事件前买入波动",
+        "structure": "LONG_CALL",
+        "expiries": [
+          "2026-10-21"
+        ],
+        "status": "READY",
+        "resource_version": 5,
+        "saved_pricing": true,
+        "confirmed_plan": "plan_8f3d47d2-c258-4d8b-ab71-b036423931d9",
+        "plan_version": 2,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "0.06",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": "2026-10-16T20:14:59.913782Z",
+        "confirmation_basis": "CONDITIONAL_PLAN_PREPARATION",
+        "blocking_reasons": [],
+        "expiry_max_loss_with_fees_cash": "7.3"
+      },
+      {
+        "basket_id": "basket_0427ba09ec5c82b67a7633b74fb0869454d8fbe35f95dec669e1df6ef39bed56",
+        "selection_id": "option-selection-d04be5ec25b7d9f243ab54081baa06ca6476facf",
+        "profile": "S17",
+        "strategy_name": "S17 · 偏斜敏感的垂直价差",
+        "structure": "CALL_DEBIT_VERTICAL",
+        "expiries": [
+          "2026-10-21"
+        ],
+        "status": "READY",
+        "resource_version": 5,
+        "saved_pricing": true,
+        "confirmed_plan": "plan_4a97d84d-00b2-4ff2-b2eb-098313f94599",
+        "plan_version": 2,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "0.52",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": "2026-10-16T20:14:59.050745Z",
+        "confirmation_basis": "CONDITIONAL_PLAN_PREPARATION",
+        "blocking_reasons": [],
+        "expiry_max_loss_with_fees_cash": "54.6"
+      },
+      {
+        "basket_id": "basket_59a9d45a5fd7838b19bfc3ae16d78b9b677633571c12a0cdd5ba31a502a1b01d",
+        "selection_id": "option-selection-72ac08dd548c448b6b7056ce2663678686f9ebdd",
+        "profile": "S15",
+        "strategy_name": "S15 · 事件前买入波动",
+        "structure": "LONG_STRANGLE",
+        "expiries": [
+          "2026-10-23"
+        ],
+        "status": "READY",
+        "resource_version": 5,
+        "saved_pricing": true,
+        "confirmed_plan": "plan_a2fc7feb-0877-4d95-99dd-b8d35e8dd224",
+        "plan_version": 2,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "7.13",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": "2026-10-16T20:14:59.656625Z",
+        "confirmation_basis": "CONDITIONAL_PLAN_PREPARATION",
+        "blocking_reasons": [],
+        "expiry_max_loss_with_fees_cash": "715.6"
+      },
+      {
+        "basket_id": "basket_903d32d64bf825af567ae56138101c8387f6f22c7ce7037f25b3738eaa09a044",
+        "selection_id": "option-selection-95469236a7297270750b7284720aa9beb15713e8",
+        "profile": "S12",
+        "strategy_name": "S12 · 双向大幅移动跨式",
+        "structure": "LONG_STRADDLE",
+        "expiries": [
+          "2026-10-22"
+        ],
+        "status": "READY",
+        "resource_version": 5,
+        "saved_pricing": true,
+        "confirmed_plan": "plan_963d569f-2790-4b0d-b558-1ea971ca2cb9",
+        "plan_version": 2,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "10.82",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": "2026-10-16T20:14:59.140016Z",
+        "confirmation_basis": "CONDITIONAL_PLAN_PREPARATION",
+        "blocking_reasons": [],
+        "expiry_max_loss_with_fees_cash": "1084.6"
+      },
+      {
+        "basket_id": "basket_1e56c68eb200367d87346e66b3c1ff45abc9874ef6f1f6a45ce8dd534de2d772",
+        "selection_id": "option-selection-33d5901c30844f4479744dac116e9c0cad36a377",
+        "profile": "S02",
+        "strategy_name": "S02 · 高Delta方向替代",
+        "structure": "LONG_CALL",
+        "expiries": [
+          "2026-10-23"
+        ],
+        "status": "READY",
+        "resource_version": 5,
+        "saved_pricing": true,
+        "confirmed_plan": "plan_8579e302-700a-4364-8f76-7c98e204d104",
+        "plan_version": 2,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "12.73",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": "2026-10-16T20:14:59.920492Z",
+        "confirmation_basis": "CONDITIONAL_PLAN_PREPARATION",
+        "blocking_reasons": [],
+        "expiry_max_loss_with_fees_cash": "1274.3"
+      },
+      {
+        "basket_id": "basket_67db21821ae4effd3f0ec11c135e189170dc5e4a500d9fa8bac4d09df3ea8058",
+        "selection_id": "option-selection-992ba02f18bbe1f6bb1607e81cf0111146f02219",
+        "profile": "S17",
+        "strategy_name": "S17 · 偏斜敏感的垂直价差",
+        "structure": "CALL_CREDIT_VERTICAL",
+        "expiries": [
+          "2026-10-23"
+        ],
+        "status": "READY",
+        "resource_version": 5,
+        "saved_pricing": true,
+        "confirmed_plan": "plan_bf5f7912-680e-4bcb-8d99-fb775b053090",
+        "plan_version": 2,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "-0.04",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": "2026-10-16T20:14:59.144998Z",
+        "confirmation_basis": "CONDITIONAL_PLAN_PREPARATION",
+        "blocking_reasons": [],
+        "expiry_max_loss_with_fees_cash": "498.6"
+      },
+      {
+        "basket_id": "basket_3da24d5aa9ea20516500ce43d4f29defd0dd3b7569aee971fa95e055b13f60a5",
+        "selection_id": "option-selection-2a7aa0780c353fbc5f1159fc9554f9c831fc02ca",
+        "profile": "S16",
+        "strategy_name": "S16 · 事件后波动回落信用",
+        "structure": "PUT_CREDIT_VERTICAL",
+        "expiries": [
+          "2026-10-23"
+        ],
+        "status": "READY",
+        "resource_version": 6,
+        "saved_pricing": true,
+        "confirmed_plan": "plan_fa5c5307-0381-45ff-a529-b1b31197ac9e",
+        "plan_version": 2,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "-1.12",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": "2026-10-16T20:14:59.054982Z",
+        "confirmation_basis": "CONDITIONAL_PLAN_PREPARATION",
+        "blocking_reasons": [],
+        "expiry_max_loss_with_fees_cash": "390.6"
+      },
+      {
+        "basket_id": "basket_6e1dc0e603dcee1781b029a3d7af733869653a878c85d0f3bba505abd9648df9",
+        "selection_id": "option-selection-146be046f0220317cff1e09a64c4f598634f2c40",
+        "profile": "S14",
+        "strategy_name": "S14 · 低衰减方向持仓",
+        "structure": "PUT_DEBIT_VERTICAL",
+        "expiries": [
+          "2026-10-23"
+        ],
+        "status": "READY",
+        "resource_version": 5,
+        "saved_pricing": true,
+        "confirmed_plan": "plan_80dab55a-aeb3-461a-912c-72c0bed9aecb",
+        "plan_version": 2,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "0.3",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": "2026-10-16T20:14:59.047262Z",
+        "confirmation_basis": "CONDITIONAL_PLAN_PREPARATION",
+        "blocking_reasons": [],
+        "expiry_max_loss_with_fees_cash": "32.6"
+      },
+      {
+        "basket_id": "basket_fbe8cf8ba8bd4f58b22c4691c18db0e1a7a1c242ce56f841a241f00a2f784cef",
+        "selection_id": "option-selection-6c83c3eba320d97d6c7402d2f0394d684c4df129",
+        "profile": "S10",
+        "strategy_name": "S10 · 窄区间信用铁蝶",
+        "structure": "IRON_BUTTERFLY",
+        "expiries": [
+          "2026-10-22"
+        ],
+        "status": "DRAFT",
+        "resource_version": 3,
+        "saved_pricing": true,
+        "confirmed_plan": null,
+        "plan_version": null,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "-0.98",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": null,
+        "confirmation_basis": null,
+        "blocking_reasons": [
+          "ACCOUNT_BP_EXCEEDED"
+        ]
+      },
+      {
+        "basket_id": "basket_9bd3ee1ebac87b90dd64d071f7b722a457bb9110b5529064967bb88b5052f471",
+        "selection_id": "option-selection-a40fabbe1dba27d7304cc946bd89ea049799e774",
+        "profile": "S05",
+        "strategy_name": "S05 · 有限风险看跌借记价差",
+        "structure": "PUT_DEBIT_VERTICAL",
+        "expiries": [
+          "2026-10-23"
+        ],
+        "status": "READY",
+        "resource_version": 5,
+        "saved_pricing": true,
+        "confirmed_plan": "plan_52d679c3-a10c-416c-8ed4-12f7f0cc65a8",
+        "plan_version": 2,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "0.3",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": "2026-10-16T20:14:59.047262Z",
+        "confirmation_basis": "CONDITIONAL_PLAN_PREPARATION",
+        "blocking_reasons": [],
+        "expiry_max_loss_with_fees_cash": "32.6"
+      },
+      {
+        "basket_id": "basket_60fe303916d4cf5fa5f3e26f538bb2fd8f3447b10c2d777be0862079ccc2c297",
+        "selection_id": "option-selection-55861a14ae4011fb9b93c6c80eef258a07759eb8",
+        "profile": "S13",
+        "strategy_name": "S13 · 预算型宽跨式",
+        "structure": "LONG_STRANGLE",
+        "expiries": [
+          "2026-10-21"
+        ],
+        "status": "READY",
+        "resource_version": 5,
+        "saved_pricing": true,
+        "confirmed_plan": "plan_1a2af626-1585-47e2-b7f9-56da1c045842",
+        "plan_version": 2,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "4.81",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": "2026-10-16T20:14:59.553263Z",
+        "confirmation_basis": "CONDITIONAL_PLAN_PREPARATION",
+        "blocking_reasons": [],
+        "expiry_max_loss_with_fees_cash": "483.6"
+      },
+      {
+        "basket_id": "basket_76969adc0ab601e22576841a4891f9d061cedf1956778410d206ad67588b4596",
+        "selection_id": "option-selection-51e9b2a6e5be1dfe1bcdfdb76aae65173f4a5403",
+        "profile": "S11",
+        "strategy_name": "S11 · 目标价停留蝶式",
+        "structure": "CALL_BUTTERFLY",
+        "expiries": [
+          "2026-10-23"
+        ],
+        "status": "DRAFT",
+        "resource_version": 3,
+        "saved_pricing": true,
+        "confirmed_plan": null,
+        "plan_version": null,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "0.21",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": null,
+        "confirmation_basis": null,
+        "blocking_reasons": [
+          "ACCOUNT_BP_EXCEEDED"
+        ]
+      },
+      {
+        "basket_id": "basket_89aa93b41c4f3d72fff67f936140a1a6072b882581e902f9e8f94647cc11179f",
+        "selection_id": "option-selection-c3f2940af2e601f661138e5a5a2fcae8a0107ce4",
+        "profile": "S04",
+        "strategy_name": "S04 · 有限风险看涨借记价差",
+        "structure": "CALL_DEBIT_VERTICAL",
+        "expiries": [
+          "2026-10-21"
+        ],
+        "status": "READY",
+        "resource_version": 5,
+        "saved_pricing": true,
+        "confirmed_plan": "plan_fc36ac9e-7cdc-4f69-b1e8-6cb6c675484c",
+        "plan_version": 2,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "0.52",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": "2026-10-16T20:14:59.050745Z",
+        "confirmation_basis": "CONDITIONAL_PLAN_PREPARATION",
+        "blocking_reasons": [],
+        "expiry_max_loss_with_fees_cash": "54.6"
+      },
+      {
+        "basket_id": "basket_ccfebf83c6e2b3dc0b22b760df3486c100c39177896580ef9b091815e4462705",
+        "selection_id": "option-selection-000227f7252ed69ad1ecdda1b7fbc26f657139b8",
+        "profile": "S03",
+        "strategy_name": "S03 · 流动性优先看跌",
+        "structure": "LONG_PUT",
+        "expiries": [
+          "2026-10-21"
+        ],
+        "status": "READY",
+        "resource_version": 5,
+        "saved_pricing": true,
+        "confirmed_plan": "plan_35c4f593-0a44-4b8e-97fe-e09edaab34d4",
+        "plan_version": 2,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "4.71",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": "2026-10-16T20:14:59.052672Z",
+        "confirmation_basis": "CONDITIONAL_PLAN_PREPARATION",
+        "blocking_reasons": [],
+        "expiry_max_loss_with_fees_cash": "472.3"
+      },
+      {
+        "basket_id": "basket_bc92b90ae338a5f05dda8c12e7457d7fe88d5b38e04ce5dd58437f6b534509e6",
+        "selection_id": "option-selection-322cb8fa705649a0e30c1486cb75a7dd97aadc4c",
+        "profile": "S07",
+        "strategy_name": "S07 · 偏多信用价差",
+        "structure": "PUT_CREDIT_VERTICAL",
+        "expiries": [
+          "2026-10-21"
+        ],
+        "status": "READY",
+        "resource_version": 6,
+        "saved_pricing": true,
+        "confirmed_plan": "plan_e0dbfa03-e472-44d6-a077-1131428a8630",
+        "plan_version": 2,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "-0.05",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": "2026-10-16T20:14:59.139632Z",
+        "confirmation_basis": "CONDITIONAL_PLAN_PREPARATION",
+        "blocking_reasons": [],
+        "expiry_max_loss_with_fees_cash": "97.6"
+      },
+      {
+        "basket_id": "basket_6824dff32af12206d123fd22368102712c018b91f9f66ec3b49e132d0730580c",
+        "selection_id": "option-selection-632b57337b145c83a23dcc8a0980dbb37bdc06b5",
+        "profile": "S06",
+        "strategy_name": "S06 · 更低成本的价差备选",
+        "structure": "CALL_DEBIT_VERTICAL",
+        "expiries": [
+          "2026-10-21"
+        ],
+        "status": "READY",
+        "resource_version": 5,
+        "saved_pricing": true,
+        "confirmed_plan": "plan_92b5fd66-a9f9-4ead-b52c-69e42f24fbbe",
+        "plan_version": 2,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "0.52",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": "2026-10-16T20:14:59.050745Z",
+        "confirmation_basis": "CONDITIONAL_PLAN_PREPARATION",
+        "blocking_reasons": [],
+        "expiry_max_loss_with_fees_cash": "54.6"
+      },
+      {
+        "basket_id": "basket_a2d942f6b220bab4b7294e2d15025229a05cc3aaf2a28654040cfb060bedbf91",
+        "selection_id": "option-selection-22cc1438fc5134ae64b31db5f556b8618caad37d",
+        "profile": "S08",
+        "strategy_name": "S08 · 偏空信用价差",
+        "structure": "CALL_CREDIT_VERTICAL",
+        "expiries": [
+          "2026-10-23"
+        ],
+        "status": "READY",
+        "resource_version": 6,
+        "saved_pricing": true,
+        "confirmed_plan": "plan_10b0538f-79ff-41a2-8a99-eaab3a6df799",
+        "plan_version": 2,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "-0.19",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": "2026-10-16T20:14:59.656625Z",
+        "confirmation_basis": "CONDITIONAL_PLAN_PREPARATION",
+        "blocking_reasons": [],
+        "expiry_max_loss_with_fees_cash": "83.6"
+      },
+      {
+        "basket_id": "basket_f9b95aea3a3d602cd596076fa9a3f41e196c5c6161ef7d5899c73d65f7276b77",
+        "selection_id": "option-selection-557ef985e899b8229972acdec333b01867156bb2",
+        "profile": "S09",
+        "strategy_name": "S09 · 区间收入铁鹰",
+        "structure": "IRON_CONDOR",
+        "expiries": [
+          "2026-10-21"
+        ],
+        "status": "DRAFT",
+        "resource_version": 3,
+        "saved_pricing": true,
+        "confirmed_plan": null,
+        "plan_version": null,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "-0.55",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": null,
+        "confirmation_basis": null,
+        "blocking_reasons": [
+          "ACCOUNT_BP_EXCEEDED"
+        ]
+      },
+      {
+        "basket_id": "basket_5a9ce28b2d3bb0468f7080b6eb37aa216607d70ae12adc2f91decc1ee7c2bea6",
+        "selection_id": "option-selection-895b8d15401874a0d9fef17e1f2b3b314c2e3d00",
+        "profile": "S01",
+        "strategy_name": "S01 · 流动性优先看涨",
+        "structure": "LONG_CALL",
+        "expiries": [
+          "2026-10-21"
+        ],
+        "status": "READY",
+        "resource_version": 5,
+        "saved_pricing": true,
+        "confirmed_plan": "plan_d74bd7c2-dfb3-4c6f-9ef4-2c093e45b874",
+        "plan_version": 2,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "3.7",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": "2026-10-16T20:14:59.053657Z",
+        "confirmation_basis": "CONDITIONAL_PLAN_PREPARATION",
+        "blocking_reasons": [],
+        "expiry_max_loss_with_fees_cash": "371.3"
+      },
+      {
+        "basket_id": "basket_11f13c0fc0054792124709cd399343cd4da85e34f11dc0b7142074cec3b96442",
+        "selection_id": "option-selection-89629fde1ae4d5ae3ed67a1e39647829dfbf73ee",
+        "profile": "S14",
+        "strategy_name": "S14 · 低衰减方向持仓",
+        "structure": "CALL_DEBIT_VERTICAL",
+        "expiries": [
+          "2026-10-21"
+        ],
+        "status": "READY",
+        "resource_version": 5,
+        "saved_pricing": true,
+        "confirmed_plan": "plan_47eb175b-2783-44f2-9d50-ccf335c37603",
+        "plan_version": 2,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "0.52",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": "2026-10-16T20:14:59.050745Z",
+        "confirmation_basis": "CONDITIONAL_PLAN_PREPARATION",
+        "blocking_reasons": [],
+        "expiry_max_loss_with_fees_cash": "54.6"
+      },
+      {
+        "basket_id": "basket_ebcdf4e2efdbd83e8981129f09f66150dc37c1d74d0ec076901d1a18bcc4e2c0",
+        "selection_id": "option-selection-31b4614a49cf90fcaf3beadd020aa835c5b7de0c",
+        "profile": "S14",
+        "strategy_name": "S14 · 低衰减方向持仓",
+        "structure": "PUT_DEBIT_VERTICAL",
+        "expiries": [
+          "2026-10-23"
+        ],
+        "status": "READY",
+        "resource_version": 5,
+        "saved_pricing": true,
+        "confirmed_plan": "plan_4393d778-e370-40cd-981e-18f8cae0426b",
+        "plan_version": 2,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "0.3",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": "2026-10-16T20:14:59.047262Z",
+        "confirmation_basis": "CONDITIONAL_PLAN_PREPARATION",
+        "blocking_reasons": [],
+        "expiry_max_loss_with_fees_cash": "32.6"
+      },
+      {
+        "basket_id": "basket_9ceb12e54d7c20aafc4a2c40966331bc0035862eaae625a4d95aff940238d2cc",
+        "selection_id": "option-selection-96df3e1675293d136b158564f37be76f572d1ffd",
+        "profile": "S13",
+        "strategy_name": "S13 · 预算型宽跨式",
+        "structure": "LONG_STRANGLE",
+        "expiries": [
+          "2026-10-21"
+        ],
+        "status": "READY",
+        "resource_version": 5,
+        "saved_pricing": true,
+        "confirmed_plan": "plan_0ee6bc30-f932-4647-ae9f-d70d4c37b70c",
+        "plan_version": 2,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "4.81",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": "2026-10-16T20:14:59.553263Z",
+        "confirmation_basis": "CONDITIONAL_PLAN_PREPARATION",
+        "blocking_reasons": [],
+        "expiry_max_loss_with_fees_cash": "483.6"
+      },
+      {
+        "basket_id": "basket_4ff5031ef1dbbeca4b8b37c5f4ca5e64413238927e02b16c47b896705a2e17e2",
+        "selection_id": "option-selection-98d3d176e131bd2f9ec277c82bd319c7cc3062bf",
+        "profile": "S09",
+        "strategy_name": "S09 · 区间收入铁鹰",
+        "structure": "IRON_CONDOR",
+        "expiries": [
+          "2026-10-21"
+        ],
+        "status": "DRAFT",
+        "resource_version": 3,
+        "saved_pricing": true,
+        "confirmed_plan": null,
+        "plan_version": null,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "-0.55",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": null,
+        "confirmation_basis": null,
+        "blocking_reasons": [
+          "ACCOUNT_BP_EXCEEDED"
+        ]
+      },
+      {
+        "basket_id": "basket_1e762885593ed78712e3308177497e93ac37717e4cdd13ef7fe8838686f6ec6f",
+        "selection_id": "option-selection-b755a4ee3342eb81007b73e287d5d1feeecf55e4",
+        "profile": "S08",
+        "strategy_name": "S08 · 偏空信用价差",
+        "structure": "CALL_CREDIT_VERTICAL",
+        "expiries": [
+          "2026-10-21"
+        ],
+        "status": "READY",
+        "resource_version": 6,
+        "saved_pricing": true,
+        "confirmed_plan": "plan_276e02b5-ffc3-42fb-8f7a-fd82f0b8a9ce",
+        "plan_version": 2,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "-0.24",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": "2026-10-16T20:14:59.140159Z",
+        "confirmation_basis": "CONDITIONAL_PLAN_PREPARATION",
+        "blocking_reasons": [],
+        "expiry_max_loss_with_fees_cash": "78.6"
+      },
+      {
+        "basket_id": "basket_68dd5fe4f13fe9315b5ec4f3b44cf3ac8984e40c8b303ed8cb100e08f5445ad2",
+        "selection_id": "option-selection-d64572b7038d983eb3f8dbe712c28f6110de7ce8",
+        "profile": "S03",
+        "strategy_name": "S03 · 流动性优先看跌",
+        "structure": "LONG_PUT",
+        "expiries": [
+          "2026-10-21"
+        ],
+        "status": "READY",
+        "resource_version": 5,
+        "saved_pricing": true,
+        "confirmed_plan": "plan_a3ee5c25-1698-4c52-9c1a-5a3da1607fba",
+        "plan_version": 2,
+        "context_aligned": true,
+        "groups": 1,
+        "max_loss_limit_cash": "1500",
+        "entry_signed_limit": "4.71",
+        "reference_basis": "FROZEN_RESEARCH_MANUAL_REFERENCE",
+        "reference_quote_as_of": "2026-10-16T20:14:59.052672Z",
+        "confirmation_basis": "CONDITIONAL_PLAN_PREPARATION",
+        "blocking_reasons": [],
+        "expiry_max_loss_with_fees_cash": "472.3"
+      }
+    ],
+    "latest_preflight": {
+      "schema": "option.basket-preflight/v1",
+      "basket_id": "basket_55333f18c76349e78a8783d7642bd9cbba0b09e557644a85ca2bc96dbfeedc5a",
+      "resource_version": 5,
+      "status": "READY",
+      "selection_id": "option-selection-e8b094fc9583f3356b7f00c62b677f1cdd249394",
+      "strategy_id": "option-strategy-cf819057288e480daaf3fd39527d67e8",
+      "strategy_version": 1,
+      "structure": "PUT_CREDIT_VERTICAL",
+      "expiries": [
+        "2026-10-21"
+      ],
+      "leg_count": 2,
+      "trade_date": "2026-10-20",
+      "execution_target": {
+        "account_id": "oa_693f6b94-8135-4a79-98f5-3d84c6037a24",
+        "broker": "ALPACA",
+        "environment": "PAPER",
+        "profile_id": "alpaca_paper",
+        "expected_generation": 20
+      },
+      "as_of": "2026-10-20T12:04:36.974506Z",
+      "atomic_snapshot": false,
+      "state": "BLOCKED",
+      "reason_codes": [
+        "MARKET_SESSION_CLOSED",
+        "QUOTE_LEG_SKEW",
+        "QUOTE_NOT_EXECUTABLE:L1",
+        "QUOTE_NOT_EXECUTABLE:L2",
+        "QUOTE_STALE",
+        "QUOTE_STALE:L1",
+        "QUOTE_STALE:L2"
+      ],
+      "checks": {
+        "execution_context": {
+          "state": "OBSERVED"
+        },
+        "account_limits": {
+          "state": "OBSERVED",
+          "configured": true,
+          "resource_version": 1,
+          "as_of": "2026-10-20T12:04:29.225117Z"
+        },
+        "account_admission": {
+          "state": "OBSERVED",
+          "context": {
+            "account_id": "oa_693f6b94-8135-4a79-98f5-3d84c6037a24",
+            "broker": "ALPACA",
+            "environment": "PAPER",
+            "profile_id": "alpaca_paper",
+            "expected_generation": 20
+          },
+          "retained_context": {
+            "account_id": "oa_693f6b94-8135-4a79-98f5-3d84c6037a24",
+            "broker": "ALPACA",
+            "environment": "PAPER",
+            "profile_id": "alpaca_paper",
+            "expected_generation": 20
+          },
+          "reason_codes": [],
+          "policy_id": "approved-paper-preparation-20261020",
+          "policy_expires_at": "2026-10-20T20:00:00Z",
+          "as_of": "2026-10-20T12:04:29.23426Z",
+          "execution_authority": false
+        },
+        "capabilities": {
+          "state": "OBSERVED",
+          "feed": "INDICATIVE",
+          "account_state": "CURRENT",
+          "adapter_state": "CURRENT",
+          "account_expires_at": "2026-10-20T12:05:01.211177Z",
+          "adapter_expires_at": "2026-10-20T12:04:59.289832Z"
+        },
+        "market": {
+          "state": "BLOCKED",
+          "observed_at": "2026-10-20T12:04:35.505515Z",
+          "expires_at": "2026-10-19T20:15:00.333097Z",
+          "feed": "INDICATIVE",
+          "quote_count": 2,
+          "snapshot_hash": "20c5f9842520c2c2dfa95e35e7b5c03675dee5626d1f6e1d88d1664288656289",
+          "reason_codes": [
+            "QUOTE_LEG_SKEW",
+            "QUOTE_NOT_EXECUTABLE:L1",
+            "QUOTE_NOT_EXECUTABLE:L2",
+            "QUOTE_STALE",
+            "QUOTE_STALE:L1",
+            "QUOTE_STALE:L2"
+          ]
+        },
+        "calendar": {
+          "state": "OBSERVED",
+          "expires_at": "2026-10-20T12:05:05.539223Z",
+          "entry_deadline": "2026-10-20T19:30:00Z",
+          "due_at": "2026-10-20T19:45:00Z",
+          "reason_codes": []
+        },
+        "execution_context_final": {
+          "state": "OBSERVED"
+        },
+        "execution_context_current": {
+          "state": "OBSERVED"
+        }
+      },
+      "execution_authority": false,
+      "unverified": [
+        "ACCOUNT_FUNDS_RECONCILIATION",
+        "RISK_PLAN_REVIEW",
+        "ENTRY_AUTHORIZATION",
+        "GUARDIAN_SEND_READINESS",
+        "BROKER_ACCEPTANCE"
+      ],
+      "content_hash": "fc655a1e37e5a73c9be69c087bfc4b5b8f673836312393562e6e6faeb7f8c7d5"
+    }
+  },
+  "prototype_parity_review": {
+    "baseline": [
+      "cloud/docs/ati_options_v9/prototype_src/advisor.js",
+      "cloud/docs/ati_options_v9/prototype_src/workspace.js",
+      "cloud/docs/ati_options_v9/prototype_src/local_bridge.js"
+    ],
+    "layout_preserved": true,
+    "fixes": [
+      "Visible review controls no longer preload hidden selection evidence or capabilities",
+      "Selection and source remain fixed across pending/unknown tasks and list pagination",
+      "Known evaluation and snapshot results recover by reading retained IDs",
+      "Unknown snapshot/day/close commands retain original body/key; accepted stages are not recreated",
+      "Closed research days disable final confirmation/export in the main and detail pages",
+      "Evaluation evidence and validity setup use distinct React keys",
+      "Changed evaluation inputs invalidate previous current review attachment",
+      "Final research confirmation stays disabled until maximum loss is read and checked against the visible research budget; unknown risk cannot bypass this check"
+    ],
+    "actual_views_read": [
+      "Local basket library",
+      "Local analysis workspace",
+      "Studio research selection library"
+    ],
+    "verification_limits": [
+      "Not a fresh pixel-by-pixel or mobile acceptance of all 12 pages and dialogs",
+      "Market opening ticks, current confirmed plan preparation and actual broker executions remain unverified"
+    ],
+    "screenshot_local_only": "data/options/acceptance/prototype-parity-20261020/research-review-page.png",
+    "preparation_followup": {
+      "layout_preserved": true,
+      "conditional_confirmation_notice": true,
+      "no_auto_start": true,
+      "dom_regression": "PASS",
+      "local_frontend_build": "PASS",
+      "evidence": "frontend-options/tests/conditional-plan.cjs"
+    }
+  },
+  "historical_preparation_snapshot": {
+    "as_of": "2026-10-20T10:49:54.883585+00:00",
+    "evidence": "data/options/acceptance/renewal-20261020/readiness-before-final-preparation.json"
+  },
+  "latest_operational_status": {
+    "as_of": "2026-10-20T13:28:40Z",
+    "broker": "ALPACA",
+    "environment": "PAPER",
+    "profile_id": "alpaca_paper",
+    "generation": 21,
+    "market_feed": "INDICATIVE",
+    "switch_operation_id": "bsw_92389090b75a41dfa6fb3b2b6e8f9a47",
+    "paper_orders_authorized_after_open": true,
+    "actual_opening_orders_submitted": false,
+    "native_option_buying_power_cash": "99979.97",
+    "account_reconciliation_complete": true,
+    "standard_total_risk_cash": "13500",
+    "standard_per_basket_risk_cash": "1500",
+    "active_baskets": 30,
+    "expired_baskets_archived": 12,
+    "research_strategy_classes": 21,
+    "rebind_in_progress": true,
+    "current_confirmed_at_least": 5,
+    "s19_separate_phase_active": false,
+    "first_monitored_round_id": "round_65ef3f86-5b11-489d-9b2e-c9ad3a6735d1",
+    "first_monitored_state": "WAITING_ENTRY_WINDOW",
+    "entry_monitor_expires_at": "2026-10-20T13:31:00Z",
+    "evidence": "data/options/acceptance/opening-20261020/alpaca-fallback-plan-journal.json",
+    "new_diagnostic_tests_passed": 23
+  },
+  "historical_unverified_before_preparation": [
+    "Current executable option quotes and synchronized Greeks",
+    "Approved account risk budget and current independent admission policy",
+    "Independent funds and executable plan review",
+    "Confirmed plans and explicit entry authorization",
+    "Broker acceptance, fills and exit recovery for actual combinations (no orders authorized)"
+  ]
+}

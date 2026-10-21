@@ -8,7 +8,7 @@ from ati_shared_sdk.common.options.canonical import digest, utc_string
 from ati_shared_sdk.common.options.entry_client import OptionEntryOutcome, OptionEntryPrepared
 from ati_shared_sdk.common.options.schedule import entry_window
 from ati_shared_sdk.common.options.entry_risk import OptionEntryDecision, OptionEntryRequest
-from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import CommandAccepted
 
 from .controls import LocalControlRepository
@@ -366,7 +366,12 @@ class LocalOptionsService:
         async with self.worker_lock:
             current = await self.repository.round(round_id)
             entry = OptionEntryRequest.model_validate(current["entry_request"])
-            await self.guard.guard(entry.context)
+            try:
+                await self.guard.guard(entry.context)
+            except OptionDomainError as exc:
+                if exc.code not in {'EXECUTION_TARGET_CHANGED', 'OPTION_CONTEXT_REQUIRED'} or current['state'] != 'PREPARING' or current.get('preparation') or current.get('accepted'):
+                    raise
+                return await self.cancel_unprepared_reconnect(current, entry)
             fresh_preparation = None
             if current["state"] == "PREPARING":
                 if not current.get("cancel_requested"):
@@ -426,6 +431,27 @@ class LocalOptionsService:
                 current.update(state="OPEN_ACCEPTED", accepted=accepted.model_dump(mode="json"), reasons=[])
                 await self.repository.transition(round_id, "OPEN_REQUESTED", current)
             return await self.repository.round(round_id)
+
+    async def cancel_unprepared_reconnect(self, current, entry):
+        """Retire a stale PAPER monitor only after Risk fences late prepare."""
+        target = await self.guard.current()
+        old = entry.context
+        require(old.environment == target.environment == 'PAPER'
+            and (old.account_id, old.broker, old.profile_id) == (target.account_id, target.broker, target.profile_id)
+            and target.expected_generation > old.expected_generation,
+            'EXECUTION_TARGET_CHANGED', 'Only the same PAPER connection may retire an unprepared old monitor.')
+        require(current['state']=='PREPARING' and not current.get('preparation') and not current.get('accepted'),
+            'ENTRY_RESOLUTION_REQUIRES_RECONCILIATION', 'Prepared rounds require their existing recovery path.')
+        resolution = await self.risk.cancel_preparation(entry)
+        require(isinstance(resolution, OptionEntryOutcome) and resolution.request == entry,
+            'ENTRY_OUTCOME_INVALID', 'Risk must fence the exact original entry request.')
+        require(resolution.state in {'CANCELED', 'REJECTED'},
+            'ENTRY_RESOLUTION_REQUIRES_RECONCILIATION', 'Risk prepared this round; preserve all reservation and protection state.')
+        current.update(state='CANCELED' if resolution.state=='CANCELED' else 'BLOCKED',
+            resolution=resolution.model_dump(mode='json'), reasons=resolution.reasons, entry_counted=False)
+        current['grant']['status']='REVOKED'
+        await self.repository.transition(current['round_id'], 'PREPARING', current)
+        return await self.repository.round(current['round_id'])
 
     async def _cancel_prepared(self, current, entry):
         from ati_shared_sdk.common.options.protection import ProtectionCloseRequest

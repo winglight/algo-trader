@@ -1921,7 +1921,9 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert (await execution_http.get('/options-api/v1/templates/installed/T03/1')).status_code == 404
                                 csv_report = await execution_http.get(report_path + '/export')
                                 assert csv_report.status_code == 200 and round_id in csv_report.text
-                                assert 'report_as_of,environment,round_id' in csv_report.text
+                                report_rows = list(csv.DictReader(io.StringIO(csv_report.text.lstrip('\ufeff'))))
+                                assert {'report_as_of','environment','report_coverage','pending_closed_rounds','round_id'} <= report_rows[0].keys()
+                                assert any(item['round_id'] == round_id and item['environment'] == 'PAPER' for item in report_rows)
                                 live_report = await execution_http.get(report_path, params={'environment':'LIVE'})
                                 assert live_report.json()['items'] == [] and live_report.json()['summary']['closed_rounds'] == 0
                                 health_response = await execution_http.get("/options-api/v1/operations/health")

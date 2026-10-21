@@ -1,6 +1,7 @@
 """Account evidence collection across explicit broker and Orders ports."""
 
 from typing import Protocol
+from datetime import datetime, timezone
 import asyncio
 import logging
 from ati_shared_sdk.common.change_workers import run_change_worker
@@ -119,9 +120,19 @@ class OptionAccountEvidenceService:
             # Native activity reconciliation can take longer than the short
             # ownership freshness window. Collect Orders after that read so
             # its timestamp reflects the orders retained during collection.
-            observation = await self.broker.option_account_observation(target)
-            capabilities, ownership = await asyncio.gather(
-                self.broker.option_account_capabilities(target), self.orders.option_ownership(target))
+            # Permissions are independent of activity reconciliation. Read
+            # them concurrently so a second broker HTTP call does not consume
+            # the fresh funds snapshot's five-second admission window.
+            results = await asyncio.gather(self.broker.option_account_observation(target),
+                self.broker.option_account_capabilities(target), return_exceptions=True)
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
+            observation, capabilities = results
+            valid_until = getattr(capabilities, 'valid_until', None)
+            if valid_until is not None and (utc_datetime(valid_until)-datetime.now(timezone.utc)).total_seconds() <= 10:
+                capabilities = await self.broker.option_account_capabilities(target)
+            ownership = await self.orders.option_ownership(target)
             require(observation.execution_target == ownership.execution_target == capabilities.execution_target == target,
                     "EXECUTION_TARGET_CHANGED", "Collected evidence differs from the requested scope.")
             await self.guard(target)

@@ -47,7 +47,10 @@ class RunnerAccountEvidence:
 
     async def option_account_observation(self, target: ExecutionTarget) -> BrokerAccountObservation:
         from ati_shared_sdk.common.broker.option_catalog_lock import option_catalog_lock
-        async with option_catalog_lock(account_key(target), target.profile_id, target.expected_generation):
+        # Wait before collecting financial facts. Concurrent qualification may
+        # legitimately take longer than five seconds; the evidence's separate
+        # five-second age limit still starts at its original native capture.
+        async with option_catalog_lock(account_key(target), target.profile_id, target.expected_generation, wait_seconds=30):
             result = await self.client.option_account_state(self.scope(target))
         require(result.scope == self.scope(target), "EXECUTION_TARGET_CHANGED", "Account observation scope changed.")
         require(all(item.provider_id == target.broker for item in result.cash_executions or ()) and

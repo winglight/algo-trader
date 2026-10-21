@@ -51,7 +51,12 @@ class OptionEntryService:
                     "SELECT profile_id,generation,options_enabled FROM account_exposure_budget WHERE account_key=:key", {"key": scope.key})
             if budget is None or not budget["options_enabled"] or (budget["profile_id"], budget["generation"]) != (target.profile_id, target.expected_generation):
                 from ati_shared_sdk.common.options.admission_activation import AccountAdmissionActivate
-                await activation.activate(AccountAdmissionActivate(context=target, command_id="option-account-" + digest(target.model_dump(mode="json"))))
+                maintenance=AccountAdmissionActivate(context=target, command_id="option-account-" + digest(target.model_dump(mode="json")))
+                if budget and budget['options_enabled']:
+                    await activation.reconcile(maintenance)
+                else:
+                    await activation.activate(maintenance)
+            await activation.check_entry_phase(spec)
         require(self.guardian.account is not None and self.guardian.market is not None,
                 "ENTRY_INPUTS_UNAVAILABLE", "Independent Account and Market services are required.")
         policy = OptionEntryPolicyEvidence.model_validate((await self.policies.policy(request)).model_dump(mode="json"))
@@ -96,9 +101,8 @@ class OptionEntryService:
                 model = await calculate_model_evidence(inputs, request, policy)
             market = model.inputs.market
         else:
-            # Calendar qualification has already warmed the scoped contract
-            # metadata. Finish slow Account reconciliation before collecting
-            # the short-lived quote used for the entry decision.
+            # Calendar qualification warms immutable contract metadata before
+            # slow Account reconciliation; only the quote is collected after it.
             account = await self.guardian.account.snapshot(target, refresh=True)
             market = await self.guardian.market.snapshot(OptionMarketQuery(context=target, legs=spec.legs, bindings=spec.bindings,
                 purpose="ENTRY", max_age_ms=spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms))
@@ -219,3 +223,15 @@ class OptionEntryService:
         require(request.replacement is None, "ENTRY_REPLACEMENT_PROOF_REQUIRED", "Only original entries use preparation resolution.")
         require(request.assessment_phase=="ENTRY","PLAN_REVIEW_READ_ONLY","Only an entry request can resolve preparation.")
         return (await outcome(self, request, cancel=cancel)).model_dump(mode="json")
+
+    async def retire_expired_unsent(self, request):
+        request=OptionEntryRequest.model_validate(request.model_dump(mode='json'))
+        identity=self.repository.session_id(request.context,request.round_id)
+        details=await self.repository.get(identity,request.context)
+        require(details.entry_authorization is not None
+            and details.entry_authorization.risk_evidence.request==request,
+            'UNSENT_CANCELLATION_INVALID','Retirement must name the exact original prepared entry.')
+        command=details.entry_authorization.command
+        proof=await self.guardian._orders().retire_expired_unsent(command)
+        await self.repository.retire_expired_unsent(proof)
+        return proof

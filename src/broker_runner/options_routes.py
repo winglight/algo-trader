@@ -160,7 +160,7 @@ async def guard(request: Request):
 
 @router.post("/context/current")
 async def current_context(request: Request):
-    runtime = _authorize(request, frozenset({"orders", "options"}))
+    runtime = _authorize(request, frozenset({"orders", "options", "account"}))
     require(not request.query_params and strict_json_loads(await request.body()) == {},
             "OPTIONS_CONTRACT_INVALID", "Current context does not accept selection overrides.")
     target = await runtime.current_target()

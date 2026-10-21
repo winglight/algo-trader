@@ -87,9 +87,14 @@ def test_advanced_certificate_preserves_topology_limits_and_fixture_gate(family)
     scope = OptionScope('options/1.0', account_key(target), target.profile_id,
         target.expected_generation, target.account_id, target.environment.lower())
     caps = native(scope, broker='IBKR')
+    from dataclasses import replace
+    from algo_trader_broker_sdk.options_capabilities import OptionCapability, OptionShapeCapability
+    caps = replace(caps, shapes=(OptionShapeCapability(family,'NATIVE',
+        OptionCapability('IMPLEMENTED',('ACCOUNT_CERTIFICATION_REQUIRED',),()),len(spec.legs),
+        max(abs(leg.ratio) for leg in spec.legs),'0.01',False,len(spec.legs)>1,False,False),))
     shape = CertifiedShape(structure=family, net_tick='0.01', zero_net_price=False, evidence_refs=['a' * 64])
     records = OptionCertificates([certificate(caps, broker='IBKR', shapes=[shape.model_dump()], permitted_structures=[family])])
-    observed = records.capabilities(caps, records.select(scope, 'IBKR', caps, ib_server_version=180))
+    observed = records.capabilities(caps, records.select(scope, 'IBKR', caps, server_version=180))
     actual = observed.shapes[0]
     assert actual.max_legs == len(spec.legs) and actual.max_ratio == max(abs(leg.ratio) for leg in spec.legs)
     assert actual.native_combo and actual.capability.status == 'FIXTURE_VERIFIED'
@@ -107,6 +112,7 @@ def test_alpaca_native_advanced_metadata_does_not_issue_a_certificate():
 
     class Reader(AlpacaOptionReads):
         adapter_id = 'alpaca_paper'
+        _settings = SimpleNamespace(options_feed='INDICATIVE')
 
         async def _option_bound(self, request):
             assert request == scope

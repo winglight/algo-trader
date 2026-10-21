@@ -42,6 +42,7 @@ RUN chmod +x /entrypoint.sh
 
 # Copy backend runner script used by compose command
 COPY scripts/run/backend.sh ./scripts/run/backend.sh
+COPY scripts/mcp/options_stdio.py ./scripts/mcp/options_stdio.py
 RUN chmod +x ./scripts/run/backend.sh
 
 # Copy shared env helpers used by config modules

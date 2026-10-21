@@ -26,6 +26,25 @@ from ati_shared_sdk.common.options.entry_authorization import option_reservation
 from ati_shared_sdk.common.options.delivery_close import DeliveryReductionEvidence, require_delivery_account
 
 
+def retained_account_sequence(raw, expected_hash, target):
+    """An old checkpoint supplies only its hash-bound sequence, never admission.
+
+    Provider quality classifications can evolve after this immutable record was
+    stored. The incoming account proof is still validated with the full current
+    contract before this comparison; no old balance/permission is reused.
+    """
+    from ati_shared_sdk.common.options.models import ExecutionTarget
+    require(isinstance(raw,dict) and digest(raw)==expected_hash,
+        'ACCOUNT_BUDGET_EVIDENCE_MISMATCH','Retained Account proof changed.')
+    old=ExecutionTarget.model_validate(raw['observation']['execution_target'])
+    require((old.broker,old.environment,old.account_id,old.profile_id)==(target.broker,target.environment,target.account_id,target.profile_id)
+        and old.expected_generation<=target.expected_generation,
+        'EXECUTION_TARGET_CHANGED','Previous checkpoint belongs to another account or newer connection.')
+    sequence=raw.get('account_sequence')
+    require(type(sequence) is int and sequence>=1,'ACCOUNT_BUDGET_EVIDENCE_MISMATCH','Previous account sequence is invalid.')
+    return sequence
+
+
 class AdmissionModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
@@ -350,12 +369,10 @@ class ExposureRepository:
                     "EXECUTION_TARGET_CHANGED", "Account budget context changed while collecting evidence.")
             evidence.require_fresh(self.clock())
             if current.get("account_evidence") is not None:
-                previous = AccountEvidenceSnapshot.model_validate(strict_json_loads(current["account_evidence"]))
-                require(digest(previous.model_dump(mode="json")) == current["account_evidence_hash"],
-                        "ACCOUNT_BUDGET_EVIDENCE_MISMATCH", "Retained Account proof changed.")
-                require(evidence.account_sequence >= previous.account_sequence,
+                previous_sequence = retained_account_sequence(strict_json_loads(current['account_evidence']),current['account_evidence_hash'],target)
+                require(evidence.account_sequence >= previous_sequence,
                         "ACCOUNT_CHECKPOINT_CHANGED", "Account collection sequence cannot move backwards.")
-                require(evidence.account_sequence != previous.account_sequence or proof_hash == current["account_evidence_hash"],
+                require(evidence.account_sequence != previous_sequence or proof_hash == current["account_evidence_hash"],
                         "ACCOUNT_BUDGET_EVIDENCE_MISMATCH", "One Account sequence cannot change its proof.")
             # This lock owns both the latest policy fields and the new Account
             # proof. A concurrent halt, limit edit or recovery cannot be lost.
@@ -398,7 +415,8 @@ class ExposureRepository:
                 require(self.admission_policies is not None, "ADMISSION_POLICY_UNAVAILABLE",
                         "New exposure requires the current server account allowlist.")
                 scope = AccountScope(broker=budget["broker"], environment=budget["environment"], account_id=budget["account_id"])
-                current = self.admission_policies.resolve(scope, now.replace(tzinfo=timezone.utc))
+                current = self.admission_policies.resolve(scope, now.replace(tzinfo=timezone.utc),
+                    **(dict(paper_phase=policy['paper_phase']) if policy.get('paper_phase') else {}))
                 require(current.model_dump(mode="json") == policy, "ADMISSION_POLICY_CONFLICT",
                         "The active account policy no longer matches the current server allowlist.")
         require(not budget.get("option_recovery_required", False), "ACCOUNT_RECOVERY_REQUIRED", "Late option exposure must be reconciled before new entry.")
@@ -529,6 +547,8 @@ class ExposureRepository:
                 require(existing["request_hash"] == payload_hash, "IDEMPOTENCY_CONFLICT", "Command ID already has different admission input.")
                 return self._read(existing)
             now = self._now()
+            from .paper_option_phase import require_claim_phase
+            require_claim_phase(budget,request)
             if request.source_claim is not None:
                 require(timedelta(0) <= now - utc_datetime(request.source_claim.estimation_as_of).replace(tzinfo=None) <= timedelta(seconds=5) and
                         now < utc_datetime(request.source_claim.expires_at).replace(tzinfo=None),

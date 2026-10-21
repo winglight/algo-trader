@@ -61,6 +61,8 @@ async def entry_authority(repository, command, account, *, expected_version=None
     async with repository.sessions() as session:
         budget = await repository.exposure._lock(session, account_key(target))
         details = await repository._read(session, group.protection_session_id, target)
+        from .paper_option_phase import require_entry_phase
+        require_entry_phase(budget,details.spec)
         state, authority = details.session, details.entry_authorization
         terms = authority.risk_evidence.request.replacement if authority and authority.risk_evidence else None
         if terms is not None:

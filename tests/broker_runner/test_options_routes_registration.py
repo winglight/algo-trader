@@ -22,7 +22,7 @@ def test_options_service_can_read_current_context_without_broker_data_or_dispatc
 
     monkeypatch.delenv("ATI_OPTIONS_SERVICE_TOKENS", raising=False)
     app = create_app(BrokerRunnerSettings(profile_registry_enabled=False, service_registry_enabled=False))
-    app.state.options_service_auth = OptionServiceAuth({"options": "o" * 48, "risk": "r" * 48})
+    app.state.options_service_auth = OptionServiceAuth({"options": "o" * 48, "risk": "r" * 48, "account": "a" * 48})
     target = ExecutionTarget(broker="IBKR", environment="PAPER", account_id="paper-account",
         profile_id="ibkr_paper", expected_generation=1)
 
@@ -35,6 +35,12 @@ def test_options_service_can_read_current_context_without_broker_data_or_dispatc
     response = client.post("/broker/options/v1/context/current", json={}, headers=headers)
     assert response.status_code == 200
     assert response.json() == target.model_dump(mode="json")
+    account = client.post('/broker/options/v1/context/current',json={},headers={'Authorization':'Bearer '+'a'*48})
+    assert account.status_code==200 and account.json()==target.model_dump(mode='json')
+    assert client.post('/broker/options/v1/context/current',json={'profile_id':'other'},
+        headers={'Authorization':'Bearer '+'a'*48}).status_code==422
+    assert client.post('/broker/options/v1/execution/submit',json={},
+        headers={'Authorization':'Bearer '+'a'*48}).status_code!=200
     denied = client.post("/broker/options/v1/context/current", json={}, headers={"Authorization": "Bearer " + "r" * 48})
     assert denied.status_code == 403
     assert denied.json()["error"]["code"] == "SERVICE_SCOPE_DENIED"
@@ -51,7 +57,7 @@ def test_retained_journal_read_does_not_require_a_live_execution_connection(monk
     app = create_app(BrokerRunnerSettings(profile_registry_enabled=False, service_registry_enabled=False))
     app.state.options_service_auth = OptionServiceAuth({'orders': 'd' * 48, 'options': 'o' * 48})
     guard = AsyncMock(side_effect=AssertionError('Retained journal must not consult current broker connection'))
-    app.state.option_context = SimpleNamespace(guard=guard)
+    app.state.option_context = SimpleNamespace(guard=guard, active_adapter=lambda: None)
     target = ExecutionTarget(broker='IBKR', environment='PAPER', account_id='paper-account',
         profile_id='ibkr_paper', expected_generation=11)
     page = JournalPage(context=target, after_sequence=9, head_sequence=9, next_sequence=9, has_more=False, events=[])
