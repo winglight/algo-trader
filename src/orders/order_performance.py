@@ -101,34 +101,50 @@ async def enrich_order_payloads(
         }
         service = PerformanceService(repository)
         batches: dict[str, list[tuple[Any, dict[str, Any]]]] = defaultdict(list)
+        blank_child_ids = {
+            str(child["id"]) for child in children
+            if str(child.get("adapter_id") or "") == adapter
+            and not child.get("account")
+        }
+        evidence_ids = set().union(*order_ids_by_record.values())
         if account:
-            batches[account] = items
-        else:
+            evidence_ids &= blank_child_ids
+        scopes: dict[str, set[str]] = {}
+        if evidence_ids:
             try:
                 scopes = await service.order_account_scopes(
                     adapter_id=adapter,
-                    order_ids=set().union(*order_ids_by_record.values()),
+                    order_ids=evidence_ids,
                 )
             except Exception:
                 LOGGER.exception("orders.canonical_pnl_projection_unavailable")
                 continue
-            for record, payload in items:
-                accounts = set().union(*(
-                    scopes.get(order_id, set())
-                    for order_id in order_ids_by_record[str(record.id)]
-                ))
-                if len(accounts) > 1:
-                    # Preserve genuine ambiguity as an error; it must not hide
-                    # other orders on the page or pick an arbitrary account.
-                    try:
-                        raise PerformanceScopeError("AMBIGUOUS_ACCOUNT_SCOPE")
-                    except PerformanceScopeError:
-                        LOGGER.exception("orders.canonical_pnl_projection_unavailable")
-                    continue
-                if accounts:
-                    batches[next(iter(accounts))].append((record, payload))
-                # No canonical execution account means no computable PnL, not
-                # zero and not evidence for choosing the current broker account.
+        for record, payload in items:
+            order_ids = order_ids_by_record[str(record.id)]
+            verify_ids = order_ids & evidence_ids
+            accounts = set().union(*(scopes.get(i, set()) for i in verify_ids))
+            proven_accounts = accounts - {""}
+            if account:
+                proven_accounts.add(account)
+            if len(proven_accounts) > 1:
+                # A conflicting child must not become a partial parent total.
+                # Preserve the error without hiding other orders on the page.
+                try:
+                    raise PerformanceScopeError("AMBIGUOUS_ACCOUNT_SCOPE")
+                except PerformanceScopeError:
+                    LOGGER.exception("orders.canonical_pnl_projection_unavailable")
+                continue
+            if "" in accounts or not proven_accounts:
+                # One fill without account proof cannot borrow another fill's
+                # account, nor may its real fees silently disappear from PnL.
+                continue
+            scope_account = next(iter(proven_accounts))
+            # Blank children with no executions have nothing to project. Only
+            # include them once ALL canonical executions prove the same scope.
+            order_ids_by_record[str(record.id)] = order_ids - {
+                i for i in verify_ids if scopes.get(i) != {scope_account}
+            }
+            batches[scope_account].append((record, payload))
         for scope_account, batch in batches.items():
             try:
                 ledger = await service.ledger(
