@@ -23,8 +23,8 @@ async def recover_connection(service, round_id, request, subject, key):
             prior = await service.repository.previous(session, current['basket_id'], subject, key, 'RECOVER_CONNECTION', body)
         require(prior is not None or current['resource_version'] == request.expected_version,
                 'RESOURCE_VERSION_CONFLICT', 'Refresh the retained round version before restoring its connection.')
-        require(current.get('preparation') is not None and current.get('entry_counted') is True,
-                'RECOVERY_POSITION_REQUIRED', 'Connection recovery requires an existing prepared round with an actual entry.')
+        require(current.get('preparation') is not None,
+                'RECOVERY_POSITION_REQUIRED', 'Connection recovery requires an existing prepared round with a retained order or position.')
         require(current['state'] not in {'CLOSED', 'CANCELED'}, 'ROUND_TERMINAL', 'This round no longer needs a position connection.')
         receipt = (await service.guard.client.recover_option_context(recovery)).model_dump(mode='json')
         if prior is not None:

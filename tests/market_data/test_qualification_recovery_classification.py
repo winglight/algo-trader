@@ -10,6 +10,7 @@ from src.market_data.service import MarketDataService
 @pytest.mark.parametrize('adapter,error,restarts',[
     ('alpaca_paper', BrokerContractError('Unsupported option symbol in stock catalog'), False),
     ('alpaca_paper', BrokerConnectionError('Asset HTTP error projected as a connection error'), False),
+    (None, BrokerConnectionError('Adapter manifest temporarily unavailable'), False),
     ('ibkr_paper', BrokerContractError('IB qualification unavailable'), True),
 ])
 async def test_unsupported_asset_does_not_restart_a_connected_non_ib_runner(adapter,error,restarts):
