@@ -254,6 +254,12 @@ class OptionGuardian:
         orders = await self._orders().protection_snapshot(query)
         observed = await self.repository.record_inputs(orders, account, owner=self.instance_id, epoch=state.guardian_epoch)
         now = datetime.now(timezone.utc)
+        if (utc_datetime(market.expires_at)-now).total_seconds() < 2:
+            # Price the new close after the slow reconciliation, rather than
+            # freezing a command with almost no native handoff time left.
+            # This is another actual read, not an extension of the old quote.
+            market = await self.market.snapshot(market_query)
+            now = datetime.now(timezone.utc)
         funds_age = int((now-utc_datetime(account.observation.as_of)).total_seconds()*1000)
         quote_remaining = int((utc_datetime(market.expires_at)-now).total_seconds()*1000)
         if funds_age > 2000 or quote_remaining < 2000:
