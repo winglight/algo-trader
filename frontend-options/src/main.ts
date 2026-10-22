@@ -1,3 +1,4 @@
+import {bindPositionStrip} from './position-strip';
 import {optionLegIcons,summaryLegs} from './option-leg-icons';
 import './option-leg-icons.css';
 import {notificationsPage,bindNotifications} from './notifications-page';
@@ -167,7 +168,7 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
     const settingsOnly=path==='baskets' && new URLSearchParams(location.search).get('intent')==='settings';
     const archiveOnly=path==='baskets' && new URLSearchParams(location.search).get('intent')==='archive';
     if(archiveOnly)bindArchivePreview(panel,detailSignal);
-    if(path==='baskets' && !settingsOnly && !archiveOnly)bindWorkspaceFrame(item,detailSignal,esc);
+    if(path==='baskets' && !settingsOnly && !archiveOnly){bindWorkspaceFrame(item,detailSignal,esc);bindPositionStrip(panel,item,detailSignal,esc);}
     if(path==='baskets' && !archiveOnly)bindPlanActions(item,detailSignal,esc,()=>details(id,path),error=>notice(error instanceof Error?error.message:'操作未完成',true),()=>{dirty=true;},navigate);
     if(settingsOnly){
       document.querySelector<HTMLButtonElement>('#workspace-settings')?.click();
@@ -219,6 +220,7 @@ async function load(preserveSelection=false){const previous=preserveSelection?se
       cursor:()=>lastCursor,dirty:()=>dirty,resetCursor:sequence=>{lastCursor=sequence;},reload:()=>{void load(true);},notice,
       event:(event,sequence)=>{lastCursor=sequence;
         const update=object(event.payload),panel=document.querySelector<HTMLElement>('#detail');
+        if(['performance.updated','round.state'].includes(String(event.event_type)))panel?.dispatchEvent(new window.Event('position-facts-updated'));
         if(['basket.state','import.state','round.state'].includes(String(event.event_type))){invalidateWorkspaceNavigation();void bindWorkspaceNavigation(controller.signal,esc);}
         if(event.event_type==='import.state' && section==='inbox'){
           const card=Array.from(document.querySelectorAll<HTMLElement>('.received-packet')).find(node=>node.dataset.detail===update.import_id);
