@@ -12,7 +12,7 @@ from ati_shared_sdk.common.options.underlying_market import UnderlyingScope
 
 from .account_views import account_capabilities
 from .analysis_context import current_analysis_target, execution_bindings
-from .workspace_estimates import estimate_quote_check
+from .workspace_estimates import estimate_quote_check, workspace_quote_limits
 
 
 async def basket_preflight(service, basket_id, subject, *, feed=None):
@@ -96,7 +96,7 @@ async def basket_preflight(service, basket_id, subject, *, feed=None):
             async def read_calendar():
                 bindings, _ = await execution_bindings(service, legs, target)
                 query = OptionMarketQuery(context=target, legs=legs, bindings=bindings, purpose='ENTRY',
-                    feed=feed if feed is not None else service.proposals.feed, max_age_ms=3000, max_leg_skew_ms=1000)
+                    feed=feed if feed is not None else service.proposals.feed, **workspace_quote_limits(basket))
                 value = await service.proposals.market.calendar(OptionMarketCalendarQuery(
                     context=target, legs=legs, bindings=bindings, trade_date=trade_date))
                 return query, value

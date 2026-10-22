@@ -86,6 +86,24 @@ async def test_mcp_preflight_retains_observed_greek_values_and_original_clock(ca
 
 
 @pytest.mark.asyncio
+async def test_preflight_uses_saved_draft_quote_limits_and_keeps_original_clock(case):
+    service,basket,spec,clock,snapshot,_=case
+    saved=spec.model_dump(mode='json')
+    saved['entry_policy'].update(max_quote_age_ms=5000,max_leg_skew_ms=5000)
+    basket['draft']={'spec':saved}
+    original=utc_string(clock[0]-timedelta(seconds=4))
+    snapshot.quotes[0]=snapshot.quotes[0].model_copy(update={'as_of':original})
+    result=await preflight.basket_preflight(service,spec.basket_id,'owner')
+    query=service.proposals.market.snapshot.call_args.args[0]
+    assert (query.max_age_ms,query.max_leg_skew_ms)==(5000,5000)
+    assert 'QUOTE_LEG_SKEW' not in result['reason_codes']
+    assert 'QUOTE_STALE' not in result['reason_codes']
+    assert result['checks']['market']['quotes'][0]['source_as_of']==original
+    assert result['execution_authority'] is False
+    service.risk.prepare.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_unauthorized_basket_never_reads_account_or_broker(case):
     service, _, spec, *_ = case
     service.repository.read.side_effect = OptionDomainError('BASKET_NOT_FOUND', 'Not owned', status=404)
