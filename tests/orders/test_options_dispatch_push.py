@@ -11,6 +11,35 @@ from tests.orders.test_options_journal_push import Signals, until
 
 
 @pytest.mark.asyncio
+async def test_slow_group_does_not_block_independent_dispatch_and_parallelism_is_bounded():
+    service=OptionGroupService(N(sessions=None),guard=None,risk=None)
+    service.cancels.pending=AsyncMock(return_value=[])
+    commands=[N(order_group=N(order_group_id=str(i))) for i in range(8)]
+    service.dispatches.pending=AsyncMock(return_value=commands)
+    release=asyncio.Event();four_started=asyncio.Event()
+    active=0;maximum=0;started=[];completed=[]
+    async def dispatch(command):
+        nonlocal active,maximum
+        active+=1;maximum=max(maximum,active);started.append(command.order_group.order_group_id)
+        if len(started)==4:four_started.set()
+        if command is commands[0]:await release.wait()
+        else:await four_started.wait()
+        completed.append(command.order_group.order_group_id)
+        active-=1
+    service.dispatch=dispatch
+    task=asyncio.create_task(service.run_once())
+    try:
+        await until(lambda:len(completed)==7)
+        assert '0' not in completed and maximum==4 and not task.done()
+        release.set()
+        await task
+        assert set(completed)=={str(i) for i in range(8)}
+    finally:
+        release.set()
+        await asyncio.gather(task,return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_dispatcher_ignores_its_own_output_and_retries_only_on_independent_evidence():
     signals = Signals()
     service = OptionGroupService(N(sessions=None), guard=None, risk=None, signals=signals)
