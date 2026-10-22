@@ -60,7 +60,7 @@ def _body_models():
         model_propose=CreateServerResearchProposal, adopt_proposal=api.AdoptProposal,
         review_plan=api.ReviewPlan, broker_preview=api.ReviewPlan, prepare_plan=api.PreparePlan, confirm_plan=api.ConfirmPlan, start=api.StartBasket,
         daily_first=api.StartBasket, stop_entries=api.StopEntries, cancel=api.CancelRound, retire_unsent=api.RetireUnsent,
-        close=api.CloseRound, reprice=api.RepriceRound, tighten=api.TightenRound,
+        close=api.CloseRound, recover_connection=api.RecoverRoundConnection, reprice=api.RepriceRound, tighten=api.TightenRound,
         emergency_close=api.EmergencyRound, allocate_lifecycle=api.ReviewLifecycle,
         delivery_close=CloseDelivery, carry=api.CarryRound, allocate_fee=api.ReviewFee)
 

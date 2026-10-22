@@ -5572,6 +5572,11 @@ class MarketDataService:
             return
         async def recover():
             try:
+                # A missing asset/unsupported contract is not a broken socket.
+                # Restarting Runner here retires valid option position scopes.
+                adapter_id = await self._active_broker_adapter_id()
+                if adapter_id and adapter_id.lower() != 'ibkr_paper':
+                    return
                 await self._request_broker_runner_restart(reason='contract_qualification_unavailable',
                     details=dict(subscription_id=config.subscription_id,symbol=config.symbol,
                                  stream=_subscription_stream_label(config),error=str(exc)))

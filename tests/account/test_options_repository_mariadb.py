@@ -86,6 +86,30 @@ async def database(*, broker="ALPACA"):
             await engine.dispose()
 
 
+def test_recovered_observation_preserves_current_generation_and_each_scopes_latest_snapshot():
+    async def scenario():
+        async with database() as (repo, original, now, sessions):
+            await repo.record(*evidence(original, now[0]))
+            current = copy(original, expected_generation=2)
+            now[0] += timedelta(seconds=1)
+            live = await repo.record(*evidence(current, now[0]))
+            now[0] += timedelta(seconds=1)
+            observation, ownership, capabilities = evidence(original, now[0])
+            with pytest.raises(OptionDomainError, match='EXECUTION_TARGET_CHANGED'):
+                await repo.record(observation, ownership, capabilities)
+            restored = await repo.record(copy(observation, snapshot_id='recovered', recovery_context=current), ownership, capabilities)
+            assert restored['observation']['execution_target'] == original.model_dump(mode='json')
+            assert restored['observation']['recovery_context'] == current.model_dump(mode='json')
+            assert restored['account_sequence'] == live['account_sequence'] + 1
+            assert await repo.latest(original) == restored
+            assert await repo.latest(current) == live
+            async with sessions() as session:
+                cursor = await repo._row(session, 'SELECT * FROM option_account_cursor WHERE account_key=:key', {'key':account_key(current)})
+                assert cursor['generation'] == current.expected_generation
+                assert cursor['profile_id'] == current.profile_id
+    asyncio.run(scenario())
+
+
 def test_concurrent_same_snapshot_one_checkpoint_outbox_and_exact_decimal_after_restart():
     async def scenario():
         async with database() as (repo, target, now, sessions):

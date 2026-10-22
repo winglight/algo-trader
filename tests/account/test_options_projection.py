@@ -36,7 +36,7 @@ def state():
 
 
 def projected(state):
-    remote = SimpleNamespace(option_account_state=AsyncMock(return_value=state))
+    remote = SimpleNamespace(option_account_state=AsyncMock(return_value=state), option_recovery_context=AsyncMock(return_value=None))
     observation = asyncio.run(RunnerAccountEvidence(remote).option_account_observation(TARGET))
     remote.option_account_state.assert_awaited_once_with(state.scope)
     return observation

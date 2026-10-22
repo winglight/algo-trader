@@ -58,6 +58,7 @@ class RunnerAccountEvidence:
             option_catalog_lock(account_key(target), target.profile_id, target.expected_generation, wait_seconds=30))
         async with coordination:
             result = await self.client.option_account_state(self.scope(target))
+            recovery = await self.client.option_recovery_context(self.scope(target))
         require(result.scope == self.scope(target), "EXECUTION_TARGET_CHANGED", "Account observation scope changed.")
         require(all(item.provider_id == target.broker for item in result.cash_executions or ()) and
                 (result.stock_inventory is None or result.stock_inventory.provider_id == target.broker),
@@ -90,7 +91,8 @@ class RunnerAccountEvidence:
             underlying=item.underlying, delivered_shares=item.delivered_shares, cash_delta=item.cash_delta,
             currency=item.currency, effective_at=item.effective_at, correction_of_revision=item.correction_of_revision,
             raw_ref=item.raw_ref, effective_date=item.effective_date) for item in result.activities]
-        return BrokerAccountObservation(execution_target=target, snapshot_id=result.snapshot_id, position_cost_required=False,
+        return BrokerAccountObservation(execution_target=target, recovery_context=None if recovery is None else recovery.current,
+            snapshot_id=result.snapshot_id, position_cost_required=False,
             as_of=result.observed_at, received_at=result.received_at, currency=result.currency,
             equity_cash=result.equity_cash, cash_available=result.cash_available, option_buying_power=result.option_buying_power,
             raw_broker_buying_power={item.name: item.value for item in result.raw_buying_power}, bp_semantics=result.bp_semantics,

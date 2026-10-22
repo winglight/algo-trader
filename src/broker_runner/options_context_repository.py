@@ -96,3 +96,13 @@ class OptionContextRepository:
         async with self.sessions() as session:
             await session.execute("""UPDATE option_broker_account_identity SET active_connection_id=NULL,
                 updated_at=UTC_TIMESTAMP(6) WHERE active_connection_id=:id""", {"id": connection_id})
+
+    async def historical_context(self, original, current):
+        from ati_shared_sdk.common.options.connection_recovery import check_recovery_targets
+        check_recovery_targets(original, current)
+        async with self.sessions() as session:
+            saved = await self._row(session, """SELECT profile_id FROM option_broker_connection
+                WHERE account_id=:account AND generation=:generation""",
+                {'account': original.account_id, 'generation': original.expected_generation})
+        require(saved is not None and saved['profile_id'] == original.profile_id,
+            'RECOVERY_CONTEXT_INVALID', 'The original financial scope must exist in the native connection history.')

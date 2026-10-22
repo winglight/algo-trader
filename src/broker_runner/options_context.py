@@ -33,6 +33,7 @@ class RunnerOptionContext:
         self._bound: tuple[VerifiedOptionConnection, ExecutionTarget, str] | None = None
         self._bound_adapter = None
         self._lock = asyncio.Lock()
+        self._recoveries = {}
         self.journal = journal
         self.normalizer = normalizer
         self.activity_calendar_sink = None
@@ -45,6 +46,7 @@ class RunnerOptionContext:
         # Called synchronously by the runner connection listener. In-flight
         # awaits cannot hide a disconnect/reconnect that reused a timestamp.
         self._nonce = str(uuid4())
+        self._recoveries.clear()
         if self._event_binding is not None:
             adapter, verified = self._event_binding
             self._event_binding = None
@@ -168,13 +170,37 @@ class RunnerOptionContext:
         if self._bound is None:
             raise OptionDomainError("OPTION_CONTEXT_REQUIRED", "Establish an explicit verified option connection first.", status=409)
         proof, target, native = self._bound
-        require(scope == self.scope(target), "EXECUTION_TARGET_CHANGED", "Request context differs from the active verified option connection.")
-        current = await self._current(scope.profile_id)
+        recovery = self._recoveries.get(scope)
+        require(scope == self.scope(target) or recovery is not None and recovery.current == target
+                and recovery.connection_id == proof.connection_id,
+                "EXECUTION_TARGET_CHANGED", "Request context differs from the active verified option connection.")
+        current = await self._current(target.profile_id)
         require(self._bound_adapter is current[0] and self._matches(proof, current), "EXECUTION_TARGET_CHANGED", "Connection or profile revision changed.")
         await self.repository.guard(target, proof.connection_id)
         require(self._nonce == proof.connection_nonce and self.active_adapter() is current[0],
                 "EXECUTION_TARGET_CHANGED", "Connection changed while checking its durable generation.")
         return current[0], native
+
+    async def recover(self, request):
+        from ati_shared_sdk.common.options.connection_recovery import OptionConnectionRecoveryReceipt
+        current = await self.current_target()
+        require(current == request.current, 'EXECUTION_TARGET_CHANGED', 'Recovery must name the actual current connection.')
+        await self.repository.historical_context(request.original, current)
+        active, native = await self.guard(self.scope(current))
+        register = getattr(active, 'register_option_recovery', None)
+        require(callable(register), 'RECOVERY_UNSUPPORTED', 'The adapter must preserve independent recovered read scopes.')
+        register(OptionVerifiedAccount(self.scope(request.original), current.broker, native),
+                 OptionVerifiedAccount(self.scope(current), current.broker, native))
+        receipt = OptionConnectionRecoveryReceipt(**request.model_dump(mode='json'),
+            connection_id=self._bound[0].connection_id, registered_at=utc_string(datetime.now(timezone.utc)))
+        self._recoveries[self.scope(request.original)] = receipt
+        if self.journal is not None and self.journal.signals is not None:
+            self.journal.signals.notify('runner.options.context', account_key(current))
+        return receipt
+
+    async def recovery_context(self, scope):
+        await self.guard(scope)
+        return self._recoveries.get(scope)
 
     async def current_account(self, scope: OptionScope):
         active, native = await self.guard(scope)
@@ -262,6 +288,7 @@ class RunnerOptionContext:
         """
         require(callable(authorize), "EXPOSURE_ADMISSION_UNAVAILABLE", "A current admission authority check is required.")
         active, native = await self.guard(scope)
+        require(scope == self.scope(self._bound[1]), 'RECOVERY_REDUCE_ONLY', 'Recovered option scopes cannot submit ordinary stock orders.')
         require(getattr(active, "submission_gate_version", None) == 1 and callable(getattr(active, "place_stock_order_guarded", None)),
                 "BROKER_SUBMISSION_GUARD_UNAVAILABLE", "Adapter has no verified native submission gate.")
         require(request.account in {None, "", scope.account}, "EXECUTION_TARGET_CHANGED", "Caller cannot override the verified account.")
@@ -310,6 +337,9 @@ class RunnerOptionContext:
     async def guarded_option_order(self, scope, request, *, authorize, check_authority, cancel_original=None,
                                    retain_native=None, option_shape=None):
         active, verified = await self.current_account(scope)
+        require(scope == self.scope(self._bound[1]) or cancel_original is not None
+            or bool(request.legs) and all(leg.position_effect == 'CLOSE' for leg in request.legs),
+            'RECOVERY_REDUCE_ONLY', 'A recovered scope can only cancel or close its existing option exposure.')
         operation = "submit_option_order_guarded" if cancel_original is None else "cancel_option_order_guarded"
         require(getattr(active, "submission_gate_version", None) == 1 and callable(getattr(active, operation, None)),
                 "BROKER_SUBMISSION_GUARD_UNAVAILABLE", "Adapter needs an explicit native option submission gate.")
