@@ -109,3 +109,24 @@ async def test_close_freezes_the_captured_quote_once_and_never_reprices_an_ambig
         guardian.exit_inputs.assert_not_awaited()
     else:
         guardian.exit_inputs.assert_awaited_once_with(details)
+
+
+@pytest.mark.asyncio
+async def test_exit_reprices_an_unfrozen_close_after_reconciliation_consumes_its_quote_window():
+    now = datetime.now(timezone.utc)
+    short = N(expires_at=utc_string(now+timedelta(seconds=1)))
+    fresh = N(expires_at=utc_string(now+timedelta(seconds=5)))
+    account = N(complete=True, blocking_reasons=[], observation=N(as_of=utc_string(now)), require_fresh=Mock())
+    details = N(session=N(execution_target=object(), protection_session_id='session', round_id='round',
+                          plan_hash='hash', guardian_epoch=2), spec=N(basket_id='basket', legs=[], bindings=[],
+                          entry_policy=N(max_leg_skew_ms=1000)))
+    repository = N(record_inputs=AsyncMock(return_value=details), evaluate=AsyncMock())
+    guardian = OptionGuardian(repository, orders=N(protection_snapshot=AsyncMock(return_value=object())),
+        account=N(snapshot=AsyncMock(return_value=account)),
+        market=N(snapshot=AsyncMock(side_effect=[short, fresh])), instance_id='guardian')
+    with patch('src.risk_service.options_guardian.ProtectionOrdersQuery'), \
+         patch('src.risk_service.options_guardian.OptionMarketQuery'):
+        assert await guardian.exit_inputs(details) == (details, fresh)
+    assert guardian.market.snapshot.await_count == 2
+    assert short.expires_at == utc_string(now+timedelta(seconds=1))
+    repository.evaluate.assert_not_awaited()
