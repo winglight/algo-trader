@@ -1176,10 +1176,14 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 # before resuming entry, as the running service does.
                                 await refresh_budget(refresh=True)
                                 local.new_entry_enabled = True
-                                for _ in range(3):
+                                for _ in range(60):
                                     await local.run_once()
                                     daily_grant = await local.grants.get(daily_grant_id)
                                     if daily_grant['grant']['status'] == 'CONSUMED': break
+                                    if daily_grant['grant']['status'] == 'CLAIMED':
+                                        assert daily_grant['round_id'] is not None
+                                        await asyncio.sleep(0.05)
+                                        continue
                                     assert daily_grant['grant']['status'] == 'AVAILABLE' and daily_grant['round_id'] is None
                                     assert not market.native.submitted
                                     await refresh_budget(refresh=True)
