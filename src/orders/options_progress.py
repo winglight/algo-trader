@@ -24,11 +24,17 @@ async def project_progress(session, target):
     from .options_ownership import group_event, payload, rows
 
     states = await rows(session, "SELECT * FROM option_order_group WHERE account_key=:key", {"key": account_key(target)})
+    legs_by_group, facts_by_group = {}, {}
+    for leg in await rows(session, """SELECT l.* FROM option_order_leg l
+            JOIN option_order_group g ON g.group_id=l.group_id WHERE g.account_key=:key""", {'key':account_key(target)}):
+        legs_by_group.setdefault(leg['group_id'], []).append(leg)
+    for fact in await rows(session, """SELECT DISTINCT f.group_id,f.status FROM option_order_status_fact f
+            JOIN option_order_group g ON g.group_id=f.group_id WHERE g.account_key=:key""", {'key':account_key(target)}):
+        facts_by_group.setdefault(fact['group_id'], set()).add(fact['status'])
     for state in states:
-        legs = await rows(session, "SELECT * FROM option_order_leg WHERE group_id=:id", {"id": state["group_id"]})
-        facts = await rows(session, "SELECT DISTINCT status FROM option_order_status_fact WHERE group_id=:id", {"id": state["group_id"]})
+        legs = legs_by_group.get(state['group_id'], [])
         progress = project_group_progress(state["status"], {leg["leg_id"]: int(leg["target_contracts"]) for leg in legs},
-            {leg["leg_id"]: int(leg["filled_contracts"]) for leg in legs}, {fact["status"] for fact in facts})
+            {leg["leg_id"]: int(leg["filled_contracts"]) for leg in legs}, facts_by_group.get(state['group_id'], set()))
         reasons = sorted(progress.reasons)
         if state["status"] == progress.status and (payload(state["progress_reasons"]) or []) == reasons:
             continue
