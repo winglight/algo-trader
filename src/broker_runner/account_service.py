@@ -579,7 +579,9 @@ class BrokerAccountProfileService:
             "items": items,
         }
 
-    async def ensure_account_binding(self, profile_id: str, rows: list[Any]) -> str | None:
+    async def ensure_account_binding(
+        self, profile_id: str, rows: list[Any], *, expected_revision: int | None = None,
+    ) -> str | None:
         """Register the first account reported by the active connection automatically.
 
         A changed native account never replaces a known plaintext binding.
@@ -587,15 +589,24 @@ class BrokerAccountProfileService:
         Selection and account separation use identities, not an approval status.
         """
         async with self._fund_locks.setdefault(profile_id, asyncio.Lock()):
-            return await self._ensure_account_binding(profile_id, rows)
+            return await self._ensure_account_binding(profile_id, rows, expected_revision=expected_revision)
 
-    async def _ensure_account_binding(self, profile_id: str, rows: list[Any]) -> str | None:
+    async def _ensure_account_binding(
+        self, profile_id: str, rows: list[Any], *, expected_revision: int | None = None,
+    ) -> str | None:
         """Caller holds the profile lock; only unreadable legacy identity is replaced."""
         profile = await self._require_profile(profile_id)
+        if expected_revision is not None and profile.revision != expected_revision:
+            raise BrokerAccountManagementError(
+                "BROKER_PROFILE_REVISION_CONFLICT", "Profile changed while reading its account identity.",
+                status_code=412,
+            )
         if profile.current_broker_account_id:
             current = await self.repository.account_view(profile.current_broker_account_id)
+            native = (current or {}).get("broker_account_ref")
             if (current and current.get("profile_id") == profile.id
-                    and current.get("deleted_at") is None and current.get("broker_account_ref")):
+                    and current.get("deleted_at") is None and isinstance(native, str)
+                    and native and native == native.strip()):
                 return profile.current_broker_account_id
             # An encrypted legacy identity cannot be assumed to be the
             # connected account. Register fresh identity, retain old history.

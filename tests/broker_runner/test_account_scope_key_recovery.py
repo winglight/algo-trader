@@ -4,6 +4,9 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from types import MethodType
 from uuid import uuid4
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+import asyncio
 
 import httpx
 import pytest
@@ -11,6 +14,7 @@ from fastapi import FastAPI
 
 from ati_shared_sdk.common.broker.dto import AccountSummaryItem
 from src.broker_runner.account_service import BrokerAccountProfileService
+from src.broker_runner.account_binding_recovery import recover_account_binding
 from src.broker_runner.account_models import ManagementMode
 from src.broker_runner.performance_scope import (
     PerformanceAccountScopeError, persisted_performance_scope,
@@ -107,10 +111,17 @@ async def test_keyless_discovery_recovers_503_without_reusing_legacy_account_his
         assert response.json()['detail']['reason'] == 'ACCOUNT_VALUE_INVALID'
 
         # A normal connected-account callback registers readable identity automatically.
-        await service.ensure_account_binding('paper', [AccountSummaryItem(
+        ready = False
+        async def recovered(rows):
+            nonlocal ready
+            ready = True
+            await facts.daily_metrics_cache.refresh()
+        startup = asyncio.create_task(asyncio.sleep(0))
+        adapter = SimpleNamespace(adapter_id="alpaca_paper", get_account_summary=AsyncMock(return_value=[AccountSummaryItem(
             account='CURRENT_TEST_ACCOUNT', tag='NetLiquidation', value='1000', currency='USD',
-        )])
-        await facts.daily_metrics_cache.refresh()
+        )]))
+        await recover_account_binding(service, startup=startup, active_adapter=lambda: adapter,
+            active_profile=lambda: "paper", binding_available=lambda: ready, recovered=recovered)
         response = await client.get('/orders/spec-daily-metrics', params={'deployment_ids': 1})
         assert response.status_code == 200, response.text
         assert response.json()['items'][0]['dailyPnl'] == 197.5
