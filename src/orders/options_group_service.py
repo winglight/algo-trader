@@ -21,6 +21,7 @@ class OptionGroupService:
         self.signals = signals
         self.dispatches = OptionGroupDispatchRepository(repository.sessions)
         self.cancels = OptionCancelRepository(repository.sessions)
+        self._dispatch_slots = asyncio.Semaphore(4)
 
     async def replace(self, group_id, request, *, issuer):
         from .options_reprice import OptionRepriceRepository
@@ -129,8 +130,8 @@ class OptionGroupService:
         if drain:
             async with self.repository.sessions() as session:
                 as_of = (await row(session, 'SELECT UTC_TIMESTAMP(6) AS now', {}))['now']
-        async for batch in self._pending_batches(self.cancels, drain=drain, as_of=as_of, account_keys=account_keys):
-            for command, recover in batch:
+        async def cancel_one(command, recover):
+            async with self._dispatch_slots:
                 try:
                     await self.dispatch_cancel(command, recover=recover)
                 except asyncio.CancelledError:
@@ -138,8 +139,8 @@ class OptionGroupService:
                 except Exception as exc:
                     LOGGER.warning("Option cancellation %s awaits reconciliation: %s", command.request.command_id,
                                    getattr(exc, 'code', type(exc).__name__))
-        async for batch in self._pending_batches(self.dispatches, drain=drain, as_of=as_of, account_keys=account_keys):
-            for command in batch:
+        async def dispatch_one(command):
+            async with self._dispatch_slots:
                 try:
                     await self.dispatch(command)
                 except asyncio.CancelledError:
@@ -147,6 +148,13 @@ class OptionGroupService:
                 except Exception as exc:
                     LOGGER.warning("Option group %s awaits dispatch/reconciliation: %s", command.order_group.order_group_id,
                                    getattr(exc, 'code', type(exc).__name__))
+        # Retain cancellation-before-dispatch ordering, while an unrelated
+        # slow broker response cannot consume every group's quote lifetime.
+        # Per-account transactions and native attempt CAS remain authoritative.
+        async for batch in self._pending_batches(self.cancels, drain=drain, as_of=as_of, account_keys=account_keys):
+            await asyncio.gather(*(cancel_one(command, recover) for command, recover in batch))
+        async for batch in self._pending_batches(self.dispatches, drain=drain, as_of=as_of, account_keys=account_keys):
+            await asyncio.gather(*(dispatch_one(command) for command in batch))
 
     async def run(self):
         async def process(keys):
