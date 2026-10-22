@@ -56,10 +56,12 @@ class Repository:
         if "FROM orders WHERE parent_order_id" in sql:
             return [c for c in self.children if c["parent_order_id"] in params]
         assert "performanceVersion" in sql
+        children = {c["id"]: c for c in self.children}
+        rows = [{**r, **children.get(r["id"], {})} for r in self.rows]
         if "f.order_id IN" in sql:
-            return [r for r in self.rows if str(r["order_id"]) in params[:-2]]
+            return [r for r in rows if str(r["order_id"]) in params[:-2]]
         assert "FROM order_fills f LEFT JOIN orders" in sql
-        return self.rows
+        return rows
 
 
 def project(repo, ids, *, account=None):
@@ -82,9 +84,9 @@ def test_missing_order_account_resolves_own_execution_not_unrelated_history(capl
     assert first["broker_reported_pnl"] == 999
     assert first["pnl_quality"] == second["pnl_quality"] == "AVAILABLE"
     assert not caplog.records
-    # One targeted scope lookup, then one full replay per proven account.
-    assert sum("f.order_id IN" in sql for sql, _ in repo.calls) == 1
-    assert sum("f.order_id IN" not in sql and "order_fills" in sql for sql, _ in repo.calls) == 2
+    # One complete source SELECT shared by proof and both account replays.
+    assert sum("f.order_id IN" in sql for sql, _ in repo.calls) == 0
+    assert sum("f.order_id IN" not in sql and "order_fills" in sql for sql, _ in repo.calls) == 1
 
 
 def test_scope_hint_does_not_trim_opening_lots_or_entry_fee():
@@ -110,7 +112,7 @@ def test_no_execution_account_stays_unavailable_without_guessing_or_false_error(
     assert result["pnl_quality"] == "UNAVAILABLE"
     assert result["status"] == "FILLED"
     assert not caplog.records
-    assert not any("order_fills" in sql and "f.order_id IN" not in sql for sql, _ in repo.calls)
+    assert sum("order_fills" in sql for sql, _ in repo.calls) == 1
 
 
 def test_genuine_same_order_account_conflict_remains_error_but_isolated(caplog):
@@ -131,13 +133,13 @@ def test_many_unscoped_orders_share_one_replay_per_resolved_account():
     repo = Repository(rows)
     result = project(repo, list(range(1, 51)))
     assert all(p["pnl"] is None for p in result)  # Unclosed lots under matched-only.
-    assert len(repo.calls) == 3  # children, targeted account evidence, full ledger.
+    assert len(repo.calls) == 1  # One source for children, proof and all replays.
 
 
-def test_scope_query_failure_is_not_silenced(caplog):
+def test_execution_snapshot_query_failure_is_not_silenced(caplog):
     class BrokenRepository(Repository):
         async def fetch_all(self, sql, params=()):
-            if "f.order_id IN" in sql:
+            if "order_fills" in sql:
                 raise RuntimeError("canonical execution store unavailable")
             return await super().fetch_all(sql, params)
 
@@ -161,7 +163,7 @@ def test_blank_child_requires_matching_execution_proof(parent_account, child_acc
     repo = Repository(rows, [child])
     with caplog.at_level(logging.ERROR):
         result = project(repo, [2], account=parent_account)[0]
-    assert sum("f.order_id IN" in sql for sql, _ in repo.calls) == 1
+    assert sum("f.order_id IN" in sql for sql, _ in repo.calls) == 0
     if child_account == "A":
         assert result["pnl"] == 443  # 398 plus 50 less BOTH child execution fees.
         assert result["pnl_quality"] == "AVAILABLE"
@@ -177,8 +179,7 @@ def test_blank_child_requires_matching_execution_proof(parent_account, child_acc
             assert str(caplog.records[0].exc_info[1]) == "AMBIGUOUS_ACCOUNT_SCOPE"
         else:
             assert not caplog.records
-        assert not any("order_fills" in sql and "f.order_id IN" not in sql
-                       for sql, _ in repo.calls)
+        assert sum("order_fills" in sql for sql, _ in repo.calls) == 1
 
 
 def test_blank_child_with_one_unproven_fill_cannot_use_other_fill_as_proof():
@@ -221,7 +222,7 @@ def test_conflicting_blank_child_is_isolated_from_other_known_account_orders(cap
     assert conflict["pnl"] is None and conflict["pnl_quality"] == "UNAVAILABLE"
     assert valid["pnl"] == 18 and valid["pnl_quality"] == "AVAILABLE"
     assert len(caplog.records) == 1
-    assert sum("f.order_id IN" in sql for sql, _ in repo.calls) == 1
+    assert sum("f.order_id IN" in sql for sql, _ in repo.calls) == 0
     assert sum("f.order_id IN" not in sql and "order_fills" in sql for sql, _ in repo.calls) == 1
 
 
