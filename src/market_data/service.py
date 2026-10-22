@@ -1846,7 +1846,15 @@ class _SubscriptionHandle:
             )
 
     def ensure_dom_stream_started(self) -> None:
-        if self.config.enable_dom and self.dom_task is None:
+        # An idempotent owner/lease refresh is not a source recovery. Preserve
+        # explicit depth intent, but do not reissue a permanently rejected
+        # request until start()/a real dependency change clears the block.
+        if (
+            self.config.enable_dom
+            and self.dom_task is None
+            and "dom" not in self.blocked_streams
+            and "dom" not in self.unsupported_streams
+        ):
             self._mark_stream_started("dom")
             self.dom_task = asyncio.create_task(
                 self._run_dom_stream(), name=f"md-dom-{self.config.subscription_id}"
