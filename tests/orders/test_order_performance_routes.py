@@ -23,8 +23,14 @@ def test_actual_order_routes_use_matched_fill_events(path, key, monkeypatch):
         def __init__(self, repo):
             pass
 
+        async def execution_snapshot(self, **kwargs):
+            return SimpleNamespace(rows=[])
+
+        async def order_account_scopes(self, **kwargs):
+            return {"2": {"TEST"}}
+
         async def ledger(self, **kwargs):
-            calls.append(kwargs)
+            calls.append({k: v for k, v in kwargs.items() if k != "_source"})
             return SimpleNamespace(
                 account_scope={"accountId": "TEST"}, snapshot=lambda: s
             )

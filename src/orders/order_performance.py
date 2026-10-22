@@ -75,50 +75,38 @@ async def enrich_order_payloads(
         account = str(record.account or "")
         if adapter:
             groups[adapter, account].append((record, payload))
+    if not groups:
+        return
+    service = PerformanceService(repository)
+    try:
+        # One detached JOIN result is the source of relationships, account
+        # proof and every replay. A cutoff alone cannot exclude late commits.
+        source = await service.execution_snapshot(matched_reporting=True)
+    except Exception:
+        LOGGER.exception("orders.canonical_pnl_projection_unavailable")
+        return
     for (adapter, account), items in groups.items():
-        try:
-            # Events inherit opener metadata; event.rootOrderId is therefore
-            # not a safe close-order parent. Resolve actual order relationships.
-            ids = [record.id for record, _ in items]
-            placeholders = ",".join("?" for _ in ids)
-            children = await repository.fetch_all(
-                "SELECT id, parent_order_id, adapter_id, account FROM orders "
-                f"WHERE parent_order_id IN ({placeholders})",
-                tuple(ids),
-            )
-        except Exception:
-            LOGGER.exception("orders.canonical_pnl_projection_unavailable")
-            continue
+        # Events inherit opener metadata; derive actual child relationships
+        # from the same order/fill JOIN, never a separate earlier orders read.
+        children = source.rows
         order_ids_by_record = {
             str(record.id): {str(record.id)} | {
                 str(child["id"])
                 for child in children
                 if str(child.get("parent_order_id")) == str(record.id)
                 and str(child.get("adapter_id") or "") == adapter
-                and (not account or str(child.get("account") or "") in {"", account})
             }
             for record, _ in items
         }
-        service = PerformanceService(repository)
         batches: dict[str, list[tuple[Any, dict[str, Any]]]] = defaultdict(list)
-        blank_child_ids = {
-            str(child["id"]) for child in children
-            if str(child.get("adapter_id") or "") == adapter
-            and not child.get("account")
-        }
         evidence_ids = set().union(*order_ids_by_record.values())
-        if account:
-            evidence_ids &= blank_child_ids
-        scopes: dict[str, set[str]] = {}
-        if evidence_ids:
-            try:
-                scopes = await service.order_account_scopes(
-                    adapter_id=adapter,
-                    order_ids=evidence_ids,
-                )
-            except Exception:
-                LOGGER.exception("orders.canonical_pnl_projection_unavailable")
-                continue
+        try:
+            scopes = await service.order_account_scopes(
+                adapter_id=adapter, order_ids=evidence_ids, _source=source,
+            )
+        except Exception:
+            LOGGER.exception("orders.canonical_pnl_projection_unavailable")
+            continue
         for record, payload in items:
             order_ids = order_ids_by_record[str(record.id)]
             verify_ids = order_ids & evidence_ids
@@ -151,6 +139,7 @@ async def enrich_order_payloads(
                     matched_reporting=True,
                     adapter_id=adapter,
                     account=scope_account,
+                    _source=source,
                 )
                 snapshot = ledger.snapshot()
                 projections = [
