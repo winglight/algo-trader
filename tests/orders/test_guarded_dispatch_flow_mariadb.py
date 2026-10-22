@@ -86,6 +86,9 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
         async with environment(broker=broker) as env, AsyncExitStack() as stack:
             sql = (Path(__file__).resolve().parents[2] / "data/algo_trader.sql").read_text()
             identity = digest(env.target.account_id)
+            from src.broker_runner.account_security import account_ref_hash
+            native = ("DU-fixture-" if broker == "IBKR" else "fixture-") + identity
+            verified_identity = account_ref_hash(f"options:{broker}:PAPER", native)
             async with env.sessions() as session:
                 for name in ("RUNNER_CONTEXT", "NATIVE_DISPATCH"):
                     block = sql.split(f"-- ATI_OPTIONS_V9_{name}_BEGIN")[1].split(f"-- ATI_OPTIONS_V9_{name}_END")[0]
@@ -94,7 +97,7 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                         if statement.strip(): await session.execute(statement)
                 await session.execute(re.search(r"CREATE TABLE IF NOT EXISTS order_fills \([\s\S]*?\n\);", sql).group())
                 await session.execute("""INSERT INTO option_broker_account_identity (account_id,broker,environment,native_identity_hash)
-                    VALUES (:account,:broker,'PAPER',:hash)""", {"account": env.target.account_id, "hash": identity, "broker": broker})
+                    VALUES (:account,:broker,'PAPER',:hash)""", {"account": env.target.account_id, "hash": verified_identity, "broker": broker})
                 await session.execute("UPDATE orders SET adapter_id=:adapter WHERE id IN (:entry,:closing)",
                     {"adapter": adapter_id, "entry": env.order.id, "closing": env.other.id})
             try:
@@ -336,7 +339,8 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                     return reference
                 async def account_state(scope):
                     return await native_adapter.option_account_state(scope, retain_lifecycle=retain)
-                broker_source.projection = RunnerAccountEvidence(SimpleNamespace(option_account_state=account_state))
+                broker_source.projection = RunnerAccountEvidence(SimpleNamespace(option_account_state=account_state,
+                    option_recovery_context=AsyncMock(return_value=None)))
                 adapter.cash_order_control_version = 1
                 adapter.bind_option_account = native_adapter.bind_option_account
                 adapter.read_cash_order = native_adapter.read_cash_order

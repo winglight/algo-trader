@@ -112,6 +112,20 @@ class OptionGroupService:
                 await self.dispatches.expire_not_started(command)
             if not recover:
                 await self.dispatches.finish(command)
+                if not isinstance(exc, asyncio.CancelledError):
+                    # A local send-start can outlive its quote before Runner
+                    # ever records a native attempt. Our own state output is
+                    # deliberately not a worker trigger, so resolve that exact
+                    # attempt once now through Runner's read-only recovery.
+                    # This never resubmits; expiry still needs durable proof.
+                    try:
+                        receipt = await self.runner.submit_option_group(command, recover=True)
+                    except Exception as recovery_error:
+                        if getattr(recovery_error, 'code', None) == 'OPTION_DISPATCH_NOT_FOUND':
+                            await self.dispatches.expire_not_started(command)
+                    else:
+                        await self.dispatches.finish(command, receipt)
+                        return receipt
             raise
 
     async def _pending_batches(self, repository, *, drain, as_of, account_keys):

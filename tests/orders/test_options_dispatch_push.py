@@ -7,7 +7,35 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.orders.options_group_service import OptionGroupService
+from ati_shared_sdk.common.options.errors import OptionDomainError
 from tests.orders.test_options_journal_push import Signals, until
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('retained', [False, True])
+async def test_failed_initial_send_recovers_same_attempt_once_without_a_second_submit(retained):
+    command = N(order_group=N(order_group_id='group', execution_target=object(), action='OPEN'))
+    receipt = object()
+    failure = OptionDomainError('QUOTE_EXPIRED', 'Expired before native dispatch.')
+    recovered = receipt if retained else OptionDomainError('OPTION_DISPATCH_NOT_FOUND', 'No native attempt.')
+    runner = N(submit_option_group=AsyncMock(side_effect=[failure, recovered]))
+    service = OptionGroupService(N(sessions=None, details=AsyncMock(return_value={
+        'order_group': {'status': 'PENDING'}, 'admission_phase': 'PENDING'})),
+        guard=N(guard=AsyncMock()), runner=runner,
+        risk=N(entry_reservation=AsyncMock(return_value=N(resource_version=1)),
+               claim_entry=AsyncMock(), authorize_entry=AsyncMock(return_value=N(guardian_instance_id='guardian'))))
+    service.dispatches = N(begin=AsyncMock(return_value=True), finish=AsyncMock(), expire_not_started=AsyncMock())
+    if retained:
+        assert await service.dispatch(command) is receipt
+        service.dispatches.finish.assert_awaited_with(command, receipt)
+        service.dispatches.expire_not_started.assert_not_awaited()
+    else:
+        with pytest.raises(OptionDomainError, match='QUOTE_EXPIRED'):
+            await service.dispatch(command)
+        service.dispatches.expire_not_started.assert_awaited_once_with(command)
+    assert runner.submit_option_group.await_count == 2
+    runner.submit_option_group.assert_any_await(command, recover=False)
+    runner.submit_option_group.assert_any_await(command, recover=True)
 
 
 @pytest.mark.asyncio
