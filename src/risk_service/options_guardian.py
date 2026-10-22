@@ -93,6 +93,17 @@ class OptionGuardian:
         # reads that same independently checked cache within its original 5s
         # limit; its own SENDING marker must not trigger another collection.
         account = await self.account.snapshot(command.order_group.execution_target, refresh=expected_version is not None)
+        if expected_version is not None:
+            # A quote worker may have marked the previous cached Account stale
+            # while this native refresh was running. Reconcile fresh Orders
+            # facts after that refresh before checking PREPARED, rather than
+            # letting an obsolete health flag reject the current evidence.
+            state = details.session
+            observed = await self._orders().protection_snapshot(ProtectionOrdersQuery(
+                context=state.execution_target, protection_session_id=state.protection_session_id,
+                basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash))
+            details = await self.repository.record_inputs(observed, account,
+                owner=self.instance_id, epoch=state.guardian_epoch)
         orders = None
         if evidence is not None and evidence.request.replacement is not None:
             orders = await self._orders().protection_snapshot(details.replacement_receipt.request.query)

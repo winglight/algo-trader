@@ -36,11 +36,13 @@ def test_fixed_limit_handoff_keeps_source_expiry_and_writer_deadline_separate(dy
 @pytest.mark.asyncio
 @pytest.mark.parametrize('expected_version', [None, 1])
 async def test_entry_claim_refreshes_funds_but_native_authority_keeps_the_checked_cache(expected_version):
-    target = object()
-    details = SimpleNamespace(entry_authorization=None)
+    target = ExecutionTarget(broker='ALPACA', environment='PAPER', account_id='account', profile_id='profile', expected_generation=1)
+    details = SimpleNamespace(entry_authorization=None, spec=SimpleNamespace(basket_id='basket'), session=SimpleNamespace(
+        execution_target=target, protection_session_id='session', round_id='round', plan_hash='a'*64, guardian_epoch=1))
     account = SimpleNamespace(snapshot=AsyncMock(return_value=object()))
-    repository = SimpleNamespace(get=AsyncMock(return_value=details))
-    guardian = OptionGuardian(repository, account=account)
+    repository = SimpleNamespace(get=AsyncMock(return_value=details), record_inputs=AsyncMock(return_value=details))
+    orders = SimpleNamespace(protection_snapshot=AsyncMock(return_value=object()))
+    guardian = OptionGuardian(repository, account=account, orders=orders, instance_id='guardian')
     command = SimpleNamespace(order_group=SimpleNamespace(protection_session_id='session', execution_target=target))
     result = object()
     with patch('src.risk_service.options_entry.entry_authority', AsyncMock(return_value=result)) as authority:
@@ -48,6 +50,13 @@ async def test_entry_claim_refreshes_funds_but_native_authority_keeps_the_checke
         account.snapshot.assert_awaited_once_with(target, refresh=expected_version is not None)
         authority.assert_awaited_once_with(repository, command, account.snapshot.return_value,
             expected_version=expected_version, orders=None)
+        if expected_version is None:
+            repository.record_inputs.assert_not_awaited()
+            orders.protection_snapshot.assert_not_awaited()
+        else:
+            orders.protection_snapshot.assert_awaited_once()
+            repository.record_inputs.assert_awaited_once_with(orders.protection_snapshot.return_value,
+                account.snapshot.return_value, owner='guardian', epoch=1)
 
 
 @pytest.mark.asyncio
