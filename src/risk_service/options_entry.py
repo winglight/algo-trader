@@ -15,6 +15,25 @@ from .exposure_repository import AccountScope
 from .exposure_service import ExposureService
 
 
+def original_opening_ready(details, command):
+    state = details.session
+    if state.status == 'PREPARED':
+        return True
+    # Orders marks this exact attempt SENDING before Runner requests its
+    # final authority. Guardian may observe that transition first. Only that
+    # attempt's own temporary unresolved marker is allowed here; the fresh
+    # independent account, quote, claim and native send CAS still apply below.
+    orders = details.orders_evidence
+    own = command.order_group.order_group_id
+    return (state.status == 'RECOVERING' and orders is not None
+        and set(details.health_reasons) <= {'ORDER_STATE_UNRESOLVED', 'MARKET_EVALUATION_REQUIRED', 'EXIT_EXECUTION_REQUIRED'}
+        and orders.ownership.unresolved_order_refs == [own]
+        and orders.ownership.quality_reasons == ['ORDER_STATE_UNRESOLVED']
+        and not orders.opening_fills and not orders.lots
+        and len(orders.groups) == 1 and orders.groups[0].order_group.order_group_id == own
+        and orders.groups[0].order_group.status == 'SENDING')
+
+
 def check_permissions(spec, account):
     family = structure_family([leg.model_dump(mode="json") for leg in spec.legs])
     require(account is not None and account.capabilities.execution_target == spec.execution_target
@@ -78,7 +97,7 @@ async def entry_authority(repository, command, account, *, expected_version=None
                     and opening_remaining(details.spec, orders) == group.groups,
                     "REPLACEMENT_EVIDENCE_CHANGED", "Opening quantities changed after replacement assessment.")
         require(authority is not None and authority.command == command and details.reservation_id == group.reservation_id
-                and ((terms is None and state.status == "PREPARED" and not any(leg.signed_contracts for leg in state.actual_legs))
+                and ((terms is None and original_opening_ready(details, command) and not any(leg.signed_contracts for leg in state.actual_legs))
                      or (terms is not None and state.status in {"PREPARED", "ARMED"} and not details.residual_exit))
                 and details.active_close_intent_id is None and state.active_close_group_id is None,
                 "PROTECTION_NOT_READY", "Opening requires its prepared, unchanged and flat Guardian session.")
