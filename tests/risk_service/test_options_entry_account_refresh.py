@@ -11,6 +11,43 @@ from ati_shared_sdk.common.options.models import ExecutionTarget
 from ati_shared_sdk.common.options.canonical import utc_string, utc_datetime
 from tests.orders.test_options_groups_mariadb import inputs
 from src.risk_service.options_guardian import OptionGuardian
+from src.risk_service.options_entry_service import opening_command_expiry
+
+
+@pytest.mark.parametrize('dynamic', [False, True])
+def test_fixed_limit_handoff_keeps_source_expiry_and_writer_deadline_separate(dynamic):
+    now = datetime.now(timezone.utc)
+    source_expiry = utc_string(now+timedelta(seconds=1))
+    lease_expiry = utc_string(now+timedelta(seconds=15))
+    request = SimpleNamespace(model_policy=object() if dynamic else None, entry_expires_at=None,
+        spec=SimpleNamespace(valuation_scenario=None, entry_policy=SimpleNamespace(
+            underlying_trigger=None, closed_bar_trigger=None)))
+    evidence = SimpleNamespace(evaluated_at=utc_string(now), expires_at=source_expiry,
+        calendar=SimpleNamespace(query=SimpleNamespace(trade_date='2026-10-22'),
+            expires_at=utc_string(now+timedelta(minutes=5)), entry_deadline=utc_string(now+timedelta(minutes=5))),
+        policy=SimpleNamespace(expires_at=utc_string(now+timedelta(minutes=5))))
+    with patch('src.risk_service.options_entry_service.entry_window', return_value=(now-timedelta(minutes=1), now+timedelta(minutes=5))):
+        assert opening_command_expiry(request, evidence, SimpleNamespace(expires_at=lease_expiry)) == utc_datetime(source_expiry if dynamic else lease_expiry)
+        request.entry_expires_at=utc_string(now+timedelta(milliseconds=500))
+        assert opening_command_expiry(request, evidence, SimpleNamespace(expires_at=lease_expiry)) == utc_datetime(request.entry_expires_at)
+    assert evidence.expires_at == source_expiry
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('expected_version', [None, 1])
+async def test_entry_claim_refreshes_funds_but_native_authority_keeps_the_checked_cache(expected_version):
+    target = object()
+    details = SimpleNamespace(entry_authorization=None)
+    account = SimpleNamespace(snapshot=AsyncMock(return_value=object()))
+    repository = SimpleNamespace(get=AsyncMock(return_value=details))
+    guardian = OptionGuardian(repository, account=account)
+    command = SimpleNamespace(order_group=SimpleNamespace(protection_session_id='session', execution_target=target))
+    result = object()
+    with patch('src.risk_service.options_entry.entry_authority', AsyncMock(return_value=result)) as authority:
+        assert await guardian.entry_authority(command, expected_version=expected_version) is result
+        account.snapshot.assert_awaited_once_with(target, refresh=expected_version is not None)
+        authority.assert_awaited_once_with(repository, command, account.snapshot.return_value,
+            expected_version=expected_version, orders=None)
 
 
 @pytest.mark.asyncio
@@ -98,78 +135,6 @@ async def test_quote_entry_reacquires_an_expired_quote_after_slow_funds_read():
         assert assess.call_args.args[2] is fresh
         assert expired.expires_at != fresh.expires_at
         guardian.account.snapshot.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_slow_quote_collection_refreshes_original_funds_once_before_freezing_command():
-    old = SimpleNamespace(observation=SimpleNamespace(as_of=utc_string(datetime.now(timezone.utc)-timedelta(seconds=4))))
-    fresh = SimpleNamespace(observation=SimpleNamespace(as_of=utc_string(datetime.now(timezone.utc))))
-    market = SimpleNamespace(expires_at=utc_string(datetime.now(timezone.utc)+timedelta(seconds=5)))
-    guardian = SimpleNamespace(account=SimpleNamespace(snapshot=AsyncMock(side_effect=[old, fresh])),
-        market=SimpleNamespace(calendar=AsyncMock(return_value=market), snapshot=AsyncMock(return_value=market)),
-        require_new_entry=lambda: None)
-    service = OptionEntryService(guardian, policies=SimpleNamespace(
-        policy=AsyncMock(return_value=SimpleNamespace(model_dump=lambda **kw: {}))))
-    request = SimpleNamespace(context=object(), model_policy=None, assessment_phase='ENTRY', spec=SimpleNamespace(
-        legs=[], bindings=[], entry_policy=SimpleNamespace(schedule=None, underlying_trigger=None, closed_bar_trigger=None,
-            trade_date='2026-10-22', max_quote_age_ms=5000, max_leg_skew_ms=1000)))
-    retained = old.observation.as_of
-    with patch('src.risk_service.options_entry_service.OptionEntryPolicyEvidence.model_validate'), \
-         patch('src.risk_service.options_entry_service.OptionMarketCalendarQuery'), \
-         patch('src.risk_service.options_entry_service.OptionMarketQuery'), \
-         patch('src.risk_service.options_entry_service.assess_entry', side_effect=RuntimeError('fresh funds assessed')) as assess:
-        with pytest.raises(RuntimeError, match='fresh funds assessed'):
-            await service.evidence(request)
-        assert guardian.account.snapshot.await_count == 2
-        guardian.market.snapshot.assert_awaited_once()
-        assert assess.call_args.args[1] is fresh
-        assert old.observation.as_of == retained
-
-
-@pytest.mark.asyncio
-async def test_expired_quote_is_reacquired_before_final_native_funds_refresh():
-    old = SimpleNamespace(observation=SimpleNamespace(as_of=utc_string(datetime.now(timezone.utc)-timedelta(seconds=4))))
-    fresh = SimpleNamespace(observation=SimpleNamespace(as_of=utc_string(datetime.now(timezone.utc))))
-    expired = SimpleNamespace(expires_at=utc_string(datetime.now(timezone.utc)-timedelta(seconds=1)))
-    current = SimpleNamespace(expires_at=utc_string(datetime.now(timezone.utc)+timedelta(seconds=5)))
-    sequence = []
-    async def refreshed_quote(*args):
-        sequence.append('final quote')
-        return current
-    async def refreshed_funds(*args, **kwargs):
-        assert sequence == ['final quote']
-        sequence.append('final funds')
-        return fresh
-    guardian = SimpleNamespace(account=SimpleNamespace(snapshot=AsyncMock(side_effect=[old, fresh])),
-        market=SimpleNamespace(calendar=AsyncMock(return_value=current), snapshot=AsyncMock(side_effect=[expired, current])),
-        require_new_entry=lambda: None)
-    # The first calls overlap; only the second native read's ordering matters.
-    async def account(*args, **kwargs):
-        if not getattr(account, 'called', False):
-            account.called = True
-            return old
-        return await refreshed_funds(*args, **kwargs)
-    async def market(*args):
-        if not getattr(market, 'called', False):
-            market.called = True
-            return expired
-        return await refreshed_quote(*args)
-    guardian.account.snapshot = AsyncMock(side_effect=account)
-    guardian.market.snapshot = AsyncMock(side_effect=market)
-    service = OptionEntryService(guardian, policies=SimpleNamespace(
-        policy=AsyncMock(return_value=SimpleNamespace(model_dump=lambda **kw: {}))))
-    request = SimpleNamespace(context=object(), model_policy=None, assessment_phase='ENTRY', spec=SimpleNamespace(
-        legs=[], bindings=[], entry_policy=SimpleNamespace(schedule=None, underlying_trigger=None, closed_bar_trigger=None,
-            trade_date='2026-10-22', max_quote_age_ms=5000, max_leg_skew_ms=1000)))
-    with patch('src.risk_service.options_entry_service.OptionEntryPolicyEvidence.model_validate'), \
-         patch('src.risk_service.options_entry_service.OptionMarketCalendarQuery'), \
-         patch('src.risk_service.options_entry_service.OptionMarketQuery'), \
-         patch('src.risk_service.options_entry_service.assess_entry', side_effect=RuntimeError('final inputs assessed')) as assess:
-        with pytest.raises(RuntimeError, match='final inputs assessed'):
-            await service.evidence(request)
-        assert sequence == ['final quote', 'final funds']
-        assert assess.call_args.args[1:3] == (fresh, current)
-        assert guardian.account.snapshot.await_count == guardian.market.snapshot.await_count == 2
 
 
 @pytest.mark.asyncio

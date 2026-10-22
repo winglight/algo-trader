@@ -25,6 +25,29 @@ from .exposure_service import ExposureService
 from .options_entry_policies import OptionEntryPolicies
 
 
+def fixed_quote_entry(request):
+    spec = request.spec
+    scenario = getattr(spec, 'valuation_scenario', None)
+    return (request.model_policy is None and spec.entry_policy.underlying_trigger is None
+        and spec.entry_policy.closed_bar_trigger is None
+        and (scenario is None or scenario.algorithm == 'quote' and not scenario.opinion_enabled))
+
+
+def opening_command_expiry(request, evidence, lease):
+    # A fixed, confirmed LMT price can rest during this bounded writer lease.
+    # Source snapshots retain their original acquisition expiry. Risk checks
+    # fresh independent funds again when Orders claims this exact reservation.
+    limits = [utc_datetime(evidence.evaluated_at)+timedelta(seconds=30),
+        entry_window(request.spec, evidence.calendar.query.trade_date)[1],
+        utc_datetime(evidence.calendar.entry_deadline), utc_datetime(evidence.calendar.expires_at),
+        utc_datetime(evidence.policy.expires_at), utc_datetime(lease.expires_at)]
+    if not fixed_quote_entry(request):
+        limits.append(utc_datetime(evidence.expires_at))
+    if request.entry_expires_at:
+        limits.append(utc_datetime(request.entry_expires_at))
+    return min(limits)
+
+
 class OptionEntryService:
     def __init__(self, guardian, *, policies):
         self.guardian, self.policies = guardian, policies
@@ -116,7 +139,7 @@ class OptionEntryService:
                 # Finish any quote reacquisition before the final funds read;
                 # otherwise that slow quote can consume the renewed funds TTL.
                 market = await self.guardian.market.snapshot(query)
-            if (datetime.now(timezone.utc)-utc_datetime(account.observation.as_of)).total_seconds() > 2:
+            if not fixed_quote_entry(request) and (datetime.now(timezone.utc)-utc_datetime(account.observation.as_of)).total_seconds() > 2:
                 # Native quotes/qualification can finish after the concurrent
                 # funds read. Recollect funds once instead of freezing an
                 # opening with less than three seconds left for handoff.
@@ -201,9 +224,7 @@ class OptionEntryService:
         lease = await guardian._orders().claim_writer(identity, WriterLeaseClaim(context=target,
             guardian_instance_id=guardian.instance_id, command_id="prepare-" + str(uuid4())))
         metrics, account, market = evidence.metrics, evidence.account, evidence.market
-        expires = utc_string(min(utc_datetime(evidence.evaluated_at) + timedelta(seconds=30),
-            entry_window(spec, evidence.calendar.query.trade_date)[1], utc_datetime(evidence.expires_at), utc_datetime(evidence.calendar.entry_deadline),
-            utc_datetime(evidence.policy.expires_at), utc_datetime(lease.expires_at)))
+        expires = utc_string(opening_command_expiry(request, evidence, lease))
         group = dict(order_group_id=request.order_group_id, intent_id=request.intent_id, command_id=request.command_id,
             basket_id=spec.basket_id, round_id=request.round_id, plan_hash=content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
             execution_target=target.model_dump(mode="json"), action="OPEN", groups=spec.groups,

@@ -89,7 +89,10 @@ class OptionGuardian:
             from .options_model_entry import model_implementation_sha256
             require(evidence.model.implementation_sha256 == model_implementation_sha256(),
                 "MODEL_IMPLEMENTATION_CHANGED", "Recalculate the prepared price after model code changes.")
-        account = await self.account.snapshot(command.order_group.execution_target, refresh=False)
+        # Claim before SENDING uses new native funds. Runner's final authority
+        # reads that same independently checked cache within its original 5s
+        # limit; its own SENDING marker must not trigger another collection.
+        account = await self.account.snapshot(command.order_group.execution_target, refresh=expected_version is not None)
         orders = None
         if evidence is not None and evidence.request.replacement is not None:
             orders = await self._orders().protection_snapshot(details.replacement_receipt.request.query)
