@@ -211,6 +211,9 @@ class AccountAdmissionActivation:
                     if renewal:
                         if retained['policy'].get('paper_phase')!=policy.paper_phase:
                             self._flat_paper_phase_change(current,retained['policy'],policy,account)
+                        elif (retained['policy']['policy_id']==policy.policy_id
+                                and policy.revision>retained['policy']['revision']):
+                            self._flat_paper_revision(current,retained['policy'],policy,account)
                         else:
                             self._flat_paper_renewal(current, retained['policy'], policy, account, bound.clock())
                         claims = await bound._row(session, """SELECT COUNT(*) AS n FROM account_exposure_claims
@@ -270,6 +273,21 @@ class AccountAdmissionActivation:
             and not observation.positions and not observation.unresolved_positions and not observation.open_order_refs
             and stocks is not None and stocks.complete and not stocks.positions,
             'ADMISSION_POLICY_CONFLICT','A configured PAPER phase change needs independent flatness and the same account. Active claims are never replaced.')
+
+    @staticmethod
+    def _flat_paper_revision(current, old, policy, account):
+        """Apply a newer configured PAPER budget without inventing a new phase."""
+        observation=account.observation
+        stocks=observation.stock_inventory
+        require(observation.execution_target.environment==policy.account.environment=='PAPER'
+            and old['account']==policy.account.model_dump(mode='json')
+            and old['policy_id']==policy.policy_id and policy.revision>old['revision']
+            and old.get('paper_phase')==policy.paper_phase
+            and old.get('cash_estimator_certification')==policy.cash_estimator_certification
+            and decimal_value(policy.baseline_open_risk_cash)==Decimal(str(current['open_risk_cash']))==0
+            and not observation.positions and not observation.unresolved_positions and not observation.open_order_refs
+            and stocks is not None and stocks.complete and not stocks.positions,
+            'ADMISSION_POLICY_CONFLICT','A newer configured PAPER budget revision requires the same flat account and phase.')
 
     @staticmethod
     def _flat_paper_renewal(current, old, policy, account, now):
