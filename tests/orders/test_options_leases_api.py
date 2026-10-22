@@ -142,10 +142,12 @@ def test_application_wires_a_lazy_scoped_runner_client_only_for_explicit_orders_
         calls.append(options_service_token)
         return lambda: remote
     monkeypatch.setattr(application, "_build_broker_runner_client_factory", factory)
-    resources = OrdersServiceResources(options_service_tokens=TOKENS, option_writer_repository=SimpleNamespace())
+    resources = OrdersServiceResources(options_service_tokens=TOKENS, option_writer_repository=SimpleNamespace(),
+        option_group_repository=SimpleNamespace(sessions=None))
     app = application.create_app(OrdersServiceSettings(service_registry_enabled=False), resources)
     assert isinstance(app.state.option_writer_service.guard, RunnerOptionContextGuard)
     assert resources.option_context_guard.client is remote and calls == [TOKENS["orders"]]
+    assert app.state.option_group_service.risk._timeout == 30
     paths = app.openapi()["paths"]
     assert PREFIX.replace("session", "{session_id}") + "/claim" in paths
     blank = OrdersServiceResources(options_service_tokens={"risk": TOKENS["risk"]})
