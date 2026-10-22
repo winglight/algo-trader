@@ -59,6 +59,19 @@ async def terminal_groups(session, orders, account):
     return result
 
 
+async def release_close_allocations(session, allocations):
+    changed = False
+    for item in allocations:
+        if item["released"]:
+            require(effective_consumption(item) == item["consumed_contracts"],
+                    "EXECUTION_AFTER_ALLOCATION_RELEASE", "Consumed quantity changed after cancellation reconciliation.")
+        else:
+            await session.execute("""UPDATE option_close_allocation SET released=1,released_consumed_contracts=consumed_contracts
+                WHERE group_id=:id AND lot_id=:lot""", {"id": item["group_id"], "lot": item["lot_id"]})
+            changed = True
+    return changed
+
+
 class OptionTerminalService:
     def __init__(self, ownership, *, account):
         self.ownership, self.account = ownership, account
@@ -104,15 +117,12 @@ class OptionTerminalService:
                 consumed_contracts=int(item["consumed_contracts"])) for item in allocations]
             # Keep the quantity already consumed at release. A later correction
             # is still projected, but cannot silently reuse this replacement proof.
-            for item in allocations:
-                if item["released"]:
-                    require(effective_consumption(item) == item["consumed_contracts"],
-                            "EXECUTION_AFTER_ALLOCATION_RELEASE", "Consumed quantity changed after cancellation reconciliation.")
-                else:
-                    await session.execute("""UPDATE option_close_allocation SET released=1,released_consumed_contracts=consumed_contracts
-                        WHERE group_id=:id AND lot_id=:lot""", {"id": request.order_group_id, "lot": item["lot_id"]})
-            await project_ownership(session, query.context)
-            orders = await repository.snapshot(query.context, observed_runner_head=await repository._cursor(session, key), protection_query=query)
+            if await release_close_allocations(session, allocations):
+                await project_ownership(session, query.context)
+                orders = await repository.snapshot(query.context, observed_runner_head=await repository._cursor(session, key), protection_query=query)
+            # A replay with all allocations already released has changed no
+            # financial input under this same account lock. Reuse its verified
+            # locked snapshot instead of projecting the entire account again.
             now = (await row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
             # Projection and allocation reconciliation can outlive the account
             # evidence. Fail as a retryable domain error before constructing the
