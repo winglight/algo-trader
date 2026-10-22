@@ -101,11 +101,20 @@ class OptionEntryService:
                 model = await calculate_model_evidence(inputs, request, policy)
             market = model.inputs.market
         else:
-            # Calendar qualification warms immutable contract metadata before
-            # slow Account reconciliation; only the quote is collected after it.
-            account = await self.guardian.account.snapshot(target, refresh=True)
-            market = await self.guardian.market.snapshot(OptionMarketQuery(context=target, legs=spec.legs, bindings=spec.bindings,
-                purpose="ENTRY", max_age_ms=spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms))
+            # Qualification has finished. Independent native reads must overlap:
+            # serial collection was spending almost all of the funds' five-second
+            # validity before the exact opening command reached Orders.
+            query = OptionMarketQuery(context=target, legs=spec.legs, bindings=spec.bindings,
+                purpose="ENTRY", max_age_ms=spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms)
+            results = await asyncio.gather(self.guardian.account.snapshot(target, refresh=True),
+                self.guardian.market.snapshot(query), return_exceptions=True)
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
+            account, market = results
+            if utc_datetime(market.expires_at) <= datetime.now(timezone.utc):
+                # A slow funds read cannot renew an old quote's source clock.
+                market = await self.guardian.market.snapshot(query)
         underlying = None
         if spec.entry_policy.underlying_trigger is not None or spec.entry_policy.closed_bar_trigger is not None:
             from ati_shared_sdk.common.options.underlying_market import UnderlyingScope

@@ -29,8 +29,74 @@ async def test_first_review_collects_account_instead_of_requiring_warm_cache():
             pytest.raises(RuntimeError, match='current account requested'):
         await service.evidence(request)
     guardian.market.calendar.assert_awaited_once()
-    guardian.market.snapshot.assert_not_awaited()
+    guardian.market.snapshot.assert_awaited_once()
     account.snapshot.assert_awaited_once_with(target, refresh=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('market_fails', [False, True])
+async def test_quote_entry_overlaps_native_account_and_market_and_joins_failures(market_fails):
+    refreshing, quoting = asyncio.Event(), asyncio.Event()
+    finished = []
+    account_result = object()
+    quote_result = SimpleNamespace(expires_at=utc_string(datetime.now(timezone.utc)+timedelta(minutes=1)))
+    async def refresh(*args, **kwargs):
+        refreshing.set()
+        await quoting.wait()
+        finished.append('account')
+        return account_result
+    async def quote(*args):
+        quoting.set()
+        await refreshing.wait()
+        if market_fails:
+            raise RuntimeError('native quote failed')
+        return quote_result
+    calendar = SimpleNamespace(expires_at=utc_string(datetime.now(timezone.utc)+timedelta(minutes=1)))
+    guardian = SimpleNamespace(account=SimpleNamespace(snapshot=AsyncMock(side_effect=refresh)),
+        market=SimpleNamespace(calendar=AsyncMock(return_value=calendar), snapshot=AsyncMock(side_effect=quote)),
+        require_new_entry=lambda: None)
+    service = OptionEntryService(guardian, policies=SimpleNamespace(
+        policy=AsyncMock(return_value=SimpleNamespace(model_dump=lambda **kw: {}))))
+    request = SimpleNamespace(context=object(), model_policy=None, assessment_phase='ENTRY', spec=SimpleNamespace(
+        legs=[], bindings=[], entry_policy=SimpleNamespace(schedule=None, underlying_trigger=None, closed_bar_trigger=None,
+            trade_date='2026-10-22', max_quote_age_ms=5000, max_leg_skew_ms=1000)))
+    with patch('src.risk_service.options_entry_service.OptionEntryPolicyEvidence.model_validate'), \
+         patch('src.risk_service.options_entry_service.OptionMarketCalendarQuery'), \
+         patch('src.risk_service.options_entry_service.OptionMarketQuery'), \
+         patch('src.risk_service.options_entry_service.assess_entry', side_effect=RuntimeError('assessment reached')) as assess:
+        async with asyncio.timeout(2):
+            with pytest.raises(RuntimeError, match='native quote failed' if market_fails else 'assessment reached'):
+                await service.evidence(request)
+        assert finished == ['account']
+        if market_fails:
+            assess.assert_not_called()
+        else:
+            assert assess.call_args.args[1:3] == (account_result, quote_result)
+
+
+@pytest.mark.asyncio
+async def test_quote_entry_reacquires_an_expired_quote_after_slow_funds_read():
+    expired = SimpleNamespace(expires_at=utc_string(datetime.now(timezone.utc)-timedelta(seconds=1)))
+    fresh = SimpleNamespace(expires_at=utc_string(datetime.now(timezone.utc)+timedelta(minutes=1)))
+    calendar = SimpleNamespace(expires_at=fresh.expires_at)
+    guardian = SimpleNamespace(account=SimpleNamespace(snapshot=AsyncMock(return_value=object())),
+        market=SimpleNamespace(calendar=AsyncMock(return_value=calendar), snapshot=AsyncMock(side_effect=[expired, fresh])),
+        require_new_entry=lambda: None)
+    service = OptionEntryService(guardian, policies=SimpleNamespace(
+        policy=AsyncMock(return_value=SimpleNamespace(model_dump=lambda **kw: {}))))
+    request = SimpleNamespace(context=object(), model_policy=None, assessment_phase='ENTRY', spec=SimpleNamespace(
+        legs=[], bindings=[], entry_policy=SimpleNamespace(schedule=None, underlying_trigger=None, closed_bar_trigger=None,
+            trade_date='2026-10-22', max_quote_age_ms=5000, max_leg_skew_ms=1000)))
+    with patch('src.risk_service.options_entry_service.OptionEntryPolicyEvidence.model_validate'), \
+         patch('src.risk_service.options_entry_service.OptionMarketCalendarQuery'), \
+         patch('src.risk_service.options_entry_service.OptionMarketQuery'), \
+         patch('src.risk_service.options_entry_service.assess_entry', side_effect=RuntimeError('fresh assessment')) as assess:
+        with pytest.raises(RuntimeError, match='fresh assessment'):
+            await service.evidence(request)
+        assert guardian.market.snapshot.await_count == 2
+        assert assess.call_args.args[2] is fresh
+        assert expired.expires_at != fresh.expires_at
+        guardian.account.snapshot.assert_awaited_once()
 
 
 @pytest.mark.asyncio
