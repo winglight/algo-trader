@@ -21,7 +21,7 @@ async def test_expired_unsent_entry_cancels_then_finalizes_flat_terminal_group()
         ownership=NS(as_of=utc_string(now))), active_close_intent_id=None, close_reason=None,
         entry_authorization=NS(command=NS(expires_at=utc_string(now-timedelta(seconds=1)))),
         spec=NS(entry_policy=NS(schedule=None,trade_date=ny_date(now),valid_from=utc_string(now-timedelta(hours=1)),
-            entry_deadline=utc_string(now+timedelta(hours=1)))), residual_exit=False)
+            entry_deadline=utc_string(now+timedelta(hours=1)))), residual_exit=False, close_authorization=None)
     repository = NS(active=AsyncMock(return_value=[current]))
     orders = NS(cancel_group=AsyncMock())
     guardian = OptionGuardian(repository, orders=orders, instance_id='guardian')

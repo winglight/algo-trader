@@ -359,6 +359,13 @@ class OptionGuardian:
             current = await self.observe(details, refresh_account=refresh_account) if observe else details
             if current.orders_evidence is None:
                 return await self.evaluate(current, observation_only=observation_only)
+            authority = current.close_authorization
+            if (authority is not None and utc_datetime(authority.command.expires_at) <= datetime.now(timezone.utc)
+                    and all(item.order_group.order_group_id != authority.command.order_group.order_group_id
+                        for item in current.orders_evidence.groups)):
+                proof = await self._orders().prove_unaccepted_close(authority.command)
+                current = await self.repository.retire_unaccepted_close(proof, owner=self.instance_id,
+                    epoch=current.session.guardian_epoch)
             expired_closes = [item for item in current.orders_evidence.groups
                 if item.order_group.action != 'OPEN' and item.order_group.status == 'PENDING'
                 and current.close_authorization is not None
