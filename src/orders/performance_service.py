@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any
 
@@ -59,6 +60,16 @@ class CurrentPerformanceAccountScope:
     profile_revision: int = 0
 
 
+@dataclass(frozen=True)
+class PerformanceExecutionSnapshot:
+    """One detached SELECT result shared by scope proof and ledger replay."""
+
+    as_of: datetime
+    rows: tuple[Mapping[str, Any], ...] = field(repr=False)
+    manifest_before: dict[str, str] | None = field(default=None, repr=False)
+    manifest_after: dict[str, str] | None = field(default=None, repr=False)
+
+
 class PerformanceService:
     def __init__(self, repository: Any) -> None:
         self.repository = repository
@@ -93,26 +104,14 @@ class PerformanceService:
             raise PerformanceScopeError("ACCOUNT_SCOPE_CHANGED", "LEDGER_SCOPE_CHANGED")
         return ledger
 
-    async def ledger(
-        self,
-        *,
-        as_of: datetime | None = None,
-        matched_reporting: bool = False,
-        adapter_id: str | None = None,
-        account: str | None = None,
-    ) -> PerformanceLedger:
-        # New fills are tagged at capture. Query only that accounting cohort;
-        # no old-order synthesis, historical repair, or migration is performed.
-        provider = getattr(self.repository, "performance_adapter_provider", None)
-        if adapter_id is None and provider is not None:
-            try:
-                adapter_id = await asyncio.wait_for(provider(), timeout=MANIFEST_TIMEOUT_SECONDS)
-            except Exception as exc:
-                raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE") from exc
+    async def execution_snapshot(
+        self, *, as_of: datetime | None = None, matched_reporting: bool = False,
+    ) -> PerformanceExecutionSnapshot:
+        """Capture all canonical fills once, including late commits with old fill times."""
         manifest_before = await self._reporting_manifest() if matched_reporting else None
         cutoff = as_of or datetime.now(timezone.utc)
         sql = (
-            "SELECT o.*, f.adapter_execution_id, f.fill_time, "
+            "SELECT o.*, f.order_id AS fill_order_id, f.adapter_execution_id, f.fill_time, "
             "COALESCE(f.adapter_id, o.adapter_id) AS fill_adapter_id, f.quantity AS execution_quantity, "
             "f.price AS execution_price, f.commission AS execution_commission, "
             "f.realized_pnl AS execution_reported_pnl, f.currency AS execution_currency, "
@@ -122,7 +121,7 @@ class PerformanceService:
             "WHERE f.fill_time <= ? AND JSON_UNQUOTE(JSON_EXTRACT(f.adapter_metadata, "
             "'$.extensions.accounting.performanceVersion')) = ?"
         )
-        rows = await self.repository.fetch_all(sql, (cutoff, VERSION))
+        rows = deepcopy(await self.repository.fetch_all(sql, (cutoff, VERSION)))
         rows = [
             r
             for r in rows
@@ -131,6 +130,31 @@ class PerformanceService:
             .get("performanceVersion")
             == VERSION
         ]
+        manifest_after = await self._reporting_manifest() if matched_reporting else None
+        return PerformanceExecutionSnapshot(cutoff, tuple(rows), manifest_before, manifest_after)
+
+    async def ledger(
+        self,
+        *,
+        as_of: datetime | None = None,
+        matched_reporting: bool = False,
+        adapter_id: str | None = None,
+        account: str | None = None,
+        _source: PerformanceExecutionSnapshot | None = None,
+    ) -> PerformanceLedger:
+        # New fills are tagged at capture. Query only that accounting cohort;
+        # no old-order synthesis, historical repair, or migration is performed.
+        provider = getattr(self.repository, "performance_adapter_provider", None)
+        if adapter_id is None and provider is not None:
+            try:
+                adapter_id = await asyncio.wait_for(provider(), timeout=MANIFEST_TIMEOUT_SECONDS)
+            except Exception as exc:
+                raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE") from exc
+        source = _source or await self.execution_snapshot(
+            as_of=as_of, matched_reporting=matched_reporting,
+        )
+        manifest_before = source.manifest_before
+        rows = source.rows
         rows = [
             {
                 **r,
@@ -182,11 +206,12 @@ class PerformanceService:
             )
         ledger = PerformanceLedger(facts)
         ledger.account_scope = {"adapterId": scope[0], "accountId": scope[1]}
-        manifest_after = await self._reporting_manifest() if matched_reporting else None
+        manifest_after = source.manifest_after
         # Read fresh on both sides of the source query. A profile switch, missing
         # manifest, or mixed adapter scope must never relax strict accounting.
         if (
-            manifest_before is not None
+            matched_reporting
+            and manifest_before is not None
             and manifest_before == manifest_after
             and manifest_before["environment"] == "PAPER"
             and scope[0]
@@ -199,6 +224,7 @@ class PerformanceService:
 
     async def order_account_scopes(
         self, *, adapter_id: str, order_ids: set[str],
+        _source: PerformanceExecutionSnapshot | None = None,
     ) -> dict[str, set[str]]:
         """Resolve missing order accounts from their own canonical executions.
 
@@ -209,21 +235,24 @@ class PerformanceService:
         """
         if not order_ids:
             return {}
-        ids = tuple(sorted(order_ids))
-        placeholders = ",".join("?" for _ in ids)
-        rows = await self.repository.fetch_all(
-            "SELECT f.order_id, o.account, "
-            "COALESCE(f.adapter_id, o.adapter_id) AS fill_adapter_id, "
-            "f.adapter_metadata AS fill_metadata "
-            "FROM order_fills f LEFT JOIN orders o ON o.id = f.order_id "
-            f"WHERE f.order_id IN ({placeholders}) AND f.fill_time <= ? "
-            "AND JSON_UNQUOTE(JSON_EXTRACT(f.adapter_metadata, "
-            "'$.extensions.accounting.performanceVersion')) = ?",
-            (*ids, datetime.now(timezone.utc), VERSION),
-        )
+        if _source is not None:
+            rows = _source.rows
+        else:
+            ids = tuple(sorted(order_ids))
+            placeholders = ",".join("?" for _ in ids)
+            rows = await self.repository.fetch_all(
+                "SELECT f.order_id, o.account, "
+                "COALESCE(f.adapter_id, o.adapter_id) AS fill_adapter_id, "
+                "f.adapter_metadata AS fill_metadata "
+                "FROM order_fills f LEFT JOIN orders o ON o.id = f.order_id "
+                f"WHERE f.order_id IN ({placeholders}) AND f.fill_time <= ? "
+                "AND JSON_UNQUOTE(JSON_EXTRACT(f.adapter_metadata, "
+                "'$.extensions.accounting.performanceVersion')) = ?",
+                (*ids, datetime.now(timezone.utc), VERSION),
+            )
         scopes: dict[str, set[str]] = {}
         for row in rows:
-            order_id = str(row.get("order_id"))
+            order_id = str(row.get("fill_order_id", row.get("order_id", row.get("id"))))
             if order_id not in order_ids or str(row.get("fill_adapter_id") or "") != adapter_id:
                 continue
             metadata = decoded(row.get("fill_metadata"), {})

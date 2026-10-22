@@ -157,10 +157,16 @@ def test_adapter_groups_and_child_scope_are_explicit(monkeypatch):
 
     class Service:
         def __init__(self, repo):
-            pass
+            self.repo = repo
+
+        async def execution_snapshot(self, **kwargs):
+            return SimpleNamespace(rows=await self.repo.fetch_all("source", (2,)))
+
+        async def order_account_scopes(self, **kwargs):
+            return {"12": {"TEST"}}
 
         async def ledger(self, **kwargs):
-            calls.append(kwargs)
+            calls.append({k: v for k, v in kwargs.items() if k != "_source"})
             return SimpleNamespace(
                 account_scope={"accountId": "TEST"}, snapshot=lambda: s
             )
@@ -200,8 +206,8 @@ def test_scope_failure_keeps_order_visible_without_false_pnl(monkeypatch):
         def __init__(self, repo):
             pass
 
-        async def ledger(self, **kwargs):
-            raise ValueError("ambiguous scope")
+        async def execution_snapshot(self, **kwargs):
+            raise ValueError("canonical source unavailable")
 
     monkeypatch.setattr("src.orders.order_performance.PerformanceService", Service)
     p = {"id": 2, "pnl": 813}
