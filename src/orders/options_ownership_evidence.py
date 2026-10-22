@@ -39,8 +39,10 @@ class OptionOwnershipRepository:
     async def _bounds(session, key):
         # Read all evidence or explicitly fail. No truncated snapshot can claim
         # completeness. Historical evidence also has a bounded work budget.
-        for table in ("option_order_group", "option_execution_identity", "option_owned_lot", "option_broker_order_link", "option_lifecycle_allocation"):
-            count = await row(session, f"SELECT COUNT(*) AS n FROM {table} WHERE account_key=:key", {"key": key})
+        tables = ("option_order_group", "option_execution_identity", "option_owned_lot", "option_broker_order_link", "option_lifecycle_allocation")
+        counts = await rows(session, ' UNION ALL '.join(
+            f'SELECT COUNT(*) AS n FROM {table} WHERE account_key=:key' for table in tables), {'key': key})
+        for count in counts:
             require(count["n"] <= MAX_EVIDENCE_ROWS, "OWNERSHIP_EVIDENCE_LIMIT", "Account ownership requires a larger snapshot workflow.")
 
     @staticmethod
@@ -196,6 +198,10 @@ class OptionOwnershipRepository:
             query = ProtectionOrdersQuery.model_validate(protection_query.model_dump(mode="json"))
             require(query.context == target, "EXECUTION_TARGET_CHANGED", "Protection query differs from observed context.")
             selected = []
+            reprices = {}
+            for reprice in await rows(session, """SELECT group_id,request_payload FROM option_reprice_request
+                    WHERE account_key=:key AND phase='PENDING'""", {'key': key}):
+                reprices.setdefault(reprice['group_id'], reprice)
             for state in states:
                 group = groups[state["group_id"]]
                 if group.protection_session_id != query.protection_session_id and group.round_id != query.round_id:
@@ -203,8 +209,7 @@ class OptionOwnershipRepository:
                 require((group.basket_id, group.round_id, group.plan_hash, group.protection_session_id) ==
                         (query.basket_id, query.round_id, query.plan_hash, query.protection_session_id),
                         "PROTECTION_SCOPE_CONFLICT", "Protection session differs from the retained Orders plan.")
-                reprice = await row(session, "SELECT request_payload FROM option_reprice_request WHERE account_key=:key AND group_id=:id AND phase='PENDING'",
-                    {"key": key, "id": state["group_id"]})
+                reprice = reprices.get(state['group_id'])
                 selected.append(dict(order_group={**group.model_dump(mode="json"), "status": state["status"]},
                     resource_version=state["resource_version"], active_close=state["active_close_key"] is not None,
                     progress_reasons=payload(state["progress_reasons"]) or [],

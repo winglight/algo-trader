@@ -466,7 +466,6 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 delivered_receipts, downloads, research_consents, research_batches = [], [], [], []
                                 if os.environ.get('ATI_OPTIONS_CLOUD_LOCAL_PEER_TEST', '').lower() == 'true':
                                     from tests.options_cloud_peer_fixture import CloudFlowPeer
-                                    from ati_shared_sdk.common.options.exchange import SelectionDelivery
                                     cloud_peer = await CloudFlowPeer.start(bundle_wire, subject)
                                     delivery = SelectionDelivery.model_validate(cloud_peer.delivery)
                                 async def paired_exchange(request):
@@ -529,7 +528,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 await local.run_once()
                                 assert downloads == [bundle_wire["bundle_id"]]
                                 received_import = await local_http.post("/options-api/v1/imports", headers={"Idempotency-Key": "receive-import"},
-                                    json={"envelope": delivery.model_dump(mode="json")})
+                                    json={"delivery": delivery.model_dump(mode="json")})
                                 assert received_import.status_code == 202 and received_import.json()["status_url"] == import_path
                                 current_context = (await local_http.get("/options-api/v1/execution-context")).json()
                                 assert current_context["execution_target"] == target.model_dump(mode="json")
@@ -667,7 +666,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 async with sessions() as session:
                                     proof=(await session.execute('SELECT source_envelope,source_envelope_hash FROM option_local_template WHERE subject=:subject AND template_id=:id',dict(subject=subject,id=package.template_id))).mappings().one()
                                     from src.options_service.repository import checked as checked_template_proof
-                                    assert checked_template_proof(proof['source_envelope'],proof['source_envelope_hash'])==template_body['envelope']
+                                assert checked_template_proof(proof['source_envelope'],proof['source_envelope_hash'])==template_body['delivery']
                                 if os.getenv('ATI_OPTIONS_TEMPLATE_INSTALL_FLOW_ONLY') == 'true':
                                     assert not market.native.submitted
                                     print('M4_TEMPLATE original signed install: bounded first page, remaining version, zero native submissions')
