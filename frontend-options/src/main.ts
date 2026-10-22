@@ -1,3 +1,5 @@
+import {optionLegIcons,summaryLegs} from './option-leg-icons';
+import './option-leg-icons.css';
 import {notificationsPage,bindNotifications} from './notifications-page';
 import {dte} from './contract-labels';
 import {workspaceSpec,workspaceName} from './workspace-model';
@@ -60,7 +62,7 @@ function skeleton(){root.innerHTML=`<div class="layout"><aside class="sidebar"><
 function filters(){return listFilters(section);}
 function list(page:Page){contentRevision=page.projection_revision;const path=section==='inbox'?'imports':section==='orders'?'rounds':section, idField=section==='inbox'?'import_id':section==='baskets'?'basket_id':'round_id';
   document.querySelector('#content')!.innerHTML=section==='notifications'?notificationsPage(page,esc):section==='accounts'?accountPage(page,esc):section==='templates'?filters()+installedTemplates(page,esc):section==='settings'?settingsPage(page,esc):section==='performance'?performancePage(page,esc):section==='health'?healthPage(page,esc):section==='audit'?filters()+auditList(page,esc):section==='calendar'?filters()+calendarList(page,esc):section==='baskets'?basketLibrary(page,esc,badge,new URLSearchParams(location.search))+`<footer>${page.next_cursor?'<button id="next">下一页组合</button>':''}</footer>`:section==='inbox'?receivedCards(page.items,esc)+`<footer>${page.next_cursor?'<button id="next">下一页</button>':''}</footer>`:filters()+(!page.items.length?`<div class="empty"><h2>暂无${labels[section]}</h2><p>${section==='inbox'?'从 Studio 交付方案后，在这里复核并接受。':'接受方案并创建本地交易计划后，记录会显示在这里。'}</p></div>`:
-    `<div class="table-wrap"><table><thead><tr><th>对象</th><th>账户 / 环境</th><th>状态</th><th>版本 / 轮次</th>${section==='orders'?'<th>最近归属张数</th>':''}<th>创建时间</th><th></th></tr></thead><tbody>${page.items.map(item=>`<tr><td><strong>${esc(item.underlying ?? labels[section])}</strong><div class="mono">${esc(item[idField])}</div></td><td>${section==='inbox'&&!item.execution_target?'尚未绑定 · '+esc(item.environment):target(item.execution_target)}</td><td>${stateBadge(item)}</td><td>${esc(item.plan_version ?? item.resource_version)}${item.round_no?' / '+esc(item.round_no):''}</td>${section==='orders'?`<td>${array(object(item.protection).actual_legs).length?array(object(item.protection).actual_legs).map(value=>esc(object(value).signed_contracts)).join(' / '):'待观察'}</td>`:''}<td>${esc(item.created_at)}</td><td><button data-detail="${esc(item[idField])}" data-path="${path}">查看</button></td></tr>`).join('')}</tbody></table></div>`)+
+    `<div class="table-wrap"><table><thead><tr><th>对象</th><th>账户 / 环境</th><th>状态</th><th>版本 / 轮次</th>${section==='orders'?'<th>最近归属张数</th>':''}<th>创建时间</th><th></th></tr></thead><tbody>${page.items.map(item=>`<tr><td><strong>${esc(item.underlying ?? labels[section])}</strong>${optionLegIcons(summaryLegs(item))}<div class="mono">${esc(item[idField])}</div></td><td>${section==='inbox'&&!item.execution_target?'尚未绑定 · '+esc(item.environment):target(item.execution_target)}</td><td>${stateBadge(item)}</td><td>${esc(item.plan_version ?? item.resource_version)}${item.round_no?' / '+esc(item.round_no):''}</td>${section==='orders'?`<td>${array(object(item.protection).actual_legs).length?array(object(item.protection).actual_legs).map(value=>esc(object(value).signed_contracts)).join(' / '):'待观察'}</td>`:''}<td>${esc(item.created_at)}</td><td><button data-detail="${esc(item[idField])}" data-path="${path}">查看</button></td></tr>`).join('')}</tbody></table></div>`)+
     `<footer><span>更新于 ${esc(page.as_of)}</span>${page.next_cursor?`<button id="next">下一页</button>`:''}</footer>`;
   if(section==='accounts'||section==='settings'){
     document.querySelector('#content')!.insertAdjacentHTML('afterbegin',accountLimitsPanel());
@@ -118,24 +120,24 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
       const structures:Record<string,string>={LONG_CALL:'买入看涨',LONG_PUT:'买入看跌',CALL_DEBIT_VERTICAL:'看涨借记价差',PUT_DEBIT_VERTICAL:'看跌借记价差',CALL_CREDIT_VERTICAL:'看涨贷记价差',PUT_CREDIT_VERTICAL:'看跌贷记价差',STRADDLE:'跨式',STRANGLE:'宽跨式',BUTTERFLY:'蝶式',IRON_CONDOR:'铁鹰式',IRON_BUTTERFLY:'铁蝶式'};
       document.querySelector('h1')!.textContent=workspaceName(item);
       document.querySelector('.pagehead p')!.textContent=confirmed && !unconfirmed?'已确认价格计划。开始本轮前，由服务端重新检查入场条件。':descriptions.baskets;
-      if(spec.legs)workspaceHeader=`<header class="workspace-pagehead"><div><small>OPTIONS / WORKSPACE</small><h1>${esc(document.querySelector('h1')!.textContent)}</h1><div class="workspace-caption">${esc(selection.underlying)} · ${esc(structures[text(selection.structure)] ?? selection.structure)} · ${esc(item.basket_id)}</div></div><button id="close-detail">返回组合库</button></header>`;
+      if(spec.legs)workspaceHeader=`<header class="workspace-pagehead"><div><small>OPTIONS / WORKSPACE</small><h1>${esc(document.querySelector('h1')!.textContent)}${optionLegIcons(spec.legs)}</h1><div class="workspace-caption">${esc(selection.underlying)} · ${esc(structures[text(selection.structure)] ?? selection.structure)} · ${esc(item.basket_id)}</div></div><button id="close-detail">返回组合库</button></header>`;
       body=`${spec.legs?'':`<div class="workspace-title"><div><div class="workspace-caption">${esc(structures[text(selection.structure)] ?? selection.structure)} · ${target(item.execution_target)}</div></div>${badge(running?'RUNNING':unconfirmed?'待确认新版本':confirmed?'已确认计划':item.status)}</div>`}
         ${spec.legs?'':`<div class="summary-grid"><div><dt>计划状态</dt><strong>${running?'运行中':unconfirmed?'下一版待确认':'草案'}</strong><small>确认后冻结本版参数</small></div><div><dt>计划版本</dt><strong>${esc(spec.plan_version ?? plan.version)}</strong><small>${confirmed?'当前确认 v'+esc(plan.version):'尚未确认'}</small></div><div><dt>本地交易组数</dt><strong>${esc(spec.groups)}</strong><small>${target(item.execution_target)}</small></div></div>`}
         `+planActions(item,esc);
     }else{const preparation=object(item.preparation),protection=object(item.protection ?? preparation.protection),session=object(protection.session);
       liveRound=item;
-      body=`<div id="round-live-summary"><h2>交易轮次</h2>${target(object(item.entry_request).context)}${stateBadge(item)}<dl>${fact('轮次 ID',item.round_id)}${fact('轮次',item.round_no)}${fact('保护状态',session.status)}${fact('有效止损',session.effective_stop_value)}${fact('关闭订单组',session.active_close_group_id)}${fact('资源版本',item.resource_version)}</dl>${reasons(item.reasons)}${reasons(protection.health_reasons)}</div>`;
+      body=`<div id="round-live-summary"><h2>交易轮次${optionLegIcons(object(object(item.entry_request).spec).legs)}</h2>${target(object(item.entry_request).context)}${stateBadge(item)}<dl>${fact('轮次 ID',item.round_id)}${fact('轮次',item.round_no)}${fact('保护状态',session.status)}${fact('有效止损',session.effective_stop_value)}${fact('关闭订单组',session.active_close_group_id)}${fact('资源版本',item.resource_version)}</dl>${reasons(item.reasons)}${reasons(protection.health_reasons)}</div>`;
       const requestSpec=object(object(item.entry_request).spec);
       body+=`<div id="round-live-positions">${array(session.actual_legs).length?`<h3>实际持仓</h3>${legs(array(session.actual_legs).map(value=>{const actual=object(value),frozen=array(requestSpec.legs).map(object).find(leg=>leg.leg_id===actual.leg_id);return {...actual,contract:frozen?.contract};}))}`:''}</div>`;
-      body+=`<h3>本轮冻结计划</h3><dl>${fact('计划版本',requestSpec.plan_version)}${fact('组数',requestSpec.groups)}${fact('入场截止',object(requestSpec.entry_policy).entry_deadline)}</dl>`;
+      body+=`<h3>本轮冻结计划${optionLegIcons(requestSpec.legs)}</h3><dl>${fact('计划版本',requestSpec.plan_version)}${fact('组数',requestSpec.groups)}${fact('入场截止',object(requestSpec.entry_policy).entry_deadline)}</dl>`;
       if(section==='orders'){
         const quantities=array(session.actual_legs).map(value=>esc(object(value).signed_contracts));
         body=`<div class="workspace-title"><div>${target(object(item.entry_request).context)}</div>${stateBadge(item)}</div>
-          <div class="summary-grid"><div><dt>轮次</dt><strong>${esc(item.round_no)}</strong><small>按冻结计划 v${esc(requestSpec.plan_version)} 查询</small></div><div><dt>最近保护观察张数</dt><strong>${quantities.length?quantities.join(' / '):'待观察'}</strong><small>当前精确数量见实际归属持仓标签</small></div><div><dt>有效止损值</dt><strong>${esc(session.effective_stop_value)}</strong><small>保护状态 ${esc(session.status)}</small></div></div>
+          <div class="summary-grid"><div><dt>轮次</dt><strong>${esc(item.round_no)}${optionLegIcons(requestSpec.legs)}</strong><small>按冻结计划 v${esc(requestSpec.plan_version)} 查询</small></div><div><dt>最近保护观察张数</dt><strong>${quantities.length?quantities.join(' / '):'待观察'}</strong><small>当前精确数量见实际归属持仓标签</small></div><div><dt>有效止损值</dt><strong>${esc(session.effective_stop_value)}</strong><small>保护状态 ${esc(session.status)}</small></div></div>
           <details class="technical-details"><summary>轮次与计划信息</summary><dl>${fact('轮次 ID',item.round_id)}${fact('资源版本',item.resource_version)}${fact('冻结计划组数',requestSpec.groups)}${fact('入场截止',object(requestSpec.entry_policy).entry_deadline)}</dl></details>`;
       }
-      if(typeof item.basket_id==='string' && item.basket_id)body+=`<p><a class="button" data-nav href="/options/baskets/${encodeURIComponent(item.basket_id)}?intent=archive">原组合归档（只读） →</a></p>`;
-      body+=protectionObservation(item,esc)+executionPanel();
+      if(typeof item.basket_id==='string' && item.basket_id)body+=`<p><a class="button" data-nav href="/options/baskets/${encodeURIComponent(item.basket_id)}?intent=archive">原组合归档（只读）${optionLegIcons(requestSpec.legs,{compact:true,focusable:false})} →</a></p>`;
+      body+=protectionObservation(item,esc)+executionPanel(requestSpec.legs);
       if(section!=='orders')body+=roundActions();
     }
     panel.className=path==='imports'?'panel':'detail-workspace';
@@ -147,7 +149,7 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
     panel.dataset.version=String(item.resource_version ?? 0);
     panel.dataset.guideState=String(item.state??item.status??'UNKNOWN');panel.dataset.guideKind=path;panel.dataset.guideConfirmed=String(!!object(item.plan).spec);
     if(path==='baskets' && newDetail)window.scrollTo({top:0,behavior:'instant'});
-    if(workspaceHeader)document.querySelector('.breadcrumb b')!.textContent=document.querySelector('h1')!.textContent;
+    if(workspaceHeader)document.querySelector('.breadcrumb b')!.innerHTML=esc(workspaceName(item))+optionLegIcons(workspaceSpec(item).legs,{compact:true});
     if(path==='imports')bindImportCharts(item,detailSignal,esc);
     if(path==='imports')void loadCloudReference(item,detailSignal,esc);
     if(path==='imports')bindImportActions(item,detailSignal,esc,()=>details(id,path),error=>notice(error instanceof Error?error.message:'操作未完成',true));
@@ -218,7 +220,7 @@ async function load(preserveSelection=false){const previous=preserveSelection?se
         if(event.event_type==='round.state' && liveRound && panel && panel.dataset.object===update.round_id && section==='rounds'){
           liveRound={...liveRound,...update};const state=object(update.protection),spec=object(object(liveRound.entry_request).spec);
           const summary=panel.querySelector('#round-live-summary');
-          if(summary)summary.innerHTML=`<h2>交易轮次</h2>${target(object(liveRound.entry_request).context)}${stateBadge(liveRound)}<dl>${fact('轮次 ID',liveRound.round_id)}${fact('轮次',liveRound.round_no)}${fact('保护状态',state.status)}${fact('有效止损',state.effective_stop_value)}${fact('关闭订单组',state.active_close_group_id)}${fact('资源版本',update.resource_version)}</dl>${reasons(update.reasons)}${reasons(object(update.protection_observation).health_reasons)}`;
+          if(summary)summary.innerHTML=`<h2>交易轮次${optionLegIcons(spec.legs)}</h2>${target(object(liveRound.entry_request).context)}${stateBadge(liveRound)}<dl>${fact('轮次 ID',liveRound.round_id)}${fact('轮次',liveRound.round_no)}${fact('保护状态',state.status)}${fact('有效止损',state.effective_stop_value)}${fact('关闭订单组',state.active_close_group_id)}${fact('资源版本',update.resource_version)}</dl>${reasons(update.reasons)}${reasons(object(update.protection_observation).health_reasons)}`;
           const positions=panel.querySelector('#round-live-positions');
           if(positions)positions.innerHTML=`<h3>实际持仓</h3>${legs(array(state.actual_legs).map(value=>{const actual=object(value),frozen=array(spec.legs).map(object).find(leg=>leg.leg_id===actual.leg_id);return {...actual,contract:frozen?.contract};}))}`;
           const observation=panel.querySelector('.protection-observation');
