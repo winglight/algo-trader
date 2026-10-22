@@ -5,6 +5,7 @@ import logging
 from datetime import datetime, timezone
 from uuid import uuid4
 from contextlib import asynccontextmanager
+from time import perf_counter
 
 from ati_shared_sdk.common.options.schedule import within_entry_window
 from ati_shared_sdk.common.options.canonical import utc_datetime
@@ -251,8 +252,12 @@ class OptionGuardian:
             account = await self.account.snapshot(state.execution_target, refresh=True)
         require(account.complete, 'ACCOUNT_RECONCILIATION_REQUIRED',
                 'Native account reconciliation: '+', '.join(account.blocking_reasons))
+        acquired = perf_counter()
+        captured_age = int((datetime.now(timezone.utc)-utc_datetime(account.observation.as_of)).total_seconds()*1000)
         orders = await self._orders().protection_snapshot(query)
+        orders_done = perf_counter()
         observed = await self.repository.record_inputs(orders, account, owner=self.instance_id, epoch=state.guardian_epoch)
+        recorded = perf_counter()
         now = datetime.now(timezone.utc)
         if (utc_datetime(market.expires_at)-now).total_seconds() < 2:
             # Price the new close after the slow reconciliation, rather than
@@ -263,8 +268,10 @@ class OptionGuardian:
         funds_age = int((now-utc_datetime(account.observation.as_of)).total_seconds()*1000)
         quote_remaining = int((utc_datetime(market.expires_at)-now).total_seconds()*1000)
         if funds_age > 2000 or quote_remaining < 2000:
-            LOGGER.warning('Option exit input handoff short: session=%s funds_age_ms=%s quote_remaining_ms=%s',
-                state.protection_session_id, funds_age, quote_remaining)
+            LOGGER.warning('Option exit input handoff short: session=%s funds_age_ms=%s quote_remaining_ms=%s captured_age_ms=%s orders_ms=%s record_ms=%s final_quote_ms=%s',
+                state.protection_session_id, funds_age, quote_remaining, captured_age,
+                int((orders_done-acquired)*1000), int((recorded-orders_done)*1000),
+                int((perf_counter()-recorded)*1000))
         # advance() already persisted the exit trigger. Re-evaluating it here
         # adds another transaction before freezing the same close intent.
         # Pass the actual quote directly to the final close authorization;
