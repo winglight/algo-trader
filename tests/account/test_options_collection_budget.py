@@ -89,7 +89,7 @@ async def test_account_waits_for_catalog_before_native_capture_without_reusing_f
     from contextlib import asynccontextmanager
     from ati_shared_sdk.common.options.account_evidence import account_key
     from src.account.options_projection import RunnerAccountEvidence
-    target=ExecutionTarget(broker='ALPACA',environment='PAPER',account_id='account',profile_id='profile',expected_generation=1)
+    target=ExecutionTarget(broker='IBKR',environment='PAPER',account_id='account',profile_id='profile',expected_generation=1)
     entered,release=asyncio.Event(),asyncio.Event()
     observed=[]
     @asynccontextmanager

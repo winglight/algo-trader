@@ -28,7 +28,7 @@ async def retain_closed_protection(service,current,entry,proof):
 
 
 async def retire(service,round_id,request,subject,key):
-    async with service.worker_lock:
+    async with service.worker_lock("round:" + round_id):
         current=await service.repository.round(round_id,subject)
         entry=OptionEntryRequest.model_validate(current['entry_request'])
         old,target=entry.context,request.context

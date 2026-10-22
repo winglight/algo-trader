@@ -61,7 +61,8 @@ async def test_concurrent_risk_preparation_wins_and_is_never_classified_as_cance
 async def test_original_guard_rejection_routes_through_same_account_generation_fence(code):
     actor,current,entry=case()
     current['entry_request']=entry.model_dump(mode='json')
-    actor.worker_lock=asyncio.Lock()
+    from weakref import WeakValueDictionary
+    actor.worker_locks=WeakValueDictionary()
     actor.guard.guard=AsyncMock(side_effect=OptionDomainError(code,'Old verified context retired'))
     await actor.advance(entry.round_id)
     actor.risk.cancel_preparation.assert_awaited_once_with(entry)
