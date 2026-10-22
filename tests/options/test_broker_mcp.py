@@ -48,6 +48,39 @@ async def test_inventory_returns_summaries_without_configuration_or_secrets():
     assert result['structuredContent']['data']['profiles']==[dict(profile_id='paper',environment='PAPER')]
 
 
+@pytest.mark.asyncio
+async def test_blocked_switch_exposes_only_bounded_running_deployment_summaries():
+    paths=[]
+    def handler(request):
+        paths.append(request.url.path)
+        if request.url.path.startswith('/runtime/'):
+            return httpx.Response(200,json=dict(status='blocked',blockers=[dict(code='broker_switch_deployment_running')]))
+        return httpx.Response(200,json=dict(items=[dict(deploymentId=i,status='running',packageName='Paper '+str(i),
+            definition={'private':'not-a-summary'},credentials={'secret':'hidden'}) for i in range(25)]
+            +[dict(id=99,status='stopped')]))
+    async with httpx.AsyncClient(base_url='http://test',transport=httpx.MockTransport(handler)) as client:
+        result=await broker.call(client,'local_broker_switch',dict(operation_id='switch'))
+    value=result['structuredContent']['data']
+    assert paths==['/runtime/broker-adapter-switches/switch','/spec/deployments']
+    assert value['running_deployments_total']==25 and value['running_deployments_truncated']
+    assert len(value['running_deployments'])==20
+    assert value['running_deployments'][0]==dict(deploymentId=0,status='running',packageName='Paper 0')
+
+
+@pytest.mark.asyncio
+async def test_unavailable_deployment_details_preserve_original_switch_outcome():
+    def handler(request):
+        if request.url.path.startswith('/runtime/'):
+            return httpx.Response(200,json=dict(operation_id='switch',status='blocked',
+                blockers=[dict(code='broker_switch_deployment_running')]))
+        return httpx.Response(503)
+    async with httpx.AsyncClient(base_url='http://test',transport=httpx.MockTransport(handler)) as client:
+        result=await broker.call(client,'local_broker_switch',dict(operation_id='switch'))
+    value=result['structuredContent']['data']
+    assert value['operation_id']=='switch' and value['status']=='blocked'
+    assert value['running_deployments_available'] is False
+
+
 @pytest.mark.parametrize('args',[dict(profile_id='../live'),dict(profile_id='paper',url='http://evil')])
 def test_closed_arguments_prevent_arbitrary_gateway_access(args):
     with pytest.raises(ValueError):

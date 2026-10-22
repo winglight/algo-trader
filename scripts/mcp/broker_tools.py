@@ -1,5 +1,6 @@
 """MCP account selection using the original authenticated Gateway controls."""
 import re
+import httpx
 
 
 IDENTITY = dict(type='string', minLength=1, maxLength=128, pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:-]*$')
@@ -50,6 +51,21 @@ async def call(client, name, arguments):
         data = await request('GET', '/services')
     elif name in {'local_broker_switch', 'local_broker_recover_paper_switch'}:
         data = await request('GET', '/runtime/broker-adapter-switches/'+args['operation_id'])
+        if name == 'local_broker_switch' and any(
+                item.get('code') == 'broker_switch_deployment_running' for item in data.get('blockers', [])):
+            try:
+                page = await request('GET', '/spec/deployments')
+            except httpx.HTTPError:
+                data = {**data, 'running_deployments_available': False}
+            else:
+                running = [item for item in page.get('items', [])
+                    if str(item.get('status', '')).lower() in {'starting', 'running', 'stopping'}]
+                keys = {'id', 'deployment_id', 'name', 'status', 'strategy_id', 'version_id', 'symbol', 'symbols',
+                    'timeframe', 'mode', 'execution_mode', 'account_id', 'broker_profile_id',
+                    'deploymentId', 'packageId', 'packageKey', 'packageName', 'versionId', 'runtimeProfileKey'}
+                data = {**data, 'running_deployments': [
+                    {key:value for key,value in item.items() if key in keys} for item in running[:20]],
+                    'running_deployments_total': len(running), 'running_deployments_truncated': len(running)>20}
         if name == 'local_broker_recover_paper_switch':
             state = await request('GET', '/runtime/broker-adapters')
             previous = next((p for p in state.get('profiles',[]) if p.get('profile_id')==data.get('previous_adapter_id')),None)
