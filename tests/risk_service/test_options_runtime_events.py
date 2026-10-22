@@ -48,6 +48,28 @@ def runtime():
 
 
 @pytest.mark.asyncio
+async def test_reconnection_and_explicit_control_retry_expired_writer_and_refresh_account():
+    actor = runtime()
+    actor.sync_notified = AsyncMock()
+    task = asyncio.create_task(actor.changes())
+    try:
+        await until(lambda: actor.sync_notified.await_count == 1)
+        assert actor.sync_notified.await_args.kwargs['renew_fences'] is True
+        actor.signals.notify('runner.options.context', 'original-account')
+        await until(lambda: actor.sync_notified.await_count == 2)
+        call = actor.sync_notified.await_args
+        assert call.args == ({'original-account'},)
+        assert call.kwargs['renew_fences'] and call.kwargs['refresh']
+        actor.signals.notify('risk.options.command', 'original-account')
+        await until(lambda: actor.sync_notified.await_count == 3)
+        assert actor.sync_notified.await_args.kwargs['renew_fences'] is True
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await actor.close()
+
+
+@pytest.mark.asyncio
 async def test_idle_guardian_does_not_scan_and_ignores_its_own_state_output():
     actor = runtime()
     task = asyncio.create_task(actor.changes())

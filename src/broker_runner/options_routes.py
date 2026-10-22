@@ -64,6 +64,9 @@ async def _invoke(request, request_type, response_type, method, *, allowed=READE
     scope = scope_of(parsed)
     try:
         active, verified = await runtime.current_account(scope)
+        if isinstance(parsed, SnapshotRequest) and parsed.purpose == 'ENTRY':
+            require(await runtime.recovery_context(scope) is None, 'RECOVERY_REDUCE_ONLY',
+                    'Recovered option scopes cannot supply entry quotes.')
         for binding in nested(parsed, BrokerOptionBinding):
             require(binding.account_scope == scope.account and binding.environment == scope.environment and binding.adapter_id == active.adapter_id,
                     "EXECUTION_TARGET_CHANGED", "Request binding belongs to another execution target.")
@@ -166,6 +169,26 @@ async def current_context(request: Request):
     target = await runtime.current_target()
     require(target is not None, "OPTION_CONTEXT_REQUIRED", "Select and connect an option broker account in the main account page.")
     return target.model_dump(mode="json")
+
+
+@router.post('/context/recovery')
+async def recover_context(request: Request):
+    from ati_shared_sdk.common.options.connection_recovery import OptionConnectionRecovery
+    runtime = _authorize(request, frozenset({'options'}))
+    require(not request.query_params, 'OPTIONS_CONTRACT_INVALID', 'Recovery accepts only its exact context body.')
+    try:
+        parsed = OptionConnectionRecovery.model_validate(strict_json_loads(await request.body()))
+    except ValidationError as exc:
+        raise OptionDomainError('OPTIONS_CONTRACT_INVALID', 'Complete original and current contexts are required.') from exc
+    return (await runtime.recover(parsed)).model_dump(mode='json')
+
+
+@router.post('/context/recovery/read')
+async def read_recovery_context(request: Request):
+    runtime = _authorize(request, CONTEXT_READERS)
+    scope = await _parse(request, OptionScope)
+    receipt = await runtime.recovery_context(scope)
+    return {'recovery': receipt.model_dump(mode='json') if receipt is not None else None}
 
 
 async def _admission_fence(request, *, enforce):

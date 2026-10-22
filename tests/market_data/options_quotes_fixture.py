@@ -293,7 +293,8 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
         app.state.options_service_auth = OptionServiceAuth(credentials)
         app.add_exception_handler(OptionDomainError, option_error_response)
     runtime = SimpleNamespace(guard=guard, current_account=verified, _bound=("fixture", target), _nonce="fixture",
-        active_adapter=lambda: native, active_profile=lambda: target.profile_id)
+        active_adapter=lambda: native, active_profile=lambda: target.profile_id,
+        scope=RunnerOptionContext.scope, recovery_context=AsyncMock(return_value=None))
     runtime.guarded_option_order = MethodType(RunnerOptionContext.guarded_option_order, runtime)
     runner_app.state.option_context = runtime
     runner_app.state.stream_manager = manager

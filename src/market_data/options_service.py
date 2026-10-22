@@ -165,6 +165,9 @@ class OptionMarketService:
 
     async def _snapshot(self, query):
         guard, capabilities, bindings = await self._qualified(query)
+        recovery = await self.runner.option_recovery_context(guard)
+        require(recovery is None or query.purpose != 'ENTRY', 'RECOVERY_REDUCE_ONLY',
+                'A recovered connection cannot supply entry evidence for an old plan.')
         scope, target = dataclass_to_payload(guard), query.context
         require(capabilities.quotes.status not in {"UNSUPPORTED", "UNKNOWN", "DENIED", "TEMPORARILY_UNAVAILABLE"},
                 "OPTIONS_QUOTES_UNAVAILABLE", "This connection does not currently supply option quotes.")
@@ -196,6 +199,8 @@ class OptionMarketService:
         if len(shapes) == 1:
             wire["execution_shape"] = dataclass_to_payload(shapes[0])
         native_greeks = [dataclass_to_payload(item.native_greeks) for item in native.quotes if item.native_greeks is not None]
+        if recovery is not None:
+            wire['recovery_context'] = recovery.current.model_dump(mode='json')
         if native_greeks:
             wire["native_greeks"] = native_greeks
         return OptionMarketEvidence(snapshot_hash=digest(wire), **wire)

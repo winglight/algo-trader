@@ -25,6 +25,7 @@ from .research_proposals import CreateResearchProposal
 from .queries import ListOptions, LocalQueries
 from .account_views import account_capabilities
 from .unsent_retirement import RetireUnsent
+from .connection_recovery import RecoverRoundConnection, recover_connection
 from .installed_templates import TemplateQuery, installed_templates, template_detail, template_export
 from .model_plan import ModelPlanInput
 from .template_installation import InstallTemplate, ApplyInstalledTemplate, install_template, apply_template
@@ -747,6 +748,10 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     @app.post("/options-api/v1/rounds/{round_id}/cancel", status_code=202)
     async def cancel_round(round_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
         return await service.cancel(round_id, await body(request, CancelRound), user.username, key)
+
+    @app.post('/options-api/v1/rounds/{round_id}/recover-connection')
+    async def recover_round_connection(round_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        return await recover_connection(service, round_id, await body(request, RecoverRoundConnection), user.username, key)
 
     @app.post("/options-api/v1/rounds/{round_id}/close", status_code=202)
     async def close_round(round_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):

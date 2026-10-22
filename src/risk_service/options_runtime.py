@@ -408,7 +408,7 @@ class GuardianRuntime:
             try:
                 changes = await self.signals.open()
                 self.transport_ready = True
-                await self.sync_notified(refresh=True, recover=True, review_changed=True)
+                await self.sync_notified(refresh=True, recover=True, renew_fences=True, review_changed=True)
                 failures = 0
                 while True:
                     hints = await changes.wait()
@@ -419,10 +419,11 @@ class GuardianRuntime:
                                 'orders.options.emergency.progress', 'runner.options.journal', 'runner.options.context', 'runner.options.financial', 'options.account'}
                     keys = {subject for topic, subject in hints if topic in relevant}
                     if reset or keys:
-                        refresh = reset or any(topic == 'orders.options.facts' for topic, _ in hints)
+                        refresh = reset or any(topic in {'orders.options.facts', 'runner.options.context'} for topic, _ in hints)
                         await self.sync_notified(None if reset or '*' in keys else keys, refresh=refresh,
                             recover=reset or any(topic in {'orders.options.facts', 'runner.options.financial'} for topic, _ in hints),
-                            renew_fences=any(topic == 'orders.options.emergency.progress' for topic, _ in hints),
+                            renew_fences=reset or any(topic in {'orders.options.emergency.progress', 'runner.options.context',
+                                'risk.options.command'} for topic, _ in hints),
                             review_changed=reset or any(topic in {'risk.options.command', 'risk.options.budget',
                                 'orders.options.facts', 'runner.options.financial', 'runner.options.context'} for topic, _ in hints))
             except asyncio.CancelledError:
