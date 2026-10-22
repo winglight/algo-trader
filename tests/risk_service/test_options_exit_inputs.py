@@ -33,7 +33,7 @@ async def test_exit_collects_independent_sources_concurrently_and_joins_failed_r
     details = N(session=N(execution_target=target, protection_session_id='session', round_id='round',
                           plan_hash='hash', guardian_epoch=2), spec=N(basket_id='basket', legs=[], bindings=[],
                           entry_policy=N(max_leg_skew_ms=1000)))
-    repository = N(record_inputs=AsyncMock(), evaluate=AsyncMock(return_value=details))
+    repository = N(record_inputs=AsyncMock(return_value=details), evaluate=AsyncMock())
     orders = N(protection_snapshot=AsyncMock(return_value=object()))
     async def account_read(*a, **kw):
         return await read('account', account)
@@ -50,7 +50,7 @@ async def test_exit_collects_independent_sources_concurrently_and_joins_failed_r
                 with pytest.raises(RuntimeError, match=failure + ' failed'):
                     await guardian.exit_inputs(details)
             else:
-                assert await guardian.exit_inputs(details) is details
+                assert await guardian.exit_inputs(details) == (details, market)
     assert set(finished) == {'account', 'market'}
     if failure:
         orders.protection_snapshot.assert_not_awaited()
@@ -60,7 +60,7 @@ async def test_exit_collects_independent_sources_concurrently_and_joins_failed_r
         guardian.account.snapshot.assert_awaited_once_with(target, refresh=True)
         repository.record_inputs.assert_awaited_once_with(orders.protection_snapshot.return_value, account,
                                                        owner='guardian', epoch=2)
-        assert repository.evaluate.await_args.kwargs['market'] is market
+        repository.evaluate.assert_not_awaited()
         assert account.observation.as_of == original_account_clock
         assert market.expires_at == original_expiry
 
@@ -76,15 +76,36 @@ async def test_slow_exit_inputs_recollect_sources_once_without_changing_original
     details = N(session=N(execution_target=target, protection_session_id='session', round_id='round',
                           plan_hash='hash', guardian_epoch=2), spec=N(basket_id='basket', legs=[], bindings=[],
                           entry_policy=N(max_leg_skew_ms=1000)))
-    repository = N(record_inputs=AsyncMock(), evaluate=AsyncMock(return_value=details))
+    repository = N(record_inputs=AsyncMock(return_value=details), evaluate=AsyncMock())
     guardian = OptionGuardian(repository, orders=N(protection_snapshot=AsyncMock(return_value=object())),
         account=N(snapshot=AsyncMock(side_effect=[old_account, new_account])),
         market=N(snapshot=AsyncMock(side_effect=[old_quote, new_quote])), instance_id='guardian')
     guardian.underlying_input = AsyncMock(return_value=None)
     with patch('src.risk_service.options_guardian.ProtectionOrdersQuery'), \
          patch('src.risk_service.options_guardian.OptionMarketQuery'):
-        assert await guardian.exit_inputs(details) is details
+        assert await guardian.exit_inputs(details) == (details, new_quote)
     assert guardian.account.snapshot.await_count == guardian.market.snapshot.await_count == 2
     assert repository.record_inputs.await_args.args[1] is new_account
-    assert repository.evaluate.await_args.kwargs['market'] is new_quote
+    repository.evaluate.assert_not_awaited()
     assert old_quote.expires_at == utc_string(now - timedelta(seconds=1))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('retained', [False, True])
+async def test_close_freezes_the_captured_quote_once_and_never_reprices_an_ambiguous_retained_command(retained):
+    command, market, target = object(), object(), object()
+    details = N(close_authorization=object() if retained else None,
+                session=N(protection_session_id='session', execution_target=target, guardian_epoch=2))
+    authority = N(command=command)
+    repository = N(get=AsyncMock(return_value=details), authorize_close=AsyncMock(return_value=authority))
+    orders = N(submit_group=AsyncMock(return_value='accepted'))
+    guardian = OptionGuardian(repository, orders=orders, instance_id='guardian')
+    guardian.exit_inputs = AsyncMock(return_value=(details, market))
+    assert await guardian.close(details) == 'accepted'
+    repository.authorize_close.assert_awaited_once_with('session', target, owner='guardian', epoch=2,
+                                                      market=None if retained else market)
+    orders.submit_group.assert_awaited_once_with(command)
+    if retained:
+        guardian.exit_inputs.assert_not_awaited()
+    else:
+        guardian.exit_inputs.assert_awaited_once_with(details)
