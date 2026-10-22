@@ -252,26 +252,30 @@ class OptionGuardian:
         require(account.complete, 'ACCOUNT_RECONCILIATION_REQUIRED',
                 'Native account reconciliation: '+', '.join(account.blocking_reasons))
         orders = await self._orders().protection_snapshot(query)
-        await self.repository.record_inputs(orders, account, owner=self.instance_id, epoch=state.guardian_epoch)
+        observed = await self.repository.record_inputs(orders, account, owner=self.instance_id, epoch=state.guardian_epoch)
         now = datetime.now(timezone.utc)
         funds_age = int((now-utc_datetime(account.observation.as_of)).total_seconds()*1000)
         quote_remaining = int((utc_datetime(market.expires_at)-now).total_seconds()*1000)
         if funds_age > 2000 or quote_remaining < 2000:
             LOGGER.warning('Option exit input handoff short: session=%s funds_age_ms=%s quote_remaining_ms=%s',
                 state.protection_session_id, funds_age, quote_remaining)
-        return await self.repository.evaluate(state.protection_session_id, state.execution_target,
-            owner=self.instance_id, epoch=state.guardian_epoch, market=market, underlying=await self.underlying_input(details))
+        # advance() already persisted the exit trigger. Re-evaluating it here
+        # adds another transaction before freezing the same close intent.
+        # Pass the actual quote directly to the final close authorization;
+        # that transaction still checks funds, inventory, writer and price.
+        return observed, market
 
     async def close(self, details):
         details = await self.repository.get(details.session.protection_session_id,details.session.execution_target)
+        market = None
         if details.close_authorization is None:
-            details = await self.exit_inputs(details)
+            details, market = await self.exit_inputs(details)
         # Retry the retained command after an ambiguous intake response.
         # Orders checks an unaccepted command before dispatch and returns the
         # original receipt for an accepted one; do not create another permit.
         state = details.session
         authority = await self.repository.authorize_close(state.protection_session_id, state.execution_target,
-            owner=self.instance_id, epoch=state.guardian_epoch)
+            owner=self.instance_id, epoch=state.guardian_epoch, market=market)
         return await self._orders().submit_group(authority.command)
 
     async def finalize(self, details, *, abort_unaccepted=False):
@@ -299,9 +303,9 @@ class OptionGuardian:
             basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)
         receipt = await self._orders().reconcile_replacement(ProtectionReplacementRequest(query=query,
             order_group_id=state.active_close_group_id, guardian_instance_id=self.instance_id, guardian_epoch=state.guardian_epoch))
-        current = await self.exit_inputs(details)
+        current, market = await self.exit_inputs(details)
         authority = await self.repository.authorize_replacement(receipt, owner=self.instance_id,
-            epoch=state.guardian_epoch, market=current.market_evidence)
+            epoch=current.session.guardian_epoch, market=market)
         return await self._orders().submit_group(authority.command)
 
     async def complete_partial_close(self,details,group_id):
