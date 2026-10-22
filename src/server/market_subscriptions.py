@@ -19,6 +19,7 @@ from .market_data import (
     MarketDataSubscriptionResponse,
     MarketDataSubscriptionStartRequest,
     MarketDataSubscriptionStopRequest,
+    MarketDataSubscriptionStopResponse,
     MarketDataSubscriptionSubscriber,
     MarketDataSymbolState,
 )
@@ -109,6 +110,22 @@ def _extract_relevant_topic_map(topics: Iterable[str]) -> dict[str, str]:
             continue
         mapping[canonical] = parsed.base
     return mapping
+
+
+def _topic_stream_flags(topics: Iterable[str]) -> tuple[bool, bool, bool, bool]:
+    """Resolve only streams explicitly needed by these client topics."""
+
+    features = {
+        _TOPIC_FEATURE[base] for base in _extract_relevant_topic_map(topics).values()
+    }
+    # EMA/RSI consume bars. Receiving the shared indicator channel does not
+    # request DOM CVD; depth consumers must explicitly subscribe to DOM/depth.
+    return (
+        "dom" in features,
+        "ticker" in features,
+        "latest_price" in features,
+        bool(features & {"bars", "indicators"}),
+    )
 
 
 def _normalise_stream_block(stream_key: str, block: Mapping[str, Any]) -> dict[str, Any]:
@@ -776,26 +793,18 @@ class MarketSubscriptionCoordinator:
         if not topic_map:
             return None
 
-        normalized_topics = set(topic_map.values())
         canonical_topics = set(topic_map.keys())
 
         await self.ensure_symbol_supported(symbol)
 
         timeframe = _coerce_bar_timeframe(timeframe)
         key = SubscriptionKey(symbol=symbol, timeframe=timeframe)
-        requested_features = {
-            feature
-            for topic in normalized_topics
-            if (feature := _TOPIC_FEATURE.get(topic)) is not None
-        }
-        requested_dom = "dom" in requested_features
-        requested_ticker = "ticker" in requested_features
-        requested_latest_price = "latest_price" in requested_features
-        requested_bars = "bars" in requested_features
-        if "market.indicators" in normalized_topics:
-            # Built-in EMA/RSI require bars; DOM CVD requires the order book.
-            requested_bars = True
-            requested_dom = True
+        (
+            requested_dom,
+            requested_ticker,
+            requested_latest_price,
+            requested_bars,
+        ) = _topic_stream_flags(canonical_topics)
 
         owner_id = self._owner_id(client_id)
         update_response: MarketDataSubscriptionResponse | None = None
@@ -890,18 +899,25 @@ class MarketSubscriptionCoordinator:
                 metadata["bar_use_rth"] = False
                 if timeframe and metadata.get("timeframe") != timeframe:
                     metadata["timeframe"] = timeframe
-                new_dom = record.enable_dom or requested_dom
-                new_ticker = record.enable_ticker or requested_ticker
-                new_latest_price = record.enable_latest_price or requested_latest_price
-                new_bars = record.enable_bars or requested_bars
+                (
+                    requested_dom,
+                    requested_ticker,
+                    requested_latest_price,
+                    requested_bars,
+                ) = _topic_stream_flags(existing_topics_for_key | canonical_topics)
 
                 owner_state = record.owners.get(owner_id)
                 needs_registration = owner_state is None or owner_state.reference_count == 0
+                previous_flags = _aggregate_owner_states(
+                    {owner_id: owner_state} if owner_state is not None else {}
+                )
                 requires_update = (
-                    new_dom != record.enable_dom
-                    or new_ticker != record.enable_ticker
-                    or new_latest_price != record.enable_latest_price
-                    or new_bars != record.enable_bars
+                    previous_flags != (
+                        requested_dom,
+                        requested_ticker,
+                        requested_latest_price,
+                        requested_bars,
+                    )
                     or metadata != record.metadata
                 )
 
@@ -911,23 +927,23 @@ class MarketSubscriptionCoordinator:
                         owner_id=owner_id,
                         source=owner_id,
                         symbol=record.symbol,
-                        enable_dom=new_dom,
-                        enable_ticker=new_ticker,
-                        enable_latest_price=new_latest_price,
-                        enable_bars=new_bars,
+                        # Downstream aggregates owners itself. Never attach
+                        # another client's streams to this owner's lease.
+                        enable_dom=requested_dom,
+                        enable_ticker=requested_ticker,
+                        enable_latest_price=requested_latest_price,
+                        enable_bars=requested_bars,
                         bar_timeframe=timeframe or record.timeframe,
                         bar_use_rth=False,
                         metadata=metadata or None,
                     )
                     update_response = await self._client.start_subscription(request)
-                    record.enable_dom = request.enable_dom
-                    record.enable_ticker = request.enable_ticker
-                    record.enable_latest_price = request.enable_latest_price
-                    record.enable_bars = request.enable_bars
                     record.metadata = metadata
                     if timeframe and record.timeframe != timeframe:
                         record.timeframe = timeframe
-                owner_state = record.owners.setdefault(owner_id, OwnerStreamState())
+                # One owner/key tracks the union of its current topics, not
+                # cumulative subscribe calls or another owner's requirements.
+                owner_state = OwnerStreamState()
                 owner_state.add_reference(
                     enable_dom=requested_dom,
                     enable_ticker=requested_ticker,
@@ -935,6 +951,7 @@ class MarketSubscriptionCoordinator:
                     enable_bars=requested_bars,
                     metadata=metadata,
                 )
+                record.owners[owner_id] = owner_state
                 (
                     record.enable_dom,
                     record.enable_ticker,
@@ -1021,95 +1038,115 @@ class MarketSubscriptionCoordinator:
         return
 
     async def unsubscribe(self, client_id: str, topics: Iterable[str]) -> list[str]:
-        """Release subscriptions when the client unsubscribes from topics."""
+        """Release only streams no longer required by this client's topics."""
 
-        requested_topic_map = _extract_relevant_topic_map(topics)
-        if not requested_topic_map:
+        canonical_topics = set(_extract_relevant_topic_map(topics))
+        if not canonical_topics:
             return []
 
-        canonical_topics = set(requested_topic_map.keys())
-
         owner_id = self._owner_id(client_id)
-        to_release: list[tuple[str, str, str, str | None]] = []
+        to_release: list[tuple[str, str, str, str | None, tuple[bool, bool, bool, bool]]] = []
+        stopped: set[tuple[str, str, str, str | None]] = set()
         async with self._lock:
             client_topics = self._client_topics.get(client_id)
-            if not client_topics:
-                return []
-
-            impacted_keys: set[SubscriptionKey] = set()
-            for topic in canonical_topics:
-                keys = client_topics.pop(topic, None)
-                if not keys:
-                    continue
-                impacted_keys.update(keys)
-
-            if not client_topics:
-                self._client_topics.pop(client_id, None)
-
             client_keys = self._client_keys.get(client_id)
-            if client_keys is None:
+            if not client_topics or client_keys is None:
                 return []
 
+            impacted_keys = {
+                key for topic in canonical_topics for key in client_topics.get(topic, set())
+            }
             for key in impacted_keys:
                 if key not in client_keys:
                     continue
-                still_has_topic = any(
-                    key in keys for keys in client_topics.values()
-                )
-                if still_has_topic:
-                    continue
-                client_keys.discard(key)
+                remaining_topics = self._client_topics_for_key(client_id, key) - canonical_topics
                 record = self._records.get(key)
-                if record is None:
-                    continue
-                owner_removed = False
-                owner_state = record.owners.get(owner_id)
-                if owner_state is not None:
-                    removed_count = self._remove_all_owner_references(owner_state)
-                    if removed_count > 0:
-                        record.owners.pop(owner_id, None)
-                        owner_removed = True
-                if record.ref_count > 0:
-                    record.ref_count -= 1
-                if record.owners:
+                responses: list[tuple[tuple[str, ...], MarketDataSubscriptionStopResponse]] = []
+                if record is not None and remaining_topics:
+                    owner_state = record.owners.get(owner_id)
+                    previous_flags = _aggregate_owner_states(
+                        {owner_id: owner_state} if owner_state is not None else {}
+                    )
+                    remaining_flags = _topic_stream_flags(remaining_topics)
+                    other_flags = self._owner_symbol_flags(record.symbol, owner_id, exclude=key)
+                    disabled_streams = tuple(
+                        stream
+                        for index, (stream, previous, remaining) in enumerate(zip(
+                            _STREAM_STOP_FLAG, previous_flags, remaining_flags
+                        ))
+                        if previous and not remaining and (index == 3 or not other_flags[index])
+                    )
+                    if disabled_streams:
+                        # Serialize with subscribe so a concurrent reattachment
+                        # cannot be disabled by an older unsubscribe request.
+                        responses = await self._stop_owner_streams(
+                            record.symbol, record.timeframe, owner_id, disabled_streams
+                        )
+                        stopped.update(
+                            (record.symbol, owner_id, stream, record.timeframe if stream == "bars" else None)
+                            for stream in disabled_streams
+                        )
+                    replacement = OwnerStreamState()
+                    replacement.add_reference(
+                        enable_dom=remaining_flags[0],
+                        enable_ticker=remaining_flags[1],
+                        enable_latest_price=remaining_flags[2],
+                        enable_bars=remaining_flags[3],
+                        metadata=record.metadata,
+                    )
+                    record.owners[owner_id] = replacement
+                elif record is not None:
+                    owner_state = record.owners.pop(owner_id, None)
+                    previous_flags = _aggregate_owner_states(
+                        {owner_id: owner_state} if owner_state is not None else {}
+                    )
+                    owner_removed = owner_state is not None
+                    if record.ref_count > 0:
+                        record.ref_count -= 1
+                    release_subscription = owner_removed
+                    if record.ref_count <= 0 and not record.owners:
+                        self._records.pop(key, None)
+                        self._subscription_index.pop(record.subscription_id, None)
+                        release_subscription = True
+                    if release_subscription:
+                        to_release.append(
+                            (record.subscription_id, record.symbol, owner_id, record.timeframe, previous_flags)
+                        )
+
+                # Commit topic removal only after a partial stop succeeds, so
+                # failed downstream requests leave the owner intent retryable.
+                for topic in canonical_topics:
+                    keys = client_topics.get(topic)
+                    if keys is not None:
+                        keys.discard(key)
+                        if not keys:
+                            client_topics.pop(topic, None)
+                if not remaining_topics:
+                    client_keys.discard(key)
+                if record is not None:
                     (
                         record.enable_dom,
                         record.enable_ticker,
                         record.enable_latest_price,
                         record.enable_bars,
                     ) = _aggregate_owner_states(record.owners)
-                else:
-                    record.enable_dom = False
-                    record.enable_ticker = False
-                    record.enable_latest_price = False
-                    record.enable_bars = False
-                self._synchronise_feature_toggles(record)
-                release_subscription = owner_removed
-                if record.ref_count <= 0 and not record.owners:
-                    self._records.pop(key, None)
-                    self._subscription_index.pop(record.subscription_id, None)
-                    release_subscription = True
-                if release_subscription:
-                    to_release.append(
-                        (
-                            record.subscription_id,
-                            record.symbol,
-                            owner_id,
-                            record.timeframe,
-                        )
-                    )
+                    self._synchronise_feature_toggles(record)
+                    for streams, response in responses:
+                        self._apply_stopped_streams(record, streams, response)
 
+            if not client_topics:
+                self._client_topics.pop(client_id, None)
             if not client_keys:
                 self._client_keys.pop(client_id, None)
 
-        await self._stop_subscriptions(to_release)
-        return [subscription_id for subscription_id, _, _, _ in to_release]
+        await self._stop_subscriptions(to_release, already_stopped=stopped)
+        return [release[0] for release in to_release]
 
     async def release_client(self, client_id: str) -> None:
         """Release all subscriptions associated with a disconnected client."""
 
         owner_id = self._owner_id(client_id)
-        to_release: list[tuple[str, str, str, str | None]] = []
+        to_release: list[tuple[str, str, str, str | None, tuple[bool, bool, bool, bool]]] = []
         async with self._lock:
             keys = self._client_keys.pop(client_id, set())
             self._client_topics.pop(client_id, None)
@@ -1119,6 +1156,9 @@ class MarketSubscriptionCoordinator:
                     continue
                 owner_removed = False
                 owner_state = record.owners.get(owner_id)
+                previous_flags = _aggregate_owner_states(
+                    {owner_id: owner_state} if owner_state is not None else {}
+                )
                 if owner_state is not None:
                     removed_count = self._remove_all_owner_references(owner_state)
                     if removed_count > 0:
@@ -1151,6 +1191,7 @@ class MarketSubscriptionCoordinator:
                             record.symbol,
                             owner_id,
                             record.timeframe,
+                            previous_flags,
                         )
                     )
 
@@ -1251,34 +1292,101 @@ class MarketSubscriptionCoordinator:
             removed += 1
         return removed
 
-    async def _stop_subscriptions(
-        self, releases: Sequence[tuple[str, str, str, str | None]]
-    ) -> None:
-        for subscription_id, symbol, owner_id, timeframe in releases:
-            try:
-                request = MarketDataSubscriptionStopRequest(
+    def _owner_symbol_flags(
+        self, symbol: str, owner_id: str, *, exclude: SubscriptionKey | None = None
+    ) -> tuple[bool, bool, bool, bool]:
+        states = {
+            str(key): record.owners[owner_id]
+            for key, record in self._records.items()
+            if key != exclude and record.symbol.upper() == symbol.upper() and owner_id in record.owners
+        }
+        return _aggregate_owner_states(states)
+
+    async def _stop_owner_streams(
+        self, symbol: str, timeframe: str | None, owner_id: str, streams: Sequence[str]
+    ) -> list[tuple[tuple[str, ...], MarketDataSubscriptionStopResponse]]:
+        responses = []
+        # The start route keeps non-bar streams under SYMBOL and bars under
+        # SYMBOL|timeframe. Stopping DOM against a bar ID silently misses it.
+        for group in (tuple(stream for stream in streams if stream != "bars"),
+                      ("bars",) if "bars" in streams else ()):
+            if not group:
+                continue
+            is_bars = group == ("bars",)
+            subscription_id = symbol.upper()
+            if is_bars and timeframe:
+                subscription_id = f"{subscription_id}|{timeframe}"
+            response = await self._client.stop_subscription(
+                MarketDataSubscriptionStopRequest(
                     subscription_id=subscription_id,
                     symbol=symbol,
-                    bar_timeframe=timeframe,
+                    bar_timeframe=timeframe if is_bars else None,
                     owner_id=owner_id,
                     source=owner_id,
-                    enable_dom=False,
-                    enable_ticker=False,
-                    enable_latest_price=False,
-                    enable_bars=False,
+                    **{_STREAM_STOP_FLAG[stream]: False for stream in group},
                 )
-                await self._client.stop_subscription(request)
-                LOGGER.info(
-                    "Stopped market data subscription %s for owner %s",
-                    subscription_id,
-                    owner_id,
-                )
-            except MarketDataServiceError as exc:
-                LOGGER.warning(
-                    "Failed to stop market data subscription %s: %s",
-                    subscription_id,
-                    exc,
-                )
+            )
+            responses.append((group, response))
+        return responses
+
+    @staticmethod
+    def _apply_stopped_streams(
+        record: SubscriptionRecord,
+        streams: Sequence[str],
+        response: MarketDataSubscriptionStopResponse,
+    ) -> None:
+        for stream in streams:
+            prefix = "bar" if stream == "bars" else stream
+            entries = _normalize_subscribers(
+                _extract_subscriber_entries(getattr(response, f"{prefix}_subscribers"))
+            )
+            setattr(record, f"{prefix}_subscribers", entries)
+            setattr(record, f"{prefix}_stream_enabled", bool(getattr(response, _STREAM_STOP_FLAG[stream])))
+        record.subscribers = [
+            *record.dom_subscribers, *record.ticker_subscribers,
+            *record.latest_price_subscribers, *record.bar_subscribers,
+        ]
+
+    async def _stop_subscriptions(
+        self, releases: Sequence[tuple[str, str, str, str | None, tuple[bool, bool, bool, bool]]],
+        *, already_stopped: set[tuple[str, str, str, str | None]] | None = None,
+    ) -> None:
+        async with self._lock:
+            stopped = set(already_stopped or ())
+            for subscription_id, symbol, owner_id, timeframe, previous_flags in releases:
+                # One WS owner can still need shared non-bar streams from a
+                # different timeframe, or have reattached before this release.
+                remaining_flags = self._owner_symbol_flags(symbol, owner_id)
+                remaining_record = self._records.get(SubscriptionKey(symbol=symbol, timeframe=timeframe))
+                remaining_owner = remaining_record.owners.get(owner_id) if remaining_record else None
+                streams = [
+                    stream for index, stream in enumerate(_STREAM_STOP_FLAG)
+                    if stream != "bars" and previous_flags[index] and not remaining_flags[index]
+                ]
+                if previous_flags[3] and (remaining_owner is None or remaining_owner.bars == 0):
+                    streams.append("bars")
+                streams = [
+                    stream for stream in streams
+                    if (symbol, owner_id, stream, timeframe if stream == "bars" else None) not in stopped
+                ]
+                try:
+                    responses = await self._stop_owner_streams(symbol, timeframe, owner_id, streams)
+                    stopped.update(
+                        (symbol, owner_id, stream, timeframe if stream == "bars" else None)
+                        for stream in streams
+                    )
+                    for record in self._records.values():
+                        if record.symbol.upper() != symbol.upper():
+                            continue
+                        for stopped_streams, response in responses:
+                            relevant_streams = tuple(
+                                stream for stream in stopped_streams
+                                if stream != "bars" or record.timeframe == timeframe
+                            )
+                            self._apply_stopped_streams(record, relevant_streams, response)
+                    LOGGER.info("Stopped market data subscription %s for owner %s", subscription_id, owner_id)
+                except MarketDataServiceError as exc:
+                    LOGGER.warning("Failed to stop market data subscription %s: %s", subscription_id, exc)
 
     def _apply_response_subscribers(
         self,
