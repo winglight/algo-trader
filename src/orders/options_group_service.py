@@ -22,6 +22,7 @@ class OptionGroupService:
         self.dispatches = OptionGroupDispatchRepository(repository.sessions)
         self.cancels = OptionCancelRepository(repository.sessions)
         self._dispatch_slots = asyncio.Semaphore(4)
+        self._account_dispatch_locks = {}
 
     async def replace(self, group_id, request, *, issuer):
         from .options_reprice import OptionRepriceRepository
@@ -81,6 +82,16 @@ class OptionGroupService:
         return approval
 
     async def dispatch(self, command):
+        from ati_shared_sdk.common.options.account_evidence import account_key
+        key = account_key(command.order_group.execution_target)
+        # Preparation and protection remain concurrent. Within one financial
+        # account, complete the native acknowledgement before marking another
+        # group SENDING; otherwise each final guard can see the other's
+        # unresolved send and both commands expire without reaching the broker.
+        async with self._account_dispatch_locks.setdefault(key, asyncio.Lock()):
+            return await self._dispatch_current(command)
+
+    async def _dispatch_current(self, command):
         require(self.runner is not None and self.guard is not None, "OPTION_DISPATCH_UNAVAILABLE", "An authenticated Runner transport is required.")
         group = command.order_group
         state = await self.repository.details(group.execution_target, group.order_group_id)
