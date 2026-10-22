@@ -2,8 +2,10 @@
 
 import asyncio
 import logging
+from datetime import datetime, timezone
 
-from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.canonical import utc_datetime
 from ati_shared_sdk.common.options.models import OptionOrderGroupCommand
 from .options_dispatch import OptionGroupDispatchRepository
 from .options_cancel import OptionCancelRepository
@@ -37,7 +39,33 @@ class OptionGroupService:
         await self.guard.guard(request.context)
         current = await self.repository.details(request.context, group_id)
         details = await self.risk.get(current["order_group"]["protection_session_id"], request.context)
-        return await self.cancels.request(group_id, request, issuer=issuer, details=details)
+        try:
+            return await self.cancels.request(group_id, request, issuer=issuer, details=details)
+        except OptionDomainError as exc:
+            # A final native guard can reject after local SENDING but before
+            # Runner records any native attempt. Such an expired PAPER opening
+            # has no broker parent to cancel. Resolve that exact attempt once;
+            # never send again and never infer absence from a transport error.
+            original = details.entry_authorization.command if details.entry_authorization is not None else None
+            if (exc.code != 'CANCEL_NATIVE_ORDER_UNRESOLVED' or self.runner is None or original is None
+                    or original.order_group.order_group_id != group_id or original.order_group.action != 'OPEN'
+                    or original.order_group.execution_target.environment != 'PAPER'
+                    or datetime.now(timezone.utc) < utc_datetime(original.expires_at)):
+                raise
+            try:
+                receipt = await self.runner.submit_option_group(original, recover=True)
+            except OptionDomainError as recovery_error:
+                if recovery_error.code != 'OPTION_DISPATCH_NOT_FOUND':
+                    raise
+                changed = await self.dispatches.expire_not_started(original)
+                if not changed:
+                    raise exc
+            else:
+                # A retained receipt is evidence of a possible native order,
+                # never permission to use the local unsent-cancel path.
+                await self.dispatches.finish(original, receipt)
+            raise OptionDomainError('VERSION_CONFLICT',
+                'The original native attempt was reconciled; refresh the group before cancellation.') from None
 
     async def authorize_cancel(self, command):
         require(self.guard is not None, "ORDERS_CONTEXT_UNAVAILABLE", "A current Runner guard is required.")
