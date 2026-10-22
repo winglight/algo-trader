@@ -254,9 +254,11 @@ class OptionGuardian:
         orders = await self._orders().protection_snapshot(query)
         await self.repository.record_inputs(orders, account, owner=self.instance_id, epoch=state.guardian_epoch)
         now = datetime.now(timezone.utc)
-        LOGGER.info('Option exit inputs ready: session=%s funds_age_ms=%s quote_remaining_ms=%s',
-            state.protection_session_id, int((now-utc_datetime(account.observation.as_of)).total_seconds()*1000),
-            int((utc_datetime(market.expires_at)-now).total_seconds()*1000))
+        funds_age = int((now-utc_datetime(account.observation.as_of)).total_seconds()*1000)
+        quote_remaining = int((utc_datetime(market.expires_at)-now).total_seconds()*1000)
+        if funds_age > 2000 or quote_remaining < 2000:
+            LOGGER.warning('Option exit input handoff short: session=%s funds_age_ms=%s quote_remaining_ms=%s',
+                state.protection_session_id, funds_age, quote_remaining)
         return await self.repository.evaluate(state.protection_session_id, state.execution_target,
             owner=self.instance_id, epoch=state.guardian_epoch, market=market, underlying=await self.underlying_input(details))
 

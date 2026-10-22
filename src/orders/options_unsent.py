@@ -12,11 +12,12 @@ from .options_store import row
 
 async def require_no_native_effect(session, state):
     require(state["dispatch_receipt"] is None, "ORDER_MAY_HAVE_BEEN_SENT", "A submission receipt prevents local cancellation.")
-    native = await row(session, "SELECT COUNT(*) AS n FROM option_broker_order_link WHERE group_id=:id", {"id": state["group_id"]})
-    facts = await row(session, "SELECT COUNT(*) AS n FROM option_order_status_fact WHERE group_id=:id", {"id": state["group_id"]})
-    fills = await row(session, """SELECT COUNT(*) AS n FROM order_fills f
-        JOIN option_order_leg l ON l.order_id=f.order_id WHERE l.group_id=:id""", {"id": state["group_id"]})
-    require(native["n"] == facts["n"] == fills["n"] == 0,
+    counts = await row(session, """SELECT
+        (SELECT COUNT(*) FROM option_broker_order_link WHERE group_id=:id) AS native_count,
+        (SELECT COUNT(*) FROM option_order_status_fact WHERE group_id=:id) AS status_count,
+        (SELECT COUNT(*) FROM order_fills f JOIN option_order_leg l ON l.order_id=f.order_id
+            WHERE l.group_id=:id) AS fill_count""", {"id": state["group_id"]})
+    require(counts["native_count"] == counts["status_count"] == counts["fill_count"] == 0,
             "ORDER_MAY_HAVE_BEEN_SENT", "Native links, status facts or executions require broker reconciliation.")
 
 

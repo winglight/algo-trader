@@ -129,9 +129,11 @@ async def project_ownership(session, target):
                 await session.execute("UPDATE option_order_leg SET filled_contracts=:quantity WHERE group_id=:group AND leg_id=:leg",
                     {"quantity": Decimal(actual), "group": leg["group_id"], "leg": leg["leg_id"]})
                 dirty.add(leg["group_id"])
+    previous_lots = {item['lot_id']: item for item in await rows(session,
+        'SELECT * FROM option_owned_lot WHERE account_key=:key', {'key': key})}
     for lot in projection.lots.values():
         fact = by_fill[lot.fill_id]
-        previous = await row(session, "SELECT * FROM option_owned_lot WHERE lot_id=:id", {"id": lot.lot_id})
+        previous = previous_lots.get(lot.lot_id)
         values = lot_values(lot)
         if previous is None:
             await session.execute("""INSERT INTO option_owned_lot
