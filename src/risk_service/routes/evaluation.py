@@ -514,6 +514,18 @@ async def unregister_spec_runtime(payload: dict[str, object], request: Request) 
     workflow_id = str(payload.get("workflowId") or "").strip()
     strategy_id = str(payload.get("strategyId") or "").strip()
     spec_hash = str(payload.get("specHash") or "").strip()
+    if 'deploymentId' in payload:
+        deployment_id = payload['deploymentId']
+        if not workflow_id or not strategy_id or type(deployment_id) is not int or deployment_id <= 0:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Positive deploymentId, workflowId and strategyId are required")
+        removed_count = registry.unregister_deployment(
+            deployment_id=str(deployment_id), workflow_id=workflow_id, strategy_id=strategy_id)
+        if removed_count:
+            notify = getattr(getattr(request.app.state, 'risk_service', None), 'request_session_review', None)
+            if callable(notify):
+                notify()
+        return {"unregistered": bool(removed_count), "deploymentId": deployment_id,
+            "workflowId": workflow_id, "strategyId": strategy_id}
     if not workflow_id or not strategy_id or not spec_hash:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="workflowId, strategyId and specHash are required")
     removed = registry.unregister(

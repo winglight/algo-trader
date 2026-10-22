@@ -79,6 +79,15 @@ class SpecRiskRuntimeRegistry:
             return None
         return self._records.get((workflow_id, strategy_id, spec_hash))
 
+    def unregister_deployment(self, *, deployment_id: str, workflow_id: str, strategy_id: str) -> int:
+        """Remove the registered identity without rebuilding a stopped strategy."""
+        keys = [key for key, record in self._records.items()
+            if record.workflow_id == workflow_id and record.strategy_id == strategy_id
+            and _normalize_token(record.metadata.get('deploymentId') or record.metadata.get('deployment_id')) == deployment_id]
+        for key in keys:
+            self._records.pop(key)
+        return len(keys)
+
     def records(self) -> tuple[SpecRuntimeRecord, ...]:
         return tuple(self._records.values())
 

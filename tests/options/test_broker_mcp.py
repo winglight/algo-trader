@@ -85,3 +85,44 @@ async def test_unavailable_deployment_details_preserve_original_switch_outcome()
 def test_closed_arguments_prevent_arbitrary_gateway_access(args):
     with pytest.raises(ValueError):
         broker.checked_arguments('local_broker_funds',args)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('change', ['live', 'current_changed', 'package_changed', 'version_changed'])
+async def test_stop_rejects_changed_authorized_scope(change):
+    requests=[]
+    def handler(request):
+        requests.append(request)
+        if request.url.path == '/runtime/broker-adapters':
+            return httpx.Response(200,json=dict(active_profile_id='other' if change=='current_changed' else 'ibkr_paper',
+                profiles=[dict(profile_id='ibkr_paper',environment='LIVE' if change=='live' else 'PAPER')]))
+        return httpx.Response(200,json=dict(deploymentId=25,packageId=99 if change=='package_changed' else 21,
+            versionId=99 if change=='version_changed' else 56,status='running'))
+    async with httpx.AsyncClient(base_url='http://test',transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(ValueError):
+            await broker.call(client,'local_broker_stop_paper_deployment',dict(deployment_id='25',
+                expected_package_id='21',expected_version_id='56',expected_current_profile_id='ibkr_paper'))
+    assert all(r.method=='GET' for r in requests)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('already_stopped,partial', [(False,False), (True,False), (True,True)])
+async def test_stop_uses_native_control_and_reads_result_without_repeating_stopped_deployment(already_stopped, partial):
+    requests=[]
+    stopped=already_stopped and not partial
+    def handler(request):
+        nonlocal stopped
+        requests.append(request)
+        if request.url.path == '/runtime/broker-adapters':
+            return httpx.Response(200,json=dict(active_profile_id='ibkr_paper',
+                profiles=[dict(profile_id='ibkr_paper',environment='PAPER')]))
+        if request.method=='POST':
+            assert request.url.path=='/spec/deployments/25/stop'
+            stopped=True
+        return httpx.Response(200,json=dict(deploymentId=25,packageId=21,versionId=56,
+            status='stopped' if stopped or partial else 'running',runtimeState={'status':'stopped' if stopped else 'running'}))
+    async with httpx.AsyncClient(base_url='http://test',transport=httpx.MockTransport(handler)) as client:
+        result=await broker.call(client,'local_broker_stop_paper_deployment',dict(deployment_id='25',
+            expected_package_id='21',expected_version_id='56',expected_current_profile_id='ibkr_paper'))
+    assert result['structuredContent']['data']['status']=='stopped'
+    assert sum(r.method=='POST' for r in requests)==(0 if already_stopped and not partial else 1)
