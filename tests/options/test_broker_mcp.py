@@ -49,6 +49,21 @@ async def test_inventory_returns_summaries_without_configuration_or_secrets():
 
 
 @pytest.mark.asyncio
+async def test_dependency_health_reads_only_fixed_native_endpoints_and_preserves_unhealthy_response():
+    requests=[]
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(503 if request.url.host=='risk-service' else 200,
+            json={'status':'unhealthy' if request.url.host=='risk-service' else 'ok'})
+    async with httpx.AsyncClient(base_url='http://test',transport=httpx.MockTransport(handler)) as client:
+        result=await broker.call(client,'local_broker_dependency_health',{})
+    assert {(r.url.host,r.url.port,r.url.path,r.method) for r in requests}=={
+        (name+'-service',port,'/healthz','GET') for name,port in
+        [('account',8100),('orders',8101),('market-data',8102),('risk',8103),('strategy-spec',8114)]}
+    assert result['structuredContent']['data']['risk']==dict(http_status=503,health={'status':'unhealthy'})
+
+
+@pytest.mark.asyncio
 async def test_blocked_switch_exposes_only_bounded_running_deployment_summaries():
     paths=[]
     def handler(request):

@@ -26,3 +26,17 @@ async def test_reachable_unready_service_never_uses_connect_grace_to_pass_gate()
     with pytest.raises(TimeoutError):
         await wait_for_dependency(read,lambda v:v['ready'],signals=signals,timeout=.05,startup_connect_grace=1)
     assert read.await_count==1
+
+
+@pytest.mark.asyncio
+async def test_broker_refresh_handles_listener_binding_after_ten_seconds_without_another_registration():
+    from src.server.broker_switch import HttpBrokerSwitchControl
+    control = HttpBrokerSwitchControl(broker_runner_url='http://runner',watchdog_url='http://watchdog',service_urls={})
+    loop = asyncio.get_running_loop()
+    ready_at = loop.time()+10.1
+    async def health(service):
+        if loop.time()<ready_at:
+            raise httpx.ConnectError('ASGI initialization has not bound its listener')
+        return []
+    control._health_blockers=health
+    await control._wait_for_healthy('risk')

@@ -412,8 +412,15 @@ class HttpBrokerSwitchControl:
 
     async def _wait_for_healthy(self, service: str) -> None:
         from .dependency_events import wait_for_dependency
-        await wait_for_dependency(lambda:self._health_blockers(service),lambda blockers:not blockers,
-            signals=self.signals,services={service,'broker-runner'},startup_connect_grace=10)
+        try:
+            # ASGI startup publishes registration before binding the listener.
+            # Slow initialization must retain refused-socket recovery for the
+            # whole readiness deadline; a reachable unhealthy service still
+            # requires its source notification and cannot pass this gate.
+            await wait_for_dependency(lambda:self._health_blockers(service),lambda blockers:not blockers,
+                signals=self.signals,services={service,'broker-runner'},startup_connect_grace=60)
+        except TimeoutError as exc:
+            raise TimeoutError(f'{service} did not become healthy after restart: {exc}') from exc
 
 
 class BrokerAdapterSwitchOrchestrator:
