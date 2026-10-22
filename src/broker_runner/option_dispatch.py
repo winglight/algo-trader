@@ -5,11 +5,11 @@ from datetime import datetime, timezone
 
 from algo_trader_broker_sdk import dataclass_to_payload
 from algo_trader_broker_sdk.submission_gate import order_fingerprint
-from algo_trader_broker_sdk.options import OptionContract, OptionContractKey, OptionExecutionRequest, OptionLegIntent, QualificationRequest, option_from_payload
+from algo_trader_broker_sdk.options import OptionExecutionRequest, OptionLegIntent, option_from_payload
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_datetime
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
-from ati_shared_sdk.common.options.models import OptionOrderGroupCommand
+from ati_shared_sdk.common.options.models import EconomicLeg, OptionOrderGroupCommand
 from ati_shared_sdk.common.options.option_dispatch import OptionDispatchReceipt
 from ati_shared_sdk.common.options.order_events import client_order_reference
 from ati_shared_sdk.common.options.residual import execution_structure
@@ -122,37 +122,34 @@ class GuardedOptionDispatch:
         require(self.orders is not None, "DISPATCH_AUTHORITY_UNAVAILABLE", "Runner needs authenticated Orders authority.")
         group = command.order_group
         scope = RunnerOptionContext.scope(group.execution_target)
-        approval = await self.orders.authorize_option(command)
+        approval = None
         active, verified = await self.context.current_account(scope)
         active.bind_option_account(verified)
         caps = await self.context.capability_read(scope) if isinstance(self.context, RunnerOptionContext) else await active.option_capabilities(scope)
+        normalizer = getattr(self.context, "normalizer", None)
+        require(normalizer is not None, 'QUALIFICATION_PENDING',
+                'Native preparation requires retained exact contract qualification.')
+        economic_legs, results = [], []
+        for leg in group.legs:
+            frozen = next(binding for binding in command.bindings if binding.contract_id == leg.contract_id)
+            item = await normalizer._resolve(group.execution_target, active.adapter_id,
+                frozen.provider_contract_id, frozen.local_symbol)
+            require(item.status == 'EXACT' and item.contract is not None and item.canonical_id == leg.contract_id,
+                    'CONTRACT_BINDING_CHANGED', 'Preparation requires the exact retained economic contract.')
+            buying_original = leg.side == ('BUY' if group.action == 'OPEN' else 'SELL')
+            economic_legs.append(EconomicLeg(leg_id=leg.leg_id, ratio=leg.ratio_qty * (1 if buying_original else -1),
+                contract=dict(contract_id=leg.contract_id, **dataclass_to_payload(item.contract.key))))
+            results.append(item)
         now = datetime.now(timezone.utc)
-        selected = {leg.leg_id for leg in group.legs}
-        economic_legs = [leg for leg in approval.spec.legs if leg.leg_id in selected]
         family = execution_structure(economic_legs, closing=group.action != "OPEN")
         shapes = [shape for shape in caps.shapes if shape.structure == family and shape.route == "NATIVE"]
         require(caps.scope == scope and utc_datetime(caps.observed_at) <= now < utc_datetime(caps.expires_at)
-            and execution_status_available(caps.quotes.status, group.execution_target) and approval.market.feed in caps.feeds
+            and execution_status_available(caps.quotes.status, group.execution_target)
             and len(shapes) == 1 and execution_status_available(shapes[0].capability.status, group.execution_target) and shapes[0].net_tick is not None,
             "NATIVE_OPERATION_UNAVAILABLE", "Current quote and native execution shape capabilities are required.")
         shape = shapes[0]
-        require(caps.revision == approval.market.capability_revision and (len(group.legs) == 1 or shape.native_combo),
+        require(len(group.legs) == 1 or shape.native_combo,
                 "CAPABILITY_CHANGED", "Native execution capabilities changed since the authorized quote.")
-        normalizer = getattr(self.context, "normalizer", None)
-        if normalizer is not None:
-            # Market already qualified these exact contracts before obtaining
-            # the approved quote. Use those retained bindings; another broker
-            # lookup between authorization and placeOrder adds no authority.
-            results = []
-            for leg in economic_legs:
-                frozen = next(binding for binding in command.bindings if binding.contract_id == leg.contract.contract_id)
-                results.append(await normalizer._resolve(group.execution_target, active.adapter_id,
-                    frozen.provider_contract_id, frozen.local_symbol))
-        else:
-            qualified = await active.qualify_option_contracts(QualificationRequest(**dataclass_to_payload(scope), contracts=tuple(
-                OptionContract(leg.contract.contract_id, OptionContractKey(**leg.contract.model_dump(exclude={"contract_id"})), None, None, None, "UNKNOWN")
-                for leg in economic_legs)))
-            results = qualified.results
         bindings = {}
         for item in results:
             frozen = next((binding for binding in command.bindings if binding.contract_id == item.canonical_id), None)
@@ -171,10 +168,22 @@ class GuardedOptionDispatch:
             legs=tuple(OptionLegIntent(leg.leg_id, bindings[leg.contract_id], leg.side, leg.position_intent.split("_TO_")[1], leg.ratio_qty) for leg in group.legs))
         started = False
         def check():
+            require(approval is not None, 'DISPATCH_AUTHORITY_UNAVAILABLE',
+                    'Contract preparation is not permission to send an order.')
             approval.check(command, datetime.now(timezone.utc))
+            approved_legs = {leg.leg_id: leg for leg in approval.spec.legs}
+            # A residual single-leg reduction normalizes its ratio to one;
+            # the full approval checks its permitted original quantities.
+            require(all(leg.leg_id in approved_legs and leg.contract == approved_legs[leg.leg_id].contract
+                        and leg.ratio * approved_legs[leg.leg_id].ratio > 0 for leg in economic_legs),
+                    'CONTRACT_BINDING_CHANGED', 'Prepared economics differ from the independently authorized frozen plan.')
+            require(caps.revision == approval.market.capability_revision and approval.market.feed in caps.feeds,
+                    'CAPABILITY_CHANGED', 'Native capabilities differ from the authorized market source.')
             require(datetime.now(timezone.utc) < utc_datetime(caps.expires_at), "CAPABILITY_EXPIRED", "Native capabilities expired before send.")
         async def authorize():
             nonlocal approval, started
+            # Only this final boundary grants authority. The preceding work
+            # reads immutable qualification, never Risk approval or funds.
             approval = await self.orders.authorize_option(command)
             check()
             await self.repository.begin(command, approval, native)
