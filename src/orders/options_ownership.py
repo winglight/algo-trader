@@ -6,11 +6,12 @@ from ati_shared_sdk.common.change_workers import notify_committed
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads
 from ati_shared_sdk.common.options.errors import require
-from ati_shared_sdk.common.options.models import ClosingLotAllocation, Fill, OptionOrderGroupCommand
+from ati_shared_sdk.common.options.models import ClosingLotAllocation, Fill
 from ati_shared_sdk.common.options.ownership import project_owned_lots
 
 from .options_store import row
 from .options_progress import project_progress
+from .options_retained_authority import retained_command
 
 
 def payload(value):
@@ -43,7 +44,7 @@ async def ownership_projection(session, target, *, exclude_lifecycle_activity=No
     key = account_key(target)
     account = await row(session, "SELECT * FROM option_order_account WHERE account_key=:key", {"key": key})
     states = await rows(session, "SELECT * FROM option_order_group WHERE account_key=:key", {"key": key})
-    commands = {state["group_id"]: OptionOrderGroupCommand.model_validate(payload(state["request"])) for state in states}
+    commands = {state["group_id"]: retained_command(payload(state["request"])) for state in states}
     groups = {identity: command.order_group for identity, command in commands.items()}
     facts = await rows(session, """SELECT e.payload,e.payload_hash,e.fill_id,e.order_fill_id,f.order_id,f.adapter_execution_id,
         f.quantity_decimal,f.price_decimal,f.price_multiplier_decimal,l.group_id AS linked_group,l.leg_id AS linked_leg

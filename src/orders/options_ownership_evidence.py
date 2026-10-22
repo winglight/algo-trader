@@ -16,6 +16,7 @@ from ati_shared_sdk.common.options.protection import ProtectionOrdersEvidence, P
 from .options_ownership import check_lot_identity, lot_values, ownership_projection, payload, rows
 from .options_store import lock_account, row
 from .options_account_fees import allocated_fee_refs
+from .options_retained_authority import retained_command_hash, retained_spec_hash
 
 
 MAX_EVIDENCE_ROWS = 10000
@@ -133,9 +134,8 @@ class OptionOwnershipRepository:
             for state in states:
                 group = groups[state["group_id"]]
                 request, frozen = payload(state["request"]), payload(state["frozen_spec"])
-                OptionExecutionSpec.model_validate(frozen)
-                require(content_hash("OptionOrderGroupCommand", request) == state["payload_hash"] == request["payload_hash"] and
-                        content_hash("OptionExecutionSpec", frozen) == state["plan_hash"] == group.plan_hash and
+                require(retained_command_hash(request) == state["payload_hash"] == request["payload_hash"] and
+                        retained_spec_hash(frozen) == state["plan_hash"] == group.plan_hash and
                         (state["group_id"], state["basket_id"], state["round_id"], state["action"], state["session_id"]) ==
                         (group.order_group_id, group.basket_id, group.round_id, group.action, group.protection_session_id),
                         "GROUP_AUTHORITY_CONFLICT", "Owned group identity differs from its immutable command or plan.")
