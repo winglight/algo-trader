@@ -99,8 +99,11 @@ class OptionTerminalService:
         request = ProtectionReplacementRequest.model_validate(request.model_dump(mode="json"))
         query, ownership = request.query, self.ownership
         require(self.account is not None, "ACCOUNT_EVIDENCE_UNAVAILABLE", "Replacement requires independent Account evidence.")
-        account = await self.account.snapshot(query.context, refresh=True)
         current = await ownership.protection_snapshot(query)
+        # Capture the independent native Account after the baseline Orders
+        # read. The locked snapshot still checks both sequence equality and
+        # current ownership; baseline assembly need not age the new balances.
+        account = await self.account.snapshot(query.context, refresh=True)
         source, key = ownership.repository, account_key(query.context)
         async with source.sessions() as session:
             await lock_account(session, query.context)
