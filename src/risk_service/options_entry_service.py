@@ -112,6 +112,13 @@ class OptionEntryService:
                 if isinstance(result, BaseException):
                     raise result
             account, market = results
+            if (datetime.now(timezone.utc)-utc_datetime(account.observation.as_of)).total_seconds() > 2:
+                # Native quotes/qualification can finish after the concurrent
+                # funds read. Recollect funds once instead of freezing an
+                # opening with less than three seconds left for handoff.
+                # Both the original source clocks and all freshness checks
+                # remain authoritative; this never extends either snapshot.
+                account = await self.guardian.account.snapshot(target, refresh=True)
             if utc_datetime(market.expires_at) <= datetime.now(timezone.utc):
                 # A slow funds read cannot renew an old quote's source clock.
                 market = await self.guardian.market.snapshot(query)
