@@ -109,8 +109,13 @@ async def project_ownership(session, target):
     key = account_key(target)
     account, states, groups, projection, by_fill, allocation_rows = await ownership_projection(session, target)
     dirty = set()
+    all_legs = await rows(session, """SELECT l.* FROM option_order_leg l
+        JOIN option_order_group g ON g.group_id=l.group_id WHERE g.account_key=:key""", {'key':key})
+    legs_by_group = {}
+    for leg in all_legs:
+        legs_by_group.setdefault(leg['group_id'], []).append(leg)
     for state in states:
-        legs = await rows(session, "SELECT * FROM option_order_leg WHERE group_id=:id", {"id": state["group_id"]})
+        legs = legs_by_group.get(state['group_id'], [])
         expected_legs = {leg.leg_id: leg for leg in groups[state["group_id"]].legs}
         require({leg["leg_id"] for leg in legs} == set(expected_legs), "GROUP_LEG_AUTHORITY_CONFLICT", "Journal legs differ from the immutable command.")
         for leg in legs:
@@ -148,8 +153,9 @@ async def project_ownership(session, target):
             dirty.add(lot.order_group_id)
     for allocation in allocation_rows:
         consumed = projection.consumed.get((allocation["group_id"], allocation["lot_id"]), 0)
-        await session.execute("UPDATE option_close_allocation SET consumed_contracts=:quantity WHERE group_id=:group AND lot_id=:lot",
-            {"quantity": Decimal(consumed), "group": allocation["group_id"], "lot": allocation["lot_id"]})
+        if allocation['consumed_contracts'] != Decimal(consumed):
+            await session.execute("UPDATE option_close_allocation SET consumed_contracts=:quantity WHERE group_id=:group AND lot_id=:lot",
+                {"quantity": Decimal(consumed), "group": allocation["group_id"], "lot": allocation["lot_id"]})
     for state in states:
         if state["group_id"] in dirty:
             require(state["resource_version"] < 2**53 - 1, "SEQUENCE_EXHAUSTED", "Group event version exhausted.")

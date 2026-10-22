@@ -18,7 +18,10 @@ async def prove_unaccepted_close(request: Request):
     require(auth is not None, 'SERVICE_AUTH_UNCONFIGURED', 'Close recovery requires service authentication.')
     auth.authenticate(request.headers.get('authorization'), allowed=frozenset({'risk'}))
     require(not request.query_params, 'ORDER_COMMAND_INVALID', 'Close recovery accepts no query overrides.')
-    command = OptionOrderGroupCommand.model_validate(strict_json_loads(await request.body()))
+    try:
+        command = OptionOrderGroupCommand.model_validate(strict_json_loads(await request.body()))
+    except ValidationError as exc:
+        raise OptionDomainError('ORDER_COMMAND_INVALID', 'An exact expired close command is required.') from exc
     service = request.app.state.option_group_service
     await service.guard.guard(command.order_group.execution_target)
     return await prove(service, command)
