@@ -597,6 +597,24 @@ class OptionProtectionRepository:
                 notify_committed(session, 'risk.options.progress', account_key(target))
             return await self._save(session, result, "PROTECTION_EVALUATED")
 
+    async def retire_unaccepted_close(self, proof, *, owner, epoch):
+        from ati_shared_sdk.common.options.unaccepted_close import UnacceptedCloseProof
+        proof = UnacceptedCloseProof.model_validate(proof.model_dump(mode='json'))
+        group = proof.original.order_group
+        async with self.sessions() as session:
+            await self.exposure._lock(session, account_key(group.execution_target))
+            details = await self._read(session, group.protection_session_id, group.execution_target)
+            await self._writer(session, details, owner, epoch)
+            require(details.close_authorization is not None and details.close_authorization.command == proof.original,
+                'CLOSE_PERMIT_MISMATCH', 'Only this retained expired authorization can retire.')
+            require(details.orders_evidence is not None
+                and all(item.order_group.order_group_id != group.order_group_id
+                    and item.order_group.status in {'FILLED','CANCELED','REJECTED','EXPIRED'}
+                    for item in details.orders_evidence.groups),
+                'ORDER_RECONCILIATION_REQUIRED', 'All previous admitted groups must be terminal.')
+            return await self._save(session, self._change(details, close_authorization=None,
+                unaccepted_close_proof=proof.model_dump(mode='json')), 'UNACCEPTED_CLOSE_RETIRED')
+
     async def authorize_close(self, identity, target, *, owner, epoch, market=None):
         async with self.sessions() as session:
             await self.exposure._lock(session, account_key(target))
