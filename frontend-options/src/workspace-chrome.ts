@@ -1,3 +1,4 @@
+import {eventLegIcons} from './option-leg-icons';
 import {notificationNames} from './notifications-page';
 import {request} from './api';
 import {bindWorkspaceGuide} from './workspace-guide';
@@ -27,7 +28,7 @@ export function bindWorkspaceChrome(workspace:HTMLElement,signal:AbortSignal,esc
       const query=new URLSearchParams({limit:'20'});if(append && cursor)query.set('cursor',cursor);
       const page=await request<Row>('/audit?'+query,current.signal);if(current.signal.aborted || signal.aborted)return;
       items=append?[...items,...page.items]:page.items;cursor=page.next_cursor;more.hidden=!cursor;
-      list.innerHTML=items.length?`<ol class="workspace-timeline">${items.map(event=>`<li><time>${esc(nyTime(event.event_time))}</time><div><strong>${esc(names[event.event_type]??event.event_type)}</strong><small>${esc(event.underlying??event.aggregate_type)} · ${esc(event.execution_target?.broker??'本地')} · ${esc(event.execution_target?.environment??'—')}</small></div><a data-nav href="/options/audit/${encodeURIComponent(event.sequence)}">详情 →</a></li>`).join('')}</ol>`:'<p class="section-note">暂无已保留的交易通知。</p>';
+      list.innerHTML=items.length?`<ol class="workspace-timeline">${items.map(event=>`<li><time>${esc(nyTime(event.event_time))}</time><div><strong>${esc(names[event.event_type]??event.event_type)}</strong><small>${esc(event.underlying??event.aggregate_type)}${eventLegIcons(event)} · ${esc(event.execution_target?.broker??'本地')} · ${esc(event.execution_target?.environment??'—')}</small></div><a data-nav href="/options/audit/${encodeURIComponent(event.sequence)}">详情 →</a></li>`).join('')}</ol>`:'<p class="section-note">暂无已保留的交易通知。</p>';
     }catch(error){if(!current.signal.aborted){const notice=document.createElement('p');notice.className='notice error';notice.textContent=error instanceof Error?error.message:'通知暂时无法读取';list.querySelector('.notice')?.remove();list.append(notice);}}
     finally{if(reading===current){more.disabled=refresh.disabled=false;list.setAttribute('aria-busy','false');}}
   }

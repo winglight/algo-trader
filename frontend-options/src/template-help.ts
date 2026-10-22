@@ -1,3 +1,4 @@
+import {templateLegIcons} from './option-leg-icons';
 import {request} from './api';
 type Row=Record<string,unknown>;
 const row=(value:unknown):Row=>value&&typeof value==='object'?value as Row:{};
@@ -33,7 +34,7 @@ export function bindTemplateHelp(root:HTMLElement,signal:AbortSignal,esc:(value:
   void request<Row>('/templates/installed/'+encodeURIComponent(button.dataset.templateHelp!)+'/'+encodeURIComponent(button.dataset.version!),local).then(value=>{
    if(local.aborted||signal.aborted)return;
    const definition=row(value.definition),code=String(value.template_id).replace(/^local-release:/,''),description=descriptions[code];
-   dialog.querySelector('#template-help-title')!.textContent=String(value.name||value.template_id)+' · v'+value.version;
+   dialog.querySelector('#template-help-title')!.innerHTML=esc(String(value.name||value.template_id)+' · v'+value.version)+templateLegIcons(value);
    content.innerHTML=`${description?`<section><h3>适用方式</h3><p>${esc(description[0])}</p><h3>条件与风险</h3><p>${esc(description[1])}</p></section>`:''}<dl class="plan-facts"><div><dt>固定版本</dt><dd>${esc(value.template_id)} · v${esc(value.version)}</dd></div><div><dt>算法</dt><dd>${esc(definition.algorithm||definition.algorithm_version||'—')}</dd></div><div><dt>内容摘要</dt><dd class="mono">${esc(value.content_hash)}</dd></div></dl><h3>必需输入</h3><p>${Array.isArray(value.required_inputs)?value.required_inputs.map(input=>esc(inputNames[String(input)]||input)).join(' / '):'以模板定义为准'}</p><details><summary>查看完整版本定义</summary><pre class="audit-json">${esc(JSON.stringify(value.definition,null,2))}</pre></details><p class="section-note">已确认计划保留原版本。应用到草案后仍需估价、预检和确认，开始为独立操作。</p>`;
   }).catch(()=>{if(!local.aborted&&!signal.aborted)content.innerHTML='<p role="alert">模板介绍暂时无法读取。返回列表后可重新打开。</p>';});
  },{signal});

@@ -1,3 +1,4 @@
+import {optionLegIcons} from './option-leg-icons';
 import {request} from './api';
 
 type Row = Record<string, unknown>;
@@ -13,9 +14,9 @@ const fields: Record<string,string> = {status:'状态',action:'动作',dispatch_
   unallocated_signed_contracts:'账户未归属张数',kind:'事件类型',revision:'修订',effective_at:'发生时刻',effective_date:'发生日期'};
 const table = (head: string[], body: string[]) => `<div class="table-wrap"><table class="reconciliation-table"><thead><tr>${head.map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>${body.join('')}</tbody></table></div>`;
 
-export function reconciliationView(data: Row, esc: Escape, contract: Escape) {
+export function reconciliationView(data: Row, esc: Escape, contract: Escape, fixedLegs?: unknown) {
   const sources=row(data.evidence_sources), orders=row(sources.orders), guardian=row(sources.guardian), account=row(sources.account);
-  const meta=`<p class="section-note">Orders 查询时刻 ${esc(orders.as_of ?? '未知')} · 财务序列 ${esc(orders.financial_sequence ?? '未知')}<br>
+  const meta=`<p>本轮冻结组合${optionLegIcons(fixedLegs)}</p><p class="section-note">Orders 查询时刻 ${esc(orders.as_of ?? '未知')} · 财务序列 ${esc(orders.financial_sequence ?? '未知')}<br>
     Guardian 状态 ${esc(guardian.state ?? '未知')} · 版本 ${esc(guardian.version ?? '未知')} · 最近评估 ${esc(guardian.last_evaluated_at ?? '未知')} · 租约到期 ${esc(guardian.lease_expires_at ?? '未知')}<br>
     Guardian 留存的 Account 观察时刻 ${esc(account.as_of ?? '未知')} · 记录时刻 ${esc(account.recorded_at ?? '未知')}</p>`;
   const body=table(['缺口 / 来源','对象与事实','原因','处理'],rows(data.items).map(item=>{
