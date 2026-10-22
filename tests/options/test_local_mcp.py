@@ -263,11 +263,16 @@ def test_account_reconciliation_diagnostics_preserve_independent_clocks(client):
     service.account=N(snapshot=AsyncMock(return_value=N(complete=False,blocking_reasons=['OWNERSHIP_INCOMPLETE'],
         account_sequence=7,checkpoint='a'*64,recorded_at='2026-10-20T09:00:02Z',position_diffs=[],unallocated_lifecycle=[],
         unowned_order_refs=[],observation=N(as_of='2026-10-20T09:00:00Z',positions=[],unresolved_positions=[],quality_reasons=[],
+            open_order_refs=['order'],stock_inventory=N(complete=True,positions=[N(instrument_id='ALPACA:native')],
+                as_of='2026-10-20T09:00:00Z',received_at='2026-10-20T09:00:00.5Z'),
             currency='USD',equity_cash='100000',cash_available='90000',option_buying_power='80000',bp_semantics='AVAILABLE_FUNDS',
             received_at='2026-10-20T09:00:00.5Z',source_checkpoint='native-source'),
         ownership=N(as_of='2026-10-20T09:00:01Z',complete=False))))
     value=call(browser,'account_reconciliation').json()['result']['structuredContent']['data']
     assert value['blocking_reasons']==['OWNERSHIP_INCOMPLETE'] and value['execution_authority'] is False
     assert value['broker_as_of']=='2026-10-20T09:00:00Z' and value['ownership_as_of']=='2026-10-20T09:00:01Z'
+    assert value['open_orders_count']==1
+    assert value['stock_inventory']==dict(complete=True,positions_count=1,
+        as_of='2026-10-20T09:00:00Z',received_at='2026-10-20T09:00:00.5Z')
     service.account.snapshot.assert_awaited_once_with(target,refresh=True)
     service.start.assert_not_awaited()
