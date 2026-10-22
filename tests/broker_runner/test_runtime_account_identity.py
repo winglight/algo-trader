@@ -65,6 +65,10 @@ def runtime(monkeypatch):
     class ProfileService:
         def __init__(self, repository, *_args, **_kwargs):
             self.repository = repository
+        async def ensure_account_binding(self, profile_id, rows, *, expected_revision=None):
+            recover = getattr(state, "binding_recovery", None)
+            return await recover(profile_id, rows, expected_revision=expected_revision) if recover else None
+
         async def record_active_account_summary(self, profile_id, rows):
             if state.persist_error is not None:
                 raise state.persist_error
@@ -401,3 +405,53 @@ def test_runtime_binding_needs_no_verification_status(runtime, status):
 def test_account_validation_endpoints_are_removed(runtime, path):
     with TestClient(runtime.app, headers={"X-Broker-Admin-Token": "test-admin"}) as client:
         assert client.post(path).status_code == 404
+
+
+def test_initial_snapshot_recovers_legacy_account_without_update_callbacks(runtime):
+    import asyncio
+    import threading
+    import time
+    from unittest.mock import AsyncMock
+
+    runtime.profile.revision = 2
+    runtime.accounts["logical-paper"].pop("broker_account_ref")
+    runtime.accounts["logical-paper"]["broker_account_ref_enc"] = b"unreadable-legacy-ciphertext"
+    read_started = threading.Event()
+    release = asyncio.Event()
+
+    async def snapshot(_):
+        read_started.set()
+        await release.wait()
+        return _rows()
+
+    async def bind(profile_id, rows, *, expected_revision):
+        assert profile_id == "ibkr_paper" and expected_revision == 2
+        assert rows[0].account == "PAPER-TEST"
+        runtime.bind("discovered-paper", rows[0].account)
+        runtime.profile.revision = 3
+        return "discovered-paper"
+
+    runtime.binding_recovery = AsyncMock(side_effect=bind)
+    runtime.adapter.get_account_summary = AsyncMock(side_effect=snapshot)
+    with TestClient(runtime.app, headers={"X-Broker-Admin-Token": "test-admin"}) as client:
+        assert read_started.wait(2), "startup must read the initial snapshot without a broker callback"
+        # A slow broker read in the recovery worker must not block reporting GETs.
+        response = client.get("/broker/account/performance-scope")
+        assert response.status_code == 503
+        assert response.json()["reason"] == "ACCOUNT_VALUE_INVALID"
+        client.portal.call(release.set)
+        deadline = time.monotonic() + 2
+        while True:
+            response = client.get("/broker/account/performance-scope")
+            if response.status_code == 200 or time.monotonic() >= deadline:
+                break
+            time.sleep(0.01)
+        assert response.status_code == 200, response.text
+        assert response.json()["brokerAccountId"] == "discovered-paper"
+        assert response.json()["profileRevision"] == 3
+        runtime.binding_recovery.assert_awaited_once()
+        assert client.get("/broker/account/performance-scope").status_code == 200
+        runtime.adapter.get_account_summary.assert_awaited_once_with(None)
+        assert runtime.accounts["logical-paper"]["broker_account_ref_enc"] == b"unreadable-legacy-ciphertext"
+        assert runtime.persisted
+    assert runtime.app.state.account_binding_recovery_task.done()

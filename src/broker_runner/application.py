@@ -24,6 +24,7 @@ from src.broker_runner.settings import BrokerRunnerSettings
 from src.broker_runner.stream_manager import BrokerStreamManager
 from src.broker_runner.reconciliation_store import RedisBrokerReconciliationStore
 from src.broker_runner.account_repository import BrokerAccountRepository
+from src.broker_runner.account_binding_recovery import recover_account_binding
 from src.broker_runner.account_service import (
     BrokerAccountManagementError,
     BrokerAccountProfileService,
@@ -878,6 +879,23 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             name="broker-runner.adapter-start",
         )
         app.state.adapter_start_task = adapter_start_task
+        account_binding_task = None
+        if broker_account_profile_service is not None:
+            async def recovered_account_snapshot(rows):
+                await _refresh_active_account_binding()
+                await _handle_account_summary(rows)
+
+            account_binding_task = asyncio.create_task(
+                recover_account_binding(
+                    broker_account_profile_service, startup=adapter_start_task,
+                    active_adapter=_active_adapter,
+                    active_profile=lambda: app.state.active_profile_id,
+                    binding_available=lambda: app.state.active_account_binding is not None,
+                    recovered=recovered_account_snapshot,
+                ),
+                name="broker-runner.account-binding-recovery",
+            )
+        app.state.account_binding_recovery_task = account_binding_task
 
         def _log_adapter_start_failure(task: asyncio.Task[Any]) -> None:
             if task.cancelled():
@@ -905,6 +923,10 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            if account_binding_task is not None:
+                account_binding_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await account_binding_task
             if option_activity_task is not None:
                 option_activity_task.cancel()
                 with suppress(asyncio.CancelledError):
