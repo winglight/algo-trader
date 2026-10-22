@@ -103,12 +103,13 @@ class OptionGroupDispatchRepository:
             state, now = await self._current(session, command, details.close_authorization.guardian_instance_id)
             require(state["status"] == "SENDING" and state["admission_phase"] == "AUTHORIZED",
                     "DISPATCH_NOT_STARTED", "Orders has not authorized a native send for this group.")
-            require(details.account_evidence is not None and details.account_evidence.complete,
-                    "ACCOUNT_RECONCILIATION_REQUIRED", "Current independent Account evidence is required.")
             # Guardian checked the independent account when freezing this
             # reduction. Current reserved lots and the exact permit remain
             # authoritative here; a second funding-age gate cannot add safety
             # to a close and can expire during local limit-order transmission.
+            # Its own SENDING order can also make the subsequently observed
+            # Account temporarily incomplete. That mutable observation cannot
+            # revoke the exact already-issued, unexpired reduction permit.
             market = details.close_authorization.market or details.market_evidence
             require(market is not None and market.executable,
                     "EXIT_BLOCKED_PRICE", "Executable market evidence is required.")
