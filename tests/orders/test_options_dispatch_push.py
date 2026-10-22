@@ -14,7 +14,7 @@ from tests.orders.test_options_journal_push import Signals, until
 @pytest.mark.asyncio
 @pytest.mark.parametrize('retained', [False, True])
 async def test_failed_initial_send_recovers_same_attempt_once_without_a_second_submit(retained):
-    command = N(order_group=N(order_group_id='group', execution_target=N(account_id='account', broker='ALPACA', environment='PAPER'), action='OPEN'))
+    command = N(order_group=N(order_group_id='group', protection_session_id='session', execution_target=N(account_id='account', broker='ALPACA', environment='PAPER'), action='OPEN'))
     receipt = object()
     failure = OptionDomainError('QUOTE_EXPIRED', 'Expired before native dispatch.')
     recovered = receipt if retained else OptionDomainError('OPTION_DISPATCH_NOT_FOUND', 'No native attempt.')
@@ -24,7 +24,8 @@ async def test_failed_initial_send_recovers_same_attempt_once_without_a_second_s
         guard=N(guard=AsyncMock()), runner=runner,
         risk=N(entry_reservation=AsyncMock(return_value=N(resource_version=1)),
                claim_entry=AsyncMock(), authorize_entry=AsyncMock(return_value=N(guardian_instance_id='guardian'))))
-    service.dispatches = N(begin=AsyncMock(return_value=True), finish=AsyncMock(), expire_not_started=AsyncMock())
+    service.dispatches = N(begin=AsyncMock(return_value=True), finish=AsyncMock(), expire_not_started=AsyncMock(),
+        leases=N(get=AsyncMock(return_value=N(guardian_instance_id='guardian'))))
     if retained:
         assert await service.dispatch(command) is receipt
         service.dispatches.finish.assert_awaited_with(command, receipt)
@@ -36,6 +37,34 @@ async def test_failed_initial_send_recovers_same_attempt_once_without_a_second_s
     assert runner.submit_option_group.await_count == 2
     runner.submit_option_group.assert_any_await(command, recover=False)
     runner.submit_option_group.assert_any_await(command, recover=True)
+    service.risk.claim_entry.assert_awaited_once_with(command, expected_version=1)
+    service.risk.authorize_entry.assert_not_awaited()
+    service.dispatches.begin.assert_awaited_once_with(command, 'guardian')
+
+
+@pytest.mark.asyncio
+async def test_local_send_transition_still_requires_current_risk_at_native_boundary():
+    command = N(order_group=N(order_group_id='group', protection_session_id='session', action='OPEN',
+        execution_target=N(account_id='account', broker='ALPACA', environment='PAPER')))
+    service = OptionGroupService(N(sessions=None, details=AsyncMock(return_value={
+        'order_group': {'status': 'PENDING'}, 'admission_phase': 'PENDING'})), guard=N(guard=AsyncMock()),
+        risk=N(entry_reservation=AsyncMock(return_value=N(resource_version=1)), claim_entry=AsyncMock(),
+            authorize_entry=AsyncMock(side_effect=OptionDomainError('ACCOUNT_SNAPSHOT_STALE', 'Fresh native funds required.'))))
+    service.dispatches = N(begin=AsyncMock(return_value=True), finish=AsyncMock(), expire_not_started=AsyncMock(),
+        authorize_entry=AsyncMock(), leases=N(get=AsyncMock(return_value=N(guardian_instance_id='guardian'))))
+    native_send = AsyncMock()
+    async def runner(command, *, recover):
+        if recover:
+            raise OptionDomainError('OPTION_DISPATCH_NOT_FOUND', 'Native send never started.')
+        await service.authorize_dispatch(command)
+        return await native_send(command)
+    service.runner = N(submit_option_group=AsyncMock(side_effect=runner))
+    with pytest.raises(OptionDomainError, match='ACCOUNT_SNAPSHOT_STALE'):
+        await service.dispatch(command)
+    service.risk.claim_entry.assert_awaited_once()
+    service.risk.authorize_entry.assert_awaited_once_with(command)
+    service.dispatches.authorize_entry.assert_not_awaited()
+    native_send.assert_not_awaited()
 
 
 @pytest.mark.asyncio

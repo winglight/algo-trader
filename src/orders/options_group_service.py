@@ -108,8 +108,13 @@ class OptionGroupService:
                 require(self.risk is not None, "PROTECTION_UNAVAILABLE", "Risk opening authority is required.")
                 reservation = await self.risk.entry_reservation(command)
                 await self.risk.claim_entry(command, expected_version=reservation.resource_version)
-                approval = await self.risk.authorize_entry(command)
-                owner = approval.guardian_instance_id
+                # Claim already checks Risk's exact entry authority. Resolve
+                # the local writer for this local SENDING transition; Runner
+                # independently requests current Risk authority at its native
+                # boundary. Repeating that remote assessment here consumed
+                # the short funds/quote lifetime without authorizing a send.
+                writer = await self.dispatches.leases.get(group.execution_target, group.protection_session_id)
+                owner = writer.guardian_instance_id
             else:
                 details, _, _ = await self._authority(command)
                 owner = details.close_authorization.guardian_instance_id
