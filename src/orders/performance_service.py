@@ -197,6 +197,41 @@ class PerformanceService:
             ledger.reporting_policy = "paper_matched_only"
         return ledger
 
+    async def order_account_scopes(
+        self, *, adapter_id: str, order_ids: set[str],
+    ) -> dict[str, set[str]]:
+        """Resolve missing order accounts from their own canonical executions.
+
+        This does not filter ledger replay: opening lots and fees can belong to
+        other orders. No current/default account or unrelated history is used.
+        """
+        if not order_ids:
+            return {}
+        ids = tuple(sorted(order_ids))
+        placeholders = ",".join("?" for _ in ids)
+        rows = await self.repository.fetch_all(
+            "SELECT f.order_id, o.account, "
+            "COALESCE(f.adapter_id, o.adapter_id) AS fill_adapter_id, "
+            "f.adapter_metadata AS fill_metadata "
+            "FROM order_fills f LEFT JOIN orders o ON o.id = f.order_id "
+            f"WHERE f.order_id IN ({placeholders}) AND f.fill_time <= ? "
+            "AND JSON_UNQUOTE(JSON_EXTRACT(f.adapter_metadata, "
+            "'$.extensions.accounting.performanceVersion')) = ?",
+            (*ids, datetime.now(timezone.utc), VERSION),
+        )
+        scopes: dict[str, set[str]] = {}
+        for row in rows:
+            order_id = str(row.get("order_id"))
+            if order_id not in order_ids or str(row.get("fill_adapter_id") or "") != adapter_id:
+                continue
+            metadata = decoded(row.get("fill_metadata"), {})
+            if (metadata.get("extensions") or {}).get("accounting", {}).get("performanceVersion") != VERSION:
+                continue
+            account = row.get("account") or execution_evidence(row.get("fill_metadata")).get("account")
+            if account:
+                scopes.setdefault(order_id, set()).add(str(account))
+        return scopes
+
     async def _reporting_manifest(self) -> dict[str, str] | None:
         provider = getattr(self.repository, "performance_manifest_provider", None)
         if provider is None:
