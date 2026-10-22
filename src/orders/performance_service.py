@@ -204,6 +204,8 @@ class PerformanceService:
 
         This does not filter ledger replay: opening lots and fees can belong to
         other orders. No current/default account or unrelated history is used.
+        An empty account marks an execution lacking proof, distinct from an
+        order with no executions. Keep it even if another fill has an account.
         """
         if not order_ids:
             return {}
@@ -227,9 +229,10 @@ class PerformanceService:
             metadata = decoded(row.get("fill_metadata"), {})
             if (metadata.get("extensions") or {}).get("accounting", {}).get("performanceVersion") != VERSION:
                 continue
-            account = row.get("account") or execution_evidence(row.get("fill_metadata")).get("account")
-            if account:
-                scopes.setdefault(order_id, set()).add(str(account))
+            stored_account = row.get("account")
+            proven_account = execution_evidence(row.get("fill_metadata")).get("account")
+            accounts = {str(a) for a in (stored_account, proven_account) if a}
+            scopes.setdefault(order_id, set()).update(accounts or {""})
         return scopes
 
     async def _reporting_manifest(self) -> dict[str, str] | None:
