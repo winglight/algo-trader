@@ -116,7 +116,9 @@ class OptionTerminalService:
             repository.sessions = bound_session
             orders = await repository.snapshot(query.context, observed_runner_head=await repository._cursor(session, key), protection_query=query)
             now = (await row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
-            check_replacement_evidence(current, account, now=now, stage='collected')
+            # The pre-capture baseline only detects intervening financial
+            # changes. Admission uses the complete, fresh locked snapshot,
+            # not the baseline's necessarily earlier observation clock.
             check_replacement_evidence(orders, account, now=now, stage='locked')
             require((orders.financial_sequence, orders.raw_sequence) == (current.financial_sequence, current.raw_sequence),
                     "REPLACEMENT_EVIDENCE_CHANGED", "Orders changed during independent reconciliation.")

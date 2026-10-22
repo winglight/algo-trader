@@ -12,7 +12,7 @@ from src.orders.options_terminal import OptionTerminalService
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('failure', [None, 'changed_financials', 'stale_native'])
+@pytest.mark.parametrize('failure', [None, 'changed_financials', 'stale_native', 'slow_capture'])
 async def test_slow_baseline_precedes_native_capture_without_weakening_freshness_or_locked_sequence(failure):
     now = [datetime.now(timezone.utc)]
     target = ExecutionTarget(account_id='fixture', broker='ALPACA', environment='PAPER',
@@ -36,6 +36,7 @@ async def test_slow_baseline_precedes_native_capture_without_weakening_freshness
             value.financial_sequence += 1
         return value
     async def capture(*args, **kwargs):
+        now[0] += timedelta(seconds=6 if failure == 'slow_capture' else 0)
         captured = now[0] - timedelta(seconds=6 if failure == 'stale_native' else 0)
         now[0] += timedelta(milliseconds=300)
         def require_fresh(checked):
@@ -57,7 +58,7 @@ async def test_slow_baseline_precedes_native_capture_without_weakening_freshness
          patch('src.orders.options_terminal.OptionWriterLeaseRepository', return_value=N(assert_writer=AsyncMock())), \
          patch('src.orders.options_terminal.row', side_effect=database_time), \
          patch('src.orders.options_terminal.terminal_groups', AsyncMock(side_effect=RuntimeError('terminal evidence checked'))):
-        if failure:
+        if failure in {'changed_financials', 'stale_native'}:
             with pytest.raises(OptionDomainError, match='REPLACEMENT_EVIDENCE_CHANGED' if failure == 'changed_financials'
                                else 'ACCOUNT_SNAPSHOT_STALE'):
                 await service.replacement(request)

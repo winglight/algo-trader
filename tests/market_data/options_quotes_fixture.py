@@ -287,6 +287,9 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
     async def verified(scope):
         await guard(scope)
         return native, OptionVerifiedAccount(scope, target.broker, "fixture-native-account")
+    async def retained_qualification(checked, adapter_id, native_id, symbol):
+        assert checked == target and adapter_id == native.adapter_id
+        return await native.resolve(native_id, symbol)
     runner_app, market_app = FastAPI(), FastAPI()
     credentials = {**tokens, "market": "m" * 32}
     for app in (runner_app, market_app):
@@ -294,6 +297,8 @@ async def market_environment(spec, tokens, *, dispatch_sessions=None, dispatch_a
         app.add_exception_handler(OptionDomainError, option_error_response)
     runtime = SimpleNamespace(guard=guard, current_account=verified, _bound=("fixture", target), _nonce="fixture",
         active_adapter=lambda: native, active_profile=lambda: target.profile_id,
+        normalizer=SimpleNamespace(_resolve=retained_qualification,
+                                   save_qualifications=AsyncMock(), replay=AsyncMock()),
         scope=RunnerOptionContext.scope, recovery_context=AsyncMock(return_value=None))
     runtime.guarded_option_order = MethodType(RunnerOptionContext.guarded_option_order, runtime)
     runner_app.state.option_context = runtime
