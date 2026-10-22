@@ -18,6 +18,7 @@ def entry(name, description, properties, required=(), *, read=True):
 
 TOOLS = [
     entry('dependencies', 'Read the original Gateway managed-service health observations.', {}),
+    entry('dependency_health', 'Read current native health responses of the five fixed local broker-switch dependent services; never restarts services.', {}),
     entry('profiles', 'Read configured broker summaries and the current switch operation; no secrets, connection or account changes.', {}),
     entry('funds', 'Read the retained native funding state for one configured profile; preserve source clocks.', dict(profile_id=IDENTITY), ['profile_id']),
     entry('switch', 'Read the original guarded account-switch operation by its durable ID.', dict(operation_id=IDENTITY), ['operation_id']),
@@ -56,6 +57,14 @@ async def call(client, name, arguments):
         return response.json()
     if name == 'local_broker_dependencies':
         data = await request('GET', '/services')
+    elif name == 'local_broker_dependency_health':
+        data = {}
+        for service, port in [('account',8100), ('orders',8101), ('market-data',8102), ('risk',8103), ('strategy-spec',8114)]:
+            try:
+                response = await client.request('GET', f'http://{service}-service:{port}/healthz')
+                data[service] = dict(http_status=response.status_code, health=response.json())
+            except httpx.HTTPError:
+                data[service] = dict(unavailable=True)
     elif name == 'local_broker_deployment':
         data = await request('GET', '/spec/deployments/'+args['deployment_id'])
     elif name == 'local_broker_stop_paper_deployment':
