@@ -4,6 +4,7 @@ import httpx
 
 
 IDENTITY = dict(type='string', minLength=1, maxLength=128, pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:-]*$')
+NUMERIC_ID = dict(type='string', minLength=1, maxLength=16, pattern=r'^[1-9][0-9]*$')
 
 
 def schema(properties, required=()):
@@ -20,6 +21,12 @@ TOOLS = [
     entry('profiles', 'Read configured broker summaries and the current switch operation; no secrets, connection or account changes.', {}),
     entry('funds', 'Read the retained native funding state for one configured profile; preserve source clocks.', dict(profile_id=IDENTITY), ['profile_id']),
     entry('switch', 'Read the original guarded account-switch operation by its durable ID.', dict(operation_id=IDENTITY), ['operation_id']),
+    entry('deployment', 'Read one native deployment summary, including status and package/version identity.',
+        dict(deployment_id=NUMERIC_ID), ['deployment_id']),
+    entry('stop_paper_deployment', 'Stop one explicitly authorized deployment through the original Gateway control before a PAPER adapter switch. Requires the observed current PAPER profile and deployment package/version identity. Does not liquidate positions or grant order authority. Read back after unknown outcomes.',
+        dict(deployment_id=NUMERIC_ID, expected_package_id=NUMERIC_ID, expected_version_id=NUMERIC_ID,
+            expected_current_profile_id=IDENTITY),
+        ['deployment_id', 'expected_package_id', 'expected_version_id', 'expected_current_profile_id'], read=False),
     entry('recover_paper_switch', 'Repair an explicitly authorized failed PAPER switch through the original rollback_previous control. Retains gate, ownership checks and durable operation identity; never grants order authority.',
         dict(operation_id=IDENTITY), ['operation_id'], read=False),
     entry('activate_paper', 'Explicitly authorized PAPER account switch through the original Gateway orchestrator. Preserves active-order/position/recovery gates. Never selects LIVE, submits orders or grants entry. Read profiles and recover the same operation/key on unknown outcomes.',
@@ -49,6 +56,23 @@ async def call(client, name, arguments):
         return response.json()
     if name == 'local_broker_dependencies':
         data = await request('GET', '/services')
+    elif name == 'local_broker_deployment':
+        data = await request('GET', '/spec/deployments/'+args['deployment_id'])
+    elif name == 'local_broker_stop_paper_deployment':
+        state = await request('GET', '/runtime/broker-adapters')
+        profile = next((p for p in state.get('profiles', [])
+            if p.get('profile_id') == args['expected_current_profile_id']), None)
+        if state.get('active_profile_id') != args['expected_current_profile_id'] or profile is None or str(profile.get('environment', '')).upper() != 'PAPER':
+            raise ValueError('Stopping deployments requires the observed current PAPER profile')
+        path = '/spec/deployments/'+args['deployment_id']
+        data = await request('GET', path)
+        for field, expected in [('deploymentId', 'deployment_id'), ('packageId', 'expected_package_id'), ('versionId', 'expected_version_id')]:
+            if str(data.get(field)) != args[expected]:
+                raise ValueError('Deployment identity changed; review before stopping')
+        runtime_status = (data.get('runtimeState') or {}).get('status')
+        if str(data.get('status', '')).lower() != 'stopped' or runtime_status not in (None, 'stopped'):
+            await request('POST', path+'/stop')
+            data = await request('GET', path)
     elif name in {'local_broker_switch', 'local_broker_recover_paper_switch'}:
         data = await request('GET', '/runtime/broker-adapter-switches/'+args['operation_id'])
         if name == 'local_broker_switch' and any(

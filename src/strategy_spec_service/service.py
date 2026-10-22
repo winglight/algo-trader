@@ -11889,12 +11889,12 @@ class StrategySpecService:
         deployment: Mapping[str, Any],
         bundle: StrategyPackageBundle,
     ) -> None:
-        effective_spec = self._effective_spec_for_deployment(bundle, deployment)
-        spec_hash = compute_strategy_spec_hash(effective_spec)
+        # Stop must work even when an old strategy can no longer be compiled.
+        # Risk retains the exact registered hash and deployment identity.
         payload = {
-            "workflowId": effective_spec.metadata.workflow_id,
+            "workflowId": bundle.normalized_spec.metadata.workflow_id,
             "strategyId": str(deployment.get("package_key") or ""),
-            "specHash": spec_hash,
+            "deploymentId": int(deployment['deployment_id']),
         }
         if self._risk_client is not None:
             await self._risk_client.unregister_spec_runtime(payload)
@@ -11907,7 +11907,7 @@ class StrategySpecService:
             event_type="risk",
             event_name="spec_runtime.unregistered",
             trace_type="risk_runtime",
-            trace_id=f"risk-runtime:{deployment['deployment_id']}:{payload['specHash']}:stopped",
+            trace_id=f"risk-runtime:{deployment['deployment_id']}:stopped",
             severity="info",
             payload=payload,
         )
