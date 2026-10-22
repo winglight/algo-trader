@@ -1,6 +1,6 @@
 # Local compatibility layer for the currently installed Spec service base.
 # Production images continue to use the normal service dependency pipeline.
-ARG BASE_IMAGE=docker-strategy-spec-service:latest
+ARG BASE_IMAGE=ghcr.io/winglight/algo-trader/strategy-spec-service:latest
 FROM ${BASE_IMAGE}
 USER root
 RUN pip install --no-cache-dir "rfc8785==0.1.4" "jsonschema==4.23.0"
