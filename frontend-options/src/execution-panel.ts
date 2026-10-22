@@ -1,3 +1,4 @@
+import {optionLegIcons} from './option-leg-icons';
 import {optionLabel} from './contract-labels';
 import {ApiError,request,downloadCsv} from './api';
 import {listFilters} from './list-filters';
@@ -15,8 +16,8 @@ const states: Record<string, string> = {PENDING: '待处理', SENDING: '发送�
   CANCELED: '已撤单', REJECTED: '已拒绝', EXPIRED: '已失效'};
 const actions: Record<string, string> = {OPEN: '开仓', CLOSE: '平仓', REDUCE_RESIDUAL: '残腿减仓'};
 
-export function executionPanel() {
-  return '<section class="card pad execution-panel" id="execution-panel"><div class="card-title"><h3>订单与对账</h3><button id="open-execution">查看委托与成交</button></div><div id="execution-content" hidden></div></section>';
+export function executionPanel(fixedLegs?:unknown) {
+  return `<section class="card pad execution-panel" id="execution-panel"><div class="card-title"><h3>订单与对账${optionLegIcons(fixedLegs)}</h3><button id="open-execution">查看委托与成交</button></div><div id="execution-content" hidden></div></section>`;
 }
 
 export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value: unknown) => string, open = false) {
@@ -52,7 +53,7 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
       <td>${esc(item.effective_at)}<small>${esc(item.source)} · 成交修订 ${esc(item.revision)}</small><details class="order-identity"><summary>成交身份</summary><p>${esc(item.broker_execution_id)}</p><p>${esc(item.fill_id)}</p></details></td></tr>`));
     if (facts.length && kind === 'lots') body = table(['合约', '实际带符号张数', '已预留平仓张数', '归属 Lot'], facts.map(item => `<tr><td>${contract(item.contract_id)}</td>
       <td>${esc(item.signed_remaining_contracts)}</td><td>${esc(item.reserved_close_contracts)}</td><td class="mono">${esc(item.lot_id)}</td></tr>`));
-    if (current && kind === 'reconciliation') body = reconciliationView(current,esc,contract);
+    if (current && kind === 'reconciliation') body = reconciliationView(current,esc,contract,legs);
     if (current && kind === 'lifecycle') body = lifecycleView(current,esc,contract);
     if (current && kind === 'deliveries') body = '<p class="section-note">按最新原生修订与已核对的股票退出成交计算剩余股数；预留中的退出不会重复分配。新开仓须等待交割与账户复核完成。</p>'+
       (facts.length?table(['交割标的 / 来源期权','交割 / 剩余股数','原生现金变化 USD','日期 / 修订与来源','股票退出'],facts.map(item=>`<tr>
