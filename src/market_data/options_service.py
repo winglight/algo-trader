@@ -1,5 +1,6 @@
 """Scoped Local option quote reads through the existing Runner connection."""
 
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 
 from algo_trader_broker_sdk.options import OptionContract, OptionContractKey, OptionScope, QualificationRequest, SnapshotRequest
@@ -157,7 +158,9 @@ class OptionMarketService:
         query = OptionMarketQuery.model_validate(query.model_dump(mode="json"))
         from ati_shared_sdk.common.broker.option_catalog_lock import option_catalog_lock
         target = query.context
-        async with option_catalog_lock(account_key(target), target.profile_id, target.expected_generation):
+        coordination = (nullcontext() if target.broker == "ALPACA" else
+            option_catalog_lock(account_key(target), target.profile_id, target.expected_generation))
+        async with coordination:
             return await self._snapshot(query)
 
     async def _snapshot(self, query):

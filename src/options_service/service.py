@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from weakref import WeakValueDictionary
 from datetime import datetime, timezone
 
 from ati_shared_sdk.common.options.canonical import digest, utc_string
@@ -22,7 +23,8 @@ class LocalOptionsService:
         self.new_entry_enabled = new_entry_enabled
         self.market_pubsub = market_pubsub
         self.account = account
-        self.worker_lock = asyncio.Lock()
+        self.worker_locks = WeakValueDictionary()
+        self.worker_slots = asyncio.Semaphore(4)
         self.protection = protection
         from .performance import LocalPerformance
         self.performance = LocalPerformance(self)
@@ -38,6 +40,13 @@ class LocalOptionsService:
             exchange is not None and imports is not None and exchange_subject is not None) else None
         from .research import LocalResearchService
         self.research = LocalResearchService(self, exchange, imports.reader.audience, exchange_subject) if self.inbox_pull is not None else None
+
+    def worker_lock(self, identity):
+        lock = self.worker_locks.get(identity)
+        if lock is None:
+            lock = asyncio.Lock()
+            self.worker_locks[identity] = lock
+        return lock
 
     async def create(self, request, subject, command_id):
         await self.guard.guard(request.execution_target)
@@ -156,7 +165,7 @@ class LocalOptionsService:
         from zoneinfo import ZoneInfo
         from ati_shared_sdk.common.options.canonical import utc_datetime
         from ati_shared_sdk.common.options.models import StartBasket
-        async with self.worker_lock:
+        async with self.worker_lock("grant:" + grant_id):
             saved = await self.grants.get(grant_id)
             grant = saved["grant"]
             if grant["status"] != "AVAILABLE":
@@ -275,7 +284,8 @@ class LocalOptionsService:
         from ati_shared_sdk.common.options.models import ExecutionTarget
         from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionTighten, ProtectionCarryApproval
         from ati_shared_sdk.common.options.reprice import OptionEntryReplacementRequest, OptionReplaceRequest
-        async with self.worker_lock:
+        saved = await self.controls.get(control_id)
+        async with self.worker_lock("round:" + saved["round_id"]):
             current = await self.controls.get(control_id)
             if current["phase"] in {"SUCCEEDED", "FAILED"}:
                 return current
@@ -363,7 +373,7 @@ class LocalOptionsService:
             return await self.controls.get(control_id)
 
     async def advance(self, round_id):
-        async with self.worker_lock:
+        async with self.worker_lock("round:" + round_id):
             current = await self.repository.round(round_id)
             entry = OptionEntryRequest.model_validate(current["entry_request"])
             try:
@@ -495,7 +505,7 @@ class LocalOptionsService:
             await self.imports.run_once(keys=keys)
         if self.new_entry_enabled:
             await self.grants.schedule_confirmed(keys=keys)
-        for identity in await self.grants.pending(keys=keys):
+        async def grant(identity):
             try:
                 await self.advance_daily(identity)
             except asyncio.CancelledError:
@@ -504,7 +514,7 @@ class LocalOptionsService:
                 code = getattr(exc, "code", "DAILY_ENTRY_UNAVAILABLE")
                 await self.grants.record_check(identity, reason=code)
                 logging.getLogger(__name__).warning("Daily-first grant %s remains pending: %s", identity, code)
-        for identity in await self.controls.pending(keys=keys):
+        async def control(identity):
             try:
                 await self.process_control(identity)
             except asyncio.CancelledError:
@@ -512,7 +522,7 @@ class LocalOptionsService:
             except Exception as exc:
                 current = await self.controls.get(identity)
                 if current["phase"] in {"SUCCEEDED", "FAILED"}:
-                    continue
+                    return
                 code = getattr(exc, "code", "LOCAL_CONTROL_UNAVAILABLE")
                 current["reasons"] = [code]
                 # Explicit input/CAS/policy rejections have no new send effect.
@@ -526,7 +536,7 @@ class LocalOptionsService:
                     current["phase"] = "FAILED"
                 await self.controls.save(current)
                 logging.getLogger(__name__).warning("Local control %s remains %s: %s", identity, current["phase"], code)
-        for identity in await self.repository.pending(keys=keys):
+        async def round_(identity):
             try:
                 await self.advance(identity)
                 await self.reconcile(identity)
@@ -546,6 +556,17 @@ class LocalOptionsService:
                         "last_attempt_at": utc_string(datetime.now(timezone.utc)), "last_error": code}
                     await self.repository.transition(identity, current["state"], current)
                 logging.getLogger(__name__).warning("Local round %s remains pending: %s", identity, code)
+
+        async def limited(operation, identity):
+            async with self.worker_slots:
+                await operation(identity)
+
+        # Pending round recovery and controls must not wait for every unrelated
+        # daily grant's native Account/Market collection before making progress.
+        jobs = [(round_, identity) for identity in await self.repository.pending(keys=keys)]
+        jobs += [(control, identity) for identity in await self.controls.pending(keys=keys)]
+        jobs += [(grant, identity) for identity in await self.grants.pending(keys=keys)]
+        await asyncio.gather(*(limited(operation, identity) for operation, identity in jobs))
         if include_exchange:
             await self.run_exchange_once()
 

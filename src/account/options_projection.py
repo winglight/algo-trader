@@ -1,5 +1,6 @@
 """Account's exact broker evidence projection over the scoped Runner client."""
 
+from contextlib import nullcontext
 from pydantic import ValidationError
 from algo_trader_broker_sdk import dataclass_to_payload
 
@@ -50,7 +51,12 @@ class RunnerAccountEvidence:
         # Wait before collecting financial facts. Concurrent qualification may
         # legitimately take longer than five seconds; the evidence's separate
         # five-second age limit still starts at its original native capture.
-        async with option_catalog_lock(account_key(target), target.profile_id, target.expected_generation, wait_seconds=30):
+        # Alpaca reads retain immutable contract identities and verify the
+        # connection again at completion. Its activity HTTP capture must not
+        # hold up independent quote reads behind the shared IBKR catalog lock.
+        coordination = (nullcontext() if target.broker == "ALPACA" else
+            option_catalog_lock(account_key(target), target.profile_id, target.expected_generation, wait_seconds=30))
+        async with coordination:
             result = await self.client.option_account_state(self.scope(target))
         require(result.scope == self.scope(target), "EXECUTION_TARGET_CHANGED", "Account observation scope changed.")
         require(all(item.provider_id == target.broker for item in result.cash_executions or ()) and
