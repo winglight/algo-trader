@@ -1,6 +1,7 @@
 """Strict, scoped read transport for the optional broker options extension."""
 
 from fastapi import APIRouter, Request
+import logging
 
 from algo_trader_broker_sdk import dataclass_to_payload
 from algo_trader_broker_sdk.errors import BrokerCapabilityError, BrokerConnectionError, BrokerContractError
@@ -25,6 +26,7 @@ from .options_context import RunnerOptionContext
 router = APIRouter(prefix="/broker/options/v1", tags=["broker-options"])
 READERS = frozenset({"account", "orders", "market"})
 CONTEXT_READERS = READERS | frozenset({"options"})
+LOGGER = logging.getLogger(__name__)
 
 
 @router.post('/reference-inputs/read')
@@ -127,6 +129,10 @@ async def _invoke(request, request_type, response_type, method, *, allowed=READE
     except BrokerCapabilityError as exc:
         raise OptionDomainError(exc.code, str(exc), status=409) from exc
     except BrokerConnectionError as exc:
+        # Keep provider status/type visible to diagnose a failed read. Never
+        # log request payloads, credentials, URLs or native response bodies.
+        LOGGER.warning('Native option operation unavailable: method=%s error_type=%s status_code=%s',
+            method, exc.details.get('error_type', type(exc).__name__), exc.details.get('status_code'))
         raise OptionDomainError("BROKER_CONNECTION_UNAVAILABLE", "Broker connection is unavailable.", status=503) from exc
     except BrokerContractError as exc:
         raise OptionDomainError("BROKER_OPTIONS_CONTRACT_INVALID", str(exc), status=502) from exc
