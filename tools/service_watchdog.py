@@ -895,6 +895,18 @@ class StudioWorkerPoolConfig:
     container_concurrency: int = 8
 
 
+def _studio_worker_pool_retry_delay(result: Mapping[str, Any], failures: int) -> float | None:
+    """Retry incomplete reconciliation, not a healthy pool or revoked authority."""
+    if result.get("blocked") or (result.get("succeeded") is True and result.get("phase") == "APPLIED"):
+        return None
+    if result.get("succeeded"):
+        if result.get("phase") not in {"FAILED", "UNKNOWN", "PENDING"}:
+            return None
+        # Deferred activity has no lifecycle notification when it reaches idle.
+        # Keep only this unfinished reconcile pending; APPLIED cancels retries.
+    return min(30.0, 2.0 ** min(max(0, failures), 5))
+
+
 def _collector_registry_environment() -> dict[str, str]:
     """Select existing shared connection/registry settings for the collector."""
     from ati_shared_sdk.common.env_shared import load_env_file
@@ -4198,6 +4210,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         last_ib_gateway_restart_at = None
         next_ib_gateway_restart_attempt_at = None
         worker_pool_last_result = None
+        worker_pool_retry_failures = 0
         startup_until = _utc_now()+timedelta(seconds=startup_max_wait)
         if startup_max_wait > 0:
             events.at("startup-ready", startup_until)
@@ -4289,9 +4302,25 @@ def main(argv: Sequence[str] | None = None) -> int:
                             events.at("gateway-max", started+timedelta(seconds=ib_gateway_watchdog.max_uptime_seconds))
                     except Exception:
                         _log("Gateway lifecycle evidence unavailable; awaiting native event")
-                if collector is not None and studio_worker_pool_config.enabled and (startup or "worker-pool" in batch):
-                    worker_pool_last_result = await asyncio.to_thread(collector.reconcile_studio_worker_pool_from_config)
+                if collector is not None and studio_worker_pool_config.enabled and (
+                        startup or "worker-pool" in batch or "worker-pool-retry" in deadlines):
+                    events.at("worker-pool-retry", None)
+                    try:
+                        worker_pool_last_result = await asyncio.to_thread(collector.reconcile_studio_worker_pool_from_config)
+                    except Exception as exc:
+                        # A failed manager launch must not terminate monitoring.
+                        # Reconciliation always re-inspects state and preserves
+                        # unknown activity/drain fences before any mutation.
+                        worker_pool_last_result = {"succeeded": False, "blocked": False,
+                            "phase": "UNKNOWN", "detail": "Worker pool manager invocation failed",
+                            "exception": _exception_details(exc)}
                     _log_worker_reconcile_result(worker_pool_last_result)
+                    retry_delay = _studio_worker_pool_retry_delay(worker_pool_last_result, worker_pool_retry_failures)
+                    if retry_delay is not None:
+                        worker_pool_retry_failures += 1
+                        events.at("worker-pool-retry", _utc_now()+timedelta(seconds=retry_delay))
+                    else:
+                        worker_pool_retry_failures = 0
                 if collector is not None and (startup or "audit" in batch):
                     forwarded = await _flush_collector_events(collector)
                     # Drain a successful bounded batch without waiting for a clock.
@@ -4338,6 +4367,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "last_restart_at": last_ib_gateway_restart_at.isoformat() if last_ib_gateway_restart_at else None},
                     "studio_worker_pool_watchdog": {"enabled": studio_worker_pool_config.enabled,
                                                    "event_driven": True, "reconcile_interval_seconds": 0,
+                                                   "retry_failures": worker_pool_retry_failures,
+                                                   "next_retry_at": (events.deadlines["worker-pool-retry"].isoformat()
+                                                                     if "worker-pool-retry" in events.deadlines else None),
                                                    "last_result": worker_pool_last_result}})
                 if once:
                     return

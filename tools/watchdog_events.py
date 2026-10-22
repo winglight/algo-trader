@@ -16,6 +16,11 @@ from ati_shared_sdk.common.runtime_control import DockerRuntimeController
 LOGGER = logging.getLogger(__name__)
 
 
+def _studio_source_container():
+    return (os.getenv('STRATEGY_STUDIO_WORKER_SOURCE_CONTAINER') or
+            'cloud-strategy-studio-service').strip()
+
+
 class WatchdogEvents:
     def __init__(self, *, clock=lambda: datetime.now(timezone.utc)):
         self.clock = clock
@@ -68,6 +73,13 @@ class WatchdogEvents:
                 by_host[target.docker_host or ''][target.docker_container] = target.name
         if gateway is not None and gateway.enabled:
             by_host[gateway.docker_host][gateway.container] = '@gateway'
+        if worker_pool:
+            # The pool is a dependent of Studio, even when no service target
+            # happens to subscribe to the Docker daemon hosting its containers.
+            source_host = next((target.docker_host or '' for target in targets
+                                if target.docker_container == _studio_source_container()), '')
+            pool_host = (os.getenv('STRATEGY_STUDIO_WORKER_DOCKER_HOST') or source_host).strip()
+            by_host.setdefault(pool_host, {})
         for host, names in by_host.items():
             self.tasks.append(asyncio.create_task(self._docker(host, names, worker_pool)))
         if redis_url:
@@ -75,7 +87,7 @@ class WatchdogEvents:
             client = redis_asyncio.from_url(redis_url, decode_responses=True, socket_timeout=None)
             self.clients.append(client)
             async def get_client(): return client
-            self.tasks.append(asyncio.create_task(self._redis(ChangeSignals(SimpleNamespace(get_client=get_client)), targets)))
+            self.tasks.append(asyncio.create_task(self._redis(ChangeSignals(SimpleNamespace(get_client=get_client)), targets, worker_pool)))
             self.tasks.append(asyncio.create_task(self._schedules(client)))
         self.notify('startup')
 
@@ -100,22 +112,31 @@ class WatchdogEvents:
                         self.notify('failure', target)
                 if worker_pool and name.startswith(os.getenv('STRATEGY_STUDIO_WORKER_CONTAINER_PREFIX', 'cloud-strategy-studio-worker')+'-'):
                     self.notify('worker-pool')
+                if (worker_pool and name == _studio_source_container()
+                        and action in {'start', 'health_status: healthy'}):
+                    # A coordinator restart changes the live runtime/env even
+                    # when desired capacity and the workflow contract do not.
+                    self.notify('worker-pool')
             raise ConnectionError('Docker event transport ended')
         await self._recover_transport(consume)
 
-    async def _redis(self, signals, targets):
+    async def _redis(self, signals, targets, worker_pool=False):
         names = {target.name.replace('_', '-'): target.name for target in targets}
         async def consume():
             cursor = await signals.open()
             self.notify('license')
             self.notify('schedules')
             self.notify('services')
+            if worker_pool:
+                self.notify('worker-pool')
             while True:
                 for topic, subject in await cursor.wait():
                     if topic == 'runtime.resync':
                         self.notify('license')
                         self.notify('schedules')
                         self.notify('services')
+                        if worker_pool:
+                            self.notify('worker-pool')
                     elif topic == 'license.state':
                         self.notify('license')
                     elif topic == 'service.registry' and subject.replace('_', '-') in names:
