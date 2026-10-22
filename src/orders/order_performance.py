@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import Any
 
-from src.orders.performance_service import PerformanceService
+from src.orders.performance_service import PerformanceScopeError, PerformanceService
 
 LOGGER = logging.getLogger(__name__)
 
@@ -77,12 +77,6 @@ async def enrich_order_payloads(
             groups[adapter, account].append((record, payload))
     for (adapter, account), items in groups.items():
         try:
-            ledger = await PerformanceService(repository).ledger(
-                matched_reporting=True,
-                adapter_id=adapter,
-                account=account or None,
-            )
-            snapshot = ledger.snapshot()
             # Events inherit opener metadata; event.rootOrderId is therefore
             # not a safe close-order parent. Resolve actual order relationships.
             ids = [record.id for record, _ in items]
@@ -92,23 +86,64 @@ async def enrich_order_payloads(
                 f"WHERE parent_order_id IN ({placeholders})",
                 tuple(ids),
             )
-            scope_account = str(ledger.account_scope.get("accountId") or "")
-            projections = []
-            for record, payload in items:
-                order_ids = {str(record.id)}
-                order_ids.update(
-                    str(child["id"])
-                    for child in children
-                    if str(child.get("parent_order_id")) == str(record.id)
-                    and str(child.get("adapter_id") or "") == adapter
-                    and str(child.get("account") or "") == scope_account
-                )
-                projections.append((payload, project_order_pnl(snapshot, order_ids)))
-            for payload, projection in projections:
-                payload.update(projection)
         except Exception:
-            # Order visibility/status must survive an unavailable accounting
-            # service. Never fall back to the incompatible broker tax-lot PnL.
             LOGGER.exception("orders.canonical_pnl_projection_unavailable")
-            for _, payload in items:
-                payload["pnl_quality"] = "UNAVAILABLE"
+            continue
+        order_ids_by_record = {
+            str(record.id): {str(record.id)} | {
+                str(child["id"])
+                for child in children
+                if str(child.get("parent_order_id")) == str(record.id)
+                and str(child.get("adapter_id") or "") == adapter
+                and (not account or str(child.get("account") or "") in {"", account})
+            }
+            for record, _ in items
+        }
+        service = PerformanceService(repository)
+        batches: dict[str, list[tuple[Any, dict[str, Any]]]] = defaultdict(list)
+        if account:
+            batches[account] = items
+        else:
+            try:
+                scopes = await service.order_account_scopes(
+                    adapter_id=adapter,
+                    order_ids=set().union(*order_ids_by_record.values()),
+                )
+            except Exception:
+                LOGGER.exception("orders.canonical_pnl_projection_unavailable")
+                continue
+            for record, payload in items:
+                accounts = set().union(*(
+                    scopes.get(order_id, set())
+                    for order_id in order_ids_by_record[str(record.id)]
+                ))
+                if len(accounts) > 1:
+                    # Preserve genuine ambiguity as an error; it must not hide
+                    # other orders on the page or pick an arbitrary account.
+                    try:
+                        raise PerformanceScopeError("AMBIGUOUS_ACCOUNT_SCOPE")
+                    except PerformanceScopeError:
+                        LOGGER.exception("orders.canonical_pnl_projection_unavailable")
+                    continue
+                if accounts:
+                    batches[next(iter(accounts))].append((record, payload))
+                # No canonical execution account means no computable PnL, not
+                # zero and not evidence for choosing the current broker account.
+        for scope_account, batch in batches.items():
+            try:
+                ledger = await service.ledger(
+                    matched_reporting=True,
+                    adapter_id=adapter,
+                    account=scope_account,
+                )
+                snapshot = ledger.snapshot()
+                projections = [
+                    (payload, project_order_pnl(snapshot, order_ids_by_record[str(record.id)]))
+                    for record, payload in batch
+                ]
+                for payload, projection in projections:
+                    payload.update(projection)
+            except Exception:
+                # Order visibility/status must survive an unavailable accounting
+                # service. Never fall back to the incompatible broker tax-lot PnL.
+                LOGGER.exception("orders.canonical_pnl_projection_unavailable")
