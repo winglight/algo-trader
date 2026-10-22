@@ -15,7 +15,7 @@ from src.options_service.workspace_estimates import WorkspaceEstimate, estimate_
 
 
 def setup():
-    fixture=json.loads((Path(__file__).resolve().parents[2]/'data/options/acceptance/fixtures/local-preflight-chain.json').read_text())
+    fixture=json.loads((Path(__file__).resolve().parents[1]/'orders/fixtures/options-journal.json').read_text())
     spec=OptionExecutionSpec.model_validate(fixture['spec']);target=spec.execution_target
     clock=[datetime(2026,10,5,14,tzinfo=timezone.utc)];active=[0]
     @asynccontextmanager
@@ -27,7 +27,10 @@ def setup():
     repo=N(sessions=sessions,basket=AsyncMock(return_value={'resource_version':1}),previous=AsyncMock(return_value=None),
         read=AsyncMock(return_value=current),now=AsyncMock(side_effect=lambda session:clock[0]),
         version=LocalOptionsRepository.version,receipt=AsyncMock(),operation_id=lambda *args:'estimate')
-    quotes=[Quote.model_validate(v) for v in fixture['quotes']]
+    quotes=[Quote(contract_id=leg.contract.contract_id,bid='1',ask='1.1',bid_size=10,ask_size=10,
+        as_of=utc_string(clock[0]),received_at=utc_string(clock[0]),provider=target.broker,
+        feed='OPRA',quality='EXECUTABLE',delta=None,gamma=None,vega_per_vol_point=None,theta_per_day=None,
+        iv_decimal=None,greeks_source=None,greeks_as_of=None,oi=None,oi_date=None) for leg in spec.legs]
     snapshot=N(quotes=quotes,feed='OPRA',executable=True,quality_reasons=[],observed_at=utc_string(clock[0]),expires_at=utc_string(clock[0]+timedelta(seconds=3)),model_dump=lambda **kwargs:{'retained':True})
     async def read_snapshot(query):
         assert active[0]==0,'No SQL transaction spans remote market wait'
@@ -93,6 +96,50 @@ async def test_fresh_coherent_snapshot_retains_timestamp_without_authority():
     assert result['estimated_at']==snapshot.observed_at
     assert len(result['price_layers'])==len(spec.legs)
     service.repository.receipt.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('source', ['draft', 'plan'])
+async def test_estimate_uses_saved_quote_limits_without_changing_source_clocks(source):
+    service,request,snapshot,clock,spec,caps=setup()
+    saved=spec.model_dump(mode='json')
+    saved['entry_policy'].update(max_quote_age_ms=5000,max_leg_skew_ms=5000)
+    service.repository.read.return_value[source]={'spec':saved}
+    snapshot.quotes[0]=snapshot.quotes[0].model_copy(update={'as_of':utc_string(clock[0]-timedelta(seconds=4))})
+    original=[q.as_of for q in snapshot.quotes]
+    with patch('src.options_service.analysis_context.execution_bindings',AsyncMock(return_value=(spec.bindings,caps))):
+        result=await estimate_workspace(service,spec.basket_id,request,'owner','saved-limits')
+    query=service.proposals.market.snapshot.call_args.args[0]
+    assert (query.max_age_ms,query.max_leg_skew_ms)==(5000,5000)
+    assert [layer['a']['as_of'] for layer in result['price_layers']]==original
+    assert [q.as_of for q in snapshot.quotes]==original
+    assert result['execution_authority'] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure,expected', [('stale','QUOTE_STALE'),('skew','QUOTE_LEG_SKEW'),('expiry','QUOTE_STALE')])
+async def test_saved_limits_still_reject_stale_skewed_or_expired_evidence(failure,expected):
+    service,request,snapshot,clock,spec,caps=setup()
+    saved=spec.model_dump(mode='json')
+    saved['entry_policy'].update(max_quote_age_ms=5000,max_leg_skew_ms=2000)
+    service.repository.read.return_value['draft']={'spec':saved}
+    age=6 if failure=='stale' else 3
+    snapshot.quotes[0]=snapshot.quotes[0].model_copy(update={'as_of':utc_string(clock[0]-timedelta(seconds=age))})
+    if failure=='expiry':snapshot.expires_at=utc_string(clock[0])
+    with patch('src.options_service.analysis_context.execution_bindings',AsyncMock(return_value=(spec.bindings,caps))),patch('src.options_service.workspace_estimates.workspace_prices') as calculate:
+        with pytest.raises(OptionDomainError) as error:
+            await estimate_workspace(service,spec.basket_id,request,'owner','saved-limits')
+    assert error.value.code==expected
+    calculate.assert_not_called()
+    service.repository.receipt.assert_not_awaited()
+
+
+def test_workspace_limits_prefer_saved_draft_and_preserve_defaults_for_new_basket():
+    from src.options_service.workspace_estimates import workspace_quote_limits
+    assert workspace_quote_limits({})==dict(max_age_ms=3000,max_leg_skew_ms=1000)
+    current=dict(draft=dict(spec=dict(entry_policy=dict(max_quote_age_ms=2000,max_leg_skew_ms=500))),
+        plan=dict(spec=dict(entry_policy=dict(max_quote_age_ms=5000,max_leg_skew_ms=5000))))
+    assert workspace_quote_limits(current)==dict(max_age_ms=2000,max_leg_skew_ms=500)
 
 
 @pytest.mark.asyncio

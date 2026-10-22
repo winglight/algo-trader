@@ -28,6 +28,16 @@ class WorkspaceEstimate(EvidenceModel):
             'MODEL_TOLERANCE_INVALID', 'Estimate requires a positive risk budget and nonnegative buffer/fees.')
         return value
 
+
+def workspace_quote_limits(current):
+    """Use the saved draft, then plan, with the initial workspace defaults."""
+    spec = (current.get('draft') or current.get('plan') or {}).get('spec')
+    if spec is None:
+        return dict(max_age_ms=3000, max_leg_skew_ms=1000)
+    policy = spec['entry_policy']
+    return dict(max_age_ms=policy['max_quote_age_ms'], max_leg_skew_ms=policy['max_leg_skew_ms'])
+
+
 def estimate_quote_check(snapshot, query, now):
     """Keep explicit research references; never refresh their source clock."""
     quoted=quote_value(query.legs,snapshot.quotes,now=now,purpose='ENTRY',
@@ -71,7 +81,8 @@ async def estimate_workspace(service,basket_id,request,subject,command_id):
     require(origin is not None,'PLAN_SOURCE_REQUIRED','Accepted fixed contracts are required.')
     legs=[EconomicLeg.model_validate(leg) for leg in origin['selection']['legs']]
     bindings,capabilities=await execution_bindings(service,legs,target)
-    query=dict(context=target,legs=legs,bindings=bindings,purpose='ENTRY',feed=service.proposals.feed,max_age_ms=3000,max_leg_skew_ms=1000)
+    query=dict(context=target,legs=legs,bindings=bindings,purpose='ENTRY',feed=service.proposals.feed,
+        **workspace_quote_limits(current))
     model=None;source=None
     if request.include_model or request.scenario.opinion_enabled or request.scenario.algorithm!='quote':
         require(service.proposals.model_source is not None,'MODEL_SOURCE_UNCONFIGURED','Server model reference inputs are not configured.')
