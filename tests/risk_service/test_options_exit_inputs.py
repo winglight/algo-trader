@@ -15,7 +15,8 @@ from ati_shared_sdk.common.options.errors import OptionDomainError
 async def test_exit_collects_independent_sources_concurrently_and_joins_failed_reads(failure):
     started = {source: asyncio.Event() for source in ('account', 'market')}
     finished = []
-    account = N(complete=True, blocking_reasons=[], observation=N(as_of='original-account-clock'), require_fresh=Mock())
+    original_account_clock = utc_string(datetime.now(timezone.utc))
+    account = N(complete=True, blocking_reasons=[], observation=N(as_of=original_account_clock), require_fresh=Mock())
     original_expiry = utc_string(datetime.now(timezone.utc) + timedelta(minutes=1))
     market = N(expires_at=original_expiry)
 
@@ -60,7 +61,7 @@ async def test_exit_collects_independent_sources_concurrently_and_joins_failed_r
         repository.record_inputs.assert_awaited_once_with(orders.protection_snapshot.return_value, account,
                                                        owner='guardian', epoch=2)
         assert repository.evaluate.await_args.kwargs['market'] is market
-        assert account.observation.as_of == 'original-account-clock'
+        assert account.observation.as_of == original_account_clock
         assert market.expires_at == original_expiry
 
 
@@ -70,7 +71,7 @@ async def test_slow_exit_inputs_recollect_sources_once_without_changing_original
     old_quote = N(expires_at=utc_string(now - timedelta(seconds=1)))
     new_quote = N(expires_at=utc_string(now + timedelta(seconds=5)))
     old_account = N(require_fresh=Mock(side_effect=OptionDomainError('ACCOUNT_SNAPSHOT_STALE', 'slow quote')))
-    new_account = N(complete=True, blocking_reasons=[])
+    new_account = N(complete=True, blocking_reasons=[], observation=N(as_of=utc_string(now)))
     target = object()
     details = N(session=N(execution_target=target, protection_session_id='session', round_id='round',
                           plan_hash='hash', guardian_epoch=2), spec=N(basket_id='basket', legs=[], bindings=[],

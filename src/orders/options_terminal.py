@@ -4,10 +4,11 @@ from contextlib import asynccontextmanager
 from copy import copy
 from datetime import timezone
 from hashlib import sha256
+import logging
 
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_datetime, utc_string
-from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.order_events import BROKER_FACT, native_order_reference
 from ati_shared_sdk.common.options.protection import ProtectionTerminalRequest, ProtectionTerminalReceipt, require_terminal_flat, require_terminal_orders, ProtectionReplacementRequest, ProtectionReplacementReceipt
 
@@ -15,6 +16,20 @@ from .options_leases import OptionWriterLeaseRepository
 from .options_allocation_reconciliation import effective_consumption
 from .options_ownership import group_event, payload, rows, project_ownership
 from .options_store import lock_account, row
+
+LOGGER = logging.getLogger(__name__)
+
+
+def check_replacement_evidence(orders, account, *, now, stage):
+    try:
+        require_terminal_orders(orders, account, now=now)
+    except OptionDomainError as exc:
+        LOGGER.warning('Option replacement evidence rejected: stage=%s code=%s funds_age_ms=%s ownership_age_ms=%s position_age_ms=%s',
+            stage, exc.code, int((now-utc_datetime(account.observation.as_of)).total_seconds()*1000),
+            int((now-utc_datetime(account.ownership.as_of)).total_seconds()*1000),
+            max((int((now-utc_datetime(item.broker_as_of)).total_seconds()*1000)
+                 for item in account.observation.positions), default=0))
+        raise
 
 
 async def terminal_groups(session, orders, account):
@@ -98,8 +113,8 @@ class OptionTerminalService:
             repository.sessions = bound_session
             orders = await repository.snapshot(query.context, observed_runner_head=await repository._cursor(session, key), protection_query=query)
             now = (await row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
-            require_terminal_orders(current, account, now=now)
-            require_terminal_orders(orders, account, now=now)
+            check_replacement_evidence(current, account, now=now, stage='collected')
+            check_replacement_evidence(orders, account, now=now, stage='locked')
             require((orders.financial_sequence, orders.raw_sequence) == (current.financial_sequence, current.raw_sequence),
                     "REPLACEMENT_EVIDENCE_CHANGED", "Orders changed during independent reconciliation.")
             prior = next((item for item in orders.groups if item.order_group.order_group_id == request.order_group_id), None)
@@ -128,7 +143,7 @@ class OptionTerminalService:
             # evidence. Fail as a retryable domain error before constructing the
             # receipt, so this transaction rolls back and the worker refreshes
             # the independent observations on its next cycle.
-            require_terminal_orders(orders, account, now=now)
+            check_replacement_evidence(orders, account, now=now, stage='released')
             wire = dict(request=request.model_dump(mode="json"), orders=orders.model_dump(mode="json"), account=account.model_dump(mode="json"),
                 terminal_groups=terminal, allocations=retained, checked_at=utc_string(now))
             reprice = await row(session, "SELECT request_payload,request_hash,command_id FROM option_reprice_request WHERE account_key=:key AND group_id=:id AND phase='PENDING'",
