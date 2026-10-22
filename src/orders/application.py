@@ -328,7 +328,10 @@ def create_app(
             discovery=RedisServiceDiscovery(resources.redis_manager) if resources.redis_manager is not None else None,
             explicit_base_url=env_map.get("ORDERS_RISK_URL"), metadata_keys=("risk_base_url", "rest_base_url", "api_url", "url"))
         option_risk = OptionProtectionClient("", service_token=option_auth.outbound_token("orders"),
-            base_url_resolver=risk_resolver.endpoint.resolve)
+            # Claim performs the same foreground native Account refresh as
+            # the Account client below. Its HTTP budget must cover that read;
+            # command, quote and funds expiry are still checked independently.
+            timeout=30, base_url_resolver=risk_resolver.endpoint.resolve)
 
     option_account = resources.option_account_client
     owns_option_account = option_account is None and bool(option_auth.outbound_token("orders"))
