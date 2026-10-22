@@ -26,6 +26,7 @@ from .repository import checked, row, wire
 
 
 class PerformanceQuery(ListOptions):
+    include_position_legs: bool = False
     environment: Literal['PAPER', 'LIVE'] = 'PAPER'
     view: Literal['templates', 'rounds', 'days'] = 'templates'
     template_id: Identifier | None = None
@@ -325,6 +326,15 @@ async def performance_page(repository, subject, query, *, export=False):
             missing_closed(record)
             continue
         value = checked(record['payload'], record['payload_hash'])
+        if query.include_position_legs:
+            # Labels come from this round's immutable plan, never the basket's
+            # current draft/plan, which may now describe different contracts.
+            frozen = checked(record['round_payload'], record['round_hash'])
+            require(frozen['round_id'] == record['round_id'] == value['round_id']
+                    and frozen['entry_request']['context'] == value['execution_target'],
+                    'PERFORMANCE_SCOPE_INVALID', 'Projection differs from the retained round scope.')
+            value['position_legs'] = [dict(leg_id=leg['leg_id'], ratio=leg['ratio'], contract=leg['contract'])
+                for leg in frozen['entry_request']['spec']['legs']]
         fresh = value['round_version'] == record['resource_version']
         if not fresh:
             pending += 1
@@ -407,3 +417,4 @@ async def performance_page(repository, subject, query, *, export=False):
         summary=covered_metrics(items,len(pending_closed)), view=query.view, pending_projection_rounds=pending,
         source_error_rounds=sum(bool(record['last_error']) for record in records),
         environment=query.environment,basis='LOCAL_ACTUAL_EXECUTIONS',filters=filters)
+
