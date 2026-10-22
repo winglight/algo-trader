@@ -459,7 +459,8 @@ class OptionProtectionRepository:
                 return details
             require(details.entry_authorization is not None and details.entry_authorization.command==command
                 and not any(leg.signed_contracts for leg in details.session.actual_legs)
-                and details.active_close_intent_id is None and details.replacement_receipt is None and details.recovery is None
+                and details.close_authorization is None and details.session.active_close_group_id is None
+                and details.replacement_receipt is None and details.recovery is None
                 and (details.orders_evidence is None or not details.orders_evidence.opening_fills and not details.orders_evidence.lots),
                 'EXPOSURE_UNRESOLVED','A traded or replaced round requires terminal native reconciliation.')
             @asynccontextmanager
