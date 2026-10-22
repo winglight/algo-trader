@@ -18,6 +18,7 @@ if BROKER_SDK_SRC.exists() and str(BROKER_SDK_SRC) not in sys.path:
     sys.path.insert(0, str(BROKER_SDK_SRC))
 
 from scripts.env._env_shared import (  # noqa: E402
+    _strip_surrounding_quotes,
     apply_overrides,
     load_env_file,
     load_shared_env_values,
@@ -33,9 +34,7 @@ TEMPLATE_PATH = ROOT_DIR / "config" / "broker_runner_service.env.example"
 
 def _unquote_env_value(value: str | None) -> str:
     text = str(value or "").strip()
-    if len(text) >= 2 and text[0] == text[-1] and text[0] in {'"', "'"}:
-        return text[1:-1]
-    return text
+    return _strip_surrounding_quotes(text)
 
 
 def _default_content() -> str:
@@ -61,7 +60,6 @@ def _default_content() -> str:
         "BROKER_RUNNER_EVENT_CHANNEL_PREFIX": settings.event_channel_prefix,
         "BROKER_RUNNER_REQUEST_TIMEOUT_SECONDS": settings.request_timeout_seconds,
         "BROKER_RUNNER_STREAM_QUEUE_SIZE": settings.stream_queue_size,
-        "BROKER_RUNNER_OPTIONS_CERTIFICATES": settings.options_certificates_json,
         "BROKER_RUNNER_OPTIONS_CALENDAR_RULES": settings.options_calendar_rules_json,
         # This authenticates the main API facade to the Broker Runner and must
         # stay identical on both services. Root .env is the shared source.

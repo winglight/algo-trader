@@ -303,6 +303,8 @@ class RegistryResolutionError(RuntimeError):
 
 
 def _strip_surrounding_quotes(value: str) -> str:
+    if len(value) >= 2 and value[0] == value[-1] == "'":
+        return value[1:-1].replace("\\'", "'")
     if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
         return value[1:-1]
     return value
@@ -611,7 +613,7 @@ def _parse_env_file(path: Path, *, keep_quotes: bool = False) -> dict[str, str]:
             and value[0] == value[-1]
             and value[0] in {"\"", "'"}
         ):
-            value = value[1:-1]
+            value = _strip_surrounding_quotes(value)
         values[key] = value
     return values
 
@@ -737,6 +739,11 @@ def format_env_value(value: object, *, quote: str | None = None) -> str:
     else:
         result = str(value)
 
+    if "$" in result:
+        # dotenv/Compose single quotes suppress interpolation, including bcrypt
+        # hashes and randomly generated tokens. Never rewrite the secret itself.
+        result = _strip_surrounding_quotes(result)
+        return "'" + result.replace("'", "\\'") + "'"
     if quote:
         return f"{quote}{result}{quote}"
     return result
@@ -794,6 +801,15 @@ def apply_root_env_overrides(target: dict[str, str]) -> None:
 
 
 def render_env_template(template_path: Path, values: Mapping[str, str]) -> str:
+    def rendered_value(key: str, value: str) -> str:
+        # Command templates deliberately defer expansion until execution.
+        # Credentials and connection URLs are always literal scalar values.
+        if "$" in value and any(part in key for part in (
+            "TOKEN", "SECRET", "PASSWORD", "PASSPHRASE", "CREDENTIAL", "API_KEY", "_URL",
+        )):
+            return format_env_value(value)
+        return value
+
     template_lines = template_path.read_text(encoding="utf-8").splitlines()
     rendered: list[str] = []
     seen_keys: set[str] = set()
@@ -807,7 +823,7 @@ def render_env_template(template_path: Path, values: Mapping[str, str]) -> str:
         key, _, _ = raw_line.partition("=")
         key = key.strip()
         if key in values:
-            rendered.append(f"{key}={values[key]}")
+            rendered.append(f"{key}={rendered_value(key, values[key])}")
             seen_keys.add(key)
         else:
             rendered.append(raw_line)
@@ -817,6 +833,6 @@ def render_env_template(template_path: Path, values: Mapping[str, str]) -> str:
         if rendered and rendered[-1] != "":
             rendered.append("")
         for key in sorted(extra_keys):
-            rendered.append(f"{key}={values[key]}")
+            rendered.append(f"{key}={rendered_value(key, values[key])}")
 
     return "\n".join(rendered).rstrip() + "\n"

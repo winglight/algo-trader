@@ -1,5 +1,21 @@
 # Docker 构建、推送与运行指南
 
+## 本地 ML 策略研究入口
+
+ML 研究前后端和 Worker 位于同级 `cloud/` 仓库。在 `cloud/` 下执行
+`bash scripts/run/ml_research_local.sh up`，自动启动 ML 及必要的 Cloud/Studio 依赖。
+只复用已运行共享服务时加 `--reuse`。
+详见 [ML 本地启动说明](../../cloud/docker/README.ml-research-local.md)。
+
+本目录的 `docker-compose.strategy-spec-ml-compat-local.yml` 只为本地交易
+`strategy-spec-service` 补充兼容依赖，必须与 Runtime 基础 Compose 叠加使用，
+不能单独用作 ML 启动入口。基础镜像默认使用完整 GHCR 地址，可通过
+`ML_CORE_SPEC_BASE_IMAGE` 覆盖。
+原 `docker-compose.ml-shared-core-local.yml` 已重命名，避免与 Cloud 的研究入口混淆。
+
+Compose 报某个随机字符串“variable is not set”时，应检查 `.env` 中含 `$`
+的字面凭据，用单引号包裹值，避免被当成插值变量；不要创建同名空变量来消除警告。
+
 ## 本地构建与运行（基于当前项目目录）
 - 启动基础设施（IB Gateway、Redis、MariaDB）：
   - 推荐执行：`cd public && bash ./setup_and_run.sh`

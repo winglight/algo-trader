@@ -1,9 +1,0 @@
-# Optional final overlay for the shared SDK + ML package compatibility checks.
-services:
-  strategy-spec-service:
-    image: ati-strategy-spec-ml-core:local
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile.ml-core-services-local
-      args:
-        BASE_IMAGE: docker-strategy-spec-service:latest
