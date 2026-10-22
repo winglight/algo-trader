@@ -65,7 +65,23 @@ async def test_accepted_selection_checks_native_inputs_without_execution_authori
     assert result['execution_authority'] is False
     assert result['content_hash'] == digest({k:v for k,v in result.items() if k != 'content_hash'})
     assert basket == before
+    assert all(all(value is None for value in quote['greeks'].values())
+        for quote in result['checks']['market']['quotes'])
     service.risk.evaluate.assert_not_awaited()
+    service.risk.prepare.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_mcp_preflight_retains_observed_greek_values_and_original_clock(case):
+    service, _, spec, _, snapshot, _ = case
+    observed = '2026-10-05T13:59:59Z'
+    snapshot.quotes = [q.model_copy(update=dict(delta='0.41', gamma='0.02',
+        greeks_source='PROVIDER_MODEL', greeks_as_of=observed)) for q in snapshot.quotes]
+    result = await preflight.basket_preflight(service, spec.basket_id, 'owner')
+    assert all(q['greeks']['delta']=='0.41' and q['greeks']['gamma']=='0.02'
+        and q['greeks']['greeks_source']=='PROVIDER_MODEL' and q['greeks']['greeks_as_of']==observed
+        and q['greeks']['vega_per_vol_point'] is None for q in result['checks']['market']['quotes'])
+    assert result['execution_authority'] is False
     service.risk.prepare.assert_not_awaited()
 
 

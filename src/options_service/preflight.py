@@ -140,6 +140,8 @@ async def basket_preflight(service, basket_id, subject, *, feed=None):
             quotes=[dict(contract_id=q.contract_id, provider=q.provider, feed=q.feed, quality=q.quality,
                 source_as_of=q.as_of, received_at=q.received_at,
                 source_age_ms=int((now-utc_datetime(q.as_of)).total_seconds()*1000),
+                greeks={key:getattr(q,key) for key in ('delta','gamma','vega_per_vol_point','theta_per_day',
+                    'iv_decimal','greeks_source','greeks_as_of')},
                 reference_pricing_allowed=q.reference_pricing_allowed) for q in snapshot.quotes])
         try:
             checks['market'].update(estimate_quote_check(snapshot, query, now))
