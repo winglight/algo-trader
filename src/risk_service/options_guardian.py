@@ -239,6 +239,16 @@ class OptionGuardian:
             if isinstance(result, BaseException):
                 raise result
         account, market = results
+        if utc_datetime(market.expires_at) <= datetime.now(timezone.utc):
+            market = await self.market.snapshot(market_query)
+        try:
+            account.require_fresh()
+        except OptionDomainError as exc:
+            if exc.code not in {'ACCOUNT_SNAPSHOT_STALE', 'ACCOUNT_CAPABILITIES_EXPIRED'}:
+                raise
+            # A slow independent quote read can consume the first capture.
+            # Obtain new native evidence once; never renew its old timestamp.
+            account = await self.account.snapshot(state.execution_target, refresh=True)
         require(account.complete, 'ACCOUNT_RECONCILIATION_REQUIRED',
                 'Native account reconciliation: '+', '.join(account.blocking_reasons))
         orders = await self._orders().protection_snapshot(query)
