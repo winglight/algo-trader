@@ -228,10 +228,19 @@ class OptionGuardian:
         market_query = OptionMarketQuery(context=state.execution_target, legs=details.spec.legs,
             bindings=details.spec.bindings, purpose='PROTECTION', max_age_ms=5000,
             max_leg_skew_ms=details.spec.entry_policy.max_leg_skew_ms)
-        account = await self.account.snapshot(state.execution_target, refresh=True)
+        # These independent native reads must overlap: waiting for the quote
+        # after collecting balances consumes the account's admission window.
+        # Join both tasks even on failure so no detached refresh can outlive
+        # the attempt. Source clocks and final authorization stay unchanged.
+        results = await asyncio.gather(
+            self.account.snapshot(state.execution_target, refresh=True),
+            self.market.snapshot(market_query), return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+        account, market = results
         require(account.complete, 'ACCOUNT_RECONCILIATION_REQUIRED',
                 'Native account reconciliation: '+', '.join(account.blocking_reasons))
-        market = await self.market.snapshot(market_query)
         orders = await self._orders().protection_snapshot(query)
         await self.repository.record_inputs(orders, account, owner=self.instance_id, epoch=state.guardian_epoch)
         return await self.repository.evaluate(state.protection_session_id, state.execution_target,
