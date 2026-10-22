@@ -112,6 +112,10 @@ class OptionEntryService:
                 if isinstance(result, BaseException):
                     raise result
             account, market = results
+            if utc_datetime(market.expires_at) <= datetime.now(timezone.utc):
+                # Finish any quote reacquisition before the final funds read;
+                # otherwise that slow quote can consume the renewed funds TTL.
+                market = await self.guardian.market.snapshot(query)
             if (datetime.now(timezone.utc)-utc_datetime(account.observation.as_of)).total_seconds() > 2:
                 # Native quotes/qualification can finish after the concurrent
                 # funds read. Recollect funds once instead of freezing an
@@ -119,9 +123,6 @@ class OptionEntryService:
                 # Both the original source clocks and all freshness checks
                 # remain authoritative; this never extends either snapshot.
                 account = await self.guardian.account.snapshot(target, refresh=True)
-            if utc_datetime(market.expires_at) <= datetime.now(timezone.utc):
-                # A slow funds read cannot renew an old quote's source clock.
-                market = await self.guardian.market.snapshot(query)
         underlying = None
         if spec.entry_policy.underlying_trigger is not None or spec.entry_policy.closed_bar_trigger is not None:
             from ati_shared_sdk.common.options.underlying_market import UnderlyingScope
