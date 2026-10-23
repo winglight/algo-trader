@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import math
+from time import monotonic
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -23,12 +24,12 @@ from ati_shared_sdk.common.account_risk_scope import (
 from ati_shared_sdk.common.notification_localization import build_global_halt_localized_content
 from ati_shared_sdk.common.risk.models import RiskEvent, RiskEventLevel
 from .config import RiskServiceSettings
+from pydantic import ValidationError
+from .account_settings_schema import AccountRiskSettingsPayload
 
 LOGGER = logging.getLogger(__name__)
 
 
-_KEY_LEGACY_SETTINGS = "risk:global:settings"
-_KEY_LEGACY_ADAPTER_SETTINGS_PREFIX = "risk:account:settings:"
 _KEY_BROKER_ACCOUNT_SETTINGS_PREFIX = "risk:broker_account:settings:"
 _KEY_INITIAL = "risk:global:today:initial_equity"
 _KEY_PEAK = "risk:global:today:peak_equity"
@@ -73,6 +74,7 @@ class GlobalRiskCache:
         # A runtime cache is shared by subscribers, HTTP handlers and timers.
         # Binding must not let another task change keys between awaited reads.
         self._scope_context: ContextVar[str | None] = ContextVar("global_risk_scope", default=None)
+        self._settings_problem_context: ContextVar[dict | None] = ContextVar("account_settings_problem", default=None)
 
     @property
     def _scope(self) -> str | None:
@@ -334,6 +336,32 @@ class GlobalRiskCache:
         scope = await self.active_scope()
         return f"{base}:{scope or 'unbound'}"
 
+    async def _settings_target(
+        self, adapter_id: str | None, broker_account_id: str | None,
+    ) -> tuple[str, str]:
+        """Resolve routing hints, without rebinding the caller or storing policy."""
+        account_id = str(broker_account_id or "").strip()
+        adapter = str(adapter_id or "").strip().lower()
+        target = self
+        if account_id or adapter:
+            target = GlobalRiskCache(self._manager)
+            if account_id:
+                await target.bind_broker_account(account_id)
+            else:
+                await target.bind_adapter(adapter)
+        identity = await target.scope_identity()
+        if identity:
+            resolved_account = str(identity.get("routing_broker_account_id") or identity.get("broker_account_id") or "")
+            resolved_adapter = str(identity["adapter_id"])
+            if ((not account_id or account_id == resolved_account)
+                    and (not adapter or adapter == resolved_adapter)):
+                return account_id or resolved_account, adapter or resolved_adapter
+        if not account_id and not adapter:
+            scope = str(await target.active_scope() or "")
+            if scope.startswith("account:"):
+                account_id = scope.split(":", 1)[1]
+        return account_id, adapter
+
     async def load_settings(
         self,
         adapter_id: str | None = None,
@@ -341,46 +369,35 @@ class GlobalRiskCache:
         broker_account_id: str | None = None,
     ) -> GlobalRiskSettings | None:
         client = await self._client()
-        normalized_account_id = str(broker_account_id or "").strip()
-        normalized_adapter = str(adapter_id or "").strip().lower()
-        if not normalized_account_id and not normalized_adapter:
-            identity = await self.scope_identity()
-            if identity:
-                normalized_account_id = str(identity.get("routing_broker_account_id") or identity.get("broker_account_id") or "")
-                normalized_adapter = str(identity["adapter_id"])
-        if not normalized_account_id and not normalized_adapter:
-            scope = await self.active_scope()
-            scope_text = str(scope or "")
-            if scope_text.startswith("account:"):
-                normalized_account_id = scope_text.split(":", 1)[1]
-            else:
-                normalized_adapter = scope_text.split(":", 1)[0]
+        normalized_account_id, _ = await self._settings_target(adapter_id, broker_account_id)
         raw = (
             await client.get(f"{_KEY_BROKER_ACCOUNT_SETTINGS_PREFIX}{normalized_account_id}")
             if normalized_account_id
             else None
         )
-        if not raw and normalized_adapter:
-            raw = await client.get(
-                f"{_KEY_LEGACY_ADAPTER_SETTINGS_PREFIX}{normalized_adapter}"
-            )
         if not raw:
-            raw = await client.get(_KEY_LEGACY_SETTINGS)
-        if not raw:
+            self._settings_problem_context.set({"reason": "missing" if normalized_account_id else "unbound", "fields": list(AccountRiskSettingsPayload.model_fields)})
             return None
         try:
-            data = json.loads(raw)
-            return GlobalRiskSettings(
-                max_drawdown_ratio=float(data.get("max_drawdown_ratio", 0.05)),
-                max_loss_streak_trades=int(data.get("max_loss_streak_trades", 3)),
-                consecutive_loss_days_threshold=int(data.get("consecutive_loss_days_threshold", 2)),
-                halt_duration_days=int(data.get("halt_duration_days", 1)),
-                single_trade_max_loss=data.get("single_trade_max_loss"),
-                daily_max_loss=data.get("daily_max_loss"),
-                weekend_force_close=bool(data.get("weekend_force_close", False)),
-            )
-        except Exception:
+            validated = AccountRiskSettingsPayload.model_validate(json.loads(raw))
+        except (TypeError, ValueError, ValidationError) as exc:
+            fields = {"document"}
+            if isinstance(exc, ValidationError):
+                fields = {
+                    str(error["loc"][0])
+                    if error["loc"] and str(error["loc"][0]) in AccountRiskSettingsPayload.model_fields
+                    else "document"
+                    for error in exc.errors()
+                } or {"document"}
+            fields = sorted(fields)
+            self._settings_problem_context.set({"reason": "invalid", "fields": fields})
             return None
+        self._settings_problem_context.set(None)
+        return GlobalRiskSettings(**validated.model_dump())
+
+    @property
+    def settings_problem(self) -> dict | None:
+        return self._settings_problem_context.get()
 
     async def save_settings(
         self,
@@ -390,21 +407,8 @@ class GlobalRiskCache:
         broker_account_id: str | None = None,
     ) -> None:
         client = await self._client()
-        normalized_account_id = str(broker_account_id or "").strip()
-        normalized_adapter = str(adapter_id or "").strip().lower()
-        if not normalized_account_id and not normalized_adapter:
-            identity = await self.scope_identity()
-            if identity:
-                normalized_account_id = str(identity.get("routing_broker_account_id") or identity.get("broker_account_id") or "")
-                normalized_adapter = str(identity["adapter_id"])
-        if not normalized_account_id and not normalized_adapter:
-            scope = await self.active_scope()
-            scope_text = str(scope or "")
-            if scope_text.startswith("account:"):
-                normalized_account_id = scope_text.split(":", 1)[1]
-            else:
-                normalized_adapter = scope_text.split(":", 1)[0]
-        if not normalized_account_id and not normalized_adapter:
+        normalized_account_id, _ = await self._settings_target(adapter_id, broker_account_id)
+        if not normalized_account_id:
             raise ValueError("broker_account_id is required for account risk settings")
         payload = {
             "max_drawdown_ratio": settings.max_drawdown_ratio,
@@ -415,14 +419,9 @@ class GlobalRiskCache:
             "daily_max_loss": settings.daily_max_loss,
             "weekend_force_close": settings.weekend_force_close,
         }
-        key = (
-            f"{_KEY_BROKER_ACCOUNT_SETTINGS_PREFIX}{normalized_account_id}"
-            if normalized_account_id
-            else f"{_KEY_LEGACY_ADAPTER_SETTINGS_PREFIX}{normalized_adapter}"
-        )
-        await client.set(key, json.dumps(payload))
+        await client.set(f"{_KEY_BROKER_ACCOUNT_SETTINGS_PREFIX}{normalized_account_id}", json.dumps(payload))
         if self.signals is not None:
-            self.signals.notify('risk.global.settings', normalized_account_id or normalized_adapter)
+            self.signals.notify('risk.global.settings', normalized_account_id)
 
     async def record_daily_equity(
         self,
@@ -829,11 +828,107 @@ class GlobalRiskRuntime:
         self._account_identity = None
         self._weekend_timer, self._weekend_deadline = None, None
         self._weekend_lock = asyncio.Lock()
+        self._settings_notice_locks: dict[str, asyncio.Lock] = {}
+        self._settings_notice_retry_after: dict[str, float] = {}
 
     def set_orders_client(self, orders_client: OrderServiceClient | None) -> None:
         self._orders_client = orders_client
         if not self._shutdown.is_set():
             self.signals.notify('risk.global.dependency')
+
+    async def _load_account_settings(self) -> GlobalRiskSettings | None:
+        settings = await self._cache.load_settings()
+        await self._publish_account_settings_status(settings)
+        return settings
+
+    async def _publish_account_settings_status(self, settings: GlobalRiskSettings | None) -> None:
+        """Notify missing/invalid policy and recovery, without changing admission.
+
+        The per-scope receipt survives timers/restarts. Failed delivery remains
+        retryable; it must never create/clear a halt or abort ordinary evaluation.
+        """
+        scope = None
+        try:
+            scope = await self._cache.active_scope()
+            if not scope:
+                return
+            if monotonic() < self._settings_notice_retry_after.get(scope, 0):
+                return
+            lock = self._settings_notice_locks.setdefault(scope, asyncio.Lock())
+            async with lock:
+                if monotonic() < self._settings_notice_retry_after.get(scope, 0):
+                    return
+                client = await self._cache._client()
+                key = f"risk:account:settings_notice:{scope}"
+                previous = await client.get(key)
+                if isinstance(previous, bytes):
+                    previous = previous.decode("utf-8", errors="ignore")
+                problem = getattr(self._cache, "settings_problem", None) or {"reason": "missing", "fields": []}
+                state = "CONFIGURED" if settings else json.dumps(problem, sort_keys=True)
+                if previous == state:
+                    return
+                if settings and previous is None:
+                    await client.set(key, state)
+                    return  # No recovery alert before any missing-policy alert.
+                code = "ACCOUNT_RISK_SETTINGS_RESTORED" if settings else "ACCOUNT_RISK_SETTINGS_REQUIRED"
+                fields = ", ".join(problem.get("fields") or [])
+                labels = {
+                    "max_drawdown_ratio": "最大回撤比例", "max_loss_streak_trades": "连续亏损笔数",
+                    "consecutive_loss_days_threshold": "连续亏损天数", "halt_duration_days": "暂停天数",
+                    "single_trade_max_loss": "单笔最大亏损", "daily_max_loss": "每日最大亏损",
+                    "weekend_force_close": "周末强制平仓", "document": "配置记录格式",
+                }
+                readable_fields = "、".join(labels.get(field, "配置记录格式") for field in problem.get("fields") or [])
+                reason_label = {"missing": "缺少账户配置", "invalid": "配置字段缺失或无效", "unbound": "未能绑定逻辑账户"}.get(problem.get("reason"), "账户配置不可用")
+                checks = "drawdown, consecutive losing trades/days, single-trade/daily loss, scheduled close"
+                message = (
+                    "账户级风控配置已恢复，后续按该账户配置评估；已有风控暂停保持原状。"
+                    if settings else
+                    f"账户级风控配置不可用（{reason_label}；字段：{readable_fields}）。"
+                    "回撤、连续亏损笔数/天数、单笔/每日亏损及计划平仓检查未评估。"
+                    "未使用旧适配器、全局配置或默认阈值；请在账户风控设置中完整保存。"
+                    "此告警不新增开仓限制，也不解除已有风控暂停。"
+                )
+                english = (
+                    "Account risk settings restored. Subsequent checks use this account policy; existing halts are unchanged."
+                    if settings else
+                    f"Account risk settings are {problem.get('reason')}; fields: {fields}. "
+                    f"Checks NOT_EVALUATED: {checks}. No legacy or default policy is used. "
+                    "Save complete account risk settings. This warning adds no entry block and clears no existing halt."
+                )
+                # A short storage-scope digest distinguishes accounts without
+                # publishing broker account numbers or routing identifiers.
+                from hashlib import sha256
+                reference = sha256(scope.encode()).hexdigest()[:12]
+                event = RiskEvent(rule_id="account_settings", symbol="ACCOUNT",
+                    message=f"[{reference}] {message}", level=RiskEventLevel.INFO if settings else RiskEventLevel.WARNING,
+                    created_at=datetime.now(timezone.utc), actions=(), metrics={
+                        "event": code, "account_reference": reference,
+                        "evaluation_status": "CONFIGURED" if settings else "NOT_EVALUATED",
+                        "reason": None if settings else problem.get("reason"),
+                        "fields": None if settings else fields,
+                    })
+                payload = {"id": event.id, "rule_id": event.rule_id, "symbol": event.symbol,
+                    "message": event.message, "level": event.level.value,
+                    "created_at": event.created_at.isoformat(), "metrics": dict(event.metrics or {}), "actions": []}
+                await self._pubsub.publish(self._settings.alerts_channel, payload)
+                await self._pubsub.publish("notifications", {
+                    "id": event.id, "title": "账户风控配置已恢复" if settings else "账户风控配置待补全",
+                    "message": event.message, "level": event.level.value, "category": "risk",
+                    "created_at": event.created_at.isoformat(), "read": False,
+                    "metadata": {**dict(event.metrics or {}), "channel": self._settings.alerts_channel,
+                        "ruleId": event.rule_id, "localized_content": {
+                            "zh": {"title": "账户风控配置已恢复" if settings else "账户风控配置待补全", "message": event.message},
+                            "en": {"title": "Account risk settings restored" if settings else "Account risk settings required", "message": f"[{reference}] {english}"},
+                        }},
+                })
+                if self._event_sink is not None:
+                    await self._event_sink([event])
+                await client.set(key, state)
+        except Exception:
+            if scope:
+                self._settings_notice_retry_after[scope] = monotonic() + 60
+            LOGGER.warning("Account risk configuration notification failed; policy status remains visible in diagnostics", exc_info=True)
 
     def _next_day_boundary_utc(self) -> datetime:
         now = datetime.now(self._tz)
@@ -902,8 +997,6 @@ class GlobalRiskRuntime:
             await self._cache.bind_active_scope()
         identity_status = await self._cache.identity_diagnostics()
         settings = await self._cache.load_settings(adapter_id, broker_account_id=broker_account_id)
-        if settings is None:
-            settings = GlobalRiskSettings(0.05, 3, 2, 1)
         drawdown_ratio = await self._cache.get_drawdown_ratio()
         loss_streak_trades = await self._cache.get_loss_streak_trades()
         loss_streak_days = await self._cache.get_loss_streak_days()
@@ -911,19 +1004,19 @@ class GlobalRiskRuntime:
         daily_equity = await self._cache.load_daily_equity_ledger()
         daily_halt = await self._cache.is_daily_halt()
         halt_until = await self._cache.get_halt_until()
-        daily_max_loss = settings.daily_max_loss
-        drawdown_triggered = drawdown_ratio >= settings.max_drawdown_ratio
-        loss_trades_triggered = loss_streak_trades >= settings.max_loss_streak_trades
+        daily_max_loss = settings.daily_max_loss if settings else None
+        drawdown_triggered = drawdown_ratio >= settings.max_drawdown_ratio if settings else None
+        loss_trades_triggered = loss_streak_trades >= settings.max_loss_streak_trades if settings else None
         daily_loss_triggered = (
             daily_max_loss is not None and daily_pnl < -abs(daily_max_loss)
-        )
-        loss_days_triggered = loss_streak_days >= settings.consecutive_loss_days_threshold
+        ) if settings else None
+        loss_days_triggered = loss_streak_days >= settings.consecutive_loss_days_threshold if settings else None
         thresholds_payload = {
-            "max_drawdown_ratio": settings.max_drawdown_ratio,
-            "max_loss_streak_trades": settings.max_loss_streak_trades,
-            "consecutive_loss_days_threshold": settings.consecutive_loss_days_threshold,
-            "daily_max_loss": settings.daily_max_loss,
-            "single_trade_max_loss": settings.single_trade_max_loss,
+            "max_drawdown_ratio": settings.max_drawdown_ratio if settings else None,
+            "max_loss_streak_trades": settings.max_loss_streak_trades if settings else None,
+            "consecutive_loss_days_threshold": settings.consecutive_loss_days_threshold if settings else None,
+            "daily_max_loss": settings.daily_max_loss if settings else None,
+            "single_trade_max_loss": settings.single_trade_max_loss if settings else None,
         }
         metrics_payload = {
             "drawdown_ratio": drawdown_ratio,
@@ -976,6 +1069,9 @@ class GlobalRiskRuntime:
         if halt_active and not effective_reason_summary and snapshot_reason_summary:
             effective_reason_summary = snapshot_reason_summary
         return {
+            "settings_status": "CONFIGURED" if settings else "ACCOUNT_RISK_SETTINGS_REQUIRED",
+            "evaluation_status": "EVALUATED" if settings else "NOT_EVALUATED",
+            "settings_problem": getattr(self._cache, "settings_problem", None),
             "adapter_id": adapter_id or (await self._cache.scope_identity() or {}).get("adapter_id"),
             "riskIdentity": identity_status,
             "scope_bound": bool(await self._cache.active_scope()),
@@ -1299,7 +1395,7 @@ class GlobalRiskRuntime:
             raise
 
     async def _arm_weekend_close(self):
-        settings = await self._cache.load_settings()
+        settings = await self._load_account_settings()
         scope = await self._cache.active_scope()
         if not settings or not settings.weekend_force_close or not scope:
             if self._weekend_timer is not None:
@@ -1338,7 +1434,7 @@ class GlobalRiskRuntime:
     async def _weekend_close(self, scope):
         if await self._cache.active_scope() != scope:
             return
-        settings = await self._cache.load_settings()
+        settings = await self._load_account_settings()
         now = datetime.now(self._tz)
         token = now.strftime('%Y-%m-%d')
         if (settings and settings.weekend_force_close and now.weekday() == 4 and (now.hour,now.minute) >= (15,30)
@@ -1377,9 +1473,9 @@ class GlobalRiskRuntime:
         self._latest_positions_by_scope.clear()
 
     async def _evaluate_daily_halt(self) -> None:
-        settings = await self._cache.load_settings()
+        settings = await self._load_account_settings()
         if settings is None:
-            settings = GlobalRiskSettings(0.05, 3, 2, 1)
+            return
 
         should_halt = False
 
@@ -1483,9 +1579,7 @@ class GlobalRiskRuntime:
                 if already_evaluated == day_key:
                     return
 
-            settings = await self._cache.load_settings()
-            if settings is None:
-                settings = GlobalRiskSettings(0.05, 3, 2, 1)
+            settings = await self._load_account_settings()
 
             day_pnl = await self._calculate_daily_pnl()
             days = await self._cache.get_loss_streak_days()
@@ -1496,7 +1590,7 @@ class GlobalRiskRuntime:
             await self._cache.set_loss_streak_days(days)
             if day_key:
                 await self._cache.set_loss_streak_last_evaluated_day(day_key)
-            if days >= settings.consecutive_loss_days_threshold:
+            if settings is not None and days >= settings.consecutive_loss_days_threshold:
                 until = self._compute_halt_until(settings.halt_duration_days)
                 previous_until = await self._cache.get_halt_until()
                 await self._cache.set_halt_until(until)
@@ -1515,9 +1609,9 @@ class GlobalRiskRuntime:
         until_iso: str | None = None,
         reason_override: str | None = None,
     ) -> None:
-        settings = await self._cache.load_settings()
+        settings = await self._load_account_settings()
         if settings is None:
-            settings = GlobalRiskSettings(0.05, 3, 2, 1)
+            return
         drawdown_ratio = await self._cache.get_drawdown_ratio()
         loss_streak_trades = await self._cache.get_loss_streak_trades()
         loss_streak_days = await self._cache.get_loss_streak_days()

@@ -188,19 +188,19 @@ async def test_account_equity_baselines_are_isolated_by_adapter_and_account() ->
 
 
 @pytest.mark.asyncio
-async def test_account_risk_settings_are_isolated_by_adapter() -> None:
+async def test_account_risk_settings_are_isolated_by_account_not_adapter() -> None:
     client = _FakeRedisClient()
     cache = GlobalRiskCache(_FakeRedisManager(client))
     ib_settings = GlobalRiskSettings(0.04, 2, 2, 1, daily_max_loss=500.0)
     alpaca_settings = GlobalRiskSettings(0.10, 5, 4, 2, daily_max_loss=2_000.0)
 
-    await cache.save_settings(ib_settings, "ibkr_paper")
-    await cache.save_settings(alpaca_settings, "alpaca_paper")
+    await cache.save_settings(ib_settings, "ibkr_paper", broker_account_id="ib-account")
+    await cache.save_settings(alpaca_settings, "alpaca_paper", broker_account_id="alpaca-account")
 
-    assert await cache.load_settings("ibkr_paper") == ib_settings
-    assert await cache.load_settings("alpaca_paper") == alpaca_settings
-    assert "risk:account:settings:ibkr_paper" in client.store
-    assert "risk:account:settings:alpaca_paper" in client.store
+    assert await cache.load_settings("ibkr_paper", broker_account_id="ib-account") == ib_settings
+    assert await cache.load_settings("alpaca_paper", broker_account_id="alpaca-account") == alpaca_settings
+    assert "risk:account:settings:ibkr_paper" not in client.store
+    assert "risk:account:settings:alpaca_paper" not in client.store
 
 
 @pytest.mark.asyncio
@@ -974,3 +974,4 @@ def test_next_weekend_resume_tracks_cme_reopen(
     boundary_local = boundary.astimezone(runtime._tz)
     assert boundary_local.weekday() == 6
     assert (boundary_local.hour, boundary_local.minute) == (18, 0)
+

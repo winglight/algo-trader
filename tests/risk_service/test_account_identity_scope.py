@@ -47,7 +47,15 @@ class Orders:
             **{key: params[key] for key in ("adapter_id", "broker_account_id", "account_fingerprint")}}}
 
 def runtime(manager=None):
-    return GlobalRiskRuntime(RiskServiceSettings(), manager or Manager(), Pubsub(), Orders())
+    manager = manager or Manager()
+    # Tests that exercise configured policy supply it explicitly. Runtime must
+    # never manufacture the former 5% default for an unconfigured account.
+    manager.client.values.setdefault("risk:broker_account:settings:logical", json.dumps({
+        "max_drawdown_ratio": .05, "max_loss_streak_trades": 3,
+        "consecutive_loss_days_threshold": 2, "halt_duration_days": 1,
+        "single_trade_max_loss": None, "daily_max_loss": None, "weekend_force_close": False,
+    }))
+    return GlobalRiskRuntime(RiskServiceSettings(), manager, Pubsub(), Orders())
 
 
 @pytest.mark.asyncio
@@ -186,7 +194,7 @@ async def test_parallel_accounts_do_not_change_task_local_scope_between_awaits()
 
 
 @pytest.mark.asyncio
-async def test_settings_still_resolve_logical_account_and_adapter_fallback():
+async def test_settings_still_resolve_logical_account_from_routing_hint():
     c = GlobalRiskCache(Manager())
     await c.save_settings(GlobalRiskSettings(.07, 4, 3, 2), broker_account_id="logical")
     await c.bind_scope(adapter_id="ibkr_paper", account="live", broker_account_id="logical")
@@ -514,3 +522,4 @@ async def test_legacy_ack_route_fails_closed_on_old_backend_without_calling_clea
         })
     assert response.status_code == 404
     assert not clears
+
