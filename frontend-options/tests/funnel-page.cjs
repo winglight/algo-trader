@@ -37,7 +37,7 @@ const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modu
  assert.equal(document.querySelector('[name=environment]'),null);assert.equal(document.querySelector('[name=scope_id]'),null);assert.equal(document.querySelector('#filters'),null);
  assert.equal(document.querySelector('[data-funnel-period=DAY]').getAttribute('aria-pressed'),'true');
  assert.match(document.body.textContent,/AI推荐/);assert.match(document.body.textContent,/证据已变化/);assert.match(document.body.textContent,/收盘即结束/);assert.match(document.body.textContent,/已归档/);assert.match(document.body.textContent,/到达退出时间/);assert.match(document.body.textContent,/141/);
- let nav=[];const controller=new AbortController();bindFunnel(v,controller.signal,async()=>{},()=>{},url=>nav.push(url));
+ let nav=[];const controller=new AbortController();bindFunnel(v,controller.signal,()=>{},url=>nav.push(url));
  document.querySelector('[data-combination-page="2"]').click();assert.equal(document.querySelectorAll('#funnel-combinations tbody>tr').length,10);assert.match(document.querySelector('#funnel-combinations').textContent,/第 2 \/ 3 页/);
  document.querySelector('[data-combination-page="3"]').click();assert.equal(document.querySelectorAll('#funnel-combinations tbody>tr').length,9);
  document.querySelector('[data-funnel-period=WEEK]').click();assert.match(nav.pop(),/period=WEEK/);
