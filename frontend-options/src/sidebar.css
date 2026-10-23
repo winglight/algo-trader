@@ -1,5 +1,5 @@
 /* Compact navigation; the toggle stays outside the independently scrolling nav. */
-.layout{--sidebar-width:260px}
+.layout{--sidebar-width:clamp(176px,15vw,208px)}
 .layout>.sidebar{width:var(--sidebar-width);padding:12px 8px;overflow:visible}
 .layout>.sidebar>.brand{padding:0 8px 12px;font-size:24px}
 .layout>.sidebar nav{gap:2px}
@@ -22,7 +22,7 @@
 .layout.sidebar-collapsed>.sidebar nav a.sideworkspace{padding-inline:4px}
 .options-workspace-fullscreen .layout>.shell{margin-left:0}
 @media(max-width:760px){
-  .layout.sidebar-expanded{--sidebar-width:min(260px,calc(100vw - 48px))}
+  .layout.sidebar-expanded{--sidebar-width:min(208px,calc(100vw - 48px))}
   .layout.sidebar-expanded>.sidebar .brand span,.layout.sidebar-expanded>.sidebar .navlabel,.layout.sidebar-expanded>.sidebar .navgroup,.layout.sidebar-expanded>.sidebar .sidebarfoot{display:revert}
   .layout.sidebar-expanded>.shell{margin-left:48px}
   .layout.sidebar-expanded>.sidebar{box-shadow:8px 0 20px #22334a18}

@@ -7,17 +7,19 @@ const escape = (value: string) => value.replace(/[&<>"']/g, c => ({'&':'&amp;','
 const familyCounts: Record<string, number> = {LONG_CALL:1,LONG_PUT:1,CASH_SECURED_PUT:1,CALL_DEBIT_VERTICAL:2,PUT_DEBIT_VERTICAL:2,CALL_CREDIT_VERTICAL:2,PUT_CREDIT_VERTICAL:2,LONG_STRADDLE:2,LONG_STRANGLE:2,CALL_BUTTERFLY:3,IRON_CONDOR:4,IRON_BUTTERFLY:4};
 export const optionLegLabel = (legs: unknown) => Array.isArray(legs) && legs.length ? `${legs.length} 条期权腿` : '期权腿数待确认';
 
+/** Standard subtractive Roman numerals; keep the complete economic leg count. */
+function romanLegCount(count: number): string {
+  let remaining = count, result = '';
+  for (const [value, symbol] of [[1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'], [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'], [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']] as const) {
+    while (remaining >= value) { result += symbol; remaining -= value; }
+  }
+  return result;
+}
+
 function render(counts: number[] | null, following: boolean, options: IconOptions) {
   const labels = counts?.map(count => `${count} 条期权腿`) ?? [following ? '腿数随组合' : '期权腿数待确认'];
   const label = escape([options.name, labels.join(' / ')].filter(Boolean).join(' · '));
-  const glyph = (count: number) => {
-    const visible = Math.min(count, 6);
-    return `<svg viewBox="0 0 28 22" width="28" height="22" aria-hidden="true" focusable="false">${Array.from({length:visible},(_,i)=>{
-      const x=14+(i-(visible-1)/2)*Math.min(6,24/visible);
-      return `<g><path d="M${x} 5v12"/><circle cx="${x}" cy="4" r="2"/><circle cx="${x}" cy="18" r="2"/></g>`;
-    }).join('')}</svg>`;
-  };
-  return `<span class="option-leg-icons${options.compact?' option-leg-icons-compact':''}" role="img" aria-label="${label}" title="${label}"${options.focusable===false?'':' tabindex="0"'}>${counts?counts.map(count=>`<span class="option-leg-icon" aria-hidden="true">${glyph(count)}<span class="option-leg-number">${count}</span></span>`).join(''):`<span class="option-leg-fallback" aria-hidden="true">${following?'随组合':'?'}</span>`}<span class="option-leg-tooltip" aria-hidden="true">${label}</span></span>`;
+  return `<span class="option-leg-icons${options.compact?' option-leg-icons-compact':''}" role="img" aria-label="${label}" title="${label}"${options.focusable===false?'':' tabindex="0"'}>${counts?counts.map(count=>`<span class="option-leg-icon" aria-hidden="true"><span class="option-leg-roman">${romanLegCount(count)}</span></span>`).join(''):`<span class="option-leg-fallback" aria-hidden="true">${following?'随组合':'?'}</span>`}<span class="option-leg-tooltip" aria-hidden="true">${label}</span></span>`;
 }
 /** The caller selects the exact displayed version; empty/missing arrays stay unknown. */
 export function optionLegIcons(legs: unknown, options: IconOptions = {}) { return render(Array.isArray(legs) && legs.length ? [legs.length] : null, false, options); }

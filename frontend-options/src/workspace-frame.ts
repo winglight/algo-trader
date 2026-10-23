@@ -1,3 +1,4 @@
+import { currentDteLabel, bindCurrentDte } from './current-dte';
 import {optionLegIcons} from './option-leg-icons';
 import {workspaceSpec,workspaceName} from './workspace-model';
 import {bindModelReadouts} from './workspace-model-readouts';
@@ -23,6 +24,7 @@ export function workspaceSummary(item:Row,esc:Escape){
   const metric=(id:string,label:string,value:unknown,note:string)=>`<div><label>${label}</label><strong data-workspace-${id}>${esc(value)}</strong><small data-workspace-${id}-note ${draftMode && ['net','stop'].includes(id)?'hidden':''}>${note}</small></div>`;
   return `<section class="card workspace-overview" aria-label="组合状态摘要"><div class="card-title"><h3>${esc(workspaceName(item))}${optionLegIcons(spec.legs)}</h3><span class="badge">${draftMode?'价格待确认':'已确认计划 v'+esc(plan.version)}</span><small>${esc(row(item.execution_target).broker)} · ${esc(row(item.execution_target).environment)}</small></div><div class="workspace-metrics">
     <div data-underlying-metric><label>${esc(selection.underlying ?? row(legs[0]?.contract).underlying)} · Bid / Ask / Price</label><strong data-underlying-summary>— / — / —</strong></div><div data-archived-trades hidden><label>本轮实际成交</label><strong data-archived-trade-count></strong><small>开平仓明细见归档表</small></div>
+    <div><label>当前 DTE</label><strong data-current-dte>${esc(currentDteLabel(legs))}</strong><small>纽约自然日 · 非快照值</small></div>
     ${metric('quantity','实际数量 / 合约张数',draftMode?legs.map(()=>0).join(' / '):'—',`· ${legs.length} 合约${draftMode?'':' · 读取本轮归属数量'}`)}
     ${metric('net','净浮盈 · 当前清算参考','—','实际现金流与持仓清算参考 · 未计未来平仓费')}
     ${metric('stop','有效 SL · 期权 / 净价',draftMode?'未激活':'—','计划止损不代表已激活保护')}
@@ -43,6 +45,7 @@ export function workspaceOrigin(item:Row,esc:Escape){
 
 export function bindWorkspaceFrame(item:Row,signal:AbortSignal,esc:Escape){
   const workspace=document.querySelector<HTMLElement>('.confirmed-workspace,.analysis-workspace');if(!workspace)return;
+  bindCurrentDte(workspace, rows(workspaceSpec(item).legs), signal);
   const origin=workspace.querySelector<HTMLDialogElement>('#workspace-origin-dialog');
   workspace.querySelector('[data-open-origin]')?.addEventListener('click',()=>origin?.showModal(),{signal});
   origin?.querySelectorAll('[data-close-origin]').forEach(button=>button.addEventListener('click',()=>origin.close(),{signal}));
