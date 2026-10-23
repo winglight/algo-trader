@@ -198,10 +198,13 @@ def assemble_funnel(query, scope, baskets, plans, rounds, projections, grants, *
             summary = round_summary(r)
             reason_codes = set(r.get('reasons') or [])
             reason_codes.update((r.get('last_decision') or {}).get('reasons') or [])
+            history=r.get('_analysis_reason_events',[])
+            reason_codes.update(code for event in history for code in event['reason_codes'])
             error = (summary.get('local_observation') or {}).get('last_error')
             if error: reason_codes.add(error)
             observations.append(dict(round_id=r['round_id'],state=r['state'],reason_codes=sorted(reason_codes),
                 opened=actual_open,closed=actual_close,financial_current=current,financial_unknown=financial_unknown,
+                reason_history=history,
                 algorithm=selected_algorithm(r['entry_request']['spec']),exit_reason=(summary.get('protection_observation') or {}).get('close_reason')))
             if actual_open:
                 financial.append(dict(round_id=r['round_id'],**pnl_facts(r,projection)))
@@ -293,6 +296,21 @@ async def funnel_page(repository, subject, query):
         plans = [checked(x['payload'],x['payload_hash']) for x in await records('option_local_plan')]
         rs = [checked(x['payload'],x['payload_hash']) for x in await records('option_local_round')]
         rounds = [x for x in rs if x['grant']['trade_date']==str(query.trade_date) and x['entry_request']['context']['environment']==query.environment]
+        history=(await session.execute("""SELECT e.payload,e.payload_hash,e.sequence FROM option_local_event e
+            JOIN option_local_round r ON r.round_id=JSON_UNQUOTE(JSON_EXTRACT(e.payload,'$.aggregate_id'))
+            JOIN option_local_basket b ON b.basket_id=r.basket_id AND b.subject=e.subject
+            WHERE e.subject=:subject AND r.trade_date=:day
+            AND JSON_UNQUOTE(JSON_EXTRACT(e.payload,'$.event_type'))='round.state'
+            ORDER BY e.sequence LIMIT 50001""",params)).mappings().all()
+        require(len(history)<=50000,'FUNNEL_HISTORY_TOO_LARGE','Narrow the report before analysing this many state changes.')
+        indexed={r['round_id']:r for r in rounds}
+        for saved in history:
+            event=checked(saved['payload'],saved['payload_hash'])
+            if event['aggregate_id'] not in indexed:continue
+            value=event['payload'];codes=set(value.get('reasons') or [])
+            error=(value.get('local_observation') or {}).get('last_error')
+            if error:codes.add(error)
+            if codes:indexed[event['aggregate_id']].setdefault('_analysis_reason_events',[]).append(dict(sequence=saved['sequence'],at=event['event_time'],reason_codes=sorted(codes)))
         projections = {x['round_id']:{**checked(x['payload'],x['payload_hash']),
             'projection_source_as_of':utc_string(x['source_as_of'].replace(tzinfo=timezone.utc)) if x['source_as_of'] else None,
             'projection_source_error':x['last_error']} for x in await records('option_local_performance') if x['payload']}
