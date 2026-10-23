@@ -34,7 +34,8 @@ import {bindSidebar} from './sidebar';
 import './sidebar.css';
 import {cloudSelectionCards} from './cloud-catalog';
 import {basketLibrary,bindBasketLibrary} from './basket-library';
-import {importStages,receivedCards,importReview,bindImportCharts,loadCloudReference,importStateLabel} from './import-review';
+import {bindInboxList} from './inbox-list';
+import {importStages,importReview,bindImportCharts,loadCloudReference,importStateLabel} from './import-review';
 
 type Row=Record<string,unknown>;
 type Page={rounds?:Row,counts?:Row,items:Row[],next_cursor:string|null,projection_revision?:number,as_of?:string};
@@ -48,6 +49,7 @@ const status:Record<string,string>={RECEIVED:'待复核',REVIEW_PENDING:'复核�
   PREPARING:'准备中',WAITING_TRIGGER:'等待入场条件',OPEN_ACCEPTED:'开仓已受理',PROTECTED:'保护中',CLOSED:'已结束',CANCELED:'已取消',BLOCKED:'已阻断',UNKNOWN:'待对账'};
 let controller=new AbortController(),detailController=new AbortController(), generation=0, selected='', selectedDate:string|undefined, section='inbox', lastCursor=0, dirty=false;
 let liveRound:Row|undefined,contentRevision:number|undefined;
+let refreshInbox:(()=>Promise<void>)|undefined;
 const badge=(value:unknown)=>`<span class="badge">${esc(status[text(value)] || value)}</span>`;
 const stateBadge=(item:Record<string,unknown>)=>badge(item.state==='PREPARING' &&
   (object(item.resolution).state==='WAITING' || array(item.reasons).some(code=>code==='ENTRY_TRIGGER_NOT_MET' || code==='ENTRY_UNDERLYING_TRIGGER_NOT_MET'))
@@ -57,11 +59,18 @@ function target(value:unknown){const context=object(value);return `<div class="c
 function legs(values:unknown){return `<div class="table-wrap"><table><thead><tr><th>标的</th><th>到期日 / DTE</th><th>类型</th><th>执行价</th><th>比例 / 实际张数</th><th>合约身份</th></tr></thead><tbody>${array(values).map(value=>{const leg=object(value),contract=object(leg.contract);return `<tr><td>${esc(contract.underlying)}</td><td>${esc(contract.expiry)} · ${esc(dte(contract.expiry))}DTE</td><td>${esc(contract.right)}</td><td>${esc(contract.strike)}</td><td>${esc(leg.ratio ?? leg.signed_contracts ?? leg.contracts)}</td><td class="mono">${esc(contract.contract_id ?? leg.contract_id)}</td></tr>`;}).join('')}</tbody></table></div>`;}
 function reasons(values:unknown){const items=array(values);return items.length?`<ul class="reasons">${items.map(value=>`<li>${esc(value)}</li>`).join('')}</ul>`:'';}
 function notice(message:string,error=false){const node=document.querySelector<HTMLElement>('#notice');if(node){node.textContent=message;node.className=error?'notice error':'notice';}}
-const descriptions:Record<string,string>={inbox:'接收 Studio 方案，逐腿复核后接受为本地交易草案。',baskets:'日期与时段决定可交易范围；启动方式属于每个组合，不是全局开关。',rounds:'查看实际持仓、有效保护和本轮执行状态。',orders:'按轮次查询真实委托、成交、费用和实际归属持仓。',calendar:'查看计划入场与退出时刻、合约到期日期，按需核对券商边界。',accounts:'查看当前执行身份、账户权限、行情源与结构能力。',templates:'核对本地固定规则版本、定义和当前计划引用。',health:'查看本地进程、持久队列和轮次状态，定位待处理事实。',audit:'查询已保存的操作事件，按需查看对应对象与命令记录。',analysis:'按交易日核对策略、组合、计划、开启、成交与退出，追踪流失和损益证据。',performance:'按策略模板或交易组合统计实际成交绩效；交易算法仅用于筛选。',settings:'管理研究上传同意，查看当前配对的确认与批次状态。'};
+
 const icons:Record<string,string>={inbox:'↧',baskets:'▣',rounds:'≋',orders:'≡',calendar:'▦',accounts:'⇆',templates:'◇',health:'◌',audit:'≣',analysis:'◴',performance:'▥',settings:'⇡'};
 function navigation(){
   const groups:[string,string[]][]=[['',['inbox','baskets','performance','analysis','settings','templates']],['服务查询与运行',['rounds','accounts','orders','calendar','health']]];
   return groups.map(([title,keys],index)=>`${title?`<div class="navgroup">${title}</div>`:''}${keys.map(key=>`<a href="/options/${key}" aria-label="${labels[key]}" title="${labels[key]}" data-nav class="${key===section?'active':''}"><span class="navicon" aria-hidden="true">${icons[key]}</span><span class="navlabel">${labels[key]}</span></a>`).join('')}${index===0?'<div class="navgroup">独立工作区</div><div class="sidelist" data-workspace-navigation aria-label="独立工作区">正在读取组合目录…</div>':''}`).join('');
+}
+function pageActions(){
+  return section==='inbox'?'<button id="open-cloud-import" class="primary">导入组合包</button>':section==='baskets'?'<a class="button" data-nav href="/options/performance">方案绩效 ↗</a><a class="button primary" data-nav href="/options/inbox">＋ 导入云端组合</a>':section==='analysis'?'':'<button id="refresh">刷新</button>';
+}
+function setPageTitle(title:string,legs?:unknown){
+  const heading=document.querySelector<HTMLElement>('#page-title')!;
+  heading.innerHTML=esc(title)+(legs?optionLegIcons(legs,{compact:true,focusable:false}):'');heading.title=title;
 }
 function skeleton(){
   // Keep the navigation's scroll/focus owners mounted; only the right pane changes.
@@ -74,11 +83,11 @@ function skeleton(){
     link.classList.toggle('active',active);
     if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');
   });
-  root.querySelector<HTMLElement>('.shell')!.innerHTML=`<header class="topbar"><span class="local-label">LOCAL · 本地执行</span><div class="breadcrumb">期权 / <b>${labels[section]}</b></div><a href="/">返回主界面 ↗</a></header><main><div class="heading pagehead"><div><small>LOCAL / OPTIONS EXECUTION</small><h1>${labels[section]}</h1><p>${descriptions[section]}</p></div>${section==='inbox'?'<button id="open-cloud-import" class="primary">导入组合包</button>':section==='baskets'?'<div class="actions"><a class="button" data-nav href="/options/performance">方案绩效 ↗</a><a class="button primary" data-nav href="/options/inbox">＋ 导入云端组合</a></div>':section==='analysis'?'':'<button id="refresh">刷新</button>'}</div><div id="notice" role="status"></div>${section==='inbox'?importStages()+'<dialog id="cloud-import-dialog" class="cloud-import-dialog"><header><h2>导入 Studio 研究组合</h2><button id="close-cloud-import" aria-label="关闭导入组合包">×</button></header><section id="cloud-catalog-host"></section></dialog><div class="inbox-layout">':''}<section id="content" class="panel" aria-busy="true">正在读取…</section><section id="detail" class="panel" hidden></section>${section==='inbox'?'</div>':''}</main>`;
+  root.querySelector<HTMLElement>('.shell')!.innerHTML=`<header class="topbar"><h1 id="page-title">${labels[section]}</h1><div class="topbar-actions" id="page-actions">${pageActions()}</div><a href="/">返回主界面 ↗</a></header><main><div id="notice" role="status"></div>${section==='inbox'?importStages()+'<dialog id="cloud-import-dialog" class="cloud-import-dialog"><header><h2>导入 Studio 研究组合</h2><button id="close-cloud-import" aria-label="关闭导入组合包">×</button></header><section id="cloud-catalog-host"></section></dialog><div class="inbox-layout">':''}<section id="content" class="panel" aria-busy="true">正在读取…</section><section id="detail" class="panel" hidden></section>${section==='inbox'?'</div>':''}</main>`;
 }
 function filters(){return listFilters(section);}
 function list(page:Page){contentRevision=page.projection_revision;const path=section==='inbox'?'imports':section==='orders'?'rounds':section, idField=section==='inbox'?'import_id':section==='baskets'?'basket_id':'round_id';
-  document.querySelector('#content')!.innerHTML=section==='accounts'?accountPage(page,esc):section==='templates'?filters()+installedTemplates(page,esc):section==='settings'?settingsPage(page,esc):section==='analysis'?funnelPage(page,esc):section==='performance'?performancePage(page,esc):section==='health'?healthPage(page,esc):section==='audit'?filters()+auditList(page,esc):section==='calendar'?filters()+calendarList(page,esc):section==='baskets'?basketLibrary(page,esc,badge,new URLSearchParams(location.search))+`<footer>${page.next_cursor?'<button id="next">下一页组合</button>':''}</footer>`:section==='inbox'?receivedCards(page.items,esc)+`<footer>${page.next_cursor?'<button id="next">下一页</button>':''}</footer>`:filters()+(!page.items.length?`<div class="empty"><h2>暂无${labels[section]}</h2><p>${section==='inbox'?'从 Studio 交付方案后，在这里复核并接受。':'接受方案并创建本地交易计划后，记录会显示在这里。'}</p></div>`:
+  document.querySelector('#content')!.innerHTML=section==='accounts'?accountPage(page,esc):section==='templates'?filters()+installedTemplates(page,esc):section==='settings'?settingsPage(page,esc):section==='analysis'?funnelPage(page,esc):section==='performance'?performancePage(page,esc):section==='health'?healthPage(page,esc):section==='audit'?filters()+auditList(page,esc):section==='calendar'?filters()+calendarList(page,esc):section==='baskets'?basketLibrary(page,esc,badge,new URLSearchParams(location.search))+`<footer>${page.next_cursor?'<button id="next">下一页组合</button>':''}</footer>`:section==='inbox'?'':filters()+(!page.items.length?`<div class="empty"><h2>暂无${labels[section]}</h2><p>${section==='inbox'?'从 Studio 交付方案后，在这里复核并接受。':'接受方案并创建本地交易计划后，记录会显示在这里。'}</p></div>`:
     `<div class="table-wrap"><table><thead><tr><th>对象</th><th>账户 / 环境</th><th>状态</th><th>版本 / 轮次</th>${section==='orders'?'<th>最近归属张数</th>':''}<th>创建时间</th><th></th></tr></thead><tbody>${page.items.map(item=>`<tr><td><strong>${esc(item.underlying ?? labels[section])}</strong>${optionLegIcons(summaryLegs(item))}<div class="mono">${esc(item[idField])}</div></td><td>${section==='inbox'&&!item.execution_target?'尚未绑定 · '+esc(item.environment):target(item.execution_target)}</td><td>${stateBadge(item)}</td><td>${esc(item.plan_version ?? item.resource_version)}${item.round_no?' / '+esc(item.round_no):''}</td>${section==='orders'?`<td>${array(object(item.protection).actual_legs).length?array(object(item.protection).actual_legs).map(value=>esc(object(value).signed_contracts)).join(' / '):'待观察'}</td>`:''}<td>${esc(item.created_at)}</td><td><button data-detail="${esc(item[idField])}" data-path="${path}">查看</button></td></tr>`).join('')}</tbody></table></div>`)+
     `<footer><span>更新于 ${esc(page.as_of)}</span>${page.next_cursor?`<button id="next">下一页</button>`:''}</footer>`;
   if(section==='accounts'||section==='settings'){
@@ -87,6 +96,7 @@ function list(page:Page){contentRevision=page.projection_revision;const path=sec
   }
   document.querySelector('#content')!.setAttribute('aria-busy','false');
 
+  if(section==='inbox')refreshInbox=bindInboxList(document.querySelector<HTMLElement>('#content')!,page,controller.signal,esc);
   if(section==='baskets')bindBasketLibrary(controller.signal);
   if(section==='health')bindPreflight(controller.signal,esc);
   if(section==='analysis')bindFunnel(page,controller.signal,notice,navigate);
@@ -125,20 +135,19 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
   const panel=document.querySelector<HTMLElement>('#detail')!,newDetail=panel.hidden || panel.dataset.object!==id;panel.hidden=false;delete panel.dataset.guideState;delete panel.dataset.guideConfirmed;panel.innerHTML='正在读取详情…';
   try{const endpoint=path==='calendar'?`/baskets/${encodeURIComponent(id)}/calendar${tradeDate?'?trade_date='+encodeURIComponent(tradeDate):''}`:`/${path}/${encodeURIComponent(id)}`;const item=await request<Row>(endpoint,detailSignal);if(revision!==generation || selected!==id)return;
     if(typeof item.projection_revision==='number')contentRevision=item.projection_revision;
-    let body='',workspaceHeader='';
+    let body='';
     if(path==='research/batches'){body=researchBatchDetail(item,esc);
     }else if(path==='audit'){body=auditDetail(item,esc);
     }else if(path==='calendar'){body=calendarDetail(item,esc);
     }else if(path==='imports'){
       body=importReview(item,esc)+importActions(item,esc);
     }else if(path==='baskets' && new URLSearchParams(location.search).get('intent')==='archive'){
+      setPageTitle(workspaceName(item),workspaceSpec(item).legs);
       body=archivePreview(item,esc);
     }else if(path==='baskets'){const plan=object(item.plan),draft=object(item.draft),spec=workspaceSpec(item),selection=object(object(item.origin).selection);
       const confirmed=!!plan.spec,unconfirmed=!!draft.spec && spec.plan_version!==plan.version,running=item.status==='RUNNING';
       const structures:Record<string,string>={LONG_CALL:'买入看涨',LONG_PUT:'买入看跌',CALL_DEBIT_VERTICAL:'看涨借记价差',PUT_DEBIT_VERTICAL:'看跌借记价差',CALL_CREDIT_VERTICAL:'看涨贷记价差',PUT_CREDIT_VERTICAL:'看跌贷记价差',STRADDLE:'跨式',STRANGLE:'宽跨式',BUTTERFLY:'蝶式',IRON_CONDOR:'铁鹰式',IRON_BUTTERFLY:'铁蝶式'};
-      document.querySelector('h1')!.textContent=workspaceName(item);
-      document.querySelector('.pagehead p')!.textContent=confirmed && !unconfirmed?'已确认价格计划。开始本轮前，由服务端重新检查入场条件。':descriptions.baskets;
-      if(spec.legs)workspaceHeader=`<header class="workspace-pagehead"><div><small>OPTIONS / WORKSPACE</small><h1>${esc(document.querySelector('h1')!.textContent)}${optionLegIcons(spec.legs)}</h1><div class="workspace-caption">${esc(selection.underlying)} · ${esc(structures[text(selection.structure)] ?? selection.structure)} · ${esc(item.basket_id)}</div></div><button id="close-detail">返回组合库</button></header>`;
+      setPageTitle(workspaceName(item),spec.legs);
       body=`${spec.legs?'':`<div class="workspace-title"><div><div class="workspace-caption">${esc(structures[text(selection.structure)] ?? selection.structure)} · ${target(item.execution_target)}</div></div>${badge(running?'RUNNING':unconfirmed?'待确认新版本':confirmed?'已确认计划':item.status)}</div>`}
         ${spec.legs?'':`<div class="summary-grid"><div><dt>计划状态</dt><strong>${running?'运行中':unconfirmed?'下一版待确认':'草案'}</strong><small>确认后冻结本版参数</small></div><div><dt>计划版本</dt><strong>${esc(spec.plan_version ?? plan.version)}</strong><small>${confirmed?'当前确认 v'+esc(plan.version):'尚未确认'}</small></div><div><dt>本地交易组数</dt><strong>${esc(spec.groups)}</strong><small>${target(item.execution_target)}</small></div></div>`}
         `+planActions(item,esc);
@@ -163,19 +172,19 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
     panel.className=path==='imports'?'panel':'detail-workspace';
     document.querySelector<HTMLElement>('#content')!.hidden=path!=='imports';
     document.querySelectorAll<HTMLElement>('.received-packet').forEach(button=>button.classList.toggle('active',button.dataset.detail===id));
-    const libraryActions=document.querySelector<HTMLElement>('.pagehead .actions');if(libraryActions)libraryActions.hidden=path==='baskets';
-    panel.innerHTML=`${path==='imports'?'':workspaceHeader || '<div class="detail-toolbar"><button id="close-detail">← 返回列表</button></div>'}${body}`;
+    if(path!=='imports')document.querySelector('#page-actions')!.innerHTML=`<button id="close-detail">${path==='baskets'?'返回组合库':'返回列表'}</button>`;
+    panel.innerHTML=body;
     panel.dataset.object=id;
     panel.dataset.version=String(item.resource_version ?? 0);
     panel.dataset.guideState=String(item.state??item.status??'UNKNOWN');panel.dataset.guideKind=path;panel.dataset.guideConfirmed=String(!!object(item.plan).spec);
     if(path==='baskets' && newDetail)window.scrollTo({top:0,behavior:'instant'});
-    if(workspaceHeader)document.querySelector('.breadcrumb b')!.innerHTML=esc(workspaceName(item))+optionLegIcons(workspaceSpec(item).legs,{compact:true});
     if(path==='imports')bindImportCharts(item,detailSignal,esc);
     if(path==='imports')void loadCloudReference(item,detailSignal,esc);
     if(path==='imports')bindImportActions(item,detailSignal,esc,()=>details(id,path),error=>notice(error instanceof Error?error.message:'操作未完成',true));
     const settingsOnly=path==='baskets' && new URLSearchParams(location.search).get('intent')==='settings';
     const archiveOnly=path==='baskets' && new URLSearchParams(location.search).get('intent')==='archive';
     if(archiveOnly)bindArchivePreview(panel,detailSignal);
+    if(path==='baskets' && !archiveOnly)prepareWorkspaceExperience(panel,item,detailSignal,esc);
     if(path==='baskets' && !settingsOnly && !archiveOnly){bindWorkspaceFrame(item,detailSignal,esc);bindPositionStrip(panel,item,detailSignal,esc);}
     if(path==='baskets' && !archiveOnly)bindPlanActions(item,detailSignal,esc,()=>details(id,path),error=>notice(error instanceof Error?error.message:'操作未完成',true),()=>{dirty=true;},navigate);
     if(settingsOnly){
@@ -184,16 +193,15 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
       dialog?.addEventListener('close',()=>navigate('/options/baskets'),{signal:detailSignal,once:true});
       dialog?.addEventListener('cancel',()=>{if(!dialog.open)navigate('/options/baskets');},{signal:detailSignal,once:true});
     }
-    if(path==='baskets' && !archiveOnly)prepareWorkspaceExperience(panel,item,detailSignal,esc);
+    if(path==='baskets' && new URLSearchParams(location.search).get('intent')==='plan'){document.querySelector<HTMLButtonElement>('[data-open-plan]')?.click();consumeWorkspacePriceIntent(panel,item);}
     if(path==='rounds'){
       bindExecutionPanel(item,detailSignal,esc,section==='orders' || item.state==='CLOSED');
       if(section!=='orders' && item.state!=='CLOSED')bindRoundActions(item,detailSignal,esc,error=>notice(error instanceof Error?error.message:'操作未完成',true),()=>{dirty=true;});
     }
-    document.querySelector('#close-detail')?.addEventListener('click',()=>{if(section==='baskets'){navigate(new URLSearchParams(location.search).get('intent')==='archive'?'/options/baskets?status=ARCHIVED':'/options/baskets');return;}selected='';detailController.abort();panel.hidden=true;document.querySelector<HTMLElement>('#content')!.hidden=false;const libraryActions=document.querySelector<HTMLElement>('.pagehead .actions');if(libraryActions)libraryActions.hidden=false;document.querySelector('h1')!.textContent=labels[section];document.querySelector('.breadcrumb b')!.textContent=labels[section];document.querySelector('.pagehead p')!.textContent=descriptions[section];});
+    document.querySelector('#close-detail')?.addEventListener('click',()=>{if(section==='baskets'){navigate(new URLSearchParams(location.search).get('intent')==='archive'?'/options/baskets?status=ARCHIVED':'/options/baskets');return;}selected='';detailController.abort();panel.hidden=true;document.querySelector<HTMLElement>('#content')!.hidden=false;document.querySelector('#page-actions')!.innerHTML=pageActions();setPageTitle(labels[section]);});
   }catch(error){if(!detailSignal.aborted){
     const message=error instanceof Error?error.message:'读取失败';
     if(path==='baskets'){
-    if(path==='baskets' && new URLSearchParams(location.search).get('intent')==='plan'){document.querySelector<HTMLButtonElement>('[data-open-plan]')?.click();consumeWorkspacePriceIntent(panel,item);}
       panel.hidden=false;document.querySelector<HTMLElement>('#content')!.hidden=true;
       panel.innerHTML=`<section class="empty"><h2>交易详情暂时无法读取</h2><p>${esc(message)}</p><button type="button" id="retry-workspace">重新读取交易详情</button><a class="button" data-nav href="/options/baskets">返回组合库</a></section>`;
       panel.querySelector('#retry-workspace')!.addEventListener('click',()=>void load(true),{signal:detailSignal});
@@ -202,7 +210,7 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
   }}
 }
 async function load(preserveSelection=false){if(location.pathname.startsWith('/options/notifications'))history.replaceState(null,'','/options/baskets');const previous=preserveSelection?selected:'',previousDate=selectedDate;detailController.abort();controller.abort();controller=new AbortController();const revision=++generation;
-  const match=location.pathname.match(/^\/options\/(inbox|baskets|rounds|orders|calendar|accounts|templates|health|audit|performance|analysis|settings)(?:\/([^/]+))?\/?$/);section=match?.[1] || 'inbox';selected='';contentRevision=undefined;skeleton();bindInboxImport();
+  const match=location.pathname.match(/^\/options\/(inbox|baskets|rounds|orders|calendar|accounts|templates|health|audit|performance|analysis|settings)(?:\/([^/]+))?\/?$/);section=match?.[1] || 'inbox';selected='';contentRevision=undefined;refreshInbox=undefined;skeleton();bindInboxImport();
   try{await restoreSession(controller.signal);}catch(error){if(revision!==generation||controller.signal.aborted)return;
     document.querySelector('#content')!.innerHTML=readFailureMarkup(error,esc);
     document.querySelector('#retry-list-read')?.addEventListener('click',()=>void load(),{signal:controller.signal});return;}
@@ -210,7 +218,7 @@ async function load(preserveSelection=false){if(location.pathname.startsWith('/o
   bindWorkspaceChrome(root,controller.signal,esc);
   const unfilteredLibrary=section==='baskets' && !match?.[2] && !previous && !location.search;
   if(!unfilteredLibrary)void bindWorkspaceNavigation(controller.signal,esc);
-  try{const path=section==='inbox'?'imports':section==='orders'?'rounds':section==='health'?'operations/health':section==='accounts'?'accounts/current':section==='templates'?'templates/installed':section==='settings'?'consent':section==='analysis'?'performance/funnel':section,search=new URLSearchParams(location.search);search.set('limit','50');if(section==='analysis'){search.delete('environment');search.delete('scope_id');search.delete('limit');}if(section==='analysis'&&!search.has('trade_date'))search.set('trade_date',new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()));if(section==='performance'){
+  try{const path=section==='inbox'?'imports':section==='orders'?'rounds':section==='health'?'operations/health':section==='accounts'?'accounts/current':section==='templates'?'templates/installed':section==='settings'?'consent':section==='analysis'?'performance/funnel':section,search=new URLSearchParams(location.search);search.set('limit',section==='inbox'?'10':'50');if(section==='inbox')search.delete('cursor');if(section==='analysis'){search.delete('environment');search.delete('scope_id');search.delete('limit');}if(section==='analysis'&&!search.has('trade_date'))search.set('trade_date',new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()));if(section==='performance'){
       search.set('executed_only','true');
       const scopedRounds=search.get('view')==='rounds'&&!!search.get('basket_id');
       if(!['structures','baskets'].includes(search.get('view')||'')&&!scopedRounds)search.set('view','structures');
@@ -240,14 +248,18 @@ async function load(preserveSelection=false){if(location.pathname.startsWith('/o
         const update=object(event.payload),panel=document.querySelector<HTMLElement>('#detail');
         if(['performance.updated','round.state'].includes(String(event.event_type)))panel?.dispatchEvent(new window.Event('position-facts-updated'));
         if(['basket.state','import.state','round.state'].includes(String(event.event_type))){invalidateWorkspaceNavigation();void bindWorkspaceNavigation(controller.signal,esc);}
+        if(section==='inbox' && ['import.state','basket.state'].includes(String(event.event_type)))void refreshInbox?.();
         if(event.event_type==='import.state' && section==='inbox'){
           const card=Array.from(document.querySelectorAll<HTMLElement>('.received-packet')).find(node=>node.dataset.detail===update.import_id);
-          const label=card?.querySelector('span');if(label)label.textContent=importStateLabel(update.status);
+          const label=card?.querySelector('.received-packet-state');if(label)label.textContent=importStateLabel(update.status);
           if(panel && !panel.hidden && panel.dataset.object===update.import_id && Number(update.resource_version)>Number(panel.dataset.version)){
             void details(String(update.import_id),'imports');
           }
           return;
         }
+        // The inbox updates through its own list/detail observers. Unrelated
+        // execution events must not ask users to refresh this automatic view.
+        if(section==='inbox')return;
         if(event.event_type==='round.state' && liveRound && panel && panel.dataset.object===update.round_id && section==='rounds'){
           liveRound={...liveRound,...update};const state=object(update.protection),spec=object(object(liveRound.entry_request).spec);
           const summary=panel.querySelector('#round-live-summary');

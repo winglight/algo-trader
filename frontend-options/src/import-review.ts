@@ -1,25 +1,44 @@
-import {optionLegIcons} from './option-leg-icons';
+import {optionLegIcons,optionLegCountIcons} from './option-leg-icons';
 import {optionLabel} from './contract-labels';
 import {ApiError,request} from './api';
 import {contractChartDialog} from './workspace-charts';
 import {priceChart} from './workspace-chart-prices';
+import {importReasonText} from './import-reasons';
 type Row=Record<string,unknown>;
 const object=(v:unknown):Row=>v && typeof v==='object'?v as Row:{};
 const rows=(v:unknown):Row[]=>Array.isArray(v)?v.map(object):[];
-const state:Record<string,string>={RECEIVED:'待本地复核',REVIEW_PENDING:'复核中',REVIEWED:'本地复核完成',ACCEPTED:'已创建本地草案',BLOCKED:'不能接受'};
+const state:Record<string,string>={RECEIVED:'待本地复核',REVIEW_PENDING:'复核中',REVIEWED:'复核结果已生成',ACCEPTED:'已创建本地草案',BLOCKED:'不能接受'};
 export const importStateLabel=(value:unknown)=>state[String(value)] || String(value);
+function selectionReviewLabel(result:Row|undefined){
+  if(!result)return '待本地复核';
+  if(result.status!=='REVIEWED')return importStateLabel(result.status);
+  const snapshot=object(result.quotes),codes=Array.isArray(result.reason_codes)?result.reason_codes:[];
+  if(snapshot.complete===false || codes.includes('REVIEW_QUOTES_INCOMPLETE'))return '合约已核对 · 报价不完整';
+  if(!result.quotes)return '合约已核对 · 报价不可用';
+  if(codes.length)return '合约已核对 · 有复核提示';
+  return snapshot.complete===true?'合约与报价已复核':'合约核对完成';
+}
+function quoteResolution(item:Row,selection:Row,result:Row|undefined,esc:(value:unknown)=>string){
+  if(result?.status!=='REVIEWED')return '';
+  const codes=Array.isArray(result.reason_codes)?result.reason_codes:[];
+  if(object(result.quotes).complete===true && !codes.some(code=>['REVIEW_QUOTES_INCOMPLETE','QUOTE_MISSING','QUOTE_STALE','QUOTE_LEG_SKEW'].includes(String(code))))return '';
+  const accepted=rows(object(item.last_receipt).results).find(value=>value.selection_id===selection.selection_id && typeof value.basket_id==='string' && value.basket_id);
+  if(accepted)return `<div class="import-quote-resolution"><a class="button primary" data-nav href="/options/baskets/${esc(encodeURIComponent(String(accepted.basket_id)))}">打开组合详情</a><small>在组合详情中查看当前行情并继续配置。</small></div>`;
+  if(item.status==='ACCEPTED')return `<div class="import-quote-resolution"><a class="button" data-nav href="/options/baskets?underlying=${esc(encodeURIComponent(String(selection.underlying)))}">查找本地组合</a></div>`;
+  return '<div class="import-quote-resolution"><button type="button" data-import-retry-quotes disabled>重新获取报价</button><small>重新读取本地行情并更新复核结果。</small></div>';
+}
 const structures:Record<string,string>={LONG_CALL:'买入看涨',LONG_PUT:'买入看跌',CALL_DEBIT_VERTICAL:'牛市看涨借记价差',PUT_DEBIT_VERTICAL:'熊市看跌借记价差',CALL_CREDIT_VERTICAL:'熊市看涨信用价差',PUT_CREDIT_VERTICAL:'牛市看跌信用价差',IRON_CONDOR:'铁鹰式',IRON_BUTTERFLY:'铁蝶式',CALL_BUTTERFLY:'看涨蝶式',LONG_STRADDLE:'买入跨式',LONG_STRANGLE:'买入宽跨式'};
 const date=(v:unknown)=>v?new Date(typeof v==='number'?v:String(v)).toLocaleString('zh-CN'):'—';
 export const importStages=()=>`<div class="import-stages"><div><b>01 接收组合定义</b><small>版本 / 摘要 / 来源用途</small></div><div><b>02 逐腿独立复核</b><small>精确合约 / 当前数据 / 时效</small></div><div><b>03 只建立草案</b><small>稍后确认，再等待条件</small></div></div>`;
-export function receivedCards(items:Row[],esc:(v:unknown)=>string){return `<h3>本地收到的组合包 ${items.length}</h3>${items.map(item=>`<button class="received-packet" data-detail="${esc(item.import_id)}" data-path="imports"><b>${esc(item.underlying)} · ${esc(item.selection_count)} 个组合</b><span>${esc(state[String(item.status)] || item.status)}</span><small>${esc(date(item.created_at))}</small><small>${esc(item.bundle_id)}</small></button>`).join('') || '<p class="empty">先从云端组合卡片导入。</p>'}`;}
+export function receivedCards(items:Row[],esc:(v:unknown)=>string){return items.map(item=>`<button class="received-packet" data-detail="${esc(item.import_id)}" data-path="imports"><div class="received-packet-title"><b>${esc(item.underlying)} · ${esc(item.selection_count)} 个组合</b>${optionLegCountIcons(item.selection_leg_counts,{compact:true,focusable:false})}</div><span class="received-packet-state">${esc(state[String(item.status)] || item.status)}</span><small>${esc(date(item.created_at))}</small></button>`).join('');}
 export function importReview(item:Row,esc:(v:unknown)=>string){
   const bundle=object(item.bundle),review=object(item.review);
   return `<header class="import-review-head"><div><h3>${esc(state[String(item.status)] || item.status)}</h3><small>${esc(item.import_id)} · 摘要 ${esc(String(bundle.payload_hash || '').slice(0,14))}…</small></div></header><div class="import-review-body"><div class="import-sourcebar"><div><label>云端生成</label><b>${esc(typeof bundle.iat==='number'?date(bundle.iat*1000):undefined)}</b></div><span>→</span><div><label>本地复核时间</label><b>${esc(date(review.reviewed_at ?? review.created_at))}</b></div><div><label>交付权限</label><b>研究组合定义</b><small>不含订单或开始许可</small></div></div>${rows(bundle.selections).map(selection=>{
     const result=rows(review.items).find(value=>value.selection_id===selection.selection_id),quotes=rows(object(result?.quotes).quotes),bindings=rows(result?.bindings);
-    return `<article class="import-review-item"><div class="card-title"><div><h2>${esc(selection.underlying)} · ${esc(structures[String(selection.structure)] || selection.structure)}${optionLegIcons(selection.legs)}</h2><small>${esc(selection.selection_id)}</small></div><span class="badge">${esc(result?state[String(result.status)] || result.status:'待本地复核')}</span></div><div class="table-wrap"><table aria-label="逐腿独立复核"><thead><tr><th>精确合约身份</th><th>比例</th><th>云端 Bid / Ask</th><th>本地 Bid / Ask</th><th>本地映射</th></tr></thead><tbody>${rows(selection.legs).map(leg=>{
+    return `<article class="import-review-item"><div class="card-title"><div><h2>${esc(selection.underlying)} · ${esc(structures[String(selection.structure)] || selection.structure)}${optionLegIcons(selection.legs)}</h2><small>${esc(selection.selection_id)}</small></div><span class="badge">${esc(selectionReviewLabel(result))}</span></div><div class="table-wrap"><table aria-label="逐腿独立复核"><thead><tr><th>精确合约身份</th><th>比例</th><th>云端 Bid / Ask</th><th>本地 Bid / Ask</th><th>本地映射</th></tr></thead><tbody>${rows(selection.legs).map(leg=>{
       const contract=object(leg.contract),binding=bindings.find(v=>v.canonical_id===contract.contract_id || v.contract_id===contract.contract_id),quote=quotes.find(v=>v.canonical_id===contract.contract_id || v.contract_id===contract.contract_id);
       return `<tr><td>${binding&&result?.status==='REVIEWED'?`<button type="button" class="chart-title-link" data-import-chart="${esc(contract.contract_id)}" data-selection="${esc(selection.selection_id)}">${esc(optionLabel(contract))} · ${esc(contract.expiry)}</button>`:`<b>${esc(optionLabel(contract))} · ${esc(contract.expiry)}</b><small>本地精确复核后可查看原生 K 线</small>`}<small>${esc(contract.settlement)} · ×${esc(contract.multiplier)} ${esc(contract.currency)}</small></td><td>${esc(leg.ratio)}</td><td data-cloud-leg="${esc(contract.contract_id)}">— / —</td><td>${esc(quote?.bid)} / ${esc(quote?.ask)}</td><td>${binding?'<span class="badge green">精确匹配</span>':'待复核'}</td></tr>`;
-    }).join('')}</tbody></table></div><div class="import-price-diff" data-import-prices="${esc(selection.selection_id)}"><span>云端净参考价 <b>—</b></span><span>本地复核净参考价 <b>—</b></span><span>差异 <b>—</b></span></div><p class="import-target">用户目标 ${esc(date(selection.target_at))}</p>${Array.isArray(result?.reason_codes)&&result.reason_codes.length?`<div class="notice">${result.reason_codes.map(esc).join(' · ')}</div>`:''}</article>`;
+    }).join('')}</tbody></table></div><div class="import-price-diff" data-import-prices="${esc(selection.selection_id)}"><span>云端净参考价 <b>—</b></span><span>本地复核净参考价 <b>—</b></span><span>差异 <b>—</b></span></div><p class="import-target">用户目标 ${esc(date(selection.target_at))}</p>${Array.isArray(result?.reason_codes)&&result.reason_codes.length?`<div class="notice">复核提示：${result.reason_codes.map(code=>esc(importReasonText(code))).join(' · ')}</div>`:''}${quoteResolution(item,selection,result,esc)}</article>`;
   }).join('')}<details class="technical-details"><summary>组合包版本与有效期</summary><dl><div><dt>签发方</dt><dd>${esc(bundle.iss)}</dd></div><div><dt>环境</dt><dd>${esc(bundle.environment)}</dd></div><div><dt>有效期</dt><dd>${esc(typeof bundle.exp==='number'?date(bundle.exp*1000):undefined)}</dd></div><div><dt>复核版本</dt><dd>${esc(review.review_version)}</dd></div></dl></details></div>`;
 }
 
@@ -63,12 +82,12 @@ export function bindImportCharts(item:Row,signal:AbortSignal,esc:(v:unknown)=>st
    bars=[];cursor=null;chart.replaceChildren();more.hidden=true;
    const guidance:Record<string,string>={
     CHART_WINDOW_INVALID:'所选纽约日期尚未开始交易。请选择已经开盘的历史日期，再点击“读取历史”。',
-    CONTRACT_QUALIFICATION_REQUIRED:'本地原生合约资格需要更新。请关闭图表，点击“重新复核”；复核完成后再次打开合约图，读取历史。',
-    IMPORT_CHART_REVIEW_REQUIRED:'此合约尚无可用的本地精确复核。请关闭图表，点击“重新复核”；完成后再读历史。',
-    CONTRACT_BINDING_CHANGED:'留存的原生合约映射已变化。请关闭图表并重新复核合约后，再读历史。',
-    EXECUTION_TARGET_CHANGED:'当前账户或连接已变化。请关闭图表，核对当前连接账户并重新复核合约后，再读历史。',
+    CONTRACT_QUALIFICATION_REQUIRED:'本地原生合约资格需要更新。请关闭图表，等待自动复核更新；复核完成后再次打开合约图，读取历史。',
+    IMPORT_CHART_REVIEW_REQUIRED:'此合约尚无可用的本地精确复核。请关闭图表，等待自动复核更新；完成后再读历史。',
+    CONTRACT_BINDING_CHANGED:'留存的原生合约映射已变化。请关闭图表并等待自动复核完成后，再读历史。',
+    EXECUTION_TARGET_CHANGED:'当前账户或连接已变化。请关闭图表，核对当前连接账户并等待自动复核完成后，再读历史。',
    };
-   status.textContent=error instanceof ApiError&&guidance[error.code] || (error instanceof Error?error.message:'历史暂时无法读取，请点击读取历史重试。')+' 历史读取仍需当前精确合约资格；若资格已过期，请关闭图表后重新复核再读取。';
+   status.textContent=error instanceof ApiError&&guidance[error.code] || (error instanceof Error?error.message:'历史暂时无法读取，请点击读取历史重试。')+' 历史读取仍需当前精确合约资格；若资格已过期，请关闭图表，等待自动复核完成后再读取。';
   }}
   finally{if(requestController===reading)more.disabled=false;}
  }

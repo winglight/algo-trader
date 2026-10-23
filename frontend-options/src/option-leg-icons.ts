@@ -23,6 +23,10 @@ function render(counts: number[] | null, following: boolean, options: IconOption
 }
 /** The caller selects the exact displayed version; empty/missing arrays stay unknown. */
 export function optionLegIcons(legs: unknown, options: IconOptions = {}) { return render(Array.isArray(legs) && legs.length ? [legs.length] : null, false, options); }
+/** Inbox summaries retain one economic leg count per original selection. */
+export function optionLegCountIcons(counts: unknown, options: IconOptions = {}) {
+  return render(Array.isArray(counts) && counts.length && counts.every(count=>Number.isSafeInteger(count) && count>0) ? counts : null, false, options);
+}
 /** List summaries may carry a fixed spec/leg_summary, but never borrow a newer draft. */
 export function summaryLegs(value: unknown): unknown {
   const item=row(value), request=row(item.entry_request);

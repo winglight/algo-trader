@@ -30,6 +30,11 @@ class ListOptions(EvidenceModel):
     to_date: date | None = None
 
 
+class InboxOptions(ListOptions):
+    limit: int = Field(default=10, ge=1, le=200)
+    include_archived: bool = False
+
+
 def validate_filters(query):
     require(query.from_date is None or query.to_date is None or query.from_date <= query.to_date,
             "QUERY_DATE_RANGE_INVALID", "The start date must not follow the end date.")

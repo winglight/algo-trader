@@ -29,9 +29,9 @@ const modules=process.env.ATI_NODE_MODULES||path.resolve(__dirname,'../node_modu
  document.querySelector('#close-detail').click();assert.equal(document.querySelector('#detail').hidden,true);assert.equal(label('#content'),'期权腿数待确认');
  document.querySelector('[data-detail="frozen"]').click();await settle();assert.equal(label('#round-live-summary'),'3 条期权腿');
  history.pushState(null,'','/options/baskets/basket');window.dispatchEvent(new dom.window.PopStateEvent('popstate'));await settle();
- assert.equal(label('.workspace-pagehead'),'2 条期权腿');assert.equal(label('.breadcrumb'),'2 条期权腿');
- assert.equal(document.querySelector('.breadcrumb b').childNodes[0].textContent,'Selected basket');
- assert.equal(document.querySelectorAll('.breadcrumb .option-leg-icons').length,1);
- assert.equal(global.__legRoute.calls.length,6,'Navigation only uses the established event-head and object reads');
+ assert.equal(document.querySelector('.workspace-pagehead'),null);assert.equal(label('#page-title'),'2 条期权腿');
+ assert.equal(document.querySelector('#page-title').childNodes[0].textContent,'Selected basket');
+ assert.equal(document.querySelectorAll('#page-title .option-leg-icons').length,1);
+ assert.ok(document.querySelector('.topbar #close-detail'));assert.equal(document.querySelector('main h1'),null);assert.equal(global.__legRoute.calls.length,6,'Navigation only uses the established event-head and object reads');
  dom.window.close();require('node:fs').rmSync(outfile,{force:true});console.log('PASS real main round list/detail/repaint/close/reopen and basket title/breadcrumb; frozen legs stay intact with partial fills and no added requests.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

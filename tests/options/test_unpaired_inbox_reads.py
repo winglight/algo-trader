@@ -30,9 +30,19 @@ def test_unpaired_inbox_lists_retained_data_with_authenticated_owner(unpaired_cl
     assert listing.await_args.args == ('alice',)
     query = listing.await_args.kwargs['query']
     assert query.limit == 20 and query.status == 'RECEIVED'
+    assert query.include_archived is False
     assert service.imports is None
     assert client.get('/options-api/v1/imports', headers={'Authorization': ''}).status_code == 401
     assert listing.await_count == 1
+
+
+def test_inbox_archive_opt_in_and_ten_item_default(unpaired_client, monkeypatch):
+    client, _ = unpaired_client
+    listing=AsyncMock(return_value={'items':[], 'next_cursor':None})
+    monkeypatch.setattr(LocalImportService, 'list', listing)
+    assert client.get('/options-api/v1/imports?include_archived=true').status_code==200
+    query=listing.await_args.kwargs['query']
+    assert query.include_archived is True and query.limit==10
 
 
 @pytest.mark.parametrize('path,method', [('/imports/owned', 'get'), ('/import-conflicts/owned', 'conflict')])
