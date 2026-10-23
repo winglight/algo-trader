@@ -26,8 +26,8 @@ export function bindFunnel(value:Row,signal:AbortSignal,refresh:()=>Promise<void
   const url=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)],{type:'application/json'})),link=document.createElement('a');link.href=url;link.download=`options-funnel-${String(value.trade_date)}-${String(value.environment)}.json`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
  },{signal});
  document.querySelector<HTMLButtonElement>('#archive-expired')?.addEventListener('click',async event=>{
-  const button=event.currentTarget as HTMLButtonElement;button.disabled=true;
-  try{const r=await request<Row>('/baskets/archive-expired',signal,{});await refresh();notice(`已归档 ${rows(r.archived).length} 个组合，${rows(r.pending).length} 个等待日历或对账证据。`);}
-  catch(error){notice(error instanceof Error?error.message:'归档未完成',true);}finally{if(!signal.aborted)button.disabled=false;}
+  const button=event.currentTarget as HTMLButtonElement;if(button.disabled||signal.aborted)return;button.disabled=true;
+  try{const r=await request<Row>('/baskets/archive-expired',signal,{});if(signal.aborted)return;await refresh();notice(`已归档 ${rows(r.archived).length} 个组合，${rows(r.pending).length} 个等待日历或对账证据。`);}
+  catch(error){if(!signal.aborted)notice(error instanceof Error?error.message:'归档未完成',true);}finally{if(!signal.aborted)button.disabled=false;}
  },{signal});
 }
