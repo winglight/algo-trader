@@ -28,6 +28,8 @@ Only authorized administrators may reconcile_account or sync_journal for the exa
 Reconciliation never activates a dormant account or renews policy/limits. Journal sync ingests existing
 native facts in bounded pages; retain the captured head and require cursor progress, never skip events.
 Choose explicit user-authorized quantities, fees, loss/funding limits, rules and schedule. Save preferences,
+including exit_profile=T07/T09 for an explicitly selected quote-independent exit policy before open.
+This configures its native exit rules and pin, not T01 live quote pricing; T07 requires its declared terms.
 estimate/propose, adopt, and independently review_plan. Preflight never activates Risk or grants authority.
 For explicit premarket preparation, prepare_plan separately reviews fixed economics, native routing,
 calendar and reconciled funding. Its conditional confirmation retains original reference clocks and

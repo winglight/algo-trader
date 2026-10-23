@@ -1,5 +1,6 @@
 """Build editable preferences from retained sources; no client contract mapping."""
 from pydantic import Field, ValidationError
+from typing import Literal
 
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel
 from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value, digest, utc_datetime, utc_string
@@ -24,6 +25,7 @@ def check_draft_reconnection(current, target):
 
 
 class PlanPreferences(EvidenceModel):
+    exit_profile: Literal['T07','T09'] | None = None
     apply_premium_income: bool = False
     workspace_estimate_id: str | None = None
     workspace_estimate_hash: str | None = None
@@ -92,6 +94,11 @@ async def save_preferences(service, basket_id, request, subject, command_id):
             leg_prices=income_leg_references(legs,[ref.model_dump(mode='json') for ref in rule.leg_prices],terms)) if rule else None
         spec_payload['exit_policy'].update(**terms, trailing_enabled=False,
             trailing_activation_profit=None, trailing_distance=None, rule=income_rule, overnight='REVIEW_DAILY')
+    if request.exit_profile:
+        from ati_shared_sdk.common.options.plan_profiles import configure_exit_profile,profile_pin
+        raw=spec_payload['exit_policy']
+        spec_payload['exit_policy']=configure_exit_profile(raw.model_dump(mode='json') if hasattr(raw,'model_dump') else raw,request.exit_profile)
+        spec_payload.update(plan_profile=request.exit_profile,template_pins=[profile_pin(request.exit_profile)])
     try:
         spec = OptionExecutionSpec.model_validate(spec_payload)
         draft = SaveDraft(workspace_estimate_id=request.workspace_estimate_id, workspace_estimate_hash=request.workspace_estimate_hash, expected_version=request.expected_version, spec=spec, price_inputs=request.price_inputs,
