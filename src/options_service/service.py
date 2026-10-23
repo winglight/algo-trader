@@ -126,6 +126,8 @@ class LocalOptionsService:
         return current
 
     async def review(self, request, subject, command_id):
+        from ati_shared_sdk.common.options.plan_profiles import require_execution_algorithm
+        require_execution_algorithm(request.spec)
         current = await self.check_plan_source(request.spec, subject,model_policy=request.model_policy)
         if current["draft"] is not None:
             require(current["draft"]["spec"] == request.spec.model_dump(mode="json"),

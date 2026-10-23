@@ -88,7 +88,7 @@ function list(page:Page){contentRevision=page.projection_revision;const path=sec
 
   if(section==='baskets')bindBasketLibrary(controller.signal);
   if(section==='health')bindPreflight(controller.signal,esc);
-  if(section==='analysis')bindFunnel(page,controller.signal,load,notice);
+  if(section==='analysis')bindFunnel(page,controller.signal,load,notice,navigate);
   if(section==='performance'){bindPerformanceFilters(controller.signal,navigate);bindPerformanceSort(controller.signal,navigate);bindPerformanceDrill(controller.signal,esc);}
   if(section==='templates')bindInstalledTemplates(controller.signal,esc,error=>notice(error instanceof Error?error.message:'定义读取失败',true),load);
   if(section==='settings')bindSettings(page,controller.signal,esc,load,error=>notice(error instanceof Error?error.message:'设置未保存',true),()=>{dirty=true;});
@@ -207,7 +207,7 @@ async function load(preserveSelection=false){if(location.pathname.startsWith('/o
   bindWorkspaceChrome(root,controller.signal,esc);
   const unfilteredLibrary=section==='baskets' && !match?.[2] && !previous && !location.search;
   if(!unfilteredLibrary)void bindWorkspaceNavigation(controller.signal,esc);
-  try{const path=section==='inbox'?'imports':section==='orders'?'rounds':section==='health'?'operations/health':section==='accounts'?'accounts/current':section==='templates'?'templates/installed':section==='settings'?'consent':section==='analysis'?'performance/funnel':section,search=new URLSearchParams(location.search);search.set('limit','50');if(section==='analysis'&&!search.has('trade_date'))search.set('trade_date',new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()));if(section==='performance'){
+  try{const path=section==='inbox'?'imports':section==='orders'?'rounds':section==='health'?'operations/health':section==='accounts'?'accounts/current':section==='templates'?'templates/installed':section==='settings'?'consent':section==='analysis'?'performance/funnel':section,search=new URLSearchParams(location.search);search.set('limit','50');if(section==='analysis'){search.delete('environment');search.delete('scope_id');search.delete('limit');}if(section==='analysis'&&!search.has('trade_date'))search.set('trade_date',new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()));if(section==='performance'){
       search.set('executed_only','true');
       if(!['structures','baskets'].includes(search.get('view')||''))search.set('view','structures');
       for(const name of ['account_id','broker','basket_id','plan_id','plan_version','status','template_version'])search.delete(name);

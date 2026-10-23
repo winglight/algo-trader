@@ -218,6 +218,8 @@ class LocalOptionsRepository:
                     quote_as_of=min(quote['as_of'] for quote in decision['evidence']['market']['quotes']))
             from copy import deepcopy
             reviewed_spec = review["request"]["spec"]
+            from ati_shared_sdk.common.options.plan_profiles import require_execution_algorithm
+            require_execution_algorithm(reviewed_spec)
             spec = deepcopy(reviewed_spec)
             spec["confirmation"] = {**spec["confirmation"], "confirmed_by": subject, "confirmed_at": utc_string(now),
                 **confirmation_evidence}
@@ -261,6 +263,8 @@ class LocalOptionsRepository:
             saved = await row(session, "SELECT * FROM option_local_plan WHERE plan_id=:id", {"id": basket["current_plan_id"]})
             plan = PlanVersion.model_validate(checked(saved["payload"], saved["payload_hash"]))
             spec = plan.spec
+            from ati_shared_sdk.common.options.plan_profiles import require_execution_algorithm
+            require_execution_algorithm(spec)
             require(request.execution_target == spec.execution_target and request.plan_hash == content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
                     "PLAN_REVIEW_CHANGED", "Start must name the exact confirmed plan and context.")
             now = await self.now(session)

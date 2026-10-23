@@ -25,7 +25,7 @@ def test_mcp_reports_prewrite_preference_refusal_without_unknown_outcome(monkeyp
     from src.options_service.application import create_app
     from tests.options.test_workspace_estimate_proof import saved
     draft=saved();spec=draft.spec;wire=spec.model_dump(mode='json')
-    body=dict(expected_version=1,groups=spec.groups,entry_policy=wire['entry_policy'],
+    body=dict(exit_profile='T09',expected_version=1,groups=spec.groups,entry_policy=wire['entry_policy'],
         order_policy=wire['order_policy'],risk_policy=wire['risk_policy'],exit_policy=wire['exit_policy'],
         price_inputs=[dict(leg_id=r.leg_id,selected_source='MANUAL',manual_price=r.entry,
             override_reason='Explicit synthetic retained reference') for r in spec.exit_policy.rule.leg_prices],

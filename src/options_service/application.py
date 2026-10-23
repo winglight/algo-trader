@@ -484,8 +484,11 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     from .funnel import FunnelQuery, SaveFunnelScope, SubmitFunnelAnalysis, funnel_page, save_scope, submit_analysis
 
     @app.get('/options-api/v1/performance/funnel')
-    async def execution_funnel(query: FunnelQuery = Depends(), user=Depends(get_current_user)):
-        return await funnel_page(service.repository,user.username,query)
+    async def execution_funnel(trade_date: date, period: Literal['DAY','WEEK','MONTH','YEAR']='DAY',
+            environment: Literal['PAPER','LIVE'] | None=None, scope_id: str='daily', user=Depends(get_current_user)):
+        from .funnel_review import FunnelPeriodQuery,funnel_period_page
+        if environment is None:environment=(await service.guard.current()).environment
+        return await funnel_period_page(service.repository,user.username,FunnelPeriodQuery(trade_date=trade_date,period=period,environment=environment,scope_id=scope_id))
 
     @app.post('/options-api/v1/performance/funnel/scopes')
     async def record_funnel_scope(request: Request, user=Depends(get_current_user), key=Depends(command_id)):
@@ -494,6 +497,11 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     @app.post('/options-api/v1/performance/funnel/analysis')
     async def record_funnel_analysis(request: Request, user=Depends(get_current_user), key=Depends(command_id)):
         return await submit_analysis(service.repository,user.username,await body(request,SubmitFunnelAnalysis),key)
+
+    @app.post('/options-api/v1/performance/funnel/summarize')
+    async def summarize_funnel(request: Request,user=Depends(get_current_user),key=Depends(command_id)):
+        from .funnel_review import SummarizeFunnel,summarize_review
+        return await summarize_review(service,user.username,await body(request,SummarizeFunnel),key)
 
     @app.post('/options-api/v1/baskets/archive-expired')
     async def archive_expired(user=Depends(get_current_user), key=Depends(command_id)):
@@ -633,6 +641,16 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         payload = await body(request, SaveDraft)
         require(payload.spec.basket_id == basket_id, "BASKET_CHANGED", "URL and draft basket differ.")
         return await proposer().save_draft(payload, user.username, key)
+
+    @app.get('/options-api/v1/baskets/{basket_id}/algorithm-options')
+    async def algorithm_choices(basket_id: str, proposal_id: str | None = None, user=Depends(get_current_user)):
+        from .algorithm_selection import algorithm_options
+        return await algorithm_options(service,basket_id,user.username,proposal_id)
+
+    @app.post('/options-api/v1/baskets/{basket_id}/algorithm-recommendation')
+    async def algorithm_advice(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        from .algorithm_selection import RecommendAlgorithm,recommend_algorithm
+        return await recommend_algorithm(service,basket_id,await body(request,RecommendAlgorithm),user.username,key)
 
     @app.post("/options-api/v1/baskets/{basket_id}/workspace/estimate")
     async def workspace_estimate(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):

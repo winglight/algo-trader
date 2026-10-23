@@ -127,7 +127,8 @@ def test_native_early_close_ends_this_test_even_with_unfinished_combinations():
 
 def test_algorithm_identity_only_from_frozen_pins():
     assert selected_algorithm({'template_pins':[]})['custom']
-    value=selected_algorithm(dict(plan_profile='T09',template_pins=[dict(kind='EXIT',template_id='local-release:T09')]))
+    from ati_shared_sdk.common.options.plan_profiles import profile_pin
+    value=selected_algorithm(dict(plan_profile='T09',template_pins=[profile_pin('T09')]))
     assert not value['custom'] and value['label']=='T09'
 
 
@@ -164,7 +165,7 @@ def test_scope_rejects_duplicate_ids_and_unexpected_templates():
 async def test_external_analysis_rejects_stale_packets_and_foreign_references():
     payload=dict(trade_date=DAY,packet_hash='a'*64,hypotheses=[dict(dimension='STRATEGY',conclusion='Unknown without a market path.',evidence_refs=['foreign'],missing_evidence=['PATH'])])
     repo=N()
-    with patch('src.options_service.funnel.funnel_page',AsyncMock(return_value=result())):
+    with patch('src.options_service.funnel_review.funnel_period_page',AsyncMock(return_value=result())):
         with pytest.raises(OptionDomainError,match='FUNNEL_EVIDENCE_CHANGED'):
             await submit_analysis(repo,'owner',SubmitFunnelAnalysis(**payload),'key')
         payload['packet_hash']=result()['packet_hash']
@@ -202,3 +203,17 @@ def test_auto_archive_never_hides_exposure_or_unknown_reconciliation(change):
 
 def test_never_prepared_canceled_round_has_no_financial_effect_to_hide():
     assert financially_retired([dict(round=dict(state='CANCELED',preparation=None),performance=None)])
+
+
+def test_algorithm_selection_is_a_separate_funnel_with_historical_missing_branch():
+    data=case();r=result(data)
+    assert r['confirmed_without_algorithm']==3
+    assert [x['count'] for x in r['algorithm_stages']]==[0,0,0,0,0]
+    assert [x['count'] for x in r['stages']]==[4,3,2,1,1], 'Do not hide actual historical fills.'
+    from ati_shared_sdk.common.options.plan_profiles import profile_pin
+    for p in data[2]:p['spec'].update(plan_profile='T09',template_pins=[profile_pin('T09')])
+    for record in data[3]:record['entry_request']['spec'].update(plan_profile='T09',template_pins=[profile_pin('T09')])
+    r=result(data)
+    assert r['confirmed_without_algorithm']==0
+    assert [x['count'] for x in r['algorithm_stages']]==[3,3,2,1,1]
+    assert r['algorithm_groups'][0]['algorithm']=='T09' and r['algorithm_groups'][0]['net_pnl']=='-2'

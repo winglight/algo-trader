@@ -69,6 +69,8 @@ class DailyGrantRepository:
             saved = await row(session, "SELECT * FROM option_local_plan WHERE plan_id=:id", {"id": basket["current_plan_id"]})
             plan = PlanVersion.model_validate(checked(saved["payload"], saved["payload_hash"]))
             spec, now = plan.spec, await self.rounds.now(session)
+            from ati_shared_sdk.common.options.plan_profiles import require_execution_algorithm
+            require_execution_algorithm(spec)
             require(request.execution_target == spec.execution_target and request.plan_hash == content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
                     "PLAN_REVIEW_CHANGED", "Approval requires the exact confirmed plan and execution target.")
             require(spec.entry_policy.mode == "DAILY_FIRST_APPROVED", "DAILY_MODE_REQUIRED", "The confirmed plan must request daily-first mode.")

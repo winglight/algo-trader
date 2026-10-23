@@ -9,6 +9,7 @@ from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.model_entry import OptionModelEntryPolicy
 from ati_shared_sdk.common.options.models import OptionExecutionSpec
+from .algorithm_selection import AlgorithmChoice
 
 
 class LegReference(EvidenceModel):
@@ -34,6 +35,7 @@ class LegReference(EvidenceModel):
 
 
 class PlanReferenceSnapshot(EvidenceModel):
+    algorithm_selection: AlgorithmChoice | None = None
     plan_id: Identifier
     basket_id: Identifier
     plan_version: int = Field(ge=1)
@@ -46,6 +48,7 @@ class PlanReferenceSnapshot(EvidenceModel):
     @model_serializer(mode="wrap")
     def quote_metadata(self, handler):
         wire=handler(self)
+        if self.algorithm_selection is None:wire.pop('algorithm_selection',None)
         if self.model_policy is None:
             wire.pop("model_policy",None)
         if self.preparation_review_hash is None:
@@ -94,7 +97,7 @@ def freeze_references(plan, reviewed_spec, draft, model_policy=None, *, preparat
         policy=OptionModelEntryPolicy.model_validate(model_policy)
         policy.check_spec(OptionExecutionSpec.model_validate(reviewed_spec))
         frozen=OptionModelEntryPolicy.model_validate({**policy.model_dump(mode="json"),"spec_hash":content_hash("OptionExecutionSpec",plan["spec"])})
-    return PlanReferenceSnapshot(model_policy=frozen,preparation_review_hash=preparation_review_hash,
+    return PlanReferenceSnapshot(algorithm_selection=draft.get('algorithm_selection') if matched else None,model_policy=frozen,preparation_review_hash=preparation_review_hash,
         confirmation_basis='CONDITIONAL_PLAN_PREPARATION' if preparation_review_hash else None,
         plan_id=plan["plan_id"], basket_id=plan["basket_id"], plan_version=plan["version"],
         spec_hash=content_hash("OptionExecutionSpec", plan["spec"]), legs=legs).check(plan).model_dump(mode="json")

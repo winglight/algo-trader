@@ -138,7 +138,7 @@ def test_local_mcp_read_and_write_use_independent_license_admission(monkeypatch)
             response=client.post('/options-api/v1/mcp',headers={'Authorization':'Bearer member',
                 'x-ati-cloud-session-token':'forged'},json={'jsonrpc':'2.0','id':1,'method':method,'params':params})
             assert response.status_code == 200
-            assert seen[-1].extensions['timeout']['read'] == 120
+            assert seen[-1].extensions['timeout']['read'] == 150
         for name in ('local_options_start','local_options_update_limits','unknown_tool'):
             response=client.post('/options-api/v1/mcp',json={'jsonrpc':'2.0','id':1,'method':'tools/call',
                 'params':{'name':name,'readOnly':True,'arguments':{}}})
