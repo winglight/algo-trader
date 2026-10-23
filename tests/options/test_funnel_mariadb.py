@@ -75,6 +75,7 @@ def test_owned_scope_replay_archive_preserves_confirmed_history_and_other_owner(
                     for table in ['option_local_operation','option_local_origin','option_local_plan','option_local_basket']:
                         await s.execute(f'DELETE FROM {table} WHERE basket_id IN (:a,:b)',dict(a=bid,b=foreign))
                     for subject in [owner,other]:
+                        await s.execute('DELETE FROM option_local_analysis_snapshot WHERE subject=:subject',dict(subject=subject))
                         await s.execute('DELETE FROM option_local_event WHERE subject=:subject',dict(subject=subject))
                         await s.execute('DELETE FROM option_local_event_cursor WHERE subject=:subject',dict(subject=subject))
     asyncio.run(scenario())

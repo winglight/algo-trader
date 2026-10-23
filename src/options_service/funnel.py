@@ -88,6 +88,8 @@ async def save_scope(repository, subject, request, command_id):
             require(event['aggregate_id']==identity and event['payload']['scope']==body, 'IDEMPOTENCY_CONFLICT', 'Research scope command differs.')
             return event
         previous = await latest_event(repository,subject,'analysis.scope',identity,session)
+        from .funnel_snapshots import invalidate_scope
+        await invalidate_scope(session,subject,request)
         return await repository.events.append(session,subject=subject,aggregate_type='OptionsAnalysisScope',aggregate_id=identity,
             aggregate_version=previous['aggregate_version']+1 if previous else 1,target=None,event_type='analysis.scope',command_id=command_id,
             payload=dict(scope=body,authority='RESEARCH_OBSERVATION_ONLY',execution_authority=False))

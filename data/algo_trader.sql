@@ -2976,6 +2976,22 @@ CREATE TABLE IF NOT EXISTS option_local_template_install (
 
 ALTER TABLE option_local_template ADD COLUMN IF NOT EXISTS source_envelope LONGTEXT NULL;
 ALTER TABLE option_local_template ADD COLUMN IF NOT EXISTS source_envelope_hash CHAR(64) NULL;
+CREATE TABLE IF NOT EXISTS option_local_analysis_snapshot (
+    snapshot_key CHAR(64) NOT NULL PRIMARY KEY,
+    subject VARCHAR(128) NOT NULL,
+    environment VARCHAR(16) NOT NULL,
+    scope_id VARCHAR(128) NOT NULL,
+    period VARCHAR(8) NOT NULL,
+    range_start DATE NOT NULL,
+    range_end DATE NOT NULL,
+    status VARCHAR(16) NOT NULL,
+    payload LONGTEXT NULL,
+    payload_hash CHAR(64) NULL,
+    input_hash CHAR(64) NULL,
+    source_sequence BIGINT NOT NULL DEFAULT 0,
+    saved_at DATETIME(6) NULL,
+    KEY ix_option_analysis_range(subject,environment,scope_id,range_start,range_end)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 -- ATI_OPTIONS_V9_LOCAL_ORCHESTRATION_END
 
 -- ATI_OPTIONS_V9_LOCAL_IMPORTS_BEGIN

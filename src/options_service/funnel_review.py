@@ -124,38 +124,65 @@ def aggregate_period(pages,query,start,end):
         execution_authority=False,period_days=[p['trade_date'] for p in pages])
 
 
-async def funnel_period_page(repository,subject,query):
-    start,end=period_bounds(query.trade_date,query.period)
-    if query.period=='DAY':
-        result=await funnel_page(repository,subject,FunnelQuery(trade_date=query.trade_date,environment=query.environment,scope_id=query.scope_id))
-    else:
-        # Query only dates with retained research, plans or rounds; never loop
-        # through 365 empty days or request a broker calendar for a report.
-        async with repository.sessions() as session:
-            params=dict(subject=subject,start=str(start),end=str(end),environment=query.environment,scope=query.scope_id)
-            records=(await session.execute("""SELECT DISTINCT trade_date AS day FROM option_local_round r
-                JOIN option_local_basket b ON b.basket_id=r.basket_id WHERE b.subject=:subject
-                AND r.trade_date BETWEEN :start AND :end AND JSON_UNQUOTE(JSON_EXTRACT(b.context,'$.environment'))=:environment
-                UNION SELECT DISTINCT JSON_UNQUOTE(JSON_EXTRACT(payload,'$.payload.scope.trade_date')) AS day FROM option_local_event
-                WHERE subject=:subject AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.event_type'))='analysis.scope'
-                AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.payload.scope.environment'))=:environment
-                AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.payload.scope.scope_id'))=:scope
-                AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.payload.scope.trade_date')) BETWEEN :start AND :end
-                UNION SELECT DISTINCT JSON_UNQUOTE(JSON_EXTRACT(p.payload,'$.spec.entry_policy.trade_date')) AS day FROM option_local_plan p
-                JOIN option_local_basket b ON b.basket_id=p.basket_id WHERE b.subject=:subject
-                AND JSON_UNQUOTE(JSON_EXTRACT(p.payload,'$.spec.execution_target.environment'))=:environment
-                AND JSON_UNQUOTE(JSON_EXTRACT(p.payload,'$.spec.entry_policy.trade_date')) BETWEEN :start AND :end""",params)).mappings().all()
-        pages=[await funnel_page(repository,subject,FunnelQuery(trade_date=r['day'],environment=query.environment,scope_id=query.scope_id)) for r in sorted(records,key=lambda r:r['day'])]
-        result=aggregate_period(pages,query,start,end)
+async def known_days(repository,subject,query,start,end):
+    async with repository.sessions() as session:
+        params=dict(subject=subject,start=str(start),end=str(end),environment=query.environment,scope=query.scope_id)
+        records=(await session.execute("""SELECT DISTINCT trade_date AS day FROM option_local_round r
+            JOIN option_local_basket b ON b.basket_id=r.basket_id WHERE b.subject=:subject
+            AND r.trade_date BETWEEN :start AND :end AND JSON_UNQUOTE(JSON_EXTRACT(b.context,'$.environment'))=:environment
+            UNION SELECT DISTINCT JSON_UNQUOTE(JSON_EXTRACT(payload,'$.payload.scope.trade_date')) AS day FROM option_local_event
+            WHERE subject=:subject AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.event_type'))='analysis.scope'
+            AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.payload.scope.environment'))=:environment
+            AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.payload.scope.scope_id'))=:scope
+            AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.payload.scope.trade_date')) BETWEEN :start AND :end
+            UNION SELECT DISTINCT JSON_UNQUOTE(JSON_EXTRACT(p.payload,'$.spec.entry_policy.trade_date')) AS day FROM option_local_plan p
+            JOIN option_local_basket b ON b.basket_id=p.basket_id WHERE b.subject=:subject
+            AND JSON_UNQUOTE(JSON_EXTRACT(p.payload,'$.spec.execution_target.environment'))=:environment
+            AND JSON_UNQUOTE(JSON_EXTRACT(p.payload,'$.spec.entry_policy.trade_date')) BETWEEN :start AND :end""",params)).mappings().all()
+    return sorted({str(r['day']) for r in records})
+
+
+def finish_statistics(result,query,start,end):
     result.update(period=query.period,from_date=str(start),to_date=str(end))
     add_decision_review(result)
-    result['packet_hash']=digest({k:v for k,v in result.items() if k not in {'as_of','packet_hash','external_analysis'}})
+    result['packet_hash']=digest({k:v for k,v in result.items() if k not in {'as_of','packet_hash','external_analysis','statistics_snapshot','_children_sealed'}})
+    return result
+
+
+async def daily_statistics(repository,subject,query):
+    from .funnel_snapshots import materialize
+    async def build():
+        result=await funnel_page(repository,subject,FunnelQuery(trade_date=query.trade_date,environment=query.environment,scope_id=query.scope_id))
+        return finish_statistics(result,query,query.trade_date,query.trade_date)
+    return await materialize(repository,subject,query,query.trade_date,query.trade_date,build)
+
+
+async def funnel_period_page(repository,subject,query):
+    from .funnel_snapshots import materialize,load_final
+    start,end=period_bounds(query.trade_date,query.period)
+    if query.period=='DAY':
+        result=await daily_statistics(repository,subject,query)
+    else:
+        # All anchors within one calendar period share a durable materialization.
+        canonical=query.model_copy(update=dict(trade_date=start))
+        result=await load_final(repository,subject,canonical,start,end)
+        if result is None:
+            days=await known_days(repository,subject,query,start,end)
+            pages=[await daily_statistics(repository,subject,query.model_copy(update=dict(trade_date=date.fromisoformat(day),period='DAY'))) for day in days]
+            inputs=digest([[p['trade_date'],p['packet_hash'],p['statistics_snapshot']['status']] for p in pages])
+            async def build():
+                result=aggregate_period(pages,canonical,start,end)
+                result['_children_sealed']=bool(pages) and all(p['statistics_snapshot']['status']=='SEALED' for p in pages)
+                return finish_statistics(result,canonical,start,end)
+            result=await materialize(repository,subject,canonical,start,end,build,input_hash=inputs)
+        result['trade_date']=str(query.trade_date)
     analysis=await latest_event(repository,subject,'analysis.result',review_key(query))
     result['external_analysis']=({**analysis['payload'],'current':analysis['payload']['packet_hash']==result['packet_hash']} if analysis else None)
     return result
 
 
 def review_key(query):
+    if getattr(query,'period','DAY')!='DAY':query=query.model_copy(update=dict(trade_date=period_bounds(query.trade_date,query.period)[0]))
     base=scope_key(query)
     return base if getattr(query,'period','DAY')=='DAY' else base+'-'+query.period
 

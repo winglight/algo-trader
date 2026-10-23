@@ -73,7 +73,7 @@ function skeleton(){
     link.classList.toggle('active',active);
     if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');
   });
-  root.querySelector<HTMLElement>('.shell')!.innerHTML=`<header class="topbar"><span class="local-label">LOCAL · 本地执行</span><div class="breadcrumb">期权 / <b>${labels[section]}</b></div><a href="/">返回主界面 ↗</a></header><main><div class="heading pagehead"><div><small>LOCAL / OPTIONS EXECUTION</small><h1>${labels[section]}</h1><p>${descriptions[section]}</p></div>${section==='inbox'?'<button id="open-cloud-import" class="primary">导入组合包</button>':section==='baskets'?'<div class="actions"><a class="button" data-nav href="/options/performance">方案绩效 ↗</a><a class="button primary" data-nav href="/options/inbox">＋ 导入云端组合</a></div>':'<button id="refresh">刷新</button>'}</div><div id="notice" role="status"></div>${section==='inbox'?importStages()+'<dialog id="cloud-import-dialog" class="cloud-import-dialog"><header><h2>导入 Studio 研究组合</h2><button id="close-cloud-import" aria-label="关闭导入组合包">×</button></header><section id="cloud-catalog-host"></section></dialog><div class="inbox-layout">':''}<section id="content" class="panel" aria-busy="true">正在读取…</section><section id="detail" class="panel" hidden></section>${section==='inbox'?'</div>':''}</main>`;
+  root.querySelector<HTMLElement>('.shell')!.innerHTML=`<header class="topbar"><span class="local-label">LOCAL · 本地执行</span><div class="breadcrumb">期权 / <b>${labels[section]}</b></div><a href="/">返回主界面 ↗</a></header><main><div class="heading pagehead"><div><small>LOCAL / OPTIONS EXECUTION</small><h1>${labels[section]}</h1><p>${descriptions[section]}</p></div>${section==='inbox'?'<button id="open-cloud-import" class="primary">导入组合包</button>':section==='baskets'?'<div class="actions"><a class="button" data-nav href="/options/performance">方案绩效 ↗</a><a class="button primary" data-nav href="/options/inbox">＋ 导入云端组合</a></div>':section==='analysis'?'':'<button id="refresh">刷新</button>'}</div><div id="notice" role="status"></div>${section==='inbox'?importStages()+'<dialog id="cloud-import-dialog" class="cloud-import-dialog"><header><h2>导入 Studio 研究组合</h2><button id="close-cloud-import" aria-label="关闭导入组合包">×</button></header><section id="cloud-catalog-host"></section></dialog><div class="inbox-layout">':''}<section id="content" class="panel" aria-busy="true">正在读取…</section><section id="detail" class="panel" hidden></section>${section==='inbox'?'</div>':''}</main>`;
 }
 function filters(){return listFilters(section);}
 function list(page:Page){contentRevision=page.projection_revision;const path=section==='inbox'?'imports':section==='orders'?'rounds':section, idField=section==='inbox'?'import_id':section==='baskets'?'basket_id':'round_id';
@@ -88,7 +88,7 @@ function list(page:Page){contentRevision=page.projection_revision;const path=sec
 
   if(section==='baskets')bindBasketLibrary(controller.signal);
   if(section==='health')bindPreflight(controller.signal,esc);
-  if(section==='analysis')bindFunnel(page,controller.signal,refreshFunnel,notice,navigate);
+  if(section==='analysis')bindFunnel(page,controller.signal,notice,navigate);
   if(section==='performance'){bindPerformanceFilters(controller.signal,navigate);bindPerformanceSort(controller.signal,navigate);bindPerformanceDrill(controller.signal,esc);}
   if(section==='templates')bindInstalledTemplates(controller.signal,esc,error=>notice(error instanceof Error?error.message:'定义读取失败',true),load);
   if(section==='settings')bindSettings(page,controller.signal,esc,load,error=>notice(error instanceof Error?error.message:'设置未保存',true),()=>{dirty=true;});
@@ -214,7 +214,7 @@ async function load(preserveSelection=false){if(location.pathname.startsWith('/o
       const canonical='/options/performance?'+search;history.replaceState(null,'',canonical);
     }
     // Capture the event head concurrently; slow feed reads never block visible content.
-    const feedTask=request<{projection_revision:number}>('/events?limit=1',controller.signal).then(feed=>({feed}),error=>({error}));
+    const feedTask=section==='analysis'?null:request<{projection_revision:number}>('/events?limit=1',controller.signal).then(feed=>({feed}),error=>({error}));
     const detailId=match?.[2]?decodeURIComponent(match[2]):previous;
     if(detailId && section==='baskets'){
       document.querySelector<HTMLElement>('#content')!.hidden=true;
@@ -225,6 +225,7 @@ async function load(preserveSelection=false){if(location.pathname.startsWith('/o
       if(detailId)await details(detailId,section==='health'?'rounds':section==='settings'?'research/batches':path,previousDate);
       else if(section==='inbox' && page.items.length)await details(String(page.items[0].import_id),'imports');
     }
+    if(!feedTask)return; // Statistics have no live feed or reconnect-driven reload.
     const feedResult=await feedTask;if(revision!==generation)return;
     if('error' in feedResult){notice('实时状态暂不可用，请核对页面提示后重试。',true);return;}
     lastCursor=Math.min(feedResult.feed.projection_revision,contentRevision ?? feedResult.feed.projection_revision);
@@ -258,13 +259,6 @@ async function load(preserveSelection=false){if(location.pathname.startsWith('/o
         notice(dirty?'交易状态已更新，已保留当前输入。':'交易状态已更新，请刷新查看。');}});
   }catch(error){if(revision!==generation || controller.signal.aborted)return;if(section==='settings'&&error instanceof ApiError&&['EXCHANGE_UNCONFIGURED','RESEARCH_OWNER_REQUIRED'].includes(error.code)){document.querySelector('#content')!.innerHTML=accountLimitsPanel()+settingsUnavailable(error,esc);bindAccountLimits(controller.signal,esc,error=>notice(error instanceof Error?error.message:'限额操作未完成',true),()=>{dirty=true;});return;}document.querySelector('#content')!.innerHTML=readFailureMarkup(error,esc);document.querySelector('#retry-list-read')?.addEventListener('click',()=>void load(true),{signal:controller.signal});if(error instanceof ApiError)notice(error.code,true);}
 }
-async function refreshFunnel(message?:string){
-  // load replaces the old controller. The resulting generation, not that aborted
-  // controller or the URL alone, owns any success notice after the reload.
-  const pending=load(),revision=generation;
-  await pending;
-  if(message && revision===generation && !controller.signal.aborted)notice(message);
-}
 function navigate(path:string){history.pushState(null,'',path);void load();}
 document.addEventListener('click',event=>{const element=(event.target as Element).closest<HTMLElement>('a[data-nav],button');if(!element)return;
   if(element.matches('a[data-nav]')){event.preventDefault();navigate((element as HTMLAnchorElement).getAttribute('href')!);}
@@ -276,6 +270,6 @@ document.addEventListener('click',event=>{const element=(event.target as Element
 });
 document.addEventListener('submit',event=>{if((event.target as HTMLElement).id!=='filters')return;event.preventDefault();const data=new FormData(event.target as HTMLFormElement),search=new URLSearchParams();for(const[key,value]of data)if(value)search.set(key,String(value));navigate(`/options/${section}?${search}`);});
 window.addEventListener('popstate',()=>void load());
-subscribeSession(()=>{invalidateWorkspaceNavigation(true);void load();});
-document.addEventListener('visibilitychange',()=>{if(document.hidden){detailController.abort();controller.abort();generation++;}else void load();});
+subscribeSession(()=>{invalidateWorkspaceNavigation(true);if(section==='analysis'){controller.abort();detailController.abort();generation++;document.querySelector('#content')!.innerHTML='会话已结束，请重新登录后进入分析页面。';return;}void load();});
+document.addEventListener('visibilitychange',()=>{if(section==='analysis')return;if(document.hidden){detailController.abort();controller.abort();generation++;}else void load();});
 void load();
