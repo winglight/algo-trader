@@ -35,6 +35,11 @@ class LocalEvents:
             session.after_commit(lambda: self.signals.notify('options.local', subject))
             if event_type.startswith('command.') or event_type.startswith('import.command.'):
                 session.after_commit(lambda: self.signals.notify('options.trading', subject))
+            if event_type == 'performance.updated':
+                # A closed round may have been waiting for its final flat
+                # projection when the native close timer fired. Retry archival
+                # on that committed fact, without a polling loop.
+                session.after_commit(lambda: self.signals.notify('options.trading', payload['basket_id']))
             if event_type.startswith('import.command.') or event_type in {'import.state', 'research.consent', 'control.state'}:
                 session.after_commit(lambda: self.signals.notify('options.exchange', subject))
         return event
