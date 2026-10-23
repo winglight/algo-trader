@@ -81,6 +81,11 @@ class SaveDraft(ModelPlanInput):
                 if source.selected_source == 'MANUAL':
                     require(source.manual_price == refs[source.leg_id].entry,
                             'PRICE_ESTIMATE_CHANGED', 'Manual entry and its retained reference must agree.')
+        elif (self.spec.exit_policy.profit_gate or self.model_policy
+                or self.spec.plan_profile=='T07' and self.spec.exit_policy.trailing_enabled) and all(source.selected_source=='MANUAL' for source in self.price_inputs):
+            references={source.leg_id:decimal_value(source.manual_price) for source in self.price_inputs}
+            require(sum(leg.ratio*references[leg.leg_id] for leg in self.spec.legs)==decimal_value(self.spec.order_policy.entry_signed_limit),
+                'LEG_PRICE_TOTAL_MISMATCH','Combination entry must equal its explicit signed leg references.')
         return self
 
 

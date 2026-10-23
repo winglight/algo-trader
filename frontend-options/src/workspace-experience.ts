@@ -1,4 +1,5 @@
 import {request, sessionSubject} from './api';
+import {preparePlanComposer} from './plan-composer';
 import {workspaceName, workspaceSpec} from './workspace-model';
 import {marketMarkup, bindMarket} from './market-workspace';
 import {roundActions, bindRoundActions} from './round-actions';
@@ -29,7 +30,8 @@ export function consumeWorkspacePriceIntent(panel: HTMLElement, item: Row) {
   const card=detail.legId?Array.from(panel.querySelectorAll<HTMLElement>('[data-leg]')).find(el=>el.dataset.leg===detail.legId):panel;
   const input=card?.querySelector<HTMLInputElement>(`[name="${name}"]`);
   if(!input){if(output)output.textContent='该价格不属于当前可编辑计划，请在逐腿价格区重新设定。';return;}
-  input.value=String(detail.value);input.dispatchEvent(new Event('input',{bubbles:true}));input.focus();
+  input.value=String(detail.value);input.dispatchEvent(new Event('input',{bubbles:true}));
+  panel.querySelector('#plan-actions')?.dispatchEvent(new CustomEvent('workspace-edit-plan'));input.focus();
   if(output)output.textContent='已带入图上拖动的价格。尚未保存或确认，请核对逐腿价格后提交计划。';
 }
 
@@ -164,19 +166,20 @@ export function prepareWorkspaceExperience(panel: HTMLElement, item: Row, signal
   const showTab = (tab: string) => {
     settings.querySelectorAll<HTMLElement>('[data-plan-tab-panel]').forEach(el => el.hidden = el.dataset.planTabPanel !== tab);
     settings.querySelectorAll<HTMLButtonElement>('[data-plan-tab]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.planTab===tab)));
+    workspace.dispatchEvent(new CustomEvent('workspace-plan-tab',{detail:{tab}}));
   };
-  const openPlan = (tab = 'prices') => {showTab(tab); if (!settings.open) settings.showModal();};
+  const openPlan = (tab = 'intent') => {showTab(tab); if (!settings.open) settings.showModal();};
   settings.addEventListener('invalid', event => {
     const tab = (event.target as Element).closest<HTMLElement>('[data-plan-tab-panel]');
     if (tab) showTab(tab.dataset.planTabPanel!);
   }, {capture:true,signal});
-  workspace.addEventListener('workspace-edit-plan',event=>{if(event.target===workspace)openPlan();},{signal});
+  workspace.addEventListener('workspace-edit-plan',event=>{if(event.target===workspace)openPlan('prices');},{signal});
   workspace.addEventListener('click', event => {
     const button = (event.target as Element).closest<HTMLElement>('button'); if (!button) return;
     const owner=button.closest<HTMLElement>('.workspace-board-secondary')||workspace;
     if (button.dataset.workspaceView) showView(button.dataset.workspaceView as View);
     if (button.hasAttribute('data-open-plan')) openPlan();
-    if (button.hasAttribute('data-open-ai')) {openPlan();editor.querySelector('[data-exit-algorithm]')?.scrollIntoView({block:'nearest'});}
+    if (button.hasAttribute('data-open-ai')) {openPlan('intent');settings.querySelector<HTMLElement>('[data-recommend-plan]')?.focus();}
     if (button.dataset.planTab) showTab(button.dataset.planTab);
     if (button.hasAttribute('data-open-plan-review')) workspace.querySelector<HTMLButtonElement>('[data-check-prices]')?.click();
     if (button.hasAttribute('data-close-facts')) facts.close();
@@ -218,7 +221,8 @@ export function prepareWorkspaceExperience(panel: HTMLElement, item: Row, signal
   facts.addEventListener('close',()=>{executionController?.abort();executionLoading=false;},{signal});
   document.addEventListener('keydown',event=>{if(event.key==='Escape'){workspace.querySelectorAll('.pane-expanded').forEach(el=>el.classList.remove('pane-expanded'));document.body.classList.remove('options-workspace-fullscreen');}},{signal});
   signal.addEventListener('abort',()=>{executionController?.abort();settings.close();facts.close();document.body.classList.remove('options-workspace-fullscreen');},{once:true});
-  showTab('prices');showView(view,false);
+  preparePlanComposer(settings,workspace,item,signal,esc);
+  showTab('intent');showView(view,false);
   bindMarketBoard(workspace,item,signal,esc);
 }
 

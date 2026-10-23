@@ -45,7 +45,7 @@ async def test_explicit_income_application_keeps_entry_proof_and_creates_reviewe
         assert await save_preferences(service,spec.basket_id,request,'owner','apply-income')=={'saved':True}
     sent=proposals.save_draft.call_args.args[0]
     assert sent.spec.order_policy==spec.order_policy
-    assert sent.spec.exit_policy.rule is None and sent.spec.plan_profile=='T09'
+    assert sent.spec.exit_policy.rule.mode=='net' and sent.spec.plan_profile=='T09'
     assert sent.spec.template_pins[0].template_id=='local-release:T09'
     assert sent.spec.exit_policy.initial_stop_value=='-4.5' and sent.spec.exit_policy.take_profit_value=='-0.75'
     assert sent.spec.exit_policy.due_at=='2026-10-30T04:00:00Z'

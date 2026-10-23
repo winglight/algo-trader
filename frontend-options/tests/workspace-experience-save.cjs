@@ -4,7 +4,7 @@ const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modu
 const output=path.join(os.tmpdir(),'ati-experience-save-'+process.pid+'.cjs');
 (async()=>{
  const dom=new JSDOM('<div id="detail"></div>',{url:'http://localhost/options/baskets/basket',pretendToBeVisual:true});
- for(const name of ['window','document','localStorage','sessionStorage','HTMLElement','HTMLDetailsElement','HTMLDialogElement','AbortController','CustomEvent','Event','FormData'])global[name]=dom.window[name];
+ for(const name of ['window','document','localStorage','sessionStorage','HTMLElement','HTMLSelectElement','HTMLInputElement','HTMLDetailsElement','HTMLDialogElement','AbortController','CustomEvent','Event','FormData'])global[name]=dom.window[name];
  dom.window.HTMLDialogElement.prototype.showModal=function(){this.open=true};dom.window.HTMLDialogElement.prototype.close=function(){this.open=false};
  const api=`export const calls=[];export const sessionSubject=()=> 'test-owner';export class ApiError extends Error{};export class StreamTransportError extends Error{};export const watchStream=async()=>{};export const downloadCsv=()=>{};export const downloadDiagnostics=()=>{};export async function request(path,signal,body){calls.push({path,body});if(path.startsWith('/baskets?'))return {items:[]};return {resource_version:2};}`;
  await esbuild.build({stdin:{contents:`export {planActions,bindPlanActions} from './plan-actions';export {prepareWorkspaceExperience} from './workspace-experience';export {calls} from './api';`,resolveDir:path.resolve(__dirname,'../src'),loader:'ts'},bundle:true,platform:'node',format:'cjs',loader:{'.css':'empty'},outfile:output,plugins:[{name:'api-stub',setup(b){b.onResolve({filter:/^\.\/api$/},()=>({path:'api',namespace:'stub'}));b.onLoad({filter:/.*/,namespace:'stub'},()=>({contents:api}));}}]});
@@ -32,7 +32,10 @@ const output=path.join(os.tmpdir(),'ati-experience-save-'+process.pid+'.cjs');
  }
  for(const mode of ['draft','confirmed','active-next']){
    const model=mode==='draft'?item:{...item,status:mode==='confirmed'?'READY':'RUNNING',plan:{plan_id:'plan',version:1,spec},draft:mode==='confirmed'?null:{...item.draft,spec:{...spec,plan_version:2}}};
-   const legacy=await save(model,false),modern=await save(model,true);assert.deepEqual(modern,legacy,'Dialog migration preserves the actual request payload: '+mode);
+   const legacy=await save(model,false),modern=await save(model,true);
+   // These formerly empty required inputs now have explicit editable defaults.
+   const expected={...legacy,adverse_buffer:legacy.adverse_buffer||'0',total_fee_bound_cash:legacy.total_fee_bound_cash||'0'};
+   assert.deepEqual(modern,expected,'Dialog migration preserves the actual request payload apart from declared empty-field defaults: '+mode);
  }
  assert.equal(calls.some(c=>/\/(start|grants|confirm|orders)/.test(c.path)),false);dom.window.close();fs.rmSync(output,{force:true});console.log('PASS real preferences payload parity after dialog migration: draft, confirmed, active next-plan; multi-day dates, risk limits, T04, manual leg prices, trailing exits and quantity preserved.');
 })().catch(e=>{console.error(e);process.exitCode=1;global.window?.close();});

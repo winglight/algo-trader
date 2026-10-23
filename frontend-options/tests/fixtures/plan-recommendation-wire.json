@@ -1,0 +1,1742 @@
+{
+  "generated_from": [
+    "src.options_service.quote_plan_profiles.alternatives",
+    "ati_shared_sdk.common.options.model_pricing.calculate_research_proposals"
+  ],
+  "cases": {
+    "passive": {
+      "basketId": "basket_spy_01",
+      "draftSaved": true,
+      "basket": {
+        "draft": {
+          "spec": {
+            "protocol": "option-execution/1.0",
+            "basket_id": "basket_spy_01",
+            "selection_hash": "f61d8003b4c8fa86534cc1b4d2f366b79e91336c6ca203a7968d576af6eea210",
+            "plan_version": 1,
+            "execution_target": {
+              "account_id": "synthetic_account",
+              "broker": "ALPACA",
+              "environment": "PAPER",
+              "profile_id": "existing_alpaca_paper",
+              "expected_generation": 7
+            },
+            "legs": [
+              {
+                "leg_id": "long600",
+                "contract": {
+                  "contract_id": "opt_b13589d02473471a8beade2c5b839c94b9fed23d917c3ecfa8d7faae5e4cbc5c",
+                  "underlying": "SPY",
+                  "expiry": "2026-10-09",
+                  "right": "C",
+                  "strike": "600",
+                  "currency": "USD",
+                  "multiplier": 100,
+                  "exercise_style": "AMERICAN",
+                  "settlement": "PHYSICAL",
+                  "deliverable_id": "STANDARD_100_SHARES"
+                },
+                "ratio": 1
+              },
+              {
+                "leg_id": "short605",
+                "contract": {
+                  "contract_id": "opt_e27ba1adb492d2b41d89229bc02e6e3329180a4aea9b68d23871427faad2e2dd",
+                  "underlying": "SPY",
+                  "expiry": "2026-10-09",
+                  "right": "C",
+                  "strike": "605",
+                  "currency": "USD",
+                  "multiplier": 100,
+                  "exercise_style": "AMERICAN",
+                  "settlement": "PHYSICAL",
+                  "deliverable_id": "STANDARD_100_SHARES"
+                },
+                "ratio": -1
+              }
+            ],
+            "bindings": [
+              {
+                "leg_id": "long600",
+                "contract_id": "opt_b13589d02473471a8beade2c5b839c94b9fed23d917c3ecfa8d7faae5e4cbc5c",
+                "broker": "ALPACA",
+                "environment": "PAPER",
+                "profile_id": "existing_alpaca_paper",
+                "generation": 7,
+                "provider_contract_id": "synthetic_asset_600",
+                "local_symbol": "SPY261009C00600000",
+                "exchange": null,
+                "trading_class": null,
+                "min_tick": "0.01",
+                "qualified_at": "2026-10-05T14:00:00Z",
+                "metadata_hash": "d87e8751fa42a2b30e2a48be822ab02573d4063d7408a444fc7a2d7a6847f344"
+              },
+              {
+                "leg_id": "short605",
+                "contract_id": "opt_e27ba1adb492d2b41d89229bc02e6e3329180a4aea9b68d23871427faad2e2dd",
+                "broker": "ALPACA",
+                "environment": "PAPER",
+                "profile_id": "existing_alpaca_paper",
+                "generation": 7,
+                "provider_contract_id": "synthetic_asset_605",
+                "local_symbol": "SPY261009C00605000",
+                "exchange": null,
+                "trading_class": null,
+                "min_tick": "0.01",
+                "qualified_at": "2026-10-05T14:00:00Z",
+                "metadata_hash": "53ad973f9595a168c43f8eaf76434b656aeca38aef1f9e31e49cfb5a810e9bfb"
+              }
+            ],
+            "groups": 2,
+            "entry_policy": {
+              "mode": "MANUAL_START",
+              "trigger": "IMMEDIATE_WHEN_ELIGIBLE",
+              "valid_from": "2026-10-05T14:00:00Z",
+              "entry_deadline": "2026-10-05T19:30:00Z",
+              "trade_date": "2026-10-05",
+              "max_quote_age_ms": 3000,
+              "max_leg_skew_ms": 1000,
+              "daily_round_limit": 1,
+              "total_round_limit": 3
+            },
+            "order_policy": {
+              "order_type": "LMT",
+              "time_in_force": "DAY",
+              "entry_signed_limit": "1.5",
+              "max_adverse_slippage": "0",
+              "max_attempts": 1,
+              "cancel_timeout_ms": 10000,
+              "replace_policy": "CANCEL_RECONCILE_THEN_NEW_REMAINING",
+              "normal_leg_fallback": false
+            },
+            "risk_policy": {
+              "max_loss_cash": "265.2",
+              "max_bp_claim": "265.2",
+              "max_abs_net_delta_shares": "200",
+              "max_abs_gamma_shares_per_dollar": "50",
+              "max_abs_vega_cash_per_vol_point": "100",
+              "assignment_cash_bound": "121000",
+              "max_contracts": 4,
+              "allow_naked_short": false,
+              "account_snapshot_max_age_ms": 5000
+            },
+            "exit_policy": {
+              "initial_stop_value": "1",
+              "take_profit_value": "1.7",
+              "trailing_enabled": false,
+              "trailing_activation_profit": null,
+              "trailing_distance": null,
+              "due_at": "2026-10-05T19:45:00Z",
+              "overnight": "DENY",
+              "emergency_policy": "CANCEL_RECONCILE_LIMITED_REDUCE",
+              "max_exit_slippage": "0.1",
+              "rule": {
+                "mode": "net",
+                "leg_prices": [
+                  {
+                    "leg_id": "long600",
+                    "entry": "3",
+                    "stop": "2.75",
+                    "take_profit": "3.1"
+                  },
+                  {
+                    "leg_id": "short605",
+                    "entry": "1.5",
+                    "stop": "1.75",
+                    "take_profit": "1.4"
+                  }
+                ],
+                "underlying_direction": null,
+                "underlying_stop": null,
+                "keep_take_profit": true
+              }
+            },
+            "template_pins": [],
+            "algorithm_versions": {
+              "valuation": "quote-only-1.0.0",
+              "entry": "option-entry-1.0.0",
+              "risk": "option-risk-1.0.0",
+              "exit": "option-exit-1.0.0",
+              "cashflow": "option-cashflow-1.0.0"
+            },
+            "confirmation": {
+              "review_snapshot_hash": "a1d778cb76a97afac159f7cbe509af15858dc3c9521e6fb416715891e290e9b8",
+              "quote_as_of": "2026-10-05T14:00:00Z",
+              "confirmed_by": "synthetic_user",
+              "confirmed_at": "2026-10-05T14:00:00Z",
+              "manual_override_reason": null
+            },
+            "valuation_scenario": {
+              "algorithm": "quote",
+              "opinion_enabled": false,
+              "path": "none",
+              "entry_spot": "0",
+              "stop_spot": "0",
+              "target_spot": "0",
+              "iv_shift_points": "0",
+              "target_profit_cash": "0",
+              "target_at": null,
+              "entry_at": null
+            }
+          },
+          "workspace_estimate_id": "estimate",
+          "workspace_estimate_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_version": 1,
+          "price_inputs": [
+            {
+              "leg_id": "long600",
+              "selected_source": "A",
+              "manual_price": null,
+              "override_reason": null
+            },
+            {
+              "leg_id": "short605",
+              "selected_source": "A",
+              "manual_price": null,
+              "override_reason": null
+            }
+          ],
+          "adverse_buffer": "0.03",
+          "total_fee_bound_cash": "4"
+        }
+      },
+      "advice": {
+        "candidate_id": "T02",
+        "rationale": "固定测试输入的服务端候选"
+      },
+      "proposal": {
+        "groups": 2,
+        "variants": [
+          {
+            "variant_id": "T02",
+            "entry_signed_limit": "1.43",
+            "spec": {
+              "protocol": "option-execution/1.0",
+              "basket_id": "basket_spy_01",
+              "selection_hash": "f61d8003b4c8fa86534cc1b4d2f366b79e91336c6ca203a7968d576af6eea210",
+              "plan_version": 1,
+              "execution_target": {
+                "account_id": "synthetic_account",
+                "broker": "ALPACA",
+                "environment": "PAPER",
+                "profile_id": "existing_alpaca_paper",
+                "expected_generation": 7
+              },
+              "legs": [
+                {
+                  "leg_id": "long600",
+                  "contract": {
+                    "contract_id": "opt_b13589d02473471a8beade2c5b839c94b9fed23d917c3ecfa8d7faae5e4cbc5c",
+                    "underlying": "SPY",
+                    "expiry": "2026-10-09",
+                    "right": "C",
+                    "strike": "600",
+                    "currency": "USD",
+                    "multiplier": 100,
+                    "exercise_style": "AMERICAN",
+                    "settlement": "PHYSICAL",
+                    "deliverable_id": "STANDARD_100_SHARES"
+                  },
+                  "ratio": 1
+                },
+                {
+                  "leg_id": "short605",
+                  "contract": {
+                    "contract_id": "opt_e27ba1adb492d2b41d89229bc02e6e3329180a4aea9b68d23871427faad2e2dd",
+                    "underlying": "SPY",
+                    "expiry": "2026-10-09",
+                    "right": "C",
+                    "strike": "605",
+                    "currency": "USD",
+                    "multiplier": 100,
+                    "exercise_style": "AMERICAN",
+                    "settlement": "PHYSICAL",
+                    "deliverable_id": "STANDARD_100_SHARES"
+                  },
+                  "ratio": -1
+                }
+              ],
+              "bindings": [
+                {
+                  "leg_id": "long600",
+                  "contract_id": "opt_b13589d02473471a8beade2c5b839c94b9fed23d917c3ecfa8d7faae5e4cbc5c",
+                  "broker": "ALPACA",
+                  "environment": "PAPER",
+                  "profile_id": "existing_alpaca_paper",
+                  "generation": 7,
+                  "provider_contract_id": "synthetic_asset_600",
+                  "local_symbol": "SPY261009C00600000",
+                  "exchange": null,
+                  "trading_class": null,
+                  "min_tick": "0.01",
+                  "qualified_at": "2026-10-05T14:00:00Z",
+                  "metadata_hash": "d87e8751fa42a2b30e2a48be822ab02573d4063d7408a444fc7a2d7a6847f344"
+                },
+                {
+                  "leg_id": "short605",
+                  "contract_id": "opt_e27ba1adb492d2b41d89229bc02e6e3329180a4aea9b68d23871427faad2e2dd",
+                  "broker": "ALPACA",
+                  "environment": "PAPER",
+                  "profile_id": "existing_alpaca_paper",
+                  "generation": 7,
+                  "provider_contract_id": "synthetic_asset_605",
+                  "local_symbol": "SPY261009C00605000",
+                  "exchange": null,
+                  "trading_class": null,
+                  "min_tick": "0.01",
+                  "qualified_at": "2026-10-05T14:00:00Z",
+                  "metadata_hash": "53ad973f9595a168c43f8eaf76434b656aeca38aef1f9e31e49cfb5a810e9bfb"
+                }
+              ],
+              "groups": 2,
+              "entry_policy": {
+                "mode": "MANUAL_START",
+                "trigger": "IMMEDIATE_WHEN_ELIGIBLE",
+                "valid_from": "2026-10-05T14:00:00Z",
+                "entry_deadline": "2026-10-05T19:30:00Z",
+                "trade_date": "2026-10-05",
+                "max_quote_age_ms": 3000,
+                "max_leg_skew_ms": 1000,
+                "daily_round_limit": 1,
+                "total_round_limit": 3
+              },
+              "order_policy": {
+                "order_type": "LMT",
+                "time_in_force": "DAY",
+                "entry_signed_limit": "1.43",
+                "max_adverse_slippage": "0",
+                "max_attempts": 1,
+                "cancel_timeout_ms": 10000,
+                "replace_policy": "CANCEL_RECONCILE_THEN_NEW_REMAINING",
+                "normal_leg_fallback": false
+              },
+              "risk_policy": {
+                "max_loss_cash": "265.2",
+                "max_bp_claim": "265.2",
+                "max_abs_net_delta_shares": "200",
+                "max_abs_gamma_shares_per_dollar": "50",
+                "max_abs_vega_cash_per_vol_point": "100",
+                "assignment_cash_bound": "121000",
+                "max_contracts": 4,
+                "allow_naked_short": false,
+                "account_snapshot_max_age_ms": 5000
+              },
+              "exit_policy": {
+                "initial_stop_value": "1",
+                "take_profit_value": "1.7",
+                "trailing_enabled": false,
+                "trailing_activation_profit": null,
+                "trailing_distance": null,
+                "due_at": "2026-10-05T19:45:00Z",
+                "overnight": "DENY",
+                "emergency_policy": "CANCEL_RECONCILE_LIMITED_REDUCE",
+                "max_exit_slippage": "0.1",
+                "rule": {
+                  "mode": "net",
+                  "leg_prices": [
+                    {
+                      "leg_id": "long600",
+                      "entry": "2.98",
+                      "stop": "2.75",
+                      "take_profit": "3.1"
+                    },
+                    {
+                      "leg_id": "short605",
+                      "entry": "1.55",
+                      "stop": "1.75",
+                      "take_profit": "1.4"
+                    }
+                  ],
+                  "underlying_direction": null,
+                  "underlying_stop": null,
+                  "keep_take_profit": true
+                }
+              },
+              "template_pins": [
+                {
+                  "template_id": "local-release:T02",
+                  "version": 1,
+                  "kind": "PRICING",
+                  "content_hash": "039e5203438f4814782e04f44d164448d3aacbb4abb8bf1ad766ba85cef9bc86"
+                }
+              ],
+              "algorithm_versions": {
+                "valuation": "quote-only-1.0.0",
+                "entry": "option-entry-1.0.0",
+                "risk": "option-risk-1.0.0",
+                "exit": "option-exit-1.0.0",
+                "cashflow": "option-cashflow-1.0.0"
+              },
+              "confirmation": {
+                "review_snapshot_hash": "a1d778cb76a97afac159f7cbe509af15858dc3c9521e6fb416715891e290e9b8",
+                "quote_as_of": "2026-10-05T14:00:00Z",
+                "confirmed_by": "synthetic_user",
+                "confirmed_at": "2026-10-05T14:00:00Z",
+                "manual_override_reason": null
+              },
+              "valuation_scenario": {
+                "algorithm": "quote",
+                "opinion_enabled": false,
+                "path": "none",
+                "entry_spot": "0",
+                "stop_spot": "0",
+                "target_spot": "0",
+                "iv_shift_points": "0",
+                "target_profit_cash": "0",
+                "target_at": null,
+                "entry_at": null
+              },
+              "plan_profile": "T02"
+            },
+            "available": true,
+            "reason_codes": [],
+            "research_only": false,
+            "requires_model": false,
+            "price_layers": [
+              {
+                "leg_id": "long600",
+                "a": {
+                  "bid": "2.9",
+                  "ask": "3"
+                },
+                "b": {
+                  "model_price": null
+                },
+                "effective_reference_price": "2.98",
+                "reference": {
+                  "leg_id": "long600",
+                  "entry": "2.98",
+                  "stop": "2.75",
+                  "take_profit": "3.1"
+                },
+                "pricing_basis": "PASSIVE_MIDPOINT_WITH_NET_TICK_ALLOCATION"
+              },
+              {
+                "leg_id": "short605",
+                "a": {
+                  "bid": "1.5",
+                  "ask": "1.6"
+                },
+                "b": {
+                  "model_price": null
+                },
+                "effective_reference_price": "1.55",
+                "reference": {
+                  "leg_id": "short605",
+                  "entry": "1.55",
+                  "stop": "1.75",
+                  "take_profit": "1.4"
+                },
+                "pricing_basis": "PASSIVE_MIDPOINT_WITH_NET_TICK_ALLOCATION"
+              }
+            ],
+            "expiry_risk_cash": {
+              "max_loss_cash": "290",
+              "unbounded": false,
+              "assumed_fee_bound_cash": "4"
+            },
+            "description": "被动限价等待",
+            "midpoint_reference": "1.4",
+            "waiting_deadline": "2026-10-05T19:30:00Z"
+          }
+        ],
+        "price_layers": [
+          {
+            "leg_id": "long600",
+            "a": {
+              "bid": "2.9",
+              "ask": "3"
+            },
+            "b": {
+              "model_price": null
+            },
+            "effective_reference_price": "3",
+            "reference": {
+              "leg_id": "long600",
+              "entry": "3",
+              "stop": "2.75",
+              "take_profit": "3.1"
+            }
+          },
+          {
+            "leg_id": "short605",
+            "a": {
+              "bid": "1.5",
+              "ask": "1.6"
+            },
+            "b": {
+              "model_price": null
+            },
+            "effective_reference_price": "1.5",
+            "reference": {
+              "leg_id": "short605",
+              "entry": "1.5",
+              "stop": "1.75",
+              "take_profit": "1.4"
+            }
+          }
+        ]
+      }
+    },
+    "trailing_without_tp": {
+      "basketId": "basket_spy_01",
+      "draftSaved": true,
+      "basket": {
+        "draft": {
+          "spec": {
+            "protocol": "option-execution/1.0",
+            "basket_id": "basket_spy_01",
+            "selection_hash": "f61d8003b4c8fa86534cc1b4d2f366b79e91336c6ca203a7968d576af6eea210",
+            "plan_version": 1,
+            "execution_target": {
+              "account_id": "synthetic_account",
+              "broker": "ALPACA",
+              "environment": "PAPER",
+              "profile_id": "existing_alpaca_paper",
+              "expected_generation": 7
+            },
+            "legs": [
+              {
+                "leg_id": "long600",
+                "contract": {
+                  "contract_id": "opt_b13589d02473471a8beade2c5b839c94b9fed23d917c3ecfa8d7faae5e4cbc5c",
+                  "underlying": "SPY",
+                  "expiry": "2026-10-09",
+                  "right": "C",
+                  "strike": "600",
+                  "currency": "USD",
+                  "multiplier": 100,
+                  "exercise_style": "AMERICAN",
+                  "settlement": "PHYSICAL",
+                  "deliverable_id": "STANDARD_100_SHARES"
+                },
+                "ratio": 1
+              },
+              {
+                "leg_id": "short605",
+                "contract": {
+                  "contract_id": "opt_e27ba1adb492d2b41d89229bc02e6e3329180a4aea9b68d23871427faad2e2dd",
+                  "underlying": "SPY",
+                  "expiry": "2026-10-09",
+                  "right": "C",
+                  "strike": "605",
+                  "currency": "USD",
+                  "multiplier": 100,
+                  "exercise_style": "AMERICAN",
+                  "settlement": "PHYSICAL",
+                  "deliverable_id": "STANDARD_100_SHARES"
+                },
+                "ratio": -1
+              }
+            ],
+            "bindings": [
+              {
+                "leg_id": "long600",
+                "contract_id": "opt_b13589d02473471a8beade2c5b839c94b9fed23d917c3ecfa8d7faae5e4cbc5c",
+                "broker": "ALPACA",
+                "environment": "PAPER",
+                "profile_id": "existing_alpaca_paper",
+                "generation": 7,
+                "provider_contract_id": "synthetic_asset_600",
+                "local_symbol": "SPY261009C00600000",
+                "exchange": null,
+                "trading_class": null,
+                "min_tick": "0.01",
+                "qualified_at": "2026-10-05T14:00:00Z",
+                "metadata_hash": "d87e8751fa42a2b30e2a48be822ab02573d4063d7408a444fc7a2d7a6847f344"
+              },
+              {
+                "leg_id": "short605",
+                "contract_id": "opt_e27ba1adb492d2b41d89229bc02e6e3329180a4aea9b68d23871427faad2e2dd",
+                "broker": "ALPACA",
+                "environment": "PAPER",
+                "profile_id": "existing_alpaca_paper",
+                "generation": 7,
+                "provider_contract_id": "synthetic_asset_605",
+                "local_symbol": "SPY261009C00605000",
+                "exchange": null,
+                "trading_class": null,
+                "min_tick": "0.01",
+                "qualified_at": "2026-10-05T14:00:00Z",
+                "metadata_hash": "53ad973f9595a168c43f8eaf76434b656aeca38aef1f9e31e49cfb5a810e9bfb"
+              }
+            ],
+            "groups": 2,
+            "entry_policy": {
+              "mode": "MANUAL_START",
+              "trigger": "IMMEDIATE_WHEN_ELIGIBLE",
+              "valid_from": "2026-10-05T14:00:00Z",
+              "entry_deadline": "2026-10-05T19:30:00Z",
+              "trade_date": "2026-10-05",
+              "max_quote_age_ms": 3000,
+              "max_leg_skew_ms": 1000,
+              "daily_round_limit": 1,
+              "total_round_limit": 3
+            },
+            "order_policy": {
+              "order_type": "LMT",
+              "time_in_force": "DAY",
+              "entry_signed_limit": "1.5",
+              "max_adverse_slippage": "0",
+              "max_attempts": 1,
+              "cancel_timeout_ms": 10000,
+              "replace_policy": "CANCEL_RECONCILE_THEN_NEW_REMAINING",
+              "normal_leg_fallback": false
+            },
+            "risk_policy": {
+              "max_loss_cash": "265.2",
+              "max_bp_claim": "265.2",
+              "max_abs_net_delta_shares": "200",
+              "max_abs_gamma_shares_per_dollar": "50",
+              "max_abs_vega_cash_per_vol_point": "100",
+              "assignment_cash_bound": "121000",
+              "max_contracts": 4,
+              "allow_naked_short": false,
+              "account_snapshot_max_age_ms": 5000
+            },
+            "exit_policy": {
+              "initial_stop_value": "1",
+              "take_profit_value": "1.7",
+              "trailing_enabled": false,
+              "trailing_activation_profit": null,
+              "trailing_distance": null,
+              "due_at": "2026-10-05T19:45:00Z",
+              "overnight": "DENY",
+              "emergency_policy": "CANCEL_RECONCILE_LIMITED_REDUCE",
+              "max_exit_slippage": "0.1",
+              "rule": {
+                "mode": "net",
+                "leg_prices": [
+                  {
+                    "leg_id": "long600",
+                    "entry": "3",
+                    "stop": "2.75",
+                    "take_profit": "3.1"
+                  },
+                  {
+                    "leg_id": "short605",
+                    "entry": "1.5",
+                    "stop": "1.75",
+                    "take_profit": "1.4"
+                  }
+                ],
+                "underlying_direction": null,
+                "underlying_stop": null,
+                "keep_take_profit": true
+              }
+            },
+            "template_pins": [],
+            "algorithm_versions": {
+              "valuation": "quote-only-1.0.0",
+              "entry": "option-entry-1.0.0",
+              "risk": "option-risk-1.0.0",
+              "exit": "option-exit-1.0.0",
+              "cashflow": "option-cashflow-1.0.0"
+            },
+            "confirmation": {
+              "review_snapshot_hash": "a1d778cb76a97afac159f7cbe509af15858dc3c9521e6fb416715891e290e9b8",
+              "quote_as_of": "2026-10-05T14:00:00Z",
+              "confirmed_by": "synthetic_user",
+              "confirmed_at": "2026-10-05T14:00:00Z",
+              "manual_override_reason": null
+            },
+            "valuation_scenario": {
+              "algorithm": "quote",
+              "opinion_enabled": false,
+              "path": "none",
+              "entry_spot": "0",
+              "stop_spot": "0",
+              "target_spot": "0",
+              "iv_shift_points": "0",
+              "target_profit_cash": "0",
+              "target_at": null,
+              "entry_at": null
+            }
+          },
+          "workspace_estimate_id": "estimate",
+          "workspace_estimate_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_version": 1,
+          "price_inputs": [
+            {
+              "leg_id": "long600",
+              "selected_source": "A",
+              "manual_price": null,
+              "override_reason": null
+            },
+            {
+              "leg_id": "short605",
+              "selected_source": "A",
+              "manual_price": null,
+              "override_reason": null
+            }
+          ],
+          "adverse_buffer": "0.03",
+          "total_fee_bound_cash": "4"
+        }
+      },
+      "advice": {
+        "candidate_id": "T07",
+        "rationale": "固定测试输入的服务端候选"
+      },
+      "proposal": {
+        "groups": 2,
+        "variants": [
+          {
+            "variant_id": "T07",
+            "entry_signed_limit": "1.5",
+            "spec": {
+              "protocol": "option-execution/1.0",
+              "basket_id": "basket_spy_01",
+              "selection_hash": "f61d8003b4c8fa86534cc1b4d2f366b79e91336c6ca203a7968d576af6eea210",
+              "plan_version": 1,
+              "execution_target": {
+                "account_id": "synthetic_account",
+                "broker": "ALPACA",
+                "environment": "PAPER",
+                "profile_id": "existing_alpaca_paper",
+                "expected_generation": 7
+              },
+              "legs": [
+                {
+                  "leg_id": "long600",
+                  "contract": {
+                    "contract_id": "opt_b13589d02473471a8beade2c5b839c94b9fed23d917c3ecfa8d7faae5e4cbc5c",
+                    "underlying": "SPY",
+                    "expiry": "2026-10-09",
+                    "right": "C",
+                    "strike": "600",
+                    "currency": "USD",
+                    "multiplier": 100,
+                    "exercise_style": "AMERICAN",
+                    "settlement": "PHYSICAL",
+                    "deliverable_id": "STANDARD_100_SHARES"
+                  },
+                  "ratio": 1
+                },
+                {
+                  "leg_id": "short605",
+                  "contract": {
+                    "contract_id": "opt_e27ba1adb492d2b41d89229bc02e6e3329180a4aea9b68d23871427faad2e2dd",
+                    "underlying": "SPY",
+                    "expiry": "2026-10-09",
+                    "right": "C",
+                    "strike": "605",
+                    "currency": "USD",
+                    "multiplier": 100,
+                    "exercise_style": "AMERICAN",
+                    "settlement": "PHYSICAL",
+                    "deliverable_id": "STANDARD_100_SHARES"
+                  },
+                  "ratio": -1
+                }
+              ],
+              "bindings": [
+                {
+                  "leg_id": "long600",
+                  "contract_id": "opt_b13589d02473471a8beade2c5b839c94b9fed23d917c3ecfa8d7faae5e4cbc5c",
+                  "broker": "ALPACA",
+                  "environment": "PAPER",
+                  "profile_id": "existing_alpaca_paper",
+                  "generation": 7,
+                  "provider_contract_id": "synthetic_asset_600",
+                  "local_symbol": "SPY261009C00600000",
+                  "exchange": null,
+                  "trading_class": null,
+                  "min_tick": "0.01",
+                  "qualified_at": "2026-10-05T14:00:00Z",
+                  "metadata_hash": "d87e8751fa42a2b30e2a48be822ab02573d4063d7408a444fc7a2d7a6847f344"
+                },
+                {
+                  "leg_id": "short605",
+                  "contract_id": "opt_e27ba1adb492d2b41d89229bc02e6e3329180a4aea9b68d23871427faad2e2dd",
+                  "broker": "ALPACA",
+                  "environment": "PAPER",
+                  "profile_id": "existing_alpaca_paper",
+                  "generation": 7,
+                  "provider_contract_id": "synthetic_asset_605",
+                  "local_symbol": "SPY261009C00605000",
+                  "exchange": null,
+                  "trading_class": null,
+                  "min_tick": "0.01",
+                  "qualified_at": "2026-10-05T14:00:00Z",
+                  "metadata_hash": "53ad973f9595a168c43f8eaf76434b656aeca38aef1f9e31e49cfb5a810e9bfb"
+                }
+              ],
+              "groups": 2,
+              "entry_policy": {
+                "mode": "MANUAL_START",
+                "trigger": "IMMEDIATE_WHEN_ELIGIBLE",
+                "valid_from": "2026-10-05T14:00:00Z",
+                "entry_deadline": "2026-10-05T19:30:00Z",
+                "trade_date": "2026-10-05",
+                "max_quote_age_ms": 3000,
+                "max_leg_skew_ms": 1000,
+                "daily_round_limit": 1,
+                "total_round_limit": 3
+              },
+              "order_policy": {
+                "order_type": "LMT",
+                "time_in_force": "DAY",
+                "entry_signed_limit": "1.5",
+                "max_adverse_slippage": "0",
+                "max_attempts": 1,
+                "cancel_timeout_ms": 10000,
+                "replace_policy": "CANCEL_RECONCILE_THEN_NEW_REMAINING",
+                "normal_leg_fallback": false
+              },
+              "risk_policy": {
+                "max_loss_cash": "265.2",
+                "max_bp_claim": "265.2",
+                "max_abs_net_delta_shares": "200",
+                "max_abs_gamma_shares_per_dollar": "50",
+                "max_abs_vega_cash_per_vol_point": "100",
+                "assignment_cash_bound": "121000",
+                "max_contracts": 4,
+                "allow_naked_short": false,
+                "account_snapshot_max_age_ms": 5000
+              },
+              "exit_policy": {
+                "initial_stop_value": "1",
+                "take_profit_value": "1.7",
+                "trailing_enabled": true,
+                "trailing_activation_profit": "0",
+                "trailing_distance": "0.2",
+                "due_at": "2026-10-05T19:45:00Z",
+                "overnight": "DENY",
+                "emergency_policy": "CANCEL_RECONCILE_LIMITED_REDUCE",
+                "max_exit_slippage": "0.1",
+                "rule": {
+                  "mode": "trailNet",
+                  "leg_prices": [
+                    {
+                      "leg_id": "long600",
+                      "entry": "3",
+                      "stop": "2.75",
+                      "take_profit": "3.1"
+                    },
+                    {
+                      "leg_id": "short605",
+                      "entry": "1.5",
+                      "stop": "1.75",
+                      "take_profit": "1.4"
+                    }
+                  ],
+                  "underlying_direction": null,
+                  "underlying_stop": null,
+                  "keep_take_profit": false
+                }
+              },
+              "template_pins": [
+                {
+                  "template_id": "local-release:T07",
+                  "version": 1,
+                  "kind": "EXIT",
+                  "content_hash": "f6fe4e5f7e00944ab67f2d5cfab5ccb265eccd44774e7afdd95e5afadfbde44d"
+                }
+              ],
+              "algorithm_versions": {
+                "valuation": "quote-only-1.0.0",
+                "entry": "option-entry-1.0.0",
+                "risk": "option-risk-1.0.0",
+                "exit": "option-exit-1.0.0",
+                "cashflow": "option-cashflow-1.0.0"
+              },
+              "confirmation": {
+                "review_snapshot_hash": "a1d778cb76a97afac159f7cbe509af15858dc3c9521e6fb416715891e290e9b8",
+                "quote_as_of": "2026-10-05T14:00:00Z",
+                "confirmed_by": "synthetic_user",
+                "confirmed_at": "2026-10-05T14:00:00Z",
+                "manual_override_reason": null
+              },
+              "valuation_scenario": {
+                "algorithm": "quote",
+                "opinion_enabled": false,
+                "path": "none",
+                "entry_spot": "0",
+                "stop_spot": "0",
+                "target_spot": "0",
+                "iv_shift_points": "0",
+                "target_profit_cash": "0",
+                "target_at": null,
+                "entry_at": null
+              },
+              "plan_profile": "T07"
+            },
+            "available": true,
+            "reason_codes": [],
+            "research_only": false,
+            "requires_model": false,
+            "price_layers": [
+              {
+                "leg_id": "long600",
+                "a": {
+                  "bid": "2.9",
+                  "ask": "3"
+                },
+                "b": {
+                  "model_price": null
+                },
+                "effective_reference_price": "3",
+                "reference": {
+                  "leg_id": "long600",
+                  "entry": "3",
+                  "stop": "2.75",
+                  "take_profit": "3.1"
+                }
+              },
+              {
+                "leg_id": "short605",
+                "a": {
+                  "bid": "1.5",
+                  "ask": "1.6"
+                },
+                "b": {
+                  "model_price": null
+                },
+                "effective_reference_price": "1.5",
+                "reference": {
+                  "leg_id": "short605",
+                  "entry": "1.5",
+                  "stop": "1.75",
+                  "take_profit": "1.4"
+                }
+              }
+            ],
+            "expiry_risk_cash": {
+              "max_loss_cash": "304",
+              "unbounded": false,
+              "assumed_fee_bound_cash": "4"
+            },
+            "description": "先入场后固定价差保护"
+          }
+        ],
+        "price_layers": [
+          {
+            "leg_id": "long600",
+            "a": {
+              "bid": "2.9",
+              "ask": "3"
+            },
+            "b": {
+              "model_price": null
+            },
+            "effective_reference_price": "3",
+            "reference": {
+              "leg_id": "long600",
+              "entry": "3",
+              "stop": "2.75",
+              "take_profit": "3.1"
+            }
+          },
+          {
+            "leg_id": "short605",
+            "a": {
+              "bid": "1.5",
+              "ask": "1.6"
+            },
+            "b": {
+              "model_price": null
+            },
+            "effective_reference_price": "1.5",
+            "reference": {
+              "leg_id": "short605",
+              "entry": "1.5",
+              "stop": "1.75",
+              "take_profit": "1.4"
+            }
+          }
+        ]
+      }
+    },
+    "profit_gate": {
+      "basketId": "basket_spy_01",
+      "draftSaved": true,
+      "basket": {
+        "draft": {
+          "spec": {
+            "protocol": "option-execution/1.0",
+            "basket_id": "basket_spy_01",
+            "selection_hash": "f61d8003b4c8fa86534cc1b4d2f366b79e91336c6ca203a7968d576af6eea210",
+            "plan_version": 1,
+            "execution_target": {
+              "account_id": "synthetic_account",
+              "broker": "ALPACA",
+              "environment": "PAPER",
+              "profile_id": "existing_alpaca_paper",
+              "expected_generation": 7
+            },
+            "legs": [
+              {
+                "leg_id": "long600",
+                "contract": {
+                  "contract_id": "opt_b13589d02473471a8beade2c5b839c94b9fed23d917c3ecfa8d7faae5e4cbc5c",
+                  "underlying": "SPY",
+                  "expiry": "2026-10-09",
+                  "right": "C",
+                  "strike": "600",
+                  "currency": "USD",
+                  "multiplier": 100,
+                  "exercise_style": "AMERICAN",
+                  "settlement": "PHYSICAL",
+                  "deliverable_id": "STANDARD_100_SHARES"
+                },
+                "ratio": 1
+              },
+              {
+                "leg_id": "short605",
+                "contract": {
+                  "contract_id": "opt_e27ba1adb492d2b41d89229bc02e6e3329180a4aea9b68d23871427faad2e2dd",
+                  "underlying": "SPY",
+                  "expiry": "2026-10-09",
+                  "right": "C",
+                  "strike": "605",
+                  "currency": "USD",
+                  "multiplier": 100,
+                  "exercise_style": "AMERICAN",
+                  "settlement": "PHYSICAL",
+                  "deliverable_id": "STANDARD_100_SHARES"
+                },
+                "ratio": -1
+              }
+            ],
+            "bindings": [
+              {
+                "leg_id": "long600",
+                "contract_id": "opt_b13589d02473471a8beade2c5b839c94b9fed23d917c3ecfa8d7faae5e4cbc5c",
+                "broker": "ALPACA",
+                "environment": "PAPER",
+                "profile_id": "existing_alpaca_paper",
+                "generation": 7,
+                "provider_contract_id": "synthetic_asset_600",
+                "local_symbol": "SPY261009C00600000",
+                "exchange": null,
+                "trading_class": null,
+                "min_tick": "0.01",
+                "qualified_at": "2026-10-05T14:00:00Z",
+                "metadata_hash": "d87e8751fa42a2b30e2a48be822ab02573d4063d7408a444fc7a2d7a6847f344"
+              },
+              {
+                "leg_id": "short605",
+                "contract_id": "opt_e27ba1adb492d2b41d89229bc02e6e3329180a4aea9b68d23871427faad2e2dd",
+                "broker": "ALPACA",
+                "environment": "PAPER",
+                "profile_id": "existing_alpaca_paper",
+                "generation": 7,
+                "provider_contract_id": "synthetic_asset_605",
+                "local_symbol": "SPY261009C00605000",
+                "exchange": null,
+                "trading_class": null,
+                "min_tick": "0.01",
+                "qualified_at": "2026-10-05T14:00:00Z",
+                "metadata_hash": "53ad973f9595a168c43f8eaf76434b656aeca38aef1f9e31e49cfb5a810e9bfb"
+              }
+            ],
+            "groups": 2,
+            "entry_policy": {
+              "mode": "MANUAL_START",
+              "trigger": "IMMEDIATE_WHEN_ELIGIBLE",
+              "valid_from": "2026-10-05T14:00:00Z",
+              "entry_deadline": "2026-10-05T19:30:00Z",
+              "trade_date": "2026-10-05",
+              "max_quote_age_ms": 3000,
+              "max_leg_skew_ms": 1000,
+              "daily_round_limit": 1,
+              "total_round_limit": 3
+            },
+            "order_policy": {
+              "order_type": "LMT",
+              "time_in_force": "DAY",
+              "entry_signed_limit": "1.5",
+              "max_adverse_slippage": "0",
+              "max_attempts": 1,
+              "cancel_timeout_ms": 10000,
+              "replace_policy": "CANCEL_RECONCILE_THEN_NEW_REMAINING",
+              "normal_leg_fallback": false
+            },
+            "risk_policy": {
+              "max_loss_cash": "265.2",
+              "max_bp_claim": "265.2",
+              "max_abs_net_delta_shares": "200",
+              "max_abs_gamma_shares_per_dollar": "50",
+              "max_abs_vega_cash_per_vol_point": "100",
+              "assignment_cash_bound": "121000",
+              "max_contracts": 4,
+              "allow_naked_short": false,
+              "account_snapshot_max_age_ms": 5000
+            },
+            "exit_policy": {
+              "initial_stop_value": "1",
+              "take_profit_value": "1.7",
+              "trailing_enabled": false,
+              "trailing_activation_profit": null,
+              "trailing_distance": null,
+              "due_at": "2026-10-05T19:45:00Z",
+              "overnight": "DENY",
+              "emergency_policy": "CANCEL_RECONCILE_LIMITED_REDUCE",
+              "max_exit_slippage": "0.1",
+              "rule": {
+                "mode": "net",
+                "leg_prices": [
+                  {
+                    "leg_id": "long600",
+                    "entry": "3",
+                    "stop": "2.75",
+                    "take_profit": "3.1"
+                  },
+                  {
+                    "leg_id": "short605",
+                    "entry": "1.5",
+                    "stop": "1.75",
+                    "take_profit": "1.4"
+                  }
+                ],
+                "underlying_direction": null,
+                "underlying_stop": null,
+                "keep_take_profit": true
+              }
+            },
+            "template_pins": [],
+            "algorithm_versions": {
+              "valuation": "quote-only-1.0.0",
+              "entry": "option-entry-1.0.0",
+              "risk": "option-risk-1.0.0",
+              "exit": "option-exit-1.0.0",
+              "cashflow": "option-cashflow-1.0.0"
+            },
+            "confirmation": {
+              "review_snapshot_hash": "a1d778cb76a97afac159f7cbe509af15858dc3c9521e6fb416715891e290e9b8",
+              "quote_as_of": "2026-10-05T14:00:00Z",
+              "confirmed_by": "synthetic_user",
+              "confirmed_at": "2026-10-05T14:00:00Z",
+              "manual_override_reason": null
+            },
+            "valuation_scenario": {
+              "algorithm": "quote",
+              "opinion_enabled": false,
+              "path": "none",
+              "entry_spot": "0",
+              "stop_spot": "0",
+              "target_spot": "0",
+              "iv_shift_points": "0",
+              "target_profit_cash": "0",
+              "target_at": null,
+              "entry_at": null
+            }
+          },
+          "workspace_estimate_id": "estimate",
+          "workspace_estimate_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_version": 1,
+          "price_inputs": [
+            {
+              "leg_id": "long600",
+              "selected_source": "A",
+              "manual_price": null,
+              "override_reason": null
+            },
+            {
+              "leg_id": "short605",
+              "selected_source": "A",
+              "manual_price": null,
+              "override_reason": null
+            }
+          ],
+          "adverse_buffer": "0.03",
+          "total_fee_bound_cash": "4"
+        }
+      },
+      "advice": {
+        "candidate_id": "T08",
+        "rationale": "固定测试输入的服务端候选"
+      },
+      "proposal": {
+        "groups": 2,
+        "variants": [
+          {
+            "variant_id": "T08",
+            "entry_signed_limit": "1.43",
+            "spec": {
+              "protocol": "option-execution/1.0",
+              "basket_id": "basket_spy_01",
+              "selection_hash": "f61d8003b4c8fa86534cc1b4d2f366b79e91336c6ca203a7968d576af6eea210",
+              "plan_version": 1,
+              "execution_target": {
+                "account_id": "synthetic_account",
+                "broker": "ALPACA",
+                "environment": "PAPER",
+                "profile_id": "existing_alpaca_paper",
+                "expected_generation": 7
+              },
+              "legs": [
+                {
+                  "leg_id": "long600",
+                  "contract": {
+                    "contract_id": "opt_b13589d02473471a8beade2c5b839c94b9fed23d917c3ecfa8d7faae5e4cbc5c",
+                    "underlying": "SPY",
+                    "expiry": "2026-10-09",
+                    "right": "C",
+                    "strike": "600",
+                    "currency": "USD",
+                    "multiplier": 100,
+                    "exercise_style": "AMERICAN",
+                    "settlement": "PHYSICAL",
+                    "deliverable_id": "STANDARD_100_SHARES"
+                  },
+                  "ratio": 1
+                },
+                {
+                  "leg_id": "short605",
+                  "contract": {
+                    "contract_id": "opt_e27ba1adb492d2b41d89229bc02e6e3329180a4aea9b68d23871427faad2e2dd",
+                    "underlying": "SPY",
+                    "expiry": "2026-10-09",
+                    "right": "C",
+                    "strike": "605",
+                    "currency": "USD",
+                    "multiplier": 100,
+                    "exercise_style": "AMERICAN",
+                    "settlement": "PHYSICAL",
+                    "deliverable_id": "STANDARD_100_SHARES"
+                  },
+                  "ratio": -1
+                }
+              ],
+              "bindings": [
+                {
+                  "leg_id": "long600",
+                  "contract_id": "opt_b13589d02473471a8beade2c5b839c94b9fed23d917c3ecfa8d7faae5e4cbc5c",
+                  "broker": "ALPACA",
+                  "environment": "PAPER",
+                  "profile_id": "existing_alpaca_paper",
+                  "generation": 7,
+                  "provider_contract_id": "synthetic_asset_600",
+                  "local_symbol": "SPY261009C00600000",
+                  "exchange": null,
+                  "trading_class": null,
+                  "min_tick": "0.01",
+                  "qualified_at": "2026-10-05T14:00:00Z",
+                  "metadata_hash": "d87e8751fa42a2b30e2a48be822ab02573d4063d7408a444fc7a2d7a6847f344"
+                },
+                {
+                  "leg_id": "short605",
+                  "contract_id": "opt_e27ba1adb492d2b41d89229bc02e6e3329180a4aea9b68d23871427faad2e2dd",
+                  "broker": "ALPACA",
+                  "environment": "PAPER",
+                  "profile_id": "existing_alpaca_paper",
+                  "generation": 7,
+                  "provider_contract_id": "synthetic_asset_605",
+                  "local_symbol": "SPY261009C00605000",
+                  "exchange": null,
+                  "trading_class": null,
+                  "min_tick": "0.01",
+                  "qualified_at": "2026-10-05T14:00:00Z",
+                  "metadata_hash": "53ad973f9595a168c43f8eaf76434b656aeca38aef1f9e31e49cfb5a810e9bfb"
+                }
+              ],
+              "groups": 2,
+              "entry_policy": {
+                "mode": "MANUAL_START",
+                "trigger": "IMMEDIATE_WHEN_ELIGIBLE",
+                "valid_from": "2026-10-05T14:00:00Z",
+                "entry_deadline": "2026-10-05T19:30:00Z",
+                "trade_date": "2026-10-05",
+                "max_quote_age_ms": 3000,
+                "max_leg_skew_ms": 1000,
+                "daily_round_limit": 1,
+                "total_round_limit": 3
+              },
+              "order_policy": {
+                "order_type": "LMT",
+                "time_in_force": "DAY",
+                "entry_signed_limit": "1.43",
+                "max_adverse_slippage": "0",
+                "max_attempts": 1,
+                "cancel_timeout_ms": 10000,
+                "replace_policy": "CANCEL_RECONCILE_THEN_NEW_REMAINING",
+                "normal_leg_fallback": false
+              },
+              "risk_policy": {
+                "max_loss_cash": "265.2",
+                "max_bp_claim": "265.2",
+                "max_abs_net_delta_shares": "200",
+                "max_abs_gamma_shares_per_dollar": "50",
+                "max_abs_vega_cash_per_vol_point": "100",
+                "assignment_cash_bound": "121000",
+                "max_contracts": 4,
+                "allow_naked_short": false,
+                "account_snapshot_max_age_ms": 5000
+              },
+              "exit_policy": {
+                "initial_stop_value": "1",
+                "take_profit_value": "1.7",
+                "trailing_enabled": false,
+                "trailing_activation_profit": null,
+                "trailing_distance": null,
+                "due_at": "2026-10-05T19:45:00Z",
+                "overnight": "DENY",
+                "emergency_policy": "CANCEL_RECONCILE_LIMITED_REDUCE",
+                "max_exit_slippage": "0.1",
+                "profit_gate": {
+                  "activation_profit_cash_per_group": "20",
+                  "retained_profit_cash_per_group": "5",
+                  "closing_fee_bound_cash_per_group": "2",
+                  "exit_slippage_bound_cash_per_group": "1"
+                }
+              },
+              "template_pins": [
+                {
+                  "template_id": "local-release:T08",
+                  "version": 1,
+                  "kind": "EXIT",
+                  "content_hash": "a69744b33a390ad92eeac453cdc2a537aaeccfe678b39318a634c7d478918527"
+                }
+              ],
+              "algorithm_versions": {
+                "valuation": "quote-only-1.0.0",
+                "entry": "option-entry-1.0.0",
+                "risk": "option-risk-1.0.0",
+                "exit": "option-exit-1.0.0",
+                "cashflow": "option-cashflow-1.0.0"
+              },
+              "confirmation": {
+                "review_snapshot_hash": "a1d778cb76a97afac159f7cbe509af15858dc3c9521e6fb416715891e290e9b8",
+                "quote_as_of": "2026-10-05T14:00:00Z",
+                "confirmed_by": "synthetic_user",
+                "confirmed_at": "2026-10-05T14:00:00Z",
+                "manual_override_reason": null
+              },
+              "valuation_scenario": {
+                "algorithm": "quote",
+                "opinion_enabled": false,
+                "path": "none",
+                "entry_spot": "0",
+                "stop_spot": "0",
+                "target_spot": "0",
+                "iv_shift_points": "0",
+                "target_profit_cash": "0",
+                "target_at": null,
+                "entry_at": null
+              },
+              "plan_profile": "T08"
+            },
+            "available": true,
+            "reason_codes": [],
+            "research_only": false,
+            "requires_model": false,
+            "price_layers": [
+              {
+                "leg_id": "long600",
+                "a": {
+                  "bid": "2.9",
+                  "ask": "3"
+                },
+                "b": {
+                  "model_price": null
+                },
+                "effective_reference_price": "2.98",
+                "reference": {
+                  "leg_id": "long600",
+                  "entry": "2.98",
+                  "stop": "2.75",
+                  "take_profit": "3.1"
+                },
+                "pricing_basis": "PASSIVE_MIDPOINT_WITH_NET_TICK_ALLOCATION"
+              },
+              {
+                "leg_id": "short605",
+                "a": {
+                  "bid": "1.5",
+                  "ask": "1.6"
+                },
+                "b": {
+                  "model_price": null
+                },
+                "effective_reference_price": "1.55",
+                "reference": {
+                  "leg_id": "short605",
+                  "entry": "1.55",
+                  "stop": "1.75",
+                  "take_profit": "1.4"
+                },
+                "pricing_basis": "PASSIVE_MIDPOINT_WITH_NET_TICK_ALLOCATION"
+              }
+            ],
+            "expiry_risk_cash": {
+              "max_loss_cash": "290",
+              "unbounded": false,
+              "assumed_fee_bound_cash": "4"
+            },
+            "description": "确认利润后保本与分段",
+            "midpoint_reference": "1.4",
+            "waiting_deadline": "2026-10-05T19:30:00Z"
+          }
+        ],
+        "price_layers": [
+          {
+            "leg_id": "long600",
+            "a": {
+              "bid": "2.9",
+              "ask": "3"
+            },
+            "b": {
+              "model_price": null
+            },
+            "effective_reference_price": "3",
+            "reference": {
+              "leg_id": "long600",
+              "entry": "3",
+              "stop": "2.75",
+              "take_profit": "3.1"
+            }
+          },
+          {
+            "leg_id": "short605",
+            "a": {
+              "bid": "1.5",
+              "ask": "1.6"
+            },
+            "b": {
+              "model_price": null
+            },
+            "effective_reference_price": "1.5",
+            "reference": {
+              "leg_id": "short605",
+              "entry": "1.5",
+              "stop": "1.75",
+              "take_profit": "1.4"
+            }
+          }
+        ]
+      }
+    },
+    "model_research": {
+      "basketId": "basket_spy_01",
+      "draftSaved": true,
+      "basket": {
+        "draft": {
+          "spec": {
+            "protocol": "option-execution/1.0",
+            "basket_id": "basket_spy_01",
+            "selection_hash": "f61d8003b4c8fa86534cc1b4d2f366b79e91336c6ca203a7968d576af6eea210",
+            "plan_version": 1,
+            "execution_target": {
+              "account_id": "synthetic_account",
+              "broker": "ALPACA",
+              "environment": "PAPER",
+              "profile_id": "existing_alpaca_paper",
+              "expected_generation": 7
+            },
+            "legs": [
+              {
+                "leg_id": "long600",
+                "contract": {
+                  "contract_id": "opt_b13589d02473471a8beade2c5b839c94b9fed23d917c3ecfa8d7faae5e4cbc5c",
+                  "underlying": "SPY",
+                  "expiry": "2026-10-09",
+                  "right": "C",
+                  "strike": "600",
+                  "currency": "USD",
+                  "multiplier": 100,
+                  "exercise_style": "AMERICAN",
+                  "settlement": "PHYSICAL",
+                  "deliverable_id": "STANDARD_100_SHARES"
+                },
+                "ratio": 1
+              },
+              {
+                "leg_id": "short605",
+                "contract": {
+                  "contract_id": "opt_e27ba1adb492d2b41d89229bc02e6e3329180a4aea9b68d23871427faad2e2dd",
+                  "underlying": "SPY",
+                  "expiry": "2026-10-09",
+                  "right": "C",
+                  "strike": "605",
+                  "currency": "USD",
+                  "multiplier": 100,
+                  "exercise_style": "AMERICAN",
+                  "settlement": "PHYSICAL",
+                  "deliverable_id": "STANDARD_100_SHARES"
+                },
+                "ratio": -1
+              }
+            ],
+            "bindings": [
+              {
+                "leg_id": "long600",
+                "contract_id": "opt_b13589d02473471a8beade2c5b839c94b9fed23d917c3ecfa8d7faae5e4cbc5c",
+                "broker": "ALPACA",
+                "environment": "PAPER",
+                "profile_id": "existing_alpaca_paper",
+                "generation": 7,
+                "provider_contract_id": "synthetic_asset_600",
+                "local_symbol": "SPY261009C00600000",
+                "exchange": null,
+                "trading_class": null,
+                "min_tick": "0.01",
+                "qualified_at": "2026-10-05T14:00:00Z",
+                "metadata_hash": "d87e8751fa42a2b30e2a48be822ab02573d4063d7408a444fc7a2d7a6847f344"
+              },
+              {
+                "leg_id": "short605",
+                "contract_id": "opt_e27ba1adb492d2b41d89229bc02e6e3329180a4aea9b68d23871427faad2e2dd",
+                "broker": "ALPACA",
+                "environment": "PAPER",
+                "profile_id": "existing_alpaca_paper",
+                "generation": 7,
+                "provider_contract_id": "synthetic_asset_605",
+                "local_symbol": "SPY261009C00605000",
+                "exchange": null,
+                "trading_class": null,
+                "min_tick": "0.01",
+                "qualified_at": "2026-10-05T14:00:00Z",
+                "metadata_hash": "53ad973f9595a168c43f8eaf76434b656aeca38aef1f9e31e49cfb5a810e9bfb"
+              }
+            ],
+            "groups": 2,
+            "entry_policy": {
+              "mode": "MANUAL_START",
+              "trigger": "IMMEDIATE_WHEN_ELIGIBLE",
+              "valid_from": "2026-10-05T14:00:00Z",
+              "entry_deadline": "2026-10-05T19:30:00Z",
+              "trade_date": "2026-10-05",
+              "max_quote_age_ms": 3000,
+              "max_leg_skew_ms": 1000,
+              "daily_round_limit": 1,
+              "total_round_limit": 3
+            },
+            "order_policy": {
+              "order_type": "LMT",
+              "time_in_force": "DAY",
+              "entry_signed_limit": "1.5",
+              "max_adverse_slippage": "0",
+              "max_attempts": 1,
+              "cancel_timeout_ms": 10000,
+              "replace_policy": "CANCEL_RECONCILE_THEN_NEW_REMAINING",
+              "normal_leg_fallback": false
+            },
+            "risk_policy": {
+              "max_loss_cash": "265.2",
+              "max_bp_claim": "265.2",
+              "max_abs_net_delta_shares": "200",
+              "max_abs_gamma_shares_per_dollar": "50",
+              "max_abs_vega_cash_per_vol_point": "100",
+              "assignment_cash_bound": "121000",
+              "max_contracts": 4,
+              "allow_naked_short": false,
+              "account_snapshot_max_age_ms": 5000
+            },
+            "exit_policy": {
+              "initial_stop_value": "1",
+              "take_profit_value": "1.7",
+              "trailing_enabled": false,
+              "trailing_activation_profit": null,
+              "trailing_distance": null,
+              "due_at": "2026-10-05T19:45:00Z",
+              "overnight": "DENY",
+              "emergency_policy": "CANCEL_RECONCILE_LIMITED_REDUCE",
+              "max_exit_slippage": "0.1",
+              "rule": {
+                "mode": "net",
+                "leg_prices": [
+                  {
+                    "leg_id": "long600",
+                    "entry": "3",
+                    "stop": "2.75",
+                    "take_profit": "3.1"
+                  },
+                  {
+                    "leg_id": "short605",
+                    "entry": "1.5",
+                    "stop": "1.75",
+                    "take_profit": "1.4"
+                  }
+                ],
+                "underlying_direction": null,
+                "underlying_stop": null,
+                "keep_take_profit": true
+              }
+            },
+            "template_pins": [],
+            "algorithm_versions": {
+              "valuation": "quote-only-1.0.0",
+              "entry": "option-entry-1.0.0",
+              "risk": "option-risk-1.0.0",
+              "exit": "option-exit-1.0.0",
+              "cashflow": "option-cashflow-1.0.0"
+            },
+            "confirmation": {
+              "review_snapshot_hash": "a1d778cb76a97afac159f7cbe509af15858dc3c9521e6fb416715891e290e9b8",
+              "quote_as_of": "2026-10-05T14:00:00Z",
+              "confirmed_by": "synthetic_user",
+              "confirmed_at": "2026-10-05T14:00:00Z",
+              "manual_override_reason": null
+            },
+            "valuation_scenario": {
+              "algorithm": "quote",
+              "opinion_enabled": false,
+              "path": "none",
+              "entry_spot": "0",
+              "stop_spot": "0",
+              "target_spot": "0",
+              "iv_shift_points": "0",
+              "target_profit_cash": "0",
+              "target_at": null,
+              "entry_at": null
+            }
+          },
+          "workspace_estimate_id": "estimate",
+          "workspace_estimate_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_version": 1,
+          "price_inputs": [
+            {
+              "leg_id": "long600",
+              "selected_source": "A",
+              "manual_price": null,
+              "override_reason": null
+            },
+            {
+              "leg_id": "short605",
+              "selected_source": "A",
+              "manual_price": null,
+              "override_reason": null
+            }
+          ],
+          "adverse_buffer": "0.03",
+          "total_fee_bound_cash": "4"
+        }
+      },
+      "advice": {
+        "candidate_id": "T03",
+        "rationale": "固定测试输入的服务端候选"
+      },
+      "proposal": {
+        "groups": 2,
+        "variants": [
+          {
+            "available": false,
+            "calculation": {
+              "adverse_half_spread": "0.1",
+              "entry_signed_limit": "2.25",
+              "model_signed_debit": "2.129150080104"
+            },
+            "calculation_available": true,
+            "entry_signed_limit": "2.25",
+            "expiry_risk_cash": {
+              "assumed_fee_bound_cash": "4",
+              "max_loss_cash": "454",
+              "unbounded": false
+            },
+            "reason_codes": [],
+            "requires_model": true,
+            "research_only": true,
+            "scenarios": [
+              {
+                "calculation": {
+                  "adverse_half_spread": "0.1",
+                  "entry_signed_limit": "2.25",
+                  "model_signed_debit": "2.129150080104"
+                },
+                "iv_shift_decimal": "0",
+                "legs": [
+                  {
+                    "assumption_flags": [
+                      "RESEARCH_ONLY",
+                      "ESCROWED_CASH_DIVIDEND_APPROXIMATION",
+                      "BINARY64_NUMERICAL_MODEL",
+                      "ACT_365_UTC_SECONDS",
+                      "CONTINUOUS_ZERO_CURVE_LINEAR_TENOR_INTERPOLATION"
+                    ],
+                    "convergence": "CONVERGED",
+                    "delta": null,
+                    "dividend_grid_errors_seconds": [],
+                    "estimated_cash_error": "0.252128794",
+                    "estimated_error": "0.00126064397",
+                    "execution_authority": false,
+                    "fair_price": "5.269010354367",
+                    "gamma": null,
+                    "input_hash": "c7b560147bb2ad6314930c55dd5317dc51b202069f08ca6bac3b171fc5ef9526",
+                    "leg_id": "long600",
+                    "model_version": "american_escrowed_crr.v1",
+                    "reason_codes": [],
+                    "research_only": true,
+                    "theta_per_calendar_day": null,
+                    "used_steps": 1024,
+                    "vega_per_vol_point": null
+                  },
+                  {
+                    "assumption_flags": [
+                      "RESEARCH_ONLY",
+                      "ESCROWED_CASH_DIVIDEND_APPROXIMATION",
+                      "BINARY64_NUMERICAL_MODEL",
+                      "ACT_365_UTC_SECONDS",
+                      "CONTINUOUS_ZERO_CURVE_LINEAR_TENOR_INTERPOLATION"
+                    ],
+                    "convergence": "CONVERGED",
+                    "delta": null,
+                    "dividend_grid_errors_seconds": [],
+                    "estimated_cash_error": "0.366410644",
+                    "estimated_error": "0.00183205322",
+                    "execution_authority": false,
+                    "fair_price": "3.139860274263",
+                    "gamma": null,
+                    "input_hash": "ddf9c61118028d0c004073b1f93fe8d1b88e4f4e7a9eba126736591dff1397f1",
+                    "leg_id": "short605",
+                    "model_version": "american_escrowed_crr.v1",
+                    "reason_codes": [],
+                    "research_only": true,
+                    "theta_per_calendar_day": null,
+                    "used_steps": 1024,
+                    "vega_per_vol_point": null
+                  }
+                ],
+                "target_at": "2026-10-05T14:00:00Z",
+                "underlying_price": "600"
+              }
+            ],
+            "spec": null,
+            "target_at": "2026-10-08T14:00:00Z",
+            "trigger_met": true,
+            "valuation_at": "2026-10-05T14:00:00Z",
+            "variant_id": "T03"
+          }
+        ],
+        "price_layers": [
+          {
+            "leg_id": "long600",
+            "a": {
+              "bid": "2.9",
+              "ask": "3"
+            },
+            "b": {
+              "model_price": null
+            },
+            "effective_reference_price": "3",
+            "reference": {
+              "leg_id": "long600",
+              "entry": "3",
+              "stop": "2.75",
+              "take_profit": "3.1"
+            }
+          },
+          {
+            "leg_id": "short605",
+            "a": {
+              "bid": "1.5",
+              "ask": "1.6"
+            },
+            "b": {
+              "model_price": null
+            },
+            "effective_reference_price": "1.5",
+            "reference": {
+              "leg_id": "short605",
+              "entry": "1.5",
+              "stop": "1.75",
+              "take_profit": "1.4"
+            }
+          }
+        ],
+        "target_at": "2026-10-08T14:00:00Z"
+      }
+    }
+  }
+}

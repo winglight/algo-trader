@@ -32,7 +32,7 @@ def test_passive_midpoint_has_a_fixed_tick_limit_and_retains_source_and_wait_dea
     assert t02['waiting_deadline']==draft['spec']['entry_policy']['entry_deadline']
     assert t02['spec']['plan_profile']=='T02' and profile_pin('T02') in t02['spec']['template_pins']
     assert base==original
-    assert not variants['T07']['available'] and variants['T07']['reason_codes']==['TRAILING_TERMS_REQUIRED']
+    assert not variants['T07']['available'] and variants['T07']['reason_codes']==['EXIT_PROFILE_RULE_CONFLICT']
     assert not variants['T10']['available'] and variants['T10']['reason_codes']==['PREMARKET_DUAL_INPUT_REQUIRED']
     assert variants['T09']['available']
 
@@ -40,7 +40,7 @@ def test_passive_midpoint_has_a_fixed_tick_limit_and_retains_source_and_wait_dea
 def test_t07_activation_uses_actual_premium_and_protection_never_moves_backwards():
     from decimal import Decimal
     draft,base,market,now=fixture()
-    base['spec']['exit_policy'].update(trailing_distance='0.2',trailing_activation_profit='0.3')
+    base['spec']['exit_policy'].update(rule=None,trailing_distance='0.2',trailing_activation_profit='0.3')
     variant=next(v for v in alternatives(base,draft,market,now=now) if v['variant_id']=='T07')
     assert variant['available'],variant
     policy=OptionExecutionSpec.model_validate(variant['spec']).exit_policy

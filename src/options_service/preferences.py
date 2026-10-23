@@ -1,4 +1,5 @@
 """Build editable preferences from retained sources; no client contract mapping."""
+from copy import deepcopy
 from pydantic import Field, ValidationError
 from typing import Literal
 
@@ -27,7 +28,7 @@ def check_draft_reconnection(current, target):
 class PlanPreferences(EvidenceModel):
     algorithm_recommendation_id: str | None = None
     algorithm_selection_reason: str | None = Field(default=None,max_length=2000)
-    exit_profile: Literal['T07','T09']
+    exit_profile: Literal['T07','T08','T09'] | None
     apply_premium_income: bool = False
     workspace_estimate_id: str | None = None
     workspace_estimate_hash: str | None = None
@@ -62,8 +63,34 @@ async def save_preferences(service, basket_id, request, subject, command_id):
         if previous is not None:
             return previous
     current = await service.repository.read(basket_id, subject)
-    require(request.exit_profile is not None,'ALGORITHM_SELECTION_REQUIRED',
-        'Choose T07 or T09 for edited preferences, or adopt another native algorithm proposal. No algorithm is selected implicitly.')
+    from ati_shared_sdk.common.options.plan_profiles import execution_algorithm, require_execution_algorithm
+    retained=current.get('draft') or current.get('plan') or {}
+    previous_spec=retained.get('spec') or {}
+    retained_model=None
+    if request.exit_profile is None:
+        require_execution_algorithm(previous_spec)
+        require(request.algorithm_recommendation_id is None,'ALGORITHM_ADVICE_CHANGED',
+            'Retaining an adopted plan cannot apply advice for another exit profile.')
+        retained_model=retained.get('model_policy')
+        if not current.get('draft'):
+            retained_model=(current.get('plan_reference_snapshot') or {}).get('model_policy')
+        if retained_model is not None:
+            from ati_shared_sdk.common.options.model_entry import OptionModelEntryPolicy
+            retained_model=OptionModelEntryPolicy.model_validate(retained_model)
+            retained_model.check_spec(OptionExecutionSpec.model_validate(previous_spec))
+            old_entry=previous_spec['entry_policy']
+            scenario=request.valuation_scenario.model_dump(mode='json') if request.valuation_scenario else None
+            old_scenario=previous_spec.get('valuation_scenario')
+            # Older model drafts predate the optional workspace reference view.
+            # Opening the editor may add its empty quote view, not new model terms.
+            empty_quote_view=(old_scenario is None and scenario is not None
+                and scenario['algorithm']=='quote' and not scenario['opinion_enabled'])
+            require(decimal_value(request.adverse_buffer)==decimal_value(retained_model.adverse_buffer)
+                and (scenario==old_scenario or empty_quote_view)
+                and (request.entry_policy.underlying_trigger.model_dump(mode='json') if request.entry_policy.underlying_trigger else None)==old_entry.get('underlying_trigger')
+                and (request.entry_policy.closed_bar_trigger.model_dump(mode='json') if request.entry_policy.closed_bar_trigger else None)==old_entry.get('closed_bar_trigger'),
+                'MODEL_TERMS_RECALCULATION_REQUIRED',
+                '模型估值、缓冲或触发条件已改变，请重新计算并采用模型方案；原模型条款未被替换。')
     origin = current["origin"]
     require(origin is not None, "PLAN_SOURCE_REQUIRED", "An accepted source selection is required.")
     from .analysis_context import current_analysis_target, execution_bindings
@@ -80,10 +107,14 @@ async def save_preferences(service, basket_id, request, subject, command_id):
         selection_hash=origin["selection"]["content_hash"], plan_version=(current["plan"]["version"] if current["plan"] else 0)+1,
         execution_target=context, legs=origin["selection"]["legs"], bindings=bindings, groups=request.groups,
         entry_policy=request.entry_policy, order_policy=request.order_policy, risk_policy=request.risk_policy,
-        exit_policy=request.exit_policy, template_pins=[], algorithm_versions=ALGORITHM_VERSIONS,
+        exit_policy=request.exit_policy,
+        template_pins=deepcopy(previous_spec.get('template_pins',[])) if request.exit_profile is None else [],
+        algorithm_versions=deepcopy(previous_spec['algorithm_versions']) if request.exit_profile is None else ALGORITHM_VERSIONS,
         confirmation=dict(review_snapshot_hash="0"*64, quote_as_of=utc_string(now), confirmed_by=subject,
             confirmed_at=utc_string(now), manual_override_reason="; ".join(value.override_reason for value in request.price_inputs if value.override_reason) or None))
     if request.valuation_scenario is not None: spec_payload["valuation_scenario"] = request.valuation_scenario
+    if request.exit_profile is None and previous_spec.get('plan_profile'):
+        spec_payload['plan_profile']=previous_spec['plan_profile']
     if request.apply_premium_income:
         from ati_shared_sdk.common.options.premium_income import income_exit_terms, income_leg_references
         policy = origin['selection'].get('premium_income_policy')
@@ -99,19 +130,26 @@ async def save_preferences(service, basket_id, request, subject, command_id):
         spec_payload['exit_policy'].update(**terms, trailing_enabled=False,
             trailing_activation_profit=None, trailing_distance=None, rule=income_rule, overnight='REVIEW_DAILY')
     try:
+        def prepare_draft(candidate):
+            model_policy=None
+            if retained_model is not None:
+                from ati_shared_sdk.common.options.contract import content_hash
+                from ati_shared_sdk.common.options.model_entry import OptionModelEntryPolicy
+                model_policy=OptionModelEntryPolicy.model_validate({**retained_model.model_dump(mode='json'),
+                    'spec_hash':content_hash('OptionExecutionSpec',candidate.model_dump(mode='json'))})
+            return SaveDraft(workspace_estimate_id=request.workspace_estimate_id,workspace_estimate_hash=request.workspace_estimate_hash,
+                expected_version=request.expected_version,spec=candidate,model_policy=model_policy,price_inputs=request.price_inputs,
+                adverse_buffer=request.adverse_buffer,total_fee_bound_cash=request.total_fee_bound_cash)
         # Validate the declared leg/net prices before converting exit semantics;
         # clearing a net-price rule must not hide malformed submitted prices.
-        SaveDraft(workspace_estimate_id=request.workspace_estimate_id,workspace_estimate_hash=request.workspace_estimate_hash,
-            expected_version=request.expected_version,spec=OptionExecutionSpec.model_validate(spec_payload),price_inputs=request.price_inputs,
-            adverse_buffer=request.adverse_buffer,total_fee_bound_cash=request.total_fee_bound_cash)
+        prepare_draft(OptionExecutionSpec.model_validate(spec_payload))
         if request.exit_profile:
             from ati_shared_sdk.common.options.plan_profiles import configure_exit_profile,profile_pin
             raw=spec_payload['exit_policy']
             spec_payload['exit_policy']=configure_exit_profile(raw.model_dump(mode='json') if hasattr(raw,'model_dump') else raw,request.exit_profile)
             spec_payload.update(plan_profile=request.exit_profile,template_pins=[profile_pin(request.exit_profile)])
         spec = OptionExecutionSpec.model_validate(spec_payload)
-        draft = SaveDraft(workspace_estimate_id=request.workspace_estimate_id, workspace_estimate_hash=request.workspace_estimate_hash, expected_version=request.expected_version, spec=spec, price_inputs=request.price_inputs,
-            adverse_buffer=request.adverse_buffer, total_fee_bound_cash=request.total_fee_bound_cash)
+        draft = prepare_draft(spec)
     except ValidationError as exc:
         # This is still read-only preparation: nothing has reached save_draft.
         # Preserve the financial refusal instead of reporting an unknown write.
@@ -123,5 +161,7 @@ async def save_preferences(service, basket_id, request, subject, command_id):
             'Execution preferences do not match the fixed-leg plan contract.') from exc
     require(service.proposals is not None, "PROPOSALS_UNCONFIGURED", "Local Market proposals are required.")
     from .algorithm_selection import choice_metadata
-    metadata=await choice_metadata(service.repository,basket_id,subject,request.expected_version,request.exit_profile,request.algorithm_recommendation_id,selected_spec=spec,manual_reason=request.algorithm_selection_reason)
+    selected=execution_algorithm(spec)
+    candidate_id=request.exit_profile or (retained_model.kind if retained_model is not None else selected['profile'] or selected['label'])
+    metadata=await choice_metadata(service.repository,basket_id,subject,request.expected_version,candidate_id,request.algorithm_recommendation_id,selected_spec=spec,manual_reason=request.algorithm_selection_reason)
     return await service.proposals.save_draft(draft, subject, command_id, receipt_kind="PREFERENCES", receipt_request=body, refresh_context=refresh_context,selection_metadata=metadata)

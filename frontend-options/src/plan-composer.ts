@@ -1,0 +1,150 @@
+import {workspaceSpec} from './workspace-model';
+import {optionLabel} from './contract-labels';
+import {applyPlanFieldDefaults} from './plan-field-defaults';
+import './plan-composer.css';
+
+type Row=Record<string,any>;
+type Escape=(value:unknown)=>string;
+const names:Record<string,string>={net:'组合价格止损 / 止盈',any:'任一腿触价，整组退出',trailNet:'追踪组合净价',trailLeg:'追踪每腿价格',trailSpot:'追踪底层价格',profit:'盈利后保本 / 分段退出'};
+const profileNames:Record<string,string>={T01:'报价定价方案',T02:'限价等待方案',T03:'标的阈值方案',T04:'突破确认方案',T05:'目标利润方案',T06:'压力情景方案',T07:'追踪保护方案',T08:'盈利保本方案',T09:'固定价格与截止退出',T10:'收入策略方案'};
+const money=(value:unknown)=>value!==''&&value!==null&&value!==undefined&&Number.isFinite(Number(value))?Number(value).toLocaleString('en-US',{maximumFractionDigits:4}):'待计算';
+
+/** Organize the actual form controls by user decisions, keeping the original form contract. */
+export function preparePlanComposer(settings:HTMLDialogElement,workspace:HTMLElement,item:Row,signal:AbortSignal,esc:Escape){
+  const body=settings.querySelector<HTMLElement>('.unified-plan-content')!,editor=settings.querySelector<HTMLElement>('.plan-editor')!,form=settings.querySelector<HTMLFormElement>('#preferences')!;
+  if(!body||!editor||!form)return;
+  // Controls moved outside the original form retain their submission owner.
+  form.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement>('input,select,textarea').forEach(el=>el.setAttribute('form','preferences'));
+  applyPlanFieldDefaults(workspace,item);
+  const spec=workspaceSpec(item),savedModel=item.draft?.model_policy||item.plan_reference_snapshot?.model_policy||{},originalProfile=String(savedModel.kind||item.draft?.adopted_variant_id||spec.plan_profile||spec.template_pins?.find((pin:Row)=>['PRICING','TIMING'].includes(pin.kind))?.template_id||''),modelProfile=Boolean(savedModel.kind||spec.template_pins?.some((pin:Row)=>['PRICING','TIMING'].includes(pin.kind)))&&!['T07','T08','T09'].includes(originalProfile),legacyTrail=spec.plan_profile==='T07'&&!spec.exit_policy?.rule;
+  const existingParameters=settings.querySelector<HTMLElement>('[data-plan-tab-panel=parameters]')!;
+  const cards=Array.from(settings.querySelectorAll<HTMLElement>('.draft-price-card'));
+  const shell=document.createElement('div');shell.className='plan-compose-layout';
+  shell.innerHTML=`<div class="plan-compose-main"><section data-plan-tab-panel="intent"><div class="composer-section-heading"><span>01</span><div><h3>先确定交易方式与预算</h3><p>已有设置会保留。你可以手动调整，也可以一次生成整套建议。</p></div></div><div class="composer-basics form-grid"></div><div class="composer-exit-settings"></div><div class="composer-entry-settings"></div><section class="composer-recommend"><div><strong>让 AI 帮你选整套方案</strong><p>一次核对全部期权腿、开仓与退出价格、数量、时段及风险限额。</p></div><button type="button" class="primary" data-recommend-plan>保存草稿并推荐整套计划</button><p class="composer-recommend-source">AI 选择方案 · 真实行情计算价格 · 保留你的预算与人工覆盖</p><p data-plan-recommendation-status role="status"></p></section><details class="composer-explainer"><summary>这些设置分别控制什么？</summary><dl><div><dt>价格来源</dt><dd>行情参考 A 与模型估值 B，是同一套价格的不同依据。</dd></div><div><dt>入场条件</dt><dd>决定何时允许开仓，例如限价到达或已完成 K 线突破。</dd></div><div><dt>退出方式</dt><dd>决定看组合、期权腿还是底层价格触发保护；本页只选一次。</dd></div><div><dt>最终价格</dt><dd>所有设置落实到逐腿参考价、组合净限价与实际退出条件，在右侧持续预览。</dd></div></dl><p>T01 / T02 为定价；T03–T06 为模型或条件方案；T07 为追踪保护，T08 为盈利保本，T09 为固定保护与截止退出。编号仅用于追溯，不需要逐项选择。</p></details></section><section data-plan-tab-panel="prices" hidden><div class="composer-section-heading"><span>02</span><div><h3>看清开仓、止损和止盈价格</h3><p>编辑数字，价格位置与组合汇总同步变化。价格图表示计划，不预测行情。</p></div></div><div class="composer-price-actions"></div><div class="composer-leg-prices"></div><details class="composer-valuation"><summary>价格计算依据与可选观点</summary><div class="composer-valuation-fields"></div></details><details class="composer-research"><summary>高级方案：模型研究与模板</summary><p class="section-note">只有采用模型或条件入场方案时才需要这些证据。它们用于计算候选，不是另一套必须填写的退出规则。</p><div class="composer-research-fields"></div></details></section><section data-plan-tab-panel="parameters" hidden><div class="composer-section-heading"><span>03</span><div><h3>确认交易时段与执行限制</h3><p>常规参数已有默认；来源未声明的账户限额需要你补充。保存后由服务端预检。</p></div></div><div class="composer-execution"></div></section></div><aside class="composer-preview" aria-label="当前计划可视化预览"><div class="composer-preview-heading"><span class="badge">当前编辑</span><small>尚未确认或下单</small></div><h3 data-composer-title></h3><p data-composer-rule></p><div data-composer-net></div><div data-composer-leg-summary></div><div data-composer-conditions></div><div data-composer-missing role="status"></div><p class="composer-execution-note">组合委托按净限价执行。逐腿价格用于分配参考；触发 SL 后的实际成交价仍取决于市场。</p></aside>`;
+  const area=(selector:string)=>shell.querySelector<HTMLElement>(selector)!;
+  const field=(name:string)=>settings.querySelector<HTMLInputElement|HTMLSelectElement>(`[name="${name}"]`)?.closest('label');
+  const move=(node:Element|null|undefined,target:Element|null)=>{if(node&&target)target.append(node);};
+  const rename=(node:Element|null|undefined,text:string)=>{if(node?.firstChild?.nodeType===3)node.firstChild.textContent=text;};
+  const basics=area('.composer-basics');
+  rename(field('groups'),'交易组数');move(field('groups'),basics);
+  rename(field('risk_policy.max_loss_cash'),'本组合最大损失预算 / USD');move(field('risk_policy.max_loss_cash'),basics);
+  const behavior=document.createElement('label');behavior.innerHTML=`退出方式<select data-composer-exit aria-label="退出方式">${modelProfile?`<option value="model">保留已采用方案：${esc(profileNames[originalProfile]||originalProfile)}</option>`:''}${legacyTrail?'<option value="legacyTrail">保留原利润激活追踪</option>':''}${Object.entries(names).map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select><small data-composer-profile></small>`;basics.append(behavior);
+  rename(field('spot-trigger'),'入场触发');const trigger=settings.querySelector<HTMLSelectElement>('[name=spot-trigger]');move(field('spot-trigger'),basics);
+  if(trigger){trigger.options[0].text='有效行情满足净限价';trigger.options[1].text='标的低于指定价格';trigger.options[2].text='标的高于指定价格';}
+  const originalExit=settings.querySelector<HTMLSelectElement>('#exit-rule')!,profile=settings.querySelector<HTMLSelectElement>('[name=exit_profile]')!;
+  profile.required=false;profile.closest('label')!.hidden=true;
+  if(!Array.from(profile.options).some(o=>o.value==='T08')){const option=document.createElement('option');option.value='T08';option.textContent='T08 · 盈利保本';profile.append(option);}
+  const selector=behavior.querySelector<HTMLSelectElement>('select')!;
+  const profit=settings.querySelector<HTMLInputElement>('[name=profit-gate-enabled]')!,profitDetails=profit.closest('details')!;
+  const originalExitMode=originalExit.value,originalProfit=profit.checked;
+  selector.value=modelProfile?'model':legacyTrail?'legacyTrail':profit.checked?'profit':originalExit.value;
+  originalExit.closest('label')!.hidden=true;
+  const exitArea=area('.composer-exit-settings');move(settings.querySelector('.valuation-exit'),exitArea);move(profitDetails,exitArea);
+  const income=field('apply_premium_income');let incomeDetails:HTMLDetailsElement|undefined;
+  if(income){const option=document.createElement('option');option.value='income';option.textContent='沿用来源收入策略';selector.append(option);incomeDetails=document.createElement('details');incomeDetails.className='composer-income';incomeDetails.innerHTML='<summary>来源收入策略的退出目标</summary><p class="section-note">按来源权利金比例重算组合与逐腿 SL / TP、退出截止，并使用每日复核隔夜政策。先保存草稿查看服务端计算后的实际价格；每次隔夜仍须单独批准。</p>';move(income,incomeDetails);income.hidden=true;exitArea.append(incomeDetails);}
+  profitDetails.querySelector('summary')!.textContent='盈利后如何保护与减仓';
+  profit.closest('label')!.hidden=true;
+  const breakout=settings.querySelector<HTMLInputElement>('[name=closed-breakout]')?.closest('details');
+  if(breakout){breakout.querySelector('summary')!.textContent='附加入场条件：完成 K 线确认';move(breakout,area('.composer-entry-settings'));}
+  move(settings.querySelector('[data-primary-entry-host]'),area('.composer-entry-settings'));
+  rename(field('algorithm_selection_reason'),'交易意图 / 选择理由（可选）');move(field('algorithm_selection_reason'),area('.composer-entry-settings'));
+  const entrySettings=area('.composer-entry-settings'),extra=document.createElement('details');extra.className='composer-extra-conditions';extra.innerHTML='<summary>更多入场条件与交易意图（可选）</summary>';
+  [...entrySettings.children].filter(node=>!node.hasAttribute('data-primary-entry-host')).forEach(node=>extra.append(node));entrySettings.append(extra);
+  entrySettings.before(area('.composer-recommend'));
+  settings.querySelectorAll('[data-exit-algorithm],.valuation-heading,.valuation-exit + .notice').forEach(el=>(el as HTMLElement).hidden=true);
+  const pricing= settings.querySelector('#pricing-method');rename(pricing?.closest('label'),'价格计算方法');move(pricing?.closest('label'),area('.composer-valuation-fields'));
+  if(pricing instanceof HTMLSelectElement){['期权报价 + 缓冲','模型当前估值','按入场条件估值','按目标利润反推'].forEach((v,i)=>pricing.options[i].text=v);}
+  move(field('adverse_buffer'),area('.composer-valuation-fields'));move(field('total_fee_bound_cash'),area('.composer-valuation-fields'));
+  move(settings.querySelector('.opinion-toggle'),area('.composer-valuation-fields'));move(settings.querySelector('#opinion-fields'),area('.composer-valuation-fields'));
+  move(settings.querySelector('.workspace-estimate-actions'),area('.composer-price-actions'));
+  const estimate=area('.composer-price-actions').querySelector('#estimate-workspace');if(estimate)estimate.textContent='按最新行情更新全部腿价格';
+  const research=area('.composer-research-fields');
+  move(settings.querySelector('.advanced-model-research'),research);
+  const researchDetails=research.querySelector<HTMLDetailsElement>('#research-plan');if(researchDetails)researchDetails.querySelector('summary')!.textContent='模型输入与候选方案计算';const outerResearch=research.querySelector<HTMLDetailsElement>('.advanced-model-research');if(outerResearch)outerResearch.open=true;
+  move(settings.querySelector('#show-installed-templates'),research);move(settings.querySelector('#draft-template-list'),research);
+  const compare=settings.querySelector('#generate-plan');if(compare){compare.textContent='手动生成并比较候选';move(compare,research);}
+  // Preserve frozen model terms and identity evidence without repeating them as primary steps.
+  for(const node of editor.querySelectorAll(':scope > section, :scope > .workspace-pane-body > section'))if(node.querySelector('h4'))move(node,research);
+  settings.querySelectorAll('.technical-details').forEach(node=>move(node,research));
+  const execution=area('.composer-execution');
+  [...existingParameters.children].forEach(node=>execution.append(node));
+  move(field('monitor-minutes'),execution);const monitor=settings.querySelector('#monitor-minutes');if(monitor)move(monitor.closest('label'),execution.querySelector('.v9-schedule .form-grid'));
+  const remaining=Array.from(settings.querySelectorAll('.constraint-inputs'));remaining.forEach(node=>form.append(node));
+  const expiryLoss=settings.querySelector('[data-expiry-loss]')?.parentElement;
+  if(expiryLoss){const risk=document.createElement('dl');risk.className='composer-payoff-risk';risk.append(expiryLoss);area('[data-composer-conditions]').after(risk);const note=document.createElement('p');note.className='composer-execution-note';note.textContent='理论损失按完整组合到期收益计算，不含费用；与上方主动设定的损失预算不同。';risk.after(note);}
+  // Retain actual per-leg fields and source selectors, with one price map per leg.
+  for(const card of cards){
+    const inputs=card.querySelector('.priceinputs')!,source=card.querySelector<HTMLSelectElement>('[name=price-source]')!;
+    const sourceLabel=document.createElement('label');sourceLabel.append('价格依据',source);source.hidden=false;
+    Array.from(source.options).forEach(option=>option.text=option.value==='A'?'行情参考 A':option.value==='B'?'模型估值 B':'人工设定');inputs.append(sourceLabel);
+    const visual=document.createElement('div');visual.className='composer-price-visual';card.querySelector('header')!.after(visual);
+    const details=document.createElement('details');details.className='composer-price-evidence';details.innerHTML='<summary>查看报价与模型参考</summary>';
+    card.querySelectorAll('.draft-quote-grid:not(.priceinputs),.draft-quote-source,.recommend-row').forEach(node=>details.append(node));
+    card.append(details);area('.composer-leg-prices').append(card);
+  }
+  // Keep the original form as the owner of moved controls; dormant technical fields remain available.
+  const preserved=document.createElement('div');preserved.hidden=true;preserved.dataset.composerPreserved='';
+  while(body.firstChild)preserved.append(body.firstChild);
+  body.append(shell,preserved);
+  const tabs=settings.querySelector('.plan-dialog-tabs')!;
+  tabs.innerHTML='<button type="button" data-plan-tab="intent">1 交易方式</button><button type="button" data-plan-tab="prices">2 价格预览</button><button type="button" data-plan-tab="parameters">3 执行与风控</button>';
+  const footer=settings.querySelector('footer')!;footer.querySelector('[data-plan-save-status]')!.textContent='先查看价格，再保存并预检；确认后才可开始交易。';
+  const next=document.createElement('button');next.type='button';next.dataset.planTab='prices';next.dataset.composerNext='';next.textContent='查看价格 →';footer.prepend(next);
+  function stepChanged(tab:string){next.hidden=tab==='parameters';next.dataset.planTab=tab==='intent'?'prices':'parameters';next.textContent=tab==='intent'?'查看价格 →':'查看执行限制 →';const review=footer.querySelector<HTMLElement>('[data-save-review]');if(review)review.hidden=tab!=='parameters'||selector.value==='income';}
+  workspace.addEventListener('workspace-plan-tab',event=>stepChanged((event as CustomEvent).detail.tab),{signal});
+  settings.addEventListener('invalid',event=>{const panel=(event.target as Element).closest<HTMLElement>('[data-plan-tab-panel]');if(panel)settings.querySelector<HTMLButtonElement>(`[data-plan-tab="${panel.dataset.planTabPanel}"]`)?.click();},{signal,capture:true});
+  const notice=area('[data-plan-recommendation-status]');
+  area('[data-recommend-plan]').addEventListener('click',()=>workspace.dispatchEvent(new CustomEvent('workspace-recommend-plan')),{signal});
+  workspace.addEventListener('workspace-recommendation-progress',event=>{notice.textContent=(event as CustomEvent).detail.message;},{signal});
+  const controls=(name:string)=>workspace.querySelector<HTMLInputElement>(`[name="${name}"]`);
+  const current=(name:string)=>controls(name)?.value??'';
+  function updateExit(manual=false){
+    const mode=selector.value;
+    if(mode==='model'){profile.value='';profit.checked=originalProfit;originalExit.value=originalExitMode;}else if(mode==='legacyTrail'){profile.value='T07';profit.checked=false;originalExit.value='trailNet';}else{
+      const nextProfile=mode==='profit'?'T08':mode.startsWith('trail')?'T07':'T09';
+      profile.value=nextProfile;profit.checked=mode==='profit';originalExit.value=['profit','income'].includes(mode)?'net':mode;
+    }
+    const incomeInput=income?.querySelector<HTMLInputElement>('input');if(incomeInput)incomeInput.checked=mode==='income';
+    if(incomeDetails){incomeDetails.hidden=mode!=='income';incomeDetails.open=mode==='income';}
+    if(manual){originalExit.dispatchEvent(new Event('change',{bubbles:true}));profile.dispatchEvent(new Event('input',{bubbles:true}));}
+    profitDetails.hidden=!profit.checked;profitDetails.open=profit.checked;
+    const trailing=workspace.querySelector<HTMLElement>('#trailing-fields')!,underlying=workspace.querySelector<HTMLElement>('#underlying-trailing')!;
+    trailing.hidden=!originalExit.value.startsWith('trail');underlying.hidden=originalExit.value!=='trailSpot';
+    const keepTp=workspace.querySelector<HTMLInputElement>('[name=keep-tp]');if(keepTp)keepTp.closest('label')!.hidden=mode==='legacyTrail';
+    behavior.querySelector('small')!.textContent=mode==='model'?`沿用 ${originalProfile} 的已采用条款`:`${profile.value} · ${manual?'当前编辑，保存后生效':'草稿设置'}`;
+    paint();
+  }
+  function priceMap(card:HTMLElement){
+    const read=(name:string)=>card.querySelector<HTMLInputElement>(`[name="leg-${name}"]`)!.value;
+    const values=[read('stop'),read('entry'),read('take_profit')],ratio=Number(card.dataset.ratio);
+    const valid=values.every(v=>v!==''&&Number.isFinite(Number(v))&&Number(v)>0);
+    const host=card.querySelector<HTMLElement>('.composer-price-visual')!;
+    if(selector.value==='income'){host.innerHTML='<div class="composer-price-empty">来源收入策略将在保存后重算 SL / TP；下方显示当前参考输入。</div>';return;}
+    if(!valid){host.innerHTML='<div class="composer-price-empty">等待真实报价计算价格 · 也可以在下方手动填写</div>';return;}
+    const nums=values.map(Number),min=Math.min(...nums),max=Math.max(...nums),range=Math.max(max-min,.01);
+    const x=(n:number)=>54+(n-min)/range*380;
+    const labels=['SL 止损','开仓','TP 止盈'],colors=['#c56877','#4568df','#148c7d'];
+    host.innerHTML=`<svg viewBox="0 0 490 86" role="img" aria-label="${esc(values.map((v,i)=>labels[i]+' '+v).join('，'))}"><line x1="30" x2="460" y1="42" y2="42" stroke="#dbe3ee" stroke-width="3"/>${nums.map((v,i)=>`<g><line x1="${x(v)}" x2="${x(v)}" y1="33" y2="51" stroke="${colors[i]}" stroke-width="2"/><circle cx="${x(v)}" cy="42" r="5" fill="${colors[i]}"/><text x="${x(v)}" y="19" text-anchor="middle" fill="${colors[i]}" font-size="11">${labels[i]}</text><text x="${x(v)}" y="72" text-anchor="middle" fill="#273b53" font-size="13" font-weight="600">${esc(money(v))}</text></g>`).join('')}</svg><small>${ratio>0?'买入腿：上涨有利':'卖出腿：下跌有利'} · ${selector.value==='any'||selector.value==='trailLeg'?'该腿达到退出条件时整组退出':'逐腿价格为组合分配参考'}</small>`;
+  }
+  function paint(){
+    const mode=selector.value,exitName=mode==='model'?profileNames[originalProfile]||originalProfile:mode==='legacyTrail'?'保留原利润激活追踪':mode==='income'?'来源收入策略退出':names[mode];
+    area('[data-composer-title]').textContent=exitName;
+    const explain:Record<string,string>={net:'组合净价到达 SL / TP 或退出截止时刻时，整组退出。',any:'任一腿到达其 SL / TP 时，整组退出；组合风险底线仍生效。',trailNet:'组合净价有利变化时只收紧 SL；距离为 '+current('exit_policy.trailing_distance')+' USD。',trailLeg:'按各腿可清算报价跟随；任一腿触发即整组退出。',trailSpot:'按底层价格及所选有利方向跟随；底层 SL 为 '+current('underlying-stop')+' USD。',profit:'先执行组合初始 SL / TP；净利润达到门槛后提升保护，可按条件分段减仓。',legacyTrail:'净利润达到 '+money(spec.exit_policy?.trailing_activation_profit)+' USD 后激活追踪；保留原保护条款。',model:'保留已采用的模型入场条款，价格与风险按当前编辑；修改模型条件需要重新计算候选。'};
+    area('[data-composer-rule]').textContent=mode==='income'?'来源策略将重新计算 SL / TP 与截止时间。请先保存草稿，查看计算结果后再预检。':explain[mode]||'';
+    area('[data-composer-net]').innerHTML=`<h4>组合净价 · USD / 每组</h4><div class="composer-net-prices">${[['开仓限价','order_policy.entry_signed_limit','entry'],['SL 风险底线','exit_policy.initial_stop_value','stop'],['TP 目标','exit_policy.take_profit_value','profit']].map(([label,name,cls])=>`<div class="${cls}"><span>${label}</span><strong>${name==='exit_policy.take_profit_value'&&mode.startsWith('trail')&&!controls('keep-tp')?.checked?'未启用':mode==='income'&&name!=='order_policy.entry_signed_limit'?'保存后计算':money(current(name))}</strong></div>`).join('')}</div>`;
+    const legs=spec.legs||[];
+    area('[data-composer-leg-summary]').innerHTML=`<h4>逐腿价格参考</h4><table><thead><tr><th>期权腿</th><th>开仓</th><th>SL</th><th>TP</th></tr></thead><tbody>${cards.map((card,i)=>`<tr><td>${Number(card.dataset.ratio)>0?'买':'卖'} L${i+1}<small>${esc(optionLabel(legs[i]?.contract||{}))}</small></td>${['entry','stop','take_profit'].map(k=>`<td>${mode==='income'&&k!=='entry'?'待重算':money(card.querySelector<HTMLInputElement>(`[name="leg-${k}"]`)!.value)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+    area('[data-composer-conditions]').innerHTML=`<dl><div><dt>交易数量</dt><dd>${esc(current('groups'))} 组</dd></div><div><dt>最大损失预算</dt><dd>${money(current('risk_policy.max_loss_cash'))} USD</dd></div><div><dt>开仓窗口 · 纽约</dt><dd>${esc(current('schedule.entry_start'))}–${esc(current('schedule.entry_end'))}</dd></div><div><dt>退出截止 · 纽约</dt><dd>${mode==='income'?'保存后计算':esc(current('exit_policy.due_at').replace('T',' ')||'待设置')}</dd></div></dl>`;
+    const missing=Array.from(settings.querySelectorAll<HTMLInputElement|HTMLSelectElement>('[form=preferences][required]')).filter(c=>!c.disabled&&!c.value);
+    area('[data-composer-missing]').textContent=missing.length?`还有 ${missing.length} 项待补齐：${Array.from(new Set(missing.map(c=>c.closest('label')?.firstChild?.textContent?.trim()||c.name))).slice(0,4).join('、')}${missing.length>4?'…':''}`:'必填项目已填写 · 保存后检查行情与风险';
+    const review=footer.querySelector<HTMLElement>('[data-save-review]');if(review)review.hidden=area('[data-plan-tab-panel=parameters]').hidden||mode==='income';
+    cards.forEach(priceMap);
+  }
+  selector.addEventListener('change',()=>updateExit(true),{signal});
+  for(const event of ['input','change','workspace-reference-changed','workspace-plan-values-updated'])workspace.addEventListener(event,()=>paint(),{signal});
+  for(const control of workspace.querySelectorAll<HTMLInputElement>('[data-plan-default-source]'))control.title=control.dataset.planDefaultSource!;
+  const budget=controls('risk_policy.max_loss_cash');if(budget&&!budget.value){budget.placeholder='输入本组合可承受的损失';const hint=document.createElement('small');hint.textContent='来源组合未声明预算，需要你设定；不会默认占用整个账户额度。';budget.closest('label')?.append(hint);}
+  // Defaults are local suggestions; never submit, confirm or start on open.
+  updateExit();
+  queueMicrotask(()=>{if(!signal.aborted)paint();});
+}
