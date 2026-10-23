@@ -65,6 +65,20 @@ async def read_round(service, round_id, subject, *, fresh=False):
     return {**current, "control_context": control_view(current)}
 
 
+async def round_detail(service, round_id, subject):
+    current = await read_round(service, round_id, subject)
+    from .repository import row, checked
+    async with service.repository.sessions() as session:
+        saved = await row(session, 'SELECT payload,payload_hash,last_error FROM option_local_performance WHERE round_id=:id', dict(id=round_id))
+    if saved and saved['payload']:
+        value = checked(saved['payload'], saved['payload_hash'])
+        if value['round_version']==current['resource_version'] and not saved['last_error']:
+            require(value['round_id']==round_id and value['execution_target']==current['entry_request']['context'],
+                'PERFORMANCE_SCOPE_CHANGED','Retained financial summary belongs to another round or account.')
+            current['performance'] = value
+    return current
+
+
 async def review_carry(service, round_id, subject):
     current = await service.repository.round(round_id, subject)
     entry = OptionEntryRequest.model_validate(current['entry_request'])

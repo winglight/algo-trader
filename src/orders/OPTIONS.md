@@ -1,5 +1,22 @@
 # Option execution facts
 
+## Alpaca paper fee reporting
+
+Alpaca PAPER option fills use the explicit `fee-model:alpaca-paper-options-v1`
+policy: self-directed API commissions are zero and paper trading does not
+simulate regulatory fees ([Alpaca specification](https://docs.alpaca.markets/us/docs/paper-trading)).
+This is a declared simulation policy, not a native commission receipt or an
+estimate of live fees. Only correlated `alpaca_paper` executions qualify;
+existing fee revisions, LIVE accounts and other brokers are untouched. The
+normal inbox transaction records the fee revision and financial outbox event.
+`python -m scripts.backfill_alpaca_option_paper_fees` previews missing historical
+records; `--apply` records the policy idempotently through the same repository.
+
+Order-history responses now replay these exact option fill revisions and close
+allocations through the shared performance ledger. They expose commission from
+`commission_decimal`, while the original legacy float columns remain unchanged.
+Realized PnL belongs to closing orders; opening orders have no closing PnL.
+
 The Risk protection snapshot also includes current original OPEN fill revisions
 from the existing financial journal. Guardian uses those exact fills to compute
 entry premium for trailing protection; this does not create a second fill ledger.

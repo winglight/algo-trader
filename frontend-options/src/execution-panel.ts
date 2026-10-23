@@ -26,7 +26,7 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
   const button = panel.querySelector<HTMLButtonElement>('#open-execution')!;
   const base = '/rounds/' + encodeURIComponent(String(round.round_id));
   const legs = rows(row(row(round.entry_request).spec).legs);
-  let kind = 'groups', current: Row | null = null, loading = false, visible = false, revision = 0;
+  let kind = round.state==='CLOSED'?'fills':'groups', current: Row | null = null, loading = false, visible = false, revision = 0;
   let queryController = new AbortController();
   const filters:Record<string,URLSearchParams>=Object.fromEntries(Object.keys(labels).map(kind=>[kind,new URLSearchParams()]));
   let closeFeeReview: (()=>void)|undefined;
@@ -67,9 +67,9 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
       ${Array.isArray(reconciliation.quality_reasons) && reconciliation.quality_reasons.length ? `<p class="notice">${reconciliation.quality_reasons.map(esc).join('、')}</p>` : ''}
       ${message ? `<p class="notice error" role="alert">${esc(message)}</p>` : ''}
       ${kind in filters?listFilters('execution-'+kind,'execution-filters')+'<p id="execution-export-result" class="notice error" role="alert" hidden></p>':''}
-      ${kind==='fills'?'<section id="fee-review" class="fee-review" hidden></section>':''}
+      ${kind==='fills' && current?.fee_basis==='ALPACA_PAPER_ZERO_FEES'?'<p class="section-note">Alpaca 模拟账户：佣金 0，不模拟监管费。</p>':''}${kind==='fills'?'<section id="fee-review" class="fee-review" hidden></section>':''}
       ${kind==='deliveries'?'<section id="delivery-close" class="fee-review" hidden></section>':''}
-      ${body || (!loading && current ? '<div class="empty"><h3>当前视图没有记录</h3><p>无记录不代表 broker 已平仓或所有事实已对账。</p></div>' : '')}
+      ${body || (!loading && current ? `<div class="empty"><h3>${current?.round_state==='CLOSED' && current?.close_reason==='CANCELED_BEFORE_OPEN'?'本轮开仓前取消，没有成交或持仓':'当前视图没有记录'}</h3><p>${current?.round_state==='CLOSED'?'本轮已结束；未成交的委托可在委托标签查看。':'无记录不代表 broker 已平仓或所有事实已对账。'}</p></div>` : '')}
       <footer><span>${loading ? '正在读取…' : '仅显示当前事实，不从时间或请求回执推断成交。'}</span><div><button id="refresh-execution" ${loading ? 'disabled' : ''}>刷新当前视图</button>${current?.next_cursor ? `<button id="next-execution" ${loading ? 'disabled' : ''}>下一页</button>` : ''}</div></footer>
       <p class="section-note">提交未知时继续查询原委托；撤单仍可能晚到成交。实际持仓以 Orders 归属和 Account 对账为准。</p>`;
     content.querySelectorAll<HTMLButtonElement>('[data-execution-tab]').forEach(tab => tab.addEventListener('click', () => {

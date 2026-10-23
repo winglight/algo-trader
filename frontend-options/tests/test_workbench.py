@@ -513,12 +513,12 @@ def test_visible_workbench_import_details_and_navigation():
         assert page.locator(".plan-statusbar").bounding_box()["y"] < entry["y"]
         assert page.locator('.workspace-overview').bounding_box()['y'] < page.locator('.plan-statusbar').bounding_box()['y']
         assert page.locator('#workspace-market').bounding_box()['y'] > summary['y'] + summary['height']
-        assert page.locator('#workspace-events').bounding_box()['y'] > page.locator('#workspace-market').bounding_box()['y']
+        assert page.locator('#workspace-events').count() == 0
         assert page.locator('.workspace-chart').count() == len(spec['legs']) + 2
         assert [text.strip().splitlines()[0] for text in page.locator('.entry-reference').all_inner_texts()] == ['4.23','2.93']
         assert 'SL / TP 按下方组合净价执行' in page.locator('.plan-summary').inner_text()
         assert not any('/audit' in call[1] for call in calls)
-        assert page.get_by_role('link', name='查看本组合操作事件 →').get_attribute('href') == '/options/audit?basket_id=basket-fixture'
+        assert page.get_by_role('link', name='查看本组合操作事件 →').count() == 0
         assert not any('/market/history' in call[1] for call in calls)
         page.wait_for_function('document.querySelector("[data-workspace-health]").textContent !== "正在读取本轮状态"')
         assert any('/market/events' in call[1] for call in calls)
@@ -537,9 +537,8 @@ def test_visible_workbench_import_details_and_navigation():
         assert '确认入场参考 4.23' in page.locator('[data-market-leg]').first.locator('svg').text_content()
         assert '部分覆盖' in page.locator('#market-window').inner_text()
         assert '连接已结束' in page.locator('#market-status').inner_text()
-        page.locator('#workspace-events').scroll_into_view_if_needed()
-        page.locator('.workspace-timeline').get_by_text('价格计划已确认').wait_for()
-        assert len([call for call in calls if '/audit?basket_id=' in call[1]]) == 1
+        assert page.locator('#workspace-events').count() == 0
+        assert not any('/audit?basket_id=' in call[1] for call in calls)
         assert not any('/audit/21' in call[1] for call in calls)
         page.get_by_role('button', name='收起行情工作区 · 底层 / 组合', exact=True).click()
         assert page.locator('#workspace-market .workspace-pane-body').is_hidden()

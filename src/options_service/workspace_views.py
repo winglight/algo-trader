@@ -110,6 +110,8 @@ def workspace_view(source, quotes, *, now, feed):
         else: result.update(next_action_at=None,next_action_reason='有效期已结束')
     if evidence is not None:
         result["position"] = position_value(spec, evidence, quotes, now=now, feed=feed)
+        from .trade_details import trade_details
+        result['position']['trade_legs'] = trade_details(spec, evidence)
     if details is not None:
         session = details.session
         actual = {item["leg_id"]: item["signed_contracts"] for item in result["position"]["positions"]}
@@ -161,6 +163,10 @@ def workspace_view(source, quotes, *, now, feed):
                 close_reason=details.close_reason, plan_version=spec.plan_version,basis=source.get('archive_basis'),
                 retained_payload_hash=source.get('archive_payload_hash'),omitted_observation_fields=source.get('archive_omitted_observations',[])),
                 next_action_at=None, next_action_reason="本轮已完成；下一轮须重新开始")
+            result['archive']['no_trade'] = not result['position']['fill_count']
+            result['archive']['outcome_label'] = '开仓前取消' if details.close_reason=='CANCELED_BEFORE_OPEN' else '未成交，已结束'
+            if result['archive']['no_trade']:
+                result.update(next_action_reason='本轮未成交，已结束；下一轮须重新开始')
         elif current["state"] == "CLOSED":
             result.update(stage="position", next_action_at=None, next_action_reason="终态事实待核对")
     return result

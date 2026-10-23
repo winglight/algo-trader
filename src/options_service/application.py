@@ -31,7 +31,7 @@ from .model_plan import ModelPlanInput
 from .template_installation import InstallTemplate, ApplyInstalledTemplate, install_template, apply_template
 from .list_exports import export_list
 from .preferences import PlanPreferences, save_preferences
-from .round_views import read_round
+from .round_views import read_round, round_detail
 from .execution_views import ExecutionQuery, execution_page, execution_export, execution_identity
 from .calendar_views import CalendarQuery, calendar_page, calendar_details
 from .operations_views import AuditQuery, audit_page, audit_detail, health_view
@@ -675,7 +675,7 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
 
     @app.get("/options-api/v1/rounds/{round_id}")
     async def round_details(round_id: str, user=Depends(get_current_user)):
-        return await read_round(service, round_id, user.username)
+        return await round_detail(service, round_id, user.username)
 
     @app.get("/options-api/v1/rounds/{round_id}/control-context")
     async def round_control_context(round_id: str, user=Depends(get_current_user)):

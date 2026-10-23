@@ -217,6 +217,9 @@ class OptionEventInbox:
                 price=fact.price if fact.price is not None else ancestor.price, multiplier=fact.multiplier,
                 effective_at=fact.effective_at, source=target.broker, is_bust=fact.is_bust)
             await self.fills.record_fill_in_transaction(session, target, account, order_id=leg["order_id"], fill=fill, raw_ref=record["receipt_id"])
+            from .options_paper_fees import apply_paper_fee
+            order = await row(session, 'SELECT adapter_id FROM orders WHERE id=:id', dict(id=leg['order_id']))
+            await apply_paper_fee(self.fills, session, target, account, fill, adapter_id=order['adapter_id'])
         return {"fill_id": fill_id, "order_group_id": state["group_id"], "leg_id": leg["leg_id"]}, None
 
     async def apply(self, target, receipt_id):

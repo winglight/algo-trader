@@ -27,6 +27,7 @@ from .repository import checked, row, wire
 
 class PerformanceQuery(ListOptions):
     include_position_legs: bool = False
+    executed_only: bool = False
     environment: Literal['PAPER', 'LIVE'] = 'PAPER'
     view: Literal['templates', 'rounds', 'days'] = 'templates'
     template_id: Identifier | None = None
@@ -160,6 +161,8 @@ class LocalPerformance:
         actions = {item.order_group.order_group_id: item.order_group.action for item in protection.groups}
         cash = project_round_cashflows(evidence)
         actual = [fill for fill in evidence.fills if not fill.is_bust]
+        from .trade_details import trade_details
+        trade_legs = trade_details(entry.spec, evidence)
         opening = [fill.effective_at for fill in actual if actions[fill.order_group_id] == 'OPEN']
         flat = cash.quantities_agree and cash.delivery_flat and not any(cash.quantities.values()) and not any(lot.signed_remaining_contracts or lot.reserved_close_contracts for lot in protection.lots)
         terminal = all(item.order_group.status in {'FILLED', 'CANCELED', 'REJECTED', 'EXPIRED'} for item in protection.groups)
@@ -192,6 +195,9 @@ class LocalPerformance:
                 fees_status='UNKNOWN' if cash.fees_cash is None else 'FINAL' if cash.fees_final else 'PROVISIONAL',
                 net_pnl=decimal_string(cash.net_cashflow) if realized and cash.net_cashflow is not None else None,
                 entry_risk_bound_cash=reservation.held_risk_cash, manual_interventions=manual,
+                trade_legs=trade_legs,
+                outcome='NO_TRADE' if current['state']=='CLOSED' and not actual and protection.ownership.complete else 'CLOSED' if realized else current['state'],
+                fee_basis='ALPACA_PAPER_ZERO_FEES' if entry.context.broker=='ALPACA' and entry.context.environment=='PAPER' else 'BROKER_FEES',
                 fill_count=cash.fill_count, total_traded_contracts=cash.total_traded_contracts,
                 stock_fill_count=cash.stock_fill_count, closed_stock_shares=cash.closed_stock_shares,
                 lifecycle_event_count=len(evidence.lifecycle_effects), delivery_flat=cash.delivery_flat,
@@ -337,6 +343,8 @@ async def performance_page(repository, subject, query, *, export=False):
                 for leg in frozen['entry_request']['spec']['legs']]
         fresh = value['round_version'] == record['resource_version']
         if not fresh:
+            value['trade_legs'] = []
+            value['outcome'] = record['state']
             pending += 1
             missing_closed(record)
         value.update(projection_current=fresh, source_error=record['last_error'],
@@ -354,7 +362,8 @@ async def performance_page(repository, subject, query, *, export=False):
                 # Retain its pending coverage without presenting an old date as
                 # an actual row inside a different requested close-date range.
                 continue
-        items.append(value)
+        if not query.executed_only or value.get('opened_at'):
+            items.append(value)
     checkpoint = digest(versions)
     offset = 0
     if query.cursor:

@@ -1,7 +1,7 @@
+import {tradeSummary} from './trade-summary';
 import {bindPositionStrip} from './position-strip';
 import {optionLegIcons,summaryLegs} from './option-leg-icons';
 import './option-leg-icons.css';
-import {notificationsPage,bindNotifications} from './notifications-page';
 import {dte} from './contract-labels';
 import {workspaceSpec,workspaceName} from './workspace-model';
 import {protectionObservation} from './protection-observation';
@@ -39,7 +39,7 @@ const object=(value:unknown):Row=>value && typeof value==='object' && !Array.isA
 const array=(value:unknown):unknown[]=>Array.isArray(value)?value:[];
 const text=(value:unknown)=>value===undefined || value===null?'—':String(value);
 const esc=(value:unknown)=>text(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
-const labels:Record<string,string>={inbox:'导入与本地复核',baskets:'本地交易组合',rounds:'交易轮次',orders:'订单与对账',calendar:'到期与动作日历',accounts:'账户与 Adapter 能力',templates:'本地已安装模型',health:'运行健康',audit:'操作审计',performance:'本地方案绩效',settings:'研究数据回传',notifications:'交易通知'};
+const labels:Record<string,string>={inbox:'导入与本地复核',baskets:'本地交易组合',rounds:'交易轮次',orders:'订单与对账',calendar:'到期与动作日历',accounts:'账户与 Adapter 能力',templates:'本地已安装模型',health:'运行健康',audit:'操作审计',performance:'本地方案绩效',settings:'研究数据回传'};
 const status:Record<string,string>={RECEIVED:'待复核',REVIEW_PENDING:'复核中',REVIEWED:'已复核',ACCEPTED:'已接受',DRAFT:'草案',READY:'就绪',RUNNING:'运行中',
   PREPARING:'准备中',WAITING_TRIGGER:'等待入场条件',OPEN_ACCEPTED:'开仓已受理',PROTECTED:'保护中',CLOSED:'已结束',CANCELED:'已取消',BLOCKED:'已阻断',UNKNOWN:'待对账'};
 let controller=new AbortController(),detailController=new AbortController(), generation=0, selected='', selectedDate:string|undefined, section='inbox', lastCursor=0, dirty=false;
@@ -53,10 +53,10 @@ function target(value:unknown){const context=object(value);return `<div class="c
 function legs(values:unknown){return `<div class="table-wrap"><table><thead><tr><th>标的</th><th>到期日 / DTE</th><th>类型</th><th>执行价</th><th>比例 / 实际张数</th><th>合约身份</th></tr></thead><tbody>${array(values).map(value=>{const leg=object(value),contract=object(leg.contract);return `<tr><td>${esc(contract.underlying)}</td><td>${esc(contract.expiry)} · ${esc(dte(contract.expiry))}DTE</td><td>${esc(contract.right)}</td><td>${esc(contract.strike)}</td><td>${esc(leg.ratio ?? leg.signed_contracts ?? leg.contracts)}</td><td class="mono">${esc(contract.contract_id ?? leg.contract_id)}</td></tr>`;}).join('')}</tbody></table></div>`;}
 function reasons(values:unknown){const items=array(values);return items.length?`<ul class="reasons">${items.map(value=>`<li>${esc(value)}</li>`).join('')}</ul>`:'';}
 function notice(message:string,error=false){const node=document.querySelector<HTMLElement>('#notice');if(node){node.textContent=message;node.className=error?'notice error':'notice';}}
-const descriptions:Record<string,string>={inbox:'接收 Studio 方案，逐腿复核后接受为本地交易草案。',baskets:'日期与时段决定可交易范围；启动方式属于每个组合，不是全局开关。',rounds:'查看实际持仓、有效保护和本轮执行状态。',orders:'按轮次查询真实委托、成交、费用和实际归属持仓。',calendar:'查看计划入场与退出时刻、合约到期日期，按需核对券商边界。',accounts:'查看当前执行身份、账户权限、行情源与结构能力。',templates:'核对本地固定规则版本、定义和当前计划引用。',health:'查看本地进程、持久队列和轮次状态，定位待处理事实。',audit:'查询已保存的操作事件，按需查看对应对象与命令记录。',performance:'按实际成交和费用统计，区分交易环境与模板版本。',settings:'管理研究上传同意，查看当前配对的确认与批次状态。',notifications:'开市前提醒不会自动替你确认、开始或更改计划。'};
-const icons:Record<string,string>={inbox:'↧',baskets:'▣',rounds:'≋',orders:'≡',calendar:'▦',accounts:'⇆',templates:'◇',health:'◌',audit:'≣',performance:'▥',settings:'⇡',notifications:'♧'};
+const descriptions:Record<string,string>={inbox:'接收 Studio 方案，逐腿复核后接受为本地交易草案。',baskets:'日期与时段决定可交易范围；启动方式属于每个组合，不是全局开关。',rounds:'查看实际持仓、有效保护和本轮执行状态。',orders:'按轮次查询真实委托、成交、费用和实际归属持仓。',calendar:'查看计划入场与退出时刻、合约到期日期，按需核对券商边界。',accounts:'查看当前执行身份、账户权限、行情源与结构能力。',templates:'核对本地固定规则版本、定义和当前计划引用。',health:'查看本地进程、持久队列和轮次状态，定位待处理事实。',audit:'查询已保存的操作事件，按需查看对应对象与命令记录。',performance:'按实际成交和费用统计，区分交易环境与模板版本。',settings:'管理研究上传同意，查看当前配对的确认与批次状态。'};
+const icons:Record<string,string>={inbox:'↧',baskets:'▣',rounds:'≋',orders:'≡',calendar:'▦',accounts:'⇆',templates:'◇',health:'◌',audit:'≣',performance:'▥',settings:'⇡'};
 function navigation(){
-  const groups:[string,string[]][]=[['第二阶段 · 本地独立执行',['inbox','baskets','performance','notifications','settings','templates']],['服务查询与运行',['rounds','accounts','orders','calendar','health','audit']]];
+  const groups:[string,string[]][]=[['第二阶段 · 本地独立执行',['inbox','baskets','performance','settings','templates']],['服务查询与运行',['rounds','accounts','orders','calendar','health']]];
   return groups.map(([title,keys],index)=>`<div class="navgroup">${title}</div>${keys.map(key=>`<a href="/options/${key}" aria-label="${labels[key]}" title="${labels[key]}" data-nav class="${key===section?'active':''}"><span class="navicon" aria-hidden="true">${icons[key]}</span><span class="navlabel">${labels[key]}</span></a>`).join('')}${index===0?'<div class="navgroup">独立工作区</div><div class="sidelist" data-workspace-navigation aria-label="独立工作区">正在读取组合目录…</div>':''}`).join('');
 }
 function skeleton(){
@@ -69,11 +69,11 @@ function skeleton(){
     link.classList.toggle('active',active);
     if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');
   });
-  root.querySelector<HTMLElement>('.shell')!.innerHTML=`<header class="topbar"><span class="local-label">LOCAL · 本地执行</span><div class="breadcrumb">期权 / <b>${labels[section]}</b></div><a href="/">返回主界面 ↗</a></header><main><div class="heading pagehead"><div><small>LOCAL / OPTIONS EXECUTION</small><h1>${labels[section]}</h1><p>${descriptions[section]}</p></div>${section==='inbox'?'<button id="open-cloud-import" class="primary">导入组合包</button>':section==='baskets'?'<div class="actions"><a class="button" data-nav href="/options/performance">方案绩效 ↗</a><a class="button primary" data-nav href="/options/inbox">＋ 导入云端组合</a></div>':section==='notifications'?'<div class="actions"><button id="refresh">刷新</button><button id="notifications-read-all">全部标为已读</button></div>':'<button id="refresh">刷新</button>'}</div><div id="notice" role="status"></div>${section==='inbox'?importStages()+'<dialog id="cloud-import-dialog" class="cloud-import-dialog"><header><h2>导入 Studio 研究组合</h2><button id="close-cloud-import" aria-label="关闭导入组合包">×</button></header><section id="cloud-catalog-host"></section></dialog><div class="inbox-layout">':''}<section id="content" class="panel" aria-busy="true">正在读取…</section><section id="detail" class="panel" hidden></section>${section==='inbox'?'</div>':''}</main>`;
+  root.querySelector<HTMLElement>('.shell')!.innerHTML=`<header class="topbar"><span class="local-label">LOCAL · 本地执行</span><div class="breadcrumb">期权 / <b>${labels[section]}</b></div><a href="/">返回主界面 ↗</a></header><main><div class="heading pagehead"><div><small>LOCAL / OPTIONS EXECUTION</small><h1>${labels[section]}</h1><p>${descriptions[section]}</p></div>${section==='inbox'?'<button id="open-cloud-import" class="primary">导入组合包</button>':section==='baskets'?'<div class="actions"><a class="button" data-nav href="/options/performance">方案绩效 ↗</a><a class="button primary" data-nav href="/options/inbox">＋ 导入云端组合</a></div>':'<button id="refresh">刷新</button>'}</div><div id="notice" role="status"></div>${section==='inbox'?importStages()+'<dialog id="cloud-import-dialog" class="cloud-import-dialog"><header><h2>导入 Studio 研究组合</h2><button id="close-cloud-import" aria-label="关闭导入组合包">×</button></header><section id="cloud-catalog-host"></section></dialog><div class="inbox-layout">':''}<section id="content" class="panel" aria-busy="true">正在读取…</section><section id="detail" class="panel" hidden></section>${section==='inbox'?'</div>':''}</main>`;
 }
 function filters(){return listFilters(section);}
 function list(page:Page){contentRevision=page.projection_revision;const path=section==='inbox'?'imports':section==='orders'?'rounds':section, idField=section==='inbox'?'import_id':section==='baskets'?'basket_id':'round_id';
-  document.querySelector('#content')!.innerHTML=section==='notifications'?notificationsPage(page,esc):section==='accounts'?accountPage(page,esc):section==='templates'?filters()+installedTemplates(page,esc):section==='settings'?settingsPage(page,esc):section==='performance'?performancePage(page,esc):section==='health'?healthPage(page,esc):section==='audit'?filters()+auditList(page,esc):section==='calendar'?filters()+calendarList(page,esc):section==='baskets'?basketLibrary(page,esc,badge,new URLSearchParams(location.search))+`<footer>${page.next_cursor?'<button id="next">下一页组合</button>':''}</footer>`:section==='inbox'?receivedCards(page.items,esc)+`<footer>${page.next_cursor?'<button id="next">下一页</button>':''}</footer>`:filters()+(!page.items.length?`<div class="empty"><h2>暂无${labels[section]}</h2><p>${section==='inbox'?'从 Studio 交付方案后，在这里复核并接受。':'接受方案并创建本地交易计划后，记录会显示在这里。'}</p></div>`:
+  document.querySelector('#content')!.innerHTML=section==='accounts'?accountPage(page,esc):section==='templates'?filters()+installedTemplates(page,esc):section==='settings'?settingsPage(page,esc):section==='performance'?performancePage(page,esc):section==='health'?healthPage(page,esc):section==='audit'?filters()+auditList(page,esc):section==='calendar'?filters()+calendarList(page,esc):section==='baskets'?basketLibrary(page,esc,badge,new URLSearchParams(location.search))+`<footer>${page.next_cursor?'<button id="next">下一页组合</button>':''}</footer>`:section==='inbox'?receivedCards(page.items,esc)+`<footer>${page.next_cursor?'<button id="next">下一页</button>':''}</footer>`:filters()+(!page.items.length?`<div class="empty"><h2>暂无${labels[section]}</h2><p>${section==='inbox'?'从 Studio 交付方案后，在这里复核并接受。':'接受方案并创建本地交易计划后，记录会显示在这里。'}</p></div>`:
     `<div class="table-wrap"><table><thead><tr><th>对象</th><th>账户 / 环境</th><th>状态</th><th>版本 / 轮次</th>${section==='orders'?'<th>最近归属张数</th>':''}<th>创建时间</th><th></th></tr></thead><tbody>${page.items.map(item=>`<tr><td><strong>${esc(item.underlying ?? labels[section])}</strong>${optionLegIcons(summaryLegs(item))}<div class="mono">${esc(item[idField])}</div></td><td>${section==='inbox'&&!item.execution_target?'尚未绑定 · '+esc(item.environment):target(item.execution_target)}</td><td>${stateBadge(item)}</td><td>${esc(item.plan_version ?? item.resource_version)}${item.round_no?' / '+esc(item.round_no):''}</td>${section==='orders'?`<td>${array(object(item.protection).actual_legs).length?array(object(item.protection).actual_legs).map(value=>esc(object(value).signed_contracts)).join(' / '):'待观察'}</td>`:''}<td>${esc(item.created_at)}</td><td><button data-detail="${esc(item[idField])}" data-path="${path}">查看</button></td></tr>`).join('')}</tbody></table></div>`)+
     `<footer><span>更新于 ${esc(page.as_of)}</span>${page.next_cursor?`<button id="next">下一页</button>`:''}</footer>`;
   if(section==='accounts'||section==='settings'){
@@ -81,7 +81,7 @@ function list(page:Page){contentRevision=page.projection_revision;const path=sec
     bindAccountLimits(controller.signal,esc,error=>notice(error instanceof Error?error.message:'限额操作未完成',true),()=>{dirty=true;});
   }
   document.querySelector('#content')!.setAttribute('aria-busy','false');
-  if(section==='notifications')bindNotifications(page,controller.signal,()=>void load(true),error=>notice(error instanceof Error?error.message:'通知未更新',true),navigate);
+
   if(section==='baskets')bindBasketLibrary(controller.signal);
   if(section==='health')bindPreflight(controller.signal,esc);
   if(section==='performance'){bindPerformanceSort(controller.signal,navigate);bindPerformanceDrill(controller.signal,esc);}
@@ -149,8 +149,10 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
           <details class="technical-details"><summary>轮次与计划信息</summary><dl>${fact('轮次 ID',item.round_id)}${fact('资源版本',item.resource_version)}${fact('冻结计划组数',requestSpec.groups)}${fact('入场截止',object(requestSpec.entry_policy).entry_deadline)}</dl></details>`;
       }
       if(typeof item.basket_id==='string' && item.basket_id)body+=`<p><a class="button" data-nav href="/options/baskets/${encodeURIComponent(item.basket_id)}?intent=archive">原组合归档（只读）${optionLegIcons(requestSpec.legs,{compact:true,focusable:false})} →</a></p>`;
-      body+=protectionObservation(item,esc)+executionPanel(requestSpec.legs);
-      if(section!=='orders')body+=roundActions();
+      const performance=object(item.performance),noTrade=performance.outcome==='NO_TRADE';
+      body+=`<section class="card pad"><h3>${noTrade?'本轮未成交 · 已结束':'本轮成交与损益'}</h3>${noTrade?'<p>成交 0 笔，没有产生持仓或交易损益。</p>':performance.round_id?`<div class="summary-grid"><div><dt>已实现毛收益 USD</dt><strong>${esc(performance.gross_pnl??'尚未平仓')}</strong></div><div><dt>费用 USD</dt><strong>${esc(performance.fees_cash??'待确认')}</strong></div><div><dt>已实现净收益 USD</dt><strong>${esc(performance.net_pnl??'待确认')}</strong></div></div><p>成交 ${esc(performance.fill_count)} 笔 · ${esc(performance.total_traded_contracts)} 张 · 开仓 ${esc(performance.opened_at)} · 平仓 ${esc(performance.closed_at??'尚未平仓')}</p><p>开仓现金流 ${esc(performance.entry_cashflow)} USD · 平仓现金流 ${esc(performance.exit_cashflow)} USD</p>${tradeSummary(performance.trade_legs as Row[],esc)}`:'<p>成交汇总正在更新；可在下方读取逐笔成交。</p>'}${performance.fee_basis==='ALPACA_PAPER_ZERO_FEES'?'<p class="section-note">Alpaca 模拟账户：佣金 0，不模拟监管费；模拟费用不代表实盘费用。</p>':''}</section>`;
+      body+=(item.state==='CLOSED'?'':protectionObservation(item,esc))+executionPanel(requestSpec.legs);
+      if(section!=='orders' && item.state!=='CLOSED')body+=roundActions();
     }
     panel.className=path==='imports'?'panel':'detail-workspace';
     document.querySelector<HTMLElement>('#content')!.hidden=path!=='imports';
@@ -177,8 +179,8 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
       dialog?.addEventListener('cancel',()=>{if(!dialog.open)navigate('/options/baskets');},{signal:detailSignal,once:true});
     }
     if(path==='rounds'){
-      bindExecutionPanel(item,detailSignal,esc,section==='orders');
-      if(section!=='orders')bindRoundActions(item,detailSignal,esc,error=>notice(error instanceof Error?error.message:'操作未完成',true),()=>{dirty=true;});
+      bindExecutionPanel(item,detailSignal,esc,section==='orders' || item.state==='CLOSED');
+      if(section!=='orders' && item.state!=='CLOSED')bindRoundActions(item,detailSignal,esc,error=>notice(error instanceof Error?error.message:'操作未完成',true),()=>{dirty=true;});
     }
     document.querySelector('#close-detail')?.addEventListener('click',()=>{if(section==='baskets'){navigate(new URLSearchParams(location.search).get('intent')==='archive'?'/options/baskets?status=ARCHIVED':'/options/baskets');return;}selected='';detailController.abort();panel.hidden=true;document.querySelector<HTMLElement>('#content')!.hidden=false;const libraryActions=document.querySelector<HTMLElement>('.pagehead .actions');if(libraryActions)libraryActions.hidden=false;document.querySelector('h1')!.textContent=labels[section];document.querySelector('.breadcrumb b')!.textContent=labels[section];document.querySelector('.pagehead p')!.textContent=descriptions[section];});
   }catch(error){if(!detailSignal.aborted){
@@ -191,8 +193,8 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
     notice(message,true);
   }}
 }
-async function load(preserveSelection=false){const previous=preserveSelection?selected:'',previousDate=selectedDate;detailController.abort();controller.abort();controller=new AbortController();const revision=++generation;
-  const match=location.pathname.match(/^\/options\/(inbox|baskets|rounds|orders|calendar|accounts|templates|health|audit|performance|settings|notifications)(?:\/([^/]+))?\/?$/);section=match?.[1] || 'inbox';selected='';contentRevision=undefined;skeleton();bindInboxImport();
+async function load(preserveSelection=false){if(location.pathname.startsWith('/options/notifications'))history.replaceState(null,'','/options/baskets');const previous=preserveSelection?selected:'',previousDate=selectedDate;detailController.abort();controller.abort();controller=new AbortController();const revision=++generation;
+  const match=location.pathname.match(/^\/options\/(inbox|baskets|rounds|orders|calendar|accounts|templates|health|audit|performance|settings)(?:\/([^/]+))?\/?$/);section=match?.[1] || 'inbox';selected='';contentRevision=undefined;skeleton();bindInboxImport();
   try{await restoreSession(controller.signal);}catch(error){if(revision!==generation||controller.signal.aborted)return;
     document.querySelector('#content')!.innerHTML=readFailureMarkup(error,esc);
     document.querySelector('#retry-list-read')?.addEventListener('click',()=>void load(),{signal:controller.signal});return;}
@@ -240,7 +242,6 @@ async function load(preserveSelection=false){const previous=preserveSelection?se
           if(observation)observation.outerHTML=protectionObservation(liveRound,esc);
           return;
         }
-        if(section==='notifications'){void load(true);return;}
         if(section==='baskets' && !selected && !dirty && ['basket.state','import.state','round.state'].includes(String(event.event_type))){
           void load(true);return;
         }

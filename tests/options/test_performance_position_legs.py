@@ -72,6 +72,16 @@ def test_default_query_preserves_projection_only_response_contract():
     assert result['items'][0]['quantities'] == {'short-put': -2}
 
 
+def test_unfilled_rounds_do_not_consume_position_strip_pages():
+    unfilled = record()
+    value = __import__('json').loads(unfilled['payload'])
+    value['opened_at'] = None
+    unfilled.update(payload=canonical_bytes(value).decode(),payload_hash=digest(value))
+    result, _ = page([unfilled, record()], executed_only=True, limit=1)
+    assert len(result['items'])==1 and result['items'][0]['opened_at'] is not None
+    assert result['next_cursor'] is None
+
+
 @pytest.mark.parametrize('realized', [False, True])
 def test_real_page_enriches_open_and_closed_rounds_from_frozen_plan(realized):
     result, repository = page([record(realized=realized)])

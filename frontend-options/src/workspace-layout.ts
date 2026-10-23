@@ -4,23 +4,19 @@ const defaults=(stage='waiting'):PaneState[]=>stage==='analysis'?[
   {id:'workspace-analysis',span:8,height:null,collapsed:false},
   {id:'workspace-plan',span:4,height:null,collapsed:false},
   {id:'workspace-market',span:12,height:null,collapsed:false},
-  {id:'workspace-events',span:12,height:null,collapsed:false},
 ]:stage==='position'?[
   {id:'workspace-position',span:12,height:null,collapsed:false},
   {id:'workspace-market',span:8,height:null,collapsed:false},
   {id:'workspace-protection',span:4,height:null,collapsed:false},
   {id:'workspace-legs',span:12,height:null,collapsed:false},
-  {id:'workspace-events',span:12,height:null,collapsed:false},
 ]:stage==='archive'?[
   {id:'workspace-results',span:8,height:null,collapsed:false},
   {id:'workspace-archive',span:4,height:null,collapsed:false},
   {id:'workspace-market',span:12,height:null,collapsed:false},
-  {id:'workspace-events',span:12,height:null,collapsed:false},
 ]:[
   {id:'workspace-entry',span:8,height:null,collapsed:false},
   {id:'workspace-plan',span:4,height:null,collapsed:false},
   {id:'workspace-market',span:12,height:null,collapsed:false},
-  {id:'workspace-events',span:12,height:null,collapsed:false},
 ];
 
 /** Display preferences only. Moving a pane preserves its DOM, inputs and subscriptions. */

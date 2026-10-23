@@ -51,7 +51,7 @@ export function planActions(item:Row,esc:(value:unknown)=>string){
   if(model.kind==='T05')modelFacts.push(['目标价格',Array.isArray(profit.target_prices)?profit.target_prices.join(' / '):'—'],['IV 移位',profit.iv_shift_decimal],['最低净利润（全部组数）',profit.minimum_profit_cash],['往返费用上界（全部组数）',profit.round_trip_fee_bound_cash],['退出价差上界（全部组数）',profit.exit_spread_bound_cash]);
   const modelTerms=model.kind?'<section><h4>冻结的模型入场条款</h4>'+facts(modelFacts)+'</section>':'';
   const references=rows(row(item.plan_reference_snapshot).legs);
-  const startActions=`<div class="plan-start-actions">${item.plan && item.status==='READY' && !unconfirmed && !item.execution_context_changed?'<button class="primary" id="start-plan">开始本次交易</button>'+(row(confirmed.entry_policy).schedule?'':'<button id="daily-plan">批准每日首轮</button>'):''}${item.plan?'<button id="stop-plan">停止计划交易日新开仓</button>':''}</div>`;
+  const startActions=`<div class="plan-start-actions">${item.plan && item.status==='READY' && !unconfirmed && !item.execution_context_changed && !item.execution_connection_changed?'<button class="primary" id="start-plan">开始本次交易</button>'+(row(confirmed.entry_policy).schedule?'':'<button id="daily-plan">批准每日首轮</button>'):''}${item.plan?'<button id="stop-plan">停止计划交易日新开仓</button>':''}</div>`;
   const policy=row(summary.entry_policy),exit=row(summary.exit_policy),occupancy=row(item.round_occupancy);
   const shortDate=(value:unknown)=>typeof value==='string' && /^\d{4}-\d{2}-\d{2}$/.test(value)?value.slice(5):value??'待设置';
   const used=occupancy.used,reserved=occupancy.reserved,dailyUsed=occupancy.daily_used,dailyReserved=occupancy.daily_reserved;

@@ -75,6 +75,15 @@ async def enrich_order_payloads(
         account = str(record.account or "")
         if adapter:
             groups[adapter, account].append((record, payload))
+    try:
+        from .options_order_performance import enrich_option_orders
+        await enrich_option_orders(repository, records, payloads)
+    except Exception:
+        LOGGER.exception('orders.option_pnl_projection_unavailable')
+    option_payloads = {id(payload) for payload in payloads if payload.get('pnl_ledger_kind')=='OPTIONS'}
+    groups = {key: [(record,payload) for record,payload in items if id(payload) not in option_payloads]
+        for key,items in groups.items()}
+    groups = {key: items for key,items in groups.items() if items}
     if not groups:
         return
     service = PerformanceService(repository)

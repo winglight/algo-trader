@@ -2,6 +2,7 @@ import {request,sessionSubject,subscribeSession} from './api';
 import {optionLegIcons} from './option-leg-icons';
 import {optionLabel} from './contract-labels';
 import {workspaceSpec} from './workspace-model';
+import {tradeSummary} from './trade-summary';
 import './position-strip.css';
 type Row=Record<string,any>;
 type Escape=(value:unknown)=>string;
@@ -28,7 +29,7 @@ export function positionStripCards(items:Row[],esc:Escape){
     const status=!current?'事实待更新':settled?'已平仓':exposed?'持仓中':'待终态对账';
     const fees=current?item.fees_cash:null;
     const feeStatus=fees===null||fees===undefined?'费用未知':item.fees_status==='FINAL'?'已确认':'暂计';
-    return `<section class="position-strip-round"><div class="position-strip-state"><a data-nav href="/options/rounds/${encodeURIComponent(item.round_id)}">第 ${esc(item.round_no)} 轮${optionLegIcons(legs,{compact:true,focusable:false})}</a><span>${status}</span></div><div class="position-strip-cash"><span>已实现 PnL <strong>${esc(known(settled?item.net_pnl:null))}</strong></span><span>手续费 <strong>${esc(known(fees))}</strong><small>${feeStatus}</small></span></div><small>${legs.length} 条期权腿 · 实际合约张数（非计划组数）</small><ul>${(legs.length?legs:Object.keys(quantities).map(leg_id=>({leg_id}))).map((leg:Row)=>`<li><span>${esc(leg.contract?optionLabel(leg.contract):leg.leg_id)}${leg.contract?` <small>${esc(leg.contract.expiry)}</small>`:''}</span><strong>${esc(known(current?quantities[leg.leg_id]:null))}</strong></li>`).join('')}</ul><small>持仓/费用事实：${esc(time(item.source_as_of))}</small>${!current?'<p class="position-strip-warning">投影已过期或来源不可用；数量、PnL 和费用暂不显示。</p>':!settled?'<small>未平仓不推算净收益；实时浮盈见所选组合的实际持仓区。</small>':''}${item.quality_reasons?.length?`<p class="position-strip-warning">${item.quality_reasons.map(esc).join(' / ')}</p>`:''}</section>`;
+    return `<section class="position-strip-round"><div class="position-strip-state"><a data-nav href="/options/rounds/${encodeURIComponent(item.round_id)}">第 ${esc(item.round_no)} 轮${optionLegIcons(legs,{compact:true,focusable:false})}</a><span>${status}</span></div><div class="position-strip-cash"><span>已实现 PnL <strong>${esc(known(settled?item.net_pnl:null))}</strong></span><span>手续费 <strong>${esc(known(fees))}</strong><small>${feeStatus}</small></span></div><small>${legs.length} 条期权腿 · 实际合约张数（非计划组数）</small><ul>${(legs.length?legs:Object.keys(quantities).map(leg_id=>({leg_id}))).map((leg:Row)=>`<li><span>${esc(leg.contract?optionLabel(leg.contract):leg.leg_id)}${leg.contract?` <small>${esc(leg.contract.expiry)}</small>`:''}</span><strong>${esc(known(current?(quantities[leg.leg_id]??quantities[leg.contract?.contract_id]):null))}</strong></li>`).join('')}</ul>${current?tradeSummary(item.trade_legs,esc):''}<small>持仓/费用事实：${esc(time(item.source_as_of))}</small>${!current?'<p class="position-strip-warning">投影已过期或来源不可用；数量、PnL 和费用暂不显示。</p>':!settled?'<small>未平仓不推算净收益；实时浮盈见所选组合的实际持仓区。</small>':''}${item.quality_reasons?.length?`<p class="position-strip-warning">${item.quality_reasons.map(esc).join(' / ')}</p>`:''}</section>`;
   }).join('')}</article>`).join('');
 }
 
@@ -45,7 +46,7 @@ export function bindPositionStrip(panel:HTMLElement,item:Row,signal:AbortSignal,
   }
   scope.textContent=`${target.environment==='LIVE'?'实盘':'模拟'} · ${target.broker} · 当前组合相同执行账户的所有组合，包含已归档组合。金额沿用成交账本币种。`;
   const subject=sessionSubject();let rows:Row[]=[],cursor:string|null=null,reading:AbortController|undefined,revision=0;
-  const base=new URLSearchParams({view:'rounds',environment:target.environment,broker:target.broker,account_id:target.account_id,limit:'50',include_position_legs:'true'});
+  const base=new URLSearchParams({view:'rounds',environment:target.environment,broker:target.broker,account_id:target.account_id,limit:'50',include_position_legs:'true',executed_only:'true'});
   async function load(append=false){
     if(signal.aborted||document.hidden)return;
     reading?.abort();const active=reading=new AbortController(),version=++revision;
