@@ -28,6 +28,8 @@ import {listFilters,bindListFilters} from './list-filters';
 import {accountPage} from './account-page';
 import {installedTemplates,bindInstalledTemplates} from './installed-templates';
 import './style.css';
+import {bindSidebar} from './sidebar';
+import './sidebar.css';
 import {cloudSelectionCards} from './cloud-catalog';
 import {basketLibrary,bindBasketLibrary} from './basket-library';
 import {importStages,receivedCards,importReview,bindImportCharts,loadCloudReference,importStateLabel} from './import-review';
@@ -56,12 +58,13 @@ function notice(message:string,error=false){const node=document.querySelector<HT
 const descriptions:Record<string,string>={inbox:'接收 Studio 方案，逐腿复核后接受为本地交易草案。',baskets:'日期与时段决定可交易范围；启动方式属于每个组合，不是全局开关。',rounds:'查看实际持仓、有效保护和本轮执行状态。',orders:'按轮次查询真实委托、成交、费用和实际归属持仓。',calendar:'查看计划入场与退出时刻、合约到期日期，按需核对券商边界。',accounts:'查看当前执行身份、账户权限、行情源与结构能力。',templates:'核对本地固定规则版本、定义和当前计划引用。',health:'查看本地进程、持久队列和轮次状态，定位待处理事实。',audit:'查询已保存的操作事件，按需查看对应对象与命令记录。',performance:'按实际成交和费用统计，区分交易环境与模板版本。',settings:'管理研究上传同意，查看当前配对的确认与批次状态。',notifications:'开市前提醒不会自动替你确认、开始或更改计划。'};
 const icons:Record<string,string>={inbox:'↧',baskets:'▣',rounds:'≋',orders:'≡',calendar:'▦',accounts:'⇆',templates:'◇',health:'◌',audit:'≣',performance:'▥',settings:'⇡',notifications:'♧'};
 function navigation(){
-  const groups:[string,string[]][]=[['第二阶段 · 本地独立执行',['inbox','baskets','performance','notifications','settings','templates']],['服务查询与运行',['rounds','accounts','orders','calendar','health','audit']]];
-  return groups.map(([title,keys],index)=>`<div class="navgroup">${title}</div>${keys.map(key=>`<a href="/options/${key}" aria-label="${labels[key]}" title="${labels[key]}" data-nav class="${key===section?'active':''}"><span class="navicon" aria-hidden="true">${icons[key]}</span><span class="navlabel">${labels[key]}</span></a>`).join('')}${index===0?'<div class="navgroup">独立工作区</div><div class="sidelist" data-workspace-navigation aria-label="独立工作区">正在读取组合目录…</div>':''}`).join('');
+  const groups:[string,string[]][]=[['',['inbox','baskets','performance','notifications','settings','templates']],['服务查询与运行',['rounds','accounts','orders','calendar','health','audit']]];
+  return groups.map(([title,keys],index)=>`${title?`<div class="navgroup">${title}</div>`:''}${keys.map(key=>`<a href="/options/${key}" aria-label="${labels[key]}" title="${labels[key]}" data-nav class="${key===section?'active':''}"><span class="navicon" aria-hidden="true">${icons[key]}</span><span class="navlabel">${labels[key]}</span></a>`).join('')}${index===0?'<div class="navgroup">独立工作区</div><div class="sidelist" data-workspace-navigation aria-label="独立工作区">正在读取组合目录…</div>':''}`).join('');
 }
 function skeleton(){
   // Keep the navigation's scroll/focus owners mounted; only the right pane changes.
-  if(!root.querySelector('.layout'))root.innerHTML=`<div class="layout"><aside class="sidebar"><a class="brand" href="/">ATI <span>LOCAL<br>EXECUTION DESK</span></a><nav aria-label="本地期权导航">${navigation()}</nav><div class="sidebarfoot"><span class="badge">LOCAL</span><p>交易状态来自本地服务。关闭页面后，已有保护继续运行。</p><a href="/">返回主界面 ↗</a></div></aside><div class="shell"></div></div>${workspaceGuide()}`;
+  if(!root.querySelector('.layout'))root.innerHTML=`<div class="layout"><aside class="sidebar" id="options-sidebar"><button type="button" class="sidebar-toggle" data-sidebar-toggle aria-controls="options-sidebar" aria-expanded="true" aria-label="收起菜单侧栏">‹</button><a class="brand" href="/">ATI <span>LOCAL<br>EXECUTION DESK</span></a><nav aria-label="本地期权导航">${navigation()}</nav><div class="sidebarfoot"><span class="badge">LOCAL</span><p>交易状态来自本地服务。关闭页面后，已有保护继续运行。</p><a href="/">返回主界面 ↗</a></div></aside><div class="shell"></div></div>${workspaceGuide()}`;
+  bindSidebar(root);
   root.querySelectorAll<HTMLAnchorElement>('.sidebar nav > a[data-nav], .sidebar a.sideworkspace').forEach(link=>{
     const active=link.classList.contains('sideworkspace')
       ?link.pathname===location.pathname.replace(/\/$/,'')
