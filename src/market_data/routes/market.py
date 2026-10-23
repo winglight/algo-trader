@@ -1405,6 +1405,7 @@ async def _kline_ib_fallback(
     aggregated_items = _aggregate_fallback_records(
         fallback_items,
         interval_seconds=interval_seconds,
+        source_timeframe=timeframe,
         start=start_point,
         end=end_point,
         symbol=symbol,
@@ -1539,8 +1540,27 @@ def _aggregate_fallback_records(
     start: datetime,
     end: datetime,
     symbol: str,
+    source_timeframe: str | None = None,
 ) -> list[dict[str, Any]]:
     interval = timedelta(seconds=max(interval_seconds, 1))
+    # Native daily/calendar bars already carry the broker's session clock.
+    # Epoch flooring moves NY midnight (04:00/05:00 UTC) to 00:00 UTC,
+    # giving the REST/ACK snapshot a different identity from history/live bars.
+    if (
+        interval_seconds >= 86400
+        and source_timeframe
+        and _resolve_bar_interval(source_timeframe) == interval
+    ):
+        return [
+            {
+                **record,
+                "symbol": symbol,
+                "timestamp": _parse_record_timestamp(record).isoformat(),
+                "duration_seconds": float(interval_seconds),
+            }
+            for record in _merge_bar_records(records)
+            if _record_in_window(record, start, end)
+        ]
     aggregated = aggregate_records(
         records,
         symbol=symbol,
@@ -1927,6 +1947,7 @@ async def get_kline(
     items = _aggregate_fallback_records(
         source_items,
         interval_seconds=interval_seconds,
+        source_timeframe=timeframe_value,
         start=start_point,
         end=end_point,
         symbol=symbol,
