@@ -88,7 +88,7 @@ function list(page:Page){contentRevision=page.projection_revision;const path=sec
 
   if(section==='baskets')bindBasketLibrary(controller.signal);
   if(section==='health')bindPreflight(controller.signal,esc);
-  if(section==='analysis')bindFunnel(page,controller.signal,load,notice,navigate);
+  if(section==='analysis')bindFunnel(page,controller.signal,refreshFunnel,notice,navigate);
   if(section==='performance'){bindPerformanceFilters(controller.signal,navigate);bindPerformanceSort(controller.signal,navigate);bindPerformanceDrill(controller.signal,esc);}
   if(section==='templates')bindInstalledTemplates(controller.signal,esc,error=>notice(error instanceof Error?error.message:'定义读取失败',true),load);
   if(section==='settings')bindSettings(page,controller.signal,esc,load,error=>notice(error instanceof Error?error.message:'设置未保存',true),()=>{dirty=true;});
@@ -257,6 +257,13 @@ async function load(preserveSelection=false){if(location.pathname.startsWith('/o
         }
         notice(dirty?'交易状态已更新，已保留当前输入。':'交易状态已更新，请刷新查看。');}});
   }catch(error){if(revision!==generation || controller.signal.aborted)return;if(section==='settings'&&error instanceof ApiError&&['EXCHANGE_UNCONFIGURED','RESEARCH_OWNER_REQUIRED'].includes(error.code)){document.querySelector('#content')!.innerHTML=accountLimitsPanel()+settingsUnavailable(error,esc);bindAccountLimits(controller.signal,esc,error=>notice(error instanceof Error?error.message:'限额操作未完成',true),()=>{dirty=true;});return;}document.querySelector('#content')!.innerHTML=readFailureMarkup(error,esc);document.querySelector('#retry-list-read')?.addEventListener('click',()=>void load(true),{signal:controller.signal});if(error instanceof ApiError)notice(error.code,true);}
+}
+async function refreshFunnel(message?:string){
+  // load replaces the old controller. The resulting generation, not that aborted
+  // controller or the URL alone, owns any success notice after the reload.
+  const pending=load(),revision=generation;
+  await pending;
+  if(message && revision===generation && !controller.signal.aborted)notice(message);
 }
 function navigate(path:string){history.pushState(null,'',path);void load();}
 document.addEventListener('click',event=>{const element=(event.target as Element).closest<HTMLElement>('a[data-nav],button');if(!element)return;
