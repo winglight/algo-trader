@@ -1,0 +1,25 @@
+const assert=require('node:assert/strict'),path=require('node:path');
+const modules=process.env.ATI_NODE_MODULES||'/app/node_modules';
+const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modules,'esbuild'));
+(async()=>{
+ const dom=new JSDOM('<main></main>',{url:'http://localhost/options/performance?environment=PAPER&cursor=old',pretendToBeVisual:true});
+ Object.assign(global,{window:dom.window,document:dom.window.document,location:dom.window.location,AbortController:dom.window.AbortController});
+ await esbuild.build({entryPoints:[path.resolve(__dirname,'../src/performance-page.ts')],bundle:true,platform:'node',format:'cjs',outfile:'/tmp/options-performance-filters.cjs'});
+ const {performancePage,bindPerformanceFilters}=require('/tmp/options-performance-filters.cjs');
+ const esc=value=>String(value??'—');
+ document.querySelector('main').innerHTML=performancePage({summary:{},view:'rounds',environment:'PAPER',filters:{},items:[{round_id:'test',net_pnl:'-12.34567',fees_cash:'0.12345',entry_cashflow:'-10',exit_cashflow:'8',execution_target:{account_id:'should-not-render'}}]},esc);
+ assert.doesNotMatch(document.querySelector('main').textContent,/should-not-render|账户 \/ 环境/);
+ assert.match(document.querySelector('tbody').textContent,/-12.346/);assert.match(document.querySelector('tbody').textContent,/0.123/);
+ assert.equal([...document.querySelectorAll('#filters button')].some(x=>x.textContent==='查询'),false);
+ let routes=[];const abort=new AbortController();bindPerformanceFilters(abort.signal,route=>routes.push(route));
+ const date=document.querySelector('[name="from_date"]');date.value='2026-10-01';date.dispatchEvent(new window.Event('change',{bubbles:true}));
+ assert.equal(routes.length,1);let query=new URL('http://localhost'+routes[0]).searchParams;
+ assert.equal(query.get('from_date'),'2026-10-01');assert.equal(query.get('cursor'),null);assert.equal(query.get('executed_only'),'true');assert.equal(query.get('environment'),'PAPER');
+ const symbol=document.querySelector('[name="underlying"]');symbol.value='QQQ';symbol.dispatchEvent(new window.Event('change',{bubbles:true}));assert.equal(routes.length,2);assert.equal(new URL('http://localhost'+routes[1]).searchParams.get('underlying'),'QQQ');
+ const group=document.querySelector('[data-performance-group="baskets"]');group.click();assert.equal(routes.length,3);assert.equal(new URL('http://localhost'+routes[2]).searchParams.get('view'),'baskets');
+ const filterNames=[...document.querySelectorAll('#filters [name]')].map(x=>x.name);
+ assert.deepEqual(filterNames,['from_date','to_date','strategy_template_id','template_id','underlying']);
+ assert.match(document.querySelector('#filters').textContent,/策略模板/);assert.match(document.querySelector('#filters').textContent,/交易算法/);
+ abort.abort();symbol.dispatchEvent(new window.Event('change',{bubbles:true}));assert.equal(routes.length,3);
+ dom.window.close();console.log('PASS date/symbol changes navigate immediately, reset cursor, retain environment, executed-only; removed account column; no query button; abort cleanup.');
+})().catch(error=>{console.error(error);process.exitCode=1;});
