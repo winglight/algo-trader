@@ -147,11 +147,19 @@ class HostedAlgorithmAdvisor:
 
 
 async def run_local_ai(base,module,prompt,request_id):
-        try:
-            async with httpx.AsyncClient(base_url=base,timeout=120,trust_env=False) as client:
-                response=await client.post('/spec/llm/provider/run',json=dict(module=module,variables={'_renderedPrompt':prompt},request_id=request_id))
-                response.raise_for_status();result=response.json()
-            require(result.get('ok') and isinstance(result.get('json'),dict),'AI_PROVIDER_UNAVAILABLE','The configured AI provider did not return valid structured advice.')
-            return result['json']
-        except (httpx.HTTPError,ValueError):
-            raise OptionDomainError('AI_PROVIDER_UNAVAILABLE','Local AI request failed; no algorithm was selected and no trade was started.',status=503) from None
+    try:
+        async with httpx.AsyncClient(base_url=base,timeout=120,trust_env=False) as client:
+            response=await client.post('/spec/llm/provider/run',json=dict(module=module,variables={'_renderedPrompt':prompt},request_id=request_id))
+            response.raise_for_status();result=response.json()
+    except (httpx.HTTPError,ValueError):
+        raise OptionDomainError('AI_PROVIDER_UNAVAILABLE','本地 AI 请求未完成，未改变算法或发起交易。',status=503) from None
+    # Domain errors inherit ValueError: keep them outside the transport catch,
+    # so a provider refusal is not misreported as a failed network request.
+    if not result.get('ok'):
+        error=str(result.get('error') or '').lower()
+        message=('本地 AI 未启用或尚未配置。' if 'disabled' in error or 'not configured' in error else
+            '本地 AI 没有返回正文，尚未生成建议。' if 'no content' in error else
+            '已配置的本地 AI 未能完成生成，程序复盘仍可使用。')
+        raise OptionDomainError('AI_GENERATION_FAILED',message,status=503)
+    require(isinstance(result.get('json'),dict),'AI_OUTPUT_INVALID','AI 没有返回可解析的结构化建议；未采用任何算法或修改交易。')
+    return result['json']
