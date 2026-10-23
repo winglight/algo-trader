@@ -1047,3 +1047,42 @@ and removed before the corrected instance was created.
 The service stays running with new entries disabled. Studio pairing and model
 references remain unconfigured; whole-stack and native Paper certification remain
 pending. No broker call, order or model-reference substitution was made.
+
+
+### Stage-based workspace and chart price revisions (2026-10-23)
+
+The basket detail uses preparation, trading and records views. The existing
+preferences, AI/template/research, review and confirmation contracts remain in
+the unified plan dialog. Saving a draft does not confirm it. While a round is
+active, save/adopt can revise only the next plan version; the round retains its
+frozen plan and confirmation remains blocked until it completes. The execution
+details dialog retains close, cancel, carry, emergency takeover and receipts.
+
+The market view subscribes on mount to the underlying and every fixed leg;
+chart visibility only controls history loading. Hiding the browser or leaving
+the detail cancels its lease. Transport/lease failures reconnect with backoff;
+non-retryable errors retain an explicit retry action. Frames retain timestamps,
+stale/error state and provider-backed display-only market-session evidence.
+Nested combination windows isolate DOM events, quotes and price targets.
+
+Chart edits distinguish unsaved per-leg plan references, active order limits and
+current holding protection. Net plan references remain derived from leg inputs.
+Dragging an active order or protection line opens a review dialog and does not
+send a command until explicitly submitted. Optional `leg_prices` on `reprice`
+are validated against the exact frozen signed ratios; execution remains a group
+order. Receipts retain the round, target group and CAS versions through refresh,
+cancellation, replacement and reconciliation; acceptance is not a fill.
+
+POST `/options-api/v1/rounds/{round_id}/revise-prices` uses the existing durable
+control receipt flow and the shared SDK `ProtectionTighten.price_revision`
+flag. It permits price changes only for reconciled ARMED holdings, retaining the
+confirmed algorithm and original risk floor. Trailing checkpoints cannot move
+backwards. Exit-price changes invalidate a prior overnight review/approval.
+The original monotone `tighten` operation remains available. Local Options and
+Risk must run the updated shared SDK together; this source change does not
+restart services or assert deployed SDK parity.
+
+The holdings strip requests `open_positions_only` before pagination, excludes
+fully closed rows, preserves unknown/residual/reconciling ownership, and folds
+market-closed rows only when provider calendar evidence establishes closure.
+Legs, fills, fees and historical attribution remain in details and records.

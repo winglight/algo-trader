@@ -25,8 +25,9 @@ export function performancePage(value:Row,esc:(value:unknown)=>string){
   return '/options/performance?'+search;
  };
  const names=(item:Row)=>view==='baskets'?item.basket_name||'未知交易组合':item.strategy_template_name||'未知策略模板';
- const items=rows(value.items);
- return `${performanceNavigation('performance')}<form id="filters" class="filters performance-filters"><label>起始纽约平仓日<input name="from_date" type="date" value="${esc(filters.from_date??'')}"></label><label>结束日（含当日）<input name="to_date" type="date" value="${esc(filters.to_date??'')}"></label>${choice('strategy_template_id','策略模板',rows(value.strategy_templates))}${choice('template_id','交易算法',rows(value.trading_algorithms))}${choice('underlying','标的',[{id:'SPY',name:'SPY'},{id:'QQQ',name:'QQQ'}])}<button id="performance-export" type="button">导出当前明细 CSV</button></form>
+ const items=rows(value.items),allBaskets=new URLSearchParams(location.search);allBaskets.delete('basket_id');allBaskets.delete('cursor');allBaskets.set('view','baskets');
+ const scope=filters.basket_id?`<p class="notice" data-performance-scope>当前组合：${esc(items[0]?.basket_name||filters.basket_id)} · <a data-nav href="/options/baskets/${encodeURIComponent(String(filters.basket_id))}">返回组合</a> · <a data-nav href="/options/performance?${esc(allBaskets)}">查看全部组合</a></p>`:'';
+ return `${performanceNavigation('performance')}${scope}<form id="filters" class="filters performance-filters"><label>起始纽约平仓日<input name="from_date" type="date" value="${esc(filters.from_date??'')}"></label><label>结束日（含当日）<input name="to_date" type="date" value="${esc(filters.to_date??'')}"></label>${choice('strategy_template_id','策略模板',rows(value.strategy_templates))}${choice('template_id','交易算法',rows(value.trading_algorithms))}${choice('underlying','标的',[{id:'SPY',name:'SPY'},{id:'QQQ',name:'QQQ'}])}<button id="performance-export" type="button">导出当前明细 CSV</button></form>
   <div class="performance-grouping" role="group" aria-label="绩效分组"><span>分组</span><button type="button" data-performance-group="structures" aria-pressed="${view==='structures'}">策略模板</button><button type="button" data-performance-group="baskets" aria-pressed="${view==='baskets'}">交易组合</button></div>
   <div class="summary-grid performance-summary">${metric('已完成轮次',numeric(m.closed_rounds),'实际成交、平仓及归属核对完成')}${metric('区间净收益',money(m.net_pnl),Number(m.provisional_rounds)>0?'含暂计费用，金额可能随最终费用修订':'期权、交割和股票退出现金流减费用')}${metric('实际费用',money(m.fees_cash),'缺少费用时保持未知')}${metric('盈利轮次',wins(m),`按最终费用统计：${numeric(m.known_net_rounds)} 轮；完成共 ${numeric(m.closed_rounds)} 轮`)}</div>
   ${m.summary_complete===false?`<p class="notice error" role="status">${numeric(m.pending_closed_rounds)} 个已关闭轮次尚无当前绩效投影。区间净收益、费用与胜负统计保持未知，不以部分结果冒充完整合计。</p>`:''}
@@ -76,8 +77,8 @@ export function bindPerformanceFilters(signal:AbortSignal,navigate:(path:string)
  const apply=()=>{
   if(signal.aborted||!form.reportValidity())return;
   const query=new URLSearchParams(location.search);query.delete('cursor');
-  for(const name of ['account_id','broker','basket_id','plan_id','plan_version','status','template_version'])query.delete(name);
-  if(!['structures','baskets'].includes(query.get('view')||''))query.set('view','structures');
+  for(const name of ['account_id','broker','plan_id','plan_version','status','template_version'])query.delete(name);
+  if(!['structures','baskets'].includes(query.get('view')||'')&&!(query.get('view')==='rounds'&&query.get('basket_id')))query.set('view','structures');
   for(const field of form.querySelectorAll<HTMLInputElement|HTMLSelectElement>('[name]')){
    if(field.value)query.set(field.name,field.value);else query.delete(field.name);
   }
@@ -86,7 +87,7 @@ export function bindPerformanceFilters(signal:AbortSignal,navigate:(path:string)
   if(route!==location.pathname+location.search)navigate(route);
  };
  document.querySelectorAll<HTMLButtonElement>('[data-performance-group]').forEach(button=>button.addEventListener('click',()=>{
-  const query=new URLSearchParams(location.search);query.delete('cursor');query.delete('basket_id');query.set('view',button.dataset.performanceGroup!);query.set('executed_only','true');
+  const query=new URLSearchParams(location.search);query.delete('cursor');query.set('view',button.dataset.performanceGroup!);query.set('executed_only','true');
   if(query.get('view')!==rowView())navigate('/options/performance?'+query);
  },{signal}));
  const rowView=()=>new URLSearchParams(location.search).get('view')||'structures';

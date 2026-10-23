@@ -822,6 +822,11 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     async def tighten_round(round_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
         return await service.control(round_id, await body(request, TightenRound), user.username, key, "TIGHTEN")
 
+    @app.post("/options-api/v1/rounds/{round_id}/revise-prices", status_code=202)
+    async def revise_round_prices(round_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        from .controls import RevisePricesRound
+        return await service.control(round_id, await body(request, RevisePricesRound), user.username, key, "REVISE_PRICES")
+
     @app.post("/options-api/v1/rounds/{round_id}/reprice", status_code=202)
     async def reprice_round(round_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
         return await service.control(round_id, await body(request, RepriceRound), user.username, key, "REPRICE")

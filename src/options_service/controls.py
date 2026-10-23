@@ -38,12 +38,43 @@ class TightenRound(RoundControl):
         return decimal_string(decimal_value(value))
 
 
+class RevisePricesRound(TightenRound):
+    exit_policy: OptionExitPolicy
+    price_revision: bool = True
+
+    @field_validator("price_revision")
+    @classmethod
+    def explicit_price_revision(cls, value):
+        require(value is True, "PRICE_REVISION_CONFIRMATION_REQUIRED", "Explicit price revision confirmation is required.")
+        return value
+
+
 class CarryRound(RoundControl):
     expected_protection_version: int = Field(ge=1)
     review_hash: Hash
 
 
+class RepriceLeg(EvidenceModel):
+    leg_id: Identifier
+    price: str
+
+    @field_validator("price")
+    @classmethod
+    def positive_price(cls, value):
+        amount = decimal_value(value)
+        require(amount > 0, "LEG_PRICE_INVALID", "Each option leg price must be positive.")
+        return decimal_string(amount)
+
+
 class RepriceRound(RoundControl):
+    leg_prices: list[RepriceLeg] | None = None
+
+    @model_serializer(mode="wrap")
+    def preserve_wire(self, handler):
+        result = handler(self)
+        if self.leg_prices is None: result.pop("leg_prices", None)
+        return result
+
     group_id: Identifier
     expected_group_version: int = Field(ge=1)
     new_signed_limit: str
@@ -53,6 +84,21 @@ class RepriceRound(RoundControl):
     @classmethod
     def exact_price(cls, value):
         return decimal_string(decimal_value(value))
+
+
+def validate_reprice_legs(spec, request):
+    """Optional UI detail is audited and must exactly produce the order limit."""
+    if request.leg_prices is None:
+        return
+    from decimal import localcontext
+    values = {leg.leg_id: decimal_value(leg.price) for leg in request.leg_prices}
+    require(len(values) == len(request.leg_prices) and set(values) == {leg.leg_id for leg in spec.legs},
+            "REPRICE_LEGS_CHANGED", "Every fixed leg must appear exactly once in the price review.")
+    with localcontext() as precision:
+        precision.prec = 160
+        net = sum((values[leg.leg_id] * leg.ratio for leg in spec.legs), decimal_value("0"))
+    require(net == decimal_value(request.new_signed_limit), "REPRICE_NET_MISMATCH",
+            "The signed limit must equal the exact fixed-ratio leg sum.")
 
 
 class EmergencyRound(RoundControl):

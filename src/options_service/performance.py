@@ -27,6 +27,7 @@ from .repository import checked, row, wire
 
 class PerformanceQuery(ListOptions):
     include_position_legs: bool = False
+    open_positions_only: bool = False
     executed_only: bool = False
     environment: Literal['PAPER', 'LIVE'] = 'PAPER'
     view: Literal['templates', 'rounds', 'days', 'structures', 'baskets'] = 'templates'
@@ -400,6 +401,16 @@ async def performance_page(repository, subject, query, *, export=False):
                 # Retain its pending coverage without presenting an old date as
                 # an actual row inside a different requested close-date range.
                 continue
+        # Filter only proven terminal flat positions, before pagination. A CLOSED
+        # lifecycle, stale projection or absent quantities must retain its risk row.
+        amounts = value.get('quantities') or {}
+        proven_closed = (query.open_positions_only and fresh and not record['last_error'] and value.get('realized') is True
+            and value.get('reconciliation_complete') is not False and bool(amounts)
+            and all(amount is not None and D(str(amount)) == 0 for amount in amounts.values())
+            and all(amounts.get(leg['leg_id'], amounts.get(leg['contract']['contract_id'])) is not None
+                for leg in value.get('position_legs', [])))
+        if query.open_positions_only and proven_closed:
+            continue
         if not executed_only or value.get('opened_at'):
             items.append(value)
     checkpoint = digest(versions)

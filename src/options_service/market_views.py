@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import Field, model_validator
 from algo_trader_broker_sdk import dataclass_to_payload
-from algo_trader_broker_sdk.errors import BrokerError
+from algo_trader_broker_sdk.errors import BrokerError, is_transport_failure
 from algo_trader_broker_sdk.options import OptionHistoryRequest, QuoteSubscription
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Identifier
 from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, digest, strict_json_loads, utc_datetime, utc_string
@@ -17,12 +17,16 @@ from ati_shared_sdk.common.options.economics import quote_value
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.market_reads import market_scope
 from ati_shared_sdk.common.options.models import EconomicLeg, ExecutionTarget, OptionExecutionSpec, Quote
+from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarQuery
+from ati_shared_sdk.common.options.plan_streams import subscription_transport_failed
 from ati_shared_sdk.common.options.underlying_market import UnderlyingHistoryQuery, UnderlyingSubscription
 from .workspace_views import load_workspace, workspace_view
 
 
 LOGGER = logging.getLogger(__name__)
 MARKET_CLEANUP_TIMEOUT_SECONDS = 3
+MARKET_RETRY_BASE_SECONDS = 1
+MARKET_RETRY_MAX_SECONDS = 8
 
 
 async def _close_market_resource(name, pending, source):
@@ -54,6 +58,97 @@ async def _close_market_resources(resources):
         async with anyio.create_task_group() as group:
             for name, pending, source in resources:
                 group.start_soon(_close_market_resource, name, pending, source)
+
+
+async def _underlying_quote_events(service, market, spec, owner_id, *, follow):
+    """Recover only a disconnected source, retaining the option subscription.
+
+    Permission, identity and protocol failures remain explicit terminal states.
+    Reconnection is driven by a failed lease/transport, never by an idle quote.
+    """
+    source, failures = None, 0
+    try:
+        while True:
+            try:
+                if failures:
+                    await service.guard.guard(spec.execution_target)
+                source = await market.stream_underlying_quotes(UnderlyingSubscription(
+                    context=spec.execution_target, underlying=spec.legs[0].contract.underlying,
+                    owner_id=owner_id), pubsub=service.market_pubsub)
+                while True:
+                    quote = await anext(source)
+                    failures = 0
+                    yield quote, None
+            except Exception as exc:
+                retryable = (isinstance(exc, StopAsyncIteration) or subscription_transport_failed(exc) or is_transport_failure(exc)
+                    or getattr(exc, 'code', None) == 'UNDERLYING_LEASE_LOST')
+                if not retryable and not isinstance(exc, (OptionDomainError, BrokerError)):
+                    raise
+                await _close_market_resource('underlying_quotes', None, source)
+                source = None
+                yield None, dict(code=getattr(exc, 'code', 'UNDERLYING_STREAM_ENDED'),
+                    message=getattr(exc, 'message', str(exc)) or 'Underlying quote stream ended.', retryable=retryable and follow)
+                if not follow or not retryable:
+                    return
+                await asyncio.sleep(min(MARKET_RETRY_MAX_SECONDS, MARKET_RETRY_BASE_SECONDS * 2 ** min(failures, 3)))
+                failures += 1
+    finally:
+        await _close_market_resource('underlying_quotes', None, source)
+
+
+async def _workspace_calendar(service, market, spec):
+    """One bounded, scoped provider read; never infer sessions from weekday/time."""
+    try:
+        async with asyncio.timeout(5):
+            bindings = spec.bindings
+            if not isinstance(spec, OptionExecutionSpec):
+                from .analysis_context import execution_bindings
+                bindings, _ = await execution_bindings(service, spec.legs, spec.execution_target)
+            query = OptionMarketCalendarQuery(context=spec.execution_target, legs=spec.legs,
+                bindings=bindings, trade_date=datetime.now(ZoneInfo('America/New_York')).date().isoformat())
+            await service.guard.guard(spec.execution_target)
+            evidence = await market.calendar(query)
+            await service.guard.guard(spec.execution_target)
+            require(evidence.query == query, 'CALENDAR_SCOPE_CHANGED', 'Calendar returned another workspace scope.')
+            return evidence.model_dump(mode='json')
+    except Exception as exc:
+        LOGGER.warning('Workspace calendar unavailable', extra={'error_type': type(exc).__name__})
+        return dict(error=getattr(exc, 'code', 'CALENDAR_TIMEOUT' if isinstance(exc, TimeoutError) else 'CALENDAR_UNAVAILABLE'))
+
+
+def workspace_market_session(evidence, spec, now):
+    unknown = dict(status='UNKNOWN', is_open=None, as_of=utc_string(now), display_only=True)
+    if not evidence or evidence.get('error'):
+        return dict(unknown, reason=evidence.get('error') if evidence else 'CALENDAR_WAITING')
+    calendar = evidence['calendar']
+    if (calendar['trade_date'] != now.astimezone(ZoneInfo('America/New_York')).date().isoformat()
+            or now < utc_datetime(calendar['observed_at'])
+            or any(not utc_datetime(source['valid_from']) <= now < utc_datetime(source['valid_until']) for source in calendar['sources'])):
+        return dict(unknown, reason='CALENDAR_EXPIRED')
+    sessions = calendar['sessions']
+    if {row['canonical_id'] for row in sessions} != {leg.contract.contract_id for leg in spec.legs}:
+        return dict(unknown, reason='CALENDAR_SCOPE_CHANGED')
+    rows = []
+    for row in sessions:
+        if row['is_trading_day'] is False:
+            state = 'CLOSED'
+        elif row['reason_codes'] or not row['session_open_at'] or not row['session_close_at']:
+            return dict(unknown, reason='CALENDAR_SESSION_UNKNOWN')
+        else:
+            state = 'PREOPEN' if now < utc_datetime(row['session_open_at']) else 'OPEN' if now < utc_datetime(row['session_close_at']) else 'CLOSED'
+        rows.append(dict(contract_id=row['canonical_id'], status=state, is_open=state == 'OPEN',
+            session_open_at=row['session_open_at'], session_close_at=row['session_close_at']))
+    states = {row['status'] for row in rows}
+    fresh = now < utc_datetime(evidence['expires_at'])
+    # Closing boundaries are retained calendar facts, like auto-archive's
+    # session_closed. An expired capability TTL must not reopen a closed row.
+    # Current/open session eligibility still requires unexpired evidence.
+    if not fresh and states != {'CLOSED'}:
+        return dict(unknown, reason='CALENDAR_EXPIRED')
+    return dict(status=next(iter(states)) if len(states) == 1 else 'PARTIAL_SESSION',
+        is_open=all(row['is_open'] for row in rows), as_of=utc_string(now),
+        source_observed_at=calendar['observed_at'], expires_at=evidence['expires_at'],
+        evidence_current=fresh, trade_date=calendar['trade_date'], sessions=rows, display_only=True)
 
 
 class AnalysisBinding(EvidenceModel):
@@ -212,6 +307,7 @@ def quote_frame(spec, feed, latest, now):
 async def quote_events(service, basket_id, subject, plan_id, spec, market, expires_at, *, follow=True, draft_version=None):
     source, pending, underlying_source, underlying_pending = None, None, None, None
     changes, change_pending = None, None
+    calendar_pending, calendar = None, None
     try:
         require(service.market_pubsub is not None, "OPTION_STREAM_UNAVAILABLE", "Quote subscriptions require Local Redis transport.")
         signals = getattr(getattr(service.repository, 'events', None), 'signals', None)
@@ -227,12 +323,10 @@ async def quote_events(service, basket_id, subject, plan_id, spec, market, expir
             max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms,
             owner_id="workspace_" + digest([subject, basket_id, plan_id, str(uuid4())]), lease_seconds=15), pubsub=service.market_pubsub)
         underlying, underlying_error = None, None
-        try:
-            underlying_source = await market.stream_underlying_quotes(UnderlyingSubscription(context=spec.execution_target,
-                underlying=spec.legs[0].contract.underlying,
-                owner_id="underlying_" + digest([subject, basket_id, plan_id, str(uuid4())])), pubsub=service.market_pubsub)
-        except (OptionDomainError, BrokerError) as exc:
-            underlying_error = exc.code
+        underlying_source = _underlying_quote_events(service, market, spec,
+            "underlying_" + digest([subject, basket_id, plan_id, str(uuid4())]), follow=follow)
+        if callable(getattr(market, 'calendar', None)):
+            calendar_pending = asyncio.create_task(_workspace_calendar(service, market, spec))
         latest, sequence = {}, 0
         workspace_source, workspace_error = None, None
         async def refresh_workspace():
@@ -259,14 +353,24 @@ async def quote_events(service, basket_id, subject, plan_id, spec, market, expir
             tasks = {pending} | ({underlying_pending} if underlying_pending is not None else set())
             if change_pending is not None:
                 tasks.add(change_pending)
+            if calendar_pending is not None:
+                tasks.add(calendar_pending)
             now = datetime.now(timezone.utc)
             wake_at = quote_expiry_deadline(latest.values(), underlying, now,
                 max_age_ms=spec.entry_policy.max_quote_age_ms, deadline=deadline)
+            if calendar and not calendar.get('error'):
+                boundaries = [calendar['expires_at'], *(row[key] for row in calendar['calendar']['sessions']
+                    for key in ('session_open_at', 'session_close_at') if row.get(key))]
+                wake_at = min([wake_at, *(utc_datetime(value) for value in boundaries if utc_datetime(value) > now)])
             done, _ = await asyncio.wait(tasks, timeout=max(0, (wake_at-now).total_seconds()),
                                          return_when=asyncio.FIRST_COMPLETED)
             if datetime.now(timezone.utc) >= deadline:
                 return
             workspace_changed = False
+            calendar_changed = calendar_pending is not None and calendar_pending in done
+            if calendar_changed:
+                calendar = calendar_pending.result()
+                calendar_pending = None
             if change_pending is not None and change_pending in done:
                 hints = change_pending.result()
                 change_pending = None
@@ -274,7 +378,7 @@ async def quote_events(service, basket_id, subject, plan_id, spec, market, expir
                                         for topic, owner in hints)
                 if workspace_changed:
                     await refresh_workspace()
-                elif pending not in done and (underlying_pending is None or underlying_pending not in done):
+                elif not calendar_changed and pending not in done and (underlying_pending is None or underlying_pending not in done):
                     continue
             # Check the execution fence only on pushed inputs. Quote expiration
             # is a local, one-shot display transition and causes no HTTP/DB read.
@@ -282,10 +386,11 @@ async def quote_events(service, basket_id, subject, plan_id, spec, market, expir
                 await service.guard.guard(spec.execution_target)
             if underlying_pending is not None and underlying_pending in done:
                 try:
-                    underlying = underlying_pending.result()
-                except (OptionDomainError, BrokerError, StopAsyncIteration) as exc:
-                    underlying_error = getattr(exc, "code", "UNDERLYING_STREAM_ENDED")
-                    await underlying_source.aclose()
+                    observed, underlying_error = underlying_pending.result()
+                    if observed is not None:
+                        underlying = observed
+                except StopAsyncIteration:
+                    # The child reports its exact terminal reason before ending.
                     underlying_source = None
                 underlying_pending = None
             if pending in done:
@@ -298,24 +403,31 @@ async def quote_events(service, basket_id, subject, plan_id, spec, market, expir
                     latest[quote.contract_id] = quote
             frame = quote_frame(spec, feed, latest, datetime.now(timezone.utc))
             frame.update(basket_id=basket_id, plan_id=plan_id, draft_version=draft_version, plan_version=spec.plan_version)
+            frame['market_session'] = workspace_market_session(calendar, spec, datetime.now(timezone.utc))
             frame.update(workspace=workspace_view(workspace_source, latest.values(), now=datetime.now(timezone.utc),
                 feed=feed) if workspace_source is not None else None, workspace_error=workspace_error)
             age = (datetime.now(timezone.utc) - utc_datetime(underlying.as_of)).total_seconds() * 1000 if underlying is not None else None
             fresh = age is not None and 0 <= age <= spec.entry_policy.max_quote_age_ms and underlying_error is None
             frame.update(underlying_quote=underlying.model_dump(mode="json") if fresh else None,
-                underlying_status="OBSERVED" if fresh else underlying_error or ("STALE" if underlying is not None else "WAITING"))
+                underlying_snapshot=underlying.model_dump(mode="json") if underlying is not None else None,
+                underlying_status="OBSERVED" if fresh else underlying_error['code'] if underlying_error else ("STALE" if underlying is not None else "WAITING"),
+                underlying_error=underlying_error)
             sequence += 1
             yield f"id: {sequence}\nevent: market_quote\ndata: " + canonical_bytes(frame).decode() + "\n\n"
             if not follow and len(latest) == len(spec.legs) and (underlying is not None or underlying_error is not None):
                 return
-    except (OptionDomainError, BrokerError, StopAsyncIteration) as exc:
+    except Exception as exc:
+        retryable = isinstance(exc, StopAsyncIteration) or subscription_transport_failed(exc) or is_transport_failure(exc)
+        if not retryable and not isinstance(exc, (OptionDomainError, BrokerError)):
+            raise
         yield "event: market_error\ndata: " + canonical_bytes(dict(code=getattr(exc, "code", "OPTION_STREAM_ENDED"),
-            message=str(exc) or "Quote stream ended; restart to refresh.")).decode() + "\n\n"
+            message=str(exc) or "Quote stream ended; restart to refresh.", retryable=retryable)).decode() + "\n\n"
     finally:
         await _close_market_resources([
             ('workspace_changes', change_pending, changes),
             ('option_quotes', pending, source),
             ('underlying_quotes', underlying_pending, underlying_source),
+            ('market_calendar', calendar_pending, None),
         ])
 
 

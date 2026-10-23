@@ -197,7 +197,7 @@ class LocalOptionsRepository:
                 return prior
             self.version(basket, request.expected_version)
             active = await row(session, "SELECT round_id FROM option_local_round WHERE active_basket_id=:id", {"id": basket_id})
-            require(active is None, "ROUND_ACTIVE", "Finish the current round before confirming a new plan.")
+            require(active is None, "ROUND_ACTIVE", "Next-round drafts may be saved now; finish the current round before reviewing and confirming the new plan.")
             saved = await row(session, "SELECT * FROM option_local_operation WHERE operation_id=:id AND basket_id=:basket AND kind='REVIEW'",
                               {"id": request.review_id, "basket": basket_id})
             require(saved is not None, "PLAN_REVIEW_REQUIRED", "A retained server review is required.")
