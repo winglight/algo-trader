@@ -11,9 +11,6 @@ from fastapi import APIRouter, HTTPException, Query, Request, status
 
 from ati_shared_sdk.common.risk.models import RiskRule
 from src.risk_service.global_state import GlobalRiskCache
-from src.risk_service.routes.global_settings import (
-    _default_global_settings,
-)
 from src.risk_service.schemas import (
     RiskRulePayload,
     RiskSpecRuleSummary,
@@ -72,22 +69,17 @@ def _build_rule_summary(rule: RiskRule) -> RiskSpecRuleSummary:
     )
 
 
-async def _load_global_settings(request: Request) -> dict[str, Any]:
-    manager = getattr(request.app.state, "redis_manager", None)
-    if manager is None:
-        return asdict(_default_global_settings())
-    cache = GlobalRiskCache(manager)
-    settings = await cache.load_settings()
-    if settings is None:
-        settings = _default_global_settings()
-    return asdict(settings)
-
-
-async def _load_global_status(request: Request) -> dict[str, Any]:
-    manager = getattr(request.app.state, "redis_manager", None)
-    if manager is None:
+async def _load_global_settings(cache: GlobalRiskCache | None) -> dict[str, Any]:
+    if cache is None:
         return {}
-    cache = GlobalRiskCache(manager)
+    settings = await cache.load_settings()
+    # UI reset suggestions and retired settings are never effective policies.
+    return asdict(settings) if settings is not None else {}
+
+
+async def _load_global_status(cache: GlobalRiskCache | None) -> dict[str, Any]:
+    if cache is None:
+        return {}
     return {
         "daily_halt": await cache.is_daily_halt(),
         "halt_until": await cache.get_halt_until(),
@@ -99,14 +91,20 @@ async def _load_global_status(request: Request) -> dict[str, Any]:
     }
 
 
-async def _load_halt_diagnostics(request: Request) -> dict[str, Any]:
+async def _load_halt_diagnostics(
+    request: Request,
+    settings: Mapping[str, Any],
+    status_payload: Mapping[str, Any],
+    settings_problem: Mapping[str, Any] | None,
+) -> dict[str, Any]:
     runtime = getattr(request.app.state, "global_runtime", None)
     if runtime is not None:
         payload = await runtime.describe_halt_status()
         return dict(payload) if isinstance(payload, Mapping) else {}
-    settings = await _load_global_settings(request)
-    status_payload = await _load_global_status(request)
     return {
+        "settings_status": "CONFIGURED" if settings else "ACCOUNT_RISK_SETTINGS_REQUIRED",
+        "evaluation_status": "EVALUATED" if settings else "NOT_EVALUATED",
+        "settings_problem": settings_problem,
         "daily_halt": bool(status_payload.get("daily_halt")),
         "halt_until": status_payload.get("halt_until"),
         "timestamp": status_payload.get("timestamp") or datetime.now(timezone.utc).isoformat(),
@@ -123,7 +121,12 @@ async def _load_halt_diagnostics(request: Request) -> dict[str, Any]:
             "loss_streak_trades": status_payload.get("loss_streak_trades"),
             "loss_streak_days": status_payload.get("loss_streak_days"),
         },
-        "triggers": {},
+        "triggers": {} if settings else {
+            "drawdown": None,
+            "loss_streak_trades": None,
+            "daily_max_loss": None,
+            "loss_streak_days": None,
+        },
     }
 
 
@@ -158,6 +161,12 @@ async def get_risk_spec_summary(
             global_rules.append(summary)
         else:
             asset_rules.append(summary)
+    manager = getattr(request.app.state, "redis_manager", None)
+    # Pin a single cache for policy and status reads so an account switch cannot
+    # turn a missing-policy summary into another account's effective settings.
+    cache = GlobalRiskCache(manager) if manager is not None else None
+    global_settings = await _load_global_settings(cache)
+    global_status = await _load_global_status(cache)
     return RiskSpecSummaryResponse(
         generatedAt=datetime.now(timezone.utc).isoformat(),
         symbol=normalized_symbol,
@@ -165,9 +174,12 @@ async def get_risk_spec_summary(
         assetRules=tuple(asset_rules),
         globalRules=tuple(global_rules),
         exitTemplates=tuple(exit_templates),
-        globalSettings=await _load_global_settings(request),
-        globalStatus=await _load_global_status(request),
-        haltDiagnostics=await _load_halt_diagnostics(request),
+        globalSettings=global_settings,
+        globalStatus=global_status,
+        haltDiagnostics=await _load_halt_diagnostics(
+            request, global_settings, global_status,
+            cache.settings_problem if cache is not None else {"reason": "unavailable", "fields": []},
+        ),
     )
 
 
