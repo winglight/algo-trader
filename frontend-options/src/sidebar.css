@@ -1,0 +1,29 @@
+/* Compact navigation; the toggle stays outside the independently scrolling nav. */
+.layout{--sidebar-width:260px}
+.layout>.sidebar{width:var(--sidebar-width);padding:12px 8px;overflow:visible}
+.layout>.sidebar>.brand{padding:0 8px 12px;font-size:24px}
+.layout>.sidebar nav{gap:2px}
+.layout>.sidebar nav a{padding:7px 10px;min-height:32px;gap:8px}
+.layout>.sidebar nav .navgroup{margin:10px 10px 4px}
+.layout>.sidebar .sidelist{gap:2px}
+.layout>.sidebar .sideworkspace .navlabel{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;overflow-wrap:normal}
+.layout>.sidebar .sideworkspace small{margin-top:2px}
+.layout>.sidebar .sidebarfoot{padding:10px 8px 0}
+.layout>.sidebar .sidebarfoot p{margin:7px 0;line-height:1.5}
+.layout>.shell{margin-left:var(--sidebar-width)}
+.sidebar-toggle{position:absolute;right:-12px;top:24px;width:24px;height:32px;padding:0;border:1px solid var(--line);border-radius:7px;background:#fff;color:#415f91;font-size:23px;line-height:1;z-index:2;box-shadow:0 2px 6px #22334a12}
+.sidebar-toggle:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.layout.sidebar-collapsed{--sidebar-width:48px}
+.layout.sidebar-collapsed>.sidebar{padding:12px 4px}
+.layout.sidebar-collapsed .brand{font-size:19px;padding:0 2px 12px}
+.layout.sidebar-collapsed .brand span,.layout.sidebar-collapsed .navlabel,.layout.sidebar-collapsed .navgroup,.layout.sidebar-collapsed .sidebarfoot{display:none}
+.layout.sidebar-collapsed>.sidebar nav a{padding:7px 8px;gap:0;min-height:34px}
+.layout.sidebar-collapsed .navicon{width:18px;flex-shrink:0}
+.layout.sidebar-collapsed>.sidebar nav a.sideworkspace{padding-inline:4px}
+.options-workspace-fullscreen .layout>.shell{margin-left:0}
+@media(max-width:760px){
+  .layout.sidebar-expanded{--sidebar-width:min(260px,calc(100vw - 48px))}
+  .layout.sidebar-expanded>.sidebar .brand span,.layout.sidebar-expanded>.sidebar .navlabel,.layout.sidebar-expanded>.sidebar .navgroup,.layout.sidebar-expanded>.sidebar .sidebarfoot{display:revert}
+  .layout.sidebar-expanded>.shell{margin-left:48px}
+  .layout.sidebar-expanded>.sidebar{box-shadow:8px 0 20px #22334a18}
+}

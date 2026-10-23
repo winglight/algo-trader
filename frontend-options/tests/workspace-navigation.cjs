@@ -16,8 +16,14 @@ const modules=process.env.ATI_NODE_MODULES||'/app/node_modules',{JSDOM}=require(
  const settle=async()=>{for(let i=0;i<8;i++)await new Promise(r=>setTimeout(r,0));};
  require('/tmp/options-workspace-navigation.cjs');await settle();
  const sidebar=document.querySelector('.sidebar'),nav=sidebar.querySelector('nav'),link=id=>sidebar.querySelector(`a[href="/options/baskets/${id}"]`),first=link('basket-1'),lower=link('basket-18');
+ const toggle=sidebar.querySelector('[data-sidebar-toggle]');
+ assert.doesNotMatch(sidebar.textContent,/第二阶段/);
+ assert.equal(toggle.getAttribute('aria-expanded'),'true');toggle.click();
+ assert.equal(toggle.getAttribute('aria-expanded'),'false');assert.ok(document.querySelector('.layout').classList.contains('sidebar-collapsed'));
+ assert.equal(toggle.getAttribute('aria-controls'),sidebar.id);
  assert.equal(document.querySelector('[data-basket-detail]').textContent,'basket-1');
  nav.scrollTop=640;sidebar.scrollTop=90;lower.focus({preventScroll:true});lower.click();await settle();
+ assert.equal(toggle.getAttribute('aria-expanded'),'false','collapse survives navigation');
  assert.equal(document.querySelector('.sidebar'),sidebar,'switching a basket must retain the sidebar DOM');
  assert.equal(link('basket-18'),lower,'unchanged summaries must retain the original links');
  assert.equal(document.activeElement,lower);assert.equal(nav.scrollTop,640);assert.equal(sidebar.scrollTop,90);
@@ -37,6 +43,7 @@ const modules=process.env.ATI_NODE_MODULES||'/app/node_modules',{JSDOM}=require(
  // Route selection changes immediately even when the library read fails.
  state.failList=true;sidebar.querySelector('nav > a[href="/options/baskets"]').click();assert.equal(sidebar.querySelectorAll('.sideworkspace[aria-current]').length,0);await settle();assert.equal(sidebar.querySelectorAll('.sideworkspace[aria-current]').length,0);assert.match(document.querySelector('#content').textContent,/List unavailable/);
  state.failList=false;link('basket-3').click();await settle();assert.equal(link('basket-3').getAttribute('aria-current'),'page');
+ toggle.click();assert.equal(toggle.getAttribute('aria-expanded'),'true');toggle.click();toggle.click();assert.equal(toggle.getAttribute('aria-expanded'),'true','repeated route binds must not duplicate handlers');
  // A new principal must never retain the old owner's names after failed auth.
  state.subject='other-owner';state.failSession=true;state.sessionChanged();await settle();
  assert.equal(sidebar.querySelectorAll('.sideworkspace').length,0);assert.doesNotMatch(sidebar.textContent,/SPY basket/);
