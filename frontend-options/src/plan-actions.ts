@@ -1,4 +1,5 @@
 import {bindAlgorithmAdvice} from './algorithm-advice';
+import {recommendSavedPlan,retainPlanRecommendation,takePlanRecommendation,planRecommendationHtml,type PlanRecommendation} from './plan-recommendation';
 import {optionLegIcons,templateLegIcons} from './option-leg-icons';
 import {templateHelpDialog,bindTemplateHelp} from './template-help';
 import {constraintSummary} from './workspace-constraints';
@@ -40,7 +41,7 @@ export function planActions(item:Row,esc:(value:unknown)=>string){
   const facts=(values:[string,unknown][])=>`<dl class="plan-facts">${values.map(([label,value])=>`<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>`;
   const priceTable=`  <div class="table-wrap"><table class="plan-legs"><thead><tr><th>合约 / 比例</th><th>A 报价参考</th><th>B 模型重估</th><th>采用来源 / 手填</th></tr></thead><tbody>${economic.map(leg=>{const contract=row(leg.contract),layer=priceLayers.find(value=>value.leg_id===leg.leg_id),price=layer ?? priceInputs.find(value=>value.leg_id===leg.leg_id),quote=row(layer?.a),reference=Number(leg.ratio)>0?quote.ask:quote.bid;return `<tr><td><b>${esc(optionLabel(contract))}</b><small>${Number(leg.ratio)>0?'+':''}${esc(leg.ratio)} · 乘数 ${esc(contract.multiplier)}<br>${esc(contract.expiry)}</small></td><td>${esc(reference ?? '—')}<small>${quote.as_of?esc(time(quote.as_of)):'尚无已保存报价'}</small></td><td>${esc(row(layer?.b).model_price ?? '—')}<small>${row(layer?.b).model_price == null ? '尚无模型输入' : '模型参考'}</small></td><td><span class="price-source">${price?esc(price.selected_source==='MANUAL'?'手填':price.selected_source==='B'?'B 模型':'A 建议'):'待设定'}</span><span class="saved-price">${esc(price?.selected_source==='MANUAL'?price.manual_price:layer?.effective_reference_price ?? '—')}</span></td></tr>`;}).join('')}</tbody></table></div>
 `;
-  const priceCards=economic.map((leg,index)=>priceCard(leg,index,draft,spec,esc)).join('');
+  const priceCards=economic.map((leg,index)=>priceCard(leg,index,draft,spec,esc,row(item.plan_reference_snapshot))).join('');
   const primary=new Set(['entry_policy.trade_date','entry_policy.valid_from','entry_policy.entry_deadline','exit_policy.trailing_activation_profit','groups','entry_policy.trigger','adverse_buffer','order_policy.entry_signed_limit','exit_policy.initial_stop_value','exit_policy.take_profit_value','exit_policy.trailing_enabled','exit_policy.trailing_distance','risk_policy.max_loss_cash']);
   const priceFields=new Set(['order_policy.entry_signed_limit','exit_policy.initial_stop_value','exit_policy.take_profit_value','risk_policy.max_loss_cash']);
   const waiting=!!plan.spec && !unconfirmed;
@@ -89,10 +90,15 @@ function preferences(form:HTMLFormElement,item:Row){const data=new FormData(form
 }
 export function bindPlanActions(item:Row,signal:AbortSignal,esc:(value:unknown)=>string,refresh:()=>Promise<void>,onError:(error:unknown)=>void,onDirty:()=>void,navigate:(path:string)=>void){
   const path='/baskets/'+encodeURIComponent(String(item.basket_id));let busy=false,preferencesDirty=false,review:Row|null=null,saveAndReview=false;
+  let lockedControls:ReadonlyArray<readonly [HTMLInputElement|HTMLButtonElement|HTMLSelectElement|HTMLTextAreaElement,boolean]>=[];
   const panel=document.querySelector<HTMLElement>('#detail')!,active=()=>!signal.aborted && !panel.hidden && panel.dataset.object===item.basket_id && panel.isConnected;
   const result=(message:string)=>{if(active())document.querySelector('#plan-result')!.textContent=message;};
-  const run=async(action:()=>Promise<void>)=>{if(busy)return;busy=true;const buttons=Array.from(panel.querySelectorAll<HTMLInputElement|HTMLButtonElement>('#plan-actions button,#plan-actions input,#plan-actions select')).map(button=>[button,button.disabled] as const);buttons.forEach(([button])=>button.disabled=true);
-    try{await action();}catch(error){if(active())onError(error);}finally{busy=false;if(active())buttons.forEach(([button,disabled])=>button.disabled=disabled || preferencesDirty && ['generate-plan','generate-research','preview-plan','start-plan','daily-plan'].includes(button.id));}};
+  const run=async(action:()=>Promise<void>)=>{if(busy)return;busy=true;const buttons=Array.from(panel.querySelectorAll<HTMLInputElement|HTMLButtonElement|HTMLSelectElement|HTMLTextAreaElement>('#plan-actions button,#plan-actions input,#plan-actions select,#plan-actions textarea')).map(button=>[button,button.disabled] as const);buttons.forEach(([button])=>button.disabled=true);
+    lockedControls=buttons;
+    try{await action();}catch(error){if(active())onError(error);}finally{busy=false;if(active())buttons.forEach(([button,disabled])=>button.disabled=disabled || preferencesDirty && ['generate-plan','generate-research','preview-plan','start-plan','daily-plan'].includes(button.id));lockedControls=[];}};
+  // FormData omits disabled inputs. During the multi-step recommendation only,
+  // read the original enabled controls synchronously, then restore the lock.
+  const readLockedForm=<T>(read:()=>T)=>{const controls=lockedControls.filter(([,disabled])=>!disabled).map(([control])=>control);controls.forEach(control=>control.disabled=false);try{return read();}finally{controls.forEach(control=>control.disabled=true);}};
   const after=async(message:string)=>{if(active()){await refresh();result(message);}};
   bindTemplateHelp(panel,signal,esc);
   const savedModel=row(row(item.draft).model_policy);
@@ -139,7 +145,7 @@ export function bindPlanActions(item:Row,signal:AbortSignal,esc:(value:unknown)=
   priceReview.querySelector('[data-close-review]')?.addEventListener('click',()=>{if(!busy)priceReview.close();},{signal});
   for(const modal of [settings,priceReview])modal.addEventListener('cancel',event=>{if(busy)event.preventDefault();},{signal});
   const dirtyPreferences=()=>{const advice=document.querySelector<HTMLInputElement>('[name=algorithm_recommendation_id]');if(advice)advice.value='';preferencesDirty=true;review=null;document.querySelector('#plan-review')!.innerHTML='';document.querySelector('#proposal-results')!.innerHTML='';for(const id of ['generate-plan','generate-research','preview-plan','start-plan','daily-plan']){const button=document.querySelector<HTMLButtonElement>('#'+id);if(button)button.disabled=true;}onDirty();};
-  bindWorkspaceEditor(panel,item,signal,run,dirtyPreferences,onError);
+  const estimateCurrentWorkspace=bindWorkspaceEditor(panel,item,signal,run,dirtyPreferences,onError);
   const adviceRoot=document.querySelector('[data-exit-algorithm]');if(adviceRoot)bindAlgorithmAdvice(adviceRoot,path,null,signal,esc,advice=>{const select=document.querySelector<HTMLSelectElement>('[name=exit_profile]')!;select.value=String(advice.candidate_id);dirtyPreferences();document.querySelector<HTMLInputElement>('[name=algorithm_recommendation_id]')!.value=String(advice.recommendation_id);result('已选择 AI 推荐算法，请核对参数并保存。');});
   document.querySelector('#preferences')?.addEventListener('input',dirtyPreferences,{signal});
   document.querySelectorAll('[form="preferences"]').forEach(control=>control.addEventListener('input',dirtyPreferences,{signal}));
@@ -151,6 +157,7 @@ export function bindPlanActions(item:Row,signal:AbortSignal,esc:(value:unknown)=
   dialog.querySelector('#regenerate-proposal')?.addEventListener('click',()=>document.querySelector<HTMLButtonElement>('#generate-plan')?.click(),{signal});
   const showProposal=(proposal:Row)=>{
     latestProposal=proposal;
+    dialog.querySelector('#proposal-title')!.textContent='同一组合 · 交易方案比较';
     document.querySelector('#proposal-results')!.innerHTML=proposalResults(proposal,esc,selectedModelKind,proposalSort,workspaceSpec(item).legs);
     bindAlgorithmAdvice(dialog,path,proposal.proposal_id,signal,esc,advice=>{const button=Array.from(dialog.querySelectorAll<HTMLButtonElement>('[data-adopt]')).find(b=>b.dataset.adopt===advice.candidate_id);if(button){button.dataset.recommendationId=String(advice.recommendation_id);button.click();}});
     if(!dialog.open)dialog.showModal();
@@ -164,6 +171,46 @@ export function bindPlanActions(item:Row,signal:AbortSignal,esc:(value:unknown)=
       await after('已采用方案。预检会重新核对行情、账户、截止和风险。');
     }),{signal}));
   };
+  const showWholeRecommendation=(recommendation:PlanRecommendation)=>{
+    const stale=recommendation.resourceVersion!==undefined && recommendation.resourceVersion!==item.resource_version;
+    if(stale){recommendation.error='计划版本已改变，请基于当前草稿重新推荐。';delete recommendation.advice;}
+    dialog.querySelector('#proposal-title')!.textContent='整套计划推荐 · 核对后采用';
+    dialog.querySelector('#proposal-results')!.innerHTML=planRecommendationHtml(recommendation,esc);
+    dialog.querySelector('[data-compare-recommendation]')?.addEventListener('click',()=>{if(recommendation.proposal)showProposal(recommendation.proposal);},{signal});
+    dialog.querySelector('[data-use-plan-recommendation]')?.addEventListener('click',()=>void run(async()=>{
+      if(stale || !recommendation.advice || !recommendation.proposal)throw new Error('请重新生成当前版本的整套建议。');
+      const advice=recommendation.advice,proposal=recommendation.proposal,variant=rows(proposal.variants).find(value=>value.variant_id===advice.candidate_id)!;
+      const model=variant.requires_model===true,modelPin=variant.model_template_pin||selectedModelPin;
+      if(model&&!modelPin)throw new Error('该候选缺少对应的已安装模型模板，请补齐后重新推荐。');
+      await request(path+'/proposals/'+encodeURIComponent(String(proposal.proposal_id))+'/adopt',signal,{expected_version:item.resource_version,proposal_hash:proposal.proposal_hash,variant_id:advice.candidate_id,algorithm_recommendation_id:advice.recommendation_id,...(model?{model_template_pin:modelPin}:{})});
+      if(!active())return;await refresh();
+      if(panel.dataset.object!==item.basket_id)return;
+      panel.querySelector('#plan-actions')?.dispatchEvent(new CustomEvent('workspace-edit-plan'));
+      const output=panel.querySelector('#plan-result');if(output)output.textContent='整套建议已采用到草稿。请核对最终价格，再预检确认；尚未开始交易。';
+    }),{signal});
+    panel.querySelector('#plan-actions')?.dispatchEvent(new CustomEvent('workspace-recommendation-ready',{detail:recommendation}));
+    if(!dialog.open)dialog.showModal();
+  };
+  panel.querySelector('#plan-actions')?.addEventListener('workspace-recommend-plan',()=>void run(async()=>{
+    const recommendation:PlanRecommendation={basketId:String(item.basket_id)};let saveAttempted=false;
+    const progress=(message:string)=>{result(message);panel.querySelector('#plan-actions')?.dispatchEvent(new CustomEvent('workspace-recommendation-progress',{detail:{message}}));};
+    try{
+      if(!estimateCurrentWorkspace)throw new Error('当前页面缺少完整价格编辑器，请刷新后重试。');
+      progress('正在读取真实报价并计算所有腿的开仓、SL / TP；保留人工覆盖…');
+      const estimate=await estimateCurrentWorkspace();recommendation.estimatedAt=estimate.estimated_at;
+      const form=panel.querySelector<HTMLFormElement>('#preferences')!;
+      const values=readLockedForm(()=>{if(!form.reportValidity())throw new Error('请补齐标出的必填项目，再推荐整套计划。');return preferences(form,item);});
+      progress('正在保存当前完整草稿；随后推荐整套计划…');saveAttempted=true;
+      await request(path+'/preferences',signal,values);recommendation.draftSaved=true;
+      await recommendSavedPlan(path,signal,recommendation,progress);
+    }catch(error){
+      if(signal.aborted)return;
+      if(!saveAttempted){progress((error instanceof Error?error.message:'整套推荐未完成。')+' 未保存或采用计划，也未请求 AI 推荐。');throw error;}
+      recommendation.error=error instanceof Error?error.message:'整套推荐未完成，请重试。';
+    }
+    if(!active())return;
+    retainPlanRecommendation(recommendation);await refresh();
+  }),{signal});
   bindResearchPlan(item,signal,esc,run,active,()=>!!row(item.draft).spec && !preferencesDirty,showProposal,onError);
   document.querySelector('#generate-plan')?.addEventListener('click',()=>void run(async()=>{
     const draft=row(item.draft),spec=row(draft.spec),job=await request<Row>(path+'/proposals',signal,{expected_version:item.resource_version,groups:spec.groups,template_pins:spec.template_pins || [],target_at:null},true);
@@ -181,4 +228,5 @@ export function bindPlanActions(item:Row,signal:AbortSignal,esc:(value:unknown)=
     else await after('每日首轮许可已受理，当前持仓保护继续运行。');
   }));
   document.querySelector('#stop-plan')?.addEventListener('click',()=>void run(async()=>{const start=row(item.start_request);await request(path+'/stop',signal,{execution_target:item.execution_target,expected_version:item.resource_version,trade_date:start.trade_date,reason:'用户停止计划交易日新开仓'});await after('计划交易日的新开仓已停止，已有持仓保护继续运行。');}));
+  const pendingRecommendation=takePlanRecommendation(String(item.basket_id));if(pendingRecommendation)showWholeRecommendation(pendingRecommendation);
 }

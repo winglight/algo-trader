@@ -34,6 +34,59 @@ async def test_a_b_source_requires_exact_retained_context_and_calculation():
   with pytest.raises(OptionDomainError,match='PRICE_ESTIMATE_CHANGED'):await validate_draft_estimate(None,None,req.spec.basket_id,changed)
 
 
+@pytest.mark.asyncio
+async def test_profit_gate_keeps_verified_leg_allocation_without_a_per_leg_exit_trigger():
+ req=saved();refs=req.spec.exit_policy.rule.leg_prices
+ result=dict(estimate_hash='a'*64,execution_target=req.spec.execution_target.model_dump(mode='json'),request=dict(scenario=req.spec.valuation_scenario.model_dump(mode='json'),groups=req.spec.groups,adverse_buffer='0.03',total_fee_bound_cash='4'),price_layers=[dict(leg_id=r.leg_id,a_price=r.entry,b=dict(model_price=r.entry),reference=r.model_dump(mode='json')) for r in refs])
+ raw=req.model_dump(mode='json')
+ raw['spec']['exit_policy'].update(rule=None,profit_gate=dict(activation_profit_cash_per_group='20',retained_profit_cash_per_group='5',closing_fee_bound_cash_per_group='2',exit_slippage_bound_cash_per_group='3'))
+ req=SaveDraft.model_validate(raw)
+ receipt=dict(receipt=json.dumps(result),receipt_hash=digest(result))
+ with patch('src.options_service.workspace_estimates.row',AsyncMock(return_value=receipt)):
+  layers=await validate_draft_estimate(None,None,req.spec.basket_id,req)
+  assert [r['effective_reference_price'] for r in layers]==['3','1.5']
+  assert req.spec.exit_policy.rule is None
+  changed=req.model_copy(update={'spec':req.spec.model_copy(update={'order_policy':req.spec.order_policy.model_copy(update={'entry_signed_limit':'1.4'})})})
+  with pytest.raises(OptionDomainError,match='LEG_PRICE_TOTAL_MISMATCH'):
+   await validate_draft_estimate(None,None,req.spec.basket_id,changed)
+
+
+def test_profit_gate_manual_entry_cannot_disagree_with_its_leg_allocation():
+ raw=saved().model_dump(mode='json')
+ refs=raw['spec']['exit_policy']['rule']['leg_prices']
+ raw['spec']['exit_policy'].update(rule=None,profit_gate=dict(activation_profit_cash_per_group='20',retained_profit_cash_per_group='5',closing_fee_bound_cash_per_group='2',exit_slippage_bound_cash_per_group='3'))
+ raw['price_inputs']=[dict(leg_id=r['leg_id'],selected_source='MANUAL',manual_price=r['entry'],override_reason='Explicit allocation') for r in refs]
+ assert SaveDraft.model_validate(raw).spec.exit_policy.rule is None
+ raw['price_inputs'][0]['manual_price']='2.9'
+ with pytest.raises(ValueError,match='LEG_PRICE_TOTAL_MISMATCH'):
+  SaveDraft.model_validate(raw)
+
+
+@pytest.mark.asyncio
+async def test_legacy_t07_preserves_activation_and_checks_automatic_and_manual_entry_allocation():
+ from ati_shared_sdk.common.options.plan_profiles import profile_pin
+ req=saved();refs=req.spec.exit_policy.rule.leg_prices
+ result=dict(estimate_hash='a'*64,execution_target=req.spec.execution_target.model_dump(mode='json'),request=dict(scenario=req.spec.valuation_scenario.model_dump(mode='json'),groups=req.spec.groups,adverse_buffer='0.03',total_fee_bound_cash='4'),price_layers=[dict(leg_id=r.leg_id,a_price=r.entry,b=dict(model_price=r.entry),reference=r.model_dump(mode='json')) for r in refs])
+ raw=req.model_dump(mode='json')
+ raw['spec'].update(plan_profile='T07',template_pins=[profile_pin('T07')])
+ raw['spec']['exit_policy'].update(rule=None,trailing_enabled=True,trailing_activation_profit='0.3',trailing_distance='0.2')
+ raw['price_inputs'][1]['selected_source']='B'
+ req=SaveDraft.model_validate(raw)
+ receipt=dict(receipt=json.dumps(result),receipt_hash=digest(result))
+ with patch('src.options_service.workspace_estimates.row',AsyncMock(return_value=receipt)):
+  layers=await validate_draft_estimate(None,None,req.spec.basket_id,req)
+  assert [r['selected_source'] for r in layers]==['A','B']
+  assert req.spec.exit_policy.rule is None and req.spec.exit_policy.trailing_activation_profit=='0.3'
+  changed=req.model_copy(update={'spec':req.spec.model_copy(update={'order_policy':req.spec.order_policy.model_copy(update={'entry_signed_limit':'1.4'})})})
+  with pytest.raises(OptionDomainError,match='LEG_PRICE_TOTAL_MISMATCH'):
+   await validate_draft_estimate(None,None,req.spec.basket_id,changed)
+ raw['price_inputs']=[dict(leg_id=r.leg_id,selected_source='MANUAL',manual_price=r.entry,override_reason='Explicit allocation') for r in refs]
+ assert SaveDraft.model_validate(raw).spec.exit_policy.trailing_activation_profit=='0.3'
+ raw['price_inputs'][0]['manual_price']='2.9'
+ with pytest.raises(ValueError,match='LEG_PRICE_TOTAL_MISMATCH'):
+  SaveDraft.model_validate(raw)
+
+
 def test_manual_edit_must_have_reason_and_identical_leg_and_net_references():
  req=saved().model_dump(mode='json');req['price_inputs'][0].update(selected_source='MANUAL',manual_price='2.9',override_reason='edited')
  with pytest.raises(ValueError,match='PRICE_ESTIMATE_CHANGED'):SaveDraft.model_validate(req)

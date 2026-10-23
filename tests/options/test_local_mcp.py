@@ -53,7 +53,7 @@ def test_catalog_binds_all_existing_command_models(client):
     assert 'plan_hash' in schema['properties']['body']['properties']
     preferences=catalog['local_options_save_preferences']['inputSchema']['properties']['body']
     assert 'exit_profile' in preferences['required']
-    assert preferences['properties']['exit_profile']['enum']==['T07','T09']
+    assert preferences['properties']['exit_profile']['anyOf']==[{'enum':['T07','T08','T09'],'type':'string'},{'type':'null'}]
     assert catalog['local_options_start']['annotations']['readOnlyHint'] is False
     assert catalog['local_options_preflight']['annotations']['readOnlyHint'] is True
     for name in ('workspace','market_history','import_history','import_reference','order_identity','funnel'):

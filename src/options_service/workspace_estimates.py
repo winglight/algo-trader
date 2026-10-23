@@ -126,7 +126,9 @@ async def retained_estimate(service,basket_id,subject,identity,expected_hash):
 async def validate_draft_estimate(repository, session, basket_id, request):
     """Bind A/B labels to a retained server calculation, including all inputs."""
     spec=request.spec
-    if spec.valuation_scenario is None: return None
+    legacy_trailing=spec.plan_profile=='T07' and spec.exit_policy.trailing_enabled
+    group_references=spec.exit_policy.rule is None and (spec.exit_policy.profit_gate is not None or request.model_policy is not None or legacy_trailing)
+    if spec.valuation_scenario is None and not group_references: return None
     automatic=[item for item in request.price_inputs if item.selected_source!='MANUAL']
     if not automatic: return None
     saved=await row(session,"SELECT * FROM option_local_operation WHERE operation_id=:id AND basket_id=:basket AND kind='WORKSPACE_ESTIMATE'",
@@ -134,6 +136,7 @@ async def validate_draft_estimate(repository, session, basket_id, request):
     require(saved is not None,'PRICE_ESTIMATE_REQUIRED','Calculate A/B prices before saving their selection.')
     result=checked(saved['receipt'],saved['receipt_hash']);inputs=result['request']
     require(result['estimate_hash']==request.workspace_estimate_hash and result['execution_target']==spec.execution_target.model_dump(mode='json')
+        and spec.valuation_scenario is not None
         and inputs['scenario']==spec.valuation_scenario.model_dump(mode='json') and inputs['groups']==spec.groups
         and inputs['adverse_buffer']==request.adverse_buffer and inputs['total_fee_bound_cash']==request.total_fee_bound_cash,
         'PRICE_ESTIMATE_CHANGED','Pricing inputs changed; recalculate A/B or record a manual override.')
@@ -143,7 +146,12 @@ async def validate_draft_estimate(repository, session, basket_id, request):
     for source in request.price_inputs:
         layer=layers[source.leg_id]
         value=source.manual_price if source.selected_source=='MANUAL' else layer['a_price'] if source.selected_source=='A' else layer['b']['model_price']
-        require(value is not None and source.leg_id in references and references[source.leg_id].entry==value,
+        require(value is not None and (group_references
+            or source.leg_id in references and references[source.leg_id].entry==value),
             'PRICE_ESTIMATE_CHANGED','A/B selection must retain its calculated leg reference; edits require a manual reason.')
         selected.append({**layer,**source.model_dump(mode='json'),'effective_reference_price':value})
+    if group_references:
+        selected_prices={value['leg_id']:decimal_value(value['effective_reference_price']) for value in selected}
+        require(sum(leg.ratio*selected_prices[leg.leg_id] for leg in spec.legs)==decimal_value(spec.order_policy.entry_signed_limit),
+            'LEG_PRICE_TOTAL_MISMATCH','Combination entry must equal its retained signed leg references.')
     return selected
