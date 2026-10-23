@@ -36,7 +36,7 @@ async def test_explicit_income_application_keeps_entry_proof_and_creates_reviewe
     repo=N(sessions=sessions,basket=AsyncMock(),previous=AsyncMock(return_value=None),read=AsyncMock(return_value=current),
         now=AsyncMock(return_value=utc_datetime('2026-10-05T14:00:00Z')))
     service=N(repository=repo,proposals=proposals)
-    request=PlanPreferences(expected_version=1,groups=spec.groups,entry_policy=spec.entry_policy,order_policy=spec.order_policy,
+    request=PlanPreferences(exit_profile="T09",expected_version=1,groups=spec.groups,entry_policy=spec.entry_policy,order_policy=spec.order_policy,
         exit_policy=spec.exit_policy,risk_policy=spec.risk_policy,price_inputs=draft.price_inputs,
         adverse_buffer=draft.adverse_buffer,total_fee_bound_cash=draft.total_fee_bound_cash,
         valuation_scenario=spec.valuation_scenario,workspace_estimate_id='estimate',workspace_estimate_hash='a'*64,apply_premium_income=True)
@@ -45,7 +45,8 @@ async def test_explicit_income_application_keeps_entry_proof_and_creates_reviewe
         assert await save_preferences(service,spec.basket_id,request,'owner','apply-income')=={'saved':True}
     sent=proposals.save_draft.call_args.args[0]
     assert sent.spec.order_policy==spec.order_policy
-    assert [r.entry for r in sent.spec.exit_policy.rule.leg_prices]==[r.entry for r in spec.exit_policy.rule.leg_prices]
+    assert sent.spec.exit_policy.rule is None and sent.spec.plan_profile=='T09'
+    assert sent.spec.template_pins[0].template_id=='local-release:T09'
     assert sent.spec.exit_policy.initial_stop_value=='-4.5' and sent.spec.exit_policy.take_profit_value=='-0.75'
     assert sent.spec.exit_policy.due_at=='2026-10-30T04:00:00Z'
     assert sent.spec.exit_policy.overnight=='REVIEW_DAILY' and sent.spec.entry_policy.mode=='MANUAL_START'

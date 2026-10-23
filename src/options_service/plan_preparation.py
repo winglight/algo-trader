@@ -16,6 +16,8 @@ async def review_preparation(service, request, subject, key):
         prior=await repo.previous(session,basket,subject,key,'REVIEW',body)
         if prior:
             return prior
+    from ati_shared_sdk.common.options.plan_profiles import require_execution_algorithm
+    require_execution_algorithm(request.spec)
     current=await service.check_plan_source(request.spec,subject,model_policy=request.model_policy)
     require(current['draft'] is not None and current['draft']['spec']==request.spec.model_dump(mode='json')
         and current['resource_version']==request.expected_version,'PLAN_DRAFT_CHANGED','Save the exact current draft before preparation.')

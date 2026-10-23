@@ -14,6 +14,8 @@ from tests.options.test_workspace_estimate_proof import saved
 @pytest.mark.parametrize('changed',['draft','version','source'])
 async def test_preparation_requires_exact_saved_draft_version_and_source_before_risk(changed):
     draft=saved().model_dump(mode='json')
+    from src.options_service.proposals import T01_PIN
+    draft['spec']['template_pins']=[T01_PIN]
     current=dict(draft=draft,resource_version=7,origin=dict(selection=dict(snapshot_hash='a'*64)))
     request=PreparePlan(expected_version=7,spec=draft['spec'],reference_snapshot_hash='a'*64,reference_quote_as_of='2026-10-05T14:00:00Z')
     if changed=='draft':

@@ -47,6 +47,10 @@ def test_owned_scope_replay_archive_preserves_confirmed_history_and_other_owner(
                 page=await funnel_page(repo,owner,FunnelQuery(trade_date='2026-10-05'))
                 assert page['generated_combinations']==1 and page['stages'][0]['count']==1 and page['stages'][1]['count']==1
                 assert page['missing_templates']==['S02']
+                from src.options_service.funnel_review import FunnelPeriodQuery,funnel_period_page
+                month=await funnel_period_page(repo,owner,FunnelPeriodQuery(trade_date='2026-10-22',period='MONTH',environment='PAPER'))
+                assert month['from_date']=='2026-10-01' and month['to_date']=='2026-10-31'
+                assert len(month['items'])==1 and month['decision_stages'][0]['templates']==1
                 assert not (await funnel_page(repo,other,FunnelQuery(trade_date='2026-10-05')))['source_scope_recorded']
                 # Native early close is factual evidence; does not assume16:00.
                 calendar=dict(query=dict(trade_date='2026-10-05'),reason_codes=[],calendar=dict(sessions=[dict(canonical_id=x.contract.contract_id,session_close_at='2026-10-05T17:00:00Z') for x in spec.legs]))

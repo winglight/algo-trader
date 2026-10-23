@@ -25,6 +25,8 @@ def check_draft_reconnection(current, target):
 
 
 class PlanPreferences(EvidenceModel):
+    algorithm_recommendation_id: str | None = None
+    algorithm_selection_reason: str | None = Field(default=None,max_length=2000)
     exit_profile: Literal['T07','T09'] | None = None
     apply_premium_income: bool = False
     workspace_estimate_id: str | None = None
@@ -60,6 +62,8 @@ async def save_preferences(service, basket_id, request, subject, command_id):
         if previous is not None:
             return previous
     current = await service.repository.read(basket_id, subject)
+    require(request.exit_profile is not None,'ALGORITHM_SELECTION_REQUIRED',
+        'Choose T07 or T09 for edited preferences, or adopt another native algorithm proposal. No algorithm is selected implicitly.')
     origin = current["origin"]
     require(origin is not None, "PLAN_SOURCE_REQUIRED", "An accepted source selection is required.")
     from .analysis_context import current_analysis_target, execution_bindings
@@ -94,12 +98,17 @@ async def save_preferences(service, basket_id, request, subject, command_id):
             leg_prices=income_leg_references(legs,[ref.model_dump(mode='json') for ref in rule.leg_prices],terms)) if rule else None
         spec_payload['exit_policy'].update(**terms, trailing_enabled=False,
             trailing_activation_profit=None, trailing_distance=None, rule=income_rule, overnight='REVIEW_DAILY')
-    if request.exit_profile:
-        from ati_shared_sdk.common.options.plan_profiles import configure_exit_profile,profile_pin
-        raw=spec_payload['exit_policy']
-        spec_payload['exit_policy']=configure_exit_profile(raw.model_dump(mode='json') if hasattr(raw,'model_dump') else raw,request.exit_profile)
-        spec_payload.update(plan_profile=request.exit_profile,template_pins=[profile_pin(request.exit_profile)])
     try:
+        # Validate the declared leg/net prices before converting exit semantics;
+        # clearing a net-price rule must not hide malformed submitted prices.
+        SaveDraft(workspace_estimate_id=request.workspace_estimate_id,workspace_estimate_hash=request.workspace_estimate_hash,
+            expected_version=request.expected_version,spec=OptionExecutionSpec.model_validate(spec_payload),price_inputs=request.price_inputs,
+            adverse_buffer=request.adverse_buffer,total_fee_bound_cash=request.total_fee_bound_cash)
+        if request.exit_profile:
+            from ati_shared_sdk.common.options.plan_profiles import configure_exit_profile,profile_pin
+            raw=spec_payload['exit_policy']
+            spec_payload['exit_policy']=configure_exit_profile(raw.model_dump(mode='json') if hasattr(raw,'model_dump') else raw,request.exit_profile)
+            spec_payload.update(plan_profile=request.exit_profile,template_pins=[profile_pin(request.exit_profile)])
         spec = OptionExecutionSpec.model_validate(spec_payload)
         draft = SaveDraft(workspace_estimate_id=request.workspace_estimate_id, workspace_estimate_hash=request.workspace_estimate_hash, expected_version=request.expected_version, spec=spec, price_inputs=request.price_inputs,
             adverse_buffer=request.adverse_buffer, total_fee_bound_cash=request.total_fee_bound_cash)
@@ -113,4 +122,6 @@ async def save_preferences(service, basket_id, request, subject, command_id):
         raise OptionDomainError('OPTIONS_PREFERENCES_INVALID',
             'Execution preferences do not match the fixed-leg plan contract.') from exc
     require(service.proposals is not None, "PROPOSALS_UNCONFIGURED", "Local Market proposals are required.")
-    return await service.proposals.save_draft(draft, subject, command_id, receipt_kind="PREFERENCES", receipt_request=body, refresh_context=refresh_context)
+    from .algorithm_selection import choice_metadata
+    metadata=await choice_metadata(service.repository,basket_id,subject,request.expected_version,request.exit_profile,request.algorithm_recommendation_id,selected_spec=spec,manual_reason=request.algorithm_selection_reason)
+    return await service.proposals.save_draft(draft, subject, command_id, receipt_kind="PREFERENCES", receipt_request=body, refresh_context=refresh_context,selection_metadata=metadata)

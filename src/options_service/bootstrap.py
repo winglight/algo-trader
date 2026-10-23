@@ -91,6 +91,8 @@ def create_runtime(env=None):
         new_entry_enabled=entry_flag == "true",model_source=model_source)
     from .public_studio import public_studio_origin
     service.public_studio_url = public_studio_origin(env.get('ATI_OPTIONS_STUDIO_PUBLIC_ORIGIN'))
+    from .algorithm_selection import HostedAlgorithmAdvisor
+    service.algorithm_advisor=HostedAlgorithmAdvisor(resolver('strategy-spec'))
     registrar = ServiceRegistrar(redis, ServiceRegistrationConfig(name="options",
         registry_key=env.get("SERVICE_REGISTRY_KEY", "services:registry"),
         url=env.get("OPTIONS_SERVICE_ADVERTISE_URL", "http://127.0.0.1:8118"),

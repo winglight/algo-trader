@@ -54,3 +54,19 @@
 `tests/options/test_execution_funnel.py`、`test_funnel_mariadb.py` 覆盖缺失来源、跨日与跨版本、未知财务投影、重试去重、原生提前收盘、归档保持历史、用户隔离与幂等、证据引用和现金分解。还需运行原有绩效、算法、MCP/Gateway 回归。前端使用 `npm run build`、`npm test` 与既有绩效排序/导出 DOM 测试。
 
 真实业务复验只走原生 MCP；页面 DOM 测试和合成 SQL 测试不计为 PAPER 成交。实际入场算法与开盘时序需在新的有效交易日验证。
+
+## 必选算法、AI 建议与选择理由
+
+草案可以在算法未选中时用于编辑和生成候选，但不能进入预检、条件确认、最终确认、手动开启或每日开启。`save_preferences` 必须明确指定 `exit_profile=T07/T09`；其他定价、时机或模型算法须采用对应原生 proposal。CUSTOM 只保留为手工价格对照，不能作为可执行方案采用。历史空算法计划仍可读取、对账、平仓和归档，不回填标签；再次开启必须新建明确算法的计划。
+
+手动页面支持原生方案选择和“AI 推荐”按钮。MCP 使用 `algorithm_options` 读取精确候选及缺失条件，再用 `recommend_algorithm`：省略 candidate_id 时调用已配置的本地 AI；外部 AI 提交 candidate_id、rationale 时只接受当前可用候选。推荐不直接采用、确认或开仓。明确采用时通过 `algorithm_recommendation_id` 关联原建议；手动选择可记录 `algorithm_selection_reason`。后续更改交易条款会使旧建议失效。
+
+研究范围可保存 template_decisions，以及各组合的 decision_basis、alternatives_considered。没有留存的理由保持缺失，不从事后盈亏编造事前判断。冻结计划保存选择来源、理由和算法版本。
+
+## 日期范围与两步复盘
+
+页面以日／周／月／年标签、左右箭头和日历导航纽约日期范围。默认日，环境默认当前执行环境；没有环境下拉、研究范围自由文本或查询按钮，条件改变只重新请求数据。周从星期一开始，月／年使用日历边界；只统计范围内留存的研究与执行记录。跨日相同 selection、round 不重复计数。
+
+阶段同时显示模板和组合数量，不展示转化率。程序首先按研究取舍、算法、价格、执行四类生成事实复盘和证据缺口。组合与损益、逐腿成交、退出和选择过程合并展示，每页10条。标题、阻断原因、AI 维度用用户可读文本，引用 ID 保留在导出证据中。
+
+`funnel` 支持 period；`summarize_funnel` 使用当前 packet_hash 请求本地 AI 复核程序事实；`submit_funnel_analysis` 支持外部 MCP AI 提交结论和 recommendations。AI 提供可复验假设和建议，不改写现金流、证明反事实或发起交易。原始证据变化会标记分析过期。

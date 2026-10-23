@@ -55,7 +55,9 @@ def _body_models():
     from .model_inputs import CreateServerResearchProposal
     from .delivery_views import CloseDelivery
     from .funnel import SaveFunnelScope, SubmitFunnelAnalysis
-    return dict(save_funnel_scope=SaveFunnelScope, submit_funnel_analysis=SubmitFunnelAnalysis,
+    from .algorithm_selection import RecommendAlgorithm
+    from .funnel_review import SummarizeFunnel
+    return dict(summarize_funnel=SummarizeFunnel,recommend_algorithm=RecommendAlgorithm,save_funnel_scope=SaveFunnelScope, submit_funnel_analysis=SubmitFunnelAnalysis,
         update_limits=SaveAccountLimits, reconcile_account=ReconcileAccount, activate_account=ActivateAccount, sync_journal=ReconcileAccount, review_import=api.ReviewImport,
         receive_import=api.ReceiveImport, accept_import=api.AcceptImport, archive_basket=api.ArchiveBasket,
         install_template=api.InstallTemplate, apply_template=api.ApplyInstalledTemplate,

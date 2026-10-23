@@ -85,6 +85,8 @@ class SaveDraft(ModelPlanInput):
 
 
 class AdoptProposal(EvidenceModel):
+    algorithm_recommendation_id: str | None = None
+    algorithm_selection_reason: str | None = Field(default=None,max_length=2000)
     expected_version: int = Field(ge=1)
     proposal_hash: Hash
     variant_id: Literal["T01", "CUSTOM","T03","T05","T02","T04","T06","T07","T08","T09","T10"]
@@ -95,6 +97,8 @@ class AdoptProposal(EvidenceModel):
         wire=handler(self)
         if self.model_template_pin is None:
             wire.pop("model_template_pin",None)
+        if self.algorithm_recommendation_id is None:wire.pop('algorithm_recommendation_id',None)
+        if self.algorithm_selection_reason is None:wire.pop('algorithm_selection_reason',None)
         return wire
 
 
@@ -111,7 +115,7 @@ class LocalProposalService:
             await self.repository.basket(session, saved["basket_id"], subject)
             return checked(saved["payload"], saved["payload_hash"])
 
-    async def save_draft(self, request, subject, command_id, *, receipt_kind="DRAFT", receipt_request=None, refresh_context=None):
+    async def save_draft(self, request, subject, command_id, *, receipt_kind="DRAFT", receipt_request=None, refresh_context=None,selection_metadata=None):
         await self.service.check_plan_source(request.spec, subject,model_policy=request.model_policy,source_context=refresh_context)
         await self.service.guard.guard(request.spec.execution_target)
         body, basket_id = request.model_dump(mode="json"), request.spec.basket_id
@@ -127,6 +131,10 @@ class LocalProposalService:
             require(request.spec.plan_version == basket["plan_version"] + 1,
                     "PLAN_VERSION_CONFLICT", "Draft must name the next plan version.")
             result = {"basket_id": basket_id, "resource_version": request.expected_version + 1, **body}
+            from ati_shared_sdk.common.options.plan_profiles import execution_algorithm
+            algorithm=execution_algorithm(request.spec)
+            if algorithm['selected']:
+                result['algorithm_selection']=selection_metadata or dict(source='USER',candidate_id=algorithm['profile'] or algorithm['label'])
             from .workspace_estimates import validate_draft_estimate
             layers = await validate_draft_estimate(self.repository, session, basket_id, request)
             if layers is not None: result['price_layers'] = layers
@@ -337,6 +345,10 @@ class LocalProposalService:
             prior=await self.repository.previous(session,basket_id,subject,command_id,"ADOPT",body)
             if prior:return prior
         model_candidate=None
+        require(request.variant_id!='CUSTOM','ALGORITHM_SELECTION_REQUIRED','Adopt an explicit algorithm; a manual-price comparison cannot be adopted as an algorithm.')
+        from .algorithm_selection import choice_metadata
+        selection=await choice_metadata(self.repository,basket_id,subject,request.expected_version,request.variant_id,
+            request.algorithm_recommendation_id,proposal_id=proposal_id,manual_reason=request.algorithm_selection_reason)
         if request.variant_id in {"T03","T04","T05","T06"}:
             from .model_adoption import candidate
             model_candidate=await candidate(self.service,basket_id,proposal_id,request,subject,command_id)
@@ -376,10 +388,13 @@ class LocalProposalService:
             require(model_candidate is not None or not draft.get("model_policy"),"MODEL_POLICY_CHANGED",
                 "Apply quote pricing before adopting a quote-only alternative.")
             result = {**draft, "spec": model_candidate["spec"] if model_candidate else variant["spec"], "resource_version": request.expected_version + 1,
+                "algorithm_selection":selection,
                 "adopted_proposal_id": proposal_id, "adopted_variant_id": request.variant_id,
                 "price_layers": variant["price_layers"]}
             if model_candidate is not None:
                 result.update(model_candidate)
+            from ati_shared_sdk.common.options.plan_profiles import require_execution_algorithm
+            require_execution_algorithm(result['spec'])
             await self._draft(session, basket_id, result)
             await self.repository.receipt(session, basket_id, subject, command_id, "ADOPT", body, result)
             return result

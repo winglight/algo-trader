@@ -28,7 +28,7 @@ const reasonLabels:Record<string,string> = {
   TARGET_PRICE_INFEASIBLE:'目标利润对应的限价不符合组合收益边界',
 };
 const variantLabels:Record<string,string> = {
-  T01:'T01 报价边界', CUSTOM:'自定义方案',
+  T01:'T01 报价边界', CUSTOM:'手工价格对照（不可作为交易算法）',
   T03:'T03 标的阈值', T06:'T06 压力情景上限', T05:'T05 目标利润上限',
   T02:'T02 被动限价等待',T08:'T08 利润确认后保本保护',T04:'T04 突破确认',T07:'T07 固定价差跟随保护',T09:'T09 条件或截止退出',T10:'T10 盘前 A/B 与开盘复核',
 };
@@ -45,7 +45,7 @@ function researchDetails(value:Row,esc:(value:unknown)=>string){
 }
 export type ProposalSort={key:'entry'|'risk'|'target';direction:'asc'|'desc'};
 export function proposalResults(proposal:Row,esc:(value:unknown)=>string,modelKind?:string,sort:ProposalSort={key:'entry',direction:'asc'},fixedLegs?:unknown):string {
-  const available=(value:Row)=>!!(value.available && !value.research_only || value.requires_model && value.calculation_available && (value.model_template_pin || modelKind===(value.model_kind || value.variant_id)));
+  const available=(value:Row)=>value.variant_id!=='CUSTOM' && !!(value.available && !value.research_only || value.requires_model && value.calculation_available && (value.model_template_pin || modelKind===(value.model_kind || value.variant_id)));
   const metric=(value:Row,key:string)=>key==='entry'?value.entry_signed_limit:key==='risk'?row(value.expiry_risk_cash).max_loss_cash:value.target_pnl_usd ?? row(value.calculation).target_pnl_usd;
   const variants=rows(proposal.variants).sort((a,b)=>{
     if(available(a)!==available(b))return available(a)?-1:1;
@@ -54,7 +54,7 @@ export function proposalResults(proposal:Row,esc:(value:unknown)=>string,modelKi
     return (sort.direction==='asc'?1:-1)*(Number(x)-Number(y));
   });
   const heading=(key:ProposalSort['key'],label:string)=>`<th><button type="button" data-proposal-sort="${key}">${label} ${sort.key===key?(sort.direction==='asc'?'↑':'↓'):'↕'}</button></th>`;
-  return `<p>同一固定组合${optionLegIcons(fixedLegs)} · ${esc(proposal.groups)} 组 · 快照 ${esc(proposal.valuation_at)}</p><p class="section-note">同快照比较价格和风险。快照超过 60 秒或输入改变需要重新生成；选择方案不等于确认或开始交易。</p>
+  return `<section><button type="button" data-ai-algorithm>AI 推荐交易算法</button><div data-algorithm-advice></div></section><p>同一固定组合${optionLegIcons(fixedLegs)} · ${esc(proposal.groups)} 组 · 快照 ${esc(proposal.valuation_at)}</p><p class="section-note">同快照比较价格和风险。快照超过 60 秒或输入改变需要重新生成；选择方案不等于确认或开始交易。</p>
     <div class="table-wrap"><table aria-label="同一组合交易方案比较"><thead><tr><th>方案与逻辑</th>${heading('entry','建议净价')}${heading('risk','最大损失含费')}${heading('target','条件目标 PnL')}<th>动作</th></tr></thead><tbody>${variants.map(value=>`<tr data-variant="${esc(value.variant_id)}"><td><strong>${esc(variantLabels[String(value.variant_id)] || value.variant_id)}</strong>${optionLegIcons(fixedLegs,{compact:true})}<small>${variantDescriptions[String(value.variant_id)] || (value.variant_id==='T01'?'按买入 Ask / 卖出 Bid 与报价缓冲计算限价':value.variant_id==='CUSTOM'?'当前逐腿来源形成的自定义净价':value.variant_id==='T03'?'标的阈值触发后的模型估价':'按目标利润反推可接受净价')}</small>${reasons(value.reason_codes)?`<p class="section-note">${esc(reasons(value.reason_codes))}</p>`:''}${value.requires_model && value.calculation_available && !value.model_template_pin && modelKind!==(value.model_kind || value.variant_id)?'<p class="section-note">请先选择对应的已安装模型模板。</p>':''}</td><td>${esc(metric(value,'entry') ?? '—')}</td><td>${esc(metric(value,'risk') ?? '—')}</td><td>${esc(metric(value,'target') ?? '—')}</td><td><button class="primary" data-adopt="${esc(value.variant_id)}" ${available(value)?'':'disabled'}>使用此方案</button></td></tr>`).join('')}</tbody></table></div>
     <details><summary>逐腿报价与估价明细</summary><div class="table-wrap"><table aria-label="候选逐腿报价"><thead><tr><th>腿 / 数量</th><th>Bid / Ask</th><th>报价时刻</th><th>参考价</th><th>模型 B</th></tr></thead><tbody>${rows(proposal.price_layers).map(value=>`<tr><td>${esc(value.leg_id)} / ${esc(value.quantity)}</td><td>${esc(row(value.a).bid)} / ${esc(row(value.a).ask)}</td><td>${esc(row(value.a).as_of)}</td><td>${esc(value.effective_reference_price)}</td><td>${esc(row(value.b).model_price ?? '—')}</td></tr>`).join('')}</tbody></table></div>${variants.map(value=>researchDetails(value,esc)).join('')}</details>
     ${proposal.model_inputs?`<details><summary>本次模型输入来源</summary>${researchInputSummary(proposal.model_inputs,esc)}</details>`:''}`;

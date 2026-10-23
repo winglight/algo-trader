@@ -25,6 +25,8 @@ class FunnelQuery(EvidenceModel):
 
 
 class ResearchCombination(EvidenceModel):
+    decision_basis: str | None = Field(default=None,max_length=2000)
+    alternatives_considered: list[str] = Field(default_factory=list,max_length=30)
     selection_id: Identifier
     template_id: Identifier
     name: str = Field(min_length=1, max_length=500)
@@ -32,7 +34,14 @@ class ResearchCombination(EvidenceModel):
     source_hash: str = Field(pattern='^[0-9a-f]{64}$')
 
 
+class TemplateDecision(EvidenceModel):
+    template_id: Identifier
+    outcome: Literal['SELECTED','NO_QUALIFYING_RESULT','REJECTED','NOT_RESEARCHED']
+    reason: str = Field(min_length=1,max_length=2000)
+
+
 class SaveFunnelScope(FunnelQuery):
+    template_decisions: list[TemplateDecision] = Field(default_factory=list,max_length=100)
     expected_templates: list[Identifier] = Field(min_length=1, max_length=100)
     combinations: list[ResearchCombination] = Field(max_length=5000)
     source_reference: str = Field(min_length=1, max_length=1000)
@@ -85,9 +94,8 @@ async def save_scope(repository, subject, request, command_id):
 
 
 def selected_algorithm(spec):
-    pins = [p for p in spec.get('template_pins',[]) if p.get('kind') in {'PRICING','TIMING','EXIT'}]
-    return dict(profile=spec.get('plan_profile'), pins=pins, custom=not pins,
-        label=' / '.join(p['template_id'].removeprefix('local-release:') for p in pins) or 'CUSTOM')
+    from ati_shared_sdk.common.options.plan_profiles import execution_algorithm
+    return execution_algorithm(spec)
 
 
 def quote_decomposition(entry_quote,exit_quote,quantity,multiplier,direction,actual_change):
@@ -180,6 +188,13 @@ def assemble_funnel(query, scope, baskets, plans, rounds, projections, grants, *
         latest_enabled=bool(latest_plan and (any(r['entry_request']['spec'].get('plan_version')==latest_plan.get('version',latest_plan['spec'].get('plan_version')) for r in attempts)
             or any(g.get('plan_id')==latest_plan.get('plan_id') and g.get('plan_id') is not None for g in gs[bid])))
         enabled = bool(attempts or gs[bid])
+        algorithm=selected_algorithm(latest_plan['spec']) if latest_plan else None
+        confirmed_choice=bool(algorithm and algorithm['selected'])
+        draft=(b or {}).get('_analysis_draft') or {}
+        draft_spec=draft.get('spec') or {}
+        same_day_draft=bool(draft_spec and plan_applies(draft_spec,str(query.trade_date))
+            and draft_spec.get('execution_target',{}).get('environment',query.environment)==query.environment)
+        chosen=selected_algorithm(draft_spec)['selected'] if same_day_draft else confirmed_choice
         observations = []
         financial = []
         opened = closed = False
@@ -214,10 +229,17 @@ def assemble_funnel(query, scope, baskets, plans, rounds, projections, grants, *
             research_parameters=b['origin']['selection'].get('parameters') if b else None,
             strategy_id=b['origin']['selection'].get('strategy_id') if b else None,
             structure=b['origin']['selection'].get('structure') if b else None,
+            underlyings=sorted({leg['contract']['underlying'] for leg in b['origin']['selection'].get('legs',[])}) if b else [],
+            price_choice_reason=(latest_plan or {}).get('spec',{}).get('confirmation',{}).get('manual_override_reason'),
+            entry_policy=(latest_plan or {}).get('spec',{}).get('entry_policy'),
+            order_policy=(latest_plan or {}).get('spec',{}).get('order_policy'),
             imported=bool(b),confirmed=bool(confirmed),enabled=enabled,opened=opened,closed=closed,opening_unknown=unknown_opening,
             last_stage=stage,attempt_count=len(attempts),rounds=observations,pnl=financial,
             latest_plan_id=latest_plan.get('plan_id') if latest_plan else None,latest_plan_version=latest_plan.get('version',latest_plan['spec'].get('plan_version')) if latest_plan else None,
             latest_plan_enabled=latest_enabled,latest_plan_not_enabled=bool(latest_plan and not latest_enabled),
+            algorithm_selected=chosen,confirmed_with_algorithm=confirmed_choice,
+            algorithm_choice=draft.get('algorithm_selection') if same_day_draft else (latest_plan or {}).get('_algorithm_choice'),
+            confirmed_without_algorithm=bool(latest_plan and not confirmed_choice),
             algorithms=list({digest(selected_algorithm(p['spec'])):selected_algorithm(p['spec']) for p in confirmed}.values()),
             evidence_gaps=['FINANCIAL_PROJECTION_MISSING_OR_STALE'] if unknown_opening else []))
     # Never pretend an unrecorded Studio scope has zero missing templates.
@@ -230,6 +252,24 @@ def assemble_funnel(query, scope, baskets, plans, rounds, projections, grants, *
         stages.append(dict(stage=key,count=count,unit='COMBINATIONS',previous_count=previous,
             conversion=decimal_string((Decimal(count)/previous*100).quantize(Decimal('0.000000000001'))) if previous else None,drop_count=previous-count))
         previous = count
+    algorithm_stages=[]
+    previous=sum(x['imported'] for x in items)
+    for stage,predicate in (
+        ('algorithm_selected',lambda x:x['algorithm_selected']),
+        ('confirmed_with_algorithm',lambda x:x['confirmed_with_algorithm']),
+        ('enabled_with_algorithm',lambda x:x['enabled'] and x['latest_plan_enabled'] and x['confirmed_with_algorithm']),
+        ('opened_with_algorithm',lambda x:any(r['opened'] and r['algorithm']['selected'] for r in x['rounds'])),
+        ('closed_with_algorithm',lambda x:any(r['closed'] and r['algorithm']['selected'] for r in x['rounds']))):
+        count=sum(predicate(x) for x in items)
+        algorithm_stages.append(dict(stage=stage,count=count,previous_count=previous,drop_count=max(0,previous-count),
+            conversion=decimal_string((Decimal(count)*100/previous).quantize(Decimal('0.000000000001'))) if previous else None))
+        previous=count
+    algorithm_groups=[]
+    for label in sorted({a['label'] for x in items for a in x['algorithms']}):
+        subset=[x for x in items if any(a['label']==label for a in x['algorithms'])]
+        profits=[p for x in subset for p in x['pnl'] if p.get('closed_at') and any(r['round_id']==p['round_id'] and r['algorithm']['label']==label for r in x['rounds'])]
+        algorithm_groups.append(dict(algorithm=label,confirmed_combinations=len(subset),enabled=sum(x['enabled'] for x in subset),
+            closed_rounds=len(profits),net_pnl=decimal_string(sum((Decimal(p['net_pnl']) for p in profits),Decimal(0))) if profits and all(p.get('net_pnl') is not None for p in profits) else None))
     categories = []
     for category in ('NORMAL_SCREENED','TEMPLATE_CONSTRUCTED','AI_RECOMMENDED','UNCLASSIFIED'):
         group = [x for x in items if x['category']==category]
@@ -253,7 +293,11 @@ def assemble_funnel(query, scope, baskets, plans, rounds, projections, grants, *
         source_reference=source['source_reference'] if source else None,expected_template_count=len(expected) if source else None,
         generated_template_count=len(generated) if source else None,missing_templates=sorted(set(expected)-generated) if source else None,
         generated_combinations=len(items) if source else None,local_only_combinations=len(items) if not source else None,
-        stages=stages,categories=categories,ai_comparisons=comparisons,items=items,attempts=sum(x['attempt_count'] for x in items),unknown_execution_combinations=sum(x['opening_unknown'] for x in items),
+        stages=stages,algorithm_stages=algorithm_stages,algorithm_groups=algorithm_groups,
+        template_decisions=source.get('template_decisions',[]) if source else [],
+        confirmed_without_algorithm=sum(x['confirmed_without_algorithm'] for x in items),
+        algorithm_selection_sources=dict(Counter((x.get('algorithm_choice') or {}).get('source','UNRECORDED') for x in items if x['algorithm_selected'])),
+        categories=categories,ai_comparisons=comparisons,items=items,attempts=sum(x['attempt_count'] for x in items),unknown_execution_combinations=sum(x['opening_unknown'] for x in items),
         latest_confirmed_not_enabled=sum(x['latest_plan_not_enabled'] for x in items),
         no_fill_blockers=[dict(code=k,combinations=v,basis='OBSERVED_BLOCKER_NOT_PROVEN_ROOT_CAUSE') for k,v in reason_counts.most_common()],
         evidence_gaps=[] if source and source['source_complete'] else ['STUDIO_RESEARCH_SCOPE_INCOMPLETE'],
@@ -293,7 +337,10 @@ async def funnel_page(repository, subject, query):
         baskets = [dict(b,origin=checked(b['origin_payload'],b['origin_hash']) if b['origin_payload'] else None) for b in baskets]
         async def records(table):
             return (await session.execute(f"SELECT x.* FROM {table} x JOIN option_local_basket b ON b.basket_id=x.basket_id WHERE b.subject=:subject",params)).mappings().all()
-        plans = [checked(x['payload'],x['payload_hash']) for x in await records('option_local_plan')]
+        plans = [{**checked(x['payload'],x['payload_hash']),
+            '_algorithm_choice':checked(x['reference_snapshot'],x['reference_snapshot_hash']).get('algorithm_selection') if x['reference_snapshot'] else None} for x in await records('option_local_plan')]
+        drafts={x['basket_id']:checked(x['payload'],x['payload_hash']) for x in await records('option_local_draft')}
+        baskets=[dict(x,_analysis_draft=drafts.get(x['basket_id'])) for x in baskets]
         rs = [checked(x['payload'],x['payload_hash']) for x in await records('option_local_round')]
         rounds = [x for x in rs if x['grant']['trade_date']==str(query.trade_date) and x['entry_request']['context']['environment']==query.environment]
         history=(await session.execute("""SELECT e.payload,e.payload_hash,e.sequence FROM option_local_event e
@@ -323,6 +370,7 @@ async def funnel_page(repository, subject, query):
 
 
 class AnalysisHypothesis(EvidenceModel):
+    recommendations: list[str] = Field(default_factory=list,max_length=20)
     dimension: Literal['STRATEGY','ENTRY_TIMING','EXIT_DECISION','EXECUTION','TEST_DESIGN']
     conclusion: str = Field(min_length=1,max_length=2000)
     evidence_refs: list[Identifier] = Field(min_length=1,max_length=100)
@@ -330,12 +378,14 @@ class AnalysisHypothesis(EvidenceModel):
 
 
 class SubmitFunnelAnalysis(FunnelQuery):
+    period: Literal['DAY','WEEK','MONTH','YEAR']='DAY'
     packet_hash: str = Field(pattern='^[0-9a-f]{64}$')
     hypotheses: list[AnalysisHypothesis] = Field(min_length=1,max_length=50)
 
 
 async def submit_analysis(repository,subject,request,key):
-    current = await funnel_page(repository,subject,FunnelQuery(**request.model_dump(include={'trade_date','environment','scope_id'})))
+    from .funnel_review import FunnelPeriodQuery,funnel_period_page,review_key
+    current = await funnel_period_page(repository,subject,FunnelPeriodQuery(**request.model_dump(include={'trade_date','environment','scope_id','period'})))
     require(current['packet_hash']==request.packet_hash,'FUNNEL_EVIDENCE_CHANGED','Read the current evidence packet before analysis.')
     refs = {x['selection_id'] for x in current['items']} | {x['basket_id'] for x in current['items'] if x['basket_id']} | {r['round_id'] for x in current['items'] for r in x['rounds']}
     require(all(set(h.evidence_refs)<=refs for h in request.hypotheses),'FUNNEL_EVIDENCE_INVALID','Every hypothesis must cite owned scope evidence.')
@@ -348,11 +398,11 @@ async def submit_analysis(repository,subject,request,key):
             AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.causation_command_id'))=:key LIMIT 1""",dict(subject=subject,key=key))
         if prior:
             event=checked(prior['payload'],prior['payload_hash'])
-            require(event['aggregate_id']==scope_key(request) and event['payload']==payload,'IDEMPOTENCY_CONFLICT','Analysis command changed.')
+            require(event['aggregate_id']==review_key(request) and event['payload']==payload,'IDEMPOTENCY_CONFLICT','Analysis command changed.')
             return event
-        previous=await latest_event(repository,subject,'analysis.result',scope_key(request),session)
+        previous=await latest_event(repository,subject,'analysis.result',review_key(request),session)
         if previous and previous['causation_command_id']==key:
             require(previous['payload']==payload,'IDEMPOTENCY_CONFLICT','Analysis command changed.')
             return previous
-        return await repository.events.append(session,subject=subject,aggregate_type='OptionsAnalysisScope',aggregate_id=scope_key(request),
+        return await repository.events.append(session,subject=subject,aggregate_type='OptionsAnalysisScope',aggregate_id=review_key(request),
             aggregate_version=previous['aggregate_version']+1 if previous else 1,target=None,event_type='analysis.result',command_id=key,payload=payload)
