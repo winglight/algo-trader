@@ -1,35 +1,26 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+import json
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import ValidationError
+from src.risk_service.account_settings_schema import AccountRiskSettingsPayload
 
 from src.risk_service.global_state import GlobalRiskSettings, GlobalRiskCache
+from src.risk_service.legacy_settings_diagnostics import retired_settings_reference
 
 router = APIRouter(tags=["risk-global"])
 def _default_global_settings() -> GlobalRiskSettings:
+    """UI reset suggestions only; never used as an effective account policy."""
     return GlobalRiskSettings(
         max_drawdown_ratio=0.05,
         max_loss_streak_trades=3,
         consecutive_loss_days_threshold=2,
         halt_duration_days=1,
     )
-
-
-class AccountRiskSettingsPayload(BaseModel):
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-
-    max_drawdown_ratio: float = Field(ge=0, le=1)
-    max_loss_streak_trades: int = Field(ge=1)
-    consecutive_loss_days_threshold: int = Field(ge=1)
-    halt_duration_days: int = Field(ge=1)
-    single_trade_max_loss: float | None = Field(default=None, gt=0)
-    daily_max_loss: float | None = Field(default=None, gt=0)
-    weekend_force_close: bool = False
-
 
 def _settings_response(settings: GlobalRiskSettings, broker_account_id: str | None, adapter_id: str | None) -> dict[str, Any]:
     return {
@@ -65,7 +56,15 @@ async def get_global_settings(
     cache = _get_cache(request)
     settings = await cache.load_settings(adapter_id, broker_account_id=broker_account_id)
     if settings is None:
-        settings = _default_global_settings()
+        problem = getattr(cache, "settings_problem", None) or {"reason": "missing", "fields": []}
+        _, resolved_adapter = await cache._settings_target(adapter_id, broker_account_id)
+        reference = await retired_settings_reference(await cache._client(), resolved_adapter) if resolved_adapter else {}
+        raise HTTPException(status_code=409, detail=(
+            "ACCOUNT_RISK_SETTINGS_REQUIRED: Account risk configuration is missing or invalid; "
+            "configuration-dependent checks are NOT_EVALUATED. No fallback policy is used, "
+            "and no new entry block is added. Save all account risk fields explicitly. "
+            f"Problem: {json.dumps(problem)}. Legacy values (reference only, not effective): {json.dumps(reference)}"
+        ))
     return _settings_response(settings, broker_account_id, adapter_id)
 
 
@@ -77,11 +76,18 @@ async def update_global_settings(
     adapter_id: str | None = None,
 ) -> dict[str, Any]:
     cache = _get_cache(request)
+    if not str(broker_account_id or "").strip():
+        raise HTTPException(status_code=422, detail="broker_account_id is required for account risk settings")
     current = await cache.load_settings(adapter_id, broker_account_id=broker_account_id)
     if current is None:
-        current = _default_global_settings()
+        if not set(AccountRiskSettingsPayload.model_fields).issubset(payload):
+            raise HTTPException(status_code=409, detail=(
+                "ACCOUNT_RISK_SETTINGS_REQUIRED: Supply all account risk fields explicitly; "
+                "missing or invalid account configuration is not replaced by defaults or legacy settings."
+            ))
+    base = asdict(current) if current is not None else {}
     try:
-        validated = AccountRiskSettingsPayload.model_validate({**asdict(current), **payload})
+        validated = AccountRiskSettingsPayload.model_validate({**base, **payload})
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     settings = GlobalRiskSettings(**validated.model_dump())
@@ -208,12 +214,13 @@ async def get_global_halt_diagnostics(
     elif adapter_id:
         await cache.bind_adapter(adapter_id)
     settings = await cache.load_settings(adapter_id, broker_account_id=broker_account_id)
-    if settings is None:
-        settings = _default_global_settings()
     drawdown_ratio = await cache.get_drawdown_ratio()
     loss_streak_trades = await cache.get_loss_streak_trades()
     loss_streak_days = await cache.get_loss_streak_days()
     return {
+        "settings_status": "CONFIGURED" if settings else "ACCOUNT_RISK_SETTINGS_REQUIRED",
+        "evaluation_status": "EVALUATED" if settings else "NOT_EVALUATED",
+        "settings_problem": getattr(cache, "settings_problem", None),
         "broker_account_id": broker_account_id,
         "adapter_id": adapter_id,
         "daily_halt": await cache.is_daily_halt(),
@@ -221,11 +228,11 @@ async def get_global_halt_diagnostics(
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "riskIdentity": await cache.identity_diagnostics(),
         "thresholds": {
-            "max_drawdown_ratio": settings.max_drawdown_ratio,
-            "max_loss_streak_trades": settings.max_loss_streak_trades,
-            "consecutive_loss_days_threshold": settings.consecutive_loss_days_threshold,
-            "daily_max_loss": settings.daily_max_loss,
-            "single_trade_max_loss": settings.single_trade_max_loss,
+            "max_drawdown_ratio": settings.max_drawdown_ratio if settings else None,
+            "max_loss_streak_trades": settings.max_loss_streak_trades if settings else None,
+            "consecutive_loss_days_threshold": settings.consecutive_loss_days_threshold if settings else None,
+            "daily_max_loss": settings.daily_max_loss if settings else None,
+            "single_trade_max_loss": settings.single_trade_max_loss if settings else None,
         },
         "metrics": {
             "drawdown_ratio": drawdown_ratio,
@@ -234,9 +241,9 @@ async def get_global_halt_diagnostics(
             "loss_streak_days": loss_streak_days,
         },
         "triggers": {
-            "drawdown": drawdown_ratio >= settings.max_drawdown_ratio,
-            "loss_streak_trades": loss_streak_trades >= settings.max_loss_streak_trades,
+            "drawdown": drawdown_ratio >= settings.max_drawdown_ratio if settings else None,
+            "loss_streak_trades": loss_streak_trades >= settings.max_loss_streak_trades if settings else None,
             "daily_max_loss": None,
-            "loss_streak_days": loss_streak_days >= settings.consecutive_loss_days_threshold,
+            "loss_streak_days": loss_streak_days >= settings.consecutive_loss_days_threshold if settings else None,
         },
     }
