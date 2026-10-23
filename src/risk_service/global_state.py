@@ -342,6 +342,14 @@ class GlobalRiskCache:
         """Resolve routing hints, without rebinding the caller or storing policy."""
         account_id = str(broker_account_id or "").strip()
         adapter = str(adapter_id or "").strip().lower()
+        if adapter and not account_id and self._scope is not None:
+            # An observation already pinned an exact account in this task.
+            # The adapter index is only a discovery hint: another account can
+            # repoint it while this task is suspended. Never replace a matching
+            # pinned identity (even one without a logical binding) with it.
+            pinned = await self.scope_identity()
+            if pinned and pinned["adapter_id"] == adapter:
+                return str(pinned.get("routing_broker_account_id") or pinned.get("broker_account_id") or ""), adapter
         target = self
         if account_id or adapter:
             target = GlobalRiskCache(self._manager)
@@ -1284,13 +1292,10 @@ class GlobalRiskRuntime:
                 self._latest_positions = latest
                 self._latest_positions_by_scope[str(await self._cache.active_scope())] = latest
 
-                settings = (
-                    await self._cache.load_settings(
-                        adapter_id, broker_account_id=broker_account_id
-                    )
-                    if broker_account_id
-                    else await self._cache.load_settings(adapter_id)
-                )
+                # bind_scope above pins this observation's exact task-local
+                # identity. Use it for both policy and deduplicated warnings;
+                # do not rediscover the account through shared adapter indexes.
+                settings = await self._load_account_settings()
                 if not settings or settings.single_trade_max_loss is None:
                     continue
 
