@@ -8,7 +8,7 @@ from ati_shared_sdk.common.options.canonical import decimal_value as D, decimal_
 from ati_shared_sdk.common.options.economics import quote_boundary_limit, expiry_risk
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import OptionExecutionSpec
-from ati_shared_sdk.common.options.plan_profiles import PLAN_PROFILES, profile_pin
+from ati_shared_sdk.common.options.plan_profiles import PLAN_PROFILES, profile_pin, configure_exit_profile
 
 
 def alternatives(base, draft, market, *, now, threshold_variant=None, stress_variant=None):
@@ -77,16 +77,10 @@ def alternatives(base, draft, market, *, now, threshold_variant=None, stress_var
                 result.append(variant)
                 continue
             elif identity == 'T07':
-                require(policy.get('trailing_distance') is not None and D(policy['trailing_distance'])>0
-                    and policy.get('trailing_activation_profit') is not None,
-                    'TRAILING_TERMS_REQUIRED','Set an explicit trailing distance and activation profit in execution preferences.')
-                policy['trailing_enabled']=True
-                # This catalog profile follows the combination and uses the
-                # profit-gated evaluator, which preserves the initial floor.
-                policy['rule']=None
+                candidate['exit_policy']=configure_exit_profile(policy,identity)
             elif identity == 'T09':
                 require(now < utc_datetime(policy['due_at']), 'EXIT_DEADLINE_EXPIRED','Set an explicit future invalidation/holding deadline.')
-                policy.update(trailing_enabled=False,trailing_activation_profit=None,trailing_distance=None,rule=None,profit_gate=None)
+                candidate['exit_policy']=configure_exit_profile(policy,identity)
                 variant['invalidation_basis']='CONFIRMED_HOLDING_DEADLINE_AND_FIXED_PRICE_STOP'
             else:
                 # A and B must come from the retained server estimate. Native
