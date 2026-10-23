@@ -46,6 +46,8 @@ class LocalTradingRuntime:
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.monitors, self.timers, self.fired = {}, {}, set()
         self.stopping = False
+        from .auto_archive import ExpiredBasketArchiver
+        self.archiver = ExpiredBasketArchiver(service)
 
     def schedule(self, kind, identity, at, scope):
         key, token = (kind, identity), (kind, identity, at)
@@ -65,6 +67,17 @@ class LocalTradingRuntime:
 
     async def sync(self):
         repository, now = self.service.repository, self.clock()
+        try:
+            archive = await self.archiver.run_once()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            LOGGER.exception('Expired basket archival awaits a later source change')
+            archive = {'deadlines':[]}
+        archive_deadlines = set()
+        for basket, at in archive['deadlines']:
+            archive_deadlines.add(('basket_expiry',basket))
+            self.schedule('basket_expiry',basket,at,basket)
         async with repository.sessions() as session:
             plans = (await session.execute("""SELECT b.basket_id,p.payload,p.payload_hash FROM option_local_basket b
                 JOIN option_local_plan p ON p.plan_id=b.current_plan_id WHERE b.status IN ('READY','CLOSED','RUNNING')""")).mappings().all()
@@ -78,7 +91,7 @@ class LocalTradingRuntime:
                 imports = (await session.execute("""SELECT import_id,subject,JSON_EXTRACT(payload,'$.bundle.exp') AS expires
                     FROM option_local_import WHERE status IN ('RECEIVED','REVIEW_PENDING')
                     AND JSON_TYPE(JSON_EXTRACT(payload,'$.context'))='OBJECT'""")).mappings().all()
-        wanted, deadlines = {}, set()
+        wanted, deadlines = {}, archive_deadlines
         for saved in plans:
             try:
                 plan = PlanVersion.model_validate(checked(saved['payload'], saved['payload_hash']))

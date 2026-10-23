@@ -481,6 +481,27 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     async def performance(query: PerformanceQuery = Depends(), user=Depends(get_current_user)):
         return await performance_page(service.repository, user.username, query)
 
+    from .funnel import FunnelQuery, SaveFunnelScope, SubmitFunnelAnalysis, funnel_page, save_scope, submit_analysis
+
+    @app.get('/options-api/v1/performance/funnel')
+    async def execution_funnel(query: FunnelQuery = Depends(), user=Depends(get_current_user)):
+        return await funnel_page(service.repository,user.username,query)
+
+    @app.post('/options-api/v1/performance/funnel/scopes')
+    async def record_funnel_scope(request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        return await save_scope(service.repository,user.username,await body(request,SaveFunnelScope),key)
+
+    @app.post('/options-api/v1/performance/funnel/analysis')
+    async def record_funnel_analysis(request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        return await submit_analysis(service.repository,user.username,await body(request,SubmitFunnelAnalysis),key)
+
+    @app.post('/options-api/v1/baskets/archive-expired')
+    async def archive_expired(user=Depends(get_current_user), key=Depends(command_id)):
+        # Only this owner's candidates may be changed by an interactive command.
+        from .auto_archive import ExpiredBasketArchiver
+        result = await ExpiredBasketArchiver(service).run_once(subject=user.username)
+        return {**result,'deadlines':[(bid,at.isoformat()) for bid,at in result['deadlines']]}
+
     @app.get("/options-api/v1/performance/export")
     async def export_performance(query: PerformanceQuery = Depends(), user=Depends(get_current_user)):
         require(query.cursor is None, "EXPORT_CURSOR_UNSUPPORTED", "Export uses the complete filter, without a page cursor.")

@@ -1,3 +1,4 @@
+import {funnelPage,bindFunnel} from './funnel-page';
 import {tradeSummary} from './trade-summary';
 import {bindPositionStrip} from './position-strip';
 import {optionLegIcons,summaryLegs} from './option-leg-icons';
@@ -41,7 +42,7 @@ const object=(value:unknown):Row=>value && typeof value==='object' && !Array.isA
 const array=(value:unknown):unknown[]=>Array.isArray(value)?value:[];
 const text=(value:unknown)=>value===undefined || value===null?'—':String(value);
 const esc=(value:unknown)=>text(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
-const labels:Record<string,string>={inbox:'导入与本地复核',baskets:'本地交易组合',rounds:'交易轮次',orders:'订单与对账',calendar:'到期与动作日历',accounts:'账户与 Adapter 能力',templates:'本地已安装模型',health:'运行健康',audit:'操作审计',performance:'本地方案绩效',settings:'研究数据回传'};
+const labels:Record<string,string>={inbox:'导入与本地复核',baskets:'本地交易组合',rounds:'交易轮次',orders:'订单与对账',calendar:'到期与动作日历',accounts:'账户与 Adapter 能力',templates:'本地已安装模型',health:'运行健康',audit:'操作审计',analysis:'交易全流程分析',performance:'本地方案绩效',settings:'研究数据回传'};
 const status:Record<string,string>={RECEIVED:'待复核',REVIEW_PENDING:'复核中',REVIEWED:'已复核',ACCEPTED:'已接受',DRAFT:'草案',READY:'就绪',RUNNING:'运行中',
   PREPARING:'准备中',WAITING_TRIGGER:'等待入场条件',OPEN_ACCEPTED:'开仓已受理',PROTECTED:'保护中',CLOSED:'已结束',CANCELED:'已取消',BLOCKED:'已阻断',UNKNOWN:'待对账'};
 let controller=new AbortController(),detailController=new AbortController(), generation=0, selected='', selectedDate:string|undefined, section='inbox', lastCursor=0, dirty=false;
@@ -55,10 +56,10 @@ function target(value:unknown){const context=object(value);return `<div class="c
 function legs(values:unknown){return `<div class="table-wrap"><table><thead><tr><th>标的</th><th>到期日 / DTE</th><th>类型</th><th>执行价</th><th>比例 / 实际张数</th><th>合约身份</th></tr></thead><tbody>${array(values).map(value=>{const leg=object(value),contract=object(leg.contract);return `<tr><td>${esc(contract.underlying)}</td><td>${esc(contract.expiry)} · ${esc(dte(contract.expiry))}DTE</td><td>${esc(contract.right)}</td><td>${esc(contract.strike)}</td><td>${esc(leg.ratio ?? leg.signed_contracts ?? leg.contracts)}</td><td class="mono">${esc(contract.contract_id ?? leg.contract_id)}</td></tr>`;}).join('')}</tbody></table></div>`;}
 function reasons(values:unknown){const items=array(values);return items.length?`<ul class="reasons">${items.map(value=>`<li>${esc(value)}</li>`).join('')}</ul>`:'';}
 function notice(message:string,error=false){const node=document.querySelector<HTMLElement>('#notice');if(node){node.textContent=message;node.className=error?'notice error':'notice';}}
-const descriptions:Record<string,string>={inbox:'接收 Studio 方案，逐腿复核后接受为本地交易草案。',baskets:'日期与时段决定可交易范围；启动方式属于每个组合，不是全局开关。',rounds:'查看实际持仓、有效保护和本轮执行状态。',orders:'按轮次查询真实委托、成交、费用和实际归属持仓。',calendar:'查看计划入场与退出时刻、合约到期日期，按需核对券商边界。',accounts:'查看当前执行身份、账户权限、行情源与结构能力。',templates:'核对本地固定规则版本、定义和当前计划引用。',health:'查看本地进程、持久队列和轮次状态，定位待处理事实。',audit:'查询已保存的操作事件，按需查看对应对象与命令记录。',performance:'按实际成交和费用统计，区分交易环境与模板版本。',settings:'管理研究上传同意，查看当前配对的确认与批次状态。'};
-const icons:Record<string,string>={inbox:'↧',baskets:'▣',rounds:'≋',orders:'≡',calendar:'▦',accounts:'⇆',templates:'◇',health:'◌',audit:'≣',performance:'▥',settings:'⇡'};
+const descriptions:Record<string,string>={inbox:'接收 Studio 方案，逐腿复核后接受为本地交易草案。',baskets:'日期与时段决定可交易范围；启动方式属于每个组合，不是全局开关。',rounds:'查看实际持仓、有效保护和本轮执行状态。',orders:'按轮次查询真实委托、成交、费用和实际归属持仓。',calendar:'查看计划入场与退出时刻、合约到期日期，按需核对券商边界。',accounts:'查看当前执行身份、账户权限、行情源与结构能力。',templates:'核对本地固定规则版本、定义和当前计划引用。',health:'查看本地进程、持久队列和轮次状态，定位待处理事实。',audit:'查询已保存的操作事件，按需查看对应对象与命令记录。',analysis:'按交易日核对策略、组合、计划、开启、成交与退出，追踪流失和损益证据。',performance:'按实际成交和费用统计，区分交易环境与模板版本。',settings:'管理研究上传同意，查看当前配对的确认与批次状态。'};
+const icons:Record<string,string>={inbox:'↧',baskets:'▣',rounds:'≋',orders:'≡',calendar:'▦',accounts:'⇆',templates:'◇',health:'◌',audit:'≣',analysis:'◴',performance:'▥',settings:'⇡'};
 function navigation(){
-  const groups:[string,string[]][]=[['',['inbox','baskets','performance','settings','templates']],['服务查询与运行',['rounds','accounts','orders','calendar','health']]];
+  const groups:[string,string[]][]=[['',['inbox','baskets','performance','analysis','settings','templates']],['服务查询与运行',['rounds','accounts','orders','calendar','health']]];
   return groups.map(([title,keys],index)=>`${title?`<div class="navgroup">${title}</div>`:''}${keys.map(key=>`<a href="/options/${key}" aria-label="${labels[key]}" title="${labels[key]}" data-nav class="${key===section?'active':''}"><span class="navicon" aria-hidden="true">${icons[key]}</span><span class="navlabel">${labels[key]}</span></a>`).join('')}${index===0?'<div class="navgroup">独立工作区</div><div class="sidelist" data-workspace-navigation aria-label="独立工作区">正在读取组合目录…</div>':''}`).join('');
 }
 function skeleton(){
@@ -76,7 +77,7 @@ function skeleton(){
 }
 function filters(){return listFilters(section);}
 function list(page:Page){contentRevision=page.projection_revision;const path=section==='inbox'?'imports':section==='orders'?'rounds':section, idField=section==='inbox'?'import_id':section==='baskets'?'basket_id':'round_id';
-  document.querySelector('#content')!.innerHTML=section==='accounts'?accountPage(page,esc):section==='templates'?filters()+installedTemplates(page,esc):section==='settings'?settingsPage(page,esc):section==='performance'?performancePage(page,esc):section==='health'?healthPage(page,esc):section==='audit'?filters()+auditList(page,esc):section==='calendar'?filters()+calendarList(page,esc):section==='baskets'?basketLibrary(page,esc,badge,new URLSearchParams(location.search))+`<footer>${page.next_cursor?'<button id="next">下一页组合</button>':''}</footer>`:section==='inbox'?receivedCards(page.items,esc)+`<footer>${page.next_cursor?'<button id="next">下一页</button>':''}</footer>`:filters()+(!page.items.length?`<div class="empty"><h2>暂无${labels[section]}</h2><p>${section==='inbox'?'从 Studio 交付方案后，在这里复核并接受。':'接受方案并创建本地交易计划后，记录会显示在这里。'}</p></div>`:
+  document.querySelector('#content')!.innerHTML=section==='accounts'?accountPage(page,esc):section==='templates'?filters()+installedTemplates(page,esc):section==='settings'?settingsPage(page,esc):section==='analysis'?funnelPage(page,esc):section==='performance'?performancePage(page,esc):section==='health'?healthPage(page,esc):section==='audit'?filters()+auditList(page,esc):section==='calendar'?filters()+calendarList(page,esc):section==='baskets'?basketLibrary(page,esc,badge,new URLSearchParams(location.search))+`<footer>${page.next_cursor?'<button id="next">下一页组合</button>':''}</footer>`:section==='inbox'?receivedCards(page.items,esc)+`<footer>${page.next_cursor?'<button id="next">下一页</button>':''}</footer>`:filters()+(!page.items.length?`<div class="empty"><h2>暂无${labels[section]}</h2><p>${section==='inbox'?'从 Studio 交付方案后，在这里复核并接受。':'接受方案并创建本地交易计划后，记录会显示在这里。'}</p></div>`:
     `<div class="table-wrap"><table><thead><tr><th>对象</th><th>账户 / 环境</th><th>状态</th><th>版本 / 轮次</th>${section==='orders'?'<th>最近归属张数</th>':''}<th>创建时间</th><th></th></tr></thead><tbody>${page.items.map(item=>`<tr><td><strong>${esc(item.underlying ?? labels[section])}</strong>${optionLegIcons(summaryLegs(item))}<div class="mono">${esc(item[idField])}</div></td><td>${section==='inbox'&&!item.execution_target?'尚未绑定 · '+esc(item.environment):target(item.execution_target)}</td><td>${stateBadge(item)}</td><td>${esc(item.plan_version ?? item.resource_version)}${item.round_no?' / '+esc(item.round_no):''}</td>${section==='orders'?`<td>${array(object(item.protection).actual_legs).length?array(object(item.protection).actual_legs).map(value=>esc(object(value).signed_contracts)).join(' / '):'待观察'}</td>`:''}<td>${esc(item.created_at)}</td><td><button data-detail="${esc(item[idField])}" data-path="${path}">查看</button></td></tr>`).join('')}</tbody></table></div>`)+
     `<footer><span>更新于 ${esc(page.as_of)}</span>${page.next_cursor?`<button id="next">下一页</button>`:''}</footer>`;
   if(section==='accounts'||section==='settings'){
@@ -87,6 +88,7 @@ function list(page:Page){contentRevision=page.projection_revision;const path=sec
 
   if(section==='baskets')bindBasketLibrary(controller.signal);
   if(section==='health')bindPreflight(controller.signal,esc);
+  if(section==='analysis')bindFunnel(page,controller.signal,load,notice);
   if(section==='performance'){bindPerformanceSort(controller.signal,navigate);bindPerformanceDrill(controller.signal,esc);}
   if(section==='templates')bindInstalledTemplates(controller.signal,esc,error=>notice(error instanceof Error?error.message:'定义读取失败',true),load);
   if(section==='settings')bindSettings(page,controller.signal,esc,load,error=>notice(error instanceof Error?error.message:'设置未保存',true),()=>{dirty=true;});
@@ -197,7 +199,7 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
   }}
 }
 async function load(preserveSelection=false){if(location.pathname.startsWith('/options/notifications'))history.replaceState(null,'','/options/baskets');const previous=preserveSelection?selected:'',previousDate=selectedDate;detailController.abort();controller.abort();controller=new AbortController();const revision=++generation;
-  const match=location.pathname.match(/^\/options\/(inbox|baskets|rounds|orders|calendar|accounts|templates|health|audit|performance|settings)(?:\/([^/]+))?\/?$/);section=match?.[1] || 'inbox';selected='';contentRevision=undefined;skeleton();bindInboxImport();
+  const match=location.pathname.match(/^\/options\/(inbox|baskets|rounds|orders|calendar|accounts|templates|health|audit|performance|analysis|settings)(?:\/([^/]+))?\/?$/);section=match?.[1] || 'inbox';selected='';contentRevision=undefined;skeleton();bindInboxImport();
   try{await restoreSession(controller.signal);}catch(error){if(revision!==generation||controller.signal.aborted)return;
     document.querySelector('#content')!.innerHTML=readFailureMarkup(error,esc);
     document.querySelector('#retry-list-read')?.addEventListener('click',()=>void load(),{signal:controller.signal});return;}
@@ -205,7 +207,7 @@ async function load(preserveSelection=false){if(location.pathname.startsWith('/o
   bindWorkspaceChrome(root,controller.signal,esc);
   const unfilteredLibrary=section==='baskets' && !match?.[2] && !previous && !location.search;
   if(!unfilteredLibrary)void bindWorkspaceNavigation(controller.signal,esc);
-  try{const path=section==='inbox'?'imports':section==='orders'?'rounds':section==='health'?'operations/health':section==='accounts'?'accounts/current':section==='templates'?'templates/installed':section==='settings'?'consent':section,search=new URLSearchParams(location.search);search.set('limit','50');
+  try{const path=section==='inbox'?'imports':section==='orders'?'rounds':section==='health'?'operations/health':section==='accounts'?'accounts/current':section==='templates'?'templates/installed':section==='settings'?'consent':section==='analysis'?'performance/funnel':section,search=new URLSearchParams(location.search);search.set('limit','50');if(section==='analysis'&&!search.has('trade_date'))search.set('trade_date',new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()));
     // Capture the event head concurrently; slow feed reads never block visible content.
     const feedTask=request<{projection_revision:number}>('/events?limit=1',controller.signal).then(feed=>({feed}),error=>({error}));
     const detailId=match?.[2]?decodeURIComponent(match[2]):previous;

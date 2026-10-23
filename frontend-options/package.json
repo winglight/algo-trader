@@ -1,5 +1,17 @@
 {
-  "name": "ati-local-options", "version": "0.1.0", "private": true, "type": "module",
-  "scripts": {"dev": "vite", "build": "tsc --noEmit && vite build", "preview": "vite preview"},
-  "devDependencies": {"typescript": "5.3.3", "vite": "5.4.21"}
+  "name": "ati-local-options",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "node tests/funnel-page.cjs"
+  },
+  "devDependencies": {
+    "jsdom": "^26.1.0",
+    "typescript": "5.3.3",
+    "vite": "5.4.21"
+  }
 }
