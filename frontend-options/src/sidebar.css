@@ -27,3 +27,5 @@
   .layout.sidebar-expanded>.shell{margin-left:48px}
   .layout.sidebar-expanded>.sidebar{box-shadow:8px 0 20px #22334a18}
 }
+/* Fullscreen wins over the mobile expanded overlay as well. */
+.options-workspace-fullscreen .layout>.shell{margin-left:0}
