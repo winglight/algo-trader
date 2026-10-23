@@ -24,7 +24,7 @@ def test_observations_separate_historical_faults_waits_cleanup_and_decisions():
     assert next(x for x in observations(page) if x['code']=='GREEKS_MISSING')['active_round_count']==1
 
 
-@pytest.mark.parametrize('code', ['CANCEL_NATIVE_ORDER_UNRESOLVED','PROTECTION_CLOSED','ENTRY_QUOTE_INVALID','EXIT_BLOCKED_PRICE','ORDERS_CONTROL_TRANSPORT_UNAVAILABLE'])
+@pytest.mark.parametrize('code', ['CANCEL_NATIVE_ORDER_UNRESOLVED','PROTECTION_CLOSED','ENTRY_QUOTE_INVALID','EXIT_BLOCKED_PRICE','ORDERS_CONTROL_TRANSPORT_UNAVAILABLE','OWNERSHIP_CHECKPOINT_CHANGED','MARKET_DATA_UNAVAILABLE','RECOVERY_RECONCILIATION_REQUIRED','BROKER_OPTIONS_TRANSPORT_UNAVAILABLE','OWNERSHIP_INCOMPLETE','QUOTE_LEG_SKEW','UNRESOLVED_ORDERS','MARKET_DATA_CONNECTION_LIMIT','OPTION_STREAM_OWNER_INVALID','PROTECTION_TRANSPORT_UNAVAILABLE','OPTION_MARKET_TRANSPORT_UNAVAILABLE'])
 def test_missing_chinese_descriptions_are_specific_and_not_fallbacks(code):
     value=describe(code)
     assert value['kind']!='UNKNOWN' and '尚未识别' not in value['title']

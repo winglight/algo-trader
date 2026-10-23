@@ -7,7 +7,7 @@ from fastapi import APIRouter, Request
 from algo_trader_broker_sdk import dataclass_to_payload, BrokerContractError
 from algo_trader_broker_sdk.options import OptionQuote, OptionQuoteLease, OptionQuoteLeaseControl, OptionQuoteUpdate, QuoteSubscription, option_from_payload
 from ati_shared_sdk.common.broker.options_validation import scope_of
-from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
 
 from .options_routes import _authorize, _parse
 
@@ -75,12 +75,20 @@ async def _control(request, subscription_id, *, stop):
     require(parsed.subscription_id == subscription_id, "OPTION_STREAM_OWNER_INVALID", "Subscription identity differs.")
     manager, scope = _manager(request), scope_of(parsed)
     metadata = manager.stream_metadata(subscription_id)
+    if metadata is None:
+        # A legitimate lease can expire while a slow dependent read runs.
+        # Keep malformed owner/scope requests distinct from lost transport so
+        # the existing subscription recovery can reacquire input, never orders.
+        await runtime.guard(scope)
+        if stop:return {"stopped": False}
+        raise OptionDomainError('OPTION_STREAM_LEASE_LOST','Quote lease ended; restore the original scoped subscription.',status=503)
+
     require(metadata is not None and metadata.get("kind") == "option_quotes" and metadata["scope"] == scope
         and metadata["owner"] == parsed.owner_id, "OPTION_STREAM_OWNER_INVALID", "Quote subscription owner was not found.")
     if stop:
         return {"stopped": await manager.stop_stream(subscription_id)}
     await runtime.guard(scope)
-    require(manager.heartbeat(subscription_id, parsed.owner_id), "OPTION_STREAM_OWNER_INVALID", "Quote lease has ended.")
+    require(manager.heartbeat(subscription_id, parsed.owner_id), "OPTION_STREAM_LEASE_LOST", "Quote lease has ended.")
     return {"accepted": True, "subscription_id": subscription_id}
 
 
