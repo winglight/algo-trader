@@ -4,7 +4,7 @@ from types import SimpleNamespace as N
 from unittest.mock import AsyncMock,patch
 import pytest
 
-from src.options_service.funnel import FunnelQuery,SaveFunnelScope,SubmitFunnelAnalysis,assemble_funnel,selected_algorithm,submit_analysis,quote_decomposition
+from src.options_service.funnel import FunnelQuery,SaveFunnelScope,SubmitFunnelAnalysis,assemble_funnel,selected_algorithm,submit_analysis,quote_decomposition,pnl_facts
 from decimal import Decimal
 from ati_shared_sdk.common.options.canonical import utc_string
 from src.options_service.auto_archive import financially_retired,last_valid_day,session_closed
@@ -68,6 +68,11 @@ def test_other_day_plan_does_not_establish_confirmation_for_this_session():
     assert result(data)['items'][2]['last_stage']=='PLAN_UNCONFIRMED'
 
 
+def test_live_plan_cannot_satisfy_paper_confirmation():
+    data=case();data[2][0]['spec']['execution_target']={'environment':'LIVE'}
+    assert result(data)['items'][2]['last_stage']=='PLAN_UNCONFIRMED'
+
+
 def test_old_start_cannot_claim_latest_confirmed_version_was_enabled():
     data=case()
     data[2][-1].update(plan_id='new-plan',version=3)
@@ -122,6 +127,19 @@ def test_quote_snapshot_comparison_is_accounting_not_a_causal_slippage_claim():
     assert d['snapshot_mid_move_cash']=='-28' and d['fill_snapshot_residual_cash']=='-9'
     assert 'not proven' in d['limitation']
     assert quote_decomposition(None,{},1,100,1,Decimal('-37')) is None
+
+
+def test_entry_snapshot_stop_comparison_uses_original_shared_liquidation():
+    from tests.options.test_workspace_estimate_freshness import setup
+    _,_,snapshot,clock,spec,_=setup()
+    frozen=spec.model_dump(mode='json')
+    frozen['exit_policy']['initial_stop_value']='1'
+    r=dict(round_id='round',state='CLOSED',reasons=[],entry_request=dict(spec=frozen,context=spec.execution_target.model_dump(mode='json')),
+        preparation=dict(protection=dict(entry_authorization=dict(risk_evidence=dict(evaluated_at=utc_string(clock[0]),market=dict(feed='OPRA',quotes=[q.model_dump(mode='json') for q in snapshot.quotes]))))))
+    result=pnl_facts(r,dict(projection_current=True,trade_legs=[]))
+    assert result['entry_snapshot_comparison']['liquidation_reference']=='-0.1'
+    assert result['entry_snapshot_comparison']['reference_not_above_initial_stop'] is True
+    assert 'NOT_AN_EXIT_DECISION' in result['entry_snapshot_comparison']['basis']
 
 
 def test_scope_rejects_duplicate_ids_and_unexpected_templates():

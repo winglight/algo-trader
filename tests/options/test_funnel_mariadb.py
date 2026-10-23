@@ -59,6 +59,13 @@ def test_owned_scope_replay_archive_preserves_confirmed_history_and_other_owner(
                     assert (await row(s,'SELECT COUNT(*) AS n FROM option_local_plan WHERE basket_id=:id',dict(id=bid)))['n']==1
                 archived=await funnel_page(repo,owner,FunnelQuery(trade_date='2026-10-05'))
                 assert archived['items'][0]['basket_status']=='ARCHIVED' and archived['stages'][1]['count']==1
+                notifications=[]
+                repo.events.signals=N(notify=lambda topic,key:notifications.append((topic,key)))
+                async with sessions() as s:
+                    await repo.events.append(s,subject=owner,aggregate_type='Performance',aggregate_id='round',aggregate_version=1,
+                        target=None,event_type='performance.updated',command_id=None,payload=dict(basket_id=bid))
+                    assert not notifications, 'Archival wakeup must follow the fact transaction commit.'
+                assert ('options.trading',bid) in notifications
             finally:
                 async with sessions() as s:
                     for table in ['option_local_operation','option_local_origin','option_local_plan','option_local_basket']:

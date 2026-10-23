@@ -1,6 +1,6 @@
 """Owner-scoped research-to-execution facts. Reads never query a broker or run AI."""
 from collections import Counter, defaultdict
-from datetime import date
+from datetime import date,timezone
 from zoneinfo import ZoneInfo
 from decimal import Decimal
 from typing import Literal
@@ -129,6 +129,7 @@ def pnl_facts(retained, performance):
                 allowed_sources=frozenset({(target.broker,market['feed'])}),execution_target=target)
             snapshot_comparison=dict(liquidation_reference=decimal_string(value.value) if value.value is not None else None,
                 initial_stop_value=spec['exit_policy']['initial_stop_value'],entry_signed_limit=spec['order_policy']['entry_signed_limit'],
+                reference_not_above_initial_stop=(value.value<=Decimal(spec['exit_policy']['initial_stop_value'])) if value.value is not None and not value.reasons else None,
                 reasons=list(value.reasons),warnings=list(value.warnings),evaluated_at=entry_evidence['evaluated_at'],
                 basis='ORIGINAL_ENTRY_SNAPSHOT_SHARED_LIQUIDATION_VALUATION_NOT_AN_EXIT_DECISION')
         except (ValueError,KeyError,OptionDomainError):
@@ -144,6 +145,7 @@ def pnl_facts(retained, performance):
             price_move_basis='DISPLAY_AVERAGE_ROUNDED' if change is not None else None,quote_comparison=source,
             decomposition=quote_decomposition(source['entry'],source['exit'],quantity,leg['contract']['multiplier'],1 if frozen and frozen['ratio']>0 else -1,change)))
     return dict(state='OBSERVED',gross_pnl=performance.get('gross_pnl'),net_pnl=performance.get('net_pnl'),
+        source_as_of=performance.get('projection_source_as_of'),source_error=performance.get('projection_source_error'),quality_reasons=performance.get('quality_reasons',[]),
         fees_cash=performance.get('fees_cash'),fees_status=performance.get('fees_status'),fee_basis=performance.get('fee_basis'),
         entry_cashflow=performance.get('entry_cashflow'),exit_cashflow=performance.get('exit_cashflow'),
         opened_at=performance.get('opened_at'),closed_at=performance.get('closed_at'),holding_minutes=performance.get('holding_minutes'),
@@ -157,8 +159,12 @@ def assemble_funnel(query, scope, baskets, plans, rounds, projections, grants, *
     by_basket = {b['basket_id']:b for b in baskets}
     rs, ps, gs = defaultdict(list), defaultdict(list), defaultdict(list)
     for r in rounds: rs[r['basket_id']].append(r)
-    for p in plans: ps[p['basket_id']].append(p)
-    for g in grants: gs[g['grant']['basket_id']].append(g)
+    for p in plans:
+        if p['spec'].get('execution_target',{}).get('environment',query.environment)==query.environment:
+            ps[p['basket_id']].append(p)
+    for g in grants:
+        if g['grant'].get('execution_target',{}).get('environment',query.environment)==query.environment:
+            gs[g['grant']['basket_id']].append(g)
     source = scope['payload']['scope'] if scope else None
     definitions = source['combinations'] if source else [dict(selection_id=k,template_id='UNKNOWN',name=v['basket_id'],category='UNCLASSIFIED',source_hash=v['origin']['selection']['content_hash']) for k,v in by_selection.items()]
     items = []
@@ -287,7 +293,9 @@ async def funnel_page(repository, subject, query):
         plans = [checked(x['payload'],x['payload_hash']) for x in await records('option_local_plan')]
         rs = [checked(x['payload'],x['payload_hash']) for x in await records('option_local_round')]
         rounds = [x for x in rs if x['grant']['trade_date']==str(query.trade_date) and x['entry_request']['context']['environment']==query.environment]
-        projections = {x['round_id']:checked(x['payload'],x['payload_hash']) for x in await records('option_local_performance') if x['payload']}
+        projections = {x['round_id']:{**checked(x['payload'],x['payload_hash']),
+            'projection_source_as_of':utc_string(x['source_as_of'].replace(tzinfo=timezone.utc)) if x['source_as_of'] else None,
+            'projection_source_error':x['last_error']} for x in await records('option_local_performance') if x['payload']}
         grants = [checked(x['payload'],x['payload_hash']) for x in await records('option_local_grant') if str(x['trade_date'])==str(query.trade_date)]
         now = utc_string(await repository.now(session))
     result = assemble_funnel(query,scope,baskets,plans,rounds,projections,grants,as_of=now)
