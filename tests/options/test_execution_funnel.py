@@ -55,6 +55,16 @@ def test_missing_studio_scope_is_unknown_not_zero_generated():
     assert 'STUDIO_RESEARCH_SCOPE_INCOMPLETE' in r['evidence_gaps']
 
 
+def test_final_cancellation_does_not_erase_prior_entry_refusals():
+    data=case();data[3][0]['reasons']=['ENTRY_CANCELED_BEFORE_PREPARATION']
+    data[3][0]['_analysis_reason_events']=[dict(sequence=3,at='2026-10-22T14:00:00Z',reason_codes=['ACCOUNT_SNAPSHOT_STALE'])]
+    r=result(data)
+    observation=r['items'][3]['rounds'][0]
+    assert 'ACCOUNT_SNAPSHOT_STALE' in observation['reason_codes']
+    assert observation['reason_history'][0]['sequence']==3
+    assert any(x['code']=='ACCOUNT_SNAPSHOT_STALE' for x in r['no_fill_blockers'])
+
+
 def test_stale_projection_never_establishes_fills_or_money():
     data=case();data[4]['r5']['round_version']=1
     r=result(data)
