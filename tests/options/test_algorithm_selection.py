@@ -113,3 +113,15 @@ async def test_confirm_and_both_enable_paths_reject_an_empty_algorithm_before_fi
         with pytest.raises(OptionDomainError,match='ALGORITHM_SELECTION_REQUIRED'):
             await DailyGrantRepository(repo).approve('basket',request,'owner','key')
     sql.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_local_ai_provider_failure_is_not_swallowed_as_a_network_error():
+    from src.options_service.algorithm_selection import run_local_ai
+    import httpx
+    @asynccontextmanager
+    async def client(**_):
+        yield N(post=AsyncMock(return_value=httpx.Response(200,json=dict(ok=False,error='Local LLM provider returned no content'),request=httpx.Request('POST','http://local/spec/llm/provider/run'))))
+    with patch('src.options_service.algorithm_selection.httpx.AsyncClient',client):
+        with pytest.raises(OptionDomainError,match='AI_GENERATION_FAILED.*正文'):
+            await run_local_ai('http://local','test','bounded fixture','key')
