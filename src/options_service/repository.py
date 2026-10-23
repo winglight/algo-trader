@@ -77,7 +77,7 @@ class LocalOptionsRepository:
         if basket["resource_version"] != expected:
             raise OptionDomainError("RESOURCE_VERSION_CONFLICT", "Refresh the current basket version.", status=409)
 
-    async def archive(self, basket_id, request, subject, command_id):
+    async def archive(self, basket_id, request, subject, command_id, *, automatic=False):
         """Remove a retired research basket without deleting financial history."""
         body = request.model_dump(mode='json')
         async with self.sessions() as session:
@@ -89,6 +89,14 @@ class LocalOptionsRepository:
                 raise OptionDomainError('RESOURCE_VERSION_CONFLICT', 'Refresh the current basket version.', status=409)
             active = await row(session, 'SELECT COUNT(*) AS n FROM option_local_round WHERE active_basket_id=:id', {'id': basket_id})
             require(active['n'] == 0, 'BASKET_ACTIVE', 'An active round must finish before removing its basket.')
+            if automatic:
+                from .auto_archive import financially_retired
+                records = (await session.execute("""SELECT r.payload,r.payload_hash,p.payload AS performance,p.payload_hash AS performance_hash
+                    FROM option_local_round r LEFT JOIN option_local_performance p ON p.round_id=r.round_id
+                    WHERE r.basket_id=:id FOR UPDATE""",{'id':basket_id})).mappings().all()
+                require(financially_retired([dict(round=checked(r['payload'],r['payload_hash']),
+                    performance=checked(r['performance'],r['performance_hash']) if r['performance'] else None) for r in records]),
+                    'ARCHIVE_RECONCILIATION_PENDING','Keep visible until every round is terminal and financial ownership is flat.')
             from .grants import DailyGrantRepository
             await DailyGrantRepository(self).revoke_available(session, basket_id, 'BASKET_ARCHIVED')
             status = ('READY' if basket['current_plan_id'] else 'DRAFT') if request.restore else 'ARCHIVED'

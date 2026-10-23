@@ -43,7 +43,7 @@ def test_catalog_binds_all_existing_command_models(client):
         method='initialize', params=dict(protocolVersion='2025-03-26'))).json()['result']
     assert init['serverInfo']['name'] == 'ati-local-options'
     tools = browser.post('/options-api/v1/mcp', json=dict(jsonrpc='2.0',id=2,method='tools/list')).json()['result']['tools']
-    assert len(tools) == len(TOOLS) == 70
+    assert len(tools) == len(TOOLS) == 74
     catalog = {item['name']:item for item in tools}
     for item in tools:
         Draft202012Validator.check_schema(item['inputSchema'])
@@ -53,7 +53,7 @@ def test_catalog_binds_all_existing_command_models(client):
     assert 'plan_hash' in schema['properties']['body']['properties']
     assert catalog['local_options_start']['annotations']['readOnlyHint'] is False
     assert catalog['local_options_preflight']['annotations']['readOnlyHint'] is True
-    for name in ('workspace','market_history','import_history','import_reference','order_identity'):
+    for name in ('workspace','market_history','import_history','import_reference','order_identity','funnel'):
         assert catalog['local_options_'+name]['annotations']['readOnlyHint'] is True
     assert 'Risk' in init['instructions']
     service.start.assert_not_awaited()
