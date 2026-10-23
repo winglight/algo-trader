@@ -1,7 +1,6 @@
 import {optionLegIcons} from './option-leg-icons';
 import {workspaceSpec,workspaceName} from './workspace-model';
 import {bindModelReadouts} from './workspace-model-readouts';
-import {request} from './api';
 import {marketMarkup,bindMarket} from './market-workspace';
 import {bindWorkspaceLayout} from './workspace-layout';
 import {positionMarkup,bindWorkspaceFacts} from './workspace-position';
@@ -23,7 +22,7 @@ export function workspaceSummary(item:Row,esc:Escape){
   const selection=row(row(item.origin).selection),legs=rows(spec.legs),draftMode=!plan.spec || !!item.draft && spec.plan_version!==plan.version;
   const metric=(id:string,label:string,value:unknown,note:string)=>`<div><label>${label}</label><strong data-workspace-${id}>${esc(value)}</strong><small data-workspace-${id}-note ${draftMode && ['net','stop'].includes(id)?'hidden':''}>${note}</small></div>`;
   return `<section class="card workspace-overview" aria-label="组合状态摘要"><div class="card-title"><h3>${esc(workspaceName(item))}${optionLegIcons(spec.legs)}</h3><span class="badge">${draftMode?'价格待确认':'已确认计划 v'+esc(plan.version)}</span><small>${esc(row(item.execution_target).broker)} · ${esc(row(item.execution_target).environment)}</small></div><div class="workspace-metrics">
-    <div><label>${esc(selection.underlying ?? row(legs[0]?.contract).underlying)} · Bid / Ask / Price</label><strong data-underlying-summary>— / — / —</strong></div>
+    <div data-underlying-metric><label>${esc(selection.underlying ?? row(legs[0]?.contract).underlying)} · Bid / Ask / Price</label><strong data-underlying-summary>— / — / —</strong></div><div data-archived-trades hidden><label>本轮实际成交</label><strong data-archived-trade-count></strong><small>开平仓明细见归档表</small></div>
     ${metric('quantity','实际数量 / 合约张数',draftMode?legs.map(()=>0).join(' / '):'—',`· ${legs.length} 合约${draftMode?'':' · 读取本轮归属数量'}`)}
     ${metric('net','净浮盈 · 当前清算参考','—','实际现金流与持仓清算参考 · 未计未来平仓费')}
     ${metric('stop','有效 SL · 期权 / 净价',draftMode?'未激活':'—','计划止损不代表已激活保护')}
@@ -32,7 +31,7 @@ export function workspaceSummary(item:Row,esc:Escape){
 }
 
 export function workspaceFooter(item:Row,esc:Escape){
-  return `${row(item.plan).spec && !item.draft?archiveMarkup(panelHead,item)+positionMarkup(panelHead,row(row(item.plan).spec).legs):row(item.plan).spec && row(row(item.draft).spec).plan_version===row(item.plan).version?archiveMarkup(panelHead,item)+positionMarkup(panelHead,row(row(item.plan).spec).legs):''}<section id="workspace-market" class="card workspace-pane">${panelHead('workspace-market','行情工作区 · 底层 / 组合')}<div class="workspace-pane-body pad">${marketMarkup(item,esc)}</div></section><section id="workspace-events" class="card workspace-pane">${panelHead('workspace-events','事件与审计')}<div class="workspace-pane-body pad"><div id="workspace-timeline" aria-live="polite"><p class="section-note">进入此区域后加载本组合的保存、确认与轮次事件。</p></div><div class="workspace-event-actions"><button type="button" id="workspace-events-refresh">刷新事件</button><a class="button" data-nav href="/options/audit?basket_id=${encodeURIComponent(String(item.basket_id))}">查看本组合操作事件 →</a></div></div></section>`;
+  return `${row(item.plan).spec && !item.draft?archiveMarkup(panelHead,item)+positionMarkup(panelHead,row(row(item.plan).spec).legs):row(item.plan).spec && row(row(item.draft).spec).plan_version===row(item.plan).version?archiveMarkup(panelHead,item)+positionMarkup(panelHead,row(row(item.plan).spec).legs):''}<section id="workspace-market" class="card workspace-pane">${panelHead('workspace-market','行情工作区 · 底层 / 组合')}<div class="workspace-pane-body pad">${marketMarkup(item,esc)}</div></section>`;
 }
 
 export function workspaceOrigin(item:Row,esc:Escape){
@@ -60,33 +59,6 @@ export function bindWorkspaceFrame(item:Row,signal:AbortSignal,esc:Escape){
   },{signal});
   bindWorkspaceLayout(workspace,item,signal);
   if(!workspace.classList.contains('analysis-workspace')){bindWorkspaceFacts(workspace,item,signal,esc);bindWorkspaceArchive(workspace,item,signal,esc);}
-  bindTimeline(workspace,item,signal,esc);
   bindMarket(workspace,item,signal,esc);
   bindModelReadouts(workspace,item,signal);
-}
-
-function bindTimeline(workspace:HTMLElement,item:Row,signal:AbortSignal,esc:Escape){
-  const host=workspace.querySelector<HTMLElement>('#workspace-timeline')!,body=host.parentElement!;
-  let busy=false,loaded=false,events:Row[]=[],cursor:string|null=null;
-  const names:Record<string,string>={'command.preferences':'已保存交易参数','command.draft':'已保存交易草案',
-    'command.proposal':'报价方案已生成','command.adopt':'已采用价格方案','command.review':'计划预检已完成','command.confirm':'价格计划已确认',
-    'command.start':'本轮开始请求已受理','command.stop':'已停止新开仓','round.state':'交易轮次状态更新',
-    'grant.state':'入场许可状态更新','control.state':'交易操作状态更新'};
-  const aggregates:Record<string,string>={LocalBasket:'组合',ExecutionRound:'交易轮次',EntryGrant:'入场许可',LocalControl:'交易操作',ExecutionResearch:'研究记录'};
-  async function load(more=false){
-    if(busy || signal.aborted)return;busy=true;
-    const refresh=workspace.querySelector<HTMLButtonElement>('#workspace-events-refresh')!;
-    refresh.disabled=true;host.setAttribute('aria-busy','true');
-    try{
-      const query=new URLSearchParams({basket_id:String(item.basket_id),limit:'20'});if(more && cursor)query.set('cursor',cursor);
-      const page=await request<Row>('/audit?'+query,signal);if(signal.aborted || !host.isConnected)return;
-      loaded=true;events=more?[...events,...rows(page.items)]:rows(page.items);cursor=typeof page.next_cursor==='string'?page.next_cursor:null;
-      host.innerHTML=(events.length?`<ol class="workspace-timeline">${events.map(event=>`<li><time datetime="${esc(event.event_time)}">${esc(time(event.event_time))}</time><div><strong>${esc(names[String(event.event_type)] ?? event.event_type)}</strong><small>${esc(aggregates[String(event.aggregate_type)] ?? event.aggregate_type)} · v${esc(event.aggregate_version)}</small></div><a data-nav href="/options/audit/${encodeURIComponent(String(event.sequence))}" aria-label="查看事件 ${esc(event.sequence)}">详情 →</a></li>`).join('')}</ol>`:'<p class="section-note">本组合暂无已保留事件。</p>')+`<footer><span>读取于 ${esc(time(page.as_of))}</span>${cursor?'<button type="button" id="workspace-events-more">更早事件</button>':''}</footer>`;
-      host.querySelector('#workspace-events-more')?.addEventListener('click',()=>void load(true),{signal});
-    }catch(error){if(!signal.aborted){const notice=document.createElement('p');notice.className='notice error';notice.textContent=error instanceof Error?error.message:'事件暂时无法读取，请刷新。';host.querySelector('.notice.error')?.remove();host.append(notice);}}
-    finally{busy=false;host.setAttribute('aria-busy','false');refresh.disabled=false;}
-  }
-  workspace.querySelector('#workspace-events-refresh')!.addEventListener('click',()=>void load(),{signal});
-  const observer=new IntersectionObserver(entries=>{if(!loaded && entries.some(entry=>entry.isIntersecting))void load();});
-  observer.observe(body);signal.addEventListener('abort',()=>observer.disconnect(),{once:true});
 }

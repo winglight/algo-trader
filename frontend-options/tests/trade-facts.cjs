@@ -1,0 +1,28 @@
+const assert=require('node:assert/strict'),path=require('node:path');
+const modules=process.env.ATI_NODE_MODULES||'/app/node_modules';
+const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modules,'esbuild'));
+(async()=>{
+ const dom=new JSDOM('<section id="workspace"></section>');
+ Object.assign(global,{window:dom.window,document:dom.window.document,CustomEvent:dom.window.CustomEvent,AbortController:dom.window.AbortController});
+ const source=path.resolve(__dirname,'../src');
+ await esbuild.build({stdin:{contents:`export * from '${source}/workspace-position';export * from '${source}/trade-summary';`,loader:'ts',resolveDir:source},bundle:true,platform:'node',format:'cjs',outfile:'/tmp/options-trade-facts.cjs'});
+ const {bindWorkspaceFacts,tradeSummary}=require('/tmp/options-trade-facts.cjs'),host=document.querySelector('#workspace');
+ const esc=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;');
+ const fields=['quantity','quantity-note','net','net-note','stop','stop-note','next','next-note','health'];
+ host.innerHTML=fields.map(name=>`<div><label></label><strong data-workspace-${name}></strong></div>`).join('')+'<div data-position-content></div><div data-protection-content></div><div data-archive-status></div><button id="archive-revalue"></button><div data-archive-start></div>';
+ const contract={underlying:'SPY',strike:'767',right:'P',expiry:'2026-11-30'},controller=new AbortController();
+ bindWorkspaceFacts(host,{basket_id:'basket',status:'READY',plan:{spec:{legs:[{leg_id:'L1',contract}],exit_policy:{overnight:'DENY'}}}},controller.signal,esc);
+ const snapshot={stage:'archive',round_id:'round',round_no:2,archive:{no_trade:true,outcome_label:'开仓前取消'},next_action_reason:'本轮未成交',position:{fill_count:0,positions:[{leg_id:'L1',signed_contracts:0,reserved_close_contracts:0}],ownership_complete:true,residual:{},quality_reasons:[]}};
+ host.dispatchEvent(new CustomEvent('workspace-observation',{detail:{workspace:snapshot}}));
+ assert.equal(host.querySelector('[data-workspace-net]').textContent,'未成交');
+ assert.equal(host.querySelector('[data-workspace-stop]').textContent,'未激活');
+ assert.match(host.querySelector('[data-workspace-health]').textContent,/开仓前取消.*0 笔/);
+ const history=[{leg_id:'L1',contract,opened_contracts:1,closed_contracts:1,entry_average:'14.27',exit_average:'14.48',fees_cash:'0'}];
+ snapshot.archive.no_trade=false;snapshot.position.fill_count=2;snapshot.position.round_net_cash='-21';snapshot.position.trade_legs=history;
+ host.dispatchEvent(new CustomEvent('workspace-observation',{detail:{workspace:snapshot}}));
+ assert.equal(host.querySelector('[data-workspace-net]').textContent,'-21');
+ assert.match(host.querySelector('[data-position-content]').textContent,/14.27.*14.48.*0/);
+ assert.match(tradeSummary(history,esc),/开仓均价/);
+ assert.doesNotMatch(tradeSummary([{...history[0],contract:{...contract,underlying:'<script>'}}],esc),/<script>/);
+ controller.abort();dom.window.close();console.log('PASS actual trade prices/quantities/zero fees, escaped contracts and explicit no-trade archive.');
+})().catch(error=>{console.error(error);process.exitCode=1});

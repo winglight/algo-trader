@@ -29,7 +29,6 @@ const topics:Record<string,Topic>={
  calendar:{title:'纽约动作时钟与券商边界',before:'区分到期日期、计划时刻和券商确切会话边界。',during:'核对UTC及纽约ET；缺失最后交易或结算时刻不能猜测。',after:'需要时经明确入口读取边界，但读取不改已确认计划。',boundary:'指南不重取券商日历，不自动开始、确认或更改时刻。',terms:['时钟与边界','确认与开始'],selector:'#filters',locate:'定位日历筛选'},
  health:{title:'运行观察与保留事实',before:'循环状态和依赖配置不等于真实券商可用或交易资格。',during:'核对观察时点、持久队列和保留原因，必要时查看诊断或审计。',after:'依证据识别问题，再由各自管理入口处理。',boundary:'指南不重启服务、不重试控制、不下载诊断或刷新投影。',terms:['权限与配置','订单与成交'],selector:'.diagnostic-download',locate:'定位只读诊断入口'},
  audit:{title:'持久操作事件与因果链',before:'核对对象、版本、事件类型与UTC时点。',during:'请求受理、执行指令和实际成交分别记录，不能把单个事件当完整验收。',after:'按明确对象打开对应留存详情，历史事件不随当前行情重写。',boundary:'指南不重新执行历史命令，不更改原始记录。',terms:['订单与成交','版本与来源'],selector:'#filters',locate:'定位审计筛选'},
- notifications:{title:'通知与后续只读核对',before:'通知是当前用户留存事件，不自动赋予执行许可。',during:'按对象核对事件和后续事实，已读状态与交易状态不同。',after:'通过明确链接查看详情；必要时再由用户决定是否标记已读。',boundary:'指南不标记已读、不确认计划或开始交易。',terms:['订单与成交','确认与开始'],selector:'.notification-toolbar',locate:'定位通知筛选'}
 };
 export function workspaceGuide(){return '<dialog id="workspace-guide" class="proposal-dialog" aria-labelledby="workspace-guide-title"><header><h2 id="workspace-guide-title">操作指南</h2><button type="button" data-close-guide aria-label="关闭操作指南">×</button></header><div data-guide-body></div><p data-guide-status role="status"></p><footer><button type="button" data-guide-locate>显示关键位置</button><button type="button" data-close-guide>返回当前页面</button></footer></dialog>';}
 export function guideContext(root:HTMLElement){

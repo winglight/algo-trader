@@ -27,6 +27,8 @@ export function summaryLegs(value: unknown): unknown {
   if ('spec' in request) return row(request.spec).legs;
   if ('spec' in item) return row(item.spec).legs;
   if ('leg_summary' in item) return item.leg_summary;
+  if ('trade_legs' in item) return item.trade_legs;
+  if ('position_legs' in item) return item.position_legs;
   return undefined;
 }
 export function templateLegIcons(value: unknown, options: IconOptions = {}) {

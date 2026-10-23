@@ -60,7 +60,9 @@ class LocalOptionsService:
             target=await current_analysis_target(self)
             current['analysis_execution_target']=target.model_dump(mode='json')
             frozen_target=(current.get('plan') or {}).get('spec',{}).get('execution_target',current['execution_target'])
-            current['execution_context_changed']=frozen_target!=current['analysis_execution_target']
+            current['execution_context_changed']=any(frozen_target.get(key)!=current['analysis_execution_target'].get(key)
+                for key in ('broker','environment','account_id'))
+            current['execution_connection_changed']=frozen_target!=current['analysis_execution_target']
             if current['plan'] is None:
                 current['execution_target']=current['analysis_execution_target']
         except OptionDomainError as exc:
