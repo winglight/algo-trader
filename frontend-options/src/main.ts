@@ -88,6 +88,7 @@ function list(page:Page){contentRevision=page.projection_revision;const path=sec
 
   if(section==='baskets')bindBasketLibrary(controller.signal);
   if(section==='health')bindPreflight(controller.signal,esc);
+  if(section==='analysis')bindFunnel(page,controller.signal,load,notice);
   if(section==='performance'){bindPerformanceFilters(controller.signal,navigate);bindPerformanceSort(controller.signal,navigate);bindPerformanceDrill(controller.signal,esc);}
   if(section==='templates')bindInstalledTemplates(controller.signal,esc,error=>notice(error instanceof Error?error.message:'定义读取失败',true),load);
   if(section==='settings')bindSettings(page,controller.signal,esc,load,error=>notice(error instanceof Error?error.message:'设置未保存',true),()=>{dirty=true;});

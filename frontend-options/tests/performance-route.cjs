@@ -4,9 +4,13 @@ const modules=process.env.ATI_NODE_MODULES||path.resolve(__dirname,'../node_modu
 (async()=>{
  const dom=new JSDOM('<div id="app"></div>',{url:'http://localhost/options/performance?view=templates&template_id=T01&account_id=obsolete',pretendToBeVisual:true});
  Object.assign(global,{window:dom.window,document:dom.window.document,location:dom.window.location,history:dom.window.history,HTMLElement:dom.window.HTMLElement,AbortController:dom.window.AbortController});dom.window.scrollTo=()=>{};
- global.__performanceRoute={calls:[],pending:null};
+ global.__performanceRoute={calls:[],pending:null,archiveCalls:0,archivePending:null,downloads:[],blobs:[]};
+ const originalCreate=URL.createObjectURL,originalRevoke=URL.revokeObjectURL;
+ URL.createObjectURL=blob=>{global.__performanceRoute.blobs.push(blob);return 'blob:fixture';};URL.revokeObjectURL=()=>{};
+ const anchorClick=dom.window.HTMLAnchorElement.prototype.click;
+ dom.window.HTMLAnchorElement.prototype.click=function(){if(this.href==='blob:fixture'){global.__performanceRoute.downloads.push(this.download);return;}return anchorClick.call(this);};
  const mocks={
- './api':`export class ApiError extends Error{};export class StreamTransportError extends Error{};export const restoreSession=async()=>"fixture";export const sessionToken=()=>"fixture";export const sessionSubject=()=>"owner";export const subscribeSession=()=>()=>{};export const downloadCsv=()=>{};export const downloadPerformance=()=>{};export const downloadDiagnostics=()=>{};export const watchStream=()=>{};export const watch=()=>{};export async function request(path,signal,body){if(body!==undefined)throw Error('No writes');globalThis.__performanceRoute.calls.push(path);if(path.startsWith('/events'))return {projection_revision:1};if(path.startsWith('/performance/funnel?')){const q=new URLSearchParams(path.split('?')[1]);return {trade_date:q.get('trade_date'),environment:'PAPER',scope_id:'daily',items:[],stages:[],categories:[]};}if(path.startsWith('/performance?')){const q=new URLSearchParams(path.split('?')[1]);const result={items:[{basket_id:'b',basket_name:q.get('underlying')||'SPY basket',strategy_template_id:'LONG_CALL',strategy_template_name:'买入看涨',closed_rounds:1,net_pnl:'2.345678',fees_cash:'0.1'}],summary:{closed_rounds:1},view:q.get('view'),filters:Object.fromEntries(q),environment:q.get('environment')||'PAPER',strategy_templates:[{id:'LONG_CALL',name:'买入看涨'}],trading_algorithms:[{id:'T01',name:'T01 · 定价'}]};if(q.get('underlying')==='QQQ')return new Promise(resolve=>globalThis.__performanceRoute.pending=()=>resolve(result));return result;}throw Error('Unexpected '+path)};`,
+ './api':`export class ApiError extends Error{};export class StreamTransportError extends Error{};export const restoreSession=async()=>"fixture";export const sessionToken=()=>"fixture";export const sessionSubject=()=>"owner";export const subscribeSession=()=>()=>{};export const downloadCsv=()=>{};export const downloadPerformance=()=>{};export const downloadDiagnostics=()=>{};export const watchStream=()=>{};export const watch=()=>{};export async function request(path,signal,body){if(body!==undefined){if(path!=='/baskets/archive-expired')throw Error('Unexpected write '+path);globalThis.__performanceRoute.archiveCalls++;return new Promise((resolve,reject)=>globalThis.__performanceRoute.archivePending={resolve,reject,signal,body});}globalThis.__performanceRoute.calls.push(path);if(path.startsWith('/events'))return {projection_revision:1};if(path.startsWith('/performance/funnel?')){const q=new URLSearchParams(path.split('?')[1]);return {trade_date:q.get('trade_date'),environment:'PAPER',scope_id:'daily',items:[],stages:[],categories:[]};}if(path.startsWith('/performance?')){const q=new URLSearchParams(path.split('?')[1]);const result={items:[{basket_id:'b',basket_name:q.get('underlying')||'SPY basket',strategy_template_id:'LONG_CALL',strategy_template_name:'买入看涨',closed_rounds:1,net_pnl:'2.345678',fees_cash:'0.1'}],summary:{closed_rounds:1},view:q.get('view'),filters:Object.fromEntries(q),environment:q.get('environment')||'PAPER',strategy_templates:[{id:'LONG_CALL',name:'买入看涨'}],trading_algorithms:[{id:'T01',name:'T01 · 定价'}]};if(q.get('underlying')==='QQQ')return new Promise(resolve=>globalThis.__performanceRoute.pending=()=>resolve(result));return result;}throw Error('Unexpected '+path)};`,
  './workspace-navigation':`export const bindWorkspaceNavigation=()=>{};export const invalidateWorkspaceNavigation=()=>{};`,
  './workspace-chrome':`export const bindWorkspaceChrome=()=>{};`,
  './event-sync':`export const followEvents=()=>{};`,
@@ -30,7 +34,36 @@ const modules=process.env.ATI_NODE_MODULES||path.resolve(__dirname,'../node_modu
  const funnelQuery=new URLSearchParams(funnelRead.split('?')[1]);assert.match(funnelQuery.get('trade_date'),/^\d{4}-\d{2}-\d{2}$/);assert.equal(funnelQuery.has('executed_only'),false,'Grouped report defaults must not alter the funnel query');
  assert.equal(document.querySelector('.performance-pages [aria-current="page"]').getAttribute('href'),'/options/analysis');
  assert.equal(document.querySelector('#funnel-export')!==null,true);assert.equal(document.querySelector('[data-performance-group]'),null);
+ // Exercise actual main.ts route bindings, never real API writes or downloads.
+ const state=global.__performanceRoute;
+ document.querySelector('#funnel-export').click();await settle();
+ assert.deepEqual(state.downloads,[`options-funnel-${funnelQuery.get('trade_date')}-PAPER.json`]);
+ assert.equal(JSON.parse(await state.blobs[0].text()).trade_date,funnelQuery.get('trade_date'));
+ const archive=document.querySelector('#archive-expired');archive.click();archive.click();await settle();
+ assert.equal(state.archiveCalls,1,'Disabled button prevents repeat submissions');assert.equal(archive.disabled,true);
+ assert.deepEqual(state.archivePending.body,{});assert.equal(state.archivePending.signal.aborted,false);
+ state.archivePending.resolve({archived:[{}],pending:[{},{}]});await settle();
+ assert.match(document.querySelector('#notice').textContent,/已归档 1 个组合，2 个等待/);
+ assert.equal(state.calls.filter(p=>p.startsWith('/performance/funnel?')).length,2,'Archive completion reloads current evidence');
+ const rebound=document.querySelector('#archive-expired');assert.equal(rebound.disabled,false);rebound.click();await settle();
+ assert.equal(state.archiveCalls,2,'Reloaded route has exactly one binding');state.archivePending.reject(new Error('fixture archive unavailable'));await settle();
+ assert.equal(rebound.disabled,false);assert.match(document.querySelector('#notice').textContent,/fixture archive unavailable/);
+ const detachedExport=document.querySelector('#funnel-export');
  document.querySelector('.performance-pages a[href="/options/performance"]').click();await settle();
+ detachedExport.click();await settle();assert.equal(state.downloads.length,1,'Navigation abort removes old route click listeners');
  assert.equal(reads().length,5);assert.equal(document.querySelector('[data-performance-group="structures"]').getAttribute('aria-pressed'),'true');
- dom.window.close();require('node:fs').rmSync(outfile,{force:true});console.log('PASS real performance route defaults, algorithm preservation, groups, immediate filter query, no redundant query, stale-response guard, no polling.');
+ history.pushState(null,'','/options/analysis?trade_date=2026-10-20');window.dispatchEvent(new window.PopStateEvent('popstate'));await settle();
+ document.querySelector('#funnel-export').click();await settle();assert.equal(state.downloads.length,2);assert.equal(state.downloads[1],'options-funnel-2026-10-20-PAPER.json','Re-entry exports current page, not stale evidence');
+ assert.equal(state.archiveCalls,2,'Navigation and export never submit archive');
+ // Leaving the route cancels its listener and prevents late responses repainting another page.
+ for(const outcome of ['resolve','reject']){
+  document.querySelector('#archive-expired').click();await settle();const pending=state.archivePending;
+  document.querySelector('.performance-pages a[href="/options/performance"]').click();await settle();
+  assert.equal(pending.signal.aborted,true);const count=reads().length,notice=document.querySelector('#notice').textContent;
+  if(outcome==='resolve')pending.resolve({archived:[{}],pending:[]});else pending.reject(new Error('late archive failure'));
+  await settle();assert.equal(reads().length,count,'Aborted archive must not reload the new route');assert.equal(document.querySelector('#notice').textContent,notice,'Aborted archive must not overwrite the new route notice');
+  history.pushState(null,'','/options/analysis?trade_date=2026-10-20');window.dispatchEvent(new window.PopStateEvent('popstate'));await settle();
+ }
+ URL.createObjectURL=originalCreate;URL.revokeObjectURL=originalRevoke;
+ dom.window.close();require('node:fs').rmSync(outfile,{force:true});console.log('PASS real performance route defaults, algorithm preservation, groups, immediate filter query, no redundant query, stale-response guard, no polling; funnel export, archive success/failure/repeated clicks, reload and navigation cleanup.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
