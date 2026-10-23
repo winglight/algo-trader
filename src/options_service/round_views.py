@@ -19,6 +19,8 @@ def control_view(current):
         if version:
             requests["close"] = {**common, "expected_protection_version": version}
             requests["tighten"] = {**common, "expected_protection_version": version}
+            if session.get("status") == "ARMED" and not protection.get("active_close_intent_id") and not protection.get("recovery") and not protection.get("residual_exit"):
+                requests["revise-prices"] = {**common, "expected_protection_version": version}
         if not protection.get("residual_exit"):
             for value in (protection.get("orders_evidence") or {}).get("groups", []):
                 group = value["order_group"]
@@ -38,7 +40,7 @@ def control_view(current):
     review = protection.get('overnight_review')
     if active and session.get('status') == 'ARMED' and review and review['allowed']:
         requests['carry'] = {**common, 'expected_protection_version': session.get('resource_version'), 'review_hash': review['review_hash']}
-    return {'exit_policy': protection.get('exit_policy_override') or (protection.get('spec') or {}).get('exit_policy'),
+    return {'confirmed_exit_policy': (protection.get("spec") or {}).get("exit_policy"), 'exit_policy': protection.get('exit_policy_override') or (protection.get('spec') or {}).get('exit_policy'),
         'leg_stops': protection.get('leg_stops', {}), 'underlying_stop': protection.get('underlying_stop'),
         'overnight_review': review, 'overnight_approval': protection.get('overnight_approval'),
         'effective_due_at': protection.get('effective_due_at'), "requests": requests, "reprice_groups": groups,

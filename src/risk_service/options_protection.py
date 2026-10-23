@@ -221,7 +221,7 @@ class OptionProtectionRepository:
     async def change(self, identity, request):
         model = ProtectionTighten if isinstance(request, ProtectionTighten) else ProtectionCloseRequest
         request = model.model_validate(request.model_dump(mode="json"))
-        operation = "TIGHTEN" if model is ProtectionTighten else "REQUEST_CLOSE"
+        operation = ("REVISE_PRICES" if request.price_revision else "TIGHTEN") if model is ProtectionTighten else "REQUEST_CLOSE"
         async def apply(session):
             details = await self._read(session, identity, request.context)
             state = details.session
@@ -236,19 +236,35 @@ class OptionProtectionRepository:
             if model is ProtectionTighten:
                 if request.exit_policy is not None:
                     from ati_shared_sdk.common.options.exit_evaluator import amend_exit_policy
-                    require(state.status == 'ARMED' and not details.recovery and not details.residual_exit,
+                    require(state.status == 'ARMED' and not details.active_close_intent_id and not details.recovery and not details.residual_exit,
                             'EXIT_AMENDMENT_UNAVAILABLE', 'Amendment requires an open, reconciled holding.')
                     previous = details.exit_policy_override or details.spec.exit_policy
                     checkpoint = ExitState(decimal_value(state.effective_stop_value),
                         decimal_value(state.highwater_value) if state.highwater_value else None, details.trailing_active,
                         {key: decimal_value(value) for key, value in details.leg_stops.items()},
                         decimal_value(details.underlying_stop) if details.underlying_stop else None)
-                    policy = amend_exit_policy(previous, request.exit_policy, checkpoint)
+                    if request.price_revision:
+                        from ati_shared_sdk.common.options.exit_evaluator import revise_exit_prices
+                        policy = revise_exit_prices(details.spec.exit_policy, previous, request.exit_policy, checkpoint)
+                    else:
+                        policy = amend_exit_policy(previous, request.exit_policy, checkpoint)
                     require(policy.initial_stop_value == request.new_stop_value, 'EXIT_RULE_INVALID', 'Amended stop differs from the submitted stop.')
                     details = self._change(details, exit_policy_override=policy.model_dump(mode='json'),
                         leg_stops={leg.leg_id: leg.stop for leg in policy.rule.leg_prices} if policy.rule else details.leg_stops,
                         underlying_stop=policy.rule.underlying_stop if policy.rule and policy.rule.mode == 'trailSpot' else details.underlying_stop)
-                stop = tighten_stop(ExitState(decimal_value(state.effective_stop_value)), request.new_stop_value).effective_stop
+                require(not request.price_revision or request.exit_policy is not None,
+                        'EXIT_RULE_REQUIRED', 'Explicit price revision requires the complete exit policy.')
+                if request.price_revision:
+                    # A carry approval is bound to the exact reviewed exit policy.
+                    # Restoring a wider fixed stop must not retain that old approval.
+                    approval = details.overnight_approval
+                    updates = dict(overnight_review=None)
+                    if approval and not approval.get('revoked'):
+                        updates.update(overnight_approval={**approval, 'revoked': True, 'revoke_reason': 'EXIT_PRICE_REVISION'},
+                            effective_due_at=approval['default_due_at'])
+                    details = self._change(details, **updates)
+                stop = (decimal_value(request.new_stop_value) if request.price_revision else
+                        tighten_stop(ExitState(decimal_value(state.effective_stop_value)), request.new_stop_value).effective_stop)
                 details = self._change(details, session={"effective_stop_value": decimal_string(stop)})
             else:
                 require(request.requested_groups is None or request.requested_groups <= details.spec.groups,

@@ -1,0 +1,64 @@
+.workspace-modern [hidden]{display:none!important}
+.workspace-contextbar,.workspace-contextbar>div,.workspace-view-tabs,.workspace-board-toolbar,.workspace-board-layout,.preparation-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.workspace-contextbar{justify-content:space-between;padding:10px 0 16px;color:var(--muted);font-size:11px}
+.workspace-contextbar small{font-size:10px}.workspace-view-tabs{border-bottom:1px solid var(--line);margin-bottom:22px;gap:22px}.workspace-view-tabs button{border:0;background:transparent;padding:12px 2px;border-radius:0;color:var(--muted)}
+.workspace-view-tabs button[aria-current=page]{color:var(--blue);border-bottom:2px solid var(--blue)}
+.preparation-heading{display:flex;justify-content:space-between;align-items:center;gap:20px;margin:24px 0}.preparation-heading h2{font-size:20px}.preparation-heading p{color:var(--muted);font-size:12px;max-width:620px;line-height:1.8}.preparation-actions{justify-content:flex-end}.preparation-actions .plan-start-actions{margin:0}.preparation-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-bottom:18px}.preparation-cards h3{font-size:14px}.preparation-cards .plan-facts{grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+.workspace-modern .plan-schedule{margin-top:18px}.workspace-modern [data-workspace-page=prepare]>.plan-summary{position:static;margin:18px 0}.workspace-board-toolbar{justify-content:space-between;margin:18px 0}.workspace-board-toolbar h3{font-size:16px}.workspace-board-toolbar small{display:block;margin-top:5px;color:var(--muted)}.workspace-board-layout button{font-size:11px}.workspace-board-layout [aria-pressed=true]{color:var(--blue);border-color:var(--blue);background:var(--bluebg)}
+.workspace-market-board{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}.workspace-market-board[data-layout=two],.workspace-market-board[data-layout=four]{grid-template-columns:repeat(2,minmax(0,1fr))}.workspace-market-board>.workspace-pane{margin:0;min-width:0}.workspace-market-board[data-layout=two] .workspace-charts,.workspace-market-board[data-layout=four] .workspace-charts{grid-template-columns:1fr}.workspace-board-caption{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:14px;border-bottom:1px solid var(--line)}.workspace-board-caption h3{font-size:13px}.workspace-board-secondary>.pad{padding:14px}.workspace-board-secondary .section-note{font-size:10px}
+.workspace-modern .pane-drag,.workspace-modern .pane-layout-controls,.workspace-modern .pane-resize{display:none}.workspace-record-links{display:flex;align-items:center;gap:12px;margin-bottom:18px;flex-wrap:wrap}.workspace-record-links h3{margin-right:auto}
+.unified-plan-dialog,.workspace-facts-dialog,.workspace-choose-dialog{width:min(1240px,96vw);max-height:92dvh;overflow:auto;border:1px solid var(--line);border-radius:13px;padding:0;color:var(--ink)}
+.unified-plan-dialog::backdrop,.workspace-facts-dialog::backdrop,.workspace-choose-dialog::backdrop{background:#16263d66;backdrop-filter:blur(3px)}
+.unified-plan-dialog>header,.workspace-facts-dialog>header,.workspace-choose-dialog>header{padding:20px 24px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);background:#fff;position:sticky;top:0;z-index:5}.unified-plan-dialog h2,.workspace-facts-dialog h2,.workspace-choose-dialog h2{font-size:18px}.unified-plan-dialog header small{display:block;font-size:11px;color:var(--muted);margin-bottom:7px}
+.unified-plan-dialog>footer,.workspace-facts-dialog>footer,.workspace-choose-dialog>footer{position:sticky;bottom:0;display:flex;align-items:center;justify-content:flex-end;gap:12px;padding:17px 24px;border-top:1px solid var(--line);background:#fff;z-index:5}.unified-plan-dialog>footer>span{margin-right:auto;font-size:11px;color:var(--muted)}.unified-plan-dialog>.notice{margin:15px 24px}.unified-plan-content,.workspace-facts-body,.workspace-choose-dialog>.form-grid{padding:22px 24px}.workspace-choose-dialog>.section-note{padding:0 24px}
+.plan-dialog-tabs{display:flex;gap:10px;padding:15px 24px;background:#f6f8fc}.plan-dialog-tabs button{flex:1;border-color:transparent;background:transparent}.plan-dialog-tabs button[aria-pressed=true]{background:#fff;color:var(--blue);box-shadow:0 1px 5px #293b5410}.unified-price-panels{display:grid;grid-template-columns:minmax(0,1fr);gap:20px}.unified-plan-dialog .plan-editor{margin:0;padding:0;border:0}.unified-plan-dialog .plan-summary{position:static;margin:0;padding:0;border:0;max-width:none}.unified-plan-dialog .plan-summary> .workspace-pane-body{padding:0}.unified-plan-dialog .plan-editor>.workspace-pane-body{padding:0}.unified-plan-dialog .plan-editor>.card-title,.unified-plan-dialog .plan-editor>.table-wrap{margin-bottom:20px}.unified-plan-dialog .workspace-variant{margin-bottom:18px}.unified-plan-dialog .valuation-heading{margin:18px 0}
+.workspace-modern dialog .form-grid,.workspace-modern dialog .draft-quote-grid,.workspace-modern dialog .plan-facts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}.workspace-modern dialog .form-grid>label,.workspace-modern dialog .algorithm-fields>label{grid-column:auto!important;min-width:0}.workspace-modern dialog label>textarea,.workspace-modern dialog label>input,.workspace-modern dialog label>select{min-width:0;width:100%}.workspace-modern dialog label>input[type=checkbox]{width:auto}.workspace-modern dialog .algorithm-fields{grid-template-columns:repeat(2,minmax(0,1fr))}.workspace-modern dialog .form-grid>details,.workspace-modern dialog .form-grid>.section-note{grid-column:1/-1}.workspace-modern dialog .plan-editor #preferences>label{display:inline-grid;width:calc(50% - 12px);margin-right:12px;vertical-align:top}.unified-plan-dialog .draft-price-card{margin-bottom:16px}.unified-plan-dialog .recommend-row{padding:12px}.workspace-facts-body>.workspace-pane{display:block}.workspace-choose-dialog{width:min(900px,94vw)}
+@media(max-width:1100px){.workspace-modern dialog .form-grid,.workspace-modern dialog .draft-quote-grid,.workspace-modern dialog .plan-facts{grid-template-columns:repeat(2,minmax(0,1fr))}.preparation-heading{align-items:flex-start;flex-direction:column}.preparation-actions{justify-content:flex-start}}
+@media(max-width:760px){.workspace-market-board[data-layout=two],.workspace-market-board[data-layout=four],.preparation-cards{grid-template-columns:1fr}.unified-plan-content,.workspace-facts-body{padding:16px}.unified-plan-dialog>header,.unified-plan-dialog>footer{padding:15px}.plan-dialog-tabs{padding:12px;gap:5px}.plan-dialog-tabs button{font-size:11px}.unified-plan-dialog>footer{flex-wrap:wrap}.unified-plan-dialog>footer>span{flex-basis:100%}.workspace-contextbar{align-items:flex-start}.workspace-modern dialog .form-grid{gap:12px}.workspace-view-tabs{gap:15px}}
+
+.workspace-price-dialog{width:min(1100px,96vw);max-height:90dvh;overflow:auto;border:1px solid var(--line);border-radius:12px;padding:24px;color:var(--ink)}.workspace-price-dialog::backdrop{background:#16263d66;backdrop-filter:blur(3px)}.workspace-price-dialog>header{display:flex;align-items:center;justify-content:space-between;gap:18px}.workspace-price-dialog h2{font-size:18px}.workspace-price-dialog .form-grid{margin:20px 0}.workspace-price-dialog footer{display:flex;justify-content:flex-end;gap:12px;margin-top:20px}.workspace-price-dialog .check{display:flex;align-items:center;gap:10px}.workspace-price-dialog .check input{width:auto}.board-live-quote{display:flex;align-items:center;gap:12px;padding:10px 14px;color:var(--muted);font-size:11px}[data-stale=true]{color:#9d7b4f!important}[data-state=blocked],[data-state=error]{color:#ad5060}.workspace-price-dialog [role=status]{line-height:1.8}
+
+/* Dynamic execution forms use the same column grid as the plan dialogs. */
+.workspace-modern dialog .form-grid>div[data-for=tighten]{display:contents}
+.workspace-modern dialog #emergency-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.workspace-modern dialog #emergency-form>button,.workspace-modern dialog #emergency-form>p{grid-column:1/-1}
+.workspace-modern dialog .valuation-exit>.form-grid{margin-bottom:16px}
+.workspace-modern dialog #trailing-fields>.form-grid,.workspace-modern dialog #underlying-trailing>.form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.workspace-modern dialog #preferences details>.form-grid{margin:14px 0}
+
+/* Give charts the space previously consumed by repeated headings. */
+.workspace-modern .workspace-view-tabs{margin-bottom:12px}
+.workspace-modern .workspace-board-toolbar{margin:12px 0}
+.workspace-modern .workspace-market-board .workspace-pane-body{padding:14px}
+.workspace-modern .workspace-market-board .market-toolbar{gap:9px;margin-bottom:8px}
+.workspace-modern .workspace-market-board #market-window{font-size:10px;margin:8px 0 12px}
+.workspace-modern .workspace-market-board .board-live-quote{display:none}
+.workspace-modern .workspace-board-caption{padding:10px 14px;min-height:46px}
+.workspace-modern .workspace-board-caption a{font-size:11px;padding:5px 9px}
+.workspace-modern .workspace-market-board[data-layout=two]>.workspace-pane,.workspace-modern .workspace-market-board[data-layout=stack]>.workspace-pane{max-height:calc(100dvh - 240px);min-height:420px;overflow:auto;align-self:start}
+.workspace-modern .workspace-market-board[data-layout=four]>.workspace-pane{height:calc((100dvh - 260px)/2);min-height:260px;overflow:auto;align-self:start}
+.workspace-modern .workspace-market-board .market-toolbar [role=status]{flex-basis:100%;order:2}
+.workspace-modern .workspace-market-board .workspace-panelhead{position:sticky;top:0;z-index:2}
+.workspace-modern .workspace-market-board .workspace-board-caption{position:sticky;top:0;z-index:2;background:#fff}
+
+.workspace-modern .market-display-options{position:relative;font-size:11px}
+.workspace-modern .market-display-options>summary{padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:#fff;cursor:pointer;list-style:none}
+.workspace-modern .market-display-options[open]>.market-display-fields{position:absolute;left:0;top:35px;z-index:8;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;width:min(430px,70vw);padding:16px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 25px #22334a20}
+.workspace-modern .market-display-fields #market-window{grid-column:1/-1}
+.workspace-modern .market-display-fields>label{display:grid;gap:6px}
+.workspace-modern .market-display-fields select,.workspace-modern .market-display-fields input{min-width:0;width:100%}
+.workspace-modern .market-display-fields input[type=checkbox]{width:auto}
+.workspace-modern .market-chart-picker{font-size:11px;max-width:60%}.workspace-modern .market-chart-picker select{max-width:220px;min-width:0}
+.workspace-modern .workspace-market-board[data-layout=four]>.workspace-pane{min-height:230px}
+.workspace-modern .workspace-market-board[data-layout=four] .market-plot{height:125px;margin:4px 0}
+.workspace-modern .workspace-market-board[data-layout=four] .workspace-chart{padding:8px}
+.workspace-modern .workspace-market-board[data-layout=four] .chart-reference-values,.workspace-modern .workspace-market-board[data-layout=four] .market-legend{font-size:9px;gap:5px}
+.workspace-modern .workspace-market-board .workspace-charts:has(>.workspace-chart[hidden]){grid-template-columns:minmax(0,1fr)}
+
+.options-workspace-fullscreen .workspace-modern .workspace-market-board[data-layout=four]>.workspace-pane{height:calc((100dvh - 160px)/2);min-height:260px}
+.workspace-modern .workspace-market-board[data-layout=four] .workspace-pane-body{padding:8px}
+.workspace-modern .workspace-market-board[data-layout=four] .market-toolbar{gap:6px}
+.workspace-modern .workspace-market-board[data-layout=four] .market-chart-picker select{max-width:180px}
+.workspace-modern .workspace-market-board[data-layout=four] .workspace-panelhead,.workspace-modern .workspace-market-board[data-layout=four] .workspace-board-caption{padding-top:6px;padding-bottom:6px;min-height:36px}
+
+.options-workspace-fullscreen .workspace-modern .workspace-contextbar,.options-workspace-fullscreen .workspace-modern .workspace-view-tabs{display:none}

@@ -263,9 +263,10 @@ class LocalOptionsService:
                 reason="USER", requested_groups=request.requested_groups)
         elif kind == "CARRY":
             command = ProtectionCarryApproval(**common, expected_version=request.expected_protection_version, review_hash=request.review_hash)
-        elif kind == "TIGHTEN":
+        elif kind in {"TIGHTEN", "REVISE_PRICES"}:
             command = ProtectionTighten(**common, expected_version=request.expected_protection_version,
-                reason="USER", new_stop_value=request.new_stop_value, exit_policy=request.exit_policy)
+                reason="USER", new_stop_value=request.new_stop_value, exit_policy=request.exit_policy,
+                price_revision=kind == "REVISE_PRICES")
         else:
             require(kind == "REPRICE", "CONTROL_INVALID", "Unknown Local control.")
             details = await self.protection.get(identity, entry.context)
@@ -276,6 +277,8 @@ class LocalOptionsService:
             group = next((item.order_group for item in snapshot.groups if item.order_group.order_group_id == request.group_id), None)
             require(group is not None and group.action in {"OPEN", "CLOSE"},
                     "REPRICE_SCOPE_CHANGED", "The specified OPEN/CLOSE group must belong to this round.")
+            from .controls import validate_reprice_legs
+            validate_reprice_legs(entry.spec, request)
             backend.update(group_id=request.group_id, action=group.action)
             if group.action == "OPEN":
                 require_new_entry(self.new_entry_enabled)
@@ -323,7 +326,7 @@ class LocalOptionsService:
                 require_new_entry(self.new_entry_enabled)
                 round_state = await self.repository.round(current["round_id"])
                 require(not round_state.get("cancel_requested"), "ROUND_CANCEL_PENDING", "User cancellation prevents further opening.")
-            if kind in {"CLOSE", "TIGHTEN", "CARRY"}:
+            if kind in {"CLOSE", "TIGHTEN", "CARRY", "REVISE_PRICES"}:
                 if kind == "CLOSE":
                     result = await self.protection.request_close(backend["session_id"], ProtectionCloseRequest.model_validate(backend["request"]))
                 elif kind == "CARRY":
@@ -535,6 +538,8 @@ class LocalOptionsService:
                             "REPLACE_ALREADY_REQUESTED", "ORDER_ALREADY_TERMINAL", "ENTRY_ALREADY_FILLED",
                             "ENTRY_REPLACEMENT_BLOCKED", "PROTECTION_CLOSED", "STOP_LOOSENING_FORBIDDEN", "ROUND_CANCEL_PENDING",
                             "WRITER_LEASE_BUSY", "WRITER_LEASE_VERSION_CONFLICT",
+                            "CONFIRMED_RISK_FLOOR", "TRAIL_CHECKPOINT_PROTECTED", "EXIT_OBJECT_CHANGED",
+                            "EXIT_AMENDMENT_UNAVAILABLE", "EXIT_RULE_INVALID", "EXIT_RULE_REQUIRED",
                             "LIFECYCLE_REVISION_STALE", "LIFECYCLE_REVISION_CONFLICT", "LIFECYCLE_ALLOCATION_INVALID",
                             "LIFECYCLE_ALLOCATION_UNSUPPORTED", "LIFECYCLE_LOT_UNAVAILABLE"}:
                     current["phase"] = "FAILED"

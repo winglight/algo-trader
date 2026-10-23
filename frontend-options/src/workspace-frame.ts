@@ -33,6 +33,7 @@ export function workspaceSummary(item:Row,esc:Escape){
 }
 
 export function workspaceFooter(item:Row,esc:Escape){
+  if(item.status==='RUNNING' && row(item.plan).spec)return archiveMarkup(panelHead,item)+positionMarkup(panelHead,row(row(item.plan).spec).legs)+`<section id="workspace-market" class="card workspace-pane">${panelHead('workspace-market','行情工作区 · 底层 / 组合')}<div class="workspace-pane-body pad">${marketMarkup({...item,draft:null},esc)}</div></section>`;
   return `${row(item.plan).spec && !item.draft?archiveMarkup(panelHead,item)+positionMarkup(panelHead,row(row(item.plan).spec).legs):row(item.plan).spec && row(row(item.draft).spec).plan_version===row(item.plan).version?archiveMarkup(panelHead,item)+positionMarkup(panelHead,row(row(item.plan).spec).legs):''}<section id="workspace-market" class="card workspace-pane">${panelHead('workspace-market','行情工作区 · 底层 / 组合')}<div class="workspace-pane-body pad">${marketMarkup(item,esc)}</div></section>`;
 }
 
@@ -60,8 +61,9 @@ export function bindWorkspaceFrame(item:Row,signal:AbortSignal,esc:Escape){
     const button=event.currentTarget as HTMLButtonElement,description=workspace.querySelector<HTMLElement>('.workspace-stage-notice p')!;
     description.hidden=!description.hidden;button.setAttribute('aria-expanded',String(!description.hidden));button.textContent=description.hidden?'+':'−';
   },{signal});
-  bindWorkspaceLayout(workspace,item,signal);
-  if(!workspace.classList.contains('analysis-workspace')){bindWorkspaceFacts(workspace,item,signal,esc);bindWorkspaceArchive(workspace,item,signal,esc);}
-  bindMarket(workspace,item,signal,esc);
+  if(workspace.dataset.experience!=='v2')bindWorkspaceLayout(workspace,item,signal);
+  const activeItem=item.status==='RUNNING' && row(item.plan).spec?{...item,draft:null}:item;
+  if(!workspace.classList.contains('analysis-workspace') || activeItem!==item){bindWorkspaceFacts(workspace,activeItem,signal,esc);bindWorkspaceArchive(workspace,activeItem,signal,esc);}
+  bindMarket(workspace,activeItem,signal,esc);
   bindModelReadouts(workspace,item,signal);
 }

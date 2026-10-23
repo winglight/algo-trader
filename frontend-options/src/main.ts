@@ -5,6 +5,7 @@ import {optionLegIcons,summaryLegs} from './option-leg-icons';
 import './option-leg-icons.css';
 import {dte} from './contract-labels';
 import {workspaceSpec,workspaceName} from './workspace-model';
+import {prepareWorkspaceExperience,consumeWorkspacePriceIntent} from './workspace-experience';
 import {protectionObservation} from './protection-observation';
 import {accountLimitsPanel,bindAccountLimits} from './account-limits';
 import {archivePreview,bindArchivePreview} from './archive-preview';
@@ -178,11 +179,12 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
     if(path==='baskets' && !settingsOnly && !archiveOnly){bindWorkspaceFrame(item,detailSignal,esc);bindPositionStrip(panel,item,detailSignal,esc);}
     if(path==='baskets' && !archiveOnly)bindPlanActions(item,detailSignal,esc,()=>details(id,path),error=>notice(error instanceof Error?error.message:'操作未完成',true),()=>{dirty=true;},navigate);
     if(settingsOnly){
-      document.querySelector<HTMLButtonElement>('#workspace-settings')?.click();
+      (document.querySelector<HTMLButtonElement>('[data-open-plan]')||document.querySelector<HTMLButtonElement>('#workspace-settings'))?.click();
       const dialog=document.querySelector<HTMLDialogElement>('#trade-settings');
       dialog?.addEventListener('close',()=>navigate('/options/baskets'),{signal:detailSignal,once:true});
       dialog?.addEventListener('cancel',()=>{if(!dialog.open)navigate('/options/baskets');},{signal:detailSignal,once:true});
     }
+    if(path==='baskets' && !archiveOnly)prepareWorkspaceExperience(panel,item,detailSignal,esc);
     if(path==='rounds'){
       bindExecutionPanel(item,detailSignal,esc,section==='orders' || item.state==='CLOSED');
       if(section!=='orders' && item.state!=='CLOSED')bindRoundActions(item,detailSignal,esc,error=>notice(error instanceof Error?error.message:'操作未完成',true),()=>{dirty=true;});
@@ -191,6 +193,7 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
   }catch(error){if(!detailSignal.aborted){
     const message=error instanceof Error?error.message:'读取失败';
     if(path==='baskets'){
+    if(path==='baskets' && new URLSearchParams(location.search).get('intent')==='plan'){document.querySelector<HTMLButtonElement>('[data-open-plan]')?.click();consumeWorkspacePriceIntent(panel,item);}
       panel.hidden=false;document.querySelector<HTMLElement>('#content')!.hidden=true;
       panel.innerHTML=`<section class="empty"><h2>交易详情暂时无法读取</h2><p>${esc(message)}</p><button type="button" id="retry-workspace">重新读取交易详情</button><a class="button" data-nav href="/options/baskets">返回组合库</a></section>`;
       panel.querySelector('#retry-workspace')!.addEventListener('click',()=>void load(true),{signal:detailSignal});
@@ -209,8 +212,10 @@ async function load(preserveSelection=false){if(location.pathname.startsWith('/o
   if(!unfilteredLibrary)void bindWorkspaceNavigation(controller.signal,esc);
   try{const path=section==='inbox'?'imports':section==='orders'?'rounds':section==='health'?'operations/health':section==='accounts'?'accounts/current':section==='templates'?'templates/installed':section==='settings'?'consent':section==='analysis'?'performance/funnel':section,search=new URLSearchParams(location.search);search.set('limit','50');if(section==='analysis'){search.delete('environment');search.delete('scope_id');search.delete('limit');}if(section==='analysis'&&!search.has('trade_date'))search.set('trade_date',new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()));if(section==='performance'){
       search.set('executed_only','true');
-      if(!['structures','baskets'].includes(search.get('view')||''))search.set('view','structures');
-      for(const name of ['account_id','broker','basket_id','plan_id','plan_version','status','template_version'])search.delete(name);
+      const scopedRounds=search.get('view')==='rounds'&&!!search.get('basket_id');
+      if(!['structures','baskets'].includes(search.get('view')||'')&&!scopedRounds)search.set('view','structures');
+      if(scopedRounds)search.set('include_position_legs','true');
+      for(const name of ['account_id','broker','plan_id','plan_version','status','template_version'])search.delete(name);
       const canonical='/options/performance?'+search;history.replaceState(null,'',canonical);
     }
     // Capture the event head concurrently; slow feed reads never block visible content.

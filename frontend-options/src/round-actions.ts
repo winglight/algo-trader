@@ -11,14 +11,14 @@ export function roundActions() {
 }
 
 export function bindRoundActions(initial: Row, signal: AbortSignal, esc: (value: unknown) => string,
-  onError: (error: unknown) => void, onDirty: () => void) {
-  const panel = document.querySelector<HTMLElement>('#detail')!;
+  onError: (error: unknown) => void, onDirty: () => void, host?: HTMLElement) {
+  const panel = host ?? document.querySelector<HTMLElement>('#detail')!;
   const container = panel.querySelector<HTMLElement>('#round-controls')!;
   const path = '/rounds/' + encodeURIComponent(String(initial.round_id));
   const receiptKey = 'ati.options.control.' + JSON.stringify([sessionSubject(), initial.round_id]);
   let current = initial, busy = false, needsRefresh = false, writer: Row | null = null;
   let receiptId = sessionStorage.getItem(receiptKey), message = '';
-  const active = () => !signal.aborted && panel.isConnected && !panel.hidden && panel.dataset.object === initial.round_id;
+  const active = () => !signal.aborted && panel.isConnected && !panel.hidden && (host ? panel.dataset.roundId === initial.round_id : panel.dataset.object === initial.round_id);
   const capture = () => {
     const form = container.querySelector<HTMLFormElement>('#round-action-form');
     return form ? Object.fromEntries(new FormData(form).entries()) : {};
@@ -62,7 +62,7 @@ export function bindRoundActions(initial: Row, signal: AbortSignal, esc: (value:
   }
   function render(values: Record<string, FormDataEntryValue> = {}) {
     const context = row(current.control_context), requests = row(context.requests), groups = rows(context.reprice_groups);
-    const actions = [...Object.keys(requests), ...(groups.length ? ['reprice'] : [])];
+    const actions = [...Object.keys(requests).filter(action=>action!=='revise-prices'), ...(groups.length ? ['reprice'] : [])];
     const exit=row(context.exit_policy),rule=row(exit.rule),mode=String(rule.mode||'net'),legs=rows(rule.leg_prices);
     const modes=mode==='net'?['net','trailNet']:mode==='any'?['any','trailLeg']:[mode];
     const action = actions.includes(String(values.action)) ? String(values.action) : actions[0];

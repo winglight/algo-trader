@@ -126,8 +126,8 @@ class LocalProposalService:
             if prior:
                 return prior
             self.repository.version(basket, request.expected_version)
-            require(await row(session, "SELECT round_id FROM option_local_round WHERE active_basket_id=:id", {"id": basket_id}) is None,
-                    "ROUND_ACTIVE", "A running round keeps its confirmed plan.")
+            # A future draft is separate from the active round's frozen plan.
+            # Confirmation remains blocked until that round has completed.
             require(request.spec.plan_version == basket["plan_version"] + 1,
                     "PLAN_VERSION_CONFLICT", "Draft must name the next plan version.")
             result = {"basket_id": basket_id, "resource_version": request.expected_version + 1, **body}
@@ -362,8 +362,7 @@ class LocalProposalService:
             if prior:
                 return prior
             self.repository.version(basket, request.expected_version)
-            require(await row(session, "SELECT round_id FROM option_local_round WHERE active_basket_id=:id", {"id": basket_id}) is None,
-                    "ROUND_ACTIVE", "Finish the current round before adopting another plan.")
+            # Adoption only revises the next draft; the running plan stays frozen.
             saved = await row(session, "SELECT * FROM option_local_proposal WHERE proposal_id=:id AND basket_id=:basket",
                 {"id": proposal_id, "basket": basket_id})
             if saved is None:
@@ -393,6 +392,8 @@ class LocalProposalService:
                 "price_layers": variant["price_layers"]}
             if model_candidate is not None:
                 result.update(model_candidate)
+            require(result['spec']['plan_version'] == basket['plan_version'] + 1,
+                    'PLAN_VERSION_CONFLICT', 'Adoption must revise the next plan version.')
             from ati_shared_sdk.common.options.plan_profiles import require_execution_algorithm
             require_execution_algorithm(result['spec'])
             await self._draft(session, basket_id, result)

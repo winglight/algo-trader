@@ -176,5 +176,13 @@ async def workspace_page(service, basket_id, subject, plan_id):
     source = await load_workspace(service, basket_id, subject, plan_id)
     details = source["protection"]
     market = details.market_evidence if details is not None else None
-    return workspace_view(source, market.quotes if market is not None else [],
+    result = workspace_view(source, market.quotes if market is not None else [],
         now=datetime.now(timezone.utc), feed=market.feed if market is not None else service.proposals.feed if service.proposals else "provider_native")
+    # The compact account holdings list also reads workspaces that do not have
+    # a visible market stream. It needs provider session facts to fold closed
+    # markets without guessing from the browser clock or hiding unknown risk.
+    from .market_views import _workspace_calendar, workspace_market_session
+    provider = getattr(service.proposals, "market", None) if service.proposals else None
+    calendar = await _workspace_calendar(service, provider, source["spec"]) if callable(getattr(provider, "calendar", None)) else None
+    result["market_session"] = workspace_market_session(calendar, source["spec"], datetime.now(timezone.utc))
+    return result
