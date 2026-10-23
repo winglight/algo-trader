@@ -12,6 +12,31 @@ from test_account_identity_scope import snapshot
 
 
 @pytest.mark.asyncio
+async def test_account_settings_first_open_initializes_through_real_gateway_sdk_and_risk(monkeypatch):
+    app, sdk, manager, engine, scope, calls = await build_roundtrip(monkeypatch)
+    key = 'risk:broker_account:settings:logical'
+    manager.client.values.pop(key)
+    manager.client.values['risk:account:settings:ibkr_paper'] = json.dumps({'max_drawdown_ratio': .03})
+    before = dict(manager.client.values)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://gateway') as client:
+            result = await client.get('/risk/global-settings', params={'broker_account_id': 'logical'})
+            assert result.status_code == 200, result.text
+            payload = result.json()
+            assert payload['settings'] == payload['defaults']
+            assert payload['settings']['max_drawdown_ratio'] == .05
+            assert json.loads(manager.client.values[key]) == payload['settings']
+            diagnostics = await client.get('/risk/global-halt/diagnostics', params={'broker_account_id': 'logical'})
+            assert diagnostics.status_code == 200, diagnostics.text
+            assert diagnostics.json()['thresholds']['max_drawdown_ratio'] == .05
+            assert diagnostics.json()['daily_halt'] is True, 'initializing settings does not clear a stored halt'
+            reopened = await client.get('/risk/global-settings', params={'broker_account_id': 'logical'})
+            assert reopened.json()['settings'] == payload['settings']
+        for name, value in before.items():
+            assert manager.client.values[name] == value
+    finally:
+        await sdk.aclose()
+@pytest.mark.asyncio
 @pytest.mark.parametrize('diagnostics', ['ready', 'unverified', 'no-baseline', 'no-history', 'no-identity'])
 async def test_clear_current_halt_has_no_readiness_business_condition(monkeypatch, diagnostics):
     app, sdk, manager, engine, scope, calls = await build_roundtrip(monkeypatch)
