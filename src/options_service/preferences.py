@@ -27,7 +27,7 @@ def check_draft_reconnection(current, target):
 class PlanPreferences(EvidenceModel):
     algorithm_recommendation_id: str | None = None
     algorithm_selection_reason: str | None = Field(default=None,max_length=2000)
-    exit_profile: Literal['T07','T09'] | None = None
+    exit_profile: Literal['T07','T09']
     apply_premium_income: bool = False
     workspace_estimate_id: str | None = None
     workspace_estimate_hash: str | None = None

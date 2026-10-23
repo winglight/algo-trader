@@ -217,3 +217,10 @@ def test_algorithm_selection_is_a_separate_funnel_with_historical_missing_branch
     assert r['confirmed_without_algorithm']==0
     assert [x['count'] for x in r['algorithm_stages']]==[3,3,2,1,1]
     assert r['algorithm_groups'][0]['algorithm']=='T09' and r['algorithm_groups'][0]['net_pnl']=='-2'
+
+
+def test_one_completed_round_does_not_hide_another_open_position_in_the_same_combination():
+    data=case();record=deepcopy(data[3][-1]);record['round_id']='still-open';data[3].append(record)
+    projection=deepcopy(data[4]['r5']);projection.update(realized=False,closed_at=None);data[4]['still-open']=projection
+    r=result(data);item=next(x for x in r['items'] if x['basket_id']=='b5')
+    assert item['opened'] and not item['closed'] and item['last_stage']=='POSITION_NOT_CLOSED'
