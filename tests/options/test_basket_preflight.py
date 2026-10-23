@@ -60,7 +60,7 @@ async def test_accepted_selection_checks_native_inputs_without_execution_authori
     service, basket, spec, *_ = case
     before = deepcopy(basket)
     result = await preflight.basket_preflight(service, spec.basket_id, 'owner')
-    assert result['reason_codes'] == ['PLAN_CONFIRMATION_REQUIRED', 'PLAN_DRAFT_REQUIRED']
+    assert result['reason_codes'] == ['GREEKS_MISSING', 'PLAN_CONFIRMATION_REQUIRED', 'PLAN_DRAFT_REQUIRED']
     assert result['checks']['market']['quote_basis'] == 'EXECUTABLE'
     assert result['execution_authority'] is False
     assert result['content_hash'] == digest({k:v for k,v in result.items() if k != 'content_hash'})
@@ -236,3 +236,17 @@ async def test_plan_and_generation_changes_during_observation_are_blockers(case)
     service.proposals.market.calendar.side_effect = changed_calendar
     result = await preflight.basket_preflight(service, spec.basket_id, 'owner')
     assert {'EXECUTION_TARGET_CHANGED', 'RESOURCE_VERSION_CONFLICT'} <= set(result['reason_codes'])
+
+
+@pytest.mark.asyncio
+async def test_preflight_flags_real_missing_greeks_and_clears_only_after_native_values_arrive(case):
+    service,basket,spec,clock,snapshot,_=case
+    missing=await preflight.basket_preflight(service,spec.basket_id,'owner')
+    assert 'GREEKS_MISSING' in missing['reason_codes']
+    assert all(q.delta is None for q in snapshot.quotes),'Diagnostics must not manufacture model data.'
+    snapshot.quotes=[q.model_copy(update=dict(delta='0.4',gamma='0.02',vega_per_vol_point='0.05',theta_per_day='-0.1',
+        greeks_source='PROVIDER_MODEL',greeks_as_of=utc_string(clock[0]))) for q in snapshot.quotes]
+    ready=await preflight.basket_preflight(service,spec.basket_id,'owner')
+    assert 'GREEKS_MISSING' not in ready['reason_codes'] and ready['checks']['market']['greeks_state']=='CURRENT'
+    assert not ready['execution_authority']
+    service.risk.prepare.assert_not_awaited()

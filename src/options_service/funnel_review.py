@@ -178,6 +178,8 @@ async def funnel_period_page(repository,subject,query):
         result['trade_date']=str(query.trade_date)
     analysis=await latest_event(repository,subject,'analysis.result',review_key(query))
     result['external_analysis']=({**analysis['payload'],'current':analysis['payload']['packet_hash']==result['packet_hash']} if analysis else None)
+    from .execution_issues import issue_review
+    result['execution_review']=await issue_review(repository,subject,result)
     return result
 
 

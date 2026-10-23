@@ -490,6 +490,19 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         if environment is None:environment=(await service.guard.current()).environment
         return await funnel_period_page(service.repository,user.username,FunnelPeriodQuery(trade_date=trade_date,period=period,environment=environment,scope_id=scope_id))
 
+    @app.get('/options-api/v1/performance/execution-issues')
+    async def execution_issues(trade_date: date, environment: Literal['PAPER','LIVE'] | None=None,
+            scope_id: str='daily',user=Depends(get_current_user)):
+        from .funnel_review import FunnelPeriodQuery,funnel_period_page
+        if environment is None:environment=(await service.guard.current()).environment
+        page=await funnel_period_page(service.repository,user.username,FunnelPeriodQuery(trade_date=trade_date,environment=environment,scope_id=scope_id))
+        return page['execution_review']
+
+    @app.post('/options-api/v1/performance/execution-issues/retests')
+    async def record_execution_issue_retest(request: Request,user=Depends(get_current_user),key=Depends(command_id)):
+        from .execution_issues import RecordIssueRetest,record_retest
+        return await record_retest(service,user.username,await body(request,RecordIssueRetest),key)
+
     @app.post('/options-api/v1/performance/funnel/scopes')
     async def record_funnel_scope(request: Request, user=Depends(get_current_user), key=Depends(command_id)):
         return await save_scope(service.repository,user.username,await body(request,SaveFunnelScope),key)

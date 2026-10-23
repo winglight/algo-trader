@@ -30,7 +30,7 @@ def request():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('code', ['ENTRY_QUOTE_INVALID', 'MODEL_INPUT_STALE', 'MODEL_QUOTE_TIME_SKEW',
+@pytest.mark.parametrize('code', ['ENTRY_QUOTE_INVALID', 'GREEKS_MISSING', 'GREEKS_STALE', 'MODEL_INPUT_STALE', 'MODEL_QUOTE_TIME_SKEW',
     'QUOTE_MISSING', 'UNDERLYING_QUOTE_MISSING', 'ACCOUNT_SNAPSHOT_STALE', 'SESSION_QUOTE_REQUIRED'])
 async def test_transient_quote_observation_waits_without_a_terminal_fence(code):
     entry = request()
@@ -61,10 +61,11 @@ async def test_concurrent_cancellation_wins_over_transient_wait():
 
 
 @pytest.mark.asyncio
-async def test_stale_quotes_cannot_keep_an_expired_monitor_alive(monitoring_clock):
+@pytest.mark.parametrize('code',['MODEL_INPUT_STALE','GREEKS_MISSING','GREEKS_STALE'])
+async def test_stale_quotes_cannot_keep_an_expired_monitor_alive(monitoring_clock,code):
     monitoring_clock.current = datetime(2026, 10, 5, 20, tzinfo=timezone.utc)
     entry = request(); terminal = object()
-    service = SimpleNamespace(prepare=AsyncMock(side_effect=OptionDomainError('MODEL_INPUT_STALE', 'Expired')))
+    service = SimpleNamespace(prepare=AsyncMock(side_effect=OptionDomainError(code, 'Expired')))
     with patch('src.risk_service.options_entry_resolution.resolve', AsyncMock(side_effect=[None, None, terminal])) as resolve:
         assert await outcome(service, entry) is terminal
     assert resolve.await_args.kwargs == dict(state='REJECTED', reasons=['ENTRY_WINDOW_CLOSED'])

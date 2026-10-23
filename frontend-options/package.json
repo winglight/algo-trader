@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "node tests/funnel-page.cjs && node tests/performance-route.cjs"
+    "test": "node tests/funnel-page.cjs && node tests/execution-review.cjs && node tests/performance-route.cjs"
   },
   "devDependencies": {
     "jsdom": "^26.1.0",
