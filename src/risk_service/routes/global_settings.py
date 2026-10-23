@@ -9,18 +9,14 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import ValidationError
 from src.risk_service.account_settings_schema import AccountRiskSettingsPayload
 
-from src.risk_service.global_state import GlobalRiskSettings, GlobalRiskCache
+from src.risk_service.global_state import (
+    GlobalRiskSettings, GlobalRiskCache, default_account_risk_settings,
+)
 from src.risk_service.legacy_settings_diagnostics import retired_settings_reference
 
 router = APIRouter(tags=["risk-global"])
 def _default_global_settings() -> GlobalRiskSettings:
-    """UI reset suggestions only; never used as an effective account policy."""
-    return GlobalRiskSettings(
-        max_drawdown_ratio=0.05,
-        max_loss_streak_trades=3,
-        consecutive_loss_days_threshold=2,
-        halt_duration_days=1,
-    )
+    return default_account_risk_settings()
 
 def _settings_response(settings: GlobalRiskSettings, broker_account_id: str | None, adapter_id: str | None) -> dict[str, Any]:
     return {
@@ -78,6 +74,11 @@ async def update_global_settings(
     cache = _get_cache(request)
     if not str(broker_account_id or "").strip():
         raise HTTPException(status_code=422, detail="broker_account_id is required for account risk settings")
+    # Reject invalid updates before first-use initialization can write anything.
+    try:
+        AccountRiskSettingsPayload.model_validate({**asdict(_default_global_settings()), **payload})
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     current = await cache.load_settings(adapter_id, broker_account_id=broker_account_id)
     if current is None:
         if not set(AccountRiskSettingsPayload.model_fields).issubset(payload):
@@ -155,6 +156,9 @@ async def clear_global_halt(
     await cache.set_halt_until(None)
     await cache.set_daily_halt(False)
     await cache.clear_halt_snapshot()
+    # A later genuine trigger must publish a new notification, even if it has
+    # the same daily/window token as the halt the operator just released.
+    await cache.clear_halt_notifications()
     identity = await cache.identity_diagnostics()
     return {"broker_account_id": broker_account_id, "adapter_id": adapter_id,
             "cleared": True, "riskIdentity": identity}

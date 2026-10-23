@@ -6,7 +6,7 @@ import logging
 import math
 from time import monotonic
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from uuid import uuid4
@@ -65,6 +65,16 @@ class GlobalRiskSettings:
     single_trade_max_loss: float | None = None
     daily_max_loss: float | None = None
     weekend_force_close: bool = False
+
+
+def default_account_risk_settings() -> GlobalRiskSettings:
+    """One backend-owned initial policy, persisted before it is used."""
+    return GlobalRiskSettings(
+        max_drawdown_ratio=0.05,
+        max_loss_streak_trades=3,
+        consecutive_loss_days_threshold=2,
+        halt_duration_days=1,
+    )
 
 
 class GlobalRiskCache:
@@ -375,6 +385,17 @@ class GlobalRiskCache:
             if normalized_account_id
             else None
         )
+        if raw is None and normalized_account_id:
+            key = f"{_KEY_BROKER_ACCOUNT_SETTINGS_PREFIX}{normalized_account_id}"
+            # First settings-page read and background evaluation share this
+            # path. NX never replaces an explicit policy saved concurrently.
+            created = await client.set(
+                key, json.dumps(asdict(default_account_risk_settings())), nx=True,
+            )
+            # Always use the stored winner, including a concurrent custom save.
+            raw = await client.get(key)
+            if created and self.signals is not None:
+                self.signals.notify('risk.global.settings', normalized_account_id)
         if not raw:
             self._settings_problem_context.set({"reason": "missing" if normalized_account_id else "unbound", "fields": list(AccountRiskSettingsPayload.model_fields)})
             return None

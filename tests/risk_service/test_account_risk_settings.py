@@ -6,20 +6,14 @@ from fastapi import HTTPException
 from src.risk_service.routes import global_settings as routes
 
 
-class AccountCache:
-    def __init__(self):
-        self.settings = {}
-
-    async def load_settings(self, adapter_id=None, *, broker_account_id=None):
-        return self.settings.get(broker_account_id)
-
-    async def save_settings(self, settings, adapter_id=None, *, broker_account_id=None):
-        self.settings[broker_account_id] = settings
+from src.risk_service.global_state import GlobalRiskCache
+from tests.risk_service.test_account_identity_scope import Manager
+import json
 
 
 @pytest.fixture
 def cache(monkeypatch):
-    value = AccountCache()
+    value = GlobalRiskCache(Manager())
     monkeypatch.setattr(routes, "_get_cache", lambda request: value)
     return value
 
@@ -32,8 +26,8 @@ async def test_defaults_are_backend_owned_and_reading_does_not_change_another_ac
     assert response["settings"] == response["defaults"]
     assert response["settings"]["max_drawdown_ratio"] == .05
     assert response["defaultsVersion"] == "account-risk.v1"
-    assert cache.settings["A"].daily_max_loss == 500
-    assert "B" not in cache.settings
+    assert json.loads(cache._manager.client.values["risk:broker_account:settings:A"])["daily_max_loss"] == 500
+    assert json.loads(cache._manager.client.values["risk:broker_account:settings:B"]) == response["defaults"]
 
 
 @pytest.mark.asyncio
@@ -43,7 +37,7 @@ async def test_account_save_is_isolated_and_nullable_limits_can_be_cleared(cache
     await routes.update_global_settings(request, {"single_trade_max_loss": 250}, broker_account_id="B")
     response = await routes.update_global_settings(request, {"single_trade_max_loss": None}, broker_account_id="A")
     assert response["settings"]["single_trade_max_loss"] is None
-    assert cache.settings["B"].single_trade_max_loss == 250
+    assert json.loads(cache._manager.client.values["risk:broker_account:settings:B"])["single_trade_max_loss"] == 250
 
 
 @pytest.mark.asyncio
@@ -56,4 +50,4 @@ async def test_invalid_values_are_rejected_without_reporting_success(cache, payl
     with pytest.raises(HTTPException) as error:
         await routes.update_global_settings(SimpleNamespace(), payload, broker_account_id="A")
     assert error.value.status_code == 422
-    assert not cache.settings
+    assert not cache._manager.client.values
