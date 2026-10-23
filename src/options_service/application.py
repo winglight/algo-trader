@@ -22,7 +22,7 @@ from .grants import StopEntries
 from .imports import AcceptImport, ReceiveImport, ReviewImport, LocalImportService
 from .proposals import AdoptProposal, SaveDraft, T01, T01_PIN
 from .research_proposals import CreateResearchProposal
-from .queries import ListOptions, LocalQueries
+from .queries import InboxOptions, ListOptions, LocalQueries
 from .account_views import account_capabilities
 from .unsent_retirement import RetireUnsent
 from .connection_recovery import RecoverRoundConnection, recover_connection
@@ -413,11 +413,11 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         return await importer().receive(await body(request, ReceiveImport), user.username, key)
 
     @app.get("/options-api/v1/imports")
-    async def list_imports(query: ListOptions = Depends(), user=Depends(get_current_user)):
+    async def list_imports(query: InboxOptions = Depends(), user=Depends(get_current_user)):
         return await import_reader().list(user.username, query=query)
 
     @app.get('/options-api/v1/imports/export')
-    async def export_imports(query: ListOptions = Depends(), user=Depends(get_current_user)):
+    async def export_imports(query: InboxOptions = Depends(), user=Depends(get_current_user)):
         content, headers = await export_list(service.repository, user.username, query, 'imports')
         return Response('\ufeff'+content, media_type='text/csv', headers=headers)
 

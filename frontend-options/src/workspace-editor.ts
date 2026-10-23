@@ -183,8 +183,16 @@ export function bindWorkspaceEditor(panel:HTMLElement,item:Row,signal:AbortSigna
     REFERENCE_SOURCE_UNAVAILABLE:'本地参考数据源暂时无法读取，请稍后重试。',
     MODEL_INPUT_STALE:'模型计算期间报价已过期，请使用最新行情重新计算。',
     QUOTE_MISSING:'期权合约报价不完整，请在有效行情恢复后重新计算。',
+    QUOTE_STALE:'券商返回的期权报价已过期，暂时无法更新价格。盘前、休市或合约不活跃时可能没有新报价，请在有效行情恢复后重试；已填写的价格已保留。',
+    QUOTE_NOT_EXECUTABLE:'当前期权报价不可用于估值，请检查行情权限与数据连接，并在有效行情恢复后重试；已填写的价格已保留。',
+    QUOTE_LEG_SKEW:'各期权腿的报价时间不同步，请等待同步行情后重试；已填写的价格已保留。',
+    QUOTE_FUTURE:'期权报价时间晚于服务端时间，请检查行情源与本地时钟后重试。',
+    VERSION_CONFLICT:'组合已被更新，请重新打开计划后再更新行情。',
+    RESOURCE_VERSION_CONFLICT:'组合已被更新，请重新打开计划后再更新行情。',
    };
-   if(!signal.aborted)feedback(error instanceof ApiError && messages[error.code] || '估值未完成，请检查提示后重试。');
+   if(!signal.aborted)feedback(error instanceof ApiError
+    ?(messages[error.code] || error.message || '估值未完成，请稍后重试。')+'（'+error.code+'）'
+    :'估值未完成，请检查数据连接后重试。');
    throw error;
   });
   signal.throwIfAborted();estimate=result;status.dataset.estimateId=result.estimate_id;status.dataset.estimateHash=result.estimate_hash;

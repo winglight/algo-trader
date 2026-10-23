@@ -99,8 +99,8 @@ class LocalImportService:
 
     async def list(self, subject, *, cursor=None, limit=50, query=None):
         from .inbox_queries import inbox_page
-        from .queries import ListOptions
-        return await inbox_page(self.repository, subject, query or ListOptions(cursor=cursor, limit=limit))
+        from .queries import InboxOptions
+        return await inbox_page(self.repository, subject, query or InboxOptions(cursor=cursor, limit=limit))
 
     async def stage_receipt(self, session, payload, status):
         from ati_shared_sdk.common.options.contract import content_hash

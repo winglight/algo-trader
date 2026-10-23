@@ -1,14 +1,26 @@
 const assert=require('node:assert/strict'),path=require('node:path');
-const modules=process.env.ATI_NODE_MODULES||'/app/node_modules';const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modules,'esbuild'));
+const modules=process.env.ATI_NODE_MODULES||'/app/node_modules';
+const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modules,'esbuild'));
 (async()=>{
- const dom=new JSDOM('<section id="detail" data-object="import"></section>',{url:'http://localhost:5173/options/inbox'});
- Object.assign(global,{window:dom.window,document:dom.window.document,HTMLElement:dom.window.HTMLElement});
+ const dom=new JSDOM('<section id="detail" data-object="import"></section>',{url:'http://localhost/options/inbox'});
+ Object.assign(global,{window:dom.window,document:dom.window.document});
  await esbuild.build({entryPoints:[path.resolve(__dirname,'../src/import-actions.ts')],bundle:true,platform:'node',format:'cjs',outfile:'/tmp/options-import-receipt.cjs'});
  const {importActions,bindImportActions}=require('/tmp/options-import-receipt.cjs');
- const receipt={schema:'option.import-receipt/v1',receipt_id:'receipt_safe',revision:3,results:[{status:'ACCEPTED',basket_id:'owned'}]};const item={import_id:'import',status:'ACCEPTED',last_receipt:receipt,context:null};
- document.querySelector('#detail').innerHTML=importActions(item,String);assert.match(document.querySelector('.import-receipt').textContent,/导出留存回执 JSON/);assert.match(document.querySelector('.import-receipt').textContent,/ACCEPTED/);let blob,filename,revoked=0,calls=0;
- global.fetch=()=>{calls++;throw Error('Export must not issue any command')};URL.createObjectURL=value=>{blob=value;return 'blob:receipt';};URL.revokeObjectURL=value=>{assert.equal(value,'blob:receipt');revoked++;};dom.window.HTMLAnchorElement.prototype.click=function(){filename=this.download;};
- const signal=new dom.window.AbortController();bindImportActions(item,signal.signal,String,()=>{throw Error('No refresh expected')},error=>{throw error});
- document.querySelector('#export-import-receipt').click();assert.equal(filename,'receipt_safe.json');assert.deepEqual(JSON.parse(await blob.text()),receipt);assert.equal(revoked,1);assert.equal(calls,0);
- signal.abort();filename=null;document.querySelector('#export-import-receipt').click();assert.equal(filename,null);assert.equal(calls,0);const reviewed={...receipt,revision:4,results:[{status:'REVIEWED',basket_id:null}]};const reviewedItem={...item,status:'REVIEWED',last_receipt:reviewed};document.querySelector('#detail').innerHTML=importActions(reviewedItem,String);assert.match(document.querySelector('.import-receipt').textContent,/REVIEWED/);assert.doesNotMatch(document.querySelector('.import-receipt').textContent,/导出接受回执/);const reviewSignal=new dom.window.AbortController();bindImportActions(reviewedItem,reviewSignal.signal,String,()=>{throw Error('No review expected')},error=>{throw error});document.querySelector('#export-import-receipt').click();assert.deepEqual(JSON.parse(await blob.text()),reviewed);assert.equal(calls,0);assert.equal(revoked,2);reviewSignal.abort();dom.window.close();console.log('PASS accepted receipt exports exact retained facts without reacceptance, refresh or network.');
+ const receipt={receipt_id:'receipt_retained',revision:3,results:[{status:'ACCEPTED_AS_DRAFT',basket_id:'owned'}]};
+ for(const status of ['RECEIVED','REVIEW_PENDING','REVIEWED','BLOCKED','ACCEPTED']){
+  const item={import_id:'import',status,last_receipt:receipt,context:{broker:'IBKR'},review:{items:[{status:'REVIEWED'}],expires_at:new Date(Date.now()+60000).toISOString()}};
+  document.querySelector('#detail').innerHTML=importActions(item,String);
+  assert.equal(document.querySelector('.import-receipt'),null);
+  assert.equal(document.querySelector('#export-import-receipt'),null);
+  assert.doesNotMatch(document.querySelector('#detail').textContent,/留存回执|receipt_retained/);
+  if(status==='ACCEPTED'){
+   assert.equal(document.querySelector('#detail').innerHTML,'');
+   global.fetch=()=>{throw Error('Accepted packets must not read account or request review');};
+   const controller=new dom.window.AbortController();
+   bindImportActions(item,controller.signal,String,()=>{throw Error('No refresh expected');},error=>{throw error;});
+   controller.abort();
+  }else assert.ok(document.querySelector('#review-sync'),'pending acceptance keeps automatic review');
+  assert.equal(item.last_receipt,receipt,'presentation changes preserve retained backend facts');
+ }
+ dom.window.close();console.log('PASS accepted packets hide actions; every import status hides receipt UI and export.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

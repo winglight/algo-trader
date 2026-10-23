@@ -11,8 +11,20 @@ from .repository import checked, row
 async def inbox_page(repository, subject, query):
     validate_filters(query)
     filters = query.model_dump(mode='json', exclude={'cursor', 'limit'})
-    scope = digest([subject, 'imports-by-created/v2', filters])
+    filters.setdefault('include_archived', False)
+    scope = digest([subject, 'imports-by-created/v3', filters])
     conditions, params = ['i.subject=:subject'], dict(subject=subject, limit=query.limit + 1)
+    if not filters['include_archived']:
+        # Hide a packet only when every selection belongs to an archived basket
+        # owned by this user. Unaccepted and partially archived packets stay visible.
+        conditions.append("""(JSON_LENGTH(i.payload,'$.bundle.selections')=0 OR EXISTS (
+            SELECT 1 FROM JSON_TABLE(i.payload,'$.bundle.selections[*]'
+                COLUMNS(selection_id VARCHAR(128) PATH '$.selection_id')) visible_selection
+            WHERE NOT EXISTS (SELECT 1 FROM option_local_origin archived_origin
+                JOIN option_local_basket archived_basket ON archived_basket.basket_id=archived_origin.basket_id
+                WHERE archived_basket.subject=i.subject AND archived_basket.status='ARCHIVED'
+                AND JSON_UNQUOTE(JSON_EXTRACT(archived_origin.payload,'$.issuer'))=JSON_UNQUOTE(JSON_EXTRACT(i.payload,'$.bundle.iss'))
+                AND JSON_UNQUOTE(JSON_EXTRACT(archived_origin.payload,'$.selection.selection_id'))=visible_selection.selection_id)))""")
     for name in ('broker', 'account_id'):
         if filters[name] is not None:
             conditions.append(f"JSON_UNQUOTE(JSON_EXTRACT(i.payload,'$.context.{name}'))=:{name}")
@@ -76,7 +88,8 @@ async def inbox_page(repository, subject, query):
             created_at=utc_string(record['created_at'].replace(tzinfo=timezone.utc)),
             environment=value['bundle']['environment'], execution_target=value['context'],
             underlying=', '.join(underlyings), bundle_id=value['bundle']['bundle_id'],
-            selection_count=len(value['bundle']['selections'])))
+            selection_count=len(value['bundle']['selections']),
+            selection_leg_counts=[len(selection.get('legs', [])) for selection in value['bundle']['selections']]))
     next_cursor = None
     if len(records) > query.limit:
         last = records[query.limit - 1]

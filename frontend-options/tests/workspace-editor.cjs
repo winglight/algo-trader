@@ -94,12 +94,15 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
  panel.querySelector('#estimate-workspace').click();
  for(let i=0;i<500 && panel.querySelector('#estimate-workspace').disabled;i++)await new Promise(r=>setTimeout(r,10));
  assert.match(panel.querySelector('#workspace-estimate-status').textContent,/本地券商正在读取账户或行情/);
- for(const [code,message] of [['MODEL_INPUT_STALE',/模型计算期间报价已过期/],['QUOTE_MISSING',/期权合约报价不完整/]]){
-  global.fetch=async()=>new Response(JSON.stringify({error:{code,message:code}}),{status:409,headers:{'Content-Type':'application/json'}});
+ for(const [code,message] of [['MODEL_INPUT_STALE',/模型计算期间报价已过期/],['QUOTE_MISSING',/期权合约报价不完整/],['QUOTE_STALE',/券商返回的期权报价已过期.*盘前、休市.*已填写的价格已保留/],['QUOTE_NOT_EXECUTABLE',/当前期权报价不可用于估值/],['QUOTE_LEG_SKEW',/报价时间不同步/],['QUOTE_FUTURE',/检查行情源与本地时钟/],['VERSION_CONFLICT',/重新打开计划/],['RESOURCE_VERSION_CONFLICT',/重新打开计划/],['UNRECOGNIZED_ESTIMATE_ERROR',/服务端返回的具体失败原因/]]){
+  global.fetch=async()=>new Response(JSON.stringify({error:{code,message:'服务端返回的具体失败原因'}}),{status:409,headers:{'Content-Type':'application/json'}});
   panel.querySelector('#estimate-workspace').click();
   for(let i=0;i<500 && panel.querySelector('#estimate-workspace').disabled;i++)await new Promise(r=>setTimeout(r,10));
   assert.match(panel.querySelector('#workspace-estimate-status').textContent,message);
+  assert.ok(panel.querySelector('#workspace-estimate-status').textContent.includes(code),'Estimate refusals retain the server error code for diagnosis');
   assert.equal(panel.querySelector('[data-leg="L1"] [name="leg-entry"]').value,'3.2');
+  assert.equal(panel.querySelector('[data-leg="L2"] [name="leg-entry"]').value,'1.7','A failed refresh preserves manual prices');
+  assert.equal(panel.querySelector('#workspace-estimate-status').dataset.estimateId,'e','A failed refresh cannot replace the retained estimate');
  }
  // An accepted import has economic legs but no saved executable preferences yet.
  const fresh={...item,resource_version:1,draft:null,plan:null};
