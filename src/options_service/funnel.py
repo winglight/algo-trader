@@ -220,6 +220,8 @@ def assemble_funnel(query, scope, baskets, plans, rounds, projections, grants, *
             observations.append(dict(round_id=r['round_id'],state=r['state'],reason_codes=sorted(reason_codes),
                 opened=actual_open,closed=actual_close,financial_current=current,financial_unknown=financial_unknown,
                 reason_history=history,
+                entry_trigger=r['entry_request']['spec']['entry_policy'].get('trigger'),
+                start_mode=r.get('grant',{}).get('mode'),
                 algorithm=selected_algorithm(r['entry_request']['spec']),exit_reason=(summary.get('protection_observation') or {}).get('close_reason')))
             if actual_open:
                 financial.append(dict(round_id=r['round_id'],**pnl_facts(r,projection)))
