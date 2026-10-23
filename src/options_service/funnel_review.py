@@ -81,7 +81,12 @@ def aggregate_period(pages,query,start,end):
                 x[field]=list({r[identity]:r for r in x[field]+original[field]}.values())
             x['algorithms']=list({digest(a):a for a in x['algorithms']+original['algorithms']}.values())
     items=list(merged.values())
-    for x in items:x['attempt_count']=len(x['rounds'])
+    for x in items:
+        x['attempt_count']=len(x['rounds'])
+        x['closed']=bool(x['opened'] and not x['opening_unknown'] and all(not r['opened'] or r['closed'] for r in x['rounds']))
+        x['last_stage']=('NOT_IMPORTED' if not x['imported'] else 'PLAN_UNCONFIRMED' if not x['confirmed'] else
+            'NOT_ENABLED' if not x['enabled'] else 'EXECUTION_UNKNOWN' if not x['opened'] and x['opening_unknown'] else
+            'NO_OPENING_FILL' if not x['opened'] else 'CLOSED' if x['closed'] else 'POSITION_NOT_CLOSED')
     categories=[]
     for category in sorted({x['category'] for x in items}):
         group=[x for x in items if x['category']==category];profits=[p for x in group for p in x['pnl'] if p.get('closed_at')]

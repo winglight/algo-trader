@@ -51,6 +51,9 @@ def test_catalog_binds_all_existing_command_models(client):
     assert {'basket_id','body','idempotency_key'} <= set(schema['required'])
     assert 'expected_version' in schema['properties']['body']['properties']
     assert 'plan_hash' in schema['properties']['body']['properties']
+    preferences=catalog['local_options_save_preferences']['inputSchema']['properties']['body']
+    assert 'exit_profile' in preferences['required']
+    assert preferences['properties']['exit_profile']['enum']==['T07','T09']
     assert catalog['local_options_start']['annotations']['readOnlyHint'] is False
     assert catalog['local_options_preflight']['annotations']['readOnlyHint'] is True
     for name in ('workspace','market_history','import_history','import_reference','order_identity','funnel'):

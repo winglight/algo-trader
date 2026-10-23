@@ -18,6 +18,9 @@ MANUAL = """Local options execution MCP v1
 Research uses Studio MCP. Import its owned selections with local_options_cloud_selections/import_selection,
 then review_import and accept_import to obtain independent Local drafts. Follow every list cursor.
 Use import_reference for frozen Studio/Local comparisons and import_history for exact reviewed contracts.
+An explicit execution algorithm is required before preview/preparation/confirmation or enabling.
+Read algorithm_options; recommend_algorithm records AI advice only, then explicitly adopt the proposal or
+save_preferences with required exit_profile and optional algorithm_recommendation_id/algorithm_selection_reason.
 Read templates before comparing T01-T10. market_history requires the exact current draft_version or
 confirmed plan_id; workspace reads the exact confirmed plan. Follow history cursors and retain coverage
 and original source clocks. These bounded reads never start subscriptions or make evidence executable.

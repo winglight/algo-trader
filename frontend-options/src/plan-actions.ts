@@ -46,7 +46,8 @@ export function planActions(item:Row,esc:(value:unknown)=>string){
   const waiting=!!plan.spec && !unconfirmed;
   const model=row(unconfirmed?draft.model_policy:row(item.plan_reference_snapshot).model_policy),threshold=row(model.threshold),profit=row(model.profit_cap);
   const adoptedKind=unconfirmed ? draft.adopted_variant_id : undefined;
-  const planKind=adoptedKind ?? model.kind ?? (rows(spec.template_pins).some(pin=>pin.kind==='PRICING' && pin.template_id==='T01')?'T01':spec.plan_profile??'UNSELECTED');
+  const algorithmPins=rows(spec.template_pins).filter(pin=>['PRICING','TIMING','EXIT'].includes(String(pin.kind)));
+  const planKind=algorithmPins.length?(adoptedKind ?? model.kind ?? (algorithmPins.some(pin=>pin.template_id==='T01')?'T01':spec.plan_profile??'已采用算法')):'UNSELECTED';
   const modelFacts:[string,unknown][]=[['方案',model.kind],['模板版本',row(model.template_pin).version],['固定目标时刻',model.target_at]];
   if(model.kind==='T03')modelFacts.push(['标的阈值',threshold.level],['方向',threshold.direction==='AT_OR_ABOVE'?'达到或高于':'达到或低于'],['触发开始',threshold.valid_from],['触发截止',threshold.valid_until]);
   if(model.kind==='T05')modelFacts.push(['目标价格',Array.isArray(profit.target_prices)?profit.target_prices.join(' / '):'—'],['IV 移位',profit.iv_shift_decimal],['最低净利润（全部组数）',profit.minimum_profit_cash],['往返费用上界（全部组数）',profit.round_trip_fee_bound_cash],['退出价差上界（全部组数）',profit.exit_spread_bound_cash]);

@@ -223,6 +223,7 @@ def assemble_funnel(query, scope, baskets, plans, rounds, projections, grants, *
                 algorithm=selected_algorithm(r['entry_request']['spec']),exit_reason=(summary.get('protection_observation') or {}).get('close_reason')))
             if actual_open:
                 financial.append(dict(round_id=r['round_id'],**pnl_facts(r,projection)))
+        closed=bool(opened and not unknown_opening and all(not r['opened'] or r['closed'] for r in observations))
         stage = 'NOT_IMPORTED' if not b else 'PLAN_UNCONFIRMED' if not confirmed else 'NOT_ENABLED' if not enabled else 'EXECUTION_UNKNOWN' if not opened and unknown_opening else 'NO_OPENING_FILL' if not opened else 'POSITION_NOT_CLOSED' if not closed else 'CLOSED'
         items.append(dict(**definition,basket_id=bid,basket_status=b['status'] if b else None,
             research_view=b['origin']['selection'].get('view') if b else None,
@@ -246,14 +247,10 @@ def assemble_funnel(query, scope, baskets, plans, rounds, projections, grants, *
     expected = source['expected_templates'] if source else []
     generated = {x['template_id'] for x in items} if source else set()
     stages = []
-    previous = len(items)
     for key in ('imported','confirmed','enabled','opened','closed'):
         count = sum(x[key] for x in items)
-        stages.append(dict(stage=key,count=count,unit='COMBINATIONS',previous_count=previous,
-            conversion=decimal_string((Decimal(count)/previous*100).quantize(Decimal('0.000000000001'))) if previous else None,drop_count=previous-count))
-        previous = count
+        stages.append(dict(stage=key,count=count,unit='COMBINATIONS'))
     algorithm_stages=[]
-    previous=sum(x['imported'] for x in items)
     for stage,predicate in (
         ('algorithm_selected',lambda x:x['algorithm_selected']),
         ('confirmed_with_algorithm',lambda x:x['confirmed_with_algorithm']),
@@ -261,9 +258,7 @@ def assemble_funnel(query, scope, baskets, plans, rounds, projections, grants, *
         ('opened_with_algorithm',lambda x:any(r['opened'] and r['algorithm']['selected'] for r in x['rounds'])),
         ('closed_with_algorithm',lambda x:any(r['closed'] and r['algorithm']['selected'] for r in x['rounds']))):
         count=sum(predicate(x) for x in items)
-        algorithm_stages.append(dict(stage=stage,count=count,previous_count=previous,drop_count=max(0,previous-count),
-            conversion=decimal_string((Decimal(count)*100/previous).quantize(Decimal('0.000000000001'))) if previous else None))
-        previous=count
+        algorithm_stages.append(dict(stage=stage,count=count))
     algorithm_groups=[]
     for label in sorted({a['label'] for x in items for a in x['algorithms']}):
         subset=[x for x in items if any(a['label']==label for a in x['algorithms'])]
