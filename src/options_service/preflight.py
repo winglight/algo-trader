@@ -145,6 +145,13 @@ async def basket_preflight(service, basket_id, subject, *, feed=None):
                 reference_pricing_allowed=q.reference_pricing_allowed) for q in snapshot.quotes])
         try:
             checks['market'].update(estimate_quote_check(snapshot, query, now))
+            # Entry uses these same shared Greek requirements. Report absent
+            # inputs before start; never manufacture them or renew their clock.
+            from ati_shared_sdk.common.options.economics import portfolio_greeks
+            portfolio_greeks(legs,{leg.leg_id:int(spec.get('groups',1))*leg.ratio for leg in legs},snapshot.quotes,
+                now=now,max_age_ms=query.max_age_ms,max_leg_skew_ms=query.max_leg_skew_ms)
+            checks['market']['greeks_state']='CURRENT'
+
         except OptionDomainError as exc:
             blockers.add(exc.code)
             blockers.update(snapshot.quality_reasons)

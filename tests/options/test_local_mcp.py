@@ -43,7 +43,7 @@ def test_catalog_binds_all_existing_command_models(client):
         method='initialize', params=dict(protocolVersion='2025-03-26'))).json()['result']
     assert init['serverInfo']['name'] == 'ati-local-options'
     tools = browser.post('/options-api/v1/mcp', json=dict(jsonrpc='2.0',id=2,method='tools/list')).json()['result']['tools']
-    assert len(tools) == len(TOOLS) == 77
+    assert len(tools) == len(TOOLS) == 79
     catalog = {item['name']:item for item in tools}
     for item in tools:
         Draft202012Validator.check_schema(item['inputSchema'])
@@ -279,3 +279,20 @@ def test_account_reconciliation_diagnostics_preserve_independent_clocks(client):
         as_of='2026-10-20T09:00:00Z',received_at='2026-10-20T09:00:00.5Z')
     service.account.snapshot.assert_awaited_once_with(target,refresh=True)
     service.start.assert_not_awaited()
+
+
+def test_issue_review_and_retest_schema_cannot_accept_claimed_passes(client,monkeypatch):
+    browser,service=client
+    from ati_shared_sdk.common.options.models import ExecutionTarget
+    service.guard.current.return_value=ExecutionTarget(broker='ALPACA',environment='PAPER',account_id='paper-fixture',profile_id='profile',expected_generation=1)
+    service.repository=object()
+    page=AsyncMock(return_value=dict(execution_review=dict(issues=[],execution_authority=False)))
+    monkeypatch.setattr('src.options_service.funnel_review.funnel_period_page',page)
+    read=call(browser,'execution_issues',dict(trade_date='2026-10-23')).json()['result']['structuredContent']
+    assert read['ok'] and read['data']==dict(issues=[],execution_authority=False)
+    catalog=browser.post('/options-api/v1/mcp',json=dict(jsonrpc='2.0',id=1,method='tools/list')).json()['result']['tools']
+    schema=next(t for t in catalog if t['name']=='local_options_record_issue_retest')['inputSchema']
+    assert 'verification_status' not in schema['properties']['body']['properties']
+    assert not Draft202012Validator(schema).is_valid(dict(body=dict(issue_id='greeks',round_id='round',note='Try a false pass',verification_status='PAPER_RECOVERY_PASSED'),idempotency_key='test'))
+    service.start.assert_not_awaited()
+    service.confirm.assert_not_awaited()
