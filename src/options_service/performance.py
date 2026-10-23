@@ -29,7 +29,8 @@ class PerformanceQuery(ListOptions):
     include_position_legs: bool = False
     executed_only: bool = False
     environment: Literal['PAPER', 'LIVE'] = 'PAPER'
-    view: Literal['templates', 'rounds', 'days'] = 'templates'
+    view: Literal['templates', 'rounds', 'days', 'structures', 'baskets'] = 'templates'
+    strategy_template_id: Identifier | None = None
     template_id: Identifier | None = None
     template_version: int | None = Field(default=None, ge=1)
     sort: Literal['closed_rounds','winning_rounds','win_rate','net_pnl','fees_cash','average_net','profit_factor','max_round_loss','average_holding_minutes','overnight_rounds','manual_rounds'] | None = None
@@ -233,7 +234,8 @@ def metrics(items):
     known = [item for item in closed if item['net_pnl'] is not None and item['fees_status'] == 'FINAL']
     with localcontext() as ctx:
         ctx.prec = 160
-        total = lambda name: decimal_string(sum((D(item[name]) for item in closed), Decimal(0))) if closed and all(item[name] is not None for item in closed) else None
+        def total(name):
+            return decimal_string(sum((D(item[name]) for item in closed), Decimal(0))) if closed and all(item[name] is not None for item in closed) else None
         gains = sum((max(Decimal(0), D(item['net_pnl'])) for item in known), Decimal(0))
         losses = sum((max(Decimal(0), -D(item['net_pnl'])) for item in known), Decimal(0))
         net = total('net_pnl')
@@ -275,7 +277,14 @@ def covered_metrics(items, pending_closed=0):
 async def performance_page(repository, subject, query, *, export=False):
     require(query.from_date is None or query.to_date is None or query.from_date <= query.to_date, 'QUERY_DATE_RANGE_INVALID', 'Invalid date range.')
     require(query.template_version is None or query.template_id is not None, 'QUERY_TEMPLATE_REQUIRED', 'Template version requires a template ID.')
+    from .performance_groups import STRUCTURE_CODES, report_identity, report_options
+    require(query.strategy_template_id is None or query.strategy_template_id in STRUCTURE_CODES | {'UNKNOWN'},
+        'QUERY_STRATEGY_TEMPLATE_INVALID', 'Unknown strategy structure filter.')
+    grouped = query.view in {'structures', 'baskets'}
+    identities = grouped or query.strategy_template_id is not None
+    executed_only = query.executed_only or grouped
     filters = query.model_dump(mode='json', exclude={'cursor', 'limit'})
+    filters['executed_only'] = executed_only
     scope = digest([subject, filters])
     conditions, params = ['b.subject=:subject', "JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.entry_request.context.environment'))=:environment"], dict(subject=subject, environment=query.environment)
     for name in ('account_id', 'broker'):
@@ -309,14 +318,27 @@ async def performance_page(repository, subject, query, *, export=False):
     # Scan only retained local summaries to compute full-filter totals. Never
     # fan out into one remote request per round from a page or export request.
     async with repository.sessions() as session:
-        records = (await session.execute("""SELECT r.round_id,r.resource_version,r.state,r.payload AS round_payload,r.payload_hash AS round_hash,JSON_TYPE(JSON_EXTRACT(r.payload,'$.preparation'))='OBJECT' AS prepared,p.payload,p.payload_hash,p.revision,
+        records = (await session.execute("""SELECT r.round_id,r.basket_id,r.resource_version,r.state,r.payload AS round_payload,r.payload_hash AS round_hash,o.payload AS origin_payload,o.payload_hash AS origin_hash,JSON_TYPE(JSON_EXTRACT(r.payload,'$.preparation'))='OBJECT' AS prepared,p.payload,p.payload_hash,p.revision,
             p.observed_at,p.source_as_of,p.last_error FROM option_local_round r
             JOIN option_local_basket b ON b.basket_id=r.basket_id
+            LEFT JOIN option_local_origin o ON o.basket_id=r.basket_id
             LEFT JOIN option_local_plan l ON l.basket_id=r.basket_id AND l.version=JSON_EXTRACT(r.payload,'$.entry_request.spec.plan_version')
             LEFT JOIN option_local_performance p ON p.round_id=r.round_id WHERE """+' AND '.join(conditions)+' ORDER BY r.created_at,r.round_id', params)).mappings().all()
         now = utc_string(await repository.now(session))
-    items, pending, pending_closed = [], 0, []
-    def missing_closed(record):
+        options = {}
+        if grouped:
+            # Dropdowns cover this owner's retained environment, not the current
+            # filter/page. This is one local read, never a remote per-round fanout.
+            available = (await session.execute("""SELECT r.round_id,r.basket_id,
+                r.payload AS round_payload,r.payload_hash AS round_hash,
+                o.payload AS origin_payload,o.payload_hash AS origin_hash
+                FROM option_local_round r JOIN option_local_basket b ON b.basket_id=r.basket_id
+                LEFT JOIN option_local_origin o ON o.basket_id=r.basket_id
+                WHERE b.subject=:subject AND JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.entry_request.context.environment'))=:environment
+                ORDER BY r.created_at,r.round_id""", dict(subject=subject, environment=query.environment))).mappings().all()
+            options = report_options(available, subject, query.environment)
+    items, pending, pending_closed, pending_groups, matched_records = [], 0, [], [], []
+    def missing_closed(record, identity):
         if record['state']!='CLOSED':
             return
         frozen=checked(record['round_payload'],record['round_hash'])
@@ -324,14 +346,28 @@ async def performance_page(repository, subject, query, *, export=False):
             frozen['entry_request']['context']['environment']==query.environment,
             'PERFORMANCE_SCOPE_INVALID','Pending closed projection differs from the retained round scope.')
         pending_closed.append(frozen['entry_request']['spec']['template_pins'])
+        if identity is not None:
+            pending_groups.append(identity)
     versions = []
     for record in records:
-        versions.append([record['round_id'], record['resource_version'], record['revision'], record['last_error']])
+        versions.append([record['round_id'], record['resource_version'], record['revision'], record['last_error'],
+            record.get('round_hash'),record.get('origin_hash')])
+        identity = report_identity(record, subject, query.environment) if identities else None
+        if query.strategy_template_id is not None and identity['strategy_template_id'] != query.strategy_template_id:
+            continue
+        matched_records.append(record)
         if not record['payload']:
             pending += bool(record['prepared']) or record['state']=='CLOSED'
-            missing_closed(record)
+            missing_closed(record, identity)
             continue
         value = checked(record['payload'], record['payload_hash'])
+        if identity is not None:
+            frozen = checked(record['round_payload'], record['round_hash'])
+            require(frozen['round_id'] == value['round_id']
+                    and frozen['entry_request']['context'] == value['execution_target']
+                    and identity['basket_id'] == value['basket_id'],
+                    'PERFORMANCE_SCOPE_INVALID', 'Projection differs from the retained round scope.')
+            value.update(identity)
         if query.include_position_legs:
             # Labels come from this round's immutable plan, never the basket's
             # current draft/plan, which may now describe different contracts.
@@ -341,12 +377,14 @@ async def performance_page(repository, subject, query, *, export=False):
                     'PERFORMANCE_SCOPE_INVALID', 'Projection differs from the retained round scope.')
             value['position_legs'] = [dict(leg_id=leg['leg_id'], ratio=leg['ratio'], contract=leg['contract'])
                 for leg in frozen['entry_request']['spec']['legs']]
+            value.update(report_identity({**record, 'basket_id':value['basket_id']},
+                subject, query.environment, frozen))
         fresh = value['round_version'] == record['resource_version']
         if not fresh:
             value['trade_legs'] = []
             value['outcome'] = record['state']
             pending += 1
-            missing_closed(record)
+            missing_closed(record, identity)
         value.update(projection_current=fresh, source_error=record['last_error'],
             observed_at=utc_string(record['observed_at'].replace(tzinfo=timezone.utc)),
             source_as_of=utc_string(record['source_as_of'].replace(tzinfo=timezone.utc)))
@@ -362,7 +400,7 @@ async def performance_page(repository, subject, query, *, export=False):
                 # Retain its pending coverage without presenting an old date as
                 # an actual row inside a different requested close-date range.
                 continue
-        if not query.executed_only or value.get('opened_at'):
+        if not executed_only or value.get('opened_at'):
             items.append(value)
     checkpoint = digest(versions)
     offset = 0
@@ -386,9 +424,29 @@ async def performance_page(repository, subject, query, *, export=False):
     for pins in pending_closed:
         for key in {(pin['template_id'],pin['version'],pin['kind'],pin['content_hash']) for pin in pins} or {('CUSTOM',0,'CUSTOM','')}:
             pending_templates[key]=pending_templates.get(key,0)+1
-            slices.setdefault(key,[])
+            if not executed_only:
+                slices.setdefault(key,[])
     groups = [dict(template_id=key[0],template_version=key[1] or None,kind=key[2],content_hash=key[3],
         **covered_metrics(values,pending_templates.get(key,0))) for key,values in sorted(slices.items())]
+    report_groups = []
+    if grouped:
+        field = 'strategy_template_id' if query.view == 'structures' else 'basket_id'
+        buckets, labels, missing = {}, {}, {}
+        for item in items:
+            key = item[field]
+            labels.setdefault(key, {name:item[name] for name in (
+                ('strategy_template_id','strategy_template_name') if query.view == 'structures'
+                else ('basket_id','basket_name','strategy_template_id','strategy_template_name'))})
+            # A stale, previously filled round may identify a row but cannot
+            # contribute cash or realized counts while projection catches up.
+            buckets.setdefault(key, [])
+            if item['projection_current']:
+                buckets[key].append(item)
+        for identity in pending_groups:
+            key = identity[field]
+            missing[key] = missing.get(key, 0) + 1
+        report_groups = [dict(**labels[key], **covered_metrics(values, missing.get(key, 0)))
+            for key, values in sorted(buckets.items())]
     days = {}
     for item in items:
         if item['realized'] and item['closed_ny_date']:
@@ -396,9 +454,29 @@ async def performance_page(repository, subject, query, *, export=False):
     # An absent current close projection has no verified close date, so it may
     # affect any selected day. Do not assign its trade date as a fictitious close.
     daily = [dict(closed_ny_date=day, **covered_metrics(values,len(pending_closed))) for day, values in sorted(days.items(), reverse=True)]
-    groups, daily, items = [ordered_performance(values, query) for values in (groups, daily, items)]
+    groups, daily, items, report_groups = [ordered_performance(values, query) for values in (groups, daily, items, report_groups)]
     if export:
         require(len(items)<=10000, 'EXPORT_TOO_LARGE', 'Narrow the export range to at most 10000 rounds.')
+        if grouped:
+            fields = (['strategy_template_id','strategy_template_name'] if query.view == 'structures'
+                else ['basket_id','basket_name','strategy_template_id','strategy_template_name']) + [
+                'closed_rounds','known_net_rounds','winning_rounds','win_rate','gross_pnl','fees_cash',
+                'net_pnl','average_net','profit_factor','max_round_loss','average_holding_minutes',
+                'overnight_rounds','manual_rounds','coverage','pending_closed_rounds']
+            output = io.StringIO()
+            writer = csv.DictWriter(output, fieldnames=['report_as_of','environment',
+                'report_coverage','report_pending_closed_rounds'] + fields)
+            writer.writeheader()
+            for item in report_groups:
+                cells = {name:item.get(name) for name in fields}
+                for name in ('basket_id','basket_name','strategy_template_id','strategy_template_name'):
+                    cell = cells.get(name)
+                    if isinstance(cell,str) and cell.startswith(('=','+','-','@','\t','\r','\n')):
+                        cells[name] = "'" + cell
+                writer.writerow(dict(report_as_of=now, environment=query.environment,
+                    report_coverage='PARTIAL' if pending_closed else 'COMPLETE',
+                    report_pending_closed_rounds=len(pending_closed), **cells))
+            return output.getvalue()
         if query.view == 'days':
             output = io.StringIO()
             fields = ['closed_ny_date', 'closed_rounds', 'known_net_rounds', 'winning_rounds', 'gross_pnl',
@@ -408,8 +486,10 @@ async def performance_page(repository, subject, query, *, export=False):
             for item in daily:
                 writer.writerow(dict(report_as_of=now, environment=query.environment, **{name:item[name] for name in fields}))
             return output.getvalue()
-        output=io.StringIO(); fields=['round_id','basket_id','plan_version','state','realized','projection_current','closed_ny_date','entry_cashflow','option_exit_cashflow','lifecycle_cashflow','delivery_exit_cashflow','exit_cashflow','gross_pnl','fees_cash','fees_status','net_pnl','observed_at','source_as_of','source_error']
-        writer=csv.DictWriter(output,fieldnames=['report_as_of','environment','report_coverage','pending_closed_rounds']+fields);writer.writeheader()
+        output=io.StringIO()
+        fields=['round_id','basket_id','plan_version','state','realized','projection_current','closed_ny_date','entry_cashflow','option_exit_cashflow','lifecycle_cashflow','delivery_exit_cashflow','exit_cashflow','gross_pnl','fees_cash','fees_status','net_pnl','observed_at','source_as_of','source_error']
+        writer=csv.DictWriter(output,fieldnames=['report_as_of','environment','report_coverage','pending_closed_rounds']+fields)
+        writer.writeheader()
         for item in items:
             cells={name:item.get(name) for name in fields}
             for name in ('round_id','basket_id','state','source_error'):
@@ -419,11 +499,12 @@ async def performance_page(repository, subject, query, *, export=False):
             writer.writerow(dict(report_as_of=now,environment=query.environment,
                 report_coverage='PARTIAL' if pending_closed else 'COMPLETE',pending_closed_rounds=len(pending_closed),**cells))
         return output.getvalue()
-    page_items = groups if query.view == 'templates' else daily if query.view == 'days' else items
+    page_items = report_groups if grouped else groups if query.view == 'templates' else daily if query.view == 'days' else items
     require(offset == 0 or offset < len(page_items), 'QUERY_CURSOR_INVALID', 'Cursor exceeds the current view.')
     next_cursor = base64.urlsafe_b64encode(canonical_bytes(dict(scope=scope,checkpoint=checkpoint,offset=offset+query.limit))).decode() if offset+query.limit<len(page_items) else None
     return dict(items=page_items[offset:offset+query.limit],next_cursor=next_cursor,as_of=now,checkpoint=checkpoint,
         summary=covered_metrics(items,len(pending_closed)), view=query.view, pending_projection_rounds=pending,
-        source_error_rounds=sum(bool(record['last_error']) for record in records),
-        environment=query.environment,basis='LOCAL_ACTUAL_EXECUTIONS',filters=filters)
+        source_error_rounds=sum(bool(record['last_error']) for record in matched_records),
+        environment=query.environment,basis='LOCAL_ACTUAL_EXECUTIONS',filters=filters,**options)
+
 
