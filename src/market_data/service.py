@@ -2370,6 +2370,10 @@ class MarketDataService:
         self._historical_provider = historical_provider
         self._ib_client: Any | None = None
         self._broker_manifest_cache: Mapping[str, Any] | None = None
+        # Share only in-flight discovery, never completed front-month identities.
+        self._contract_qualification_epoch = 0
+        self._contract_qualification_tasks: dict[tuple[Any, ...], asyncio.Task[Any]] = {}
+        self._contract_qualification_waiters: dict[asyncio.Task[Any], int] = {}
         self._ib_lock = asyncio.Lock()
         self._ib_supervisor = ib_client_supervisor
         self._resubscription_registered = False
@@ -2499,6 +2503,12 @@ class MarketDataService:
         supervisor = self._ib_supervisor
         client = self._ib_client
         self._ib_client = None
+        self._contract_qualification_epoch += 1
+        qualification_tasks = list(self._contract_qualification_waiters)
+        for task in qualification_tasks:
+            task.cancel()
+        if qualification_tasks:
+            await asyncio.gather(*qualification_tasks, return_exceptions=True)
         startup_task = self._ib_startup_task
         recovery_task = self._qualification_recovery_task
         self._qualification_recovery_task = None
@@ -2983,6 +2993,13 @@ class MarketDataService:
                 timeout=qualification_timeout,
             )
         except asyncio.TimeoutError as exc:
+            LOGGER.warning(
+                "market.contract.qualification.timeout",
+                extra={"event": "market.contract.qualification.timeout",
+                       "symbol": config.symbol, "operation": "subscription_start",
+                       "timeout_seconds": qualification_timeout,
+                       "stage": "adapter_contract_qualification"},
+            )
             raise ContractQualificationServiceUnavailableError(
                 f"Broker contract qualification timed out for {config.subscription_id}; retry when broker is available"
             ) from exc
@@ -5293,6 +5310,7 @@ class MarketDataService:
             client = await self._ensure_ib_client()
         except Exception:
             return
+        epoch = self._contract_qualification_epoch
         qualifier = getattr(client, "qualify_contract", None)
         if not callable(qualifier):
             return
@@ -5300,7 +5318,9 @@ class MarketDataService:
         # factory's provisional asset class or venue defaults.
         request = Contract(symbol=symbol)
         try:
-            qualified = await qualifier(request)
+            qualified = await self._qualify_adapter_contract(client, request, config)
+        except ContractQualificationServiceUnavailableError:
+            raise
         except Exception as exc:
             LOGGER.warning("Adapter contract qualification failed for %s: %s", symbol, exc)
             return
@@ -5330,6 +5350,23 @@ class MarketDataService:
         currency = str(_value("currency") or "").strip().upper() or None
         local_symbol = str(_value("localSymbol", "local_symbol") or "").strip().upper() or None
         contract_id = _value("contractId", "contract_id", "conId", "con_id")
+
+        manifest = self._broker_manifest_cache
+        if manifest is None:
+            getter = getattr(client, "get_manifest", None)
+            if callable(getter):
+                try:
+                    payload = await getter()
+                except Exception:
+                    payload = None
+                if isinstance(payload, Mapping):
+                    manifest = payload
+        if epoch != self._contract_qualification_epoch or client is not self._ib_client:
+            raise ContractQualificationServiceUnavailableError(
+                "Broker connection changed during contract qualification; retry on the current connection"
+            )
+        if isinstance(manifest, Mapping):
+            self._broker_manifest_cache = manifest
         config.symbol = qualified_symbol
         config.sec_type = sec_type
         config.exchange = exchange
@@ -5344,17 +5381,6 @@ class MarketDataService:
             conId=int(contract_id) if str(contract_id or "").isdigit() else 0,
         )})
 
-        manifest = self._broker_manifest_cache
-        if manifest is None:
-            getter = getattr(client, "get_manifest", None)
-            if callable(getter):
-                try:
-                    payload = await getter()
-                except Exception:
-                    payload = None
-                if isinstance(payload, Mapping):
-                    manifest = payload
-                    self._broker_manifest_cache = manifest
         adapter_id = (
             str(manifest.get("adapter_id") or "").strip() if isinstance(manifest, Mapping) else ""
         )
@@ -5397,6 +5423,50 @@ class MarketDataService:
             }
         )
         config.metadata = metadata
+
+    async def _qualify_adapter_contract(
+        self, client: Any, request: Contract, config: MarketDataSubscription
+    ) -> Any:
+        """Coalesce concurrent discovery without extending any caller's deadline.
+
+        Each waiter owns its timeout; cancelling one must not cancel the shared
+        broker request while another waiter still needs it. No result (including
+        errors) survives the final waiter, avoiding stale futures or session data.
+        """
+        epoch = self._contract_qualification_epoch
+        key = (
+            id(client), epoch, request.symbol, config.sec_type, config.exchange,
+            config.currency, config.local_symbol,
+            json.dumps(contract_descriptor(config.contract) if config.contract is not None else {},
+                       sort_keys=True, default=str),
+            # Keep differing account/adapter/identity hints isolated. Never log
+            # this key: metadata may contain private connection context.
+            json.dumps(dict(config.metadata or {}), sort_keys=True, default=str),
+        )
+        task = self._contract_qualification_tasks.get(key)
+        if task is None or task.done():
+            task = asyncio.create_task(client.qualify_contract(request))
+            self._contract_qualification_tasks[key] = task
+        self._contract_qualification_waiters[task] = self._contract_qualification_waiters.get(task, 0) + 1
+        try:
+            qualified = await asyncio.shield(task)
+            if epoch != self._contract_qualification_epoch or client is not self._ib_client:
+                raise ContractQualificationServiceUnavailableError(
+                    "Broker connection changed during contract qualification; retry on the current connection"
+                )
+            return qualified
+        finally:
+            remaining = self._contract_qualification_waiters[task] - 1
+            if remaining:
+                self._contract_qualification_waiters[task] = remaining
+            else:
+                self._contract_qualification_waiters.pop(task, None)
+                if self._contract_qualification_tasks.get(key) is task:
+                    self._contract_qualification_tasks.pop(key, None)
+                if not task.done():
+                    task.cancel()
+                    with suppress(asyncio.CancelledError, Exception):
+                        await task
 
     async def _prepare_latest_price_snapshot_contract(
         self,
@@ -5476,6 +5546,8 @@ class MarketDataService:
 
     async def _resubscribe_active_streams(self) -> None:
         """Restart all live subscriptions after an IB reconnect."""
+
+        self._contract_qualification_epoch += 1
 
         # Re-read the broker manifest after a reconnect. Adapter switches reuse
         # the same Redis keys, so the source marker must reflect the currently
@@ -10970,3 +11042,4 @@ def _safe_current_task() -> asyncio.Task[Any] | None:
         return asyncio.current_task()
     except RuntimeError:
         return None
+
