@@ -64,3 +64,20 @@ def test_studio_frontend_flag_requires_narrow_runtime_mode(tmp_path):
     assert result.returncode!=0
     assert '--studio-frontend requires --runtime-sdk-only' in result.stderr
     assert not (tmp_path/'docker.log').exists()
+
+
+def test_retain_sdk_keeps_exact_deployed_revision_without_upstream_update(tmp_path):
+    args,env=environment(tmp_path)
+    result=subprocess.run(args+['--retain-sdk','--dry-run'],env=env,capture_output=True,text=True)
+    assert result.returncode==0,result.stdout+result.stderr
+    assert 'shared-sdk retained at the approved deployed revision' in result.stdout+result.stderr
+    assert not (tmp_path/'docker.log').exists()
+
+
+def test_retain_sdk_refuses_a_different_checkout_before_any_container_action(tmp_path):
+    args,env=environment(tmp_path)
+    args[-1]='0'*40
+    result=subprocess.run(args+['--retain-sdk'],env=env,capture_output=True,text=True)
+    assert result.returncode!=0
+    assert 'Retained SDK does not match' in result.stdout+result.stderr
+    assert not (tmp_path/'docker.log').exists()

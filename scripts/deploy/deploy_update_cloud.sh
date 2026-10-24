@@ -31,6 +31,7 @@ KNOWN_PUBLIC_RELEASE_DRIFT=0
 MARKET_DATA_STUDIO_ONLY=0
 RUNTIME_SDK_ONLY=0
 NARROW_STUDIO_FRONTEND=0
+NARROW_RETAIN_SDK=0
 NARROW_CLOUD_REVISION=""
 NARROW_SDK_REVISION=""
 NARROW_COMPOSE_OVERRIDE=""
@@ -60,6 +61,7 @@ Options:
   --product-sites Update only BroYu/Edge/Setup and their Cloud adapters; no core restarts.
   --runtime-sdk-only        Update only SDK/Studio/data with idle worker and runtime identity gates.
   --studio-frontend         Include only the Studio frontend in --runtime-sdk-only.
+  --retain-sdk              Keep the exact already-deployed SDK revision in --runtime-sdk-only.
   --market-data-studio-only  Update only data and Studio; no cron/prune/env regeneration.
   --cloud-revision SHA       Exact reviewed Cloud main revision for the narrow mode.
   --sdk-revision SHA         Exact reviewed SDK main revision for the narrow mode.
@@ -76,6 +78,7 @@ while (($# > 0)); do
     --market-data-studio-only) MARKET_DATA_STUDIO_ONLY=1 ;;
     --runtime-sdk-only) RUNTIME_SDK_ONLY=1 ;;
     --studio-frontend) NARROW_STUDIO_FRONTEND=1 ;;
+    --retain-sdk) NARROW_RETAIN_SDK=1 ;;
     --cloud-revision) [[ $# -gt 1 ]] || die "--cloud-revision needs a SHA"; NARROW_CLOUD_REVISION="$2"; shift ;;
     --sdk-revision) [[ $# -gt 1 ]] || die "--sdk-revision needs a SHA"; NARROW_SDK_REVISION="$2"; shift ;;
     --compose-override) [[ $# -gt 1 ]] || die "--compose-override needs a path"; NARROW_COMPOSE_OVERRIDE="$2"; shift ;;
@@ -87,6 +90,8 @@ done
 
 [[ "$NARROW_STUDIO_FRONTEND" -eq 0 || "$RUNTIME_SDK_ONLY" -eq 1 ]] \
   || die "--studio-frontend requires --runtime-sdk-only"
+[[ "$NARROW_RETAIN_SDK" -eq 0 || "$RUNTIME_SDK_ONLY" -eq 1 ]] \
+  || die "--retain-sdk requires --runtime-sdk-only"
 
 mkdir -p "$LOG_DIR"
 LOG_FILE="$LOG_DIR/deploy-update-$(date -u +%Y%m%dT%H%M%SZ).log"
@@ -817,6 +822,10 @@ narrow_preflight_repo() {
   [[ "$(git -C "$path" branch --show-current)" == main ]] || die "$name must be on main"
   [[ -z "$(git -C "$path" status --porcelain --ignore-submodules=all --untracked-files=all)" ]] \
     || die "$name has uncommitted work; refusing narrow update"
+  if [[ "$name" == shared-sdk && "$NARROW_RETAIN_SDK" -eq 1 ]]; then
+    [[ "$(repo_head "$path")" == "$expected" ]] || die "Retained SDK does not match the approved deployed revision"
+    return
+  fi
   if [[ "$SKIP_GIT" -eq 1 ]]; then
     observed="$(repo_head "$path")"
     [[ "$observed" == "$expected" ]] || die "$name checkout does not match the approved revision"
@@ -833,6 +842,11 @@ narrow_update_repo() {
   [[ -z "$(git -C "$path" status --porcelain --ignore-submodules=all --untracked-files=all)" ]] \
     || die "$name has uncommitted work; refusing narrow update"
   current="$(repo_head "$path")"
+  if [[ "$name" == shared-sdk && "$NARROW_RETAIN_SDK" -eq 1 ]]; then
+    [[ "$current" == "$expected" ]] || die "Retained SDK does not match the approved deployed revision"
+    log "shared-sdk retained at the approved deployed revision ${expected:0:12}"
+    return
+  fi
   if [[ "$SKIP_GIT" -eq 1 ]]; then
     [[ "$current" == "$expected" ]] || die "$name checkout does not match the approved revision"
     return
