@@ -4,7 +4,7 @@ const {JSDOM} = require(path.join(modules, 'jsdom')), esbuild = require(path.joi
 const output = path.join(os.tmpdir(), 'ati-plan-field-defaults-' + process.pid + '.cjs');
 (async () => {
   await esbuild.build({entryPoints: [path.resolve(__dirname, '../src/plan-field-defaults.ts')], bundle: true, platform: 'node', format: 'cjs', outfile: output});
-  const {applyPlanFieldDefaults} = require(output), dom = new JSDOM('<section id="panel"></section>');
+  const {applyPlanFieldDefaults,applyAccountPlanDefaults} = require(output), dom = new JSDOM('<section id="panel"></section>');
   const panel = dom.window.document.querySelector('#panel');
   const names = ['groups', 'adverse_buffer', 'total_fee_bound_cash', 'entry_policy.max_quote_age_ms', 'entry_policy.max_leg_skew_ms', 'order_policy.max_attempts', 'order_policy.cancel_timeout_ms', 'order_policy.max_adverse_slippage', 'exit_policy.max_exit_slippage', 'risk_policy.max_loss_cash', 'risk_policy.max_bp_claim', 'risk_policy.assignment_cash_bound', 'risk_policy.max_abs_net_delta_shares', 'risk_policy.max_abs_gamma_shares_per_dollar', 'risk_policy.max_abs_vega_cash_per_vol_point', 'risk_policy.max_contracts'];
   function reset() {
@@ -46,6 +46,12 @@ const output = path.join(os.tmpdir(), 'ati-plan-field-defaults-' + process.pid +
   reset(); get('schedule.valid_to').value = '2099-12-25';
   applyPlanFieldDefaults(panel, {origin: {selection: {legs}}});
   assert.equal(get('exit_policy.due_at').value, '', 'Do not create a deadline beyond earliest leg expiry');
+  reset();
+  const context={account_id:'paper',broker:'ALPACA',environment:'PAPER',profile_id:'paper',expected_generation:1},limits={context,max_open_risk_cash:'500',bp_limit_cash:'10000'};
+  applyAccountPlanDefaults(panel,{execution_target:context},limits);
+  assert.equal(get('risk_policy.max_loss_cash').value,'500');assert.equal(get('risk_policy.max_bp_claim').value,'10000');assert.equal(get('risk_policy.assignment_cash_bound').value,'10000');
+  get('risk_policy.max_loss_cash').value='200';applyAccountPlanDefaults(panel,{execution_target:context},limits);assert.equal(get('risk_policy.max_loss_cash').value,'200','Never overwrite user edits');
+  reset();applyAccountPlanDefaults(panel,{execution_target:{...context,expected_generation:2}},limits);assert.equal(get('risk_policy.max_loss_cash').value,'','Reject stale account target');
   dom.window.close(); fs.rmSync(output, {force: true});
   console.log('PASS plan defaults: exact sourced budgets, preserved saved/model/user values, NY/expiry-aware deadline, no fabricated quotes/Greeks/account-wide limits.');
 })().catch(error => {console.error(error); process.exitCode = 1;});
