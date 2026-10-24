@@ -1608,10 +1608,11 @@ class StrategySpecService:
             if deployment_id <= 0:
                 continue
             try:
-                projected = await self._ensure_runtime_projection(
-                    dict(deployment),
-                    project_events=False,
-                )
+                # Risk recovery uses the persisted deployment and effective
+                # SPEC, just like active_risk_runtime_records_for_symbol. A
+                # stale display projection must not gate registration or write
+                # a new strategy heartbeat during dependency recovery.
+                projected = dict(deployment)
                 version_id = self._coerce_int(projected.get("version_id"))
                 if version_id is None:
                     continue
