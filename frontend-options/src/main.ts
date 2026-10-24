@@ -72,6 +72,10 @@ function setPageTitle(title:string,legs?:unknown){
   const heading=document.querySelector<HTMLElement>('#page-title')!;
   heading.innerHTML=esc(title)+(legs?optionLegIcons(legs,{compact:true,focusable:false}):'');heading.title=title;
 }
+function pendingPage(){
+  const headings=section==='analysis'?['研究与选择','交易执行与损益','决策归因']:section==='performance'?['方案表现','成交与费用']:section==='baskets'?['交易组合','计划与执行状态']:[labels[section],'数据明细'];
+  return `<div class="page-data-pending" role="status"><span>正在后台查询数据，页面导航可正常使用</span><div class="pending-summary">${headings.map(title=>`<section class="card pad"><h2>${title}</h2><div class="data-placeholder" aria-hidden="true"></div></section>`).join('')}</div><div class="table-wrap"><table><thead><tr><th>名称 / 对象</th><th>状态</th><th>更新时间</th></tr></thead><tbody>${[0,1,2,3].map(()=>'<tr><td><div class="data-placeholder"></div></td><td>—</td><td>—</td></tr>').join('')}</tbody></table></div></div>`;
+}
 function skeleton(){
   // Keep the navigation's scroll/focus owners mounted; only the right pane changes.
   if(!root.querySelector('.layout'))root.innerHTML=`<div class="layout"><aside class="sidebar" id="options-sidebar"><button type="button" class="sidebar-toggle" data-sidebar-toggle aria-controls="options-sidebar" aria-expanded="true" aria-label="收起菜单侧栏">‹</button><a class="brand" href="/">ATI <span>LOCAL<br>EXECUTION DESK</span></a><nav aria-label="本地期权导航">${navigation()}</nav><div class="sidebarfoot"><span class="badge">LOCAL</span><p>交易状态来自本地服务。关闭页面后，已有保护继续运行。</p><a href="/">返回主界面 ↗</a></div></aside><div class="shell"></div></div>${workspaceGuide()}`;
@@ -83,7 +87,7 @@ function skeleton(){
     link.classList.toggle('active',active);
     if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');
   });
-  root.querySelector<HTMLElement>('.shell')!.innerHTML=`<header class="topbar"><h1 id="page-title">${labels[section]}</h1><div class="topbar-actions" id="page-actions">${pageActions()}</div><a href="/">返回主界面 ↗</a></header><main><div id="notice" role="status"></div>${section==='inbox'?importStages()+'<dialog id="cloud-import-dialog" class="cloud-import-dialog"><header><h2>导入 Studio 研究组合</h2><button id="close-cloud-import" aria-label="关闭导入组合包">×</button></header><section id="cloud-catalog-host"></section></dialog><div class="inbox-layout">':''}<section id="content" class="panel" aria-busy="true">正在读取…</section><section id="detail" class="panel" hidden></section>${section==='inbox'?'</div>':''}</main>`;
+  root.querySelector<HTMLElement>('.shell')!.innerHTML=`<header class="topbar"><h1 id="page-title">${labels[section]}</h1><div class="topbar-actions" id="page-actions">${pageActions()}</div><a href="/">返回主界面 ↗</a></header><main><div id="notice" role="status"></div>${section==='inbox'?importStages()+'<dialog id="cloud-import-dialog" class="cloud-import-dialog"><header><h2>导入 Studio 研究组合</h2><button id="close-cloud-import" aria-label="关闭导入组合包">×</button></header><section id="cloud-catalog-host"></section></dialog><div class="inbox-layout">':''}<section id="content" class="panel" aria-busy="true">${pendingPage()}</section><section id="detail" class="panel" hidden></section>${section==='inbox'?'</div>':''}</main>`;
 }
 function filters(){return listFilters(section);}
 function list(page:Page){contentRevision=page.projection_revision;const path=section==='inbox'?'imports':section==='orders'?'rounds':section, idField=section==='inbox'?'import_id':section==='baskets'?'basket_id':'round_id';
@@ -132,7 +136,7 @@ function bindInboxImport(){
   }
 }
 async function details(id:string,path:string,tradeDate?:string){const revision=generation;selected=id;selectedDate=tradeDate;if(!document.querySelector<HTMLDialogElement>('#cloud-import-dialog')?.open)dirty=false;detailController.abort();detailController=new AbortController();const detailSignal=detailController.signal;
-  const panel=document.querySelector<HTMLElement>('#detail')!,newDetail=panel.hidden || panel.dataset.object!==id;panel.hidden=false;delete panel.dataset.guideState;delete panel.dataset.guideConfirmed;panel.innerHTML='正在读取详情…';
+  const panel=document.querySelector<HTMLElement>('#detail')!,newDetail=panel.hidden || panel.dataset.object!==id;panel.hidden=false;delete panel.dataset.guideState;delete panel.dataset.guideConfirmed;panel.innerHTML=pendingPage();
   try{const endpoint=path==='calendar'?`/baskets/${encodeURIComponent(id)}/calendar${tradeDate?'?trade_date='+encodeURIComponent(tradeDate):''}`:`/${path}/${encodeURIComponent(id)}`;const item=await request<Row>(endpoint,detailSignal);if(revision!==generation || selected!==id)return;
     if(typeof item.projection_revision==='number')contentRevision=item.projection_revision;
     let body='';

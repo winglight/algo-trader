@@ -164,11 +164,11 @@ export function prepareWorkspaceExperience(panel: HTMLElement, item: Row, signal
     if (changed) workspace.dispatchEvent(new CustomEvent('workspace-view-change'));
   };
   const showTab = (tab: string) => {
-    settings.querySelectorAll<HTMLElement>('[data-plan-tab-panel]').forEach(el => el.hidden = el.dataset.planTabPanel !== tab);
+    settings.querySelectorAll<HTMLElement>('[data-plan-tab-panel]').forEach(el => el.hidden = false);
     settings.querySelectorAll<HTMLButtonElement>('[data-plan-tab]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.planTab===tab)));
     workspace.dispatchEvent(new CustomEvent('workspace-plan-tab',{detail:{tab}}));
   };
-  const openPlan = (tab = 'intent') => {showTab(tab); if (!settings.open) settings.showModal();};
+  const openPlan = (tab = 'prices') => {showTab(tab); if (!settings.open) settings.showModal();};
   settings.addEventListener('invalid', event => {
     const tab = (event.target as Element).closest<HTMLElement>('[data-plan-tab-panel]');
     if (tab) showTab(tab.dataset.planTabPanel!);
@@ -222,6 +222,9 @@ export function prepareWorkspaceExperience(panel: HTMLElement, item: Row, signal
   document.addEventListener('keydown',event=>{if(event.key==='Escape'){workspace.querySelectorAll('.pane-expanded').forEach(el=>el.classList.remove('pane-expanded'));document.body.classList.remove('options-workspace-fullscreen');}},{signal});
   signal.addEventListener('abort',()=>{executionController?.abort();settings.close();facts.close();document.body.classList.remove('options-workspace-fullscreen');},{once:true});
   preparePlanComposer(settings,workspace,item,signal,esc);
+  const reviewDialog=workspace.querySelector<HTMLDialogElement>('#price-review-dialog');
+  if(reviewDialog){const inline=document.createElement('section');inline.id='price-review-inline';inline.hidden=true;inline.className='composer-inline-review';inline.setAttribute('aria-live','polite');while(reviewDialog.firstChild)inline.append(reviewDialog.firstChild);inline.querySelector('[data-close-review]')?.remove();settings.querySelector('.plan-compose-main')!.append(inline);reviewDialog.remove();}
+
   showTab('intent');showView(view,false);
   bindMarketBoard(workspace,item,signal,esc);
 }

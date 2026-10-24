@@ -102,11 +102,31 @@ export function applyPlanFieldDefaults(panel: HTMLElement, item: Row): PlanDefau
   for (const field of controls) {
     if (!field.required || field.disabled || field.type === 'checkbox' || field.type === 'radio' || present(field.value)) continue;
     if (field.name === 'exit_profile' && present(profile) && !['T07', 'T09'].includes(profile)) continue;
-    const reason = field.name.startsWith('risk_policy.') ? '没有可沿用的组合风险限额，请核对并填写；不使用账户全额或虚构 Greeks。'
+    const reason = field.name.startsWith('risk_policy.') ? '尚未取得可沿用的组合或账户限额，请核对并填写；Greeks 限额不能从现金预算直接推断。'
       : field.name.startsWith('leg-') ? '等待真实行情计算整套建议，或填写已核对价格。'
       : '没有可靠默认值，请核对并填写。';
     field.dataset.planDefaultMissing = reason;
     missing.push({name: field.name || field.id, label: label(field), reason});
   }
   return {applied, missing};
+}
+
+/** Account caps are editable policy defaults, not available cash or a reservation. */
+export function applyAccountPlanDefaults(panel: HTMLElement, item: Row, limits: Row): PlanDefaultsResult {
+  const result: PlanDefaultsResult = {applied: [], missing: []};
+  const sameTarget = ['account_id','broker','environment','profile_id','expected_generation'].every(key =>
+    item.execution_target?.[key] === limits.context?.[key]);
+  if (!item.execution_target?.account_id || !sameTarget || limits.available === false) return result;
+  const values: Record<string, [any, string]> = {
+    'risk_policy.max_loss_cash': [limits.max_open_risk_cash, '沿用当前账户最大风险预算；这是本组合上限，不预占全额，多组合仍共享账户总限额'],
+    'risk_policy.max_bp_claim': [limits.bp_limit_cash, '沿用当前账户购买力占用上限；实际占用由券商与服务端计算'],
+    'risk_policy.assignment_cash_bound': [limits.bp_limit_cash, '以账户购买力预算作为交割资金容忍上限；不表示账户已有足够交割现金，服务端另行检查'],
+  };
+  for (const [name, [value, source]] of Object.entries(values)) {
+    const field=panel.querySelector<HTMLInputElement>(`[name="${name}"]`);
+    if (!field || present(field.value) || !positive(value)) continue;
+    field.value=String(value);field.dataset.planDefaultSource=source;field.dataset.planDefaultValue=field.value;field.title=source;
+    result.applied.push({name,label:labels[name],value:field.value,source,estimated:false});
+  }
+  return result;
 }
