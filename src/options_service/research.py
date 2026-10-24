@@ -16,6 +16,7 @@ from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery
 from ati_shared_sdk.common.options.research_exchange import ResearchConsent, ResearchConsentAck, ResearchBatch, sample_projection
 
 from .repository import checked, row, wire
+from .runtime_diagnostics import record_runtime_error
 
 
 class LocalResearchService:
@@ -104,6 +105,7 @@ class LocalResearchService:
             raise
         except Exception as exc:
             error = getattr(exc, "code", "RESEARCH_DELIVERY_UNAVAILABLE")
+            await record_runtime_error(self.repository, exc, 'research_exchange', subject=self.subject)
         finally:
             async with self.repository.sessions() as session:
                 await session.execute("""UPDATE option_local_research_consent SET lease_token=NULL,lease_until=NULL,
@@ -211,6 +213,7 @@ class LocalResearchService:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            await record_runtime_error(self.repository, exc, 'research_evidence', subject=self.subject, round_id=identity)
             async with self.repository.sessions() as session:
                 await session.execute("""UPDATE option_local_research_round SET last_error=:error
                     WHERE scope_hash=:scope AND round_id=:round""", dict(scope=self.scope, round=identity, error=getattr(exc, "code", "RESEARCH_EVIDENCE_UNAVAILABLE")))
@@ -298,6 +301,7 @@ class LocalResearchService:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            await record_runtime_error(self.repository, exc, 'research_delivery', subject=self.subject, round_id=item['round_id'])
             async with self.repository.sessions() as session:
                 head = await self.head(session, lock=True)
                 await session.execute("""UPDATE option_local_research_outbox SET state=:state,last_error=:error,

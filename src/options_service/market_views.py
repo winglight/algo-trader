@@ -195,7 +195,7 @@ class ChartHistoryQuery(EvidenceModel):
         return self
 
 
-async def frozen_market(service, basket_id, subject, plan_id, draft_version=None):
+async def frozen_market(service, basket_id, subject, plan_id, draft_version=None, *, qualify=True):
     basket = await service.repository.read(basket_id, subject)
     require((plan_id is None) != (draft_version is None), "CHART_CONTEXT_REQUIRED", "Choose a confirmed plan or the current saved draft.")
     if draft_version is not None:
@@ -215,12 +215,12 @@ async def frozen_market(service, basket_id, subject, plan_id, draft_version=None
     frozen=OptionExecutionSpec.model_validate(plan['spec']) if plan is not None else None
     legs=list(frozen.legs) if frozen is not None else [EconomicLeg.model_validate(value) for value in basket['origin']['selection']['legs']]
     target=await current_analysis_target(service)
-    resolved=await resolve_legs(service,legs,target)
+    resolved=await resolve_legs(service,legs,target) if qualify else None
     spec=AnalysisMarketContext(execution_target=target,legs=legs,
         bindings=[AnalysisBinding(contract_id=leg.contract.contract_id,
             provider_contract_id=resolved[leg.contract.contract_id].binding.broker_contract_id,
             local_symbol=resolved[leg.contract.contract_id].binding.local_symbol,
-            exchange=resolved[leg.contract.contract_id].binding.exchange,generation=target.expected_generation) for leg in legs],
+            exchange=resolved[leg.contract.contract_id].binding.exchange,generation=target.expected_generation) for leg in legs] if resolved is not None else [],
         entry_policy=AnalysisQuotePolicy(trade_date=frozen.entry_policy.trade_date if frozen is not None else datetime.now(ZoneInfo('America/New_York')).date().isoformat(),
             max_quote_age_ms=frozen.entry_policy.max_quote_age_ms if frozen is not None else 3000,
             max_leg_skew_ms=frozen.entry_policy.max_leg_skew_ms if frozen is not None else 1000),
@@ -229,6 +229,11 @@ async def frozen_market(service, basket_id, subject, plan_id, draft_version=None
 
 
 async def native_bindings(service, market, spec):
+    if isinstance(spec,AnalysisMarketContext) and not spec.bindings:
+        from .analysis_context import resolve_legs
+        resolved=await resolve_legs(service,spec.legs,spec.execution_target)
+        await service.guard.guard(spec.execution_target)
+        return tuple(resolved[leg.contract.contract_id].binding for leg in spec.legs)
     from ati_shared_sdk.common.options.quote_bindings import frozen_quote_bindings
     bindings = await frozen_quote_bindings(market, spec)
     await service.guard.guard(spec.execution_target)
@@ -236,12 +241,14 @@ async def native_bindings(service, market, spec):
 
 
 async def history_page(service, basket_id, subject, query):
-    spec, market = await frozen_market(service, basket_id, subject, query.plan_id, query.draft_version)
+    # Authorize owner/current account first. Option qualification belongs only
+    # to its own branch; an option catalog outage must not hide stock ETH bars.
+    spec, market = await frozen_market(service, basket_id, subject, query.plan_id, query.draft_version,qualify=False)
     if query.history_date is not None:
         now = datetime.now(ZoneInfo("America/New_York"))
-        start = datetime.combine(query.history_date, datetime.min.time(), tzinfo=now.tzinfo).replace(hour=9,minute=30)
+        start = datetime.combine(query.history_date, datetime.min.time(), tzinfo=now.tzinfo).replace(hour=4)
         require(start < now, "CHART_WINDOW_INVALID", "History must start before the current New York time.")
-        time_from, time_to = utc_string(start), utc_string(min(start.replace(hour=16,minute=15),now))
+        time_from, time_to = utc_string(start), utc_string(min(start.replace(hour=20),now))
     elif query.time_from is None:
         start = datetime.fromisoformat(spec.entry_policy.trade_date).replace(tzinfo=ZoneInfo("America/New_York"))
         now = datetime.now(start.tzinfo)
@@ -262,6 +269,7 @@ async def history_page(service, basket_id, subject, query):
             native_cursor = cursor["native"]
         except (ValueError, TypeError):
             raise OptionDomainError("QUERY_CURSOR_INVALID", "Invalid chart cursor.") from None
+    page,option_error=None,None
     try:
         bindings = await native_bindings(service, market, spec)
         from ati_shared_sdk.common.options.market_reads import select_option_feed
@@ -271,10 +279,17 @@ async def history_page(service, basket_id, subject, query):
             max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms, data_kind="BAR", time_from=time_from, time_to=time_to,
             timeframe=query.timeframe, adjustment="raw", cursor=native_cursor, limit=query.limit)
         page = await market.history(spec.execution_target, request)
-    except BrokerError as exc:
-        raise OptionDomainError(exc.code, str(exc), status=502) from exc
+    except (BrokerError,OptionDomainError) as exc:
+        # Stock ETH rights are independent of paid option-history rights.
+        # Preserve an explicit option error while still reading the stock chart.
+        if exc.code not in {'OPTION_RESOURCE_DENIED','OPTION_HISTORY_UNAVAILABLE','OPTION_HISTORY_UNSUPPORTED',
+                'OPTIONS_HISTORY_UNAVAILABLE','DATA_ENTITLEMENT_DENIED','OPTION_FEED_REQUIRED',
+                'BROKER_OPTIONS_TRANSPORT_UNAVAILABLE','OPTION_CATALOG_BUSY','OPTION_MARKET_TRANSPORT_UNAVAILABLE'}:
+            if isinstance(exc,BrokerError):raise OptionDomainError(exc.code,str(exc),status=502) from exc
+            raise
+        option_error=dict(code=exc.code,message=str(exc))
     await service.guard.guard(spec.execution_target)
-    next_cursor = base64.urlsafe_b64encode(canonical_bytes(dict(scope=scope, native=page.next_cursor))).decode() if page.next_cursor is not None else None
+    next_cursor = base64.urlsafe_b64encode(canonical_bytes(dict(scope=scope, native=page.next_cursor))).decode() if page is not None and page.next_cursor is not None else None
     underlying = None
     underlying_error = None
     if query.cursor is None:
@@ -287,10 +302,11 @@ async def history_page(service, basket_id, subject, query):
     await service.guard.guard(spec.execution_target)
     return dict(basket_id=basket_id, plan_id=query.plan_id, draft_version=query.draft_version, plan_version=spec.plan_version,
         execution_target=spec.execution_target.model_dump(mode="json"), time_from=time_from, time_to=time_to,
-        timeframe=query.timeframe, bars=[dataclass_to_payload(bar) for bar in page.bars], next_cursor=next_cursor,
-        acquisition_complete=page.complete, coverage=page.coverage, source=page.source, observed_at=page.observed_at,
+        timeframe=query.timeframe, bars=[dataclass_to_payload(bar) for bar in page.bars] if page is not None else [], next_cursor=next_cursor,
+        acquisition_complete=page.complete if page is not None else False, coverage=page.coverage if page is not None else 'UNAVAILABLE',
+        source=page.source if page is not None else None, observed_at=page.observed_at if page is not None else utc_string(datetime.now(timezone.utc)),
         price_basis="NATIVE_TRADE_OHLC_RAW", display_only=True,
-        underlying=underlying, underlying_error=underlying_error)
+        underlying=underlying, underlying_error=underlying_error,option_error=option_error)
 
 
 def quote_frame(spec, feed, latest, now):

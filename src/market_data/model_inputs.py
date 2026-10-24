@@ -40,6 +40,10 @@ async def read_aligned_quotes(service, query):
     quotes = [by_id.get(leg.contract.contract_id) for leg in query.legs]
     require(all(quote is not None and quote.bid is not None and quote.ask is not None for quote in quotes),
         'QUOTE_MISSING', 'Model inversion needs every exact fixed leg quote.')
+    # A research valuation combines the last native option IV with the latest
+    # stock observation, including ETH. These are deliberately different clocks.
+    if getattr(query,'purpose',None)=='RESEARCH':
+        return market,native
     skew = timedelta(milliseconds=min(2000, query.max_leg_skew_ms))
     # First-time option qualification can finish after the parallel stock read.
     # Resample only the older stock side once, retaining provider timestamps and
@@ -104,35 +108,49 @@ class ModelReferenceSource:
             'UNDERLYING_QUOTE_MISSING', 'Current underlying bid/ask is required; last or bar closes are not substituted.')
         # Wire sizes are canonical strings; qualification only needs positivity.
         spot['bid_size'], spot['ask_size'] = decimal_string(spot['bid_size']), decimal_string(spot['ask_size'])
+        research=query.purpose=='RESEARCH'
         context = qualify(market.snapshot_hash, source,
-            dict(as_of=now, provider=target.broker), native.underlying, records, [spot])
+            dict(as_of=now, provider=target.broker), native.underlying, records, [spot],
+            **({'research_observation':True} if research else {}))
         # Keep pins/JSON evidence canonical rather than Decimal objects.
         context['spot'] = spot
         policy = dict(max_age_ms=query.max_age_ms,max_cross_leg_skew_ms=query.max_leg_skew_ms)
         valuations = []
         for leg in query.legs:
             quote = quotes.get(leg.contract.contract_id)
-            request = request_for(context,leg.contract,now,policy,query.risk_budget_cash,abs(leg.ratio)*query.groups)
-            iv = await asyncio.to_thread(implied_volatility,request,
-                decimal_string((Decimal(quote.bid)+Decimal(quote.ask))/2),quote_at=quote.as_of,
-                quote_source=quote.provider+':'+quote.feed,max_age_ms=min(30000,policy['max_age_ms']))
-            require(iv.sigma is not None,iv.reason_codes[0] if iv.reason_codes else 'IV_MODEL_UNAVAILABLE',
-                'Current fixed-leg quote does not produce a converged IV.')
-            valuations.append(OptionValuationRequest.model_validate(dict(request.model_dump(mode='json'),sigma=iv.sigma,
-                iv_source='BOUNDED_QUOTE_INVERSION:'+quote.provider+':'+quote.feed,iv_as_of=quote.as_of,compute_greeks=False)))
+            request = request_for(context,leg.contract,now,policy,query.risk_budget_cash,abs(leg.ratio)*query.groups,
+                **({'research_observation':True} if research else {}))
+            if research and quote.iv_decimal is not None and quote.greeks_source and quote.greeks_as_of:
+                sigma,iv_at=quote.iv_decimal,quote.greeks_as_of
+                iv_source='NATIVE_RESEARCH:'+quote.provider+':'+quote.feed+':'+quote.greeks_source
+            else:
+                # Never invert yesterday's option premium against today's ETH
+                # stock price. Inversion still needs coherent, current inputs.
+                require(not research or abs((utc_datetime(quote.as_of)-utc_datetime(native.as_of)).total_seconds())*1000<=query.max_leg_skew_ms,
+                    'MODEL_IV_MISSING','Premarket estimation requires the native option IV; stale option and current stock prices cannot be inverted together.')
+                iv = await asyncio.to_thread(implied_volatility,request,
+                    decimal_string((Decimal(quote.bid)+Decimal(quote.ask))/2),quote_at=quote.as_of,
+                    quote_source=quote.provider+':'+quote.feed,max_age_ms=min(30000,policy['max_age_ms']))
+                require(iv.sigma is not None,iv.reason_codes[0] if iv.reason_codes else 'IV_MODEL_UNAVAILABLE',
+                    'Current fixed-leg quote does not produce a converged IV.')
+                sigma,iv_at,iv_source=iv.sigma,quote.as_of,'BOUNDED_QUOTE_INVERSION:'+quote.provider+':'+quote.feed
+            valuations.append(OptionValuationRequest.model_validate(dict(request.model_dump(mode='json'),sigma=sigma,
+                iv_source=iv_source,iv_as_of=iv_at,compute_greeks=False)))
         inputs = ModelResearchInputs(underlying_quote=dict(underlying=native.underlying,bid=native.bid,ask=native.ask,
             as_of=native.as_of,source=native.source),valuations=valuations,threshold=query.threshold,profit_cap=query.profit_cap,stress_cap=query.stress_cap)
         context['pin']['option_snapshot_hash'] = market.snapshot_hash
         source_evidence = dict(source_pin=context['pin'],reference_file_sha256=self.content_sha256,
             input_basis='SERVER_REFERENCES_AND_NATIVE_QUOTES',underlying_quote_basis=native.quote_time_basis,
             research_only=True,execution_authority=False,
-            reason_codes=[])
+            reason_codes=['LAST_KNOWN_OPTION_IV','RESEARCH_ONLY'] if research else [])
         source_evidence['reference_provenance'] = provenance
 
         await service.runner.guard_option_context(market_scope(target))
         observed = datetime.now(timezone.utc)
-        expires = min([utc_datetime(market.expires_at), utc_datetime(native.as_of)+timedelta(milliseconds=query.max_age_ms)] +
-            [utc_datetime(item.iv_as_of)+timedelta(milliseconds=query.max_age_ms) for item in valuations])
+        # Research receipt lifetime is separate from the retained source clocks.
+        # ENTRY evidence continues to expire with the original native quotes.
+        expires = (observed+timedelta(milliseconds=query.max_age_ms) if research else min([utc_datetime(market.expires_at), utc_datetime(native.as_of)+timedelta(milliseconds=query.max_age_ms)] +
+            [utc_datetime(item.iv_as_of)+timedelta(milliseconds=query.max_age_ms) for item in valuations]))
         # Numerical work can outlive a native quote, especially under load.
         # Fail as a typed domain error before DTO validation wraps it
         # in a Pydantic exception (and turns the HTTP response into a 500).

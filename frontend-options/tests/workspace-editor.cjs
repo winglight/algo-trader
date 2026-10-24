@@ -51,6 +51,7 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
  panel.querySelector('[data-pick-price="B"]').click();
  for(let i=0;i<500 && (!calls.length || panel.querySelector('#estimate-workspace').disabled);i++)await new Promise(r=>setTimeout(r,10));
  assert.equal(calls[0].body.include_model,true);
+ assert.equal(calls[0].body.purpose,'RESEARCH','Editing reference prices must not require an executable opening quote');
  assert.equal(panel.querySelector('[data-leg="L1"] [name="leg-entry"]').value,'3.2');
  for(const [n,v] of [['scenario.entry_spot','600'],['scenario.stop_spot','597'],['scenario.target_spot','604']])input(n).value=v;
  const pricing=panel.querySelector('#pricing-method');pricing.value='target';pricing.dispatchEvent(new Event('change'));

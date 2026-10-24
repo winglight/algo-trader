@@ -38,14 +38,15 @@ def reviewed_adapter_types(version: str = "0.1.0") -> dict[str, AdapterType]:
             protocol_version="1.0",
             management_mode=ManagementMode.API_MULTI_ACCOUNT,
             release_tier=ReleaseTier.PUBLIC,
-            config_schema_version="alpaca-paper.v2",
+            config_schema_version="alpaca-paper.v3",
             config_schema={
                 "type": "object",
                 "properties": {
                     "alpaca_environment": {"type": "string", "title": "Trading environment", "enum": ["paper", "live"], "default": "paper"},
                     "alpaca_api_key_id": {"type": "string", "writeOnly": True},
                     "alpaca_secret_key": {"type": "string", "writeOnly": True},
-                    "alpaca_data_feed": {"type": "string", "title": "Data feed", "enum": ["iex", "sip"]},
+                    "alpaca_data_feed": {"type": "string", "title": "Stock data feed", "enum": ["iex", "sip"], "default": "iex"},
+                    "alpaca_options_feed": {"type": "string", "title": "Options data feed", "enum": ["INDICATIVE", "OPRA"], "default": "INDICATIVE"},
                     "alpaca_request_timeout_seconds": {"type": "number"},
                     "alpaca_reconcile_lookback_hours": {"type": "integer"},
                     "alpaca_max_concurrency": {"type": "integer"},

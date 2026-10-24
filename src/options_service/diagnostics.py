@@ -28,7 +28,7 @@ async def diagnostic_report(service, subject, workers, round_id=None):
     selected = await service.repository.round(round_id, subject) if round_id else None
     basket = selected['basket_id'] if selected else None
     health = await health_view(service, subject, ListOptions(basket_id=basket, limit=50), workers)
-    audit = await audit_page(service.repository, subject, AuditQuery(basket_id=basket, limit=50), include_trace=True)
+    audit = await audit_page(service.repository, subject, AuditQuery(basket_id=basket, limit=50, sort='time'), include_trace=True)
     def alias(value):
         return digest(['options-diagnostics/v1', subject, value]) if value is not None else None
     round_page = health['rounds']

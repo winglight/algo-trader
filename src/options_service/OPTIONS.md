@@ -48,6 +48,13 @@ used by bootstrap. An explicit quote query may select an advertised feed.
 Alpaca declares INDICATIVE by default and accepts `alpaca_options_feed` as an
 adapter setting; IB declares its native feed.
 
+Account management exposes separate schema-driven dropdowns: stock data uses
+`alpaca_data_feed` (`iex`/`sip`), while option quotes use
+`alpaca_options_feed` (`INDICATIVE`/`OPRA`). Existing profiles without an option
+setting retain the adapter's INDICATIVE default. The saved option choice becomes
+the Runner adapter's `default_feed`; it does not change stock bars or IB feeds.
+All native reads remain inside broker runner.
+
 Account environment is retained for identity and audit. PAPER and LIVE use the
 same feature and price validation rules. A native adapter may explicitly set
 `reference_pricing_allowed=true` for a reference quote. Its original quality and
@@ -1090,3 +1097,23 @@ The holdings strip requests `open_positions_only` before pagination, excludes
 fully closed rows, preserves unknown/residual/reconciling ownership, and folds
 market-closed rows only when provider calendar evidence establishes closure.
 Legs, fills, fees and historical attribution remain in details and records.
+
+### ETH charts and premarket workspace references (2026-10-24)
+
+Date-selected workspace history covers 04:00–20:00 America/New_York and
+retains native stock ETH bars even when the option tape is empty. Runner stock
+history continues to request `use_rth=False`; feed coverage still depends on
+the configured broker source. No bars are fabricated from quotes.
+An option-history permission/capability refusal is returned as `option_error`
+and does not suppress the separately authorized underlying chart. Context,
+ownership and binding failures still fail the whole request.
+
+The price editor sends `purpose=RESEARCH` to workspace estimates. A retains
+the last native option quote, its original clock and stale/skew warnings. B
+uses the native option IV with the newer underlying snapshot, including ETH,
+and current rate/dividend/calendar references. Missing native IV cannot be
+replaced by inverting a stale option premium against a different stock clock.
+Research receipts and model evidence remain nonexecutable and retain separate
+quote, IV, stock and calculation timestamps. The endpoint's default ENTRY
+mode and the independent Risk entry path retain their original freshness and
+synchrony limits. Saving research references never authorizes an opening.

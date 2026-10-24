@@ -1,3 +1,4 @@
+import {basketDisplayName} from './basket-display';
 import {request,sessionSubject,subscribeSession} from './api';
 import {optionLegIcons} from './option-leg-icons';
 import {optionLabel} from './contract-labels';
@@ -41,7 +42,7 @@ function positionFacts(row:Row,observation?:Observation){
   const state=!current(row)?'事实待更新':!quantityKnown?'敞口待核对':!exposed?'待终态对账':position&&Object.keys(position.residual||{}).length?'残余腿 · 需核对':closed?'休市持仓':'持仓中';
   return {position,protection,entry,net,qty,stop,take,closed,state,pnl:live&&ownership?position?.unrealized_gross_cash:null,live};
 }
-function name(row:Row){return row.basket_name||row.name||workspaceName({origin:{selection:{underlying:row.underlying,structure:row.structure}}});}
+const name=basketDisplayName;
 function compactRow(row:Row,esc:Escape,observation?:Observation){
   const facts=positionFacts(row,observation),title=observation?.error||observation?.workspace_error?.message||'按实际持仓估值；缺少当前快照时不推算';
   return `<tr data-position-round="${esc(row.round_id)}"><th scope="row"><a data-nav href="/options/baskets/${encodeURIComponent(row.basket_id)}">${esc(name(row))}${optionLegIcons(row.position_legs,{compact:true,focusable:false})}</a><small>第 ${esc(row.round_no)} 轮 · ${facts.state}</small></th><td>${esc(known(facts.entry))}</td><td title="${esc(title)}">${esc(known(facts.net))}</td><td>${esc(facts.qty)}</td><td title="持仓浮盈，未扣除费用">${esc(known(facts.pnl))}</td><td><span class="position-stop">SL ${esc(facts.stop)}</span><span class="position-take">TP ${esc(facts.take)}</span></td><td><button type="button" data-position-detail="${esc(row.round_id)}" aria-label="查看${esc(name(row))}第 ${esc(row.round_no)} 轮持仓详情">详情</button></td></tr>`;

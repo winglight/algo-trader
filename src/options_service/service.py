@@ -296,6 +296,7 @@ class LocalOptionsService:
             current = await self.controls.get(control_id)
             if current["phase"] in {"SUCCEEDED", "FAILED"}:
                 return current
+            current.pop("exception", None)
             backend, kind = current["backend"], current["kind"]
             target = ExecutionTarget.model_validate(backend["request"]["context"])
             await self.guard.guard(target)
@@ -508,6 +509,7 @@ class LocalOptionsService:
         return await self.reconcile(current["round_id"])
 
     async def run_once(self, *, include_exchange=True, keys=None):
+        from .runtime_diagnostics import exception_evidence, record_runtime_error
         if self.imports is not None:
             await self.imports.run_once(keys=keys)
         if self.new_entry_enabled:
@@ -519,6 +521,7 @@ class LocalOptionsService:
                 raise
             except Exception as exc:
                 code = getattr(exc, "code", "DAILY_ENTRY_UNAVAILABLE")
+                await record_runtime_error(self.repository, exc, 'daily_entry', grant_id=identity)
                 await self.grants.record_check(identity, reason=code)
                 logging.getLogger(__name__).warning("Daily-first grant %s remains pending: %s", identity, code)
         async def control(identity):
@@ -532,6 +535,7 @@ class LocalOptionsService:
                     return
                 code = getattr(exc, "code", "LOCAL_CONTROL_UNAVAILABLE")
                 current["reasons"] = [code]
+                current["exception"] = exception_evidence(exc)
                 # Explicit input/CAS/policy rejections have no new send effect.
                 # Unavailable or changed reconciliation retains the same IDs.
                 if code in {"VERSION_CONFLICT", "PRICE_POLICY_EXCEEDED", "REPRICE_QUOTE_UNKNOWN",
@@ -562,7 +566,8 @@ class LocalOptionsService:
                     # Preserve Risk's last state and reasons. A failed read is
                     # a Local observation failure, not a new protection state.
                     current["local_observation"] = {**(current.get("local_observation") or {}),
-                        "last_attempt_at": utc_string(datetime.now(timezone.utc)), "last_error": code}
+                        "last_attempt_at": utc_string(datetime.now(timezone.utc)), "last_error": code,
+                        "exception": exception_evidence(exc)}
                     await self.repository.transition(identity, current["state"], current)
                 logging.getLogger(__name__).warning("Local round %s remains pending: %s", identity, code)
 

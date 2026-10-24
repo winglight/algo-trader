@@ -62,7 +62,7 @@ def test_visible_workbench_import_details_and_navigation():
         page.route("**/api/auth/refresh", lambda route: route.fulfill(json={"access_token": "isolated-ui-user", "expires_in": 300}))
         def download_list(kind, expected=None, path=None):
             with page.expect_download() as pending:
-                page.get_by_role('button',name='导出 CSV',exact=True).click()
+                page.get_by_role('button',name='导出当前日志 CSV' if kind=='audit' else '导出 CSV',exact=True).click()
             result = pending.value
             assert result.suggested_filename == 'options-'+kind+'.csv'
             exported = list(csv.DictReader(io.StringIO(Path(result.path()).read_text())))
@@ -208,16 +208,16 @@ def test_visible_workbench_import_details_and_navigation():
                     observation_basis='LOCAL_RETAINED_FACTS_AND_CURRENT_PROCESS',rounds=[dict(round_ref='a'*64,state='CLOSED')],
                     coverage=dict(round_limit=50,more_rounds=False,audit_limit=50,more_audit=False))
             elif path == "/operations/health":
+                assert parse_qs(urlparse(request.url).query).get('include_rounds') == ['false']
                 payload = dict(as_of="2026-10-08T12:00:00Z", database_status="READABLE", workers=dict(
                     trading=dict(state="DISABLED", last_cycle_at=None, last_error=None), exchange=dict(state="DISABLED", last_cycle_at=None, last_error=None)),
                     dependencies=[dict(name="Risk / Guardian", status="CONFIGURED", connection_status="NOT_PROBED")],
                     controls=dict(pending_count=1, oldest_pending_at="2026-10-08T11:59:00Z"), research_consent=None,
                     research_outbox=[dict(state="PENDING", count=2, oldest_at="2026-10-08T11:58:00Z")], round_states=dict(OPEN_ACCEPTED=1),
-                    rounds=dict(items=[dict(round_id="round-fixture", basket_id="basket-fixture", underlying="SPY", round_no=1,
-                        execution_target=target, state="OPEN_ACCEPTED", plan_version=1, reasons=["ORDERS_READ_REQUIRED"])], next_cursor=None, as_of="2026-10-08T12:00:00Z"))
+                    rounds=None)
             elif path in ("/audit", "/audit/21"):
                 query=parse_qs(urlparse(request.url).query)
-                if path == "/audit" and 'basket_id' in query:
+                if path == "/audit" and 'basket_id' in query and query.get('limit') == ['20']:
                     assert query['basket_id']==['basket-fixture'] and query['limit']==['20']
                     payload=dict(items=[dict(sequence=21,event_id='confirm-event',event_type='command.confirm',
                         event_time='2026-10-08T12:00:00Z',aggregate_type='LocalBasket',aggregate_id='basket-fixture',aggregate_version=4,
@@ -226,8 +226,23 @@ def test_visible_workbench_import_details_and_navigation():
                     return
                 event = dict(event_id="audit-fixture", event_type="round.state", event_time="2026-10-08T12:00:00Z", aggregate_type="ExecutionRound",
                     aggregate_id="round-fixture", aggregate_version=2, execution_target=target)
-                payload = dict(items=[dict(sequence=21, **event)], next_cursor=None, as_of="2026-10-08T12:00:00Z") if path=="/audit" else dict(
-                    sequence=21, event={**event, "producer":"options-service", "causation_command_id":"start-fixture", "payload_hash":"3"*64, "payload":dict(state="OPEN_ACCEPTED")})
+                summary = dict(sequence=21, **event, basket_id='basket-fixture', round_id='round-fixture', round_no=1,
+                    basket_name='SPY · 看涨借记价差', strategy_template_id=selection['structure'], strategy_template_name='看涨借记价差',
+                    severity='ERROR', category='trading', event_label='交易轮次状态更新', status='OPEN_ACCEPTED',
+                    status_label='开仓已受理', summary='暂时无法读取或推进开仓状态', trade_date=spec['entry_policy']['trade_date'])
+                if path == '/audit':
+                    assert query.get('limit') == ['10']
+                    payload = dict(items=[summary], next_cursor=None, as_of='2026-10-08T12:00:00Z',
+                        filter_options=dict(baskets=[dict(id='basket-fixture',name=summary['basket_name'])],
+                            strategy_templates=[dict(id=selection['structure'],name='看涨借记价差')]))
+                else:
+                    payload = dict(sequence=21, summary=summary,
+                        event={**event, 'producer':'options-service', 'causation_command_id':'start-fixture', 'payload_hash':'3'*64,
+                            'payload':dict(state='OPEN_ACCEPTED',reasons=['LOCAL_OPENING_UNAVAILABLE'])},
+                        diagnostics=dict(reasons=[dict(code='LOCAL_OPENING_UNAVAILABLE',label='暂时无法读取或推进开仓状态')],
+                            stack_available=True,stack_traces=[dict(label='日志发生时',stack='Traceback (most recent call last):\n  File "fixture.runtime", line 21, in reconcile\nRuntimeError')]),
+                        calendar=dict(trade_date=spec['entry_policy']['trade_date'],entry_deadline=spec['entry_policy']['entry_deadline'],
+                            exit_due=spec['exit_policy']['due_at'],overnight='DENY',expiry_dates=[spec['legs'][0]['contract']['expiry']]))
             elif path == "/calendar":
                 common = dict(basket_id="basket-fixture", round_id="round-fixture", execution_target=target,
                     underlying="SPY", status="RUNNING", plan_version=1, source="ROUND", overnight="DENY",
@@ -675,33 +690,28 @@ def test_visible_workbench_import_details_and_navigation():
         emergency.click()
         page.get_by_role("button", name="读取操作结果").click()
         page.locator("#control-receipt-result").get_by_text("指令已处理", exact=False).wait_for()
-        page.get_by_role("link", name="交易轮次", exact=True).click()
-        page.get_by_role("button", name="查看", exact=True).wait_for()
-        download_list('rounds')
+        before_audit=len(calls)
+        page.locator('.sidebar nav > a[href="/options/audit"]').click()
+        page.locator('.audit-table').wait_for()
+        assert page.locator('.sidebar nav > a[href="/options/rounds"],.sidebar nav > a[href="/options/orders"],.sidebar nav > a[href="/options/calendar"],.sidebar nav > a[href="/options/health"]').count() == 0
+        assert page.locator('.audit-page-size').inner_text() == '每页 10 条'
+        assert not any('/audit/21' in call[1] or '/operations/health' in call[1] for call in calls[before_audit:])
+        assert not any(value in page.locator('.audit-table').inner_text() for value in ('round-fixture','basket-fixture','DU-FIXTURE','round.state','OPEN_ACCEPTED'))
         assert not any("/execution?" in call[1] for call in calls)
-        page.get_by_role("link", name="订单与对账", exact=True).click()
-        page.get_by_role("button", name="查看", exact=True).wait_for()
-        page.locator('.filter-advanced>summary').click()
-        applied = dict(underlying='SPY',environment='PAPER',account_id='DU-FIXTURE',status='OPEN_ACCEPTED',
-            broker='IBKR',basket_id='basket-fixture',plan_id='plan-fixture',plan_version='1',
-            template_id='T01',template_version='1',from_date='2026-10-08',to_date='2026-10-08')
+        applied = dict(category='trading',severity='ERROR',basket_id='basket-fixture',strategy_template_id=selection['structure'])
         for name,value in applied.items():
-            field=page.locator('#filters [name="'+name+'"]')
-            if name in ('broker','environment','underlying'):
-                field.select_option(value)
-            else:
-                field.fill(value)
-        page.get_by_role('button',name='查询',exact=True).click()
-        page.get_by_role('button',name='查看',exact=True).wait_for()
-        assert page.locator('.filter-advanced').get_attribute('open') is not None
-        assert page.locator('#filters [name="template_id"]').input_value() == 'T01'
-        download_list('rounds',applied)
+            page.locator('#audit-filters [name="'+name+'"]').select_option(value)
+            page.locator('.audit-table').wait_for()
+        download_list('audit',applied)
         page.screenshot(path=str(output/'workbench-list-filters.png'),full_page=True)
         page.set_viewport_size({'width':390,'height':844})
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         page.screenshot(path=str(output/'workbench-list-filters-mobile.png'),full_page=True)
         page.set_viewport_size({'width':1440,'height':950})
-        page.get_by_role("button", name="查看", exact=True).click()
+        page.locator('[data-detail="21"][data-path="audit"]').click()
+        page.get_by_role('heading',name='交易轮次状态更新',exact=True).wait_for()
+        assert not any('/execution?' in call[1] for call in calls)
+        page.get_by_role('link',name='查看订单与对账 →',exact=True).click()
         page.get_by_text("提交未知，待对账", exact=True).wait_for()
         assert not any("kind=fills" in call[1] or "kind=lots" in call[1] for call in calls)
         assert not page.get_by_role("button", name="重发", exact=True).count()
@@ -863,12 +873,14 @@ def test_visible_workbench_import_details_and_navigation():
         page.set_viewport_size({'width':1440,'height':950})
         page.get_by_role("button", name="收起委托与成交").click()
         assert page.locator("#execution-content").is_hidden()
-        page.get_by_role("link", name="到期与动作日历", exact=True).click()
-        page.get_by_role("columnheader", name="UTC 时刻", exact=True).wait_for()
+        page.locator('.sidebar nav > a[href="/options/audit"]').click()
+        page.locator('.audit-table').wait_for()
         assert not any("/basket-fixture/calendar" in call[1] for call in calls)
-        assert "未提供确切时刻" in page.locator("#content").inner_text()
+        page.locator('[data-detail="21"][data-path="audit"]').click()
+        page.get_by_role('heading',name='计划动作与到期时间',exact=True).wait_for()
+        assert not any("/basket-fixture/calendar" in call[1] for call in calls)
         page.screenshot(path=str(output / "workbench-calendar.png"), full_page=True)
-        page.get_by_role("button", name="查看券商边界", exact=True).first.click()
+        page.get_by_role('link',name='查看计划动作与到期边界 →',exact=True).click()
         page.get_by_role("heading", name="动作时钟与券商边界", exact=True).wait_for()
         assert "UNKNOWN" in page.locator("#detail").inner_text()
         assert page.locator(".calendar-session").first.get_by_text("未知", exact=True).count() == 3
@@ -878,41 +890,43 @@ def test_visible_workbench_import_details_and_navigation():
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.screenshot(path=str(output / "workbench-calendar-mobile.png"), full_page=True)
         page.set_viewport_size({"width": 1440, "height": 950})
-        page.get_by_role("button", name="← 返回列表", exact=True).click()
-        page.locator('#filters [name="kind"]').select_option("EXPIRY")
-        page.get_by_role("button", name="查询", exact=True).click()
-        page.get_by_role("cell", name="合约到期日", exact=False).wait_for()
-        assert "必须退出" not in page.locator("#content").inner_text()
-        download_list('calendar',{'kind':'EXPIRY'})
-        page.get_by_role("link", name="运行健康", exact=True).click()
-        page.get_by_role("heading", name="当前进程与依赖状态", exact=True).wait_for()
-        assert "连接可用性：未探测" in page.locator("#content").inner_text()
+        page.get_by_role("button", name="返回列表", exact=True).click()
+        page.locator('.audit-table').wait_for()
+        before_health=len(calls)
+        page.get_by_role('link',name='运行健康与自检',exact=False).click()
+        page.get_by_role("heading", name="进程与依赖监控", exact=True).wait_for()
+        assert "连接可用性尚未探测" in page.locator("#content").inner_text()
+        assert page.get_by_role('button',name='检查全部组合',exact=True).is_visible()
+        assert not any('/rounds?' in call[1] or '/preflight' in call[1] or '/audit?' in call[1] for call in calls[before_health:])
         assert not any('/operations/diagnostics' in call[1] for call in calls)
-        for label,scope in [('下载脱敏诊断包','USER'),('下载本轮诊断','ROUND')]:
-            with page.expect_download() as pending_download:
-                page.get_by_role('button',name=label,exact=True).click()
-            download=pending_download.value
-            assert download.suggested_filename == 'options-diagnostics.json'
-            report=json.loads(Path(download.path()).read_text())
-            assert report['scope'] == scope and 'DU-FIXTURE' not in json.dumps(report)
-        assert not any("/audit" in call[1] and "basket_id=basket-fixture" not in call[1] for call in calls)
+        with page.expect_download() as pending_download:
+            page.get_by_role('button',name='下载脱敏诊断包',exact=True).click()
+        download=pending_download.value
+        assert download.suggested_filename == 'options-diagnostics.json'
+        report=json.loads(Path(download.path()).read_text())
+        assert report['scope'] == 'USER' and 'DU-FIXTURE' not in json.dumps(report)
         page.screenshot(path=str(output / "workbench-health.png"), full_page=True)
         page.set_viewport_size({"width": 390, "height": 844})
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
         page.screenshot(path=str(output / "workbench-health-mobile.png"), full_page=True)
         page.set_viewport_size({"width": 1440, "height": 950})
-        page.get_by_role("link", name="操作审计", exact=True).click()
-        page.get_by_role("button", name="查看事件", exact=True).wait_for()
+        before_logs=len(calls)
+        page.locator('.audit-tabs a[href="/options/audit"]').click()
+        page.locator('.audit-table').wait_for()
         download_list('audit')
-        assert not any("/audit/21" in call[1] for call in calls)
+        assert not any('/audit/21' in call[1] for call in calls[before_logs:])
         page.screenshot(path=str(output / "workbench-audit.png"), full_page=True)
-        page.get_by_role("button", name="查看事件", exact=True).click()
-        page.get_by_role("heading", name="操作事件详情", exact=True).wait_for()
-        assert page.get_by_role("link", name="打开对应轮次 →", exact=True).get_attribute("href") == "/options/rounds/round-fixture"
+        page.locator('[data-detail="21"][data-path="audit"]').click()
+        page.get_by_role("heading", name="交易轮次状态更新", exact=True).wait_for()
+        assert page.get_by_role("link", name="核对轮次与交易控制 →", exact=True).get_attribute("href") == "/options/rounds/round-fixture"
         assert not page.get_by_text("start-fixture", exact=True).is_visible()
-        page.get_by_text("事件内容与追踪信息", exact=True).click()
-        page.get_by_text("start-fixture", exact=True).wait_for()
+        page.get_by_role('heading',name='异常堆栈',exact=True).wait_for()
+        assert 'fixture.runtime' in page.get_by_label('异常调用堆栈',exact=True).inner_text()
+        with page.expect_download() as pending_download:
+            page.get_by_role('button',name='下载本轮诊断',exact=True).click()
+        report=json.loads(Path(pending_download.value.path()).read_text())
+        assert report['scope'] == 'ROUND' and 'DU-FIXTURE' not in json.dumps(report)
         page.screenshot(path=str(output / "workbench-audit-detail.png"), full_page=True)
         assert not any('/performance' in call[1] for call in calls)
         page.get_by_role('link',name='方案绩效',exact=True).click()

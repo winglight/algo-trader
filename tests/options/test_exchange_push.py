@@ -23,6 +23,7 @@ class Transport:
 
 def receiver():
     puller = object.__new__(LocalInboxPuller)
+    puller.subject = 'owner'
     puller.transport = Transport()
     puller.repository = N(events=N(signals=None))
     puller.imports = N(reader=N(audience=N(instance_id='local', environment='LIVE')))

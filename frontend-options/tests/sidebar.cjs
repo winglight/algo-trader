@@ -14,8 +14,8 @@ for(const mobile of [false,true]){
 console.log('PASS sidebar desktop/mobile default, breakpoint follow, explicit preference, repeated toggles and idempotent binding');
 
 const css=require('node:fs').readFileSync(path.resolve(__dirname,'../src/sidebar.css'),'utf8');
-assert.match(css,/--sidebar-width:clamp\(176px,15vw,208px\)/);
-assert.match(css,/--sidebar-width:min\(208px,calc\(100vw - 48px\)\)/);
+assert.match(css,/--sidebar-width:clamp\(208px,16vw,232px\)/);
+assert.match(css,/--sidebar-width:min\(232px,calc\(100vw - 48px\)\)/);
 assert.match(css,/sidebar-collapsed\{--sidebar-width:48px/);
 assert.match(css,/white-space:nowrap;overflow:hidden;text-overflow:ellipsis/);
 assert.ok(css.lastIndexOf('.options-workspace-fullscreen .layout>.shell{margin-left:0}')>css.lastIndexOf('@media'));

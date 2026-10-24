@@ -11,6 +11,7 @@ from ati_shared_sdk.common.options.errors import require, OptionDomainError
 
 from .imports import ReceiveImport
 from .repository import checked, row, wire
+from .runtime_diagnostics import record_runtime_error
 
 
 class LocalInboxPuller:
@@ -51,6 +52,7 @@ class LocalInboxPuller:
             # A SQL/catalog failure is not a broken SSE connection. Keep the
             # live subscription blocked for the next actual source event.
             code = getattr(exc, 'code', 'EXCHANGE_PULL_UNAVAILABLE')
+            await record_runtime_error(self.repository, exc, 'inbox_replay', subject=self.subject)
             await self.failure_notified(code)
             if observed is not None:
                 observed('exchange', 'ERROR', code)
@@ -115,6 +117,7 @@ class LocalInboxPuller:
             raise
         except Exception as exc:
             error = getattr(exc, 'code', 'EXCHANGE_PULL_UNAVAILABLE')
+            await record_runtime_error(self.repository, exc, 'inbox_delivery', subject=self.subject)
             logging.getLogger(__name__).warning('Inbox replay awaits another source change: %s', error)
         finally:
             async with self.repository.sessions() as session:
@@ -156,6 +159,8 @@ class LocalInboxPuller:
             except asyncio.CancelledError:
                 raise
             except OptionDomainError as exc:
+                if failures == 0:
+                    await record_runtime_error(self.repository, exc, 'inbox_subscription', subject=self.subject)
                 await self.failure_notified(exc.code)
                 from ati_shared_sdk.common.event_consumers import transport_failure
                 if not transport_failure(exc):
@@ -163,6 +168,8 @@ class LocalInboxPuller:
                         observed('exchange', 'ERROR', exc.code)
                     return
             except Exception as exc:
+                if failures == 0 and not isinstance(exc, StopAsyncIteration):
+                    await record_runtime_error(self.repository, exc, 'inbox_subscription', subject=self.subject)
                 from ati_shared_sdk.common.event_consumers import transport_failure
                 if not transport_failure(exc) and not isinstance(exc, StopAsyncIteration):
                     logging.getLogger(__name__).exception('Inbox push subscription rejected; awaiting explicit restart')
@@ -202,6 +209,7 @@ class LocalInboxPuller:
             raise
         except Exception as exc:
             error = getattr(exc, "code", "EXCHANGE_PULL_UNAVAILABLE")
+            await record_runtime_error(self.repository, exc, 'inbox_import', subject=self.subject)
             if (error.startswith("EXCHANGE_") and error not in {
                     "EXCHANGE_DELIVERY_UNAVAILABLE", "EXCHANGE_PULL_UNAVAILABLE"}) or error == "BUNDLE_EXPIRED":
                 status = "QUARANTINED"

@@ -11,6 +11,13 @@ const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modu
  document.querySelector('main').innerHTML=funnelPage(v,esc);
  assert.match(document.body.textContent,/无法确定哪些模板/);assert.match(document.body.textContent,/未知/);
  assert.equal(document.querySelector('[aria-current="page"]').getAttribute('href'),'/options/analysis');
+ // Legacy cached reports used technical identity as the display name.
+ const legacy={basket_id:'basket_'+'a'.repeat(64),name:'basket_'+'a'.repeat(64),template_id:'UNKNOWN',structure:'LONG_CALL',underlyings:['SPY'],pnl:[],rounds:[]};
+ document.querySelector('main').innerHTML=funnelPage({...v,items:[legacy]},esc);
+ const legacyRow=document.querySelector('.funnel-combination-table tbody tr');
+ assert.doesNotMatch(legacyRow.textContent,/basket_|UNKNOWN/);
+ assert.match(legacyRow.textContent,/SPY/);
+ assert.equal(legacyRow.querySelector('[role=img]').getAttribute('aria-label'),'1 条期权腿');
  const one={selection_id:'selection',template_id:'S01',name:'正常筛选 · CORE-S01-SELECTED-LONG_CALL',structure:'LONG_CALL',underlyings:['SPY'],category:'NORMAL_SCREENED',basket_id:'basket',basket_status:'ARCHIVED',last_stage:'CLOSED',attempt_count:3,algorithms:[{label:'UNSELECTED',custom:true}],rounds:[{round_id:'round-private-id',state:'CLOSED',algorithm:{label:'UNSELECTED'},reason_codes:['QUOTE_EXPIRED'],financial_current:true}],pnl:[{gross_pnl:'-37',net_pnl:null,exit_reason:'TIME',entry_cashflow:'-149',exit_cashflow:'112',legs:[],missing:['COUNTERFACTUAL_ENTRY_EXIT_REPLAY']}]};
  v={...v,source_scope_recorded:true,source_complete:true,expected_template_count:19,generated_template_count:19,generated_combinations:29,attempts:141,missing_templates:[],decision_stages:['生成组合','导入本地','选择算法','确认计划','开启计划','开仓成交','平仓完成'].map(title=>({title,templates:19,combinations:29})),categories:[{category:'AI_RECOMMENDED',combinations:3,opened:3,closed:3,gross_pnl:'-92',net_pnl:null,fees_cash:null}],items:Array.from({length:29},(_,i)=>({...one,template_id:'S'+(i+1),basket_id:'basket-'+i})),no_fill_blockers:[{code:'QUOTE_EXPIRED',combinations:8}],external_analysis:{status:'EXTERNAL_UNVERIFIED',current:false,hypotheses:[{dimension:'STRATEGY',conclusion:'Unknown <script>bad()</script>',recommendations:['统一比较口径再判断策略优劣'],evidence_refs:['secret-evidence-id'],missing_evidence:['COUNTERFACTUAL_ENTRY_EXIT_REPLAY']} ]},program_review:{conclusion:'按实际选择与成交复盘',stage_reviews:[{title:'算法选择',finding:'历史未选择算法',limitation:'不能补标签'}],recommendations:['先选择合适的算法']}};
  document.querySelector('main').innerHTML=funnelPage(v,esc);
@@ -22,7 +29,7 @@ const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modu
  assert.equal(primaryRows.length,10);
  for(const row of primaryRows){assert.equal(row.children.length,8);for(const cell of Array.from(row.children).slice(0,-1))assert.equal(cell.querySelector('small,br,p'),null);}
  assert.deepEqual(Array.from(document.querySelectorAll('.funnel-combination-table>table>thead th')).map(x=>x.textContent),['交易组合','模板','来源 / 状态','采用的交易算法','当前结果','尝试次数','毛／净损益 USD','选择过程与成交']);
- const row=primaryRows[0];assert.equal(row.children[1].textContent,'S1');assert.match(row.children[2].textContent,/正常筛选 · 已归档/);assert.equal(row.children[5].textContent,'3');assert.equal(row.children[6].textContent,'-37.000 / 未知');
+ const row=primaryRows[0];assert.equal(row.children[1].textContent,'买入看涨');assert.match(row.children[2].textContent,/正常筛选 · 已归档/);assert.equal(row.children[5].textContent,'3');assert.equal(row.children[6].textContent,'-37.000 / 未知');
  const detail=row.querySelector('details');assert.equal(detail.open,false);detail.open=true;assert.match(detail.textContent,/实际开平仓/);detail.open=false;
  const style=require('node:fs').readFileSync(path.resolve(__dirname,'../src/style.css'),'utf8');
  const css=document.createElement('style');css.textContent=style;document.head.append(css);
@@ -32,7 +39,7 @@ const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modu
  assert.equal(document.querySelectorAll('progress').length,0);assert.doesNotMatch(document.body.textContent,/转化率|转化 \d/);
  assert.equal(document.querySelectorAll('img,script').length,0);
  assert.doesNotMatch(document.body.textContent,/CORE-|SELECTED-|QUOTE_EXPIRED|secret-evidence-id|EXTERNAL_UNVERIFIED|COUNTERFACTUAL_ENTRY_EXIT_REPLAY/);
- assert.match(document.body.textContent,/SPY · 买入看涨期权/);assert.match(document.body.textContent,/PAPER 模拟环境/);
+ assert.match(document.body.textContent,/SPY · 买入看涨/);assert.match(document.body.textContent,/PAPER 模拟环境/);
  assert.equal(document.querySelectorAll('#funnel-combinations tbody>tr').length,10);
  assert.equal(document.querySelector('[name=environment]'),null);assert.equal(document.querySelector('[name=scope_id]'),null);assert.equal(document.querySelector('#filters'),null);
  assert.equal(document.querySelector('[data-funnel-period=DAY]').getAttribute('aria-pressed'),'true');

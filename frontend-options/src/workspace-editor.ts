@@ -174,7 +174,7 @@ export function bindWorkspaceEditor(panel:HTMLElement,item:Row,signal:AbortSigna
     throw new WorkspaceInputError(message);
    }
   }
-  updateClock();const out=editorValues(panel,item,{entry_policy:{},exit_policy:{}}),body={expected_version:item.resource_version,scenario:out.valuation_scenario,groups:Number(input('groups').value),adverse_buffer:input('adverse_buffer').value,total_fee_bound_cash:input('total_fee_bound_cash').value,risk_budget_cash:input('risk_policy.max_loss_cash').value,include_model:opinion.checked||pricing.value!=='quote'||Array.from(panel.querySelectorAll<HTMLSelectElement>('[name="price-source"]')).some(s=>s.value==='B')};
+  updateClock();const out=editorValues(panel,item,{entry_policy:{},exit_policy:{}}),body={expected_version:item.resource_version,purpose:'RESEARCH',scenario:out.valuation_scenario,groups:Number(input('groups').value),adverse_buffer:input('adverse_buffer').value,total_fee_bound_cash:input('total_fee_bound_cash').value,risk_budget_cash:input('risk_policy.max_loss_cash').value,include_model:opinion.checked||pricing.value!=='quote'||Array.from(panel.querySelectorAll<HTMLSelectElement>('[name="price-source"]')).some(s=>s.value==='B')};
   feedback('正在读取本地报价并计算建议…');
   const result=await request<Row>('/baskets/'+encodeURIComponent(item.basket_id)+'/workspace/estimate',signal,body,true).catch(error=>{
    const messages:Record<string,string>={
@@ -188,6 +188,7 @@ export function bindWorkspaceEditor(panel:HTMLElement,item:Row,signal:AbortSigna
     QUOTE_NOT_EXECUTABLE:'当前期权报价不可用于估值，请检查行情权限与数据连接，并在有效行情恢复后重试；已填写的价格已保留。',
     QUOTE_LEG_SKEW:'各期权腿的报价时间不同步，请等待同步行情后重试；已填写的价格已保留。',
     QUOTE_FUTURE:'期权报价时间晚于服务端时间，请检查行情源与本地时钟后重试。',
+    MODEL_IV_MISSING:'盘前模型估值需要最近的原生期权 IV。当前快照缺少 IV，请更新期权快照或使用已核实的人工价格。',
     VERSION_CONFLICT:'组合已被更新，请重新打开计划后再更新行情。',
     RESOURCE_VERSION_CONFLICT:'组合已被更新，请重新打开计划后再更新行情。',
    };
@@ -207,7 +208,11 @@ export function bindWorkspaceEditor(panel:HTMLElement,item:Row,signal:AbortSigna
    }
   }
   eventOwner.dispatchEvent(new window.CustomEvent('workspace-model-estimate',{detail:result,bubbles:true}));
-  syncNet();dirty();feedback('建议已更新 · '+nyInput(result.estimated_at)+' ET。人工覆盖已保留；保存后即可开始交易。'+(result.model_source?.reference_provenance?.calibrated_zero_curve===false?' 模型采用 SOFR 平坦研究曲线及当前已公布分红。':''));
+  const research=result.quote_basis==='LAST_KNOWN_RESEARCH_OBSERVATION';
+  const quoteAt=research?result.market_evidence?.quotes?.map((q:Row)=>q.as_of).sort()[0]:null;
+  syncNet();dirty();feedback((research?'研究参考已更新':'建议已更新')+' · '+nyInput(result.estimated_at)+' ET。'+
+   (research?'A 保留最近期权快照'+(quoteAt?'（'+nyInput(quoteAt)+' ET）':'')+'；B 可使用标的 ETH 价格与最近期权 IV 计算模型参考，开仓前须复核实时行情。':'')+
+   '人工覆盖已保留；保存后即可开始交易。'+(result.model_source?.reference_provenance?.calibrated_zero_curve===false?' 模型采用 SOFR 平坦研究曲线及当前已公布分红。':''));
   eventOwner.dispatchEvent(new window.CustomEvent('workspace-plan-values-updated',{bubbles:true}));
   return result;
  };

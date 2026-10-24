@@ -23,6 +23,7 @@ from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery
 from .retained_preparation import retained_reporting_preparation
 from .queries import ListOptions
 from .repository import checked, row, wire
+from .runtime_diagnostics import record_runtime_error
 
 
 class PerformanceQuery(ListOptions):
@@ -106,7 +107,8 @@ class LocalPerformance:
                         await self.project(candidate)
                 except asyncio.CancelledError:
                     raise
-                except Exception:
+                except Exception as exc:
+                    await record_runtime_error(self.repository, exc, 'performance_projection', round_id=candidate['round_id'])
                     logging.getLogger(__name__).exception('Performance round awaits another committed source change: %s', candidate['round_id'])
             if len(candidates) < 100:
                 return
@@ -139,6 +141,7 @@ class LocalPerformance:
             raise
         except Exception as exc:
             error = getattr(exc, 'code', 'PERFORMANCE_SOURCE_UNAVAILABLE')
+            await record_runtime_error(self.repository, exc, 'performance_source', round_id=identity)
             logging.getLogger(__name__).warning(
                 'Performance source read failed: code=%s type=%s', error, type(exc).__name__, exc_info=True)
         finally:

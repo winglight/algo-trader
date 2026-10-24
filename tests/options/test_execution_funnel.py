@@ -224,3 +224,16 @@ def test_one_completed_round_does_not_hide_another_open_position_in_the_same_com
     projection=deepcopy(data[4]['r5']);projection.update(realized=False,closed_at=None);data[4]['still-open']=projection
     r=result(data);item=next(x for x in r['items'] if x['basket_id']=='b5')
     assert item['opened'] and not item['closed'] and item['last_stage']=='POSITION_NOT_CLOSED'
+
+
+def test_missing_research_scope_keeps_display_identity_out_of_technical_ids():
+    data=list(case())
+    data[0]=None
+    selection=data[1][0]['origin']['selection']
+    selection.update(structure='LONG_CALL',legs=[dict(ratio=1,contract=dict(underlying='SPY',expiry='2026-11-20',strike='500',right='CALL'))])
+    page=result(data)
+    item=next(item for item in page['items'] if item['basket_id']==data[1][0]['basket_id'])
+    assert item['name'] is None
+    assert item['structure']=='LONG_CALL' and item['underlyings']==['SPY']
+    assert item['leg_summary']==selection['legs']
+    assert item['template_id']=='UNKNOWN'  # Missing research provenance stays unknown.

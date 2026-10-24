@@ -108,7 +108,7 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
       const collected=morePages?[...bars,...page.bars]:page.bars;
       bars=[...new Map(collected.map((bar:Row)=>[bar.canonical_id+'|'+bar.time,bar])).values()] as Row[];
       cursor=page.next_cursor;loaded=true;more.hidden=!cursor;
-      pane.querySelector('#market-window')!.textContent=`${et(page.time_from)} — ${et(page.time_to)} ET · ${page.coverage==='COMPLETE'?'覆盖完整':page.coverage==='PARTIAL'?'部分覆盖':'暂无覆盖'}${page.acquisition_complete?' · 本窗口已读完':''}`;
+      pane.querySelector('#market-window')!.textContent=`${et(page.time_from)} — ${et(page.time_to)} ET · ${page.coverage==='COMPLETE'?'覆盖完整':page.coverage==='PARTIAL'?'部分覆盖':'暂无期权覆盖'}${page.acquisition_complete?' · 本窗口已读完':''}${page.option_error?' · 期权历史不可用（'+page.option_error.code+'），标的 K 线独立读取':''}`;
       paintBars();
       if(!morePages){const underlying=page.underlying;
         underlyingBars=underlying?.bars || [];paintUnderlying();
