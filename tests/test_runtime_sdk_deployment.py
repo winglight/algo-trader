@@ -45,3 +45,22 @@ def test_failed_idle_gate_never_stops_any_container(tmp_path):
     assert len(calls)==1
     assert calls[0].startswith('exec cloud-strategy-studio-service')
     assert not any(line.startswith(('stop ','start ','compose ')) for line in calls)
+
+
+def test_optional_studio_frontend_stays_within_narrow_mode(tmp_path):
+    args,env=environment(tmp_path)
+    result=subprocess.run(args+['--studio-frontend','--dry-run'],env=env,capture_output=True,text=True)
+    assert result.returncode==0,result.stdout+result.stderr
+    output=result.stdout+result.stderr
+    assert 'build cloud-frontend-studio' in output
+    assert '--force-recreate cloud-frontend-studio' in output
+    assert 'Cloud Platform frontend' not in output
+    assert not (tmp_path/'docker.log').exists()
+
+
+def test_studio_frontend_flag_requires_narrow_runtime_mode(tmp_path):
+    args,env=environment(tmp_path)
+    result=subprocess.run(['bash',str(SCRIPT),'--studio-frontend','--dry-run'],env=env,capture_output=True,text=True)
+    assert result.returncode!=0
+    assert '--studio-frontend requires --runtime-sdk-only' in result.stderr
+    assert not (tmp_path/'docker.log').exists()

@@ -30,6 +30,7 @@ SKIP_GIT=0
 KNOWN_PUBLIC_RELEASE_DRIFT=0
 MARKET_DATA_STUDIO_ONLY=0
 RUNTIME_SDK_ONLY=0
+NARROW_STUDIO_FRONTEND=0
 NARROW_CLOUD_REVISION=""
 NARROW_SDK_REVISION=""
 NARROW_COMPOSE_OVERRIDE=""
@@ -58,6 +59,7 @@ Options:
   --skip-git      Skip repository updates and only evaluate deployment.
   --product-sites Update only BroYu/Edge/Setup and their Cloud adapters; no core restarts.
   --runtime-sdk-only        Update only SDK/Studio/data with idle worker and runtime identity gates.
+  --studio-frontend         Include only the Studio frontend in --runtime-sdk-only.
   --market-data-studio-only  Update only data and Studio; no cron/prune/env regeneration.
   --cloud-revision SHA       Exact reviewed Cloud main revision for the narrow mode.
   --sdk-revision SHA         Exact reviewed SDK main revision for the narrow mode.
@@ -73,6 +75,7 @@ while (($# > 0)); do
     --product-sites) PRODUCT_SITES_ONLY=1 ;;
     --market-data-studio-only) MARKET_DATA_STUDIO_ONLY=1 ;;
     --runtime-sdk-only) RUNTIME_SDK_ONLY=1 ;;
+    --studio-frontend) NARROW_STUDIO_FRONTEND=1 ;;
     --cloud-revision) [[ $# -gt 1 ]] || die "--cloud-revision needs a SHA"; NARROW_CLOUD_REVISION="$2"; shift ;;
     --sdk-revision) [[ $# -gt 1 ]] || die "--sdk-revision needs a SHA"; NARROW_SDK_REVISION="$2"; shift ;;
     --compose-override) [[ $# -gt 1 ]] || die "--compose-override needs a path"; NARROW_COMPOSE_OVERRIDE="$2"; shift ;;
@@ -81,6 +84,9 @@ while (($# > 0)); do
   esac
   shift
 done
+
+[[ "$NARROW_STUDIO_FRONTEND" -eq 0 || "$RUNTIME_SDK_ONLY" -eq 1 ]] \
+  || die "--studio-frontend requires --runtime-sdk-only"
 
 mkdir -p "$LOG_DIR"
 LOG_FILE="$LOG_DIR/deploy-update-$(date -u +%Y%m%dT%H%M%SZ).log"
@@ -946,7 +952,7 @@ for target,source in expected.items():
 
 deploy_runtime_sdk_only() {
   local compose_file="$CLOUD_DIR/docker/docker-compose.cloud-platform.yml"
-  local worker expected_runtime
+  local worker expected_runtime recovery_command attempt runtime_ready
   local -a workers=()
   [[ "$MARKET_DATA_STUDIO_ONLY" -eq 0 && "$PRODUCT_SITES_ONLY" -eq 0 ]] \
     || die "SDK runtime deployment cannot be combined with another deployment mode"
@@ -969,16 +975,24 @@ assert not any(q.get("activeJobs") or q.get("activeJobId") or q.get("queued") fo
     done < <(docker ps --format '{{.Names}}')
   fi
   # A build or update error must not leave an otherwise usable Studio stopped.
-  trap 'deploy_status=$?; if [[ "$deploy_status" -ne 0 && "$DRY_RUN" -eq 0 ]]; then docker start cloud-strategy-studio-service "${workers[@]-}" || true; fi; exit "$deploy_status"' EXIT
+  printf -v recovery_command '%q ' docker start cloud-strategy-studio-service "${workers[@]}"
+  trap 'deploy_status=$?; if [[ "$deploy_status" -ne 0 && "$DRY_RUN" -eq 0 ]]; then '"$recovery_command"' || true; fi; exit "$deploy_status"' EXIT
   run docker stop cloud-strategy-studio-service
   for worker in "${workers[@]-}"; do [[ -z "$worker" ]] || run docker stop "$worker"; done
   narrow_update_repo cloud "$CLOUD_DIR" "$NARROW_CLOUD_REVISION"
   narrow_update_repo shared-sdk "$SDK_DIR" "$NARROW_SDK_REVISION"
+  if [[ "$NARROW_STUDIO_FRONTEND" -eq 1 ]]; then
+    run docker compose -f "$compose_file" build cloud-frontend-studio
+  fi
   run docker compose -f "$compose_file" build cloud-strategy-studio-service
   run docker compose -f "$compose_file" up -d --no-deps --no-build --pull never --force-recreate \
     cloud-studio-market-data cloud-strategy-studio-service
   verify_narrow_backend cloud-studio-market-data 8116
   verify_strategy_studio_service
+  if [[ "$NARROW_STUDIO_FRONTEND" -eq 1 ]]; then
+    run docker compose -f "$compose_file" up -d --no-deps --no-build --pull never --force-recreate cloud-frontend-studio
+    verify_production_frontend "Strategy Studio frontend" "http://127.0.0.1:5274/"
+  fi
   for worker in "${workers[@]-}"; do
       [[ -n "$worker" ]] || continue
     # Both Cloud and SDK are readonly/source bind mounts for these workers.
@@ -990,7 +1004,15 @@ assert not any(q.get("activeJobs") or q.get("activeJobId") or q.get("queued") fo
     expected_runtime="$(docker exec cloud-strategy-studio-service python -c 'import json;from urllib.request import urlopen;print(json.load(urlopen("http://127.0.0.1:8112/healthz",timeout=5))["workerRuntimeVersion"])')"
     for worker in "${workers[@]-}"; do
       [[ -n "$worker" ]] || continue
-      docker exec "$worker" python -c 'import json,sys;from urllib.request import urlopen;p=json.load(urlopen("http://127.0.0.1:8112/healthz",timeout=5));assert p["workerRuntimeVersion"]==sys.argv[1],"worker runtime drift"' "$expected_runtime"
+      runtime_ready=0
+      for attempt in {1..30}; do
+        if docker exec "$worker" python -c 'import json,sys;from urllib.request import urlopen;p=json.load(urlopen("http://127.0.0.1:8112/healthz",timeout=5));assert p["status"]=="ok" and p["workerRuntimeVersion"]==sys.argv[1],"worker runtime drift"' "$expected_runtime"; then
+          runtime_ready=1
+          break
+        fi
+        sleep 2
+      done
+      [[ "$runtime_ready" -eq 1 ]] || die "$worker failed the runtime identity gate"
     done
     mkdir -p "$HOME/.local/state/ati-cloud-deploy"
     printf 'cloud %s\nshared-sdk %s\nruntime %s\n' "$NARROW_CLOUD_REVISION" "$NARROW_SDK_REVISION" "$expected_runtime" \
