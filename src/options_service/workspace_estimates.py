@@ -1,5 +1,6 @@
 """Owner-scoped, retained workspace A/B estimates; no trading writes."""
 import asyncio
+from typing import Literal
 from pydantic import Field, field_validator
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel
 from ati_shared_sdk.common.options.canonical import digest, utc_datetime, utc_string, decimal_value
@@ -19,6 +20,7 @@ class WorkspaceEstimate(EvidenceModel):
     total_fee_bound_cash: str
     risk_budget_cash: str
     include_model: bool = False
+    purpose: Literal['ENTRY', 'RESEARCH'] = 'ENTRY'
 
     @field_validator('adverse_buffer', 'total_fee_bound_cash', 'risk_budget_cash')
     @classmethod
@@ -40,7 +42,8 @@ def workspace_quote_limits(current):
 
 def estimate_quote_check(snapshot, query, now):
     """Keep explicit research references; never refresh their source clock."""
-    quoted=quote_value(query.legs,snapshot.quotes,now=now,purpose='ENTRY',
+    research=query.purpose=='RESEARCH'
+    quoted=quote_value(query.legs,snapshot.quotes,now=now,purpose='RESEARCH' if research else 'ENTRY',
         max_age_ms=query.max_age_ms,max_leg_skew_ms=query.max_leg_skew_ms,
         allowed_sources=frozenset({(query.context.broker,snapshot.feed)}),execution_target=query.context)
     by_id={quote.contract_id:quote for quote in snapshot.quotes}
@@ -55,15 +58,22 @@ def estimate_quote_check(snapshot, query, now):
         if code=='QUOTE_NOT_EXECUTABLE' and (leg_id in references or not leg_id and all_reference):
             continue
         reasons.add(reason)
-    if not snapshot.executable and not all_reference:reasons.add('QUOTE_NOT_EXECUTABLE')
+    if not snapshot.executable and not all_reference and not research:reasons.add('QUOTE_NOT_EXECUTABLE')
     if utc_datetime(snapshot.observed_at)>now:reasons.add('MARKET_SNAPSHOT_TIME_INVALID')
     if now>=utc_datetime(snapshot.expires_at):reasons.add('QUOTE_STALE')
+    warnings=list(quoted.warnings)
+    if research:
+        reference_reasons={reason for reason in reasons if reason.split(':',1)[0] in
+            {'QUOTE_STALE','QUOTE_LEG_SKEW','QUOTE_NOT_EXECUTABLE'}}
+        warnings.extend(sorted(reference_reasons))
+        reasons-=reference_reasons
     if reasons:
         codes={reason.split(':',1)[0] for reason in reasons}
         primary=next((code for code in ('QUOTE_FUTURE','QUOTE_STALE','QUOTE_LEG_SKEW') if code in codes),sorted(codes)[0])
         raise OptionDomainError(primary,'Current A/B reference unavailable: '+', '.join(sorted(reasons))+
             '; observed_at='+snapshot.observed_at+'; expires_at='+snapshot.expires_at,'market_evidence')
-    return dict(quote_basis='AUTHORIZED_REFERENCE' if all_reference else 'EXECUTABLE',quote_warnings=list(quoted.warnings))
+    return dict(quote_basis='LAST_KNOWN_RESEARCH_OBSERVATION' if research else
+        'AUTHORIZED_REFERENCE' if all_reference else 'EXECUTABLE',quote_warnings=warnings)
 
 
 async def estimate_workspace(service,basket_id,request,subject,command_id):
@@ -81,7 +91,7 @@ async def estimate_workspace(service,basket_id,request,subject,command_id):
     require(origin is not None,'PLAN_SOURCE_REQUIRED','Accepted fixed contracts are required.')
     legs=[EconomicLeg.model_validate(leg) for leg in origin['selection']['legs']]
     bindings,capabilities=await execution_bindings(service,legs,target)
-    query=dict(context=target,legs=legs,bindings=bindings,purpose='ENTRY',feed=service.proposals.feed,
+    query=dict(context=target,legs=legs,bindings=bindings,purpose=request.purpose,feed=service.proposals.feed,
         **workspace_quote_limits(current))
     model=None;source=None
     if request.include_model or request.scenario.opinion_enabled or request.scenario.algorithm!='quote':

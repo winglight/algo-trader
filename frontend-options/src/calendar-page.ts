@@ -1,3 +1,4 @@
+import {basketDisplayName,basketDisplayIcons} from './basket-display';
 import {optionLegIcons,summaryLegs} from './option-leg-icons';
 import {optionLabel} from './contract-labels';
 type Row = Record<string, unknown>;
@@ -16,7 +17,7 @@ export function calendarList(page: Row, esc: (value: unknown) => string) {
   return `<div class="summary-grid"><div><dt>列表读取时刻（纽约）</dt><strong class="calendar-clock">${esc(newYork(page.as_of))}</strong><small>America/New_York</small></div><div><dt>本页日历事项</dt><strong>${items.length}</strong><small>按明确时刻排序；日期事项列于其后</small></div><div><dt>仅有到期日期</dt><strong>${items.filter(item => item.kind === 'EXPIRY').length}</strong><small>不代表最后交易或结算时刻</small></div></div>
     ${items.length ? `<div class="table-wrap"><table><thead><tr><th>本地组合 / 账户</th><th>动作与来源</th><th>UTC 时刻</th><th>纽约时间 / 到期日期</th><th>隔夜政策</th><th>操作</th></tr></thead><tbody>${items.map(item => {
       const context = row(item.execution_target), date = item.kind === 'EXPIRY' ? item.expiry_date : item.trade_date;
-      return `<tr><td><b>${esc(item.underlying)}</b>${optionLegIcons(summaryLegs(item))}<small>${esc(context.broker)} · ${esc(context.environment)} · ${esc(context.account_id)}</small><small class="mono">${esc(item.basket_id)}</small></td>
+      return `<tr><td><b>${esc(basketDisplayName(item))}</b>${basketDisplayIcons(item)}<small>${esc(context.broker)} · ${esc(context.environment)}</small></td>
         <td><b>${esc(item.label)}</b><small>${esc(sourceLabels[String(item.source)] || item.source)}${item.plan_version ? ' · v' + esc(item.plan_version) : ''}</small></td><td>${item.at ? esc(item.at) : '未提供确切时刻'}</td>
         <td>${item.at ? esc(newYork(item.at)) : esc(item.expiry_date) + '<small>合约日期；时刻待券商确认</small>'}</td><td>${item.overnight === 'DENY' ? '禁止隔夜' : item.overnight === 'REVIEW_DAILY' ? '每日复核隔夜' : '尚未设定'}</td>
         <td>${item.source !== 'SELECTION' ? `<button data-calendar="${esc(item.basket_id)}" data-calendar-date="${esc(date)}">查看券商边界</button>` : ''}<a data-nav href="/options/${item.round_id ? 'rounds/' + encodeURIComponent(String(item.round_id)) : 'baskets/' + encodeURIComponent(String(item.basket_id))}">处理${item.round_id ? '轮次' : '组合'} →</a></td></tr>`;

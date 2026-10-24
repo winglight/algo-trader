@@ -54,8 +54,7 @@ def report_identity(record, subject, environment, frozen=None):
     underlying = legs[0]['contract']['underlying'] if legs else '未知标的'
     expiries = '/'.join(sorted({leg['contract']['expiry'] for leg in legs}))
     contracts = '/'.join(f"{leg['contract']['strike']}{leg['contract']['right'][0]}" for leg in legs)
-    basket_name = ' · '.join(part for part in (underlying, name, expiries, contracts,
-        basket_id[-8:] if basket_id else None) if part)
+    basket_name = ' · '.join(part for part in (underlying, name, expiries, contracts) if part)
     return dict(strategy_template_id=structure, strategy_template_name=name,
         basket_id=basket_id, basket_name=basket_name)
 

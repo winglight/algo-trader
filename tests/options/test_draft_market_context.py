@@ -73,6 +73,16 @@ async def test_an_ambiguous_current_contract_cannot_inherit_old_native_ids():
 
 
 @pytest.mark.asyncio
+async def test_stock_history_context_does_not_depend_on_option_qualification():
+    service,basket,spec,old,fresh=setup_market()
+    service.proposals.market.resolve.side_effect=OptionDomainError('OPTION_RESOURCE_DENIED','No option history')
+    context,_=await frozen_market(service,'basket','owner',None,7,qualify=False)
+    assert context.execution_target==fresh and context.bindings==[]
+    assert [leg.model_dump(mode='json') for leg in context.legs]==spec['legs']
+    service.proposals.market.resolve.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_execution_bindings_requalify_all_native_ids_and_ticks_for_new_context():
     from contextlib import asynccontextmanager
     from datetime import timedelta

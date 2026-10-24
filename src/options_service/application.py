@@ -530,8 +530,8 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         return Response(content="\ufeff" + result, media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="options-performance.csv"'})
 
     @app.get("/options-api/v1/operations/health")
-    async def operations_health(query: ListOptions = Depends(), user=Depends(get_current_user)):
-        return await health_view(service, user.username, query, workers)
+    async def operations_health(query: ListOptions = Depends(), include_rounds: bool = True, user=Depends(get_current_user)):
+        return await health_view(service, user.username, query, workers, include_rounds=include_rounds)
 
     @app.get('/options-api/v1/notifications')
     async def list_notifications(query: NotificationQuery = Depends(), user=Depends(get_current_user)):

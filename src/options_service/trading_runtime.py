@@ -13,6 +13,7 @@ from ati_shared_sdk.common.options.plan_streams import plan_market_changes, subs
 from ati_shared_sdk.common.options.schedule import entry_window, ny_date
 
 from .repository import checked
+from .runtime_diagnostics import record_runtime_error
 
 LOGGER = logging.getLogger(__name__)
 NY = ZoneInfo('America/New_York')
@@ -100,7 +101,8 @@ class LocalTradingRuntime:
                         key = (kind, saved['basket_id'])
                         deadlines.add(key)
                         self.schedule(kind, saved['basket_id'], at, saved['basket_id'])
-            except Exception:
+            except Exception as exc:
+                await record_runtime_error(repository, exc, 'retained_plan', basket_id=saved['basket_id'])
                 LOGGER.exception('Invalid retained plan awaits correction: %s', saved['basket_id'])
         for item in pending:
             try:
@@ -115,7 +117,8 @@ class LocalTradingRuntime:
                     self.schedule(kind, item['basket_id'], at, item['basket_id'])
                 if start <= now < end and item['basket_id'] not in wanted:
                     wanted[item['basket_id']] = request
-            except Exception:
+            except Exception as exc:
+                await record_runtime_error(repository, exc, 'retained_entry', basket_id=item['basket_id'])
                 LOGGER.exception('Invalid retained entry awaits correction: %s', item['basket_id'])
         for item in imports:
             key = ('import_expiry', item['import_id'])
@@ -169,6 +172,8 @@ class LocalTradingRuntime:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                if failures == 0:
+                    await record_runtime_error(self.service.repository, exc, 'entry_subscription', basket_id=basket)
                 LOGGER.warning('Local entry input subscription awaits recovery: %s', getattr(exc, 'code', type(exc).__name__))
                 if not subscription_transport_failed(exc):
                     return

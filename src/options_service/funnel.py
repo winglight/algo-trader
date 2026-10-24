@@ -176,7 +176,7 @@ def assemble_funnel(query, scope, baskets, plans, rounds, projections, grants, *
         if g['grant'].get('execution_target',{}).get('environment',query.environment)==query.environment:
             gs[g['grant']['basket_id']].append(g)
     source = scope['payload']['scope'] if scope else None
-    definitions = source['combinations'] if source else [dict(selection_id=k,template_id='UNKNOWN',name=v['basket_id'],category='UNCLASSIFIED',source_hash=v['origin']['selection']['content_hash']) for k,v in by_selection.items()]
+    definitions = source['combinations'] if source else [dict(selection_id=k,template_id='UNKNOWN',name=None,category='UNCLASSIFIED',source_hash=v['origin']['selection']['content_hash']) for k,v in by_selection.items()]
     items = []
     for definition in definitions:
         b = by_selection.get(definition['selection_id'])
@@ -235,6 +235,7 @@ def assemble_funnel(query, scope, baskets, plans, rounds, projections, grants, *
             strategy_id=b['origin']['selection'].get('strategy_id') if b else None,
             structure=b['origin']['selection'].get('structure') if b else None,
             underlyings=sorted({leg['contract']['underlying'] for leg in b['origin']['selection'].get('legs',[])}) if b else [],
+            leg_summary=[dict(contract=leg['contract'],ratio=leg.get('ratio')) for leg in b['origin']['selection'].get('legs',[])] if b else definition.get('legs',[]),
             price_choice_reason=(latest_plan or {}).get('spec',{}).get('confirmation',{}).get('manual_override_reason'),
             entry_policy=(latest_plan or {}).get('spec',{}).get('entry_policy'),
             order_policy=(latest_plan or {}).get('spec',{}).get('order_policy'),

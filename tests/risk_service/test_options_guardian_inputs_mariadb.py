@@ -1946,12 +1946,12 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert diagnostic_response.headers['cache-control'] == 'no-store'
                                 assert 'attachment' in diagnostic_response.headers['content-disposition']
                                 assert len(market.native.submitted) == submitted_before
-                                audit_response = await execution_http.get("/options-api/v1/audit", params={"limit": 1})
+                                audit_response = await execution_http.get("/options-api/v1/audit", params={"limit": 1, "sort": "time"})
                                 assert audit_response.status_code == 200, audit_response.text
                                 audit = audit_response.json()
                                 assert len(audit["items"]) == 1 and audit["next_cursor"]
                                 assert "payload" not in audit["items"][0] and "causation_command_id" not in audit["items"][0]
-                                next_audit = (await execution_http.get("/options-api/v1/audit", params={"limit": 1, "cursor": audit["next_cursor"]})).json()
+                                next_audit = (await execution_http.get("/options-api/v1/audit", params={"limit": 1, "sort": "time", "cursor": audit["next_cursor"]})).json()
                                 assert next_audit["items"][0]["sequence"] < audit["items"][0]["sequence"]
                                 audit_path = "/options-api/v1/audit/" + str(audit["items"][0]["sequence"])
                                 audit_details = await execution_http.get(audit_path)

@@ -143,6 +143,42 @@ def test_workspace_limits_prefer_saved_draft_and_preserve_defaults_for_new_baske
 
 
 @pytest.mark.asyncio
+async def test_research_estimate_keeps_last_option_clock_and_stale_warning_without_entry_authority():
+    service,request,snapshot,clock,spec,caps=setup()
+    request=request.model_copy(update={'purpose':'RESEARCH'})
+    yesterday=utc_string(clock[0]-timedelta(hours=18))
+    snapshot.quotes=[q.model_copy(update={'as_of':yesterday,'quality':'STALE'}) for q in snapshot.quotes]
+    snapshot.executable=False;snapshot.expires_at=yesterday
+    snapshot.quality_reasons=['QUOTE_STALE','QUOTE_NOT_EXECUTABLE']
+    with patch('src.options_service.analysis_context.execution_bindings',AsyncMock(return_value=(spec.bindings,caps))):
+        result=await estimate_workspace(service,spec.basket_id,request,'owner','research')
+    assert service.proposals.market.snapshot.call_args.args[0].purpose=='RESEARCH'
+    assert result['execution_authority'] is False
+    assert result['quote_basis']=='LAST_KNOWN_RESEARCH_OBSERVATION'
+    assert 'QUOTE_STALE' in result['quote_warnings']
+    assert all(layer['a']['as_of']==yesterday for layer in result['price_layers'])
+    # The same retained source still fails the actual opening freshness gate.
+    from src.options_service.workspace_estimates import estimate_quote_check
+    query=service.proposals.market.snapshot.call_args.args[0].model_copy(update={'purpose':'ENTRY'})
+    with pytest.raises(OptionDomainError,match='QUOTE_STALE'):
+        estimate_quote_check(snapshot,query,clock[0])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure,code',[('crossed','QUOTE_CROSSED'),('missing','QUOTE_MISSING'),('future','QUOTE_FUTURE'),('source','DATA_ENTITLEMENT_DENIED')])
+async def test_research_cannot_hide_corrupt_missing_future_or_foreign_quotes(failure,code):
+    service,request,snapshot,clock,spec,caps=setup()
+    request=request.model_copy(update={'purpose':'RESEARCH'})
+    changes={'crossed':{'bid':'2'},'missing':{'ask':None},'future':{'as_of':utc_string(clock[0]+timedelta(seconds=1))},'source':{'provider':'IBKR'}}[failure]
+    snapshot.quotes[0]=snapshot.quotes[0].model_copy(update=changes)
+    with patch('src.options_service.analysis_context.execution_bindings',AsyncMock(return_value=(spec.bindings,caps))):
+        with pytest.raises(OptionDomainError) as error:
+            await estimate_workspace(service,spec.basket_id,request,'owner','research')
+    assert error.value.code==code
+    service.repository.receipt.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_explicit_indicative_reference_stays_research_only_and_keeps_source_time():
     service,request,snapshot,clock,spec,caps=setup()
     snapshot.feed='INDICATIVE';snapshot.executable=False

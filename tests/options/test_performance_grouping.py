@@ -93,12 +93,13 @@ async def test_multiple_algorithms_do_not_duplicate_structure_rounds_or_cash():
 
 
 @pytest.mark.asyncio
-async def test_baskets_combine_rounds_but_keep_concrete_distinct_names():
+async def test_baskets_group_by_identity_but_display_descriptive_names_without_ids():
     result, _ = await page([record('r1'),record('r2',net='5'),record('r3','basket-b',net='-2')],view='baskets')
     assert [(item['basket_id'],item['closed_rounds'],item['net_pnl']) for item in result['items']]==[
         ('basket-a',2,'15'),('basket-b',1,'-2')]
     names = [item['basket_name'] for item in result['items']]
-    assert names[0]!=names[1]
+    assert names[0]==names[1]  # Identical contracts may share a display name; grouping still uses basket identity.
+    assert all('basket-' not in name for name in names)
     assert all('SPY' in name and '买入看涨' in name and '2026-11-20' in name and '500C' in name for name in names)
 
 

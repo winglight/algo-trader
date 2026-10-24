@@ -85,7 +85,10 @@ async def _batch_records(research, subject, query, limit):
 def _batch_summary(record):
     item = {name:record[name] for name in ('batch_id', 'round_id', 'revision', 'consent_revision', 'state', 'last_error',
         'basket_id', 'plan_id', 'plan_version', 'underlying')}
-    item['execution_target'] = checked(record['round_payload'], record['round_hash'])['entry_request']['context']
+    frozen = checked(record['round_payload'], record['round_hash'])
+    item['execution_target'] = frozen['entry_request']['context']
+    item['round_no'] = frozen.get('round_no')
+    item['leg_summary'] = [dict(contract=leg['contract'],ratio=leg.get('ratio')) for leg in frozen['entry_request']['spec'].get('legs',[])]
     item['template_pins'] = strict_json_loads(record['template_pins']) if record['template_pins'] is not None else []
     for name in ('created_at', 'next_attempt_at'):
         item[name] = utc_string(record[name].replace(tzinfo=timezone.utc))
