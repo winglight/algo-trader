@@ -1,3 +1,4 @@
+import {savedPlanInputs} from './workspace-model';
 type Row = Record<string, any>;
 type Control = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
 export type PlanDefaultField = {name: string; label: string; value: string; source: string; estimated: boolean};
@@ -35,7 +36,7 @@ function nyDateTime(value: any): string | undefined {
 /** Fill only absent values. Defaults are editable plan inputs, never market observations or execution approval. */
 export function applyPlanFieldDefaults(panel: HTMLElement, item: Row): PlanDefaultsResult {
   const applied: PlanDefaultField[] = [], missing: PlanDefaultsResult['missing'] = [];
-  const draft = object(item.draft), plan = object(item.plan);
+  const draft = object(savedPlanInputs(item)), plan = object(item.plan);
   const spec = object(draft.spec ?? plan.spec), selection = object(object(item.origin).selection), parameters = object(selection.parameters);
   const controls = Array.from(panel.querySelectorAll<Control>('input,select,textarea'));
   const control = (name: string) => controls.find(field => field.name === name || field.id === name);
@@ -54,7 +55,7 @@ export function applyPlanFieldDefaults(panel: HTMLElement, item: Row): PlanDefau
   for (const field of controls) {
     if (!field.name || field.name.startsWith('leg-') || field.type === 'checkbox' || field.type === 'radio') continue;
     const saved = ['adverse_buffer', 'total_fee_bound_cash'].includes(field.name) ? draft[field.name] : at(spec, field.name);
-    if (present(saved)) fill(field.name, field.type === 'datetime-local' ? nyDateTime(saved) : saved, draft.spec ? '当前已保存草案' : '当前已确认计划');
+    if (present(saved)) fill(field.name, field.type === 'datetime-local' ? nyDateTime(saved) : saved, draft.spec ? '当前已保存设置' : '当前已保存设置');
   }
   const profile = spec.plan_profile;
   if (profile === 'T07' || profile === 'T09') fill('exit_profile', profile, '当前已保存退出方式');
@@ -88,6 +89,19 @@ export function applyPlanFieldDefaults(panel: HTMLElement, item: Row): PlanDefau
   if (ratios.length && ratios.every((ratio: number) => Number.isSafeInteger(ratio) && ratio > 0) && Number.isSafeInteger(contracts) && contracts > 0) {
     fill('risk_policy.max_contracts', contracts, '当前组数 × 各腿合约比例绝对值之和');
   }
+  // Policy suggestions are tolerances, not observed Greeks. Never leave a required limit empty.
+  fill('risk_policy.max_loss_cash','500','起始建议预算 500 USD；取得账户额度后采用账户默认值，可修改',true);
+  fill('risk_policy.max_bp_claim','10000','起始建议购买力占用上限 10000 USD；实际账户额度另行检查',true);
+  fill('risk_policy.assignment_cash_bound',control('risk_policy.max_bp_claim')?.value,'默认沿用本组合购买力预算作为交割资金上限，可修改',true);
+  const multiplierExposure=legs.reduce((sum:number,leg:Row)=>sum+Math.abs(Number(leg.ratio))*Number(object(leg.contract).multiplier||100),0)*groups;
+  const exposure=Number.isFinite(multiplierExposure)&&multiplierExposure>0?multiplierExposure:100;
+  fill('risk_policy.max_abs_net_delta_shares',exposure,'建议风险上限：各腿比例绝对值 × 合约乘数 × 组数；不是实时 Delta',true);
+  fill('risk_policy.max_abs_gamma_shares_per_dollar',exposure,'建议风险上限：以标的变动 1 USD、Delta 变化不超过合约等效股数为尺度；不是实时 Gamma',true);
+  fill('risk_policy.max_abs_vega_cash_per_vol_point',control('risk_policy.max_loss_cash')?.value||'500','建议风险上限：IV 变动 1 个百分点的价值变化不超过组合损失预算；不是实时 Vega',true);
+  const scheduleDate=control('schedule.valid_from')?.value||nyDateTime(new Date().toISOString())!.slice(0,10);
+  fill('entry_policy.trade_date',scheduleDate,'沿用有效起始日（纽约日期）');
+  fill('entry_policy.valid_from',scheduleDate+'T'+(control('schedule.entry_start')?.value||'09:30'),'沿用每天允许开仓时刻（纽约）');
+  fill('entry_policy.entry_deadline',(control('schedule.valid_to')?.value||scheduleDate)+'T'+(control('schedule.entry_end')?.value||'10:30'),'沿用每天开仓截止时刻（纽约）');
   // Schedule dates already have their own controls/defaults; use NY wall time and never extend beyond expiry.
   const date = control('schedule.valid_to')?.value || object(object(spec.entry_policy).schedule).valid_to;
   const expiries = legs.map((leg: Row) => object(leg.contract).expiry).filter((value: any) => /^\d{4}-\d{2}-\d{2}$/.test(String(value))).sort();
@@ -124,7 +138,9 @@ export function applyAccountPlanDefaults(panel: HTMLElement, item: Row, limits: 
   };
   for (const [name, [value, source]] of Object.entries(values)) {
     const field=panel.querySelector<HTMLInputElement>(`[name="${name}"]`);
-    if (!field || present(field.value) || !positive(value)) continue;
+    if (!field || !positive(value)) continue;
+    const initialSuggestion=field.dataset.planDefaultEstimate==='true'&&field.value===field.dataset.planDefaultValue&&String(field.dataset.planDefaultSource).startsWith('起始建议');
+    if(present(field.value)&&!initialSuggestion)continue;
     field.value=String(value);field.dataset.planDefaultSource=source;field.dataset.planDefaultValue=field.value;field.title=source;
     result.applied.push({name,label:labels[name],value:field.value,source,estimated:false});
   }

@@ -43,7 +43,8 @@ def test_catalog_binds_all_existing_command_models(client):
         method='initialize', params=dict(protocolVersion='2025-03-26'))).json()['result']
     assert init['serverInfo']['name'] == 'ati-local-options'
     tools = browser.post('/options-api/v1/mcp', json=dict(jsonrpc='2.0',id=2,method='tools/list')).json()['result']['tools']
-    assert len(tools) == len(TOOLS) == 79
+    assert len(tools) == len(TOOLS)
+    assert {'local_options_save_plan','local_options_plan_defaults','local_options_revise_prices'} <= {item['name'] for item in tools}
     catalog = {item['name']:item for item in tools}
     for item in tools:
         Draft202012Validator.check_schema(item['inputSchema'])

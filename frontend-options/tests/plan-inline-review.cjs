@@ -18,14 +18,12 @@ const output=path.join(os.tmpdir(),'ati-experience-save-'+process.pid+'.cjs');
  const settle=async()=>{for(let i=0;i<12;i++)await new Promise(resolve=>setImmediate(resolve));};
  let current,errors=[],version=2;
  function mount(){if(current)current.abort();current=new AbortController();const model={...item,resource_version:version};panel.innerHTML=planActions(model,esc);prepareWorkspaceExperience(panel,model,current.signal,esc);bindPlanActions(model,current.signal,esc,async()=>{version++;mount();},error=>errors.push(error),()=>{},()=>{});}
- global.__inlineReviewBlock=true;mount();panel.querySelector('[data-open-plan]').click();
- // Validity is covered independently; this test exercises save -> versioned refresh -> preview -> explicit confirm.
- panel.querySelector('#preferences').reportValidity=()=>true;
- panel.querySelector('[data-save-review]').click();await settle();
- assert.deepEqual(errors,[]);assert.equal(calls.filter(c=>c.path.endsWith('/preferences')).length,1);assert.equal(calls.filter(c=>c.path.endsWith('/plans/preview')).length,1);
- assert.equal(panel.querySelector('#trade-settings').open,true);assert.equal(panel.querySelector('#price-review-dialog'),null);assert.equal(panel.querySelector('#price-review-inline').hidden,false);assert.equal(panel.querySelector('#confirm-plan'),null);assert.match(panel.querySelector('#plan-review').textContent,/报价已过期/);global.__inlineReviewBlock=false;panel.querySelector('#preview-plan').click();await settle();assert.ok(panel.querySelector('#confirm-plan'),'Failed review can recover in the same editor');
- assert.equal(calls.find(c=>c.path.endsWith('/plans/preview')).body.expected_version,3,'Checks the refreshed version');
- assert.equal(calls.some(c=>c.path.endsWith('/plans/confirm')),false,'Inspection never auto-confirms');
- panel.querySelector('#confirm-plan').click();await settle();assert.equal(calls.filter(c=>c.path.endsWith('/plans/confirm')).length,1);assert.equal(calls.some(c=>c.path.endsWith('/start')),false);
- assert.deepEqual(errors,[]);current.abort();dom.window.close();fs.rmSync(output,{force:true});console.log('PASS single-page save -> refresh -> inline preview -> explicit confirmation; current version and no automatic trading.');
+ mount();panel.querySelector('[data-open-plan]').click();
+ const form=panel.querySelector('#preferences');form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));await settle();
+ assert.deepEqual(errors,[]);assert.equal(calls.filter(c=>c.path.endsWith('/plans/save')).length,1);
+ assert.equal(calls.some(c=>/\/plans\/(preview|confirm)$/.test(c.path)),false,'Save does not introduce a separate review or confirmation');
+ assert.equal(calls.some(c=>c.path.endsWith('/start')),false,'Save never places an entry');
+ assert.match(panel.querySelector('#plan-result').textContent,/已保存.*可以开始交易/);
+ assert.equal(panel.querySelector('[data-save-review]'),null);assert.equal(panel.querySelector('#trade-settings').open,false,'Successful save completes the editor');
+ assert.deepEqual(errors,[]);current.abort();dom.window.close();fs.rmSync(output,{force:true});console.log('PASS direct settings save completes editing without draft/review/confirmation steps or automatic trading.');
 })().catch(error=>{console.error(error);process.exitCode=1;global.window?.close();});

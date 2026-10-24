@@ -39,14 +39,14 @@ const output=path.join(os.tmpdir(),'ati-experience-'+process.pid+'.cjs');
    panel.querySelector('[data-board-layout=two]').click();assert.equal(panel.querySelector('.workspace-market-board').dataset.layout,'two');assert.equal(panel.querySelectorAll('.workspace-board-secondary').length,1);
    panel.querySelector('[data-board-layout=four]').click();assert.equal(panel.querySelectorAll('.workspace-board-secondary').length,3);
    panel.querySelector('[data-board-layout=single]').click();assert.equal(panel.querySelectorAll('.workspace-board-secondary').length,0);
-   if(mode==='active-next'){assert.ok(panel.querySelector('[data-save-review]').disabled);assert.ok(panel.querySelector('[data-position-content]'));assert.match(dialog.textContent,/当前轮次继续使用已确认版本/);}
+   if(mode==='active-next'){assert.equal(panel.querySelector('[data-save-review]'),null);assert.ok(panel.querySelector('[data-position-content]'));assert.match(dialog.textContent,/本轮可用的价格修改/);}
    controller.abort();assert.equal(dialog.open,false);localStorage.clear();
  }
  // Bind the real plan handlers after relocation and exercise explicit review routing.
  panel.innerHTML=planActions(item,esc);const controller=new AbortController();prepareWorkspaceExperience(panel,item,controller.signal,esc);
  let errors=[];bindPlanActions(item,controller.signal,esc,async()=>{},e=>errors.push(e),()=>{},()=>{});
  panel.querySelector('[data-open-plan]').click();assert.equal(panel.querySelector('#trade-settings').open,true);
- assert.ok(panel.querySelector('[data-save-review]'),'The final plan action saves before fresh preflight');
+ assert.equal(panel.querySelector('[data-save-review]'),null);assert.ok(panel.querySelector('#trade-settings footer [type=submit]'),'Saving is the only final editing action');
  panel.querySelector('[name=leg-entry]').value='3.20';panel.querySelector('[name=leg-entry]').dispatchEvent(new Event('input',{bubbles:true}));
  assert.equal(panel.querySelector('#preview-plan').disabled,true,'Dirty values cannot request preflight for the old saved draft');
  panel.querySelector('#preview-plan').click();assert.equal(panel.querySelector('#trade-settings').open,true);assert.equal(panel.querySelector('#price-review-inline').hidden,true,'Dirty values cannot confirm an old review');

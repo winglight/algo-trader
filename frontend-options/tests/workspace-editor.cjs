@@ -76,9 +76,9 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
  const manual=panel.querySelector('[data-leg="L2"] [name="leg-entry"]');manual.value='1.7';manual.dispatchEvent(new Event('input',{bubbles:true}));
  panel.querySelector('[data-leg="L2"] [name="override-reason"]').value='Manual price verified';
  panel.querySelector('#preferences').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
- for(let i=0;i<20&&!calls.some(x=>x.url.endsWith('/preferences'));i++)await new Promise(r=>setImmediate(r));
+ for(let i=0;i<20&&!calls.some(x=>x.url.endsWith('/plans/save'));i++)await new Promise(r=>setImmediate(r));
  assert.deepEqual(errors,[]);
- const saved=calls.find(x=>x.url.endsWith('/preferences')).body;
+ const saved=calls.find(x=>x.url.endsWith('/plans/save')).body;
  assert.equal(saved.entry_policy.schedule.valid_to,'2026-10-16');assert.equal(saved.entry_policy.valid_from,'2026-10-14T13:30:00.000Z');
  assert.equal(saved.exit_policy.rule.mode,'trailSpot');assert.equal(saved.exit_policy.rule.underlying_direction,'UP');assert.equal(saved.exit_policy.trailing_activation_profit,'0');
  assert.equal(saved.valuation_scenario.target_at,target);assert.equal(saved.valuation_scenario.algorithm,'target');

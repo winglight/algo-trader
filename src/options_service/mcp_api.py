@@ -15,6 +15,7 @@ from ati_shared_sdk.common.options.local_mcp import TOOLS, TOOL_BY_NAME
 
 MANUAL_URI = 'ati-local-options://execution/instructions'
 MANUAL = """Local options execution MCP v1
+Use save_plan to persist executable settings directly; then start. No separate confirmation is required for save_plan.
 Research uses Studio MCP. Import its owned selections with local_options_cloud_selections/import_selection,
 then review_import and accept_import to obtain independent Local drafts. Follow every list cursor.
 Use import_reference for frozen Studio/Local comparisons and import_history for exact reviewed contracts.
@@ -64,11 +65,12 @@ def _body_models():
     from .algorithm_selection import RecommendAlgorithm
     from .funnel_review import SummarizeFunnel
     from .execution_issues import RecordIssueRetest
-    return dict(record_issue_retest=RecordIssueRetest,summarize_funnel=SummarizeFunnel,recommend_algorithm=RecommendAlgorithm,save_funnel_scope=SaveFunnelScope, submit_funnel_analysis=SubmitFunnelAnalysis,
+    from .controls import RevisePricesRound
+    return dict(revise_prices=RevisePricesRound,record_issue_retest=RecordIssueRetest,summarize_funnel=SummarizeFunnel,recommend_algorithm=RecommendAlgorithm,save_funnel_scope=SaveFunnelScope, submit_funnel_analysis=SubmitFunnelAnalysis,
         update_limits=SaveAccountLimits, reconcile_account=ReconcileAccount, activate_account=ActivateAccount, sync_journal=ReconcileAccount, review_import=api.ReviewImport,
         receive_import=api.ReceiveImport, accept_import=api.AcceptImport, archive_basket=api.ArchiveBasket,
         install_template=api.InstallTemplate, apply_template=api.ApplyInstalledTemplate,
-        save_preferences=api.PlanPreferences,
+        save_preferences=api.PlanPreferences, save_plan=api.PlanPreferences,
         save_draft=api.SaveDraft, estimate=WorkspaceEstimate, propose=api.CreateProposal,
         model_propose=CreateServerResearchProposal, adopt_proposal=api.AdoptProposal,
         review_plan=api.ReviewPlan, broker_preview=api.ReviewPlan, prepare_plan=api.PreparePlan, confirm_plan=api.ConfirmPlan, start=api.StartBasket,
