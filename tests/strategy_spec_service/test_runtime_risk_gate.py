@@ -5582,7 +5582,7 @@ async def test_synchronize_running_risk_spec_runtime_replays_running_deployments
     service._register_risk_spec_runtime = _register_risk_spec_runtime  # type: ignore[method-assign]
 
     assert await service.synchronize_running_risk_spec_runtime() is True
-    assert calls == ["project", "bundle", "risk:41:False"]
+    assert calls == ["bundle", "risk:41:False"]
 
 
 @pytest.mark.asyncio
