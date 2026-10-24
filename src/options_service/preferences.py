@@ -55,11 +55,11 @@ def single_contract_tick(capabilities, contract, target):
     return next(iter(ticks))
 
 
-async def save_preferences(service, basket_id, request, subject, command_id):
+async def save_preferences(service, basket_id, request, subject, command_id, *, publish=False):
     body = request.model_dump(mode="json")
     async with service.repository.sessions() as session:
         await service.repository.basket(session, basket_id, subject)
-        previous = await service.repository.previous(session, basket_id, subject, command_id, "PREFERENCES", body)
+        previous = await service.repository.previous(session, basket_id, subject, command_id, "SAVE_PLAN" if publish else "PREFERENCES", body)
         if previous is not None:
             return previous
     current = await service.repository.read(basket_id, subject)
@@ -164,4 +164,4 @@ async def save_preferences(service, basket_id, request, subject, command_id):
     selected=execution_algorithm(spec)
     candidate_id=request.exit_profile or (retained_model.kind if retained_model is not None else selected['profile'] or selected['label'])
     metadata=await choice_metadata(service.repository,basket_id,subject,request.expected_version,candidate_id,request.algorithm_recommendation_id,selected_spec=spec,manual_reason=request.algorithm_selection_reason)
-    return await service.proposals.save_draft(draft, subject, command_id, receipt_kind="PREFERENCES", receipt_request=body, refresh_context=refresh_context,selection_metadata=metadata)
+    return await service.proposals.save_draft(draft, subject, command_id, receipt_kind="SAVE_PLAN" if publish else "PREFERENCES", receipt_request=body, refresh_context=refresh_context,selection_metadata=metadata, **({"publish":True} if publish else {}))

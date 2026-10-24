@@ -1,3 +1,4 @@
+import {savedPlanInputs} from './workspace-model';
 import {paintConstraintSummary,signedReference} from './workspace-constraints';
 import {optionLabel} from './contract-labels';
 import {workspaceSpec} from './workspace-model';
@@ -40,7 +41,7 @@ export function editorValues(panel:Element,item:Row,output:Row){
  const get=(name:string)=>(panel.querySelector(`[name="${name}"]`) as HTMLInputElement|HTMLSelectElement)?.value??'';
  const checked=(name:string)=>(panel.querySelector(`[name="${name}"]`) as HTMLInputElement)?.checked??false;
  const clock=panel.querySelector<HTMLElement>('#opinion-clock'),opinion=panel.querySelector<HTMLInputElement>('#enable-opinion')?.checked??false;
- const algorithm=(panel.querySelector('#pricing-method') as HTMLSelectElement)?.value??row(row(item.draft).spec).valuation_scenario?.algorithm??'quote';
+ const algorithm=(panel.querySelector('#pricing-method') as HTMLSelectElement)?.value??row(row(savedPlanInputs(item)).spec).valuation_scenario?.algorithm??'quote';
  const scenario={algorithm,opinion_enabled:opinion,path:get('scenario.path')||'none',entry_spot:get('scenario.entry_spot')||'0',stop_spot:get('scenario.stop_spot')||'0',target_spot:get('scenario.target_spot')||'0',iv_shift_points:get('scenario.iv_shift_points')||'0',target_profit_cash:get('scenario.target_profit_cash')||'0',target_at:opinion?clock?.dataset.targetAt||null:null,entry_at:opinion?clock?.dataset.entryAt||null:null};
  const schedule:any={timezone:'America/New_York',valid_from:get('schedule.valid_from'),valid_to:get('schedule.valid_to'),entry_start:get('schedule.entry_start'),entry_end:get('schedule.entry_end'),monitor_minutes:Number((panel.querySelector('#monitor-minutes') as HTMLInputElement)?.value)||60};
  for(const key of ['day_stop_minutes','close_buffer_minutes','overnight_review_minutes'])schedule[key]=Number(get('schedule.'+key));
@@ -65,8 +66,8 @@ export function editorValues(panel:Element,item:Row,output:Row){
  }
  if(!mode.startsWith('trail'))output.exit_policy.take_profit_value=output.exit_policy.take_profit_value||null;
  const state=panel.querySelector<HTMLElement>('#workspace-estimate-status');
- output.workspace_estimate_id=state?.dataset.estimateId||row(item.draft).workspace_estimate_id||null;
- output.workspace_estimate_hash=state?.dataset.estimateHash||row(item.draft).workspace_estimate_hash||null;
+ output.workspace_estimate_id=state?.dataset.estimateId||row(savedPlanInputs(item)).workspace_estimate_id||null;
+ output.workspace_estimate_hash=state?.dataset.estimateHash||row(savedPlanInputs(item)).workspace_estimate_hash||null;
  return output;
 }
 export function profitGateControls(spec:Row,esc:(x:any)=>string){
@@ -118,7 +119,7 @@ export function bindWorkspaceEditor(panel:HTMLElement,item:Row,signal:AbortSigna
   eventOwner.dispatchEvent(new window.CustomEvent('workspace-reference-changed',{bubbles:true}));
  }
  function selected(card:HTMLElement,source:string){
-  const id=card.dataset.leg!,layer=estimate?.price_layers.find((v:Row)=>v.leg_id===id)||row(item.draft).price_layers?.find((v:Row)=>v.leg_id===id);
+  const id=card.dataset.leg!,layer=estimate?.price_layers.find((v:Row)=>v.leg_id===id)||row(savedPlanInputs(item)).price_layers?.find((v:Row)=>v.leg_id===id);
   if(source!=='MANUAL'){
    const price=source==='A'?layer?.a_price??layer?.effective_reference_price:layer?.b?.model_price;
    if(price==null){(card.querySelector('[name="price-source"]') as HTMLSelectElement).value=source;panel.querySelector<HTMLButtonElement>('#estimate-workspace')!.click();return;}
@@ -206,7 +207,7 @@ export function bindWorkspaceEditor(panel:HTMLElement,item:Row,signal:AbortSigna
    }
   }
   eventOwner.dispatchEvent(new window.CustomEvent('workspace-model-estimate',{detail:result,bubbles:true}));
-  syncNet();dirty();feedback('建议已更新 · '+nyInput(result.estimated_at)+' ET。人工覆盖已保留；保存、预检、确认后才冻结计划。'+(result.model_source?.reference_provenance?.calibrated_zero_curve===false?' 模型采用 SOFR 平坦研究曲线及当前已公布分红。':''));
+  syncNet();dirty();feedback('建议已更新 · '+nyInput(result.estimated_at)+' ET。人工覆盖已保留；保存后即可开始交易。'+(result.model_source?.reference_provenance?.calibrated_zero_curve===false?' 模型采用 SOFR 平坦研究曲线及当前已公布分红。':''));
   eventOwner.dispatchEvent(new window.CustomEvent('workspace-plan-values-updated',{bubbles:true}));
   return result;
  };

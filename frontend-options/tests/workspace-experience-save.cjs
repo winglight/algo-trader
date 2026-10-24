@@ -26,12 +26,12 @@ const output=path.join(os.tmpdir(),'ati-experience-save-'+process.pid+'.cjs');
    panel.querySelector('#exit-rule').value='trailSpot';panel.querySelector('#exit-rule').dispatchEvent(new Event('change'));input('underlying-direction').value='UP';input('underlying-stop').value='575';input('exit_policy.trailing_distance').value='0.75';input('keep-tp').checked=true;
    input('closed-breakout').checked=true;input('breakout-direction').value='AT_OR_ABOVE';input('breakout-level').value='605';input('breakout-timeframe').value='1Min';input('breakout-count').value='2';
    const before=calls.length;panel.querySelector('#preferences').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));await settle();
-   assert.deepEqual(errors,[]);const request=calls.slice(before).find(call=>call.path.endsWith('/preferences'));assert.ok(request,'Save sends the existing preferences command');assert.equal(refreshes,1);
+   assert.deepEqual(errors,[]);const request=calls.slice(before).find(call=>call.path.endsWith('/plans/save'));assert.ok(request,'Save sends the existing preferences command');assert.equal(refreshes,1);
    assert.equal(request.body.groups,2);assert.equal(request.body.risk_policy.max_loss_cash,'750');assert.equal(request.body.entry_policy.schedule.valid_to,'2026-10-26');assert.equal(request.body.entry_policy.schedule.monitor_minutes,90);assert.equal(request.body.exit_policy.rule.mode,'trailSpot');assert.equal(request.body.exit_policy.rule.underlying_stop,'575');assert.equal(request.body.exit_policy.trailing_distance,'0.75');assert.equal(request.body.price_inputs[0].selected_source,'MANUAL');assert.equal(request.body.price_inputs[0].manual_price,'4.10');assert.equal(request.body.price_inputs[0].override_reason,'人工核对单腿报价');assert.equal(request.body.entry_policy.closed_bar_trigger.confirmation_bars,2);
    controller.abort();localStorage.clear();return request.body;
  }
  for(const mode of ['draft','confirmed','active-next']){
-   const model=mode==='draft'?item:{...item,status:mode==='confirmed'?'READY':'RUNNING',plan:{plan_id:'plan',version:1,spec},draft:mode==='confirmed'?null:{...item.draft,spec:{...spec,plan_version:2}}};
+   const model=mode==='draft'?item:{...item,status:mode==='confirmed'?'READY':'RUNNING',plan:{plan_id:'plan',version:1,spec},plan_reference_snapshot:mode==='confirmed'?{saved_preferences:{...item.draft,workspace_estimate_id:'retained-estimate',workspace_estimate_hash:'a'.repeat(64)}}:undefined,draft:mode==='confirmed'?null:{...item.draft,spec:{...spec,plan_version:2}}};
    const legacy=await save(model,false),modern=await save(model,true);
    // These formerly empty required inputs now have explicit editable defaults.
    const expected={...legacy,adverse_buffer:legacy.adverse_buffer||'0',total_fee_bound_cash:legacy.total_fee_bound_cash||'0'};

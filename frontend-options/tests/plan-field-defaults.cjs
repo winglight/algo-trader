@@ -23,8 +23,8 @@ const output = path.join(os.tmpdir(), 'ati-plan-field-defaults-' + process.pid +
   assert.equal(get('exit_policy.due_at').value, '2099-12-01T15:45');
   assert.match(get('total_fee_bound_cash').dataset.planDefaultSource, /待核对/);
   assert.equal(get('total_fee_bound_cash').dataset.planDefaultEstimate, 'true');
-  assert.equal(get('risk_policy.max_abs_net_delta_shares').value, '');
-  assert.ok(result.missing.some(field => field.name === 'risk_policy.max_abs_gamma_shares_per_dollar'));
+  assert.equal(get('risk_policy.max_abs_net_delta_shares').value, '900');
+  assert.equal(get('risk_policy.max_abs_gamma_shares_per_dollar').value,'900');assert.equal(get('risk_policy.max_abs_vega_cash_per_vol_point').value,'370.370367');assert.match(get('risk_policy.max_abs_gamma_shares_per_dollar').dataset.planDefaultSource,/不是实时/);
   assert.ok(result.missing.some(field => field.name === 'leg-stop' && field.label.includes('SPY')));
   assert.equal(JSON.stringify(source), copy, 'Defaults never mutate source facts or adopt a plan');
   assert.equal(applyPlanFieldDefaults(panel, source).applied.length, 0, 'Repeated application preserves user and applied values');
@@ -40,8 +40,8 @@ const output = path.join(os.tmpdir(), 'ati-plan-field-defaults-' + process.pid +
   reset(); get('schedule.valid_to').value = '2000-01-01';
   applyPlanFieldDefaults(panel, {origin: {selection: {legs, parameters: {max_expiry_loss_usd_per_group: '250'}}}, account: {cash_available: '99999', option_buying_power: '100000'}});
   assert.equal(get('risk_policy.max_loss_cash').value, '250');
-  assert.equal(get('risk_policy.max_bp_claim').value, '', 'Expiry loss is not the buying-power budget');
-  assert.equal(get('risk_policy.assignment_cash_bound').value, '', 'Account equity never becomes an assignment limit');
+  assert.equal(get('risk_policy.max_bp_claim').value, '10000', 'Use a declared policy suggestion rather than missing mandatory input');
+  assert.equal(get('risk_policy.assignment_cash_bound').value, '10000', 'Default is an editable tolerance, not account equity');
   assert.equal(get('exit_policy.due_at').value, '', 'Do not create a past deadline');
   reset(); get('schedule.valid_to').value = '2099-12-25';
   applyPlanFieldDefaults(panel, {origin: {selection: {legs}}});

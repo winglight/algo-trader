@@ -670,6 +670,15 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         from .workspace_estimates import WorkspaceEstimate, estimate_workspace
         return await estimate_workspace(service,basket_id,await body(request,WorkspaceEstimate),user.username,key)
 
+    @app.get("/options-api/v1/baskets/{basket_id}/plans/defaults")
+    async def recommended_plan_defaults(basket_id: str, user=Depends(get_current_user)):
+        from .plan_defaults import plan_defaults
+        return await plan_defaults(service,basket_id,user.username)
+
+    @app.post("/options-api/v1/baskets/{basket_id}/plans/save")
+    async def save_plan(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        return await save_preferences(service,basket_id,await body(request,PlanPreferences),user.username,key,publish=True)
+
     @app.post("/options-api/v1/baskets/{basket_id}/preferences")
     async def preferences(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
         return await save_preferences(service, basket_id, await body(request, PlanPreferences), user.username, key)

@@ -25,9 +25,10 @@ async def load_workspace(service, basket_id, subject, plan_id, spec=None):
     same_plan = observed_spec == spec
     same_account = all(getattr(observed_spec.execution_target, key) == getattr(spec.execution_target, key)
         for key in ("broker", "environment", "account_id", "profile_id"))
+    active_revision = not same_plan and current['state'] not in {'CLOSED','CANCELED','BLOCKED'} and observed_spec.execution_target==spec.execution_target and observed_spec.legs==spec.legs
     historical = not same_plan and current["state"] == "CLOSED" and same_account
     completed = current["state"] == "CLOSED"
-    require(same_plan or historical,
+    require(same_plan or historical or active_revision,
             "WORKSPACE_ROUND_PLAN_CHANGED", "The latest round belongs to another plan; inspect that round before continuing.")
     if historical and observed_spec.execution_target != spec.execution_target:
         # The closed round's native terminal receipt survives reconnection.
@@ -75,7 +76,7 @@ async def load_workspace(service, basket_id, subject, plan_id, spec=None):
     latest = await service.repository.workspace_round(basket_id, subject, plan_id)
     require(latest is not None and latest["round_id"] == current["round_id"] and latest["resource_version"] == current["resource_version"],
             "WORKSPACE_ROUND_CHANGED", "Workspace round changed during observation; refresh.")
-    if not same_plan:
+    if not same_plan and not active_revision:
         previous = workspace_view(source, (), now=datetime.now(timezone.utc), feed="provider_native")
         require(previous["stage"] == "archive", "WORKSPACE_ROUND_PLAN_CHANGED",
                 "The previous plan still has unresolved round facts; inspect it before continuing.")

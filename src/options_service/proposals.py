@@ -120,7 +120,7 @@ class LocalProposalService:
             await self.repository.basket(session, saved["basket_id"], subject)
             return checked(saved["payload"], saved["payload_hash"])
 
-    async def save_draft(self, request, subject, command_id, *, receipt_kind="DRAFT", receipt_request=None, refresh_context=None,selection_metadata=None):
+    async def save_draft(self, request, subject, command_id, *, receipt_kind="DRAFT", receipt_request=None, refresh_context=None,selection_metadata=None,publish=False):
         await self.service.check_plan_source(request.spec, subject,model_policy=request.model_policy,source_context=refresh_context)
         await self.service.guard.guard(request.spec.execution_target)
         body, basket_id = request.model_dump(mode="json"), request.spec.basket_id
@@ -143,7 +143,11 @@ class LocalProposalService:
             from .workspace_estimates import validate_draft_estimate
             layers = await validate_draft_estimate(self.repository, session, basket_id, request)
             if layers is not None: result['price_layers'] = layers
-            await self._draft(session, basket_id, result)
+            if publish:
+                from .saved_plans import publish_saved_plan
+                result = await publish_saved_plan(self.repository,session,basket,result)
+            else:
+                await self._draft(session, basket_id, result)
             await self.repository.receipt(session, basket_id, subject, command_id, receipt_kind, receipt_request, result)
             return result
 

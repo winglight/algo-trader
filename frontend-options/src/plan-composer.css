@@ -76,3 +76,18 @@
 @media(max-width:600px){.workspace-modern dialog .composer-execution .form-grid{grid-template-columns:1fr}}
 
 .composer-section-heading>span{display:none}
+
+/* Compact facts: two fields per row and a single shared pricing toolbar. */
+.composer-preview [data-composer-title]:empty,.composer-preview [data-composer-rule]:empty,.composer-preview [data-composer-missing]:empty,.composer-preview>.composer-execution-note:empty{display:none}
+.composer-preview [data-composer-conditions]>dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 12px;margin:6px 0}
+.composer-preview [data-composer-conditions]>dl>div{display:flex;flex-direction:column;gap:3px;margin:0;padding:3px 0;min-width:0;align-items:flex-start}
+.composer-preview [data-composer-conditions] dd{text-align:left;line-height:1.35}
+.composer-reward-risk{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:8px 0}
+.composer-preview .composer-reward-risk dl{margin:0;font-size:11px}
+.composer-preview .composer-reward-risk dl>div{display:flex;flex-direction:column;gap:4px;margin:0;align-items:flex-start}
+.composer-preview .composer-reward-risk dt{white-space:normal;line-height:1.35;font-size:10px}
+.composer-preview .composer-reward-risk dd{margin:0;text-align:left;font-size:13px;font-weight:600}
+.composer-preview [data-composer-conditions] dt{font-size:10px;line-height:1.35;white-space:normal}
+.composer-preview [data-composer-conditions] dl,.composer-preview [data-composer-conditions] dl>div{min-height:0}
+
+.composer-preview .composer-reward-risk dl{display:block;min-width:0;gap:0}
