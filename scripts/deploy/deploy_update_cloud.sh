@@ -35,6 +35,8 @@ NARROW_RETAIN_SDK=0
 NARROW_CLOUD_REVISION=""
 NARROW_SDK_REVISION=""
 NARROW_COMPOSE_OVERRIDE=""
+OPTIONS_ONLY=0
+ENABLE_OPTIONS_PEERS=0
 
 export COMPOSE_IGNORE_ORPHANS=true
 
@@ -66,6 +68,8 @@ Options:
   --cloud-revision SHA       Exact reviewed Cloud main revision for the narrow mode.
   --sdk-revision SHA         Exact reviewed SDK main revision for the narrow mode.
   --compose-override PATH    Public JSON override with accepted IB source readonly mounts.
+  --options-only            Update/install only the independent VPS Options containers.
+  --enable-options-peers    With --options-only, initialize Options auth and restart idle public peers using their existing images.
 USAGE
 }
 
@@ -79,6 +83,8 @@ while (($# > 0)); do
     --runtime-sdk-only) RUNTIME_SDK_ONLY=1 ;;
     --studio-frontend) NARROW_STUDIO_FRONTEND=1 ;;
     --retain-sdk) NARROW_RETAIN_SDK=1 ;;
+    --options-only) OPTIONS_ONLY=1 ;;
+    --enable-options-peers) ENABLE_OPTIONS_PEERS=1 ;;
     --cloud-revision) [[ $# -gt 1 ]] || die "--cloud-revision needs a SHA"; NARROW_CLOUD_REVISION="$2"; shift ;;
     --sdk-revision) [[ $# -gt 1 ]] || die "--sdk-revision needs a SHA"; NARROW_SDK_REVISION="$2"; shift ;;
     --compose-override) [[ $# -gt 1 ]] || die "--compose-override needs a path"; NARROW_COMPOSE_OVERRIDE="$2"; shift ;;
@@ -87,6 +93,9 @@ while (($# > 0)); do
   esac
   shift
 done
+
+[[ "$ENABLE_OPTIONS_PEERS" -eq 0 || "$OPTIONS_ONLY" -eq 1 ]] || die "--enable-options-peers requires --options-only"
+[[ "$OPTIONS_ONLY" -eq 0 || ( "$PRODUCT_SITES_ONLY" -eq 0 && "$MARKET_DATA_STUDIO_ONLY" -eq 0 && "$RUNTIME_SDK_ONLY" -eq 0 ) ]] || die "--options-only cannot be combined with another deployment mode"
 
 [[ "$NARROW_STUDIO_FRONTEND" -eq 0 || "$RUNTIME_SDK_ONLY" -eq 1 ]] \
   || die "--studio-frontend requires --runtime-sdk-only"
@@ -1036,6 +1045,13 @@ assert not any(q.get("activeJobs") or q.get("activeJobId") or q.get("queued") fo
 }
 
 main() {
+  if [[ "$OPTIONS_ONLY" -eq 1 ]]; then
+    update_repo root "$ROOT_DIR" main >/dev/null
+    refresh_deploy_entrypoint
+    source "$ROOT_DIR/scripts/deploy/deploy_options_vps.sh"
+    deploy_options_vps
+    return
+  fi
   if [[ "$RUNTIME_SDK_ONLY" -eq 1 ]]; then
     deploy_runtime_sdk_only
     return
@@ -1125,6 +1141,12 @@ main() {
     deploy_product_sites
   else
     log "No product website change; the three product sites were not redeployed."
+  fi
+  # Keep Options in the regular update flow even when Cloud has no changes.
+  # The separate project fingerprints its own committed build inputs and SDK.
+  if [[ -f "${OPTIONS_RUNTIME_DIR:-$HOME/ati-options-runtime}/options.env" ]]; then
+    source "$ROOT_DIR/scripts/deploy/deploy_options_vps.sh"
+    deploy_options_vps
   fi
   if [[ "$FORCE_DEPLOY" -eq 1 || "$changed" -eq 1 ]]; then
     prune_docker_system

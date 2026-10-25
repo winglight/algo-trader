@@ -12,6 +12,38 @@ Each release contains only the architecture of the machine that builds it.
 
 # VPS Cloud and website updates
 
+The independently installed VPS Options frontend/backend also follow the regular
+`~/deploy_update.sh` command. Their separate `ati-options-runtime` Compose project
+joins the existing public network; the public frontend already proxies
+`/options/` and `/options-api/`. No public trading image is replaced by this mode.
+Committed Options sources, Shared SDK, shared browser-session sources, build
+files, schema, configuration and the existing public backend image form the
+deployment fingerprint. Unchanged inputs do not rebuild or restart Options.
+
+```bash
+~/deploy_update.sh --options-only --dry-run
+~/deploy_update.sh --options-only --enable-options-peers # first installation, idle only
+~/deploy_update.sh --options-only                       # later Options-only updates
+~/deploy_update.sh                                      # regular Cloud + installed Options updates
+```
+
+The explicit first-install flag creates a single deployment-local Options
+credential map only if none exists, backs up the original public configuration,
+enables Guardian/dispatch, and recreates Broker Runner, Account, Market Data,
+Orders and Risk sequentially using their exact existing image IDs. It refuses
+active runs/orders/positions or public image drift. Later updates never restart
+public peers. No account is selected, no basket or trade is created, and no
+broker credentials or strategy configuration is changed. Configuration/backups
+live in `~/ati-options-runtime` (0700; env/backups 0600). Schema migration uses
+only canonical Options blocks with a bounded metadata-lock wait. A failed build,
+schema or health check never records a successful fingerprint. Readiness and
+public container/image preservation are verified after deployment.
+
+Overrides: `OPTIONS_PUBLIC_RUNTIME_DIR` (default `~/ati-local-runtime`),
+`OPTIONS_RUNTIME_DIR` (default `~/ati-options-runtime`) and
+`OPTIONS_PUBLIC_NETWORK` (default `stack`). The narrow mode retains the existing
+SDK checkout to avoid changing code mounted into unrelated Cloud services.
+
 Dependency builds select the build host's architecture, including the shared
 backend base, Strategy Studio's Python/Chromium base and both frontend dependency
 bases. The update entrypoint passes that single platform explicitly so an
