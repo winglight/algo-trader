@@ -20,7 +20,7 @@ deploy_options_vps() {
   if [[ "$DRY_RUN" -eq 1 ]]; then
     log "Options: prepare independent env, fingerprint source/SDK/auth/base, build changed images, apply Options schema and verify routing."
     log "Options peer initialization requested: ${ENABLE_OPTIONS_PEERS:-0}; existing public image versions are retained."
-    run "${compose[@]}" build options-service frontend-options
+    run env BUILDX_BUILDER=default "${compose[@]}" build options-service frontend-options
     run "${compose[@]}" up -d --no-deps --no-build --pull never --wait --wait-timeout 120 options-service frontend-options
     return
   fi
@@ -38,8 +38,9 @@ deploy_options_vps() {
   if [[ "$before" != "$after" || "$FORCE_DEPLOY" -eq 1 ]]; then
     run docker image tag "$base_id" "$OPTIONS_BASE_IMAGE"
     # Sequential builds bound peak memory on the shared VPS.
-    run "${compose[@]}" build options-service
-    run "${compose[@]}" build frontend-options
+    # A docker-container builder cannot resolve daemon-local public base tags.
+    run env BUILDX_BUILDER=default "${compose[@]}" build options-service
+    run env BUILDX_BUILDER=default "${compose[@]}" build frontend-options
     run "${compose[@]}" run --rm --no-deps --no-build --pull never --entrypoint python3 options-service /deploy/options_vps.py schema
   fi
   if [[ "${ENABLE_OPTIONS_PEERS:-0}" -eq 1 ]]; then
