@@ -908,6 +908,7 @@ async def unbind_license(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     manager = get_license_manager(request)
+    manager.unbind_cloud_environment()
     manager.revoke()
     await _persist_cloud_credit_estimates(
         request,
