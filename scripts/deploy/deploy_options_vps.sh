@@ -45,6 +45,18 @@ deploy_options_vps() {
   fi
   if [[ "${ENABLE_OPTIONS_PEERS:-0}" -eq 1 ]]; then
     local peer name image_id wanted port
+    # config --images includes dependency images; select the service explicitly.
+    # Check every peer before starting any lifecycle operation.
+    for peer in broker-runner-service account-service market-data-service orders-service risk-service; do
+      case "$peer" in
+        broker-runner-service) name=broker-runner ;;
+        market-data-service) name=market-data ;;
+        *) name="${peer%-service}" ;;
+      esac
+      image_id="$(docker inspect --format '{{.Image}}' "algo-trader-$name")"
+      wanted="$(docker compose --project-directory "$public_dir" -f "$public_dir/docker-compose.yml" config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"][sys.argv[1]]["image"])' "$peer")"
+      [[ "$(docker image inspect --format '{{.Id}}' "$wanted")" == "$image_id" ]] || die "Public image drift for $peer; refusing replacement"
+    done
     for peer in broker-runner-service account-service market-data-service orders-service risk-service; do
       case "$peer" in
         broker-runner-service) name=broker-runner; port=8115 ;;
@@ -53,10 +65,6 @@ deploy_options_vps() {
         orders-service) name=orders; port=8101 ;;
         risk-service) name=risk; port=8103 ;;
       esac
-      # Fail before recreating if the public installer would select another image.
-      image_id="$(docker inspect --format '{{.Image}}' "algo-trader-$name")"
-      wanted="$(docker compose --project-directory "$public_dir" -f "$public_dir/docker-compose.yml" config --images "$peer")"
-      [[ "$(docker image inspect --format '{{.Id}}' "$wanted")" == "$image_id" ]] || die "Public image drift for $peer; refusing replacement"
       run docker compose --project-directory "$public_dir" -f "$public_dir/docker-compose.yml" up -d --no-deps --no-build --pull never --force-recreate "$peer"
       verify_narrow_backend "algo-trader-$name" "$port"
     done

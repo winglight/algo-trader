@@ -96,6 +96,7 @@ def test_options_only_lifecycle_targets_remain_isolated():
     assert 'image drift' in source
     assert 'env BUILDX_BUILDER=default' in source
     assert 'run --rm --no-deps --no-build' not in source
+    assert 'config --images "$peer"' not in source
     main = Path('scripts/deploy/deploy_update_cloud.sh').read_text()
     normal = main[main.index('main() {'):]
     assert normal.count('deploy_options_vps\n') == 2
