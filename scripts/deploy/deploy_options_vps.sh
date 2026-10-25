@@ -1,6 +1,20 @@
 #!/usr/bin/env bash
 # Sourced by deploy_update_cloud.sh; all lifecycle operations target Options only.
 
+options_public_peer_compose() {
+  local container="$1" public_dir="$2" files project file
+  local -a config_files=()
+  files="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$container")"
+  project="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$container")"
+  [[ "$project" == ati-local-runtime && -n "$files" ]] || die "Unexpected public Compose identity: $container"
+  IFS=, read -r -a config_files <<<"$files"
+  OPTIONS_PEER_COMPOSE=(docker compose --project-directory "$public_dir" -p "$project")
+  for file in "${config_files[@]}"; do
+    [[ "$file" == /* && -f "$file" ]] || die "Public Compose input unavailable: $file"
+    OPTIONS_PEER_COMPOSE+=(-f "$file")
+  done
+}
+
 deploy_options_vps() {
   export OPTIONS_RUNTIME_DIR="${OPTIONS_RUNTIME_DIR:-$HOME/ati-options-runtime}"
   export OPTIONS_PUBLIC_NETWORK="${OPTIONS_PUBLIC_NETWORK:-stack}"
@@ -54,9 +68,11 @@ deploy_options_vps() {
         *) name="${peer%-service}" ;;
       esac
       image_id="$(docker inspect --format '{{.Image}}' "algo-trader-$name")"
-      wanted="$(docker compose --project-directory "$public_dir" -f "$public_dir/docker-compose.yml" config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"][sys.argv[1]]["image"])' "$peer")"
+      options_public_peer_compose "algo-trader-$name" "$public_dir"
+      wanted="$("${OPTIONS_PEER_COMPOSE[@]}" config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"][sys.argv[1]]["image"])' "$peer")"
       [[ "$(docker image inspect --format '{{.Id}}' "$wanted")" == "$image_id" ]] || die "Public image drift for $peer; refusing replacement"
     done
+    "${maintenance[@]}" idle
     for peer in broker-runner-service account-service market-data-service orders-service risk-service; do
       case "$peer" in
         broker-runner-service) name=broker-runner; port=8115 ;;
@@ -65,7 +81,8 @@ deploy_options_vps() {
         orders-service) name=orders; port=8101 ;;
         risk-service) name=risk; port=8103 ;;
       esac
-      run docker compose --project-directory "$public_dir" -f "$public_dir/docker-compose.yml" up -d --no-deps --no-build --pull never --force-recreate "$peer"
+      options_public_peer_compose "algo-trader-$name" "$public_dir"
+      run "${OPTIONS_PEER_COMPOSE[@]}" up -d --no-deps --no-build --pull never --force-recreate "$peer"
       verify_narrow_backend "algo-trader-$name" "$port"
     done
   fi
