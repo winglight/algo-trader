@@ -67,7 +67,7 @@ class ScreenersRepository(ReportScanArchiveRepositoryMixin, BaseRepository):
             SELECT MIN(source_at) AS earliest FROM (
                 SELECT MIN(COALESCE(run.finished_at, run.started_at, run.created_at)) AS source_at
                 FROM screeners_runs run
-                WHERE EXISTS (SELECT 1 FROM screeners_run_stages stage WHERE stage.run_id=run.run_id)
+                WHERE EXISTS (SELECT 1 FROM screeners_run_stages stage WHERE stage.run_id=run.run_id AND stage.stage_key<>'RESULTS')
                 UNION ALL SELECT MIN(last_seen_at) FROM screeners_candidates
                 UNION ALL SELECT MIN(fetched_at) FROM screeners_symbol_display_cache
             ) AS retained
@@ -227,7 +227,7 @@ class ScreenersRepository(ReportScanArchiveRepositoryMixin, BaseRepository):
             FROM screeners_stage_symbol_results symbol_result
             INNER JOIN screeners_run_stages stage ON stage.id = symbol_result.stage_id
             INNER JOIN screeners_runs run ON run.run_id = stage.run_id
-            WHERE COALESCE(run.finished_at, run.started_at, run.created_at) < ?
+            WHERE stage.stage_key<>'RESULTS' AND COALESCE(run.finished_at, run.started_at, run.created_at) < ?
             """,
             (cutoff_sql,),
         )
@@ -236,7 +236,7 @@ class ScreenersRepository(ReportScanArchiveRepositoryMixin, BaseRepository):
             SELECT COUNT(*) AS total
             FROM screeners_run_stages stage
             INNER JOIN screeners_runs run ON run.run_id = stage.run_id
-            WHERE COALESCE(run.finished_at, run.started_at, run.created_at) < ?
+            WHERE stage.stage_key<>'RESULTS' AND COALESCE(run.finished_at, run.started_at, run.created_at) < ?
             """,
             (cutoff_sql,),
         )
@@ -280,7 +280,7 @@ class ScreenersRepository(ReportScanArchiveRepositoryMixin, BaseRepository):
             FROM screeners_stage_symbol_results symbol_result
             INNER JOIN screeners_run_stages stage ON stage.id = symbol_result.stage_id
             INNER JOIN screeners_runs run ON run.run_id = stage.run_id
-            WHERE COALESCE(run.finished_at, run.started_at, run.created_at) < ?
+            WHERE stage.stage_key<>'RESULTS' AND COALESCE(run.finished_at, run.started_at, run.created_at) < ?
             """,
             (cutoff_sql,),
         )
@@ -289,7 +289,7 @@ class ScreenersRepository(ReportScanArchiveRepositoryMixin, BaseRepository):
             DELETE stage
             FROM screeners_run_stages stage
             INNER JOIN screeners_runs run ON run.run_id = stage.run_id
-            WHERE COALESCE(run.finished_at, run.started_at, run.created_at) < ?
+            WHERE stage.stage_key<>'RESULTS' AND COALESCE(run.finished_at, run.started_at, run.created_at) < ?
             """,
             (cutoff_sql,),
         )

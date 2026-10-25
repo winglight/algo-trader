@@ -26,6 +26,89 @@ class ReportScanArchiveRepositoryMixin:
     An entire revision, including every row, is one atomic JSON insert.
     """
 
+    async def report_candidate_days(self, screener_id, *, definition_hash, after=None, limit=200):
+        rows = await self.fetch_all("""
+            SELECT DISTINCT run.session_date FROM screeners_runs run
+            JOIN screeners_definitions definition ON definition.id=run.definition_id
+            JOIN screeners_definition_revisions revision ON revision.id=run.revision_id
+            JOIN screeners_run_stages stage ON stage.run_id=run.run_id AND stage.stage_key='RESULTS'
+            JOIN screeners_stage_symbol_results result ON result.stage_id=stage.id
+            WHERE definition.screener_id=? AND revision.definition_hash=? AND run.mode='SESSION'
+                AND run.session_date>? ORDER BY run.session_date LIMIT ?
+        """, (screener_id, definition_hash, after or date(1970, 1, 1), limit+1))
+        days = [str(row["session_date"]) for row in rows[:limit]]
+        return {"screenerId": screener_id, "definitionHash": definition_hash,
+                "sessionDates": days, "nextCursor": days[-1] if len(rows)>limit else None}
+
+    async def report_candidate_history(self, screener_id, *, definition_hash, session_date):
+        from datetime import timezone
+        from ati_shared_sdk.common.screener_report_replay import CANDIDATE_ARCHIVE_VERSION, payload_hash, parse_timestamp
+        # These are append-only records, not runtime_candidates' latest projection.
+        # Keep every status revision so no later enrichment leaks into earlier checks.
+        rows = await self.fetch_all("""
+            SELECT result.id,result.symbol_key,result.status,result.input_json,result.output_json,result.created_at
+            FROM screeners_stage_symbol_results result
+            JOIN screeners_run_stages stage ON stage.id=result.stage_id AND stage.stage_key='RESULTS'
+            JOIN screeners_runs run ON run.run_id=stage.run_id
+            JOIN screeners_definitions definition ON definition.id=run.definition_id
+            JOIN screeners_definition_revisions revision ON revision.id=run.revision_id
+            WHERE definition.screener_id=? AND revision.definition_hash=? AND run.mode='SESSION'
+                AND run.session_date=? ORDER BY result.created_at,result.id
+        """, (screener_id, definition_hash, session_date))
+        if not rows:
+            raise ValueError("screener_report_scan_plan_missing")
+        events = []
+        for row in rows:
+            inp, out = _document(row["input_json"]), _document(row["output_json"])
+            if not inp.get("cycleId") or not inp.get("cycleAt"):
+                continue
+            stamp = row["created_at"]
+            if isinstance(stamp, str):
+                from datetime import datetime
+                stamp = datetime.fromisoformat(stamp)
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            event = {"eventId": int(row["id"]), "cycleId": inp["cycleId"], "cycleAt": inp["cycleAt"],
+                "recordedAt": stamp.astimezone(timezone.utc).isoformat(),
+                "availableAt": max(stamp.astimezone(timezone.utc), parse_timestamp(inp["cycleAt"])).isoformat(), "instrumentId": row["symbol_key"],
+                "symbol": out.get("symbol") or row["symbol_key"], "rank": int(inp["rank"]),
+                "summaryVisible": inp.get("summaryVisible", True), "status": row["status"],
+                "fields": out.get("fields") or {}, "contract": out.get("contract") or {}}
+            event["contentHash"] = payload_hash(event)
+            events.append(event)
+        specs = []
+        # Whole-scan archives supply instrument metadata only. Their completeness
+        # must not veto the independently persisted primary candidate history.
+        archived = await self.fetch_all("""
+            SELECT scan.scan_json FROM screeners_report_scan_days day
+            JOIN screeners_report_scan_revisions scan USING(day_key)
+            WHERE day.screener_id=? AND day.definition_hash=? AND day.session_date=?
+            ORDER BY scan.available_at
+        """, (screener_id, definition_hash, session_date))
+        seen = set()
+        for record in archived:
+            scan = _document(record["scan_json"])
+            if scan["status"] == "COMPLETE_EMPTY" and not scan["rows"]:
+                # Empty scans replace the list too, even though the old UI trace
+                # had no per-symbol result to write for them.
+                empty = {"eventId": -int(scan["contentHash"][:14], 16), "cycleId": "empty:"+scan["contentHash"],
+                    "cycleAt": scan["sourceObservedAt"], "availableAt": scan["availableAt"],
+                    "instrumentId": "empty-scan", "symbol": "", "rank": 1, "summaryVisible": False,
+                    "status": "COMPLETE_EMPTY", "fields": {}, "contract": {}}
+                empty["contentHash"] = payload_hash(empty)
+                events.append(empty)
+            for row in scan["rows"]:
+                spec = row["fields"].get("reportInstrumentSpec")
+                if spec:
+                    key = payload_hash(spec)
+                    if key not in seen:
+                        specs.append({"instrumentId": row["instrumentId"], "availableAt": scan["availableAt"], "spec": spec})
+                        seen.add(key)
+        return {"archiveVersion": CANDIDATE_ARCHIVE_VERSION, "screenerId": screener_id,
+                "definitionHash": definition_hash, "sessionDate": session_date.isoformat(),
+                "planHash": payload_hash([CANDIDATE_ARCHIVE_VERSION, screener_id, definition_hash, str(session_date)]),
+                "events": events, "instrumentSpecs": specs}
+
     async def report_scan_days(self, screener_id: str, *, definition_hash: str,
                                after: date | None = None, limit: int = 200) -> dict[str, Any]:
         """Discover frozen evidence, including incomplete days, without inventing scans."""

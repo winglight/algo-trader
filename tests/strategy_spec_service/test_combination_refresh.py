@@ -206,7 +206,7 @@ async def test_completed_and_pending_days_skip_history_preparation_until_known_e
     svc, row, _ = await service()
     for state in ('COMPLETE', 'RUNNING', 'WAITING_DATA', 'QUEUED'):
         svc.jobs.current_inputs.return_value = {DAY.isoformat(): {'state': state,
-                                            'input_json': json.dumps({'engineDigest': 'engine'})}}
+                                            'input_json': json.dumps({'engineDigest': 'engine', 'selectionPolicy': 'screener-observed-candidates.v2'})}}
         await svc.schedule_once()
     svc.screeners.request.assert_not_called()
     svc.jobs.enqueue.assert_not_called()

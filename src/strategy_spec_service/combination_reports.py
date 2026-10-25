@@ -196,12 +196,19 @@ class CombinationReports:
                 raise KeyError("Combination not found")
             row = dict(row)
             days = [dict(day) for day in (await session.execute("""
-                SELECT d.*,r.gross_pnl,r.fees,r.price_view,h.desired_job_id AS job_id FROM report_combination_days d
+                SELECT d.*,r.gross_pnl,r.fees,r.price_view,h.desired_job_id AS job_id,
+                    JSON_EXTRACT(result_job.input_json,'$.scanCoverage') AS scan_coverage_json,
+                    JSON_LENGTH(JSON_EXTRACT(result_job.input_json,'$.selection')) AS selection_count
+                FROM report_combination_days d
                 LEFT JOIN report_combination_job_heads h ON h.combo_id=d.combo_id AND h.session_date=d.session_date
                 LEFT JOIN report_combination_day_results r ON r.combo_id=d.combo_id
                     AND r.session_date=d.session_date AND r.revision=d.active_revision
+                LEFT JOIN report_combination_jobs result_job ON result_job.job_id=r.job_id
                 WHERE d.combo_id=? ORDER BY d.session_date
             """, (identity,))).mappings().all()]
+        for day in days:
+            coverage = day.get("scan_coverage_json")
+            day["scan_coverage"] = json.loads(coverage) if isinstance(coverage, str) else coverage
         valid = [
             d
             for d in days
@@ -228,7 +235,7 @@ class CombinationReports:
             "dataState": "NEW"
             if not days
             else "COMPLETE"
-            if len(valid) == len(days)
+            if len(valid) == len(days) and all(not d.get("scan_coverage") or d["scan_coverage"]["complete"] for d in days)
             else "PARTIAL"
             if valid and len(valid) == len(eligible)
             else "NO_REPLAYABLE_DATA"
@@ -254,7 +261,9 @@ class CombinationReports:
             "snapshot": json.loads(row["snapshot_json"]),
             "days": [
                 {"date": str(d["session_date"]), "state": d["state"], "reason": d["reason"],
-                 "jobId": d.get("job_id")}
+                 "jobId": d.get("job_id"), "selectedCount": d.get("selection_count"),
+                 "tradeCount": d.get("trade_count"), "netRealizedPnl": str(d["net_pnl"]) if d.get("net_pnl") is not None else None,
+                 "scanCoverage": d.get("scan_coverage")}
                 for d in days
             ],
         }

@@ -332,7 +332,7 @@ class CombinationJobRepository(BaseRepository):
                 """, (combo_id, day))).mappings().first()
                 if existing:
                     old = json.loads(existing["input_json"])
-                    keys = ("engineDigest", "scanPlanHash", "consumedScanHashes")
+                    keys = ("engineDigest", "scanPlanHash", "consumedScanHashes", "selectionPolicy")
                     if (existing["state"] not in {"FAILED", "CANCELLED", "WAITING_DATA", "SUPERSEDED"}
                             and all(old.get(k) == manifest.get(k) for k in keys)):
                         jobs.append(self._public_job(existing))
