@@ -41,7 +41,7 @@ deploy_options_vps() {
     # A docker-container builder cannot resolve daemon-local public base tags.
     run env BUILDX_BUILDER=default "${compose[@]}" build options-service
     run env BUILDX_BUILDER=default "${compose[@]}" build frontend-options
-    run "${compose[@]}" run --rm --no-deps --no-build --pull never --entrypoint python3 options-service /deploy/options_vps.py schema
+    run "${compose[@]}" run --rm --no-deps --pull never --entrypoint python3 options-service /deploy/options_vps.py schema
   fi
   if [[ "${ENABLE_OPTIONS_PEERS:-0}" -eq 1 ]]; then
     local peer name image_id wanted port
