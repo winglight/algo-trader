@@ -23,7 +23,8 @@ from ati_shared_sdk.common.schemas import StrategyPackageBundle
 from ati_shared_sdk.common.screeners_api import ScreenersServiceUnavailable
 from ati_shared_sdk.common.screener_report_replay import (
     ARCHIVE_VERSION, DaySelection, ScanEvidenceError, ReportScanPlan,
-    scan_revision_from_payload, select_report_instances, validate_scan_plan,
+    scan_revision_from_payload, select_report_instances, select_candidate_events, CANDIDATE_ARCHIVE_VERSION, validate_scan_plan,
+    CONFIRMED_SELECTION_VERSION,
 )
 from .combination_calendar import CashEquityCalendar, CashSession
 from .combination_jobs import CombinationJobRepository, LostReportLease, ReportDayResult, input_digest
@@ -293,7 +294,7 @@ class CombinationRefreshService:
                 params["after"] = cursor
             try:
                 response = await self.screeners.request(
-                    "GET", f"/screeners/definitions/{quote(row['screener_id'], safe='')}/report-scan-days",
+                    "GET", f"/screeners/definitions/{quote(row['screener_id'], safe='')}/report-candidate-days",
                     params=params)
             except Exception as exc:
                 raise ReportInputsUnavailable("REPORT_SCREENERS_UNAVAILABLE") from exc
@@ -351,7 +352,8 @@ class CombinationRefreshService:
                     return {"schemaVersion": "report-day-input.v1", "comboId": combo_id,
                             "snapshotHash": row["snapshot_hash"], "sessionDate": day.isoformat(),
                             "calendar": session.payload(), "engineDigest": capability.engine_digest,
-                            "scanPlanHash": archive["planHash"], "consumedScanHashes": consumed}, None
+                            "scanPlanHash": archive["planHash"], "consumedScanHashes": consumed,
+                            "selectionPolicy": CONFIRMED_SELECTION_VERSION}, None
                 except (ReportInputsUnavailable, ScanEvidenceError) as exc:
                     # A service outage must not be mistaken for a missing data day.
                     if not (exc.code.startswith("SCAN_") or exc.code in {
@@ -409,7 +411,7 @@ class CombinationRefreshService:
         request_id = uuid4().hex
         try:
             response = await self.screeners.request(
-                "GET", f"/screeners/definitions/{quote(row['screener_id'], safe='')}/report-scans",
+                "GET", f"/screeners/definitions/{quote(row['screener_id'], safe='')}/report-candidates",
                 params={"sessionDate": day.isoformat(), "definitionHash": snapshot["definitionHash"]},
                 headers={"X-Request-ID": request_id},
             )
@@ -460,7 +462,7 @@ class CombinationRefreshService:
             raise ReportInputsUnavailable("REPORT_SCAN_PAYLOAD_INVALID", evidence=ArchiveRequestEvidence(
                 request_id, "payload", response.status_code,
             ))
-        if (payload.get("archiveVersion") != ARCHIVE_VERSION
+        if (payload.get("archiveVersion") not in {ARCHIVE_VERSION, CANDIDATE_ARCHIVE_VERSION}
                 or payload.get("sessionDate") != day.isoformat()
                 or payload.get("screenerId") != row["screener_id"]
                 or payload.get("definitionHash") != snapshot["definitionHash"]):
@@ -488,6 +490,14 @@ class CombinationRefreshService:
             raise ReportInputsUnavailable("REPORT_SELECTION_VERSION_UNSUPPORTED")
         if snapshot.get("ruleVersion") != "screener-combination.v1":
             raise ReportInputsUnavailable("REPORT_SELECTION_VERSION_UNSUPPORTED")
+        if archive.get("archiveVersion") == CANDIDATE_ARCHIVE_VERSION:
+            selection = select_candidate_events(events=archive["events"], session_open=session.session_open,
+                                                session_close=session.session_close)
+            cutoff = selection.selections[-1].selected_at if len(selection.selections) == 3 else session.session_close
+            consumed = sorted(event["contentHash"] for event in archive["events"]
+                              if datetime.fromisoformat(event["availableAt"]) <= cutoff)
+            consumed.extend(sorted(input_digest(spec) for spec in archive.get("instrumentSpecs", [])))
+            return selection, consumed
         frozen_plan = ReportScanPlan.from_payload(archive["plan"])
         if (frozen_plan.content_hash != archive["planHash"]
                 or frozen_plan.screener_id != row["screener_id"]
@@ -503,14 +513,33 @@ class CombinationRefreshService:
         selection = select_report_instances(scans=scans, plan=frozen_plan.schedule, screener_id=row["screener_id"],
                                             definition_hash=snapshot["definitionHash"],
                                             session_open=session.session_open, session_close=session.session_close)
-        if len(selection.selections) == 3:
-            cutoff = selection.selections[-1].selected_at
-        else:
-            cutoff = session.session_open
-            while cutoff + timedelta(minutes=20) < session.session_close:
-                cutoff += timedelta(minutes=20)
+        cutoff = selection.selections[-1].selected_at if len(selection.selections) == 3 else session.session_close
         consumed = sorted(scan.content_hash for scan in scans if scan.available_at <= cutoff)
         return selection, consumed
+
+    @staticmethod
+    def _scan_coverage(archive, session):
+        if archive.get("archiveVersion") == CANDIDATE_ARCHIVE_VERSION:
+            latest = {}
+            for event in archive["events"]:
+                if datetime.fromisoformat(event["availableAt"]) < session.session_close:
+                    latest[(event["cycleId"], event["instrumentId"])] = event
+            pending = sum(event["status"] in {"PENDING_FIELDS", "PENDING", "PARTIAL_DATA", "ERROR"} for event in latest.values())
+            return {"scope": CONFIRMED_SELECTION_VERSION, "archivedScans": len({e["cycleId"] for e in latest.values()}),
+                    "missingScans": 0, "partialScans": 0, "unknownRows": pending, "complete": not pending}
+        latest = {}
+        for scan in archive["scans"]:
+            if datetime.fromisoformat(scan["availableAt"]) >= session.session_close:
+                continue
+            key = scan["logicalScanId"]
+            if key not in latest or scan["revision"] > latest[key]["revision"]:
+                latest[key] = scan
+        missing = len(archive.get("coverage", {}).get("missingSlots", []))
+        partial = sum(scan["status"] not in {"COMPLETE", "COMPLETE_EMPTY"} for scan in latest.values())
+        unknown = sum(row["eligible"] is None for scan in latest.values() for row in scan["rows"])
+        return {"scope": CONFIRMED_SELECTION_VERSION, "archivedScans": len(latest),
+                "missingScans": missing, "partialScans": partial, "unknownRows": unknown,
+                "complete": not (missing or partial or unknown)}
 
     @staticmethod
     def _history_anchor(row):
@@ -545,8 +574,16 @@ class CombinationRefreshService:
                 row["combo_id"], session.session_date, row["snapshot_hash"], capability.engine_digest)
         instances = []
         for item in selection.selections:
-            selected_scan = next(scan for scan in archive["scans"] if scan["contentHash"] == item.scan_hash)
-            selected_row = next(row for row in selected_scan["rows"] if row["instrumentId"] == item.instrument_id)
+            if archive.get("archiveVersion") == CANDIDATE_ARCHIVE_VERSION:
+                event = next(event for event in archive["events"] if event["contentHash"] == item.scan_hash)
+                metadata = [value for value in archive.get("instrumentSpecs", [])
+                            if value["instrumentId"] == item.instrument_id
+                            and datetime.fromisoformat(value["availableAt"]) <= item.selected_at]
+                spec = event["fields"].get("reportInstrumentSpec") or (metadata[-1]["spec"] if metadata else None)
+                selected_row = {"fields": {"reportInstrumentSpec": spec}}
+            else:
+                selected_scan = next(scan for scan in archive["scans"] if scan["contentHash"] == item.scan_hash)
+                selected_row = next(row for row in selected_scan["rows"] if row["instrumentId"] == item.instrument_id)
             prepared = await self.engine.prepare_instance(
                 bundle=bundle, execution=snapshot["execution"],
                 instrument=json.loads(item.contract_json), symbol=item.symbol,
@@ -562,6 +599,8 @@ class CombinationRefreshService:
             "comboId": row["combo_id"], "snapshotHash": row["snapshot_hash"],
             "sessionDate": session.session_date.isoformat(), "calendar": session.payload(),
             "scanPlanHash": archive["planHash"], "consumedScanHashes": consumed,
+            "selectionPolicy": CONFIRMED_SELECTION_VERSION,
+            "scanCoverage": self._scan_coverage(archive, session),
             "selection": [{**asdict(item), "selected_at": item.selected_at.isoformat()}
                           for item in selection.selections],
             "engineDigest": capability.engine_digest,
@@ -603,7 +642,8 @@ class CombinationRefreshService:
                     continue
                 previous = current.get(day.isoformat())
                 if (previous and previous["state"] != "CANCELLED"
-                        and json.loads(previous["input_json"]).get("engineDigest") == capability.engine_digest):
+                        and json.loads(previous["input_json"]).get("engineDigest") == capability.engine_digest
+                        and json.loads(previous["input_json"]).get("selectionPolicy") == CONFIRMED_SELECTION_VERSION):
                     # Workers own pending retries. Completed immutable inputs do
                     # not trigger full historical downloads every scheduler tick.
                     day += timedelta(days=1)

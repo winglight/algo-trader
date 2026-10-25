@@ -69,3 +69,30 @@ async def get_report_scan_archive(
                 "code": code, "diagnosticId": diagnostic_id, "requestId": request_id,
             }) from exc
         _raise_domain_error(exc)
+
+
+@router.get("/screeners/definitions/{screener_id}/report-candidate-days")
+async def get_report_candidate_days(
+    screener_id: str, request: Request,
+    definition_hash: str = Query(alias="definitionHash", pattern=r"^[a-f0-9]{64}$"),
+    after: date | None = Query(None), limit: int = Query(200, ge=1, le=500),
+):
+    service = _service(request)
+    await service.definition(screener_id)
+    return await service.repository.report_candidate_days(screener_id, definition_hash=definition_hash, after=after, limit=limit)
+
+
+@router.get("/screeners/definitions/{screener_id}/report-candidates")
+async def get_report_candidates(
+    screener_id: str, request: Request,
+    session_date: date = Query(alias="sessionDate"),
+    definition_hash: str = Query(alias="definitionHash", pattern=r"^[a-f0-9]{64}$"),
+):
+    service = _service(request)
+    await service.definition(screener_id)
+    try:
+        return await service.repository.report_candidate_history(screener_id, definition_hash=definition_hash, session_date=session_date)
+    except ValueError as exc:
+        if str(exc) == "screener_report_scan_plan_missing":
+            raise HTTPException(404, detail={"code": str(exc)}) from exc
+        raise

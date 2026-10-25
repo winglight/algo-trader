@@ -1,9 +1,9 @@
-"""Read-only cached history preparation for isolated combination instances.
+"""Historical input preparation for isolated combination instances.
 
 MarketData's historical API exposes authoritative interval boundaries and may use
 end-labelled timestamps. Normalize to interval starts once, hash original rows,
 and validate the entire scored RTH interval before handing data to the CPU runner.
-No backfill, broker or execution request is made by this adapter.
+Missing cache ranges are queued through Market Data; strategy execution stays isolated.
 """
 from __future__ import annotations
 
@@ -39,6 +39,11 @@ def _validate_rows(payload, *, symbol, timeframe, interval, selected_at, session
     if (payload.symbol != symbol or normalize_workflow_timeframe_token(payload.timeframe) != timeframe
             or payload.count != len(payload.items)):
         raise ReportInputsUnavailable('REPORT_HISTORY_IDENTITY_MISMATCH')
+    proof = getattr(payload, 'source_coverage', None)
+    source_proven = bool(isinstance(proof, dict) and proof.get('complete') is True
+        and proof.get('basis') == 'ib-successful-all-chunks.v1' and proof.get('symbol') == symbol
+        and normalize_workflow_timeframe_token(proof.get('timeframe', '')) == timeframe
+        and _utc(proof['start']) <= request_start and _utc(proof['end']) >= _utc(session['sessionClose']))
     raw = []
     normalized = []
     opening, close = _utc(session['sessionOpen']), _utc(session['sessionClose'])
@@ -49,9 +54,8 @@ def _validate_rows(payload, *, symbol, timeframe, interval, selected_at, session
         if bar.start is None or bar.end is None:
             raise ReportInputsUnavailable('REPORT_BAR_BOUNDARY_MISSING')
         start, end, stamp = _utc(bar.start), _utc(bar.end), _utc(bar.timestamp)
-        if end - start != interval or stamp not in {start, end} or (previous is not None and start <= previous):
+        if end - start != interval or stamp not in {start, end} or (previous is not None and start < previous):
             raise ReportInputsUnavailable('REPORT_BAR_BOUNDARY_INVALID')
-        previous = start
         # Both query endpoints are inclusive and timestamp labels can name the
         # interval end. Exclude complete buckets outside the requested window.
         if start >= close or end <= request_start:
@@ -69,9 +73,17 @@ def _validate_rows(payload, *, symbol, timeframe, interval, selected_at, session
                 or values['high'] < max(values['open'], values['close']) or values['low'] > values['high']):
             raise ReportInputsUnavailable('REPORT_BAR_VALUES_INVALID')
         closures.add('provider-closed' if bar.is_closed is True else 'elapsed-explicit-interval')
-        normalized.append({**values, 'symbol': symbol, 'timeframe': timeframe,
-                           'timestamp': start.isoformat(), 'start': start.isoformat(),
-                           'end': end.isoformat(), 'is_closed': True})
+        normalized_bar = {**values, 'symbol': symbol, 'timeframe': timeframe,
+                          'timestamp': start.isoformat(), 'start': start.isoformat(),
+                          'end': end.isoformat(), 'is_closed': True}
+        if previous == start:
+            # The shared cache may hold the same interval under start and end
+            # labels. Collapse identical economics; conflicting prices stay an error.
+            if normalized[-1] != normalized_bar:
+                raise ReportInputsUnavailable('REPORT_BAR_BOUNDARY_INVALID')
+            continue
+        previous = start
+        normalized.append(normalized_bar)
     scored = tuple(bar for bar in normalized if selected_at <= _utc(bar['start']) < close)
     warmup = tuple(bar for bar in normalized if _utc(bar['end']) <= selected_at)
     expected = []
@@ -81,7 +93,10 @@ def _validate_rows(payload, *, symbol, timeframe, interval, selected_at, session
     while stamp < close:
         expected.append(stamp)
         stamp += interval
-    if stamp != close or [_utc(bar['timestamp']) for bar in scored] != expected:
+    if source_proven:
+        if not scored or _utc(scored[-1]['end']) != close:
+            raise ReportInputsUnavailable('REPORT_SCORED_BARS_INCOMPLETE')
+    elif stamp != close or [_utc(bar['timestamp']) for bar in scored] != expected:
         raise ReportInputsUnavailable('REPORT_SCORED_BARS_INCOMPLETE')
     # Check the actual preceding RTH bar slots, not just a row count (which could
     # be inflated by extended-hours observations or duplicate rows).
@@ -97,16 +112,19 @@ def _validate_rows(payload, *, symbol, timeframe, interval, selected_at, session
     if not require_contiguous_context:
         required_warmup = required_warmup[-requirement.bar_warmup:] if requirement.bar_warmup else []
     observed_warmup = {_utc(bar['timestamp']) for bar in warmup}
-    if len(required_warmup) < requirement.bar_warmup or any(stamp not in observed_warmup for stamp in required_warmup):
+    if not source_proven and (len(required_warmup) < requirement.bar_warmup or any(stamp not in observed_warmup for stamp in required_warmup)):
         raise ReportInputsUnavailable('REPORT_WARMUP_BARS_INCOMPLETE')
     coverage = HistoryCoveragePlanner().first_evaluation(warmup + scored, requirement, selected_at)
     if not coverage.ready:
         raise ReportInputsUnavailable('REPORT_WARMUP_COVERAGE_INCOMPLETE')
-    manifest = {'schemaVersion': 'report-history-content.v1', 'source': 'market-data/shared-cache',
+    manifest = {'schemaVersion': 'report-history-content.v1',
+                'source': 'market-data/verified-provider' if source_proven else 'market-data/shared-cache',
                 'sourceIdentity': {'symbol': symbol, 'timeframe': timeframe},
-                'request': {'start': request_start.isoformat(), 'end': close.isoformat(), 'scheduleBackfill': False},
+                'request': {'start': request_start.isoformat(), 'end': close.isoformat(), 'scheduleBackfill': not source_proven, 'verifiedProviderRange': source_proven},
                 'normalizationVersion': 'explicit-interval-start.v1', 'closureEvidence': sorted(closures),
                 'sourceSessionPolicy': 'preserve-returned-causal-context',
+                'sourceCoverage': proof if source_proven else None,
+                'missingScoredSlots': len(expected)-len(scored),
                 'initialStatePolicy': 'canonical-initial-state-at-fixed-source-start' if require_contiguous_context else 'canonical-initial-state-at-source-start',
                 'stateSourceStart': request_start.isoformat(),
                 'scoredSessionPolicy': 'XNYS-cash-RTH',
@@ -147,8 +165,12 @@ class CachedReportHistoryProvider:
             raise ReportInputsUnavailable('REPORT_HISTORY_REQUIREMENT_TOO_LARGE')
         start -= timedelta(seconds=start.timestamp() % seconds)
         try:
-            payload = await self.client.fetch_historical(symbol=symbol, timeframe=timeframe,
-                start=start, end=close, schedule_backfill=False)
+            verified = getattr(self.client, "fetch_verified_historical", None)
+            if callable(verified):
+                payload = await verified(symbol=symbol, timeframe=timeframe, start=start, end=close)
+            else:
+                payload = await self.client.fetch_historical(symbol=symbol, timeframe=timeframe,
+                    start=start, end=close, schedule_backfill=True)
         except Exception as exc:
             raise ReportInputsUnavailable('REPORT_HISTORY_UNAVAILABLE') from exc
         sessions = []

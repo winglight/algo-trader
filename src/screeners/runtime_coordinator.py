@@ -1051,7 +1051,7 @@ class _Worker:
             },
             output_payload={
                 "symbol": candidate.symbol,
-                "fields": dict(candidate.fields),
+                "fields": {**candidate.fields, "reportInstrumentSpec": self.report_instrument_specs.get(candidate.symbol_key)},
                 "contract": dict(candidate.contract),
                 "supplementalFieldsReady": status not in {"PENDING_FIELDS", "PARTIAL_DATA"},
             },

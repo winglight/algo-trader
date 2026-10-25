@@ -645,3 +645,18 @@ async def test_history_cache_status_never_transfers_full_history() -> None:
     manager = HistoryCacheManager(redis_manager=_FakeRedisManager(redis), provider=_FakeProvider(), fetcher=None)
     assert await manager._bar_time_bounds(redis, key=redis_bar_key("MNQ", "1m"), symbol="MNQ") == (None, None)
     assert calls == [(0, 0), (-1, -1)]
+
+
+@pytest.mark.asyncio
+async def test_legacy_ib_cache_bars_keep_open_timestamps_while_live_boundaries_are_preserved():
+    redis=_FakeRedis()
+    manager=HistoryCacheManager(redis_manager=_FakeRedisManager(redis),fetcher=None)
+    raw={"timestamp":"2026-10-20T13:30:00+00:00","open":10,"high":11,"low":9,"close":10,"volume":100}
+    live={**raw,"timestamp":"2026-10-20T13:40:00+00:00","start":"2026-10-20T13:35:00+00:00","end":"2026-10-20T13:40:00+00:00","is_closed":True}
+    redis.lists[redis_bar_key("ABC","bar_5m")]=[serialize_message(raw),serialize_message(live)]
+    rows=await manager.read_bars(symbol="ABC",timeframe="bar_5m")
+    assert rows[0]["start"]=="2026-10-20T13:30:00+00:00"
+    assert rows[0]["end"]=="2026-10-20T13:35:00+00:00"
+    assert rows[1]["start"]==live["start"] and rows[1]["end"]==live["end"]
+    # Read-time normalization never rewrites existing cache payloads.
+    assert "start" not in deserialize_message(redis.lists[redis_bar_key("ABC","bar_5m")][0])

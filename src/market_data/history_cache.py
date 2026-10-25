@@ -411,6 +411,15 @@ class HistoryCacheManager:
             timestamp = _parse_timestamp(normalised.get("timestamp"))
             if timestamp is None:
                 continue
+            # HistoricalBar.time from fetch_direct_bars is an IB bar-open
+            # timestamp. Live cache records already carry explicit boundaries.
+            # Bind legacy historical rows here, where their cache provenance is
+            # known, before the generic response decorator can treat them as
+            # end-labelled observations.
+            if (_timeframe_interval(timeframe) < timedelta(days=1)
+                    and normalised.get("start") is None and normalised.get("end") is None):
+                normalised["start"] = timestamp.isoformat()
+                normalised["end"] = (timestamp + _timeframe_interval(timeframe)).isoformat()
             if start_utc is not None and timestamp < start_utc:
                 continue
             if end_utc is not None and timestamp > end_utc:

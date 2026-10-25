@@ -92,7 +92,7 @@ async def test_real_frozen_bundle_reaches_real_sdk_with_fee_risk_ee_and_no_warmu
     assert all(datetime.fromisoformat(trade['entryTime']) > args['selected_at'] for trade in result['trades'])
     assert all(datetime.fromisoformat(trade['exitTime']) <= datetime.fromisoformat(args['calendar']['sessionClose'])
                for trade in result['trades'])
-    assert client.fetch_historical.call_args.kwargs['schedule_backfill'] is False
+    assert client.fetch_historical.call_args.kwargs['schedule_backfill'] is True
     assert instance.manifest['history']['sourceSessionPolicy'] == 'preserve-returned-causal-context'
     assert instance.manifest['history']['adjustmentView'] == 'provider-unspecified'
     assert (await engine.prepare_instance(**args)).manifest == instance.manifest
@@ -146,3 +146,14 @@ async def test_original_multi_asset_or_fixed_universe_cannot_be_collapsed_by_sym
     args['bundle'] = bundle()
     args['bundle'].manifest.universe_spec['allowedSymbols'] = ['QQQ']
     assert engine.capability(args['bundle'], args['execution']).reason == 'REPORT_FIXED_UNIVERSE_UNSUPPORTED'
+
+
+@pytest.mark.asyncio
+async def test_frozen_subcent_equity_tick_reaches_the_shared_engine_and_does_not_leak(monkeypatch):
+    from ati_shared_sdk.common.historical_runtime.prices import execution_price_increment
+    engine,args,_=await fixture(monkeypatch)
+    args['instrument_spec']['tickSize']=.0001
+    instance=await engine.prepare_instance(**args)
+    result=await asyncio.to_thread(engine.run_prepared,instance,cancelled=threading.Event())
+    assert result['complete'] and result['tradeCount']==1
+    assert execution_price_increment('QQQ')==.01

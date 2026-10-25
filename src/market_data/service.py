@@ -6341,6 +6341,7 @@ class MarketDataService:
         currency: str | None = None,
         local_symbol: str | None = None,
         use_rth: bool | None = None,
+        require_complete: bool = False,
     ) -> list[dict[str, Any]]:
         """Fetch historical bars directly from IB without persisting them."""
 
@@ -6442,7 +6443,7 @@ class MarketDataService:
 
         client = await self._ensure_ib_client()
         if client is None:
-            if self.settings.allow_degraded_mode:
+            if self.settings.allow_degraded_mode and not require_complete:
                 LOGGER.warning(
                     "IB client unavailable, returning empty bars for %s in degraded mode",
                     symbol
@@ -6487,6 +6488,8 @@ class MarketDataService:
             try:
                 contract = await self._resolve_contract(req_config)
             except Exception as exc:
+                if require_complete:
+                    raise MarketDataServiceError("Historical contract resolution incomplete") from exc
                 LOGGER.warning(
                     "Failed to resolve contract for historical chunk",
                     extra={
@@ -6561,6 +6564,8 @@ class MarketDataService:
                         ]
                     return list(chunk_bars or [])
                 except Exception as exc:
+                    if require_complete:
+                        raise MarketDataServiceError("Historical range fetch incomplete") from exc
                     if _is_historical_pacing_violation(exc):
                         raise MarketDataServiceError(
                             "IB historical request rejected by pacing limits"

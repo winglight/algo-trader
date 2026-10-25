@@ -45,7 +45,7 @@ async def prepare(provider, requirement=None):
 
 
 @pytest.mark.asyncio
-async def test_end_labelled_rows_normalize_once_and_cached_read_never_schedules_backfill():
+async def test_end_labelled_rows_normalize_once_and_missing_cache_can_schedule_backfill():
     provider, client = setup()
     history = await prepare(provider)
     assert history.bars[0]['timestamp'] == SELECTED.isoformat()
@@ -53,7 +53,7 @@ async def test_end_labelled_rows_normalize_once_and_cached_read_never_schedules_
     assert len(history.warmup_bars) == 4 and len(history.bars) == 74
     assert history.manifest['closureEvidence'] == ['elapsed-explicit-interval']
     assert history.manifest['normalizationVersion'] == 'explicit-interval-start.v1'
-    assert client.fetch_historical.call_args.kwargs['schedule_backfill'] is False
+    assert client.fetch_historical.call_args.kwargs['schedule_backfill'] is True
     again = await prepare(provider)
     assert again.manifest == history.manifest
     assert history.manifest['rawContentHash'] != history.manifest['normalizedContentHash']
@@ -62,7 +62,7 @@ async def test_end_labelled_rows_normalize_once_and_cached_read_never_schedules_
 @pytest.mark.parametrize('mutation,code', [
     (lambda rows: rows.pop(20), 'SCORED_BARS_INCOMPLETE'),
     (lambda rows: rows.pop(2), 'WARMUP_BARS_INCOMPLETE'),
-    (lambda rows: rows.insert(5, rows[5]), 'BOUNDARY_INVALID'),
+    (lambda rows: rows.insert(5, {**rows[5], 'close': 100.5}), 'BOUNDARY_INVALID'),
     (lambda rows: rows[5].update(is_closed=False), 'NOT_CLOSED'),
     (lambda rows: rows[5].update(start=None), 'BOUNDARY_MISSING'),
     (lambda rows: rows[5].update(volume=None), 'VALUES_INVALID'),
@@ -144,3 +144,27 @@ async def test_state_machine_requires_fixed_anchor_instead_of_rolling_warmup():
     with pytest.raises(ReportInputsUnavailable,match='STATE_SOURCE_ANCHOR_REQUIRED'):
         await provider.prepare(symbol='ABC',timeframe='5m',selected_at=SELECTED,session=SESSION.payload(),
             requirement=HistoryRequirement.bars(3),require_contiguous_context=True)
+
+
+@pytest.mark.asyncio
+async def test_identical_cache_intervals_with_start_and_end_labels_count_once():
+    rows=bars()
+    rows.insert(5,{**rows[5], 'timestamp':rows[5]['start']})
+    provider,_=setup(rows)
+    result=await prepare(provider)
+    assert len(result.bars)==74 and len(result.warmup_bars)==4
+
+@pytest.mark.asyncio
+async def test_only_verified_full_provider_range_can_use_sparse_no_trade_intervals():
+    rows=bars();rows.pop(20);rows.pop(0)
+    provider,client=setup(rows)
+    proof=dict(complete=True,basis='ib-successful-all-chunks.v1',symbol='ABC',timeframe='bar_5m',start=(OPEN-timedelta(days=14)).isoformat(),end=CLOSE.isoformat())
+    client.fetch_historical.return_value=MarketDataRangeResponse(symbol='ABC',timeframe='bar_5m',count=len(rows),items=rows,sourceCoverage=proof)
+    history=await prepare(provider,HistoryRequirement.bars(2))
+    assert len(history.bars)==73 and history.manifest['missingScoredSlots']==1
+    assert history.manifest['sourceCoverage']==proof
+    # An incomplete provider range must not make gaps look like zero-volume time.
+    proof['complete']=False
+    client.fetch_historical.return_value=MarketDataRangeResponse(symbol='ABC',timeframe='bar_5m',count=len(rows),items=rows,sourceCoverage=proof)
+    with pytest.raises(ReportInputsUnavailable,match='SCORED_BARS_INCOMPLETE'):
+        await prepare(provider,HistoryRequirement.bars(2))

@@ -2058,3 +2058,65 @@ async def get_ib_news(
         published_before=_parse_published_before(published_before),
     )
     return payload
+
+
+# Small bounded immutable snapshots for report preparation/worker continuation.
+_VERIFIED_HISTORY_RESULTS: dict[tuple, tuple[float, dict]] = {}
+_VERIFIED_HISTORY_TASKS: dict[tuple, asyncio.Task] = {}
+
+
+@router.get("/historical/verified", summary="Capture a complete provider historical range")
+async def get_verified_historical(
+    request: Request, symbol: str = Query(min_length=1), timeframe: str = Query(min_length=1),
+    start: datetime = Query(), end: datetime = Query(),
+):
+    if start.tzinfo is None or end.tzinfo is None or end <= start or end > datetime.now(UTC):
+        raise HTTPException(422, detail="Historical range must be closed and timezone-aware")
+    timeframe = _coerce_query_timeframe(timeframe, "bar_5m")
+    interval = _resolve_bar_interval(timeframe)
+    if interval is None or interval >= timedelta(days=1):
+        raise HTTPException(422, detail="Verified intraday timeframe required")
+    key = (symbol, timeframe, start.isoformat(), end.isoformat())
+    cached = _VERIFIED_HISTORY_RESULTS.get(key)
+    if cached and time.monotonic()-cached[0] < 300:
+        return cached[1]
+    async def capture():
+        service = _get_market_service(request)
+        if service is None:
+            raise HTTPException(503, detail="Historical provider unavailable")
+        try:
+            rows = await service.fetch_direct_bars(symbol, timeframe=timeframe, start=start, end=end,
+                                                  use_rth=False, require_complete=True)
+        except Exception as exc:
+            raise HTTPException(503, detail="Historical provider range incomplete") from exc
+        # IB HistoricalBar.time is the interval OPEN. Never route these through
+        # the generic end-label inference used by legacy query projections.
+        bound = []
+        for row in rows:
+            stamp = _parse_record_timestamp(row)
+            if stamp is None or stamp < start or stamp+interval > end:
+                continue
+            bound.append({**row, "timestamp": stamp.isoformat(), "start": stamp.isoformat(),
+                          "end": (stamp+interval).isoformat(), "is_closed": True})
+        bound.sort(key=lambda row: row["start"])
+        payload = _build_historical_response(symbol=symbol, timeframe=timeframe, items=bound, start=start, end=end)
+        payload["sourceCoverage"] = {"complete": True, "basis": "ib-successful-all-chunks.v1",
+            "symbol": symbol, "timeframe": timeframe, "start": start.isoformat(), "end": end.isoformat()}
+        if len(_VERIFIED_HISTORY_RESULTS) >= 16:
+            _VERIFIED_HISTORY_RESULTS.pop(next(iter(_VERIFIED_HISTORY_RESULTS)))
+        _VERIFIED_HISTORY_RESULTS[key] = (time.monotonic(), payload)
+        signals = getattr(service, "change_signals", None)
+        if signals is not None:
+            signals.notify("market.history", f"{symbol}:{timeframe}")
+        return payload
+    task = _VERIFIED_HISTORY_TASKS.get(key)
+    if task is None:
+        task = asyncio.create_task(capture())
+        _VERIFIED_HISTORY_TASKS[key] = task
+        task.add_done_callback(lambda done: _VERIFIED_HISTORY_TASKS.pop(key, None)
+            if _VERIFIED_HISTORY_TASKS.get(key) is done else None)
+    try:
+        return await asyncio.shield(task)
+    finally:
+        if task.done() and _VERIFIED_HISTORY_TASKS.get(key) is task:
+            _VERIFIED_HISTORY_TASKS.pop(key, None)
