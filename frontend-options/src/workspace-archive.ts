@@ -11,9 +11,21 @@ export function archiveSnapshotContent(item:Row,esc:Escape){
   return `${spec?`<dl class="plan-facts"><div><dt>确认版本</dt><dd>v${esc(plan.version)}${optionLegIcons(spec.legs)}</dd></div><div><dt>内容摘要</dt><dd class="mono">${esc(plan.content_hash)}</dd></div><div><dt>组数</dt><dd>${esc(spec.groups)}</dd></div></dl><details><summary>查看原确认参数</summary><pre class="audit-json">${esc(JSON.stringify(plan,null,2))}</pre></details>${reference?`<details><summary>查看原参考价格与来源</summary><pre class="audit-json">${esc(JSON.stringify(reference,null,2))}</pre></details>`:'<p class="section-note">当前留存结果未提供独立参考价格快照。</p>'}`:'<p>当前没有已确认计划快照。</p>'}<p class="section-note">这里只读取原确认版本；当前行情和未确认草案不会改写此快照。</p>`;
 }
 
+/** A records tab is not proof of a completed trade. */
+export function archiveRoundStatus(item:Row){
+  if(!Object.prototype.hasOwnProperty.call(item,'current_round'))return '当前轮次状态待核对。';
+  const round=item.current_round;
+  if(!round)return item.status==='RUNNING'?'当前交易轮次状态待核对。':'当前计划尚未开始交易。';
+  if(round.plan_version!==item.plan?.version)return '当前计划尚未开始交易。';
+  const label=`第 ${Number(round.round_no)} 轮`;
+  if(['CANCELED','BLOCKED'].includes(round.state))return round.entry_counted?`${label}已结束，成交与持仓状态以本轮回执为准。`:`${label}未成交，已结束。`;
+  if(round.state==='CLOSED')return `${label}已结束；成交、平仓和费用以本轮实际记录为准。`;
+  return `${label}交易尚未结束；请在行情交易台查看当前状态。`;
+}
+
 export function archiveMarkup(head:(id:string,title:string,extra?:string)=>string,item:Row){
   const basket=encodeURIComponent(item.basket_id);
-  return `<section id="workspace-results" class="card workspace-pane" hidden>${head('workspace-results','轮次绩效与归档',optionLegIcons(item.plan?.spec?.legs))}<div class="workspace-pane-body pad"><div data-archive-results>进入此区域后读取本组合实际轮次绩效。</div><div class="workspace-event-actions"><button type="button" id="workspace-results-refresh">刷新归档结果</button><button type="button" id="workspace-results-more" hidden>更多轮次</button><button type="button" id="workspace-results-export" disabled>导出本组合轮次报告 CSV</button><a class="button" data-nav href="/options/performance?basket_id=${basket}&environment=${encodeURIComponent(item.execution_target.environment)}&view=rounds">查看本组合绩效报表 →</a></div></div></section><section id="workspace-archive" class="card workspace-pane" hidden>${head('workspace-archive','复盘与复用',optionLegIcons(item.plan?.spec?.legs))}<div class="workspace-pane-body pad"><p data-archive-status>本轮已完成。</p><p class="section-note">历史成交与费用按原轮次保留。费用更正更新原结果；新行情不改变归档收益。下一轮需重新人工开始，并再次通过入场条件。</p><div class="archive-actions" data-archive-start></div><div class="archive-actions"><button type="button" id="archive-revalue">原合约重新评估</button><button type="button" id="archive-snapshot">查看原分析与确认快照</button><a class="button" data-nav href="/options/inbox">导入重新选约方案 →</a></div><p class="section-note">修改执行价或到期日须生成新组合；编辑当前计划需重新保存、预检和确认。</p></div></section>`;
+  return `<section id="workspace-results" class="card workspace-pane" hidden>${head('workspace-results','轮次绩效与归档',optionLegIcons(item.plan?.spec?.legs))}<div class="workspace-pane-body pad"><div data-archive-results>进入此区域后读取本组合实际轮次绩效。</div><div class="workspace-event-actions"><button type="button" id="workspace-results-refresh">刷新归档结果</button><button type="button" id="workspace-results-more" hidden>更多轮次</button><button type="button" id="workspace-results-export" disabled>导出本组合轮次报告 CSV</button><a class="button" data-nav href="/options/performance?basket_id=${basket}&environment=${encodeURIComponent(item.execution_target.environment)}&view=rounds">查看本组合绩效报表 →</a></div></div></section><section id="workspace-archive" class="card workspace-pane" hidden>${head('workspace-archive','复盘与复用',optionLegIcons(item.plan?.spec?.legs))}<div class="workspace-pane-body pad"><p data-archive-status>${archiveRoundStatus(item)}</p><p class="section-note">历史成交与费用按原轮次保留。费用更正更新原结果；新行情不改变归档收益。下一轮需重新人工开始，并再次通过入场条件。</p><div class="archive-actions" data-archive-start></div><div class="archive-actions"><button type="button" id="archive-revalue">原合约重新评估</button><button type="button" id="archive-snapshot">查看原分析与确认快照</button><a class="button" data-nav href="/options/inbox">导入重新选约方案 →</a></div><p class="section-note">修改执行价或到期日须生成新组合；编辑当前计划需重新保存、预检和确认。</p></div></section>`;
 }
 
 /** Existing retained performance projection only; no remote collection or trade. */
@@ -40,7 +52,23 @@ export function bindWorkspaceArchive(workspace:HTMLElement,item:Row,signal:Abort
     }catch(error){if(!current.signal.aborted){const notice=document.createElement('p');notice.className='notice error';notice.textContent=error instanceof Error?error.message:'归档读取失败，请刷新。';host.querySelector('.notice.error')?.remove();host.append(notice);}}
     finally{if(controller===current){controller=undefined;refresh.disabled=more.disabled=false;exportButton.disabled=!loaded || !eligible() || !!exportController;host.setAttribute('aria-busy','false');}}
   }
-  const sync=()=>{if(!mounted()){controller?.abort();controller=undefined;exportController?.abort();exportButton.disabled=true;refresh.disabled=more.disabled=false;host.setAttribute('aria-busy','false');}else {exportButton.disabled=!loaded || !!exportController;if(eligible()&&!loaded&&!controller)void load();}};
+  // Lifecycle changes update one text node, preserving the active tab and editor.
+  let lifecycleDirty=false,lifecycleReading:AbortController|undefined,lifecycleTimer:ReturnType<typeof setTimeout>|undefined;
+  const status=workspace.querySelector<HTMLElement>('[data-archive-status]')!;
+  async function refreshLifecycle(){
+    if(!lifecycleDirty||lifecycleReading||!mounted()||document.hidden)return;
+    lifecycleDirty=false;const current=lifecycleReading=new AbortController();
+    try{
+      const latest=await request<Row>('/baskets/'+encodeURIComponent(item.basket_id),current.signal);
+      if(!current.signal.aborted&&!signal.aborted&&!lifecycleDirty)status.textContent=archiveRoundStatus(latest);
+    }catch(error){if(!current.signal.aborted)status.textContent='当前轮次状态暂时无法读取，请刷新核对。';}
+    finally{if(lifecycleReading===current){lifecycleReading=undefined;if(lifecycleDirty&&mounted()&&!document.hidden)lifecycleTimer=setTimeout(()=>void refreshLifecycle(),150);}}
+  }
+  (workspace.closest('#detail')||workspace).addEventListener('workspace-lifecycle-invalidated',()=>{
+    lifecycleDirty=true;status.textContent='交易状态已更新，正在核对当前轮次。';
+    clearTimeout(lifecycleTimer);if(mounted()&&!document.hidden&&!lifecycleReading)lifecycleTimer=setTimeout(()=>void refreshLifecycle(),150);
+  },{signal});
+  const sync=()=>{void refreshLifecycle();if(!mounted()){controller?.abort();controller=undefined;exportController?.abort();exportButton.disabled=true;refresh.disabled=more.disabled=false;host.setAttribute('aria-busy','false');}else {exportButton.disabled=!loaded || !!exportController;if(eligible()&&!loaded&&!controller)void load();}};
   exportButton.addEventListener('click',async()=>{
     if(!eligible() || !loaded || exportController)return;
     const current=exportController=new AbortController();exportButton.disabled=true;
@@ -50,7 +78,7 @@ export function bindWorkspaceArchive(workspace:HTMLElement,item:Row,signal:Abort
     }catch(error){if(!current.signal.aborted){const notice=document.createElement('p');notice.className='notice error';notice.textContent=error instanceof Error?error.message:'报告导出失败，请重试。';host.querySelector('.notice.error')?.remove();host.append(notice);}}
     finally{if(exportController===current){exportController=undefined;exportButton.disabled=!loaded || !eligible();}}
   },{signal});
-  refresh.addEventListener('click',()=>void load(),{signal});more.addEventListener('click',()=>void load(true),{signal});
+  refresh.addEventListener('click',()=>{lifecycleDirty=true;void refreshLifecycle();void load();},{signal});more.addEventListener('click',()=>void load(true),{signal});
   const observer=new IntersectionObserver(entries=>{visible=entries.some(entry=>entry.isIntersecting);sync();});observer.observe(body);
   const mutation=new MutationObserver(sync);mutation.observe(pane,{attributes:true,attributeFilter:['class','hidden']});
   document.addEventListener('visibilitychange',sync,{signal});
@@ -69,5 +97,5 @@ export function bindWorkspaceArchive(workspace:HTMLElement,item:Row,signal:Abort
     snapshotDialog.showModal();
   },{signal});
   signal.addEventListener('abort',()=>snapshotDialog?.remove(),{once:true});
-  signal.addEventListener('abort',()=>{controller?.abort();exportController?.abort();observer.disconnect();mutation.disconnect();},{once:true});
+  signal.addEventListener('abort',()=>{controller?.abort();exportController?.abort();lifecycleReading?.abort();clearTimeout(lifecycleTimer);observer.disconnect();mutation.disconnect();},{once:true});
 }

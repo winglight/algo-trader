@@ -19,6 +19,16 @@ const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modu
  read.resolve({items:[],summary:{closed_rounds:0},as_of:'2026-10-26T11:00:00Z',environment:'PAPER',next_cursor:null});await settle();
  const exportButton=host.querySelector('#workspace-results-export');assert.equal(exportButton.disabled,false);exportButton.click();await settle();assert.equal(state.exports.length,1);
  show(true);show(false);await settle();assert.equal(state.exports[0].signal.aborted,false,'A user-requested export is owned by its route, not the visible tab');state.exports[0].resolve();await settle();assert.equal(exportButton.disabled,false);
+
+ // Real business events update lifecycle text without replacing the workspace.
+ const retainedPane=host.querySelector('#workspace-results');
+ for(let n=0;n<20;n++)host.dispatchEvent(new window.Event('workspace-lifecycle-invalidated'));
+ await new Promise(r=>setTimeout(r,180));await settle();
+ const lifecycle=state.reads.filter(read=>read.path==='/baskets/b');assert.equal(lifecycle.length,1);
+ lifecycle[0].resolve({status:'READY',plan:{version:3},current_round:null});await settle();
+ assert.match(host.querySelector('[data-archive-status]').textContent,/尚未开始交易/);
+ assert.equal(host.querySelector('#workspace-results'),retainedPane);
+ show(true);show(false);await settle();assert.equal(state.reads.filter(read=>read.path==='/baskets/b').length,1,'focus alone cannot reload lifecycle');
  host.querySelector('#workspace-results-refresh').click();await settle();const pending=state.reads.at(-1);owner.abort();assert.equal(pending.signal.aborted,true);pending.resolve({});await settle();
  dom.window.close();fs.rmSync(file);console.log('PASS archive reads/exports survive tab switches without duplicate requests; route exit still aborts pending work.');
 })().catch(e=>{console.error(e);process.exitCode=1;global.window?.close();});

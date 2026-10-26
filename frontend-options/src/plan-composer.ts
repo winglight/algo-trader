@@ -175,7 +175,16 @@ export function preparePlanComposer(settings:HTMLDialogElement,workspace:HTMLEle
     max_contracts:'本组合全部期权腿可交易的合约总张数。',
     account_snapshot_max_age_ms:'资金与持仓数据允许的最长延迟，单位毫秒。'};
   for(const [key,text] of Object.entries(explanations)){const label=controls('risk_policy.'+key)?.closest('label');if(label){const hint=document.createElement('small');hint.textContent=text+(controls('risk_policy.'+key)?.dataset.planDefaultSource?' 推荐依据：'+controls('risk_policy.'+key)!.dataset.planDefaultSource:'');label.append(hint);}}
-  void request<Row>('/accounts/current/limits',signal).then(limits=>{if(signal.aborted||!settings.isConnected)return;const result=applyAccountPlanDefaults(workspace,item,limits);const hint=settings.querySelector<HTMLElement>('[data-account-budget-hint]');if(hint)hint.textContent=budget?.value?(budget.dataset.planDefaultSource||'沿用当前输入，可修改'):'未取得可用的账户预算，请手动填写本组合预算。';if(result.applied.length)workspace.dispatchEvent(new Event('workspace-plan-values-updated',{bubbles:true}));}).catch(()=>{if(!signal.aborted){const hint=budget?.closest('label')?.querySelector('small');if(hint)hint.textContent='账户预算暂时读取失败；已保留输入，可手动填写本组合预算。';}});
+  let limitsRequested=false;
+  const loadMissingAccountDefaults=()=>{
+    if(limitsRequested||signal.aborted||!settings.open)return;
+    const needed=['risk_policy.max_loss_cash','risk_policy.max_bp_claim','risk_policy.assignment_cash_bound'].some(name=>{const field=controls(name);return !!field&&(!field.value||field.dataset.planDefaultEstimate==='true'&&field.value===field.dataset.planDefaultValue&&String(field.dataset.planDefaultSource).startsWith('起始建议'));});
+    if(!needed)return;limitsRequested=true;
+    void request<Row>('/accounts/current/limits',signal).then(limits=>{if(signal.aborted||!settings.isConnected)return;const result=applyAccountPlanDefaults(workspace,item,limits);const hint=settings.querySelector<HTMLElement>('[data-account-budget-hint]');if(hint)hint.textContent=budget?.value?(budget.dataset.planDefaultSource||'沿用当前输入，可修改'):'未取得可用的账户预算，请手动填写本组合预算。';if(result.applied.length)workspace.dispatchEvent(new Event('workspace-plan-values-updated',{bubbles:true}));}).catch(()=>{if(!signal.aborted){const hint=budget?.closest('label')?.querySelector('small');if(hint)hint.textContent='账户预算暂时读取失败；已保留输入，可手动填写本组合预算。';}});
+  };
+  const defaultsObserver=new MutationObserver(loadMissingAccountDefaults);defaultsObserver.observe(settings,{attributes:true,attributeFilter:['open']});
+  signal.addEventListener('abort',()=>defaultsObserver.disconnect(),{once:true});
+  queueMicrotask(loadMissingAccountDefaults);
   const submit=footer.querySelector<HTMLButtonElement>('[type=submit]');if(submit){submit.className='primary';submit.textContent='保存设置';}
   updateExit();
   const recalculateSuggestions=()=>{

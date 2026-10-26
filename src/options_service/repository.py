@@ -169,7 +169,7 @@ class LocalOptionsRepository:
             result = dict(basket_id=basket_id, status=item["status"], resource_version=item["resource_version"],
                           projection_revision=head["sequence"] if head else 0,
                           execution_target=checked(item["context"], item["context_hash"]), plan=None, origin=None, draft=None,
-                          plan_reference_snapshot=None)
+                          plan_reference_snapshot=None, current_round=None)
             result["round_occupancy"] = dict(trade_date=trade_date, as_of=utc_string(observed_at),
                 **{key: int(value) for key, value in occupancy.items()})
             draft = await row(session, "SELECT * FROM option_local_draft WHERE basket_id=:id", {"id": basket_id})
@@ -187,6 +187,20 @@ class LocalOptionsRepository:
                     from .plan_snapshot import PlanReferenceSnapshot
                     result["plan_reference_snapshot"] = PlanReferenceSnapshot.model_validate(
                         checked(plan["reference_snapshot"], plan["reference_snapshot_hash"])).check(result["plan"]).model_dump(mode="json")
+                # Only the saved plan's latest attempt describes its current lifecycle.
+                # Read a narrow local summary; page startup must not call broker/Orders.
+                latest = await row(session, """SELECT round_id,basket_id,round_no,state,trade_date,
+                    entry_counted,resource_version,payload_hash=SHA2(payload,256) AS valid,
+                    JSON_UNQUOTE(JSON_EXTRACT(payload,'$.round_id')) AS embedded_id
+                    FROM option_local_round WHERE basket_id=:basket
+                    AND JSON_EXTRACT(payload,'$.entry_request.spec.plan_version')=:version
+                    ORDER BY round_no DESC LIMIT 1""", dict(basket=basket_id,version=plan['version']))
+                if latest is not None:
+                    require(latest['valid'] and latest['embedded_id']==latest['round_id'],
+                        'LOCAL_STATE_CONFLICT','Current round integrity differs from its retained row.')
+                    result['current_round'] = {key:latest[key] for key in
+                        ('round_id','round_no','state','entry_counted','resource_version')}
+                    result['current_round'].update(trade_date=str(latest['trade_date']),plan_version=plan['version'])
                 spec = result["plan"]["spec"]
                 result["start_request"] = dict(expected_version=item["resource_version"],
                     plan_hash=content_hash("OptionExecutionSpec", spec), trade_date=entry_day(OptionExecutionSpec.model_validate(spec), observed_at),

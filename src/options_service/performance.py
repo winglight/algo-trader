@@ -4,7 +4,7 @@ import base64
 import csv
 import io
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, localcontext
 from typing import Literal
 from uuid import uuid4
@@ -27,6 +27,7 @@ from .runtime_diagnostics import record_runtime_error
 
 
 class PerformanceQuery(ListOptions):
+    trade_date: date | None = None
     include_position_legs: bool = False
     open_positions_only: bool = False
     executed_only: bool = False
@@ -278,10 +279,21 @@ def covered_metrics(items, pending_closed=0):
     return result
 
 
+def performance_round_projection():
+    """Decode shared round fields once before joins and filters."""
+    fields = {'environment':'entry_request.context.environment', 'broker':'entry_request.context.broker',
+        'account_id':'entry_request.context.account_id', 'underlying':'entry_request.spec.legs[0].contract.underlying'}
+    columns = [f"{name} VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin PATH '$.{path}'"
+        for name, path in fields.items()]
+    columns += ["embedded_round_id JSON PATH '$.round_id'", "embedded_basket_id JSON PATH '$.basket_id'",
+        "entry_request JSON PATH '$.entry_request'", "plan_version BIGINT PATH '$.entry_request.spec.plan_version'"]
+    return " JOIN JSON_TABLE(r.payload,'$' COLUMNS ("+','.join(columns)+")) j "
+
+
 async def performance_page(repository, subject, query, *, export=False):
     require(query.from_date is None or query.to_date is None or query.from_date <= query.to_date, 'QUERY_DATE_RANGE_INVALID', 'Invalid date range.')
     require(query.template_version is None or query.template_id is not None, 'QUERY_TEMPLATE_REQUIRED', 'Template version requires a template ID.')
-    from .performance_groups import STRUCTURE_CODES, report_identity, report_options, report_round
+    from .performance_groups import STRUCTURE_CODES
     require(query.strategy_template_id is None or query.strategy_template_id in STRUCTURE_CODES | {'UNKNOWN'},
         'QUERY_STRATEGY_TEMPLATE_INVALID', 'Unknown strategy structure filter.')
     grouped = query.view in {'structures', 'baskets'}
@@ -290,15 +302,18 @@ async def performance_page(repository, subject, query, *, export=False):
     filters = query.model_dump(mode='json', exclude={'cursor', 'limit'})
     filters['executed_only'] = executed_only
     scope = digest([subject, filters])
-    conditions, params = ['b.subject=:subject', "JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.entry_request.context.environment'))=:environment"], dict(subject=subject, environment=query.environment)
+    conditions, params = ['b.subject=:subject', "j.environment=:environment"], dict(subject=subject, environment=query.environment)
     for name in ('account_id', 'broker'):
         if getattr(query, name) is not None:
-            conditions.append(f"JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.entry_request.context.{name}'))=:{name}")
+            conditions.append(f"j.{name}=:{name}")
             params[name] = getattr(query, name)
     for name, column in (('basket_id','r.basket_id'),('status','r.state'),('plan_id','l.plan_id'),('plan_version','l.version')):
         if getattr(query, name) is not None:
             conditions.append(column+'=:'+name)
             params[name] = getattr(query, name)
+    if query.trade_date is not None:
+        conditions.append('r.trade_date=:trade_date')
+        params['trade_date'] = str(query.trade_date)
     if query.template_id:
         pin = dict(template_id=query.template_id)
         if query.template_version is not None:
@@ -309,7 +324,7 @@ async def performance_page(repository, subject, query, *, export=False):
         conditions.append(clause)
         params['pin'] = wire(pin)
     if query.underlying:
-        conditions.append("JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.entry_request.spec.legs[0].contract.underlying'))=:underlying")
+        conditions.append("j.underlying=:underlying")
         params['underlying'] = query.underlying
     for name, op in (('from_date','>='),('to_date','<=')):
         if getattr(query, name):
@@ -322,28 +337,38 @@ async def performance_page(repository, subject, query, *, export=False):
     # Scan only retained local summaries to compute full-filter totals. Never
     # fan out into one remote request per round from a page or export request.
     async with repository.sessions() as session:
-        records = (await session.execute("""SELECT r.round_id,r.basket_id,r.resource_version,r.state,
-            JSON_OBJECT('round_id',JSON_EXTRACT(r.payload,'$.round_id'),'basket_id',JSON_EXTRACT(r.payload,'$.basket_id'),'entry_request',JSON_EXTRACT(r.payload,'$.entry_request')) AS round_payload,
+        records = (await session.execute("""SELECT r.round_id,r.basket_id,r.resource_version,r.state,r.trade_date,
+            JSON_OBJECT('round_id',JSON_EXTRACT(j.embedded_round_id,'$'),'basket_id',JSON_EXTRACT(j.embedded_basket_id,'$'),'entry_request',JSON_EXTRACT(j.entry_request,'$')) AS round_payload,
             r.payload_hash=SHA2(r.payload,256) AS round_valid,r.payload_hash AS round_hash,o.payload AS origin_payload,o.payload_hash AS origin_hash,JSON_TYPE(JSON_EXTRACT(r.payload,'$.preparation'))='OBJECT' AS prepared,p.payload,p.payload_hash,p.revision,
-            p.observed_at,p.source_as_of,p.last_error FROM option_local_round r
+            p.observed_at,p.source_as_of,p.last_error FROM option_local_round r"""+performance_round_projection()+"""
             JOIN option_local_basket b ON b.basket_id=r.basket_id
             LEFT JOIN option_local_origin o ON o.basket_id=r.basket_id
-            LEFT JOIN option_local_plan l ON l.basket_id=r.basket_id AND l.version=JSON_EXTRACT(r.payload,'$.entry_request.spec.plan_version')
+            LEFT JOIN option_local_plan l ON l.basket_id=r.basket_id AND l.version=j.plan_version
             LEFT JOIN option_local_performance p ON p.round_id=r.round_id WHERE """+' AND '.join(conditions)+' ORDER BY r.created_at,r.round_id', params)).mappings().all()
         now = utc_string(await repository.now(session))
-        options = {}
+        available = None
         if grouped:
             # Dropdowns cover this owner's retained environment, not the current
             # filter/page. This is one local read, never a remote per-round fanout.
             available = (await session.execute("""SELECT r.round_id,r.basket_id,
-                JSON_OBJECT('round_id',JSON_EXTRACT(r.payload,'$.round_id'),'basket_id',JSON_EXTRACT(r.payload,'$.basket_id'),'entry_request',JSON_EXTRACT(r.payload,'$.entry_request')) AS round_payload,
+                JSON_OBJECT('round_id',JSON_EXTRACT(j.embedded_round_id,'$'),'basket_id',JSON_EXTRACT(j.embedded_basket_id,'$'),'entry_request',JSON_EXTRACT(j.entry_request,'$')) AS round_payload,
                 r.payload_hash=SHA2(r.payload,256) AS round_valid,r.payload_hash AS round_hash,
                 o.payload AS origin_payload,o.payload_hash AS origin_hash
-                FROM option_local_round r JOIN option_local_basket b ON b.basket_id=r.basket_id
+                FROM option_local_round r"""+performance_round_projection()+""" JOIN option_local_basket b ON b.basket_id=r.basket_id
                 LEFT JOIN option_local_origin o ON o.basket_id=r.basket_id
-                WHERE b.subject=:subject AND JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.entry_request.context.environment'))=:environment
+                WHERE b.subject=:subject AND j.environment=:environment
                 ORDER BY r.created_at,r.round_id""", dict(subject=subject, environment=query.environment))).mappings().all()
-            options = report_options(available, subject, query.environment)
+    # JSON validation, identity checks and aggregation are CPU work. Keep them
+    # outside both the SQL transaction and the HTTP event loop; contextvars
+    # retain the request-scoped evidence deduplication, never cross-read state.
+    return await asyncio.to_thread(_performance_result, records, available, now,
+        subject, query, filters, scope, export, grouped, identities, executed_only)
+
+
+def _performance_result(records, available, now, subject, query, filters, scope,
+        export, grouped, identities, executed_only):
+    from .performance_groups import report_identity, report_options, report_round
+    options = report_options(available, subject, query.environment) if available is not None else {}
     items, pending, pending_closed, pending_groups, matched_records = [], 0, [], [], []
     def missing_closed(record, identity):
         if record['state']!='CLOSED':
@@ -392,7 +417,8 @@ async def performance_page(repository, subject, query, *, export=False):
             value['outcome'] = record['state']
             pending += 1
             missing_closed(record, identity)
-        value.update(projection_current=fresh, source_error=record['last_error'],
+        value.update(trade_date=str(record.get('trade_date') or value.get('trade_date') or ''),
+            projection_current=fresh, source_error=record['last_error'],
             observed_at=utc_string(record['observed_at'].replace(tzinfo=timezone.utc)),
             source_as_of=utc_string(record['source_as_of'].replace(tzinfo=timezone.utc)))
         # A changed Local lifecycle cannot retain a realized headline while the

@@ -894,12 +894,12 @@ def create_app(
             if not cloud_license_sync_enabled():
                 license_manager.clear_boot_install_anchor()
                 return
-            state = license_manager.load_state()
+            state = await asyncio.to_thread(license_manager.load_state)
             if isinstance(state.get("runtime_lease"), Mapping):
                 license_manager.clear_boot_install_anchor()
                 return
             try:
-                license_manager.sync_install_anchor_with_cloud()
+                await asyncio.to_thread(license_manager.sync_install_anchor_with_cloud)
             except Exception:
                 LOGGER.exception("Failed to synchronize local installation anchor from cloud")
                 license_manager.clear_boot_install_anchor()
@@ -936,10 +936,11 @@ def create_app(
             license_manager = getattr(app.state, "license_manager", None)
             if not isinstance(license_manager, LocalLicenseManager):
                 return
+            snapshot = await asyncio.to_thread(license_manager.snapshot)
             redis_client = getattr(app.state, "redis_client", None)
             if redis_client is not None:
                 try:
-                    await license_manager.cache_runtime_state(redis_client)
+                    await license_manager.cache_runtime_state(redis_client, state=snapshot)
                 except Exception:
                     LOGGER.warning("Failed to refresh the Redis license lease cache", exc_info=True)
             # Keep this background snapshot projection identical to the HTTP
@@ -948,9 +949,9 @@ def create_app(
             # licensed UI while the cloud monitor is running.
             from .license import screeners_access_allowed
 
-            screeners_enabled = screeners_access_allowed(app)
+            screeners_enabled = await asyncio.to_thread(screeners_access_allowed, app)
             payload = {
-                **license_manager.snapshot(),
+                **snapshot,
                 "features": {
                     "screeners": {
                         "enabled": screeners_enabled,

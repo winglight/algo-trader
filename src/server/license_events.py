@@ -45,7 +45,7 @@ class LicenseMonitor:
                     self.cache_at = min(self.clock()+timedelta(seconds=self.cache_ttl*.9), hard)
 
     async def capture(self, *, initial=False):
-        self.manager.invalidate_state_cache()
+        await asyncio.to_thread(self.manager.invalidate_state_cache)
         self.state = await asyncio.to_thread(self.manager.snapshot)
         if initial and self.enabled():
             # A failed startup request does not create a timed retry.
