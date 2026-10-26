@@ -49,8 +49,12 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
   const chartVisible=()=>dialogVisible || visible && !pane.hidden && !pane.classList.contains('pane-collapsed');
   const legsPane=own<HTMLElement>('#workspace-legs')!;
   const legsChartVisible=()=>legsVisible && !!legsPane && !legsPane.hidden && !legsPane.classList.contains('pane-collapsed');
-  // The page owns the quote lease. Scrolling only controls expensive history reads.
-  const eligible=()=>!document.hidden && !signal.aborted;
+  // Only a displayed trading desk or an explicitly opened chart consumes
+  // live quotes. Preparation/records/editing never acquire a default lease.
+  const viewOwner=workspace.closest<HTMLElement>('[data-workspace-view]')||workspace;
+  const settings=viewOwner.querySelector<HTMLDialogElement>('#trade-settings');
+  const wantsQuotes=()=>dialogVisible||viewOwner.dataset.workspaceView==='trade';
+  const eligible=()=>wantsQuotes()&&!document.hidden&&!signal.aborted&&(!settings?.open||dialogVisible);
   const connectionState=(state:string,message:string)=>{status.dataset.state=state;pane.dataset.marketState=state;status.textContent=message;};
   const invalidate=(message:string,state='stale')=>{
     ownAll<HTMLElement>('[data-draft-quote]').forEach(field=>field.dataset.stale='true');
@@ -63,7 +67,7 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
     pane.querySelector('[data-net-quality]')!.textContent='报价已过期 · 保留最后已接收的参考估值';
     ownAll<HTMLElement>('[data-quote-label]').forEach(label=>{label.dataset.stale='true';if(!label.textContent!.startsWith('已过期'))label.textContent='已过期 · '+label.textContent;});
   };
-  const stop=()=>{controller?.abort();controller=undefined;invalidate('行情连接已暂停；返回页面自动恢复','paused');};
+  const stop=()=>{if(!controller)return;controller.abort();controller=undefined;invalidate('行情订阅已释放；显示行情视图时按需连接','paused');};
   const point=(quote:Row,key:string):Point=>({time:timestamp(quote.as_of),value:Number(quote[key]),label:`${et(quote.as_of)} ET ${key==='bid'?'Bid':'Ask'} ${quote[key]}`});
   const chartHeight=(chart:HTMLElement)=>chart.closest<HTMLElement>('.workspace-market-board')?.dataset.layout==='four'?125:240;
   const paintBars=()=>ownAll<HTMLElement>('[data-market-leg]').forEach(host=>{
@@ -200,7 +204,7 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
       }
     })();
   }
-  const sync=()=>{if(!eligible()){stop();return;}start();
+  const sync=()=>{if(!eligible()){stop();if(!wantsQuotes())connectionState('idle','进入行情交易台或打开图表时加载行情');return;}start();
     if((chartVisible() || legsChartVisible()) && !loaded && !busy)void history(false);
   };
   bindChartWorkspace(workspace,item,signal,open=>{dialogVisible=open;sync();});
@@ -208,6 +212,9 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
   const observer=new IntersectionObserver(entries=>{for(const entry of entries){if(entry.target===body)visible=entry.isIntersecting;else if(entry.target===legsPane?.querySelector('.workspace-pane-body'))legsVisible=entry.isIntersecting;}sync();});
   observer.observe(body);if(legsPane)observer.observe(legsPane.querySelector('.workspace-pane-body')!);
   const mutation=new MutationObserver(sync);mutation.observe(pane,{attributes:true,attributeFilter:['class','hidden']});if(position)mutation.observe(position,{attributes:true,attributeFilter:['class','hidden']});if(legsPane)mutation.observe(legsPane,{attributes:true,attributeFilter:['class','hidden']});
+  const settingsObserver=new MutationObserver(sync);
+  if(settings){settingsObserver.observe(settings,{attributes:true,attributeFilter:['open']});settings.addEventListener('close',sync,{signal});}
+  viewOwner.addEventListener('workspace-view-change',sync,{signal});
   document.addEventListener('visibilitychange',sync,{signal});
   const resetHistory=()=>{historyController?.abort();historyController=undefined;busy=false;loaded=false;};
   pane.querySelector('#market-refresh')!.addEventListener('click',()=>{stop();resetHistory();blocked=false;sync();},{signal});
@@ -215,5 +222,5 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
   historyDate.addEventListener('change',()=>{resetHistory();cursor=null;historyWindow=undefined;bars=[];underlyingBars=[];paintBars();paintUnderlying();sync();},{signal});
   more.addEventListener('click',()=>{if(eligible() && cursor)void history(true);},{signal});
   sync();
-  signal.addEventListener('abort',()=>{stop();resetHistory();observer.disconnect();mutation.disconnect();resize.disconnect();if(drawFrame!==undefined)cancelAnimationFrame(drawFrame);},{once:true});
+  signal.addEventListener('abort',()=>{stop();resetHistory();observer.disconnect();mutation.disconnect();settingsObserver.disconnect();resize.disconnect();if(drawFrame!==undefined)cancelAnimationFrame(drawFrame);},{once:true});
 }

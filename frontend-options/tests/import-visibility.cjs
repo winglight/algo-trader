@@ -79,6 +79,8 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
   document.querySelector('[data-close-guide]').click();assert.equal(document.querySelector('#workspace-guide').open,false);
   document.querySelector('[data-open-origin]').click();assert.equal(document.querySelector('#workspace-origin-dialog').open,true);document.querySelector('[data-close-origin]').click();
   document.querySelector('[data-open-plan]').click();assert.equal(document.querySelector('#trade-settings').open,true);
+  for(let i=0;i<8;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls.filter(c=>c.url.endsWith('/workspace/estimate')).length,1,'An unpriced editor performs one initial estimate');
   const settingsDialog=document.querySelector('#trade-settings'),draftInput=settingsDialog.querySelector('input[name]');
   draftInput.value='123';const retainedCalls=calls.length,readSignal=calls.find(c=>c.url.endsWith('/baskets/card-fixture')).signal;
   for(let i=0;i<3;i++){
@@ -93,7 +95,7 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
   assert.equal(document.querySelector('#opinion-fields').hidden,true);
   const opinion=document.querySelector('#enable-opinion');opinion.checked=true;opinion.dispatchEvent(new dom.window.Event('change'));
   assert.equal(document.querySelector('#opinion-fields').hidden,false);
-  assert.equal(calls.filter(c=>c.method!=='GET').length,1,'Opening editors and switching tabs never run estimates or trade commands (only the earlier explicit import was posted)');
+  assert.equal(calls.filter(c=>c.method!=='GET').length,2,'Opening initializes prices once; tab switches never estimate or trade (the other POST is the earlier explicit import)');
   document.querySelector('#close-detail').click();
   for(let i=0;i<20 && !document.querySelector('.local-basket-card');i++)await new Promise(resolve=>setImmediate(resolve));
   assert.equal(document.querySelector('#content').hidden,false);

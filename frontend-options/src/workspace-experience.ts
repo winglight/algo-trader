@@ -248,8 +248,7 @@ function bindMarketBoard(workspace:HTMLElement,item:Row,signal:AbortSignal,esc:E
     setBoardChartMode(board.querySelector<HTMLElement>('.workspace-board-primary')!,layout!=='single');
     workspace.querySelectorAll<HTMLButtonElement>('[data-board-layout]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.boardLayout===layout)));
     workspace.querySelector<HTMLButtonElement>('[data-board-choose]')!.disabled=layout==='single';
-    // Keep the primary plan's quotes live, but release hidden comparison streams.
-    // Otherwise restored four-pane layouts can exhaust HTTP/1 connections before preflight.
+    // A hidden trading desk owns no quote streams, including comparisons.
     if (workspace.dataset.workspaceView !== 'trade') return;
     for(let i=0;i<count(layout)-1;i++) {
       const host=document.createElement('section');host.className='workspace-board-secondary card workspace-pane';board.append(host);

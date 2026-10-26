@@ -184,7 +184,6 @@ export function preparePlanComposer(settings:HTMLDialogElement,workspace:HTMLEle
     paint();
   };
   controls('groups')?.addEventListener('input',recalculateSuggestions,{signal});controls('risk_policy.max_loss_cash')?.addEventListener('input',recalculateSuggestions,{signal});
-  // Reading a workspace must not run an estimate and lock every editor control.
-  // Prices remain unknown until the user explicitly requests suggestions.
+  // Route mounting only paints. The editor initializes prices once on open.
   queueMicrotask(()=>{if(!signal.aborted)paint();});
 }
