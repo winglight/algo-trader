@@ -7,10 +7,13 @@ async def plan_defaults(service,basket_id,subject):
     target=await service.guard.current()
     await service.guard.guard(target)
     limits=None
+    limits_reason=None
     try:
         limits=await service.risk.account_limits(target)
     except OptionDomainError as exc:
-        if exc.code!='ACCOUNT_ADMISSION_UNAVAILABLE':raise
+        # These are editable preparation defaults, not an admission decision.
+        # Unavailable or stale execution limits must not block the draft.
+        limits_reason=exc.code
     retained=current.get('draft') or current.get('plan') or {}
     spec=retained.get('spec') or {}
     legs=spec.get('legs') or (current.get('origin') or {}).get('selection',{}).get('legs',[])
@@ -30,6 +33,7 @@ async def plan_defaults(service,basket_id,subject):
     require(await service.guard.current()==target,'EXECUTION_TARGET_CHANGED','Account changed during defaults read.')
     result=dict(basket_id=basket_id,resource_version=current['resource_version'],context=target.model_dump(mode='json'),
         groups=groups,risk_policy=defaults,execution_authority=False,
+        account_limits=dict(available=limits is not None,reason_code=limits_reason),
         explanation=dict(max_loss_cash='组合允许损失的现金上限，优先沿用已保存设置或账户预算',
             max_bp_claim='允许占用的购买力上限，不是实际冻结金额',assignment_cash_bound='允许承担的交割资金需求上限',
             max_abs_net_delta_shares='按各腿比例绝对值、合约乘数与组数计算的风险上限建议，不是实时 Delta',

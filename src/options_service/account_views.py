@@ -13,6 +13,19 @@ from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.semantics import SUPPORTED_STRUCTURES, execution_status_available
 
 
+async def account_snapshot(service, *, refresh=False):
+    """Observe the current account; never activate, reconcile or grant entry."""
+    require(type(refresh) is bool, 'ACCOUNT_REQUEST_INVALID', 'Refresh must be an explicit boolean.')
+    target = await service.guard.current()
+    await service.guard.guard(target)
+    snapshot = await service.account.snapshot(target, refresh=refresh)
+    await service.guard.guard(target)
+    require(await service.guard.current() == target and snapshot.observation.execution_target == target,
+        'EXECUTION_TARGET_CHANGED', 'Current account changed during the observation.')
+    return dict(execution_target=target.model_dump(mode='json'), snapshot=snapshot.model_dump(mode='json'),
+        refresh_requested=refresh, execution_authority=False, basis='NATIVE_ACCOUNT_OBSERVATION')
+
+
 async def account_capabilities(service, *, include_permissions=True):
     require(callable(getattr(service.guard, 'current', None)), 'EXECUTION_CONTEXT_UNAVAILABLE',
         'Current established broker context is unavailable.')
@@ -85,25 +98,9 @@ class SaveAccountLimits(EvidenceModel):
         return AccountLimitsUpdate.amounts(value)
 
 
-class ReconcileAccount(EvidenceModel):
+class AccountContextCommand(EvidenceModel):
     context: ExecutionTarget
 
 
-class ActivateAccount(ReconcileAccount):
+class ActivateAccount(AccountContextCommand):
     paper_phase: Literal['S19_CASH_SECURED_PUT'] | None = None
-
-
-async def reconcile_account(service, command, subject, key):
-    from ati_shared_sdk.common.options.admission_activation import AccountAdmissionActivate
-    from ati_shared_sdk.common.options.canonical import digest
-    target = command.context
-    await service.guard.guard(target)
-    require(await service.guard.current() == target, 'EXECUTION_TARGET_CHANGED',
-        'Refresh the current account before reconciling it.')
-    receipt = await service.risk.reconcile_account(AccountAdmissionActivate(context=target,
-        command_id=digest(['LOCAL_ACCOUNT_RECONCILE', subject, key])))
-    require(receipt.context == target, 'ADMISSION_RECEIPT_CONFLICT', 'Risk reconciled another account.')
-    await service.guard.guard(target)
-    require(await service.guard.current() == target, 'EXECUTION_TARGET_CHANGED',
-        'The current account changed during reconciliation; read current state before retrying.')
-    return dict(receipt=receipt.model_dump(mode='json'), execution_authority=False)

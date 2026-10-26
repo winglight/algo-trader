@@ -67,18 +67,7 @@ class OptionEntryService:
         target, spec = request.context, request.spec
         activation = getattr(self.guardian, "admission_activation", None)
         if activation is not None:
-            from .exposure_repository import AccountScope
-            scope = AccountScope(broker=target.broker, environment=target.environment, account_id=target.account_id)
-            async with self.repository.exposure.sessions() as session:
-                budget = await self.repository.exposure._row(session,
-                    "SELECT profile_id,generation,options_enabled FROM account_exposure_budget WHERE account_key=:key", {"key": scope.key})
-            if budget is None or not budget["options_enabled"] or (budget["profile_id"], budget["generation"]) != (target.profile_id, target.expected_generation):
-                from ati_shared_sdk.common.options.admission_activation import AccountAdmissionActivate
-                maintenance=AccountAdmissionActivate(context=target, command_id="option-account-" + digest(target.model_dump(mode="json")))
-                if budget and budget['options_enabled']:
-                    await activation.reconcile(maintenance)
-                else:
-                    await activation.activate(maintenance)
+            await activation.ensure_current(target)
             await activation.check_entry_phase(spec)
         require(self.guardian.account is not None and self.guardian.market is not None,
                 "ENTRY_INPUTS_UNAVAILABLE", "Independent Account and Market services are required.")

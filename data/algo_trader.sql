@@ -1892,6 +1892,7 @@ ALTER TABLE account_exposure_claims
     ADD COLUMN IF NOT EXISTS source_claim JSON NULL,
     ADD COLUMN IF NOT EXISTS claim_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL;
 
+-- RECONCILE remains readable for historical receipts. Its executable API is retired.
 CREATE TABLE IF NOT EXISTS risk_exposure_command (
     account_key CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     command_id VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,

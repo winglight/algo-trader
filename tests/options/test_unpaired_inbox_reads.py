@@ -100,5 +100,5 @@ def test_unpaired_receive_review_and_accept_still_require_trust(unpaired_client,
     client, service = unpaired_client
     response = client.post('/options-api/v1' + path, json={}, headers={'Idempotency-Key': 'no-untrusted-import'})
     assert response.status_code >= 400
-    assert response.json()['error']['code'] == 'EXCHANGE_UNCONFIGURED'
+    assert response.json()['error']['code'] == 'LOCAL_IMPORTS_UNAVAILABLE'
     assert service.imports is None

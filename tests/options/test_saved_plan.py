@@ -60,6 +60,26 @@ async def test_required_limit_recommendations_are_policy_values_not_invented_mar
     assert result['execution_authority'] is False
     assert '不是实时' in result['explanation']['max_abs_gamma_shares_per_dollar']
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('code', ['ACCOUNT_ADMISSION_UNAVAILABLE', 'EXECUTION_TARGET_CHANGED', 'ADMISSION_POLICY_UNAVAILABLE'])
+async def test_preparation_defaults_keep_saved_terms_when_execution_limits_are_unavailable(code):
+    from types import SimpleNamespace as N
+    from ati_shared_sdk.common.options.errors import OptionDomainError
+    from src.options_service.plan_defaults import plan_defaults
+    _, request, _, _, _ = environment()
+    target = request.spec.execution_target
+    saved = request.spec.model_dump(mode='json')
+    saved['risk_policy'].update(max_loss_cash='400', max_bp_claim='8000')
+    service = N(repository=N(read=AsyncMock(return_value=dict(resource_version=1, draft=dict(spec=saved)))),
+        guard=N(current=AsyncMock(return_value=target), guard=AsyncMock()),
+        risk=N(account_limits=AsyncMock(side_effect=OptionDomainError(code, 'Execution-only diagnostic.'))))
+    result = await plan_defaults(service, request.spec.basket_id, 'owner')
+    assert result['risk_policy']['max_loss_cash'] == '400'
+    assert result['risk_policy']['max_bp_claim'] == '8000'
+    assert result['account_limits'] == dict(available=False, reason_code=code)
+    assert result['execution_authority'] is False
+
 @pytest.mark.asyncio
 async def test_running_workspace_keeps_actual_round_after_settings_version_changes():
     from types import SimpleNamespace as N

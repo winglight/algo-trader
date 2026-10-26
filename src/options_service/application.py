@@ -288,6 +288,11 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     async def current_account_capabilities(include_permissions: bool = True, user=Depends(get_current_user)):
         return await account_capabilities(service, include_permissions=include_permissions)
 
+    @app.get('/options-api/v1/accounts/current/snapshot')
+    async def current_account_snapshot(refresh:bool=False,user=Depends(get_current_user)):
+        from .account_views import account_snapshot
+        return await account_snapshot(service,refresh=refresh)
+
     @app.get('/options-api/v1/accounts/current/limits')
     async def current_account_limits(user=Depends(get_current_user)):
         target = await service.guard.current()
@@ -323,13 +328,6 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
             command_id=digest([user.username, key]), actor=user.username))
         return result.model_dump(mode='json')
 
-    @app.post('/options-api/v1/accounts/current/reconcile')
-    async def reconcile_current_account(request:Request,user=Depends(get_current_user),key=Depends(command_id)):
-        from .account_views import ReconcileAccount, reconcile_account
-        if not set(user.roles) & {'admin','super_admin'}:
-            raise OptionDomainError('ACCOUNT_RECONCILE_FORBIDDEN', 'Account reconciliation requires a Local administrator.', status=403)
-        return await reconcile_account(service, await body(request, ReconcileAccount), user.username, key)
-
     @app.get('/options-api/v1/accounts/current/readiness')
     async def current_account_readiness(user=Depends(get_current_user)):
         target = await service.guard.current()
@@ -353,36 +351,12 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
             command_id=digest(['LOCAL_ACCOUNT_ACTIVATE',user.username,key]),paper_phase=command.paper_phase))
         return result.model_dump(mode='json')
 
-    @app.get('/options-api/v1/accounts/current/reconciliation')
-    async def current_account_reconciliation(user=Depends(get_current_user)):
-        target=await service.guard.current()
-        await service.guard.guard(target)
-        value=await service.account.snapshot(target,refresh=True)
-        await service.guard.guard(target)
-        require(await service.guard.current()==target,'EXECUTION_TARGET_CHANGED','Current account changed during reconciliation read.')
-        observed=value.observation
-        return dict(context=target.model_dump(mode='json'),complete=value.complete,blocking_reasons=value.blocking_reasons,
-            account_sequence=value.account_sequence,checkpoint=value.checkpoint,recorded_at=value.recorded_at,
-            broker_as_of=observed.as_of,ownership_as_of=value.ownership.as_of,
-            positions_count=len(observed.positions),unresolved_positions_count=len(observed.unresolved_positions),
-            open_orders_count=len(observed.open_order_refs),
-            stock_inventory=(dict(complete=observed.stock_inventory.complete,
-                positions_count=len(observed.stock_inventory.positions),as_of=observed.stock_inventory.as_of,
-                received_at=observed.stock_inventory.received_at) if observed.stock_inventory is not None else None),
-            unowned_orders_count=len(value.unowned_order_refs),position_diffs=[item.model_dump(mode='json') for item in value.position_diffs],
-            unallocated_lifecycle_count=len(value.unallocated_lifecycle),ownership_complete=value.ownership.complete,
-            broker_quality_reasons=observed.quality_reasons,
-            funds=dict(currency=observed.currency,equity_cash=observed.equity_cash,cash_available=observed.cash_available,
-                option_buying_power=observed.option_buying_power,bp_semantics=observed.bp_semantics,
-                as_of=observed.as_of,received_at=observed.received_at,source_checkpoint=observed.source_checkpoint),
-            execution_authority=False)
-
     @app.post('/options-api/v1/accounts/current/journal/sync')
     async def sync_current_account_journal(request:Request,user=Depends(get_current_user),key=Depends(command_id)):
-        from .account_views import ReconcileAccount
+        from .account_views import AccountContextCommand
         if not set(user.roles)&{'admin','super_admin'}:
-            raise OptionDomainError('ACCOUNT_RECONCILE_FORBIDDEN','Journal reconciliation requires a Local administrator.',status=403)
-        command=await body(request,ReconcileAccount)
+            raise OptionDomainError('ACCOUNT_JOURNAL_SYNC_FORBIDDEN','Journal collection requires a Local administrator.',status=403)
+        command=await body(request,AccountContextCommand)
         await service.guard.guard(command.context)
         require(await service.guard.current()==command.context,'EXECUTION_TARGET_CHANGED','Refresh the current account before collecting events.')
         result=await service.orders.sync_events(command.context)
