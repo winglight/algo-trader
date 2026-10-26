@@ -64,6 +64,14 @@ codex mcp add ati-options-local -- /usr/local/bin/docker exec -i -w /app \
 
 以上业务名称均有 `local_options_` 前缀。目录另含账户切换及依赖诊断的
 `local_broker_` 工具；以实际 `tools/list` 为准。
+其中 `local_broker_stream_diagnostics` 是无参数的管理员只读诊断。它通过既有
+Runner connection 快照，在适配器凭据边界内计算期权 `stream_identity`，并返回
+小写 feed、固定 `ALPACA_OPTIONS_V1BETA1` endpoint 类型及已建立上下文的检查结果。
+身份算法与 Cloud stream-owner 一致：SHA256(RFC8785([API key ID, lowercase feed]))；
+不返回 key ID 或 secret，不连接、订阅、重连或建立新账户上下文。仅同 endpoint/feed
+的身份相等才能证明同一 key/feed；身份不相等不能排除多个 key 共享供应商限额。
+诊断不提供行情或入场授权，也不是研究、准备或交易的新增前置。既有上下文不可用时
+明确返回 `UNAVAILABLE` 与原因，不把旧代次冒充当前。
 每个工具只映射到一个既有业务路由，不能传入任意 URL 或调用私有券商端点。
 工具输入 schema 来自同一 REST 校验模型；所有 mutation 必须提供
 `idempotency_key`，原命令中的 CAS、review hash、账户代次及规则均保留。

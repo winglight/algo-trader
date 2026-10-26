@@ -1467,12 +1467,16 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         return dataclass_to_payload(_active_adapter().capabilities())
 
     @app.get("/broker/connection")
-    async def connection() -> dict[str, Any]:
+    async def connection(include_option_stream_identity: bool = False) -> dict[str, Any]:
         active = _active_adapter()
         payload = dataclass_to_payload(active.connection_state_snapshot())
         diagnostics = getattr(active, "connection_diagnostics", None)
         if callable(diagnostics):
             payload["diagnostics"] = dataclass_to_payload(diagnostics())
+        if include_option_stream_identity:
+            from .stream_diagnostics import option_stream_diagnostics
+            payload['option_stream_diagnostics'] = await option_stream_diagnostics(
+                active, getattr(app.state, 'option_context', None))
         return payload
 
     @app.post("/broker/connect")

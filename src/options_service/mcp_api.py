@@ -3,14 +3,17 @@ from copy import deepcopy
 import json
 import re
 from urllib.parse import quote
+from uuid import uuid4
 
 from fastapi import Depends, Request
 from fastapi.responses import JSONResponse, Response
 import httpx
 from jsonschema import Draft202012Validator
+from pydantic import ValidationError
 
 from ati_shared_sdk.common.http_security import get_current_user
 from ati_shared_sdk.common.options.canonical import digest
+from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.local_mcp import TOOLS, TOOL_BY_NAME
 
 MANUAL_URI = 'ati-local-options://execution/instructions'
@@ -208,6 +211,20 @@ def install_mcp(app):
             return rpc(identity, error=dict(code=-32602, message='Arguments do not match the exact Local API contract'))
         path = item.path
         path_keys = re.findall(r'{([^}]+)}', path)
+        if name == 'local_options_market_history':
+            # FastAPI 0.110 Depends(model) lets cross-field Pydantic errors
+            # escape its query validation. Validate this read-only query with
+            # the same REST model before dispatch: no command outcome exists.
+            from .market_views import ChartHistoryQuery
+            try:
+                ChartHistoryQuery.model_validate_json(json.dumps({key:value for key,value in arguments.items() if key not in path_keys}))
+            except ValidationError as exc:
+                domain = next((error.get('ctx', {}).get('error') for error in exc.errors(include_input=False)
+                    if isinstance(error.get('ctx', {}).get('error'), OptionDomainError)), None)
+                domain = domain or OptionDomainError('CHART_REQUEST_INVALID', 'Chart history query does not match its date, context or window contract.')
+                result = dict(ok=False, data=domain.response(str(uuid4())), http_status=422)
+                return rpc(identity, result=dict(isError=True, structuredContent=result,
+                    content=[dict(type='text', text=json.dumps(result, ensure_ascii=False))]))
         for key in path_keys:
             path = path.replace('{'+key+'}', quote(str(arguments[key]), safe=''))
         headers = {key:value for key,value in request.headers.items() if key.lower() in {

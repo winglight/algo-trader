@@ -158,7 +158,7 @@ class OptionJournalCollector:
                 {"key": key, "sequence": candidates[-1]["receive_sequence"] if candidates else 0})
         return results
 
-    async def collect(self, target, *, limit=100, project=True):
+    async def collect(self, target, *, limit=100, project=True, collect_account_fees=True):
         if self.client is None:
             raise OptionDomainError("BROKER_JOURNAL_UNAVAILABLE", "Scoped Runner transport is required.", status=503)
         async with self.sessions() as session:
@@ -170,7 +170,7 @@ class OptionJournalCollector:
                 "BROKER_OPTIONS_RESPONSE_INVALID", "Runner changed the requested feed scope or cursor.")
         consumed = await self.ingest(page)
         applied = await self.replay(target, limit=limit) if project else []
-        if project and self.account_fees is not None:
+        if project and collect_account_fees and self.account_fees is not None:
             try:
                 await self.account_fees.collect(target, limit=limit)
             except OptionDomainError as exc:

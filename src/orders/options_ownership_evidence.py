@@ -297,11 +297,16 @@ class OptionOwnershipService:
             raise OptionDomainError("ORDERS_CONTEXT_UNAVAILABLE", "Ownership requires a scoped Runner guard and journal source.", status=503)
         await self.guard.guard(target)
         if self.collector is not None:
-            progress = await self.collector.collect(target, limit=100)
+            # Account collects ownership after its fresh native funds read.
+            # Calling Account fees from this foreground path creates a source
+            # cycle and ages those funds. The existing options.account worker
+            # still collects fees; this read retains every journal/fill check
+            # and exposes only the fee allocations already proven in storage.
+            progress = await self.collector.collect(target, limit=100, collect_account_fees=False)
             for _ in range(4):
                 if not progress['has_more'] and not progress['unresolved_receipts']:
                     break
-                progress = await self.collector.collect(target, limit=100)
+                progress = await self.collector.collect(target, limit=100, collect_account_fees=False)
             # Observe one delivered journal boundary. Re-reading a newer head
             # after consuming it creates perpetual lag under live callbacks.
             result = await self.repository.snapshot(target,

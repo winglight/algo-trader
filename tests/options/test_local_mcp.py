@@ -159,6 +159,57 @@ def test_preparation_workspace_and_history_keep_the_original_scope_and_queries(c
     service.start.assert_not_awaited()
 
 
+@pytest.mark.parametrize('window,code', [
+    (dict(history_date='2026-10-26', time_from='2026-10-26T13:30:00Z', time_to='2026-10-26T13:40:00Z'), 'CHART_WINDOW_INVALID'),
+    (dict(time_from='2026-10-26T13:30:00Z'), 'CHART_WINDOW_INVALID'),
+    (dict(time_to='2026-10-26T13:40:00Z'), 'CHART_WINDOW_INVALID'),
+    (dict(time_from='13:30', time_to='13:40'), 'TIME_INVALID'),
+    (dict(time_from='2026-10-26T13:40:00Z', time_to='2026-10-26T13:30:00Z'), 'CHART_WINDOW_INVALID'),
+    (dict(time_from='2026-10-26T13:30:00Z', time_to='2026-10-27T13:30:01Z'), 'CHART_WINDOW_INVALID'),
+])
+def test_history_window_errors_are_validation_before_dispatch(client, monkeypatch, window, code):
+    browser, service = client
+    history = AsyncMock()
+    monkeypatch.setattr('src.options_service.application.history_page', history)
+    response = call(browser, 'market_history', dict(basket_id='owned', draft_version=3, **window)).json()['result']
+    assert response['isError'] is True
+    assert response['structuredContent']['http_status'] == 422
+    assert response['structuredContent']['data']['error']['code'] == code
+    assert 'LOCAL_COMMAND_OUTCOME_UNKNOWN' not in str(response)
+    history.assert_not_awaited()
+    service.guard.current.assert_not_awaited()
+    service.start.assert_not_awaited()
+
+
+@pytest.mark.parametrize('window', [
+    {}, dict(history_date='2026-10-26'),
+    dict(time_from='2026-10-26T13:30:00Z', time_to='2026-10-26T13:40:00Z'),
+])
+def test_valid_history_windows_dispatch_unchanged_and_preserve_owner_refusal(client, monkeypatch, window):
+    browser, service = client
+    history = AsyncMock(return_value=dict(bars=[], coverage='PARTIAL'))
+    monkeypatch.setattr('src.options_service.application.history_page', history)
+    arguments = dict(basket_id='owned', plan_id='plan', **window)
+    result = call(browser, 'market_history', arguments).json()['result']['structuredContent']
+    assert result['ok'] and result['http_status'] == 200
+    args = history.await_args.args
+    assert args[:3] == (service, 'owned', 'alice')
+    assert all(args[3].model_dump(mode='json')[key] == value for key,value in window.items())
+    history.side_effect = OptionDomainError('BASKET_NOT_FOUND', 'Not owned', status=404)
+    refused = call(browser, 'market_history', arguments).json()['result']['structuredContent']
+    assert not refused['ok'] and refused['http_status'] == 404
+    assert refused['data']['error']['code'] == 'BASKET_NOT_FOUND'
+
+
+def test_history_tool_explains_mutually_exclusive_windows(client):
+    browser, _ = client
+    result = browser.post('/options-api/v1/mcp', json=dict(jsonrpc='2.0', id=1, method='tools/list')).json()
+    tool = next(item for item in result['result']['tools'] if item['name'] == 'local_options_market_history')
+    assert 'never combine' in tool['description']
+    assert 'both time_from and time_to' in tool['description']
+    assert 'UTC RFC3339' in tool['description']
+
+
 def test_import_preparation_reads_reuse_review_binding_and_original_references(client, monkeypatch):
     browser, service = client
     service.imports=object()
@@ -195,11 +246,11 @@ def test_preparation_reads_reject_incomplete_or_unbounded_arguments(client,name,
 
 def test_owned_reads_reuse_rest_subject_and_preserve_business_refusal(client):
     browser, service = client
-    result = call(browser,'basket',dict(basket_id='owned')).json()['result']
+    result = call(browser,'basket',dict(basket_id='owned',observe_binding=True)).json()['result']
     assert result['structuredContent']['data']['basket_id'] == 'owned'
     service.read.assert_awaited_once_with('owned','alice')
     service.read.side_effect = OptionDomainError('BASKET_NOT_FOUND','Not owned',status=404)
-    result = call(browser,'basket',dict(basket_id='other')).json()['result']
+    result = call(browser,'basket',dict(basket_id='other',observe_binding=True)).json()['result']
     assert result['isError'] is True
     assert result['structuredContent']['data']['error']['code'] == 'BASKET_NOT_FOUND'
 
