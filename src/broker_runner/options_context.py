@@ -219,6 +219,15 @@ class RunnerOptionContext:
         await self.guard(self.scope(target))
         return target
 
+    async def diagnostic_target(self, active):
+        """Validate an existing binding without establishing or connecting it."""
+        require(self._bound is not None and self._bound_adapter is active,
+            'OPTION_CONTEXT_REQUIRED', 'No existing option context for this adapter.')
+        target = self._bound[1]
+        checked, _ = await self.guard(self.scope(target))
+        require(checked is active, 'EXECUTION_TARGET_CHANGED', 'Diagnostic adapter changed.')
+        return target
+
     async def capability_read(self, scope, *, permissions=False):
         """Read native software support; no attestation or approval prerequisite."""
         from algo_trader_broker_sdk import dataclass_to_payload

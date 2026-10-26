@@ -118,6 +118,18 @@ async def list_broker_adapter_types(request: Request, installed: bool = True):
     return payload
 
 
+@router.get('/broker-stream-diagnostics')
+async def broker_stream_diagnostics(request: Request, user: AuthenticatedUser = Depends(get_current_user)):
+    _require_admin(user)
+    _, payload, _ = await _proxy(request, 'GET', '/broker/connection?include_option_stream_identity=true')
+    result = payload.get('option_stream_diagnostics') if isinstance(payload, dict) else None
+    if not isinstance(result, dict) or result.get('schema') != 'broker.option-stream-diagnostics/v1':
+        raise HTTPException(status_code=503, detail={'code': 'STREAM_DIAGNOSTIC_UNAVAILABLE',
+            'message': 'The active Runner does not expose stream identity diagnostics.'})
+    # Never pass through the adapter's generic connection/configuration fields.
+    return result
+
+
 @router.get("/execution-settings")
 async def get_execution_settings(request: Request):
     _, result, _ = await _proxy(request, "GET", "/broker/admin/execution-settings")

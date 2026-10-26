@@ -1,0 +1,107 @@
+"""Fresh Account funds must not wait on a recursive auxiliary Account fee read."""
+
+from contextlib import asynccontextmanager
+from types import SimpleNamespace as N
+from unittest.mock import AsyncMock, call
+
+import pytest
+
+from ati_shared_sdk.common.options.account_evidence import OrdersOwnershipEvidence
+from ati_shared_sdk.common.options.broker_journal import JournalPage
+from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.models import ExecutionTarget
+from src.orders import options_collector as module
+from src.orders.options_collector import OptionJournalCollector
+from src.orders.options_ownership_evidence import OptionOwnershipService
+
+
+TARGET = ExecutionTarget(account_id='account', broker='ALPACA', environment='PAPER',
+    profile_id='alpaca_paper', expected_generation=48)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('foreground', [False, True])
+async def test_auxiliary_fee_choice_preserves_journal_ingest_replay_and_pending_evidence(monkeypatch, foreground):
+    @asynccontextmanager
+    async def sessions():
+        yield N()
+
+    monkeypatch.setattr(module, 'lock_account', AsyncMock())
+    monkeypatch.setattr(module, 'row', AsyncMock(return_value={'n': 2}))
+    page = JournalPage(context=TARGET, after_sequence=7, head_sequence=7,
+        next_sequence=7, has_more=False, events=[])
+    client = N(option_journal_events=AsyncMock(return_value=page))
+    collector = OptionJournalCollector(sessions, client, None)
+    collector._cursor = AsyncMock(return_value={'consumed_sequence': 7, 'replay_sequence': 3})
+    collector.ingest = AsyncMock(return_value=7)
+    collector.replay = AsyncMock(return_value=[{'processing_state': 'PENDING'}])
+    collector.account_fees = N(collect=AsyncMock())
+
+    # Worker callers keep the existing default; only foreground reads opt out.
+    kwargs = {'collect_account_fees': False} if foreground else {}
+    progress = await collector.collect(TARGET, **kwargs)
+
+    collector.ingest.assert_awaited_once_with(page)
+    collector.replay.assert_awaited_once_with(TARGET, limit=100)
+    assert progress['observed_runner_head'] == 7
+    assert not progress['has_more'] and progress['unresolved_receipts'] == 2
+    if foreground:
+        collector.account_fees.collect.assert_not_awaited()
+    else:
+        collector.account_fees.collect.assert_awaited_once_with(TARGET, limit=100)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('pending', [False, True])
+async def test_foreground_catchup_keeps_incomplete_ownership_and_existing_fee_proof(pending):
+    progress = dict(observed_runner_head=9, has_more=pending, unresolved_receipts=int(pending))
+    collector = N(collect=AsyncMock(return_value=progress))
+    evidence = OrdersOwnershipEvidence(execution_target=TARGET, checkpoint='ownership',
+        as_of='2026-10-26T14:13:42Z', complete=not pending, lots=[],
+        allocated_lifecycle_refs=[], allocated_fee_refs=['a' * 64], owned_order_refs=[],
+        unresolved_order_refs=['pending-receipt'] if pending else [],
+        quality_reasons=['BROKER_JOURNAL_LAG'] if pending else [])
+    repository = N(snapshot=AsyncMock(return_value=evidence))
+    guard = N(guard=AsyncMock())
+    service = OptionOwnershipService(repository, guard, N(), collector)
+
+    result = await service.option_ownership(TARGET)
+
+    assert result is evidence
+    assert result.complete is not pending
+    assert result.allocated_fee_refs == ['a' * 64]
+    assert collector.collect.await_args_list == [
+        call(TARGET, limit=100, collect_account_fees=False)] * (5 if pending else 1)
+    repository.snapshot.assert_awaited_once_with(TARGET, observed_runner_head=9,
+        protection_query=None, research=False)
+    assert guard.guard.await_args_list == [call(TARGET), call(TARGET)]
+
+
+@pytest.mark.asyncio
+async def test_foreground_does_not_treat_journal_failure_as_empty_ownership():
+    error = OptionDomainError('BROKER_JOURNAL_UNAVAILABLE', 'Native journal unavailable.', status=503)
+    collector = N(collect=AsyncMock(side_effect=error))
+    repository = N(snapshot=AsyncMock())
+    service = OptionOwnershipService(repository, N(guard=AsyncMock()), N(), collector)
+
+    with pytest.raises(OptionDomainError) as raised:
+        await service.option_ownership(TARGET)
+
+    assert raised.value is error
+    repository.snapshot.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_final_connection_guard_still_rejects_context_changed_during_ownership():
+    collector = N(collect=AsyncMock(return_value=dict(
+        observed_runner_head=9, has_more=False, unresolved_receipts=0)))
+    repository = N(snapshot=AsyncMock(return_value=N(complete=True)))
+    error = OptionDomainError('EXECUTION_TARGET_CHANGED', 'Generation changed.', status=409)
+    guard = N(guard=AsyncMock(side_effect=[None, error]))
+    service = OptionOwnershipService(repository, guard, N(), collector)
+
+    with pytest.raises(OptionDomainError) as raised:
+        await service.option_ownership(TARGET)
+
+    assert raised.value is error
+    repository.snapshot.assert_awaited_once()

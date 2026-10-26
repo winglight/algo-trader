@@ -17,6 +17,9 @@ from .grants import DailyGrantRepository, entry_trigger
 from .repository import require_new_entry
 
 
+_BASKET_BINDING_LOOKUP_TIMEOUT_SECONDS = 2.0
+
+
 class LocalOptionsService:
     def __init__(self, repository, *, risk, orders, guard, protection=None, imports=None, market=None, feed=None, exchange=None, exchange_subject=None, market_pubsub=None, account=None, new_entry_enabled=True, model_source=None):
         self.repository, self.risk, self.orders, self.guard = repository, risk, orders, guard
@@ -55,18 +58,29 @@ class LocalOptionsService:
     async def read(self,basket_id,subject):
         current=await self.repository.read(basket_id,subject)
         from .analysis_context import current_analysis_target
-        from ati_shared_sdk.common.options.errors import OptionDomainError
         try:
-            target=await current_analysis_target(self)
+            # Current binding is optional display evidence. An unavailable
+            # Runner/discovery must not hide the retained basket or plan.
+            async with asyncio.timeout(_BASKET_BINDING_LOOKUP_TIMEOUT_SECONDS):
+                target=await current_analysis_target(self)
             current['analysis_execution_target']=target.model_dump(mode='json')
+            current['current_binding_unavailable']=False
             frozen_target=(current.get('plan') or {}).get('spec',{}).get('execution_target',current['execution_target'])
             current['execution_context_changed']=any(frozen_target.get(key)!=current['analysis_execution_target'].get(key)
                 for key in ('broker','environment','account_id'))
             current['execution_connection_changed']=frozen_target!=current['analysis_execution_target']
             if current['plan'] is None:
                 current['execution_target']=current['analysis_execution_target']
-        except OptionDomainError as exc:
-            current['analysis_context_error']={'code':exc.code,'message':str(exc)}
+        except Exception as exc:
+            reason = ('CURRENT_BINDING_LOOKUP_TIMEOUT' if isinstance(exc, TimeoutError)
+                else exc.code if isinstance(exc, OptionDomainError) else 'CURRENT_BINDING_LOOKUP_FAILED')
+            current.update(current_binding_unavailable=True, analysis_execution_target=None,
+                execution_context_changed=None, execution_connection_changed=None)
+            current['analysis_context_error']={'code':'CURRENT_BINDING_UNAVAILABLE',
+                'reason_code':reason,
+                'message':'Current execution binding is unavailable; retained basket and plan data are unchanged.'}
+            logging.getLogger(__name__).warning('Optional basket binding lookup unavailable: reason=%s error_type=%s',
+                reason,type(exc).__name__)
         return current
 
     async def pending_fees(self, basket_id, subject, cursor, limit):
