@@ -71,7 +71,8 @@ async def basket_preflight(service, basket_id, subject, *, feed=None):
             checks['capabilities'] = dict(state='OBSERVED', feed=value['feed'],
                 account_state=value['account']['state'], adapter_state=value['adapter']['state'],
                 account_expires_at=value['account']['expires_at'], adapter_expires_at=value['adapter']['expires_at'])
-            for source in ('account', 'adapter'):
+            # Account permission metadata is displayed, never an admission veto.
+            for source in ('adapter',):
                 if value[source]['state'] != 'CURRENT':
                     blockers.add(value[source]['error_code'] or 'CAPABILITY_EVIDENCE_UNAVAILABLE')
             shape = spec.get('structure') or origin.get('structure')
@@ -157,7 +158,7 @@ async def basket_preflight(service, basket_id, subject, *, feed=None):
             blockers.update(snapshot.quality_reasons)
             checks['market'].update(state='BLOCKED', reason_codes=sorted(set(snapshot.quality_reasons) | {exc.code}))
     if capabilities is not None:
-        for source in ('account', 'adapter'):
+        for source in ('adapter',):
             expires = capabilities[source]['expires_at']
             if expires is not None and now >= utc_datetime(expires):
                 blockers.add('CAPABILITY_EXPIRED')

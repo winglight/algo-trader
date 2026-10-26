@@ -1,3 +1,9 @@
+## Broker-independent research imports
+
+Studio delivery, definition review and acceptance into a Local draft do not read or validate a broker connection, account permissions or native contract qualification. Cloud login, installation audience, immutable selection hashes, delivery expiry, ownership and idempotency still apply. A RESEARCH storage context identifies an unexecuted draft; configuring execution replaces it with the current account and fresh native contract mappings. It is never an execution authority.
+
+Broker approval and trading entitlement observations remain visible but do not veto plan preparation, opening or closing. The connected native account takes precedence over a stale profile account reference. Native submission returns broker rejection reasons through the retained receipt and the order details; uncertain transport outcomes still require reconciliation. Economic identity, user risk limits, quantities, connection generations and duplicate-send protection remain enforced.
+
 ## Server model research inputs
 
 POST `/options-api/v1/baskets/{basket_id}/server-research-proposals` accepts

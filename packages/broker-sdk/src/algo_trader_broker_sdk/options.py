@@ -436,6 +436,7 @@ class OptionOrderState(OptionDTO):
     legs: tuple[OptionLegOrderState, ...]
     residual_exposure: bool
     observed_at: str
+    rejection_reason: str | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)

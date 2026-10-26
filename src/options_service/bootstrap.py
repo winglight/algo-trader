@@ -75,7 +75,8 @@ def create_runtime(env=None):
     repository, guard = LocalOptionsRepository(engine.session_factory()), RunnerGuard(runner)
     from ati_shared_sdk.common.change_signals import ChangeSignals
     signals = repository.events.signals = ChangeSignals(redis)
-    imports = LocalImportService(repository, reader=delivery_reader(env), market=market, guard=guard, feed=None)
+    imports = LocalImportService(repository, reader=delivery_reader(env), market=market, guard=guard, feed=None,
+        import_environment=env.get('ATI_OPTIONS_ENVIRONMENT', 'PAPER'))
     from ati_shared_sdk.common.options.exchange_client import OptionExchangeClient
     exchange = None
     if env.get("ATI_OPTIONS_EXCHANGE_URL") or env.get("ATI_OPTIONS_PAIRING_TOKEN"):

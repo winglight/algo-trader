@@ -1,7 +1,5 @@
 """Unknown/stale permission evidence must not be reported as current denial."""
 from datetime import datetime, timedelta, timezone
-import json
-from pathlib import Path
 from types import SimpleNamespace as N
 from unittest.mock import AsyncMock, patch
 
@@ -13,8 +11,8 @@ from src.options_service.account_views import account_capabilities
 
 
 def setup():
-    fixture=json.loads((Path(__file__).resolve().parents[2]/'data/options/acceptance/fixtures/local-preflight-chain.json').read_text())
-    target=ExecutionTarget.model_validate(fixture['spec']['execution_target']);now=datetime.now(timezone.utc)
+    target=ExecutionTarget(broker='ALPACA',environment='PAPER',account_id='fixture',profile_id='fixture',expected_generation=1)
+    now=datetime.now(timezone.utc)
     adapter=dict(observed_at=utc_string(now-timedelta(seconds=1)),expires_at=utc_string(now+timedelta(seconds=30)),
         discovery={'status':'IMPLEMENTED'},quotes={'status':'IMPLEMENTED'},calendar={'status':'IMPLEMENTED'},
         shapes=[dict(structure='LONG_CALL',route='NATIVE',capability={'status':'IMPLEMENTED'},net_tick='0.01',max_legs=1,max_ratio=1,native_combo=False)])
@@ -35,17 +33,18 @@ async def test_unavailable_evidence_remains_unknown_without_false_denial(failure
     with patch('src.options_service.account_views.dataclass_to_payload',lambda value:value),patch('ati_shared_sdk.common.options.market_reads.select_option_feed',return_value='OPRA'):
         result=await account_capabilities(service)
     assert result['entry_authorized'] is False
-    assert result['structures'][0]['capability_ready'] is False
-    assert result['structures'][0]['reason_codes']==['CAPABILITY_EVIDENCE_UNAVAILABLE']
+    assert result['structures'][0]['capability_ready'] is True
+    assert result['structures'][0]['reason_codes']==[]
     assert result['account']['error_code']==('ACCOUNT_EVIDENCE_TRANSPORT_UNAVAILABLE' if failure=='transport' else 'CAPABILITY_EXPIRED')
 
 
 @pytest.mark.asyncio
-async def test_actual_current_denied_permission_remains_denied():
+async def test_current_broker_denial_is_displayed_without_blocking_route():
     service,permissions,account=setup();account.permits_structure=lambda shape:False
     account.trading_permission_available=False;permissions['trading_entitlement']='DENIED'
     with patch('src.options_service.account_views.dataclass_to_payload',lambda value:value),patch('ati_shared_sdk.common.options.market_reads.select_option_feed',return_value='OPRA'):
         result=await account_capabilities(service)
     assert result['account']['state']=='CURRENT'
-    assert result['structures'][0]['reason_codes']==['ACCOUNT_PERMISSION_DENIED','TRADING_ENTITLEMENT_DENIED']
+    assert result['account']['evidence']['trading_entitlement']=='DENIED'
+    assert result['structures'][0]['reason_codes']==[]
     assert result['entry_authorized'] is False

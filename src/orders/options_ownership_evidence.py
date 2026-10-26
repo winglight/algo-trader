@@ -210,10 +210,20 @@ class OptionOwnershipRepository:
                         (query.basket_id, query.round_id, query.plan_hash, query.protection_session_id),
                         "PROTECTION_SCOPE_CONFLICT", "Protection session differs from the retained Orders plan.")
                 reprice = reprices.get(state['group_id'])
+                rejection = None
+                if state.get('dispatch_receipt'):
+                    from ati_shared_sdk.common.options.option_dispatch import OptionDispatchReceipt
+                    receipt = payload(state['dispatch_receipt'])
+                    require(digest(receipt) == state['dispatch_receipt_hash'],
+                        'DISPATCH_RECEIPT_INVALID', 'Stored native receipt changed.')
+                    native = OptionDispatchReceipt.model_validate(receipt)
+                    if native.native['status'] == 'REJECTED':
+                        rejection = native.native.get('rejection_reason')
                 selected.append(dict(order_group={**group.model_dump(mode="json"), "status": state["status"]},
                     resource_version=state["resource_version"], active_close=state["active_close_key"] is not None,
                     progress_reasons=payload(state["progress_reasons"]) or [],
                     **({"reprice_request": payload(reprice["request_payload"])} if reprice else {}),
+                    **({'rejection_reason': rejection} if rejection else {}),
                     **({"dispatch_attempted": True} if state["admission_phase"] == "AUTHORIZED" else {})))
             selected_lots = [dict(lot_id=lot.lot_id, leg_id=lot.leg_id, contract_id=lot.contract_id,
                 signed_remaining_contracts=lot.signed_remaining, reserved_close_contracts=lot.reserved_contracts)

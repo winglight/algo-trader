@@ -202,12 +202,11 @@ def test_runtime_verifies_selected_native_account_and_reconnects_without_resetti
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("case", ["wrong-native", "disabled", "deleted", "wrong-binding", "disconnected", "wrong-selection", "wrong-revision"])
+@pytest.mark.parametrize("case", ["disabled", "deleted", "wrong-binding", "disconnected", "wrong-selection", "wrong-revision"])
 def test_runtime_never_fabricates_a_context_for_unverified_or_changed_connection(case):
     async def scenario():
         async with database() as (repo, native_hash, sessions):
             context, request, adapter, profile, account, selected = runtime(repo, native_hash)
-            if case == "wrong-native": adapter.native = "foreign-account"
             if case == "disabled": profile.enabled = False
             if case == "deleted": account["deleted_at"] = "deleted"
             if case == "wrong-binding": account["profile_id"] = "another-profile"

@@ -9,7 +9,6 @@ from ati_shared_sdk.common.options.canonical import decimal_string, decimal_valu
 from ati_shared_sdk.common.options.entry_authorization import option_reservation_id
 from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.option_dispatch import OptionDispatchApproval
-from ati_shared_sdk.common.options.semantics import structure_family
 
 from .exposure_repository import AccountScope
 from .exposure_service import ExposureService
@@ -34,11 +33,10 @@ def original_opening_ready(details, command):
         and orders.groups[0].order_group.status == 'SENDING')
 
 
-def check_permissions(spec, account):
-    family = structure_family([leg.model_dump(mode="json") for leg in spec.legs])
-    require(account is not None and account.capabilities.execution_target == spec.execution_target
-            and account.capabilities.permits_structure(family),
-            "ACCOUNT_PERMISSION_DENIED", "The broker reports that this option structure is not permitted.")
+def check_account_scope(spec, account):
+    # Preserve account scope integrity without predicting broker acceptance.
+    require(account is not None and account.capabilities.execution_target == spec.execution_target,
+            "EXECUTION_TARGET_CHANGED", "Account evidence belongs to another execution target.")
 
 
 def validate_preparation(estimate, spec, lease, authority, account, now):
@@ -59,7 +57,7 @@ def validate_preparation(estimate, spec, lease, authority, account, now):
             and account.checkpoint == estimate.account_checkpoint and account.observation.snapshot_id == estimate.snapshot_id,
             "ACCOUNT_CHECKPOINT_CHANGED", "Preparation needs the independently collected account checkpoint.")
     account.require_fresh(now)
-    check_permissions(spec, account)
+    check_account_scope(spec, account)
     from ati_shared_sdk.common.options.premium_income import cash_secured_put_collateral
     collateral = cash_secured_put_collateral(spec.legs, spec.groups)
     require(claim.cash_collateral == (decimal_string(collateral) if collateral else None)
@@ -104,7 +102,7 @@ async def entry_authority(repository, command, account, *, expected_version=None
         await repository._writer(session, details, state.guardian_owner, group.guardian_epoch)
         now = await repository._now(session)
         authority.check(details.spec, now)
-        check_permissions(details.spec, account)
+        check_account_scope(details.spec, account)
         @asynccontextmanager
         async def bound_session():
             yield session

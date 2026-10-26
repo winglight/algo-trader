@@ -89,6 +89,8 @@ async def execution_page(service, round_id, subject, query, *, export=False):
                     resource_version=observed.resource_version, progress_reasons=observed.progress_reasons,
                     active_close=observed.active_close, dispatch_attempted=observed.dispatch_attempted,
                     reprice_pending=observed.reprice_request is not None, legs=legs))
+                if getattr(observed, 'rejection_reason', None):
+                    items[-1]['rejection_reason'] = observed.rejection_reason
             items.sort(key=lambda item: item["group_id"])
         elif kind == "fills":
             fees = {fee.fill_id: fee for fee in evidence.fee_revisions}

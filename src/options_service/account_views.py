@@ -40,8 +40,7 @@ async def account_capabilities(service):
             observed_at=observed, expires_at=expires, evidence=evidence)
 
     account_state, adapter_state = observation(account, account=True), observation(adapter)
-    permissions, capabilities = account_state['evidence'] or {}, adapter_state['evidence'] or {}
-    account_permissions = account if account_state['evidence'] is not None else None
+    capabilities = adapter_state['evidence'] or {}
     from ati_shared_sdk.common.options.market_reads import select_option_feed
     selected_feed = None
     if service.proposals is not None:
@@ -51,17 +50,11 @@ async def account_capabilities(service):
             pass
     rows = []
     for shape in capabilities.get('shapes', []):
-        # A transport failure or stale observation cannot establish a current
-        # permission denial. Keep its original source code in account_state.
-        current_permissions=account_state['state']=='CURRENT'
-        reasons = sorted(set(permissions.get('readiness_reasons', [])) - set(permissions.get('advisory_reasons') or [])) if current_permissions else []
-        if not current_permissions or adapter_state['state'] != 'CURRENT':
+        # Preserve account observations for display; only route metadata is
+        # used here. Broker approval is decided by native order submission.
+        reasons = []
+        if adapter_state['state'] != 'CURRENT':
             reasons.append('CAPABILITY_EVIDENCE_UNAVAILABLE')
-        if current_permissions:
-            if not account_permissions.permits_structure(shape['structure']):
-                reasons.append('ACCOUNT_PERMISSION_DENIED')
-            if not account_permissions.trading_permission_available and permissions.get('trading_entitlement') != 'ALLOWED':
-                reasons.append('TRADING_ENTITLEMENT_DENIED')
         if not execution_status_available(shape['capability']['status'], target) or any(not execution_status_available(capabilities.get(field,{}).get('status'), target) for field in ('discovery','quotes','calendar')):
             reasons.append('NATIVE_OPERATION_UNAVAILABLE')
         if shape['structure'] not in SUPPORTED_STRUCTURES or shape['route'] != 'NATIVE' or not shape['net_tick'] or (shape['max_legs'] > 1 and not shape['native_combo']):

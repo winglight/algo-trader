@@ -11,7 +11,7 @@ from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.exchange import SelectionDelivery
-from ati_shared_sdk.common.options.models import ExecutionTarget, SelectionBundlePayload
+from ati_shared_sdk.common.options.models import SelectionBundlePayload
 from src.options_service.cloud_catalog import OptionsCloudCatalog
 from src.options_service.imports import LocalImportService
 
@@ -34,8 +34,7 @@ def fixture():
 @pytest.mark.asyncio
 async def test_bound_login_download_verifies_content_without_installing_global_trust(monkeypatch):
     scope,delivery,now=fixture(); seen=[]; received=[]
-    target=ExecutionTarget(broker='IBKR',environment='PAPER',account_id='paper',profile_id='ibkr_paper',expected_generation=1)
-    importer=LocalImportService(N(sessions=N()),reader=None,market=N(),guard=N(current=AsyncMock(return_value=target),guard=AsyncMock()),feed=None)
+    importer=LocalImportService(N(sessions=N()),reader=None,market=N(),guard=N(current=AsyncMock(side_effect=RuntimeError('broker offline')),guard=AsyncMock(side_effect=RuntimeError('broker offline'))),feed=None)
     def upstream(request):
         assert request.headers['authorization']=='Bearer bound'
         seen.append(request.url.path)
@@ -57,6 +56,8 @@ async def test_bound_login_download_verifies_content_without_installing_global_t
     catalog=OptionsCloudCatalog(importer.repository,importer,{'x-ati-cloud-gateway-url':'https://gateway.test','x-ati-cloud-authorization':'Bearer bound',
         'x-ati-local-instance-id':'local','x-ati-local-cloud-user-id':'owner','x-ati-local-cloud-tenant-id':'tenant'})
     assert await catalog.import_selection('selection','local-user')==dict(import_id='received')
+    importer.guard.current.assert_not_awaited()
+    importer.guard.guard.assert_not_awaited()
     assert importer.reader is None and importer.cloud_scope is None
     assert len(seen)==4 and received[0]['cloud_scope']['gateway_url']=='https://gateway.test'
     # A restarted review worker reconstructs trust from checksummed retained metadata.
@@ -71,8 +72,7 @@ async def test_bound_login_download_verifies_content_without_installing_global_t
 @pytest.mark.parametrize('field,value',[('owner_user_id','other'),('tenant_id','other'),('instance_id','other'),('environment','LIVE')])
 async def test_changed_cloud_binding_or_environment_refuses_before_bundle_creation(monkeypatch,field,value):
     scope,_,_=fixture(); scope[field]=value
-    target=N(environment='PAPER')
-    importer=LocalImportService(N(sessions=N()),reader=None,market=N(),guard=N(current=AsyncMock(return_value=target),guard=AsyncMock()),feed=None)
+    importer=LocalImportService(N(sessions=N()),reader=None,market=N(),guard=N(current=AsyncMock(side_effect=RuntimeError('broker offline')),guard=AsyncMock(side_effect=RuntimeError('broker offline'))),feed=None)
     seen=[]
     def upstream(request):
         seen.append(request)
