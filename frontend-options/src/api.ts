@@ -26,7 +26,17 @@ function principal(token:string){
   catch{return token;}
 }
 export const sessionSubject=()=>principal(sessionToken() || '');
-export async function request<T>(path:string, signal:AbortSignal, body?:unknown, refreshCompleted=false):Promise<T> {
+const pendingReads=new WeakMap<AbortSignal,Map<string,Promise<unknown>>>();
+export async function request<T>(path:string,signal:AbortSignal,body?:unknown,refreshCompleted=false):Promise<T>{
+  if(body!==undefined)return sendRequest<T>(path,signal,body,refreshCompleted);
+  const token=await restoreSession(signal),key=token+'\n'+path;
+  let reads=pendingReads.get(signal);if(!reads){reads=new Map();pendingReads.set(signal,reads);}
+  let pending=reads.get(key);
+  if(!pending){pending=sendRequest<T>(path,signal);reads.set(key,pending);}
+  try{return structuredClone(await pending) as T;}
+  finally{if(reads.get(key)===pending)reads.delete(key);}
+}
+async function sendRequest<T>(path:string, signal:AbortSignal, body?:unknown, refreshCompleted=false):Promise<T> {
   const token=await restoreSession(signal);
   const headers:Record<string,string>={Accept:'application/json'};
   let commandStorage:string|undefined;
@@ -50,7 +60,7 @@ export async function request<T>(path:string, signal:AbortSignal, body?:unknown,
   if(commandStorage)sessionStorage.setItem(commandStorage+'.completed','1');
   return payload as T;
 }
-export async function watch(cursor:number,signal:AbortSignal,onEvent:(event:Record<string,unknown>,sequence:number)=>void){
+export async function watch(cursor:number,signal:AbortSignal,onEvent:(event:Record<string,unknown>,sequence:number)=>void,onReady?:()=>void){
   let position=cursor,authorizationExpired=false;
   await watchStream('/events',signal,(event,type,id)=>{
     if(type==='authorization_expired'){authorizationExpired=true;return;}
@@ -61,10 +71,10 @@ export async function watch(cursor:number,signal:AbortSignal,onEvent:(event:Reco
       throw new ApiError('EVENT_CURSOR_GAP','事件序列已断档，请重新读取当前状态。',409);
     if(sequence<=position)return;
     position=sequence;onEvent(event,sequence);
-  },{'Last-Event-ID':String(cursor)});
+  },{'Last-Event-ID':String(cursor)},onReady);
   if(!signal.aborted&&!authorizationExpired)throw new StreamTransportError('状态连接已结束，正在恢复。');
 }
-export async function watchStream(path:string,signal:AbortSignal,onEvent:(event:Record<string,unknown>,type:string,id:string|undefined)=>void,extra:Record<string,string>={}){
+export async function watchStream(path:string,signal:AbortSignal,onEvent:(event:Record<string,unknown>,type:string,id:string|undefined)=>void,extra:Record<string,string>={},onReady?:()=>void){
   let response:Response;
   try{response=await authenticatedFetch(path,signal,{headers:{Accept:'text/event-stream',...extra}});}
   catch(error){return streamNetworkError(error);}
@@ -76,6 +86,7 @@ export async function watchStream(path:string,signal:AbortSignal,onEvent:(event:
   }
   if(!response.body || !response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream'))
     throw new ApiError('EVENT_STREAM_PROTOCOL_INVALID','状态推送响应格式不正确，请刷新核对。',response.status);
+  onReady?.();
   const reader=response.body.getReader(), decoder=new TextDecoder(); let buffer='';
   try {while(!signal.aborted){let next:ReadableStreamReadResult<Uint8Array>;
     try{next=await reader.read();}catch(error){return streamNetworkError(error);}if(next.done) break;

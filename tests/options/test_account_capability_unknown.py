@@ -39,6 +39,20 @@ async def test_unavailable_evidence_remains_unknown_without_false_denial(failure
 
 
 @pytest.mark.asyncio
+async def test_account_shell_skips_remote_permissions_without_fabricating_evidence():
+    service, _, _ = setup()
+    with patch('src.options_service.account_views.dataclass_to_payload', lambda value: value), patch(
+            'ati_shared_sdk.common.options.market_reads.select_option_feed', return_value='OPRA'):
+        result = await account_capabilities(service, include_permissions=False)
+    service.account.capabilities.assert_not_awaited()
+    service.proposals.market.capabilities.assert_awaited_once()
+    assert result['account'] == dict(state='NOT_REQUESTED', error_code=None,
+        observed_at=None, expires_at=None, evidence=None)
+    assert result['adapter']['state'] == 'CURRENT'
+    assert result['entry_authorized'] is False
+
+
+@pytest.mark.asyncio
 async def test_current_broker_denial_is_displayed_without_blocking_route():
     service,permissions,account=setup();account.permits_structure=lambda shape:False
     account.trading_permission_available=False;permissions['trading_entitlement']='DENIED'

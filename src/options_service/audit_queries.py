@@ -28,22 +28,30 @@ def extracted(source, path):
     return f"NULLIF(JSON_UNQUOTE(JSON_EXTRACT({source},'$.{path}')),'null')"
 
 
-def audit_execution_target():
+def audit_execution_target(*, compact=False):
     # Runtime diagnostics deliberately omit duplicated account credentials;
     # scope them through the already owner-checked retained execution source.
+    if compact:
+        return "COALESCE(NULLIF(j.execution_target,'null'),r.execution_target,p.execution_target,d.execution_target)"
     return """COALESCE(NULLIF(JSON_EXTRACT(e.payload,'$.execution_target'),'null'),
         JSON_EXTRACT(r.payload,'$.entry_request.context'),JSON_EXTRACT(p.payload,'$.spec.execution_target'),
         JSON_EXTRACT(d.payload,'$.spec.execution_target'))"""
 
 
-def audit_projection():
+def audit_projection(*, compact=False):
     """No event/round payload or stacks are transferred to list consumers.
 
     Hash retained canonical text inside SQL so summary integrity checking does
     not require loading all detailed evidence. Detail verifies both hashes.
     """
     event = lambda path: extracted('e.payload', path)
+    if compact:
+        event_fields = dict(aggregate_type='aggregate_type', aggregate_id='aggregate_id',
+            **{'payload.control_id':'control_id','payload.round_id':'round_id','payload.receipt.round_id':'receipt_round_id',
+               'payload.basket_id':'basket_id','payload.receipt.basket_id':'receipt_basket_id','payload.receipt.plan_id':'receipt_plan_id'})
+        event = lambda path: 'j.'+event_fields[path]
     kind, identity = event('aggregate_type'), event('aggregate_id')
+    plan_version = 'r.plan_version' if compact else "JSON_EXTRACT(r.payload,'$.entry_request.spec.plan_version')"
     joins = f"""LEFT JOIN option_local_grant g ON {kind}='EntryGrant' AND g.grant_id={identity}
             AND EXISTS (SELECT 1 FROM option_local_basket gb WHERE gb.basket_id=g.basket_id AND gb.subject=e.subject)
         LEFT JOIN option_local_control c ON c.control_id=CASE WHEN {kind}='LocalControl' THEN {identity}
@@ -58,20 +66,28 @@ def audit_projection():
             CASE WHEN {kind}='LocalBasket' THEN {identity} ELSE NULL END,
             {event('payload.basket_id')},{event('payload.receipt.basket_id')})
         LEFT JOIN option_local_plan p ON p.basket_id=b.basket_id AND
-            ((r.round_id IS NOT NULL AND p.version=JSON_EXTRACT(r.payload,'$.entry_request.spec.plan_version'))
+            ((r.round_id IS NOT NULL AND p.version={plan_version})
              OR (r.round_id IS NULL AND p.plan_id=COALESCE(g.plan_id,{event('payload.receipt.plan_id')},b.current_plan_id)))
         LEFT JOIN option_local_draft d ON d.basket_id=b.basket_id
         LEFT JOIN option_local_origin o ON o.basket_id=b.basket_id"""
     frozen = "COALESCE(JSON_EXTRACT(r.payload,'$.entry_request.spec'),JSON_EXTRACT(p.payload,'$.spec'),JSON_EXTRACT(d.payload,'$.spec'))"
     selection = "JSON_EXTRACT(o.payload,'$.selection')"
+    if compact:
+        for table in ('round','plan','draft','origin'):
+            joins = joins.replace('JOIN option_local_'+table+' ', 'JOIN audit_'+table+'_facts ')
+        frozen, selection = 'COALESCE(r.spec,p.spec,d.spec)', 'o.selection'
     underlying = f"COALESCE({extracted(frozen,'legs[0].contract.underlying')},{extracted(selection,'underlying')})"
     pins = f"COALESCE(JSON_EXTRACT({frozen},'$.template_pins'),JSON_EXTRACT({selection},'$.template_pins'))"
+    if compact:
+        source = lambda field: f'CASE WHEN r.spec_present THEN r.{field} WHEN p.spec_present THEN p.{field} ELSE d.{field} END'
+        underlying, pins = 'COALESCE('+source('underlying')+',o.underlying)', 'COALESCE('+source('pins')+',o.pins)'
+        return joins, [], pins, underlying, 'COALESCE('+','.join('j.s'+str(i) for i in range(6))+')'
     status = 'COALESCE('+','.join(event(path) for path in (
         'payload.state','payload.phase','payload.status','payload.receipt.state','payload.receipt.status','payload.grant.status'))+')'
     columns = ['e.sequence', 'e.payload_hash=SHA2(e.payload,256) AS event_valid']
     columns += [f'{event(key)} AS {key}' for key in ('event_id','event_type','event_time','aggregate_type','aggregate_id')]
     columns += ["CAST(JSON_EXTRACT(e.payload,'$.aggregate_version') AS UNSIGNED) AS aggregate_version",
-        audit_execution_target()+" AS execution_target",
+        audit_execution_target(compact=compact)+" AS execution_target",
         'b.basket_id', 'r.round_id', 'r.round_no', 'p.plan_id', 'p.version AS plan_version',
         underlying+' AS underlying', pins+' AS template_pins', status+' AS status',
         extracted(selection,'structure')+' AS structure',
@@ -90,21 +106,61 @@ def audit_projection():
     return joins, columns, pins, underlying, status
 
 
-RANKED = """SELECT base.*,
-    CASE WHEN status IN ('MANUAL_REQUIRED','EMERGENCY') OR protection_status IN ('MANUAL_REQUIRED','EMERGENCY')
-        OR COALESCE(reason_codes,'') REGEXP 'ORDER_OVERFILLED|BROKER_TERMINAL_CONFLICT|GLOBAL_HALT' THEN 3
-        WHEN status IN ('FAILED','ERROR','BLOCKED','REJECTED','QUARANTINED','CONFLICT') OR last_error IS NOT NULL
-        OR exception_code IS NOT NULL OR has_exception=1 OR event_type='runtime.error' THEN 2
-        WHEN COALESCE(JSON_LENGTH(reason_codes),0)>0 OR COALESCE(JSON_LENGTH(health_reasons),0)>0
-        OR status IN ('REVIEW_PENDING','DEGRADED','UNKNOWN') THEN 1 ELSE 0 END AS severity_rank,
-    CASE WHEN event_type='runtime.error' THEN 'system'
-        WHEN COALESCE(close_reason,'') IN ('EXPIRY','EXPIRED','EXIT_DUE','TIME')
-        OR event_type REGEXP 'expiry|lifecycle|delivery_close|carry|overnight'
-        OR COALESCE(reason_codes,'') REGEXP 'EXPIRY|EXIT_DUE|ENTRY_DEADLINE|ENTRY_WINDOW' THEN 'calendar'
-        WHEN event_type='performance.updated' OR aggregate_type='LocalControl'
-        OR event_type REGEXP 'command[.](close|cancel|reprice|revise_prices|tighten)' THEN 'orders'
-        WHEN aggregate_type IN ('ExecutionRound','LocalBasket','EntryGrant') THEN 'trading'
-        ELSE 'system' END AS category FROM base"""
+def audit_filter_facts():
+    """Parse each retained source once instead of once per matching event."""
+    def spec(path):
+        return ",JSON_EXTRACT(r.payload,'$."+path+"') IS NOT NULL AS spec_present,"+extracted('r.payload',path+'.legs[0].contract.underlying')+" AS underlying,JSON_EXTRACT(r.payload,'$."+path+".template_pins') AS pins"
+    sources = {
+        'round': "r.round_id,r.basket_id,r.round_no,JSON_EXTRACT(r.payload,'$.entry_request.context') AS execution_target,JSON_EXTRACT(r.payload,'$.entry_request.spec.plan_version') AS plan_version"+spec('entry_request.spec'),
+        'plan': "r.plan_id,r.basket_id,r.version,JSON_EXTRACT(r.payload,'$.spec.execution_target') AS execution_target"+spec('spec'),
+        'draft': "r.basket_id,JSON_EXTRACT(r.payload,'$.spec.execution_target') AS execution_target"+spec('spec'),
+        'origin': "r.basket_id,"+extracted('r.payload','selection.underlying')+' AS underlying,'+extracted('r.payload','selection.structure')+" AS structure,JSON_EXTRACT(r.payload,'$.selection.template_pins') AS pins",
+    }
+    return ','.join('audit_'+name+'_facts AS (SELECT '+fields+' FROM option_local_'+name+
+        ' r JOIN option_local_basket owner ON owner.basket_id=r.basket_id WHERE owner.subject=:subject LIMIT 18446744073709551615)'
+        for name, fields in sources.items())
+
+
+SEVERITY_CASE = """CASE WHEN {status} IN ('MANUAL_REQUIRED','EMERGENCY') OR {protection_status} IN ('MANUAL_REQUIRED','EMERGENCY')
+        OR COALESCE({reason_codes},'') REGEXP 'ORDER_OVERFILLED|BROKER_TERMINAL_CONFLICT|GLOBAL_HALT' THEN 3
+        WHEN {status} IN ('FAILED','ERROR','BLOCKED','REJECTED','QUARANTINED','CONFLICT') OR {last_error} IS NOT NULL
+        OR {exception_code} IS NOT NULL OR {has_exception}=1 OR {event_type}='runtime.error' THEN 2
+        WHEN COALESCE(JSON_LENGTH({reason_codes}),0)>0 OR COALESCE(JSON_LENGTH({health_reasons}),0)>0
+        OR {status} IN ('REVIEW_PENDING','DEGRADED','UNKNOWN') THEN 1 ELSE 0 END"""
+CATEGORY_CASE = """CASE WHEN {event_type}='runtime.error' THEN 'system'
+        WHEN COALESCE({close_reason},'') IN ('EXPIRY','EXPIRED','EXIT_DUE','TIME')
+        OR {event_type} REGEXP 'expiry|lifecycle|delivery_close|carry|overnight'
+        OR COALESCE({reason_codes},'') REGEXP 'EXPIRY|EXIT_DUE|ENTRY_DEADLINE|ENTRY_WINDOW' THEN 'calendar'
+        WHEN {event_type}='performance.updated' OR {aggregate_type}='LocalControl'
+        OR {event_type} REGEXP 'command[.](close|cancel|reprice|revise_prices|tighten)' THEN 'orders'
+        WHEN {aggregate_type} IN ('ExecutionRound','LocalBasket','EntryGrant') THEN 'trading'
+        ELSE 'system' END"""
+_RANK_FIELDS = {name:name for name in ('status', 'protection_status', 'reason_codes', 'last_error', 'exception_code', 'has_exception', 'event_type', 'health_reasons', 'close_reason', 'aggregate_type')}
+RANKED = "SELECT base.*,"+SEVERITY_CASE.format_map(_RANK_FIELDS)+" AS severity_rank,"+CATEGORY_CASE.format_map(_RANK_FIELDS)+" AS category FROM base"
+
+
+def audit_rank_projection():
+    """Decode the event once for ranking; load descriptive joins after LIMIT."""
+    fields = dict(event_type='event_type', aggregate_type='aggregate_type',
+        last_error='payload.local_observation.last_error', exception_code='payload.exception.code',
+        protection_status='payload.protection.status',
+        close_reason='payload.protection_observation.close_reason', event_time='event_time')
+    statuses = ('payload.state','payload.phase','payload.status',
+        'payload.receipt.state','payload.receipt.status','payload.grant.status')
+    definitions = [f"{name} VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin PATH '$.{path}'" for name, path in fields.items()]
+    definitions += [f"s{index} VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin PATH '$.{path}'" for index, path in enumerate(statuses)]
+    definitions += ["reason_codes JSON PATH '$.payload.reasons'",
+        "health_reasons JSON PATH '$.payload.protection_observation.health_reasons'",
+        "exception JSON PATH '$.payload.exception'", "execution_target JSON PATH '$.execution_target'"]
+    join_fields = dict(aggregate_id='aggregate_id', control_id='payload.control_id',
+        round_id='payload.round_id', receipt_round_id='payload.receipt.round_id',
+        basket_id='payload.basket_id', receipt_basket_id='payload.receipt.basket_id', receipt_plan_id='payload.receipt.plan_id')
+    definitions += [f"{name} VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin PATH '$.{path}'" for name, path in join_fields.items()]
+    columns = ['e.sequence'] + ['j.'+name for name in fields if name != 'event_time']
+    columns += ['COALESCE('+','.join('j.s'+str(i) for i in range(len(statuses)))+') AS status',
+        'j.reason_codes','j.health_reasons',"JSON_TYPE(j.exception)='OBJECT' AS has_exception",
+        "CAST(REPLACE(REPLACE(j.event_time,'T',' '),'Z','') AS DATETIME(6)) AS sort_time"]
+    return ','.join(columns), " JOIN JSON_TABLE(e.payload,'$' COLUMNS ("+','.join(definitions)+')) j '
 
 
 async def audit_basket_options(session, subject, query):
@@ -142,30 +198,42 @@ async def audit_page(repository, subject, query, *, include_trace=False):
     filters = query.model_dump(mode='json', exclude={'cursor', 'limit', 'basket_search'})
     scope = digest([subject, 'audit/v2', filters])
     conditions, params = ['e.subject=:subject', 'e.sequence<=:head'], dict(subject=subject, limit=query.limit + 1)
-    joins, columns, pins, underlying, status = audit_projection()
+    joins, columns, raw_pins, raw_underlying, raw_status = audit_projection()
+    filter_joins, _, pins, underlying, status = audit_projection(compact=True)
+    raw_conditions = list(conditions)
     for name in ('event_type', 'aggregate_id'):
         if getattr(query, name) is not None:
-            conditions.append(extracted('e.payload',name)+'=:'+name)
+            conditions.append('j.'+name+'=:'+name)
+            raw_conditions.append(extracted('e.payload',name)+'=:'+name)
             params[name] = getattr(query, name)
     for name in ('broker', 'environment', 'account_id'):
         if filters[name] is not None:
-            conditions.append(extracted(audit_execution_target(),name)+'=:'+name)
+            conditions.append(extracted(audit_execution_target(compact=True),name)+'=:'+name)
+            raw_conditions.append(extracted(audit_execution_target(),name)+'=:'+name)
             params[name] = filters[name]
     for name, operator in (('from_date', '>='), ('to_date', '<=')):
         if filters[name] is not None:
-            conditions.append(f"LEFT({extracted('e.payload','event_time')},10){operator}:{name}")
+            conditions.append(f"LEFT(j.event_time,10){operator}:{name}")
+            raw_conditions.append(f"LEFT({extracted('e.payload','event_time')},10){operator}:{name}")
             params[name] = filters[name]
     for name, column in (('basket_id','b.basket_id'), ('plan_id','p.plan_id'), ('plan_version','p.version'),
             ('underlying',underlying), ('status',status)):
         if filters[name] is not None:
             conditions.append(column+'=:'+name)
+            raw_conditions.append((raw_underlying if name=='underlying' else raw_status if name=='status' else column)+'=:'+name)
             params[name] = filters[name]
     template_filter(query, pins, conditions, params)
+    template_filter(query, raw_pins, raw_conditions, params)
     selected, position = [], None
+    # Category predicates depend only on the event, so apply them before
+    # decoding and joining source metadata.
+    raw_fields = {column.rsplit(' AS ',1)[-1]:column.rsplit(' AS ',1)[0]
+        for column in columns if ' AS ' in column}
     if query.severity:
         selected.append('severity_rank=:severity_rank')
         params['severity_rank'] = SEVERITIES[query.severity]
     if query.category:
+        conditions.append('('+CATEGORY_CASE.format_map(raw_fields)+')=:category')
         selected.append('category=:category')
         params['category'] = query.category
     if query.strategy_template_id:
@@ -193,11 +261,39 @@ async def audit_page(repository, subject, query, *, include_trace=False):
             await repository.basket(session, query.basket_id, subject)
         head = await row(session, 'SELECT sequence FROM option_local_event_cursor WHERE subject=:subject', params)
         params['head'] = position['head'] if position else (head['sequence'] if head else 0)
-        base = 'SELECT '+','.join(columns)+' FROM option_local_event e '+joins+' WHERE '+' AND '.join(conditions)
-        sql = 'WITH base AS ('+base+'), ranked AS ('+RANKED+') SELECT * FROM ranked'
+        # Rank the small event fields first, then join/label only this page.
+        # Joining and extracting every historical plan/leg before LIMIT made
+        # the default ten-row page take seconds as the event ledger grew.
+        joined_filters = ('broker','environment','account_id','basket_id','plan_id',
+            'plan_version','underlying','template_id','strategy_template_id')
+        needs_joins = any(getattr(query, key) is not None for key in joined_filters)
+        rank_columns, rank_join = audit_rank_projection()
+        if query.strategy_template_id:
+            rank_columns += ',o.structure'
+        base = 'SELECT '+rank_columns+' FROM option_local_event e'+rank_join+(filter_joins if needs_joins else '')
+        base += ' WHERE '+' AND '.join(conditions)
+        # Prevent CTE merging from reevaluating the same JSON fields for
+        # both severity/category and sorting. Filters also rank only these
+        # narrow fields, never full contract labels or stacks before paging.
+        base += ' LIMIT 18446744073709551615'
+        chosen = 'SELECT sequence,severity_rank,category,sort_time FROM ranked'
         if selected:
-            sql += ' WHERE '+' AND '.join(selected)
-        records = (await session.execute(sql+' ORDER BY '+order+' LIMIT :limit', params)).mappings().all()
+            chosen += ' WHERE '+' AND '.join(selected)
+        chosen += ' ORDER BY '+order+' LIMIT :limit'
+        sql = 'WITH '+(audit_filter_facts()+',' if needs_joins else '')+'base AS ('+base+'), ranked AS ('+RANKED+'), chosen AS ('+chosen+') '
+        sql += 'SELECT '+','.join(columns)+',chosen.severity_rank,chosen.category '
+        sql += 'FROM chosen JOIN option_local_event e ON e.subject=:subject AND e.sequence=chosen.sequence '+joins
+        sql += ' ORDER BY '+','.join('chosen.'+part.strip() for part in order.split(','))
+        if query.severity in {'ERROR','CRITICAL'}:
+            # High-severity event predicates are selective. Let the optimizer
+            # apply those before source joins; materializing every event here
+            # was slower than the direct path, verified against the baseline.
+            base = 'SELECT '+','.join(columns)+' FROM option_local_event e '+joins+' WHERE '+' AND '.join(raw_conditions)
+            sql = 'WITH base AS ('+base+'), ranked AS ('+RANKED+') SELECT * FROM ranked'
+            if selected:
+                sql += ' WHERE '+' AND '.join(selected)
+            sql += ' ORDER BY '+order+' LIMIT :limit'
+        records = (await session.execute(sql, params)).mappings().all()
         basket_options, baskets_more = await audit_basket_options(session, subject, query)
         now = utc_string(await repository.now(session))
     items = []

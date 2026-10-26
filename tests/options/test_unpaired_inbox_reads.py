@@ -86,6 +86,12 @@ def test_fresh_account_limits_are_explicitly_unknown_without_activation(unpaired
     assert value == {'available': False, 'reason_code': 'ACCOUNT_ADMISSION_UNAVAILABLE', 'context': target.model_dump(mode='json'), 'can_edit': False}
     assert service.guard.guard.await_count == 2
     service.risk.account_limits.side_effect = OptionDomainError('EXECUTION_TARGET_CHANGED', 'Connection changed', status=409)
+    changed = client.get('/options-api/v1/accounts/current/limits')
+    assert changed.status_code == 200
+    assert changed.json() == {**value, 'reason_code': 'EXECUTION_TARGET_CHANGED'}
+    # An actual connection switch during a read still rejects; no stale
+    # budget or unavailable display may mask a changed execution identity.
+    service.guard.current.side_effect = [target, target.model_copy(update={'expected_generation': 2})]
     assert client.get('/options-api/v1/accounts/current/limits').status_code == 409
 
 

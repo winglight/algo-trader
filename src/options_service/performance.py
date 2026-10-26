@@ -281,7 +281,7 @@ def covered_metrics(items, pending_closed=0):
 async def performance_page(repository, subject, query, *, export=False):
     require(query.from_date is None or query.to_date is None or query.from_date <= query.to_date, 'QUERY_DATE_RANGE_INVALID', 'Invalid date range.')
     require(query.template_version is None or query.template_id is not None, 'QUERY_TEMPLATE_REQUIRED', 'Template version requires a template ID.')
-    from .performance_groups import STRUCTURE_CODES, report_identity, report_options
+    from .performance_groups import STRUCTURE_CODES, report_identity, report_options, report_round
     require(query.strategy_template_id is None or query.strategy_template_id in STRUCTURE_CODES | {'UNKNOWN'},
         'QUERY_STRATEGY_TEMPLATE_INVALID', 'Unknown strategy structure filter.')
     grouped = query.view in {'structures', 'baskets'}
@@ -322,7 +322,9 @@ async def performance_page(repository, subject, query, *, export=False):
     # Scan only retained local summaries to compute full-filter totals. Never
     # fan out into one remote request per round from a page or export request.
     async with repository.sessions() as session:
-        records = (await session.execute("""SELECT r.round_id,r.basket_id,r.resource_version,r.state,r.payload AS round_payload,r.payload_hash AS round_hash,o.payload AS origin_payload,o.payload_hash AS origin_hash,JSON_TYPE(JSON_EXTRACT(r.payload,'$.preparation'))='OBJECT' AS prepared,p.payload,p.payload_hash,p.revision,
+        records = (await session.execute("""SELECT r.round_id,r.basket_id,r.resource_version,r.state,
+            JSON_OBJECT('round_id',JSON_EXTRACT(r.payload,'$.round_id'),'basket_id',JSON_EXTRACT(r.payload,'$.basket_id'),'entry_request',JSON_EXTRACT(r.payload,'$.entry_request')) AS round_payload,
+            r.payload_hash=SHA2(r.payload,256) AS round_valid,r.payload_hash AS round_hash,o.payload AS origin_payload,o.payload_hash AS origin_hash,JSON_TYPE(JSON_EXTRACT(r.payload,'$.preparation'))='OBJECT' AS prepared,p.payload,p.payload_hash,p.revision,
             p.observed_at,p.source_as_of,p.last_error FROM option_local_round r
             JOIN option_local_basket b ON b.basket_id=r.basket_id
             LEFT JOIN option_local_origin o ON o.basket_id=r.basket_id
@@ -334,7 +336,8 @@ async def performance_page(repository, subject, query, *, export=False):
             # Dropdowns cover this owner's retained environment, not the current
             # filter/page. This is one local read, never a remote per-round fanout.
             available = (await session.execute("""SELECT r.round_id,r.basket_id,
-                r.payload AS round_payload,r.payload_hash AS round_hash,
+                JSON_OBJECT('round_id',JSON_EXTRACT(r.payload,'$.round_id'),'basket_id',JSON_EXTRACT(r.payload,'$.basket_id'),'entry_request',JSON_EXTRACT(r.payload,'$.entry_request')) AS round_payload,
+                r.payload_hash=SHA2(r.payload,256) AS round_valid,r.payload_hash AS round_hash,
                 o.payload AS origin_payload,o.payload_hash AS origin_hash
                 FROM option_local_round r JOIN option_local_basket b ON b.basket_id=r.basket_id
                 LEFT JOIN option_local_origin o ON o.basket_id=r.basket_id
@@ -345,7 +348,7 @@ async def performance_page(repository, subject, query, *, export=False):
     def missing_closed(record, identity):
         if record['state']!='CLOSED':
             return
-        frozen=checked(record['round_payload'],record['round_hash'])
+        frozen=report_round(record)
         require(frozen['round_id']==record['round_id'] and
             frozen['entry_request']['context']['environment']==query.environment,
             'PERFORMANCE_SCOPE_INVALID','Pending closed projection differs from the retained round scope.')
@@ -366,7 +369,7 @@ async def performance_page(repository, subject, query, *, export=False):
             continue
         value = checked(record['payload'], record['payload_hash'])
         if identity is not None:
-            frozen = checked(record['round_payload'], record['round_hash'])
+            frozen = report_round(record)
             require(frozen['round_id'] == value['round_id']
                     and frozen['entry_request']['context'] == value['execution_target']
                     and identity['basket_id'] == value['basket_id'],
@@ -375,7 +378,7 @@ async def performance_page(repository, subject, query, *, export=False):
         if query.include_position_legs:
             # Labels come from this round's immutable plan, never the basket's
             # current draft/plan, which may now describe different contracts.
-            frozen = checked(record['round_payload'], record['round_hash'])
+            frozen = report_round(record)
             require(frozen['round_id'] == record['round_id'] == value['round_id']
                     and frozen['entry_request']['context'] == value['execution_target'],
                     'PERFORMANCE_SCOPE_INVALID', 'Projection differs from the retained round scope.')

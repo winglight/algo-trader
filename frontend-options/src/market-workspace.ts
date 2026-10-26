@@ -32,7 +32,7 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
   const marketContext=draftMode?new URLSearchParams({draft_version:String(item.resource_version)}):new URLSearchParams({plan_id:String(item.plan.plan_id)});
   let dialogVisible=false,workspaceSnapshot:Row|null=null,protectionObserved=false;
   let visible=false,legsVisible=false,blocked=false,controller:AbortController|undefined,loaded=false,cursor:string|null=null,busy=false;
-  let bars:Row[]=[],net:Point[]=[],ticks=new Map<string,[Point[],Point[]]>(),historyTask:Promise<void>|undefined;
+  let bars:Row[]=[],net:Point[]=[],ticks=new Map<string,[Point[],Point[]]>(),historyController:AbortController|undefined;
   let underlyingTicks:Point[][]=[[],[],[]],underlyingBars:Row[]=[];
   let historyWindow: {from:string,to:string}|undefined;
   let lastUnderlying:Row|null=null;
@@ -100,8 +100,9 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
   workspace.addEventListener('workspace-reference-changed',draw,{signal});
   workspace.addEventListener('workspace-observation',event=>{const detail=(event as CustomEvent<Row>).detail;if(detail.workspace){workspaceSnapshot=detail.workspace;protectionObserved=true;}else if(detail.error || detail.workspace_error)protectionObserved=false;draw();},{signal});
   for(const type of ['input','change'])workspace.addEventListener(type,event=>{const target=event.target as HTMLInputElement;if(target.name?.startsWith('scenario.') || target.name==='spot-trigger' || target.id==='enable-opinion')draw();},{signal});
-  async function history(morePages:boolean,current:AbortController){
+  async function history(morePages:boolean){
     if(busy)return;busy=true;more.disabled=true;
+    const current=historyController=new AbortController();
     try{const query=new URLSearchParams(marketContext);query.set('timeframe',timeframe.value);query.set('limit','200');if(historyDate.value && !morePages)query.set('history_date',historyDate.value);if(morePages && cursor){query.set('cursor',cursor);if(historyWindow){query.set('time_from',historyWindow.from);query.set('time_to',historyWindow.to);}}
       const page=await request<Row>(base+'/history?'+query,current.signal);if(current.signal.aborted)return;
       historyWindow={from:page.time_from,to:page.time_to};
@@ -115,7 +116,7 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
         if(!underlying)underlyingHost.querySelector('[data-underlying-quality]')!.textContent=page.underlying_error?.message || '暂无底层成交数据';
       }
     }catch(error){if(!current.signal.aborted)pane.querySelector('#market-window')!.textContent='历史 K 线读取失败 · '+marketError(error);}
-    finally{busy=false;more.disabled=false;}
+    finally{if(historyController===current){historyController=undefined;busy=false;more.disabled=false;}}
   }
   function frame(value:Row,type:string){
     if(type==='market_error'){
@@ -200,7 +201,7 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
     })();
   }
   const sync=()=>{if(!eligible()){stop();return;}start();
-    if((chartVisible() || legsChartVisible()) && !loaded && controller){const current=controller;historyTask=(async()=>{await historyTask;if(!current.signal.aborted && !loaded)await history(false,current);})();}
+    if((chartVisible() || legsChartVisible()) && !loaded && !busy)void history(false);
   };
   bindChartWorkspace(workspace,item,signal,open=>{dialogVisible=open;sync();});
   const position=own('#workspace-position');
@@ -208,10 +209,11 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
   observer.observe(body);if(legsPane)observer.observe(legsPane.querySelector('.workspace-pane-body')!);
   const mutation=new MutationObserver(sync);mutation.observe(pane,{attributes:true,attributeFilter:['class','hidden']});if(position)mutation.observe(position,{attributes:true,attributeFilter:['class','hidden']});if(legsPane)mutation.observe(legsPane,{attributes:true,attributeFilter:['class','hidden']});
   document.addEventListener('visibilitychange',sync,{signal});
-  pane.querySelector('#market-refresh')!.addEventListener('click',()=>{stop();blocked=false;loaded=false;sync();},{signal});
-  timeframe.addEventListener('change',()=>{stop();loaded=false;bars=[];underlyingBars=[];paintBars();paintUnderlying();sync();},{signal});
-  historyDate.addEventListener('change',()=>{stop();loaded=false;cursor=null;historyWindow=undefined;bars=[];underlyingBars=[];paintBars();paintUnderlying();sync();},{signal});
-  more.addEventListener('click',()=>{if(controller && eligible() && cursor)void history(true,controller);},{signal});
+  const resetHistory=()=>{historyController?.abort();historyController=undefined;busy=false;loaded=false;};
+  pane.querySelector('#market-refresh')!.addEventListener('click',()=>{stop();resetHistory();blocked=false;sync();},{signal});
+  timeframe.addEventListener('change',()=>{resetHistory();cursor=null;historyWindow=undefined;bars=[];underlyingBars=[];paintBars();paintUnderlying();sync();},{signal});
+  historyDate.addEventListener('change',()=>{resetHistory();cursor=null;historyWindow=undefined;bars=[];underlyingBars=[];paintBars();paintUnderlying();sync();},{signal});
+  more.addEventListener('click',()=>{if(eligible() && cursor)void history(true);},{signal});
   sync();
-  signal.addEventListener('abort',()=>{stop();observer.disconnect();mutation.disconnect();resize.disconnect();if(drawFrame!==undefined)cancelAnimationFrame(drawFrame);},{once:true});
+  signal.addEventListener('abort',()=>{stop();resetHistory();observer.disconnect();mutation.disconnect();resize.disconnect();if(drawFrame!==undefined)cancelAnimationFrame(drawFrame);},{once:true});
 }

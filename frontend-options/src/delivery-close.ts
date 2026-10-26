@@ -10,7 +10,6 @@ export function bindDeliveryClose(content:HTMLElement,base:string,page:Row,lots:
   const active=(current:number)=>!signal.aborted&&current===version&&area.isConnected&&!area.hidden&&!document.hidden;
   const close=()=>{controller.abort();version++;area.hidden=true;};
   signal.addEventListener('abort',close,{once:true});
-  document.addEventListener('visibilitychange',()=>{if(document.hidden)close();},{signal});
   content.querySelectorAll<HTMLButtonElement>('[data-close-delivery]').forEach(button=>button.addEventListener('click',()=>{
     close();controller=new AbortController();const current=++version;
     const lot=lots.find(item=>item.lot_id===button.dataset.closeDelivery);

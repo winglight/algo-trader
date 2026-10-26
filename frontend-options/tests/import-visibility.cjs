@@ -5,6 +5,8 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
 (async()=>{
   const dom=new JSDOM('<div id="app"></div>',{url:'http://localhost:5173/options/inbox',pretendToBeVisual:true});
   Object.assign(global,{window:dom.window,document:dom.window.document,location:dom.window.location,history:dom.window.history,localStorage:dom.window.localStorage,sessionStorage:dom.window.sessionStorage,HTMLElement:dom.window.HTMLElement,AbortController:dom.window.AbortController});
+  for(const name of ['HTMLDetailsElement','HTMLSelectElement','HTMLInputElement','HTMLDialogElement','CustomEvent','Event','FormData'])global[name]=dom.window[name];
+  global.requestAnimationFrame=dom.window.requestAnimationFrame.bind(dom.window);global.cancelAnimationFrame=dom.window.cancelAnimationFrame.bind(dom.window);
   global.Option=dom.window.Option;
   global.MutationObserver=dom.window.MutationObserver;
   global.matchMedia=()=>({matches:false,addEventListener(){}});
@@ -16,17 +18,17 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
   dom.window.HTMLDialogElement.prototype.close=function(){this.removeAttribute('open');this.dispatchEvent(new dom.window.Event('close'));};
   const calls=[];let failedWorkspaceRead=false;
   global.fetch=async(url,options)=>{
-    calls.push({url,signal:options.signal});
+    calls.push({url,signal:options.signal,method:options.method||'GET'});
     if(String(url).endsWith('/cloud-selections/selection-fixture/import'))return Response.json({error:{code:'SNAPSHOT_HASH_CONFLICT',message:'研究组合来源已变化，请重新选择组合。'}},{status:403});
     if(failedWorkspaceRead && String(url).endsWith('/baskets/card-fixture'))return new Response(JSON.stringify({error:{code:'TEMPORARILY_UNAVAILABLE',message:'Fixture service restarting'}}),{status:503,headers:{'Content-Type':'application/json'}});
     let payload={items:[],next_cursor:null};
     if(String(url).includes('/cloud-selections?'))payload={items:[{selection_id:'selection-fixture',name:'已保存研究组合',underlying:'SPY',structure:'LONG_CALL',expiry:'2026-10-23',updated_at:'2026-10-21T13:37:43Z',leg_summary:[{ratio:1,strike:'769',right:'C',bid:'4.34',ask:'4.37'}]}],next_cursor:null};
     else if(String(url).includes('/events?'))payload={projection_revision:0};
     else if(String(url).includes('/baskets?'))payload={items:[{basket_id:'card-fixture',underlying:'SPY',status:'DRAFT',structure:'CALL_DEBIT_VERTICAL',execution_target:{broker:'IBKR',environment:'PAPER'},leg_summary:[{ratio:1,strike:'779',right:'C',expiry:'2026-10-16',reference_price:null}]}],counts:{total:1,draft:1,ready:0,running:0},next_cursor:null};
-    else if(String(url).endsWith('/baskets/card-fixture'))payload={basket_id:'card-fixture',status:'DRAFT',origin:{selection:{underlying:'SPY',structure:'CALL_DEBIT_VERTICAL',legs:[{leg_id:'buy',ratio:1,contract:{underlying:'SPY',strike:'779',right:'C',expiry:'2026-10-16',multiplier:'100'}}]}},draft:null,plan:null,allowed_actions:[]};
+    else if(String(url).endsWith('/baskets/card-fixture'))payload={basket_id:'card-fixture',status:'DRAFT',origin:{selection:{underlying:'SPY',structure:'CALL_DEBIT_VERTICAL',legs:[{leg_id:'buy',ratio:1,contract:{contract_id:'SPY-CALL-779',underlying:'SPY',strike:'779',right:'C',expiry:'2026-10-16',multiplier:'100'}}]}},draft:null,plan:null,allowed_actions:[]};
     return new Response(JSON.stringify(payload),{status:200,headers:{'Content-Type':'application/json'}});
   };
-  await esbuild.build({entryPoints:[require('node:path').resolve(__dirname,'../src/main.ts')],bundle:true,platform:'node',format:'cjs',outfile:'/tmp/options-import-visibility.cjs',loader:{'.css':'empty'},plugins:[{name:'events',setup(build){build.onResolve({filter:/^\.\/event-sync$/},()=>({path:'events',namespace:'events'}));build.onLoad({filter:/.*/,namespace:'events'},()=>({contents:'export async function followEvents() {}',loader:'js'}));}}]});
+  await esbuild.build({entryPoints:[require('node:path').resolve(__dirname,'../src/main.ts')],bundle:true,platform:'node',format:'cjs',outfile:'/tmp/options-import-visibility.cjs',loader:{'.css':'empty'},plugins:[{name:'events',setup(build){build.onResolve({filter:/^\.\/event-sync$/},()=>({path:'events',namespace:'events'}));build.onLoad({filter:/.*/,namespace:'events'},()=>({contents:'export async function followVisibleEvents() {}',loader:'js'}));}}]});
   require('/tmp/options-import-visibility.cjs');
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(document.querySelector('input[type=file]'),null,'Bound-account import has no signed-file upload control');
@@ -64,27 +66,34 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
   document.querySelector('a[href="/options/baskets"]').click();
   for(let i=0;i<20 && !document.querySelector('.local-basket-card');i++)await new Promise(resolve=>setImmediate(resolve));
   assert.equal(document.querySelectorAll('.local-basket-card').length,1,document.querySelector('#content').textContent+' '+JSON.stringify(calls.map(c=>c.url)));
-  assert.match(document.querySelector('.library-metrics').textContent,/独立组合1草案1已确认0运行中0/);
+  assert.match(document.querySelector('.library-metrics').textContent,/独立组合1未保存设置1已保存0运行中0/);
   assert.equal(calls.filter(c=>c.url.endsWith('/baskets/card-fixture')).length,0,'A card must not preload its trading workspace');
   document.querySelector('[data-detail="card-fixture"]').click();
   for(let i=0;i<20 && !document.querySelector('#close-detail');i++)await new Promise(resolve=>setImmediate(resolve));
   assert.equal(calls.filter(c=>c.url.endsWith('/baskets/card-fixture')).length,1);
   assert.equal(document.querySelector('#content').hidden,true,document.querySelector('#notice').textContent);
-  assert.ok(document.querySelector('.analysis-workspace'));
-  assert.ok(document.querySelector('.plan-statusbar'));
+  assert.ok(document.querySelector('.analysis-workspace'),document.querySelector('#notice').textContent+' '+document.querySelector('#detail').textContent);
+  assert.ok(document.querySelector('.workspace-stage-shell'));
   assert.ok(document.querySelector('.plan-schedule'));
   document.querySelector('[data-top-guide]').click();assert.equal(document.querySelector('#workspace-guide').open,true);
   document.querySelector('[data-close-guide]').click();assert.equal(document.querySelector('#workspace-guide').open,false);
-  document.querySelector('[data-top-notifications]').click();await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(document.querySelector('.workspace-notifications').open,true);assert.ok(calls.some(c=>c.url.includes('/audit?limit=20')));
-  assert.match(document.querySelector('[data-notifications-list]').textContent,/暂无已保留/);document.querySelector('[data-close-notifications]').click();
   document.querySelector('[data-open-origin]').click();assert.equal(document.querySelector('#workspace-origin-dialog').open,true);document.querySelector('[data-close-origin]').click();
-  document.querySelector('#workspace-settings').click();assert.equal(document.querySelector('#trade-settings').open,true);
+  document.querySelector('[data-open-plan]').click();assert.equal(document.querySelector('#trade-settings').open,true);
+  const settingsDialog=document.querySelector('#trade-settings'),draftInput=settingsDialog.querySelector('input[name]');
+  draftInput.value='123';const retainedCalls=calls.length,readSignal=calls.find(c=>c.url.endsWith('/baskets/card-fixture')).signal;
+  for(let i=0;i<3;i++){
+    Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new dom.window.Event('visibilitychange'));
+    Object.defineProperty(document,'hidden',{configurable:true,value:false});document.dispatchEvent(new dom.window.Event('visibilitychange'));
+    await new Promise(resolve=>setImmediate(resolve));
+  }
+  assert.equal(document.querySelector('#trade-settings'),settingsDialog);assert.equal(settingsDialog.open,true);
+  assert.equal(draftInput.value,'123');assert.equal(readSignal.aborted,false);assert.equal(calls.length,retainedCalls,'Tab switches do not reread the workspace or run estimates');
+
   document.querySelector('[data-close-settings]').click();assert.equal(document.querySelector('#trade-settings').open,false);
   assert.equal(document.querySelector('#opinion-fields').hidden,true);
   const opinion=document.querySelector('#enable-opinion');opinion.checked=true;opinion.dispatchEvent(new dom.window.Event('change'));
   assert.equal(document.querySelector('#opinion-fields').hidden,false);
-  assert.equal(calls.filter(c=>c.url.includes('/market/') || c.url.includes('/plans/') || c.url.includes('/proposals')).length,0,'Invisible market and editing controls must not issue commands');
+  assert.equal(calls.filter(c=>c.method!=='GET').length,1,'Opening editors and switching tabs never run estimates or trade commands (only the earlier explicit import was posted)');
   document.querySelector('#close-detail').click();
   for(let i=0;i<20 && !document.querySelector('.local-basket-card');i++)await new Promise(resolve=>setImmediate(resolve));
   assert.equal(document.querySelector('#content').hidden,false);
@@ -97,10 +106,10 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
   const headsBeforeRetry=calls.filter(c=>c.url.includes('/events?limit=1')).length;
   failedWorkspaceRead=false;document.querySelector('#retry-workspace').click();
   for(let i=0;i<20 && !document.querySelector('.analysis-workspace');i++)await new Promise(resolve=>setImmediate(resolve));
-  assert.ok(document.querySelector('.analysis-workspace'));assert.equal(location.pathname,'/options/baskets/card-fixture');
+  assert.ok(document.querySelector('.analysis-workspace'),document.querySelector('#notice').textContent+' '+document.querySelector('#detail').textContent);assert.equal(location.pathname,'/options/baskets/card-fixture');
   assert.equal(document.querySelector('#notice').textContent,'');assert.equal(calls.filter(c=>c.url.includes('/events?limit=1')).length,headsBeforeRetry+1,'Recovery also restores event observation');
   document.querySelector('#close-detail').click();
   for(let i=0;i<20 && !document.querySelector('.local-basket-card');i++)await new Promise(resolve=>setImmediate(resolve));
   dom.window.close();
   process.stdout.write('PASS: imports read only when visible; basket cards open their workspace on demand and return to the library.\n');
-})().catch(error=>{process.stderr.write(String(error.stack)+'\n');process.exitCode=1;});
+})().catch(error=>{process.stderr.write(String(error.stack)+'\n');process.exitCode=1;global.window?.close();});

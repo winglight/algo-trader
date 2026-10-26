@@ -13,7 +13,7 @@ function environment(url,html='<div id="app"></div>'){
  './workspace-frame':`export const workspaceGuide=()=>'';export const bindWorkspaceFrame=()=>{throw Error('No workspace')};export const panelHead=()=>'';export const workspaceSummary=()=>'';export const workspaceFooter=()=>'';export const workspaceOrigin=()=>'';`,
  './workspace-navigation':`export const bindWorkspaceNavigation=()=>{};export const invalidateWorkspaceNavigation=()=>{};`,
  './workspace-chrome':`export const bindWorkspaceChrome=()=>{};`,
- './event-sync':`export const followEvents=()=>{};`
+ './event-sync':`export const followVisibleEvents=()=>{};`
  };
  await esbuild.build({entryPoints:[path.join(source,'main.ts')],bundle:true,platform:'node',format:'cjs',loader:{'.css':'empty'},outfile:'/tmp/options-error-main.cjs',plugins:[{name:'isolated',setup(build){build.onResolve({filter:/^\.\//},args=>mocks[args.path]?{path:args.path,namespace:'stub'}:undefined);build.onLoad({filter:/.*/,namespace:'stub'},args=>({contents:mocks[args.path]}));}}]});
  for(const [code,status] of [['AUTH_REQUIRED',401],['OWNED_VIEW_FORBIDDEN',403],['QUERY_CURSOR_INVALID',400],['PERFORMANCE_PAGE_CHANGED',409]]){

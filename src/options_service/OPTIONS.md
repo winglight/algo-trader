@@ -859,6 +859,25 @@ No caller-supplied balances, certification or account activation flags are
 accepted. The account and research settings pages expose this panel only after
 a user click, including when Studio pairing is unavailable.
 
+Unavailable Risk budgets (missing admission or a retained budget for an older
+connection generation) return an explicit `available=false`, `reason_code`,
+current `context`, and `can_edit=false` without numeric defaults. A genuine
+context change during the read still rejects. This display state does not
+activate admission or relax the POST/entry guards.
+
+`GET /accounts/current?include_permissions=false` reads the current identity
+and Adapter metadata without a remote broker permission request. The UI uses
+this for the account shell and loads permissions only on an explicit click;
+the default API/MCP read retains the full permission observation. Late UI
+results must match all account/context fields, including generation.
+
+Page visibility owns only live subscriptions, not the route or editor lifetime.
+Streams resume from the acknowledged event cursor without reconstructing an
+open dialog. Initial workspace reads never trigger valuation commands. Cloud
+frozen references are separate on-demand reads with bounded leg concurrency.
+See `docs/options/UI_Loading_Refactor_20261026.zh-CN.md` for measurements and
+the loading/refetch design.
+
 ## Pause new option entries while retaining protection
 
 `ATI_OPTIONS_NEW_ENTRY_ENABLED` is a startup setting in both

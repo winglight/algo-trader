@@ -184,5 +184,7 @@ export function preparePlanComposer(settings:HTMLDialogElement,workspace:HTMLEle
     paint();
   };
   controls('groups')?.addEventListener('input',recalculateSuggestions,{signal});controls('risk_policy.max_loss_cash')?.addEventListener('input',recalculateSuggestions,{signal});
-  queueMicrotask(()=>{if(signal.aborted)return;paint();if(cards.some(card=>!card.querySelector<HTMLInputElement>('[name=leg-entry]')?.value))workspace.querySelector<HTMLButtonElement>('#estimate-workspace')?.click();});
+  // Reading a workspace must not run an estimate and lock every editor control.
+  // Prices remain unknown until the user explicitly requests suggestions.
+  queueMicrotask(()=>{if(!signal.aborted)paint();});
 }

@@ -2,6 +2,10 @@
 
 from datetime import timezone, timedelta
 from uuid import uuid4
+from contextlib import contextmanager
+from contextvars import ContextVar
+from copy import deepcopy
+from hashlib import sha256
 
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_datetime, utc_string
@@ -21,9 +25,32 @@ def wire(value):
     return canonical_bytes(value).decode()
 
 
+_read_evidence = ContextVar('local_options_read_evidence', default=None)
+
+
+@contextmanager
+def verified_read_scope():
+    """Deduplicate validation only within one read; never cache financial state."""
+    token = _read_evidence.set({})
+    try:
+        yield
+    finally:
+        _read_evidence.reset(token)
+
+
 def checked(value, expected_hash):
+    cache = _read_evidence.get()
+    key = (value, expected_hash)
+    if cache is not None and key in cache:
+        return deepcopy(cache[key])
     result = strict_json_loads(value)
-    require(digest(result) == expected_hash, "LOCAL_STATE_CONFLICT", "Retained Local evidence changed.")
+    # wire() already stores canonical UTF-8. Strict decoding above still checks
+    # the full domain; hash those exact bytes without canonicalizing twice.
+    raw = value.encode('utf-8') if isinstance(value, str) else value
+    require(sha256(raw).hexdigest() == expected_hash or digest(result) == expected_hash,
+        "LOCAL_STATE_CONFLICT", "Retained Local evidence changed.")
+    if cache is not None and len(cache) < 512 and len(raw) <= 128 * 1024:
+        cache[key] = deepcopy(result)
     return result
 
 
