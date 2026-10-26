@@ -616,7 +616,7 @@ async def test_loss_streak_query_is_filtered_to_the_bound_adapter() -> None:
     class _OrdersClient:
         async def list_orders(self, params: dict[str, Any]) -> Any:
             captured.update(params)
-            return SimpleNamespace(items=[SimpleNamespace(realized_pnl=-25.0), SimpleNamespace(realized_pnl=10.0)],
+            return SimpleNamespace(items=[SimpleNamespace(status='Filled', realized_pnl=-25.0), SimpleNamespace(status='Filled', realized_pnl=10.0)],
                 account_scope={"schemaVersion": "account-order-history.v1", "adapter_id": "ibkr_paper",
                                "broker_account_id": "test-logical", "account_fingerprint": "a" * 64})
 
@@ -640,7 +640,7 @@ async def test_loss_streak_query_is_filtered_to_the_bound_adapter() -> None:
     assert captured["adapter_id"] == "ibkr_paper"
     assert captured["broker_account_id"] == "test-logical"
     assert captured["account_fingerprint"] == "a" * 64
-    assert captured["status"] == ["FILLED", "PARTIALLY_FILLED"]
+    assert "status" not in captured
     assert spy_cache.loss_streak_trades == 1
 
 
@@ -974,4 +974,5 @@ def test_next_weekend_resume_tracks_cme_reopen(
     boundary_local = boundary.astimezone(runtime._tz)
     assert boundary_local.weekday() == 6
     assert (boundary_local.hour, boundary_local.minute) == (18, 0)
+
 

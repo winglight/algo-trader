@@ -291,7 +291,7 @@ async def test_verified_empty_order_history_is_zero_and_three_losses_still_halt(
     class LosingOrders(Orders):
         async def list_orders(self, params):
             result = await super().list_orders(params)
-            result["items"] = [{"realized_pnl": -1}, {"realized_pnl": -2}, {"realized_pnl": -3}, {"realized_pnl": 2}]
+            result["items"] = [{"status": "Filled", "realized_pnl": pnl} for pnl in (-1, -2, -3, 2)]
             return result
     r._orders_client = LosingOrders()
     await r._evaluate_loss_streak_trades()
@@ -522,4 +522,5 @@ async def test_legacy_ack_route_fails_closed_on_old_backend_without_calling_clea
         })
     assert response.status_code == 404
     assert not clears
+
 
