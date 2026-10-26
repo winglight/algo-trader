@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 import logging
 
 from algo_trader_broker_sdk import dataclass_to_payload
-from algo_trader_broker_sdk.options import OptionContract, OptionContractKey, QualificationRequest, SnapshotRequest
+from algo_trader_broker_sdk.options import OptionContract, OptionContractKey, QualificationRequest
 from pydantic import Field, field_validator
 
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Hash, Identifier
@@ -36,7 +36,7 @@ class ReceiveImport(EvidenceModel):
 
 
 class ReviewImport(EvidenceModel):
-    context: ExecutionTarget
+    context: ExecutionTarget | None = None
     expected_version: int = Field(ge=1)
 
 
@@ -53,10 +53,11 @@ class AcceptImport(ReviewImport):
 
 
 class LocalImportService:
-    def __init__(self, repository, *, reader, market, guard, feed, cloud_scope=None):
+    def __init__(self, repository, *, reader, market, guard, feed, cloud_scope=None, import_environment='PAPER'):
         self.repository, self.sessions = repository, repository.sessions
         self.reader, self.market, self.guard, self.feed = reader, market, guard, feed
         self.cloud_scope = cloud_scope
+        self.import_environment = reader.audience.environment if reader is not None else import_environment
 
     def read_retained(self, current):
         delivery = SelectionDelivery.model_validate(current['delivery'])
@@ -143,9 +144,6 @@ class LocalImportService:
         if prior is not None:
             return prior
         bundle = self.reader.read(request.delivery) if self.reader is not None else request.delivery.payload
-        if request.context is not None:
-            require(bundle.environment == request.context.environment, "EXCHANGE_AUDIENCE_MISMATCH", "Bundle and execution environment differ.")
-            await self.guard.guard(request.context)
         identity = digest([bundle.iss, bundle.tenant_id, bundle.instance_id, bundle.environment, bundle.bundle_id])
         replay = digest([bundle.iss, bundle.tenant_id, bundle.instance_id, bundle.environment, bundle.jti])
         async with self.sessions() as session:
@@ -236,16 +234,19 @@ class LocalImportService:
 
     async def request_review(self, identity, request, subject, command_id):
         body = {"import_id": identity, **request.model_dump(mode="json")}
-        await self.guard.guard(request.context)
         async with self.sessions() as session:
             prior = await self.previous(session, subject, command_id, "REVIEW", body)
             if prior is not None:
                 return prior
             current = await self.read(session, identity, subject, lock=True)
             self.repository.version(current, request.expected_version)
-            require(current["bundle"]["environment"] == request.context.environment, "EXCHANGE_AUDIENCE_MISMATCH", "Bundle and review environment differ.")
-            check_review_reconnection(current, body['context'])
-            current.update(status="REVIEW_PENDING", context=body["context"], review=None, reasons=[])
+            # This namespace only stores an unexecuted draft. The real target
+            # and native bindings are selected when configuring execution.
+            context = ExecutionTarget(broker='RESEARCH', environment=current['bundle']['environment'],
+                account_id='research_'+digest([subject, current['bundle']['instance_id']]),
+                profile_id='research', expected_generation=1).model_dump(mode='json')
+            check_review_reconnection(current, context)
+            current.update(status="REVIEW_PENDING", context=context, review=None, reasons=[])
             result = await self.save(session, current)
             await self.receipt(session, subject, command_id, "REVIEW", body, result, identity)
             return result
@@ -264,31 +265,11 @@ class LocalImportService:
         if current["context"] is None:
             return
         bundle = self.read_retained(current)
-        target = ExecutionTarget.model_validate(current["context"])
-        await self.guard.guard(target)
-        from ati_shared_sdk.common.options.market_reads import select_option_feed
-        feed = select_option_feed(await self.market.capabilities(target), self.feed)
         items = []
         for selection in bundle.selections:
-            qualified = await self.qualify(selection, target)
-            exact = all(item.status == "EXACT" for item in qualified.results)
-            bindings = [dataclass_to_payload(item.binding) for item in qualified.results if item.binding]
-            reasons = sorted({reason for item in qualified.results for reason in item.reason_codes})
-            snapshot = None
-            if exact:
-                try:
-                    snapshot = await self.market.raw_snapshot(target, SnapshotRequest(**dataclass_to_payload(market_scope(target)),
-                        bindings=tuple(item.binding for item in qualified.results), feed=feed, purpose="RESEARCH", max_age_ms=3000, max_leg_skew_ms=1000))
-                    if not snapshot.complete:
-                        reasons.append("REVIEW_QUOTES_INCOMPLETE")
-                except OptionDomainError as exc:
-                    reasons.append(exc.code)
-            else:
-                reasons.append("CONTRACT_QUALIFICATION_REQUIRED")
             items.append(dict(selection_id=selection.selection_id, selection_hash=selection.content_hash,
-                status="REVIEWED" if exact else "BLOCKED", bindings=bindings, qualifications=dataclass_to_payload(qualified),
-                quotes=dataclass_to_payload(snapshot) if snapshot else None, reason_codes=sorted(set(reasons))))
-        await self.guard.guard(target)
+                status="REVIEWED", bindings=[], qualifications=None, quotes=None, reason_codes=[],
+                basis='ECONOMIC_DEFINITION'))
         async with self.sessions() as session:
             latest = await self.read(session, identity, lock=True)
             if latest["resource_version"] != current["resource_version"] or latest["status"] != current["status"]:

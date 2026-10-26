@@ -12,6 +12,7 @@ export const importStateLabel=(value:unknown)=>state[String(value)] || String(va
 function selectionReviewLabel(result:Row|undefined){
   if(!result)return '待本地复核';
   if(result.status!=='REVIEWED')return importStateLabel(result.status);
+  if(result.basis==='ECONOMIC_DEFINITION')return '组合定义已复核';
   const snapshot=object(result.quotes),codes=Array.isArray(result.reason_codes)?result.reason_codes:[];
   if(snapshot.complete===false || codes.includes('REVIEW_QUOTES_INCOMPLETE'))return '合约已核对 · 报价不完整';
   if(!result.quotes)return '合约已核对 · 报价不可用';
@@ -19,7 +20,7 @@ function selectionReviewLabel(result:Row|undefined){
   return snapshot.complete===true?'合约与报价已复核':'合约核对完成';
 }
 function quoteResolution(item:Row,selection:Row,result:Row|undefined,esc:(value:unknown)=>string){
-  if(result?.status!=='REVIEWED')return '';
+  if(result?.status!=='REVIEWED' || result.basis==='ECONOMIC_DEFINITION')return '';
   const codes=Array.isArray(result.reason_codes)?result.reason_codes:[];
   if(object(result.quotes).complete===true && !codes.some(code=>['REVIEW_QUOTES_INCOMPLETE','QUOTE_MISSING','QUOTE_STALE','QUOTE_LEG_SKEW'].includes(String(code))))return '';
   const accepted=rows(object(item.last_receipt).results).find(value=>value.selection_id===selection.selection_id && typeof value.basket_id==='string' && value.basket_id);
@@ -29,7 +30,7 @@ function quoteResolution(item:Row,selection:Row,result:Row|undefined,esc:(value:
 }
 const structures:Record<string,string>={LONG_CALL:'买入看涨',LONG_PUT:'买入看跌',CALL_DEBIT_VERTICAL:'牛市看涨借记价差',PUT_DEBIT_VERTICAL:'熊市看跌借记价差',CALL_CREDIT_VERTICAL:'熊市看涨信用价差',PUT_CREDIT_VERTICAL:'牛市看跌信用价差',IRON_CONDOR:'铁鹰式',IRON_BUTTERFLY:'铁蝶式',CALL_BUTTERFLY:'看涨蝶式',LONG_STRADDLE:'买入跨式',LONG_STRANGLE:'买入宽跨式'};
 const date=(v:unknown)=>v?new Date(typeof v==='number'?v:String(v)).toLocaleString('zh-CN'):'—';
-export const importStages=()=>`<div class="import-stages"><div><b>01 接收组合定义</b><small>版本 / 摘要 / 来源用途</small></div><div><b>02 逐腿独立复核</b><small>精确合约 / 当前数据 / 时效</small></div><div><b>03 只建立草案</b><small>稍后确认，再等待条件</small></div></div>`;
+export const importStages=()=>`<div class="import-stages"><div><b>01 接收组合定义</b><small>版本 / 摘要 / 来源用途</small></div><div><b>02 复核组合定义</b><small>逐腿内容 / 来源 / 时效</small></div><div><b>03 只建立草案</b><small>稍后确认，再等待条件</small></div></div>`;
 export function receivedCards(items:Row[],esc:(v:unknown)=>string){return items.map(item=>`<button class="received-packet" data-detail="${esc(item.import_id)}" data-path="imports"><div class="received-packet-title"><b>${esc(item.underlying)} · ${esc(item.selection_count)} 个组合</b>${optionLegCountIcons(item.selection_leg_counts,{compact:true,focusable:false})}</div><span class="received-packet-state">${esc(state[String(item.status)] || item.status)}</span><small>${esc(date(item.created_at))}</small></button>`).join('');}
 export function importReview(item:Row,esc:(v:unknown)=>string){
   const bundle=object(item.bundle),review=object(item.review);
@@ -37,7 +38,7 @@ export function importReview(item:Row,esc:(v:unknown)=>string){
     const result=rows(review.items).find(value=>value.selection_id===selection.selection_id),quotes=rows(object(result?.quotes).quotes),bindings=rows(result?.bindings);
     return `<article class="import-review-item"><div class="card-title"><div><h2>${esc(selection.underlying)} · ${esc(structures[String(selection.structure)] || selection.structure)}${optionLegIcons(selection.legs)}</h2><small>${esc(selection.selection_id)}</small></div><span class="badge">${esc(selectionReviewLabel(result))}</span></div><div class="table-wrap"><table aria-label="逐腿独立复核"><thead><tr><th>精确合约身份</th><th>比例</th><th>云端 Bid / Ask</th><th>本地 Bid / Ask</th><th>本地映射</th></tr></thead><tbody>${rows(selection.legs).map(leg=>{
       const contract=object(leg.contract),binding=bindings.find(v=>v.canonical_id===contract.contract_id || v.contract_id===contract.contract_id),quote=quotes.find(v=>v.canonical_id===contract.contract_id || v.contract_id===contract.contract_id);
-      return `<tr><td>${binding&&result?.status==='REVIEWED'?`<button type="button" class="chart-title-link" data-import-chart="${esc(contract.contract_id)}" data-selection="${esc(selection.selection_id)}">${esc(optionLabel(contract))} · ${esc(contract.expiry)}</button>`:`<b>${esc(optionLabel(contract))} · ${esc(contract.expiry)}</b><small>本地精确复核后可查看原生 K 线</small>`}<small>${esc(contract.settlement)} · ×${esc(contract.multiplier)} ${esc(contract.currency)}</small></td><td>${esc(leg.ratio)}</td><td data-cloud-leg="${esc(contract.contract_id)}">— / —</td><td>${esc(quote?.bid)} / ${esc(quote?.ask)}</td><td>${binding?'<span class="badge green">精确匹配</span>':'待复核'}</td></tr>`;
+      return `<tr><td>${binding&&result?.status==='REVIEWED'?`<button type="button" class="chart-title-link" data-import-chart="${esc(contract.contract_id)}" data-selection="${esc(selection.selection_id)}">${esc(optionLabel(contract))} · ${esc(contract.expiry)}</button>`:`<b>${esc(optionLabel(contract))} · ${esc(contract.expiry)}</b><small>当前行情与 K 线可在组合详情中读取</small>`}<small>${esc(contract.settlement)} · ×${esc(contract.multiplier)} ${esc(contract.currency)}</small></td><td>${esc(leg.ratio)}</td><td data-cloud-leg="${esc(contract.contract_id)}">— / —</td><td>${esc(quote?.bid)} / ${esc(quote?.ask)}</td><td>${binding?'<span class="badge green">精确匹配</span>':'交易时解析'}</td></tr>`;
     }).join('')}</tbody></table></div><div class="import-price-diff" data-import-prices="${esc(selection.selection_id)}"><span>云端净参考价 <b>—</b></span><span>本地复核净参考价 <b>—</b></span><span>差异 <b>—</b></span></div><p class="import-target">用户目标 ${esc(date(selection.target_at))}</p>${Array.isArray(result?.reason_codes)&&result.reason_codes.length?`<div class="notice">复核提示：${result.reason_codes.map(code=>esc(importReasonText(code))).join(' · ')}</div>`:''}${quoteResolution(item,selection,result,esc)}</article>`;
   }).join('')}<details class="technical-details"><summary>组合包版本与有效期</summary><dl><div><dt>签发方</dt><dd>${esc(bundle.iss)}</dd></div><div><dt>环境</dt><dd>${esc(bundle.environment)}</dd></div><div><dt>有效期</dt><dd>${esc(typeof bundle.exp==='number'?date(bundle.exp*1000):undefined)}</dd></div><div><dt>复核版本</dt><dd>${esc(review.review_version)}</dd></div></dl></details></div>`;
 }

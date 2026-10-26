@@ -46,6 +46,7 @@ export function bindExecutionPanel(round: Row, signal: AbortSignal, esc: (value:
       <td><span class="badge">${states[String(item.status)] || esc(item.status)}</span></td><td>${esc(item.groups)}</td><td>${esc(item.signed_limit)}</td>
       <td>${item.active_close ? '持有退出槽位' : ''}${item.reprice_pending ? ' · 改价处理中' : ''}
       ${Array.isArray(item.progress_reasons) ? item.progress_reasons.map(esc).join('、') : ''}
+      ${item.rejection_reason ? `<p class="notice">券商返回：${esc(item.rejection_reason)}</p>` : ''}
       <details class="order-identity"><summary>委托身份与逐腿进度</summary><dl><div><dt>Intent</dt><dd>${esc(item.intent_id)}</dd></div><div><dt>Command</dt><dd>${esc(item.command_id)}</dd></div><div><dt>版本</dt><dd>${esc(item.resource_version)}</dd></div></dl>${rows(item.legs).map(leg=>`<p>${contract(leg.contract_id)} · ${leg.side==='BUY'?'买入':'卖出'}<small>计划 ${esc(leg.planned_contracts)} · 已成交 ${esc(leg.filled_contracts)} · 未成交 ${esc(leg.remaining_contracts)} 张</small></p>`).join('')}<button data-native-group="${esc(item.group_id)}">查看券商订单标识</button><div data-native-identity hidden></div></details></td></tr>`));
     if (facts.length && kind === 'fills') body = table(['合约 / 委托组', '方向 / 张数', '成交价 / 乘数', '费用 USD', '成交时刻 / 来源'], facts.map(item => `<tr>
       <td>${contract(item.contract_id)}<small class="mono">${esc(item.order_group_id)}</small></td><td>${item.side === 'BUY' ? '买入' : '卖出'} / ${esc(item.contracts)}${item.is_bust ? '<small class="negative">成交已撤销</small>' : ''}</td>

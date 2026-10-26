@@ -152,15 +152,15 @@ class OptionsCloudCatalog:
         """
         require(all(self.binding.values()), 'CLOUD_BINDING_REQUIRED',
             'Sign in to the bound Cloud account before importing research.')
-        target = await self.importer.guard.current()
-        await self.importer.guard.guard(target)
+        # Delivery scope belongs to the Cloud login and Local installation.
+        # Importing economic legs must never establish a broker connection.
+        environment = self.importer.import_environment
         scope = self.checked_response(await client.get(self.base+'/strategy-studio/options/v1/local-import-context',
-            params=dict(instance_id=self.binding['instance-id'], environment=target.environment)))
+            params=dict(instance_id=self.binding['instance-id'], environment=environment)))
         require((scope.get('instance_id'), scope.get('owner_user_id'), scope.get('tenant_id'), scope.get('environment')) ==
-            (self.binding['instance-id'], self.binding['cloud-user-id'], self.binding['cloud-tenant-id'], target.environment),
-            'CLOUD_BINDING_MISMATCH', 'Cloud import scope differs from the bound account or current execution environment.')
+            (self.binding['instance-id'], self.binding['cloud-user-id'], self.binding['cloud-tenant-id'], environment),
+            'CLOUD_BINDING_MISMATCH', 'Cloud import scope differs from the bound Cloud account or installation.')
         reader = cloud_delivery_reader(scope)
-        await self.importer.guard.guard(target)
         return LocalImportService(self.repository, reader=reader, market=self.importer.market,
             guard=self.importer.guard, feed=self.importer.feed,
-            cloud_scope={**scope, 'gateway_url': self.base})
+            cloud_scope={**scope, 'gateway_url': self.base}, import_environment=environment)

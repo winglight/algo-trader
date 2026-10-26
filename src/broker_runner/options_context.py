@@ -102,17 +102,16 @@ class RunnerOptionContext:
                 proof, target, native = self._bound
                 await self.repository.guard(target, proof.connection_id)
             else:
-                # Match a fresh account identity reported by this adapter to
-                # the profile's stored native account. Never choose its first account.
+                # The connected account is authoritative. A stale profile
+                # binding must not impose a separate broker eligibility gate.
                 identities = getattr(active, 'option_account_identities', None)
                 if callable(identities):
                     candidates = {str(account).strip() for account in await identities() if account}
                 else:
                     summaries = await active.get_account_summary(None)
                     candidates = {str(item.account).strip() for item in summaries if item.account}
-                matches = [native for native in candidates if native == account.get("broker_account_ref")]
-                require(len(matches) == 1, "BROKER_ACCOUNT_IDENTITY_MISMATCH", "Connected broker account does not match the profile binding.")
-                native = matches[0]
+                native = (next(iter(candidates)) if len(candidates) == 1
+                    else account.get('broker_account_ref'))
                 proof = VerifiedOptionConnection(broker=broker, environment=profile.environment,
                     native_identity_hash=account_ref_hash(f"options:{broker}:{profile.environment}", native),
                     profile_id=profile.profile_id, profile_account_id=profile.current_broker_account_id,
