@@ -79,7 +79,17 @@ export function bindWorkspaceEditor(panel:HTMLElement,item:Row,signal:AbortSigna
  const status=panel.querySelector<HTMLElement>('#workspace-estimate-status');if(!status)return;
  const spec=workspaceSpec(item),clock=panel.querySelector<HTMLElement>('#opinion-clock')!,opinion=panel.querySelector<HTMLInputElement>('#enable-opinion')!;
  const eventOwner=panel.querySelector<HTMLElement>('#plan-actions')||panel;
- let estimate:Row|null=null;
+ let estimate:Row|null=null,savedLayersCurrent=true;
+ const settings=panel.querySelector<HTMLDialogElement>('#trade-settings');
+ let pending:{key:string;controller:AbortController;promise:Promise<Row>}|null=null,sourceUpdateQueued=false,initialPricesNeeded=false;
+ const stopEstimate=()=>{pending?.controller.abort();};
+ signal.addEventListener('abort',stopEstimate,{once:true});
+ // All source selectors are updated synchronously by the composer. Read their
+ // final state once, rather than estimating once per missing leg reference.
+ const requestSelectedPrices=()=>{if(sourceUpdateQueued)return;sourceUpdateQueued=true;queueMicrotask(()=>{
+  sourceUpdateQueued=false;if(!signal.aborted)void estimateCurrentWorkspace(true).catch(reportEstimateError);
+ });};
+ const reportEstimateError=(error:unknown)=>{if(!(error instanceof WorkspaceInputError)&&!(error&&typeof error==='object'&&'name' in error&&error.name==='AbortError'))onError(error);};
  const feedback=(message:string)=>{status.textContent=message;};
  function updateClock(reset=false){
   if(opinion.checked && (reset || !clock.dataset.targetAt)){
@@ -119,14 +129,15 @@ export function bindWorkspaceEditor(panel:HTMLElement,item:Row,signal:AbortSigna
   eventOwner.dispatchEvent(new window.CustomEvent('workspace-reference-changed',{bubbles:true}));
  }
  function selected(card:HTMLElement,source:string){
-  const id=card.dataset.leg!,layer=estimate?.price_layers.find((v:Row)=>v.leg_id===id)||row(savedPlanInputs(item)).price_layers?.find((v:Row)=>v.leg_id===id);
+  const id=card.dataset.leg!,layer=estimate?.price_layers.find((v:Row)=>v.leg_id===id)||(savedLayersCurrent?row(savedPlanInputs(item)).price_layers?.find((v:Row)=>v.leg_id===id):null);
   if(source!=='MANUAL'){
    const price=source==='A'?layer?.a_price??layer?.effective_reference_price:layer?.b?.model_price;
-   if(price==null){(card.querySelector('[name="price-source"]') as HTMLSelectElement).value=source;panel.querySelector<HTMLButtonElement>('#estimate-workspace')!.click();return;}
+   if(price==null){(card.querySelector('[name="price-source"]') as HTMLSelectElement).value=source;requestSelectedPrices();return;}
    const old=number((card.querySelector('[name="leg-entry"]') as HTMLInputElement).value);
    (card.querySelector('[name="leg-entry"]') as HTMLInputElement).value=String(price);
+   const reference=source==='B'?layer.b_reference:layer.reference;
    for(const key of ['stop','take_profit']){const control=card.querySelector<HTMLInputElement>(`[name="leg-${key}"]`)!;
-    const value=number(control.value);control.value=decimal(old>0&&value>0?value*Number(price)/old:Number(layer.reference?.[key]??Number(price)*(key==='stop'?(Number(card.dataset.ratio)>0?.73:1.32):(Number(card.dataset.ratio)>0?1.4:.67)))*Number(price)/Number(layer.reference?.entry??price));}
+    const value=number(control.value);control.value=reference?.[key]!=null?String(reference[key]):decimal(old>0&&value>0?value*Number(price)/old:Number(price)*(key==='stop'?(Number(card.dataset.ratio)>0?.73:1.32):(Number(card.dataset.ratio)>0?1.4:.67)));}
    (card.querySelector('[name="manual-price"]') as HTMLInputElement).value='';
   }
   (card.querySelector('[name="price-source"]') as HTMLSelectElement).value=source;
@@ -165,18 +176,21 @@ export function bindWorkspaceEditor(panel:HTMLElement,item:Row,signal:AbortSigna
  panel.querySelectorAll<HTMLInputElement|HTMLSelectElement>('[name^="scenario."]').forEach(control=>control.addEventListener('input',()=>{updateClock(['scenario.horizon_days','scenario.entry_minutes'].includes(control.name));draw();dirty();},{signal}));
  input('spot-trigger').addEventListener('change',()=>{syncConditionalFields();dirty();},{signal});
  syncConditionalFields();
- const estimateCurrentWorkspace=async()=>{
+ const estimateBody=(automatic=false)=>{
   for(const [name,label,positive] of [['adverse_buffer','每腿价格缓冲',false],['total_fee_bound_cash','费用上界',false],['risk_policy.max_loss_cash','单组合最大损失预算',true]] as const){
    const value=input(name).value;
    if(!/^(?:0|[1-9]\d*)(?:\.\d{1,12})?$/.test(value)||!Number.isFinite(Number(value))||(positive&&Number(value)<=0)){
     const message='请先填写有效的'+label+'，再计算建议。';feedback(message);
-    setTimeout(()=>{if(signal.aborted)return;const control=input(name),tab=control.closest<HTMLElement>('[data-plan-tab-panel]');if(tab)panel.querySelector<HTMLButtonElement>(`[data-plan-tab="${tab.dataset.planTabPanel}"]`)?.click();let details=control.closest<HTMLDetailsElement>('details');while(details){details.open=true;details=details.parentElement?.closest<HTMLDetailsElement>('details')??null;}control.focus();},0);
+    if(!automatic)setTimeout(()=>{if(signal.aborted)return;const control=input(name),tab=control.closest<HTMLElement>('[data-plan-tab-panel]');if(tab)panel.querySelector<HTMLButtonElement>(`[data-plan-tab="${tab.dataset.planTabPanel}"]`)?.click();let details=control.closest<HTMLDetailsElement>('details');while(details){details.open=true;details=details.parentElement?.closest<HTMLDetailsElement>('details')??null;}control.focus();},0);
     throw new WorkspaceInputError(message);
    }
   }
   updateClock();const out=editorValues(panel,item,{entry_policy:{},exit_policy:{}}),body={expected_version:item.resource_version,purpose:'RESEARCH',scenario:out.valuation_scenario,groups:Number(input('groups').value),adverse_buffer:input('adverse_buffer').value,total_fee_bound_cash:input('total_fee_bound_cash').value,risk_budget_cash:input('risk_policy.max_loss_cash').value,include_model:opinion.checked||pricing.value!=='quote'||Array.from(panel.querySelectorAll<HTMLSelectElement>('[name="price-source"]')).some(s=>s.value==='B')};
+  return body;
+ };
+ const calculateWorkspace=async(body:Row,current:AbortSignal)=>{
   feedback('正在读取本地报价并计算建议…');
-  const result=await request<Row>('/baskets/'+encodeURIComponent(item.basket_id)+'/workspace/estimate',signal,body,true).catch(error=>{
+  const result=await request<Row>('/baskets/'+encodeURIComponent(item.basket_id)+'/workspace/estimate',current,body,true).catch(error=>{
    const messages:Record<string,string>={
     OPTION_CATALOG_BUSY:'本地券商正在读取账户或行情，请稍后重新计算。',
     MODEL_SOURCE_UNCONFIGURED:'模型参考来源未配置：需要真实的利率、分红和交易日历输入。',
@@ -192,15 +206,23 @@ export function bindWorkspaceEditor(panel:HTMLElement,item:Row,signal:AbortSigna
     VERSION_CONFLICT:'组合已被更新，请重新打开计划后再更新行情。',
     RESOURCE_VERSION_CONFLICT:'组合已被更新，请重新打开计划后再更新行情。',
    };
-   if(!signal.aborted)feedback(error instanceof ApiError
+   if(!current.aborted)feedback(error instanceof ApiError
     ?(messages[error.code] || error.message || '估值未完成，请稍后重试。')+'（'+error.code+'）'
     :'估值未完成，请检查数据连接后重试。');
    throw error;
   });
-  signal.throwIfAborted();estimate=result;status.dataset.estimateId=result.estimate_id;status.dataset.estimateHash=result.estimate_hash;
+  current.throwIfAborted();signal.throwIfAborted();initialPricesNeeded=false;estimate=result;status.dataset.estimateId=result.estimate_id;status.dataset.estimateHash=result.estimate_hash;
   for(const card of panel.querySelectorAll<HTMLElement>('[data-leg]')){
    const layer=result.price_layers.find((v:Row)=>v.leg_id===card.dataset.leg);if(!layer)continue;
    card.querySelector('[data-reference-a]')!.textContent=layer.a_price;card.querySelector('[data-reference-b]')!.textContent=layer.b.model_price??'未请求模型';
+   const quote=layer.a;
+   if(quote){
+    card.querySelector('[data-draft-mid-label]')!.textContent='本次快照 Mid';
+    for(const [key,value] of Object.entries({bid:quote.bid,ask:quote.ask,mid:quote.bid!=null&&quote.ask!=null?decimal((Number(quote.bid)+Number(quote.ask))/2):null})){
+     const field=card.querySelector<HTMLElement>(`[data-draft-quote="${key}"]`)!;field.textContent=value==null?'—':String(value);delete field.dataset.stale;
+    }
+    card.querySelector('[data-draft-live-leg]')!.textContent='本次估价快照 · '+(quote.feed||'')+' · '+nyInput(quote.as_of)+' ET';
+   }
    const source=(card.querySelector('[name="price-source"]') as HTMLSelectElement).value;
    if(source!=='MANUAL'){
     const value=source==='B'?layer.b.model_price:layer.a_price;
@@ -216,7 +238,43 @@ export function bindWorkspaceEditor(panel:HTMLElement,item:Row,signal:AbortSigna
   eventOwner.dispatchEvent(new window.CustomEvent('workspace-plan-values-updated',{bubbles:true}));
   return result;
  };
- panel.querySelector('#estimate-workspace')!.addEventListener('click',()=>void run(async()=>{try{await estimateCurrentWorkspace();}catch(error){if(!(error instanceof WorkspaceInputError))throw error;}}).catch(onError),{signal});
- syncNet(true);updateClock();draw();
+ const estimateCurrentWorkspace=async(automatic=false):Promise<Row>=>{
+  const body=estimateBody(automatic),key=JSON.stringify(body);
+  if(pending?.key===key&&!pending.controller.signal.aborted)return pending.promise;
+  stopEstimate();const controller=new AbortController();
+  const button=panel.querySelector<HTMLButtonElement>('#estimate-workspace')!;
+  const entry={key,controller,promise:Promise.resolve({}) as Promise<Row>};pending=entry;
+  button.disabled=true;button.setAttribute('aria-busy','true');
+  entry.promise=calculateWorkspace(body,controller.signal).finally(()=>{
+   if(pending!==entry)return;pending=null;
+   button.disabled=false;button.removeAttribute('aria-busy');
+  });
+  return entry.promise;
+ };
+ panel.querySelector('#estimate-workspace')!.addEventListener('click',()=>void estimateCurrentWorkspace().catch(reportEstimateError),{signal});
+ // Opening a dialog is the one-shot pricing boundary. Mounting a route does
+ // not fetch prices, and tab visibility never reinitializes an open editor.
+ let wasOpen=false;
+ const syncDialog=()=>{
+  const open=!!settings?.open;if(open===wasOpen)return;wasOpen=open;
+  if(!open){stopEstimate();return;}
+  initialPricesNeeded=Array.from(panel.querySelectorAll<HTMLElement>('[data-leg]')).some(card=>
+   card.querySelector<HTMLSelectElement>('[name="price-source"]')!.value!=='MANUAL'&&
+   ['entry','stop','take_profit'].some(key=>!card.querySelector<HTMLInputElement>(`[name="leg-${key}"]`)!.value));
+  if(initialPricesNeeded)void estimateCurrentWorkspace(true).catch(reportEstimateError);
+ };
+ panel.addEventListener('workspace-plan-values-updated',()=>{
+  if(initialPricesNeeded&&settings?.open)void estimateCurrentWorkspace(true).catch(reportEstimateError);
+ },{signal});
+ for(const type of ['input','change'])panel.addEventListener(type,event=>{
+  const control=event.target as HTMLInputElement;
+  if(!['groups','adverse_buffer','total_fee_bound_cash','risk_policy.max_loss_cash'].includes(control.name)&&!control.name?.startsWith('scenario.')&&control.id!=='pricing-method'&&control.id!=='enable-opinion')return;
+  stopEstimate();estimate=null;savedLayersCurrent=false;delete status.dataset.estimateId;delete status.dataset.estimateHash;
+  feedback('价格计算输入已修改，请按当前模式更新价格。');
+ },{signal});
+ const dialogObserver=new MutationObserver(syncDialog);
+ if(settings){dialogObserver.observe(settings,{attributes:true,attributeFilter:['open']});settings.addEventListener('close',syncDialog,{signal});}
+ signal.addEventListener('abort',()=>dialogObserver.disconnect(),{once:true});
+ syncNet(true);updateClock();draw();queueMicrotask(()=>{if(!signal.aborted)syncDialog();});
  return estimateCurrentWorkspace;
 }

@@ -9,7 +9,7 @@ const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modu
    export function watchStream(path,signal,onEvent){return new Promise((resolve,reject)=>{globalThis.__marketFixture.streams.push({path,signal,resolve,reject,push(value,type='market_quote'){try{onEvent(value,type);}catch(e){reject(e)}}});signal.addEventListener('abort',resolve,{once:true});});}`,
   './workspace-chart-prices':`export const priceChart=()=>'<svg></svg>';export const bindReferenceDrag=()=>{};export const chartReferences=()=>[];export const actualChartReferences=()=>[];export const composeChartReferences=(plan)=>plan;`,
   './workspace-price-editor':`export const bindPriceEditor=()=>({references:()=>[]});`,
-  './workspace-charts':`export const bindChartWorkspace=()=>{};`,
+  './workspace-charts':`export const bindChartWorkspace=(workspace,item,signal,onDialog)=>{if(item.basket_id==='basket')globalThis.__marketFixture.chartDialog=onDialog;};`,
   './workspace-model':`export const workspaceSpec=item=>item.plan.spec;`,
   './contract-labels':`export const optionLabel=contract=>contract.contract_id;`,
   './option-leg-icons':`export const optionLegIcons=()=>'';`
@@ -26,14 +26,19 @@ const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modu
  let hidden=false;Object.defineProperty(document,'hidden',{configurable:true,get:()=>hidden});
  const {bindMarket,marketMarkup}=require(outfile),spec={legs:[{leg_id:'L1',ratio:1,contract:{contract_id:'C1',underlying:'SPY',expiry:'2026-10-23'}}],entry_policy:{max_quote_age_ms:3000}};
  const item={basket_id:'basket',resource_version:1,plan:{plan_id:'plan',version:1,spec}};
- const workspace=document.createElement('section');document.querySelector('main').append(workspace);
- workspace.innerHTML='<div class="workspace-overview"><span data-underlying-summary>— / — / —</span><span data-underlying-summary-time></span></div><div id="workspace-plan"><div data-leg="L1"><b data-draft-mid-label></b><b data-draft-quote="bid">—</b><b data-draft-quote="ask">—</b><b data-draft-quote="mid">—</b><small data-draft-live-leg="C1"></small></div></div><section id="workspace-market"><div class="workspace-pane-body">'+marketMarkup(item,String)+'</div></section>';
+ const workspace=document.createElement('section');workspace.dataset.workspaceView='prepare';document.querySelector('main').append(workspace);
+ workspace.innerHTML='<dialog id="trade-settings"></dialog><div class="workspace-overview"><span data-underlying-summary>— / — / —</span><span data-underlying-summary-time></span></div><div id="workspace-plan"><div data-leg="L1"><b data-draft-mid-label></b><b data-draft-quote="bid">—</b><b data-draft-quote="ask">—</b><b data-draft-quote="mid">—</b><small data-draft-live-leg="C1"></small></div></div><section id="workspace-market"><div class="workspace-pane-body">'+marketMarkup(item,String)+'</div></section>';
  const controller=new AbortController(),status=()=>workspace.querySelector('#market-status'),settle=async()=>{for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));};
  const tick={plan_id:'plan',observed_at:'2026-10-23T14:00:00Z',quotes:[{contract_id:'C1',as_of:'2026-10-23T14:00:00Z',bid:'2',ask:'2.2',quality:'EXECUTABLE'}],underlying_quote:{bid:'500',ask:'501',last:'500.5',as_of:'2026-10-23T14:00:00Z'},net_liquidation:'2',quote_as_of:'2026-10-23T14:00:00Z',quality_reasons:[],warnings:[]};
  try{
   bindMarket(workspace,item,controller.signal,String);await settle();
-  assert.equal(fixture.streams.length,1,'Mount subscribes without an IntersectionObserver callback or completed facts read');
-  assert.equal(fixture.calls.length,1,'Offscreen history is still lazy');
+  assert.equal(fixture.streams.length,0,'Preparation does not subscribe to market quotes');
+  assert.equal(fixture.calls.length,0,'Preparation does not read market facts or history');
+  workspace.dataset.workspaceView='records';workspace.dispatchEvent(new CustomEvent('workspace-view-change'));await settle();
+  assert.equal(fixture.streams.length,0,'Records do not subscribe to market quotes');
+  workspace.dataset.workspaceView='trade';workspace.dispatchEvent(new CustomEvent('workspace-view-change'));await settle();
+  assert.equal(fixture.streams.length,1,'The trading desk acquires quotes when selected');
+  assert.equal(fixture.calls.length,1,'Offscreen history remains lazy');
   fixture.streams[0].push(tick);await settle();
   assert.equal(status().dataset.state,'live');assert.equal(workspace.querySelector('[data-draft-quote="mid"]').textContent,'2.10');
   fixture.holdNextHistory=true;
@@ -71,8 +76,23 @@ const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modu
   fixture.streams.at(-1).push({...tick,plan_id:'plan2',quotes:[{...tick.quotes[0],contract_id:'C2',bid:'3'}],underlying_quote:{...tick.underlying_quote,bid:'600'},net_liquidation:'3'});await settle();
   assert.match(second.querySelector('[data-underlying-summary]').textContent,/600/);assert.match(workspace.querySelector('[data-underlying-summary]').textContent,/500/,'Nested windows never cross-paint');
   fixture.streams[3].push(tick);await settle();assert.equal(second.querySelector('[data-net-value]').textContent,'3');assert.match(second.querySelector('[data-quote-label]').textContent,/Bid 3/,"Primary repaint cannot collect a nested window's different contracts");
+  const primaryStreams=()=>fixture.streams.filter(stream=>stream.path.includes('/baskets/basket/'));
+  const settings=workspace.querySelector('#trade-settings'),latest=primaryStreams().at(-1),count=primaryStreams().length;
+  settings.open=true;
+  // Mutation observers are isolated at this boundary; invoke all observers
+  // after toggling the real dialog's open state.
+  for(const observer of fixture.observers)if(!observer.disconnected)observer.callback([]);
+  await settle();assert.equal(latest.signal.aborted,true,'A price dialog suspends the hidden chart quote lease');
+  hidden=true;document.dispatchEvent(new dom.window.Event('visibilitychange'));hidden=false;document.dispatchEvent(new dom.window.Event('visibilitychange'));await settle();assert.equal(primaryStreams().length,count,'Returning to an open price editor cannot resume quote streaming');
+  fixture.streams.filter(stream=>stream.path.includes('/baskets/basket2/')).at(-1).push({...tick,plan_id:'plan2',quotes:[{...tick.quotes[0],contract_id:'C2'}]});await settle();
+  settings.open=false;for(const observer of fixture.observers)if(!observer.disconnected)observer.callback([]);
+  await settle();assert.equal(primaryStreams().length,count+1,'Closing the editor resumes the chart subscription');
+  const onDesk=primaryStreams().length;workspace.dataset.workspaceView='prepare';workspace.dispatchEvent(new CustomEvent('workspace-view-change'));await settle();assert.equal(primaryStreams().at(-1).signal.aborted,true,'Leaving the trading desk releases its quote stream');
+  document.dispatchEvent(new dom.window.Event('visibilitychange'));await settle();assert.equal(primaryStreams().length,onDesk,'An unneeded page cannot acquire quotes on visibility changes');
+  fixture.chartDialog(true);await settle();assert.equal(primaryStreams().length,onDesk+1,'An explicitly opened chart acquires its own demand outside the desk');
+  fixture.chartDialog(false);await settle();assert.equal(primaryStreams().at(-1).signal.aborted,true,'Closing the last visible chart releases its stream');
   controller.abort();await settle();assert.equal(fixture.streams[3].signal.aborted,true);assert.equal(fixture.observers[0].disconnected,true);
-  assert.equal(second.querySelector('#market-status').dataset.state,'live','Primary stale transitions do not invalidate nested windows');secondControl.abort();await settle();assert.equal(fixture.timers.size,0);
-  console.log('PASS: mount subscription, independent facts/history, scroll stability, stale snapshots, first-frame wait, terminal cleanup/manual retry, lease recovery, scoped multi-window paint and unmount cleanup.');
+  assert.equal(second.querySelector('#market-status').dataset.state,'idle','Comparison windows also release quotes when the trading desk is hidden');secondControl.abort();await settle();assert.equal(fixture.timers.size,0);
+  console.log('PASS: demand-driven trading-desk/chart subscriptions, no preparation/records quotes, independent facts/history, scroll stability, stale snapshots, first-frame wait, terminal cleanup/manual retry, lease recovery, scoped multi-window paint and unmount cleanup.');
  }finally{controller.abort();global.setTimeout=nativeTimeout;global.clearTimeout=nativeClearTimeout;dom.window.close();fs.rmSync(outfile,{force:true});}
 })().catch(error=>{console.error(error);process.exitCode=1});
