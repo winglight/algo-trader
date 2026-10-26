@@ -72,25 +72,50 @@ class OptionsCloudCatalog:
         return response.json()
 
     async def listing(self, subject, *, limit=20, cursor=None, include_imported=False):
+        hidden, archived = 0, 0
         async with self.client() as client:
-            result=self.checked_response(await client.get(self.base+'/strategy-studio/options/v1/local-selections',
-                params={'limit':limit,**({'cursor':cursor} if cursor else {})}))
-        identities=[item['selection_id'] for item in result['items']]
+            # Local import filtering happens after Cloud pagination. Skip an
+            # entirely hidden page so it does not masquerade as an empty catalog.
+            # Bound each read; retain the native cursor if more work remains.
+            seen = {cursor}
+            for _ in range(5):
+                result=self.checked_response(await client.get(self.base+'/strategy-studio/options/v1/local-selections',
+                    params={'limit':limit,**({'cursor':cursor} if cursor else {})}))
+                imported = await self.imported_selections(subject, result['items'])
+                for item in result['items']:
+                    retained=imported.get(item['selection_id'])
+                    item.update(imported=retained is not None, import_id=retained['import_id'] if retained else None,
+                        local_basket_id=retained.get('basket_id') if retained else None,
+                        local_basket_status=retained.get('basket_status') if retained else None)
+                if not include_imported:
+                    excluded = [item for item in result['items'] if item['imported']]
+                    hidden += len(excluded)
+                    archived += sum(item['local_basket_status']=='ARCHIVED' for item in excluded)
+                    result['items'] = [item for item in result['items'] if not item['imported']]
+                cursor = result.get('next_cursor')
+                if result['items'] or not cursor or include_imported:
+                    break
+                require(cursor not in seen, 'CLOUD_CURSOR_INVALID', 'Cloud returned a repeated catalog cursor.')
+                seen.add(cursor)
+        result.update(hidden_imported_count=hidden, hidden_archived_count=archived)
+        return result
+
+    async def imported_selections(self, subject, items):
+        identities=[item['selection_id'] for item in items]
         imported={}
         if identities:
             params=dict(subject=subject,**{'id'+str(i):identity for i,identity in enumerate(identities)})
             markers=','.join(':id'+str(i) for i in range(len(identities)))
             async with self.repository.sessions() as session:
-                rows=(await session.execute("""SELECT i.import_id,i.status,s.selection_id FROM option_local_import i
+                rows=(await session.execute("""SELECT i.import_id,i.status,s.selection_id,b.basket_id,b.status AS basket_status FROM option_local_import i
                     JOIN JSON_TABLE(i.payload,'$.bundle.selections[*]' COLUMNS(selection_id VARCHAR(128) PATH '$.selection_id')) s
+                    LEFT JOIN option_local_origin o ON
+                        JSON_UNQUOTE(JSON_EXTRACT(o.payload,'$.selection.selection_id'))=s.selection_id
+                        AND JSON_UNQUOTE(JSON_EXTRACT(o.payload,'$.issuer'))=JSON_UNQUOTE(JSON_EXTRACT(i.payload,'$.bundle.iss'))
+                    LEFT JOIN option_local_basket b ON b.basket_id=o.basket_id AND b.subject=i.subject
                     WHERE i.subject=:subject AND s.selection_id IN ("""+markers+") ORDER BY i.created_at DESC",params)).mappings().all()
             for row in rows: imported.setdefault(row['selection_id'],dict(row))
-        for item in result['items']:
-            retained=imported.get(item['selection_id'])
-            item.update(imported=retained is not None,import_id=retained['import_id'] if retained else None)
-        if not include_imported:
-            result['items'] = [item for item in result['items'] if not item['imported']]
-        return result
+        return imported
 
     async def reference(self, import_id, subject):
         # Opening a packet reads its immutable Cloud snapshot, never current
