@@ -1561,7 +1561,11 @@ class GlobalRiskRuntime:
         while True:
             try:
                 response = await self._orders_client.list_orders({
-                    'status':['FILLED','PARTIALLY_FILLED'], 'adapter_id':identity['adapter_id'],
+                    # Partial fills retain their broker lifecycle status (e.g.
+                    # Submitted or Cancelled); PARTIALLY_FILLED is not an Orders
+                    # status. Read the same exact account scope and select fill
+                    # evidence below, without inventing a status alias.
+                    'adapter_id':identity['adapter_id'],
                     'broker_account_id':logical, 'account_fingerprint':identity['account_fingerprint'],
                     'end':end, 'page':page, 'page_size':100})
             except Exception:
@@ -1579,6 +1583,17 @@ class GlobalRiskRuntime:
                 return
             negative = True
             for item in items:
+                filled = item.get('filled_quantity') if isinstance(item, Mapping) else getattr(item, 'filled_quantity', None)
+                status = item.get('status') if isinstance(item, Mapping) else getattr(item, 'status', None)
+                status = getattr(status, 'value', status)
+                try:
+                    filled = float(filled) if filled is not None else 0.0
+                except (TypeError, ValueError):
+                    filled = 0.0
+                # Filled supports legacy records without quantity aggregates.
+                # Unfilled orders do not interrupt the sequence of actual fills.
+                if not (math.isfinite(filled) and filled > 0) and status != 'Filled':
+                    continue
                 pnl = item.get('realized_pnl') if isinstance(item, Mapping) else getattr(item, 'realized_pnl', None)
                 try:
                     value = float(pnl) if pnl is not None else 0.0
@@ -1942,3 +1957,4 @@ class GlobalRiskRuntime:
                 await self._event_sink([event])
         except Exception:
             pass
+
