@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from time import perf_counter
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from typing import Literal
@@ -144,6 +145,7 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
 
     @app.middleware("http")
     async def authenticate(request, call_next):
+        started = perf_counter()
         token = parse_authorization_header(request.headers.get("authorization"))
         if token:
             try:
@@ -156,8 +158,11 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         from .repository import verified_read_scope
         if request.method == 'GET':
             with verified_read_scope():
-                return await call_next(request)
-        return await call_next(request)
+                response = await call_next(request)
+        else:
+            response = await call_next(request)
+        response.headers['Server-Timing'] = f'options_app;dur={(perf_counter()-started)*1000:.1f}'
+        return response
 
     async def command_id(idempotency_key: str = Header(alias="Idempotency-Key")):
         require(bool(idempotency_key.strip()) and len(idempotency_key) <= 128,
@@ -453,8 +458,15 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         return Response('\ufeff'+content, media_type='text/csv', headers=headers)
 
     @app.get("/options-api/v1/baskets/{basket_id}")
-    async def read(basket_id: str, user=Depends(get_current_user)):
-        return await service.read(basket_id, user.username)
+    async def read(basket_id: str, observe_binding: bool = False, user=Depends(get_current_user)):
+        if observe_binding:
+            return await service.read(basket_id, user.username)
+        # Display owned durable facts without waiting on Runner/discovery.
+        # Commands still resolve and guard their actual execution identity.
+        current = await service.repository.read(basket_id, user.username)
+        return {**current, 'binding_observation': 'NOT_REQUESTED',
+            'current_binding_observed': False, 'analysis_execution_target': None,
+            'execution_context_changed': None, 'execution_connection_changed': None}
 
     @app.get("/options-api/v1/performance")
     async def performance(query: PerformanceQuery = Depends(), user=Depends(get_current_user)):

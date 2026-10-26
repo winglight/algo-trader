@@ -1,5 +1,6 @@
 """Narrow reports retain full-byte integrity and the original embedded identity."""
 import asyncio
+from datetime import date
 from pathlib import Path
 import pytest
 from ati_shared_sdk.common.options.canonical import digest, strict_json_loads
@@ -41,6 +42,12 @@ def test_projected_report_preserves_identity_and_full_record_hash():
             try:
                 result = await performance_page(repo, owner, PerformanceQuery(view='structures'))
                 assert result['summary']['closed_rounds'] == 1
+                # Entry trade_date is distinct from expiry and close-date report ranges.
+                same = await performance_page(repo, owner, PerformanceQuery(view='rounds',trade_date=date(2026,10,22)))
+                assert len(same['items'])==1 and same['items'][0]['trade_date']=='2026-10-22'
+                other = await performance_page(repo, owner, PerformanceQuery(view='rounds',trade_date=date(2026,10,23)))
+                assert not other['items'] and other['pending_projection_rounds']==0
+
                 assert 'unused_broker_observation' not in wire(result)
                 for changed, expected in [({**frozen, 'round_id': 'another-round'}, 'PERFORMANCE_SCOPE_INVALID'), (frozen, 'LOCAL_STATE_CONFLICT')]:
                     async with sessions() as session:

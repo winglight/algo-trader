@@ -8,8 +8,16 @@ const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modu
  dom.window.HTMLDialogElement.prototype.showModal=function(){this.open=true;};dom.window.HTMLDialogElement.prototype.close=function(){this.open=false;};
  const source=path.resolve(__dirname,'../src');
  await esbuild.build({stdin:{contents:`export * from '${source}/workspace-archive';export {calls} from 'archive-api';`,loader:'ts',resolveDir:source},bundle:true,platform:'node',format:'cjs',outfile:'/tmp/options-archive-snapshot.cjs',plugins:[{name:'api',setup(build){build.onResolve({filter:/^(\.\/api|archive-api)$/},()=>({path:'api',namespace:'fixture'}));build.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:`export const calls=[];export async function downloadCsv(){};export async function request(path){calls.push(path);return {items:[],summary:{net_pnl:'0.35',closed_rounds:1,winning_rounds:null,known_net_rounds:0,fees_cash:'3.64',provisional_rounds:1},pending_projection_rounds:0,source_error_rounds:0,environment:'PAPER',as_of:'2026-10-18T06:00:00Z'};}`,loader:'js'}));}}]});
- const {archiveMarkup,bindWorkspaceArchive,calls}=require('/tmp/options-archive-snapshot.cjs');
+ const {archiveMarkup,bindWorkspaceArchive,archiveRoundStatus,calls}=require('/tmp/options-archive-snapshot.cjs');
  const item={basket_id:'retained',execution_target:{environment:'PAPER'},plan:{version:2,content_hash:'abc',spec:{groups:1,retained:'<script>bad()</script>'}},draft:{spec:{groups:99}},plan_reference_snapshot:{price:'0.81'}};
+ const plan={version:3};
+ assert.match(archiveRoundStatus({status:'READY',plan}),/待核对/,'missing metadata cannot prove the plan has never traded');
+ assert.match(archiveRoundStatus({status:'READY',plan,current_round:null}),/尚未开始交易/);
+ assert.match(archiveRoundStatus({status:'RUNNING',plan,current_round:null}),/待核对/);
+ assert.match(archiveRoundStatus({plan,current_round:{plan_version:2,state:'CLOSED',round_no:1}}),/尚未开始交易/);
+ assert.match(archiveRoundStatus({plan,current_round:{plan_version:3,state:'PREPARING',round_no:2}}),/尚未结束/);
+ assert.match(archiveRoundStatus({plan,current_round:{plan_version:3,state:'BLOCKED',round_no:2,entry_counted:false}}),/未成交/);
+ assert.match(archiveRoundStatus({plan,current_round:{plan_version:3,state:'CLOSED',round_no:2,entry_counted:true}}),/已结束/);
  const workspace=document.querySelector('#workspace');workspace.insertAdjacentHTML('beforeend',archiveMarkup((id,title)=>`<h3>${title}</h3>`,item));
  let edits=0;document.querySelector('#edit-plan').addEventListener('click',()=>edits++);
  const signal=new AbortController(),esc=value=>String(value??'—').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');

@@ -12,6 +12,7 @@ type Observation={workspace?:Row;net_liquidation?:unknown;market_session?:Row;er
 const known=(value:unknown)=>value===null||value===undefined?'待核对':String(value);
 const finite=(value:unknown)=>(typeof value==='number'||typeof value==='string')&&String(value).trim()!==''&&Number.isFinite(Number(value));
 const time=(value:unknown)=>typeof value==='string'&&!isNaN(Date.parse(value))?new Date(value).toLocaleString('zh-CN',{timeZone:'America/New_York',hour12:false})+' ET':'未知';
+export const nyTradingDay=(now=new Date())=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
 const number=(value:number)=>Number(value.toFixed(6)).toString();
 const current=(row:Row)=>row.projection_current===true&&!row.source_error;
 const quantities=(row:Row)=>Object.values(row.quantities||{});
@@ -45,16 +46,13 @@ function positionFacts(row:Row,observation?:Observation){
 const name=basketDisplayName;
 function compactRow(row:Row,esc:Escape,observation?:Observation){
   const facts=positionFacts(row,observation),title=observation?.error||observation?.workspace_error?.message||'按实际持仓估值；缺少当前快照时不推算';
-  return `<tr data-position-round="${esc(row.round_id)}"><th scope="row"><a data-nav href="/options/baskets/${encodeURIComponent(row.basket_id)}">${esc(name(row))}${optionLegIcons(row.position_legs,{compact:true,focusable:false})}</a><small>第 ${esc(row.round_no)} 轮 · ${facts.state}</small></th><td>${esc(known(facts.entry))}</td><td title="${esc(title)}">${esc(known(facts.net))}</td><td>${esc(facts.qty)}</td><td title="持仓浮盈，未扣除费用">${esc(known(facts.pnl))}</td><td><span class="position-stop">SL ${esc(facts.stop)}</span><span class="position-take">TP ${esc(facts.take)}</span></td><td><button type="button" data-position-detail="${esc(row.round_id)}" aria-label="查看${esc(name(row))}第 ${esc(row.round_no)} 轮持仓详情">详情</button></td></tr>`;
+  const metric=(label:string,value:unknown,key:string)=>`<div><dt>${label}</dt><dd data-position-value="${key}">${esc(known(value))}</dd></div>`;
+  return `<article class="position-strip-card" data-position-round="${esc(row.round_id)}"><header><a data-nav href="/options/baskets/${encodeURIComponent(row.basket_id)}">${esc(name(row))}${optionLegIcons(row.position_legs,{compact:true,focusable:false})}</a><button type="button" data-position-detail="${esc(row.round_id)}" aria-label="查看${esc(name(row))}第 ${esc(row.round_no)} 轮持仓详情">详情</button></header><p>第 ${esc(row.round_no)} 轮 · ${facts.state}</p><dl title="${esc(title)}">${metric('入场均价',facts.entry,'entry')}${metric('当前净价',facts.net,'net')}${metric('实际仓位',facts.qty,'quantity')}${metric('浮动 PnL · 未扣费',facts.pnl,'pnl')}</dl><div class="position-strip-risk"><span class="position-stop">SL ${esc(facts.stop)}</span><span class="position-take">TP ${esc(facts.take)}</span></div></article>`;
 }
-function table(rows:Row[],esc:Escape,observations:Map<string,Observation>){
-  return `<table class="position-strip-table"><thead><tr><th>交易组合</th><th>入场均价</th><th>当前净价</th><th>实际仓位</th><th>浮动 PnL</th><th>有效 SL / TP</th><th><span class="position-visually-hidden">操作</span></th></tr></thead><tbody>${rows.map(row=>compactRow(row,esc,observations.get(row.round_id))).join('')}</tbody></table>`;
-}
-/** Compact current holdings; historical fills and fees remain in the detail dialog. */
-export function positionStripCards(items:Row[],esc:Escape,observations=new Map<string,Observation>()){
-  const unique=[...new Map(items.filter(visible).map(row=>[row.round_id,row])).values()];
-  const active=unique.filter(row=>!positionFacts(row,observations.get(row.round_id)).closed),closed=unique.filter(row=>positionFacts(row,observations.get(row.round_id)).closed);
-  return (active.length?table(active,esc,observations):'<p class="position-strip-empty">当前页没有可展示的开市持仓；事实缺失以同步状态为准。</p>')+(closed.length?`<details class="position-strip-closed"><summary>休市持仓 · ${closed.length} 个组合轮次 <span>查看仓位与风险 →</span></summary>${table(closed,esc,observations)}</details>`:'');
+/** Today's positions only; prior trading days remain in the full records view. */
+export function positionStripCards(items:Row[],esc:Escape,observations=new Map<string,Observation>(),day=nyTradingDay()){
+  const unique=[...new Map(items.filter(row=>row.trade_date===day&&visible(row)).map(row=>[row.round_id,row])).values()];
+  return unique.length?unique.map(row=>compactRow(row,esc,observations.get(row.round_id))).join(''):'<p class="position-strip-empty">今日暂无可展示的持仓。历史轮次请查看交易记录；事实缺失以同步状态为准。</p>';
 }
 export function positionDetail(row:Row,esc:Escape,observation?:Observation){
   const facts=positionFacts(row,observation),legs:Row[]=row.position_legs||[],valid=current(row),fees=valid?row.fees_cash:null;
@@ -66,19 +64,18 @@ export function positionDetail(row:Row,esc:Escape,observation?:Observation){
 /** Retained performance projection, plus bounded owned workspace snapshots. No trade commands. */
 export function bindPositionStrip(panel:HTMLElement,item:Row,signal:AbortSignal,esc:Escape){
   const target=item.execution_target||workspaceSpec(item).execution_target;
-  const host=document.createElement('section');host.className='position-strip';host.setAttribute('aria-label','当前期权持仓');
-  host.innerHTML='<header class="position-strip-heading"><div><h2>当前持仓</h2><p data-strip-scope></p></div><div><a data-nav href="/options/performance">交易记录 →</a><button type="button" data-strip-refresh>刷新持仓</button></div></header><p data-strip-status role="status"></p><div class="position-strip-track" tabindex="0" role="region" aria-label="当前持仓表，可横向滚动"></div><footer><button type="button" data-strip-more hidden>加载更多持仓</button></footer><dialog class="position-detail-dialog" aria-labelledby="position-detail-title"></dialog>';
-  panel.append(host);
+  const host=document.createElement('section');host.className='position-strip';host.setAttribute('aria-label','今日期权持仓');
+  host.innerHTML='<header class="position-strip-heading"><div><h2>今日持仓</h2><p data-strip-scope></p></div><div><a data-nav href="/options/performance">交易记录 →</a><button type="button" data-strip-refresh>刷新持仓</button></div></header><p data-strip-status role="status"></p><div class="position-strip-track" tabindex="0" role="region" aria-label="今日持仓横栏，可横向滚动"></div><footer><button type="button" data-strip-more hidden>加载更多持仓</button></footer><dialog class="position-detail-dialog" aria-labelledby="position-detail-title"></dialog>';
+  panel.append(host);panel.classList.add('has-position-strip');
   const track=host.querySelector<HTMLElement>('.position-strip-track')!,status=host.querySelector<HTMLElement>('[data-strip-status]')!,refresh=host.querySelector<HTMLButtonElement>('[data-strip-refresh]')!,more=host.querySelector<HTMLButtonElement>('[data-strip-more]')!,dialog=host.querySelector<HTMLDialogElement>('dialog')!;
   const scope=host.querySelector<HTMLElement>('[data-strip-scope]')!;
-  let reading:AbortController|undefined,refreshTimer:ReturnType<typeof setTimeout>|undefined,rows:Row[]=[],cursor:string|null=null,revision=0,detailId:string|undefined,needsRefresh=false;
+  let reading:AbortController|undefined,refreshTimer:ReturnType<typeof setTimeout>|undefined,rows:Row[]=[],cursor:string|null=null,revision=0,detailId:string|undefined,needsRefresh=false,loading=false;
   const observations=new Map<string,Observation>(),subject=sessionSubject();
   const live=()=>!signal.aborted&&host.isConnected&&subject===sessionSubject();
   const draw=()=>{
-    const scroll=track.scrollLeft,expanded=track.querySelector<HTMLDetailsElement>('.position-strip-closed')?.open;
+    const scroll=track.scrollLeft;
     const focusedRound=track.contains(document.activeElement)?(document.activeElement as HTMLElement).dataset.positionDetail:undefined;
-    track.innerHTML=positionStripCards(rows,esc,observations);track.scrollLeft=scroll;
-    if(expanded)track.querySelector<HTMLDetailsElement>('.position-strip-closed')?.setAttribute('open','');
+    track.innerHTML=positionStripCards(rows,esc,observations,day);track.scrollLeft=scroll;
     if(focusedRound)Array.from(track.querySelectorAll<HTMLElement>('[data-position-detail]')).find(button=>button.dataset.positionDetail===focusedRound)?.focus({preventScroll:true});
     if(dialog.open&&detailId){
       const row=rows.find(value=>value.round_id===detailId);if(!row){dialog.innerHTML=`<header><h2 id="position-detail-title">持仓记录已更新</h2><button type="button" data-position-close aria-label="关闭持仓详情">×</button></header><p>该轮次已不在当前持仓页。请查看完整成交与终态回执。</p><a class="button" data-nav href="/options/rounds/${encodeURIComponent(detailId)}">查看本轮记录 →</a>`;return;}
@@ -88,45 +85,48 @@ export function bindPositionStrip(panel:HTMLElement,item:Row,signal:AbortSignal,
     }
   };
   const stop=()=>{reading?.abort();clearTimeout(refreshTimer);++revision;};
-  signal.addEventListener('abort',()=>{stop();unsubscribe();dialog.close();host.remove();},{once:true});
+  signal.addEventListener('abort',()=>{stop();unsubscribe();dialog.close();host.remove();panel.classList.remove('has-position-strip');},{once:true});
   const unsubscribe=subscribeSession(()=>{stop();rows=[];observations.clear();cursor=null;track.replaceChildren();dialog.close();more.hidden=true;refresh.disabled=true;status.textContent='执行身份已变化，正在重新读取页面。';});
   if(!target?.account_id||!target?.broker||!['PAPER','LIVE'].includes(target?.environment)){
     scope.textContent='当前组合尚无明确执行账户；不混合不同账户或模拟/实盘仓位。';refresh.disabled=true;return;
   }
-  scope.textContent=`${target.environment==='LIVE'?'实盘':'模拟'} · ${target.broker} · 同一执行账户 · 浮动 PnL 未扣费；已平仓见交易记录。`;
+  let day=item.round_occupancy?.trade_date||nyTradingDay();
+  scope.textContent=`纽约 ${day} · ${target.environment==='LIVE'?'实盘':'模拟'} · ${target.broker} · 同一执行账户 · 浮动 PnL 未扣费；已平仓见交易记录。`;
   const base=new URLSearchParams({view:'rounds',environment:target.environment,broker:target.broker,account_id:target.account_id,limit:'50',include_position_legs:'true',executed_only:'true',open_positions_only:'true'});
   async function snapshots(source:Row[],active:AbortController,version:number){
     const queue=source.filter(row=>visible(row)&&row.plan_id);
     await Promise.all(Array.from({length:Math.min(3,queue.length)},async()=>{
-      while(queue.length&&!active.signal.aborted&&live()&&version===revision){
+      while(queue.length&&!needsRefresh&&!active.signal.aborted&&live()&&version===revision){
         const row=queue.shift()!;try{
           const snapshot=await request<Row>(`/baskets/${encodeURIComponent(row.basket_id)}/workspace?`+new URLSearchParams({plan_id:row.plan_id}),active.signal);
-          if(!active.signal.aborted&&live()&&version===revision&&snapshot.round_id===row.round_id){const prior=observations.get(row.round_id);if(!prior?.workspace?.observed_at||!snapshot.observed_at||Date.parse(snapshot.observed_at)>=Date.parse(prior.workspace.observed_at))observations.set(row.round_id,{workspace:snapshot,market_session:snapshot.market_session});draw();}
-        }catch(error){if(!active.signal.aborted&&live()&&version===revision){observations.set(row.round_id,{workspace_error:{message:error instanceof Error?error.message:'本轮快照待核对'}});draw();}}
+          if(!needsRefresh&&!active.signal.aborted&&live()&&version===revision&&snapshot.round_id===row.round_id){const prior=observations.get(row.round_id);if(!prior?.workspace?.observed_at||!snapshot.observed_at||Date.parse(snapshot.observed_at)>=Date.parse(prior.workspace.observed_at))observations.set(row.round_id,{workspace:snapshot,market_session:snapshot.market_session});draw();}
+        }catch(error){if(!needsRefresh&&!active.signal.aborted&&live()&&version===revision){observations.set(row.round_id,{workspace_error:{message:error instanceof Error?error.message:'本轮快照待核对'}});draw();}}
       }
     }));
   }
   async function load(append=false){
-    if(!live()||document.hidden){needsRefresh=true;return;}
+    if(!live()||document.hidden||loading){needsRefresh=true;return;}
+    loading=true;
     clearTimeout(refreshTimer);needsRefresh=false;reading?.abort();const active=reading=new AbortController(),version=++revision;
     refresh.disabled=true;more.disabled=true;host.setAttribute('aria-busy','true');status.textContent='正在同步实际持仓与归属…';
-    const query=new URLSearchParams(base);if(append&&cursor)query.set('cursor',cursor);
+    const query=new URLSearchParams(base);query.set('trade_date',day);if(append&&cursor)query.set('cursor',cursor);
     try{
       const page=await request<Page>('/performance?'+query,active.signal);
-      if(active.signal.aborted||!live()||version!==revision)return;
-      rows=append?[...rows,...page.items]:page.items;for(const row of page.items)observations.delete(row.round_id);cursor=page.next_cursor;draw();
+      if(needsRefresh||active.signal.aborted||!live()||version!==revision)return;
+      const todayItems=page.items.filter(row=>row.trade_date===day);
+      rows=append?[...rows,...todayItems]:todayItems;for(const row of page.items)observations.delete(row.round_id);cursor=page.next_cursor;draw();
       status.textContent=`事实时间 ${time(page.as_of)}。${page.pending_projection_rounds?` ${page.pending_projection_rounds} 轮事实待采集，当前列表不完整。`:''}${page.source_error_rounds?` ${page.source_error_rounds} 轮来源不可用。`:''}${cursor?' 尚有更多持仓。':''}`;more.hidden=!cursor;
-      await snapshots(page.items,active,version);
+      await snapshots(todayItems,active,version);
     }catch(error){
       if(active.signal.aborted||!live()||version!==revision)return;
       rows=rows.map(row=>({...row,projection_current:false}));observations.clear();cursor=null;more.hidden=true;draw();
       status.textContent=`持仓读取失败：${error instanceof Error?error.message:'未知错误'}。已保留待核对记录，未把未知仓位记为零。`;
-    }finally{if(version===revision&&live()){refresh.disabled=false;more.disabled=false;host.setAttribute('aria-busy','false');}}
+    }finally{if(version===revision&&live()){reading=undefined;loading=false;refresh.disabled=false;more.disabled=false;host.setAttribute('aria-busy','false');if(needsRefresh&&!document.hidden)refreshTimer=setTimeout(()=>void load(),150);}}
   }
   refresh.addEventListener('click',()=>void load(),{signal});more.addEventListener('click',()=>void load(true),{signal});
   host.addEventListener('click',event=>{const button=(event.target as Element).closest<HTMLElement>('[data-position-detail],[data-position-close]');if(!button)return;if(button.hasAttribute('data-position-close')){dialog.close();return;}const row=rows.find(value=>value.round_id===button.dataset.positionDetail);if(!row)return;detailId=row.round_id;dialog.innerHTML=positionDetail(row,esc,observations.get(row.round_id));dialog.showModal();},{signal});
   dialog.addEventListener('close',()=>Array.from(track.querySelectorAll<HTMLElement>('[data-position-detail]')).find(button=>button.dataset.positionDetail===detailId)?.focus({preventScroll:true}),{signal});
-  panel.addEventListener('position-facts-updated',()=>{stop();needsRefresh=true;rows=rows.map(row=>({...row,projection_current:false}));observations.clear();draw();cursor=null;more.hidden=true;status.textContent='收到成交或轮次更新，正在自动同步持仓…';if(!document.hidden)refreshTimer=setTimeout(()=>void load(),150);},{signal});
+  panel.addEventListener('position-facts-updated',()=>{clearTimeout(refreshTimer);needsRefresh=true;rows=rows.map(row=>({...row,projection_current:false}));observations.clear();draw();cursor=null;more.hidden=true;status.textContent='收到成交或轮次更新，正在自动同步持仓…';if(!document.hidden&&!loading)refreshTimer=setTimeout(()=>void load(),150);},{signal});
   panel.addEventListener('workspace-observation',event=>{
     const detail=(event as CustomEvent<Row>).detail||{},basket=detail.basket_id||item.basket_id;
     if(!live())return;
@@ -141,6 +141,11 @@ export function bindPositionStrip(panel:HTMLElement,item:Row,signal:AbortSignal,
   },{signal,capture:true});
   // Retained facts and the detail dialog survive tab switches. Only an actual
   // source event queued while hidden (or a first deferred load) needs a read.
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&needsRefresh)void load();},{signal});
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden)return;
+    const today=nyTradingDay();
+    if(today!==day){day=today;rows=[];observations.clear();cursor=null;dialog.close();draw();scope.textContent=(scope.textContent||'').replace(/纽约 \d{4}-\d{2}-\d{2}/,'纽约 '+day);needsRefresh=true;}
+    if(needsRefresh)void load();
+  },{signal});
   void load();
 }

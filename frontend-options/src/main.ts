@@ -303,8 +303,11 @@ async function load(preserveSelection=false){if(location.pathname.startsWith('/o
     }
     if(section==='accounts')search.set('include_permissions','false');
     // Capture the event head concurrently; slow feed reads never block visible content.
-    const feedTask=section==='analysis'||section==='audit'?null:request<{projection_revision:number}>('/events?limit=1',controller.signal).then(feed=>({feed}),error=>({error}));
     const detailId=match?.[2]?decodeURIComponent(match[2]):previous;
+    // Basket details carry the durable event cursor from their own SQL read.
+    // A separate event-head request adds work without improving that snapshot.
+    const detailCursor=section==='baskets'&&!!detailId;
+    const feedTask=section==='analysis'||section==='audit'||detailCursor?null:request<{projection_revision:number}>('/events?limit=1',controller.signal).then(feed=>({feed}),error=>({error}));
     if(detailId && ['baskets','audit','rounds','orders','calendar'].includes(section)){
       document.querySelector<HTMLElement>('#content')!.hidden=true;
       await details(detailId,section==='orders'?'rounds':path,section==='calendar'?search.get('trade_date')||undefined:previousDate);
@@ -314,8 +317,10 @@ async function load(preserveSelection=false){if(location.pathname.startsWith('/o
       if(detailId)await details(detailId,section==='health'?'rounds':section==='settings'?'research/batches':path,previousDate);
       else if(section==='inbox' && page.items.length)await details(String(page.items[0].import_id),'imports');
     }
-    if(!feedTask)return; // Statistics have no live feed or reconnect-driven reload.
-    const feedResult=await feedTask;if(revision!==generation)return;
+    if(section==='analysis'||section==='audit')return; // Statistics have no reconnect-driven reload.
+    const feedResult=feedTask?await feedTask:typeof contentRevision==='number'?{feed:{projection_revision:contentRevision}}:
+      await request<{projection_revision:number}>('/events?limit=1',controller.signal).then(feed=>({feed}),error=>({error}));
+    if(revision!==generation)return;
     if('error' in feedResult){notice('实时状态暂不可用，请核对页面提示后重试。',true);return;}
     lastCursor=Math.min(feedResult.feed.projection_revision,contentRevision ?? feedResult.feed.projection_revision);
     if(!['settings','archive'].includes(new URLSearchParams(location.search).get('intent')||''))void followVisibleEvents({signal:controller.signal,active:()=>revision===generation,
@@ -323,6 +328,7 @@ async function load(preserveSelection=false){if(location.pathname.startsWith('/o
       recovered:message=>{if(document.querySelector('#notice')?.textContent===message)notice('');},
       event:(event,sequence)=>{lastCursor=sequence;
         const update=object(event.payload),panel=document.querySelector<HTMLElement>('#detail');
+        if(['basket.state','round.state'].includes(String(event.event_type)))panel?.dispatchEvent(new window.Event('workspace-lifecycle-invalidated'));
         if(['performance.updated','round.state'].includes(String(event.event_type)))panel?.dispatchEvent(new window.Event('position-facts-updated'));
         if(['basket.state','import.state','round.state'].includes(String(event.event_type))){invalidateWorkspaceNavigation();void bindWorkspaceNavigation(controller.signal,esc);}
         if(section==='inbox' && ['import.state','basket.state'].includes(String(event.event_type)))void refreshInbox?.();

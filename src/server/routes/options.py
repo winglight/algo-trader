@@ -10,7 +10,7 @@ from fastapi.responses import StreamingResponse
 
 from ati_shared_sdk.common.http_security import create_access_token, get_current_user
 from ati_shared_sdk.shared.service_config import ServiceConfigResolver
-from src.server.license import get_license_manager, require_runtime_entitlement
+from src.server.license import get_license_manager, load_request_license_snapshot, require_runtime_entitlement
 from .cloud_gateway import cloud_context_headers_from_request, cloud_gateway_url_from_request
 
 LOGGER = logging.getLogger(__name__)
@@ -31,6 +31,8 @@ router = APIRouter(tags=["options"])
 
 @router.api_route("/options-api/v1/{path:path}", methods=["GET", "POST", "DELETE"])
 async def proxy_options(path: str, request: Request, user=Depends(get_current_user)):
+    started = time.perf_counter()
+    await load_request_license_snapshot(request)
     read_only = request.method == 'GET'
     if path == 'mcp':
         from ati_shared_sdk.common.options.local_mcp import mcp_write_required
@@ -114,6 +116,7 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
     # The pooled transport must never forward another request's upstream cookie.
     # Options identity is supplied explicitly in this request's Authorization.
     forwarded.headers.pop("cookie", None)
+    upstream_started = time.perf_counter()
     try:
         upstream = await client.send(forwarded, stream=True)
     except httpx.TimeoutException:
@@ -126,7 +129,12 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
                 yield chunk
         finally:
             await upstream.aclose()
-    return StreamingResponse(response_body(), status_code=upstream.status_code,
-        headers={key: value for key, value in upstream.headers.items() if key.lower() in
-            {"content-type", "content-disposition", "cache-control", "x-accel-buffering", "x-request-id",
-             "x-options-as-of", "x-options-projection-revision", "x-options-row-count"}})
+    headers = {key: value for key, value in upstream.headers.items() if key.lower() in
+        {"content-type", "content-disposition", "cache-control", "x-accel-buffering", "x-request-id",
+         "x-options-as-of", "x-options-projection-revision", "x-options-row-count", "server-timing"}}
+    timing = [headers.pop("server-timing", ""),
+        f"options_upstream;dur={(time.perf_counter()-upstream_started)*1000:.1f}",
+        f"options_gateway;dur={(time.perf_counter()-started)*1000:.1f}",
+        f"license_read;dur={getattr(request.state, 'license_read_ms', 0):.1f}"]
+    headers["Server-Timing"] = ", ".join(value for value in timing if value)
+    return StreamingResponse(response_body(), status_code=upstream.status_code, headers=headers)

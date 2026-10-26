@@ -15,7 +15,7 @@ from ati_shared_sdk.common.request_id_middleware import RequestIdMiddleware
 
 from .browser_sessions import AUTH_CACHE_HEADERS, SessionUnavailable, browser_eula_accepted, verify_trading_access
 
-from .license import subscription_upgrade_detail
+from .license import load_request_license_snapshot, subscription_upgrade_detail
 from .security import (
     AuthenticatedUser,
     InvalidTokenError,
@@ -185,7 +185,7 @@ class MembershipAccessMiddleware(BaseHTTPMiddleware):
         manager = getattr(request.app.state, "license_manager", None)
         if manager is None or not callable(getattr(manager, "snapshot", None)):
             return await call_next(request)
-        snapshot = manager.snapshot()
+        snapshot = await load_request_license_snapshot(request, manager)
         if not bool(snapshot.get("activation_required")):
             return await call_next(request)
 
@@ -256,7 +256,7 @@ class LocalFeatureEntitlementMiddleware(BaseHTTPMiddleware):
         manager = getattr(request.app.state, "license_manager", None)
         if manager is None or not callable(getattr(manager, "snapshot", None)):
             return await call_next(request)
-        snapshot = manager.snapshot()
+        snapshot = await load_request_license_snapshot(request, manager)
         lease = snapshot.get("runtime_lease")
         if isinstance(lease, dict) and (
             lease.get("is_admin") is True

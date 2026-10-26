@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from typing import Any
+import asyncio
+from copy import deepcopy
+from time import perf_counter
 
 from fastapi import HTTPException, Request, status
 
@@ -57,7 +60,22 @@ def get_license_manager(request: Request) -> LocalLicenseManager:
 
 
 def get_license_snapshot(request: Request) -> dict[str, Any]:
+    cached = getattr(request.state, "request_license_snapshot", None)
+    if cached is not None:
+        return deepcopy(cached)
     return get_license_manager(request).snapshot()
+
+
+async def load_request_license_snapshot(request: Request, manager=None) -> dict[str, Any]:
+    """One current authorization read per request; synchronous I/O runs off-loop."""
+    cached = getattr(request.state, "request_license_snapshot", None)
+    if cached is None:
+        started = perf_counter()
+        manager = manager if manager is not None else get_license_manager(request)
+        cached = await asyncio.to_thread(manager.snapshot)
+        request.state.request_license_snapshot = deepcopy(cached)
+        request.state.license_read_ms = (perf_counter() - started) * 1000
+    return deepcopy(cached)
 
 
 def refresh_cloud_license(manager: LocalLicenseManager) -> dict[str, Any]:

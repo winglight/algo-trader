@@ -1,3 +1,4 @@
+import {archiveRoundStatus} from './workspace-archive';
 import {optionLegIcons} from './option-leg-icons';
 import {optionLabel} from './contract-labels';
 import {tradeSummary} from './trade-summary';
@@ -45,7 +46,7 @@ export function bindWorkspaceFacts(workspace:HTMLElement,item:Row,signal:AbortSi
     const fact=(label:string,input:unknown)=>`<div><dt>${label}</dt><dd>${esc(value(input))}</dd></div>`;
     workspace.querySelector('[data-protection-content]')!.innerHTML=`<h3>${esc(protection?(paused?'上次状态 · ':'')+(statusNames[protection.status] || protection.status):'尚无保护会话')}</h3><dl class="plan-facts">${fact('当前有效 SL',active?protection.effective_stop_value:null)}${fact('保留的 SL',protection?.retained_stop_value)}${fact('固定 TP',spec.exit_policy.take_profit_value)}${fact('追踪高水位',protection?.highwater_value)}${fact('保护租约有效至',time(protection?.lease_expires_at))}${fact('保护版本',protection?.resource_version)}${fact('隔夜政策',spec.exit_policy.overnight==='DENY'?'禁止隔夜':'每日复核')}${fact('必须退出',time(protection?.effective_due_at||spec.exit_policy.due_at))}${fact('退出规则',({net:'组合 SL / TP',any:'任一腿 SL / TP',trailNet:'组合净值跟随',trailLeg:'逐腿报价跟随',trailSpot:'底层价格跟随'} as Row)[protection?.exit_policy?.rule?.mode]??'组合净值')}${fact('底层跟随 SL',active?protection?.underlying_stop:null)}${Object.entries(protection?.leg_stops||{}).map(([id,stop])=>fact('逐腿 SL · '+id,active?stop:null)).join('')}${fact('隔夜复核时刻',time(protection?.overnight_review_at))}</dl>${protection?.overnight_review_due?'<p class="notice">已到收市前复核时刻；本次隔夜须审核批准，否则按当前截止退出。</p>':''}${protection?.overnight_approval?`<p>本次隔夜：${esc(protection.overnight_approval.from_day)} → ${esc(protection.overnight_approval.next_day)} · ${protection.overnight_approval.revoked?'已失效，恢复日终退出':'已批准，仅限当前持仓与退出规则'}</p>`:''}${paused?`<p class="notice">${esc(paused)}；保留值不代表当前保护已激活。</p>`:!active && exposed?'<p class="notice">当前激活状态待核对；保留 SL 不作为有效保护显示。</p>':''}${link?`<a class="button" data-nav href="${link}">收紧保护 / 平仓 / 核对回执${optionLegIcons(legs,{compact:true,focusable:false})} →</a>`:''}<p class="section-note">修改保护与平仓沿本轮既有操作提交。关闭页面不停止后台保护。</p>`;
     if(position?.trade_legs?.length)workspace.querySelector('[data-position-content]')!.insertAdjacentHTML('beforeend',tradeSummary(position.trade_legs,esc));
-    workspace.querySelector('[data-archive-status]')!.textContent=noTrade?`第 ${snapshot.round_no} 轮${noTradeLabel}，0 笔成交，没有产生持仓或交易损益。`:archived?`第 ${snapshot.round_no} 轮 · 计划 v${snapshot.archive?.plan_version} 已平仓${snapshot.archive?.close_reason?' · '+snapshot.archive.close_reason:''}。`:'等待本轮终态核对。';
+    workspace.querySelector('[data-archive-status]')!.textContent=noTrade?`第 ${snapshot.round_no} 轮${noTradeLabel}，0 笔成交，没有产生持仓或交易损益。`:archived?`第 ${snapshot.round_no} 轮 · 计划 v${snapshot.archive?.plan_version} 已平仓${snapshot.archive?.close_reason?' · '+snapshot.archive.close_reason:''}。`:snapshot.source_state==='NOT_STARTED'?'当前计划尚未开始交易。':snapshot.round_id?`第 ${snapshot.round_no} 轮交易尚未结束；请在行情交易台查看当前状态。`:archiveRoundStatus(item);
     workspace.querySelector('#archive-revalue')!.toggleAttribute('disabled',item.status!=='READY');
     const startHost=workspace.querySelector('[data-archive-start]')!;
     if(archived && !workspace.querySelector('#start-plan') && !startHost.childElementCount)startHost.innerHTML=`<a class="button" data-nav href="/options/baskets/${encodeURIComponent(item.basket_id)}">刷新下一轮准备 →</a>`;
@@ -55,6 +56,6 @@ export function bindWorkspaceFacts(workspace:HTMLElement,item:Row,signal:AbortSi
     const detail=(event as CustomEvent<Row>).detail;
     if(detail.workspace){latest=detail.workspace;paint(latest!);}
     else if(latest)paint(latest,detail.error || detail.workspace_error?.message || '本轮状态未实时观察');
-    else{text('[data-workspace-health]',detail.error || detail.workspace_error?.message || '本轮状态暂时无法读取');text('[data-workspace-stop]',null);text('[data-workspace-net]',null);}
+    else{text('[data-archive-status]','本轮状态暂时无法读取，请核对交易记录。');text('[data-workspace-health]',detail.error || detail.workspace_error?.message || '本轮状态暂时无法读取');text('[data-workspace-stop]',null);text('[data-workspace-net]',null);}
   },{signal});
 }
