@@ -51,7 +51,7 @@ async def test_catalog_hides_imported_by_default_preserves_cursor_and_owner(monk
     catalog=OptionsCloudCatalog(SimpleNamespace(sessions=sessions),None,
         {'x-ati-cloud-gateway-url':'http://cloud-gateway:8200','x-ati-cloud-authorization':'Bearer bound-cloud-user'})
     page=await catalog.listing('owner',cursor='current-cloud-page')
-    assert page['items']==[dict(selection_id='new',imported=False,import_id=None)]
+    assert page['items']==[dict(selection_id='new',imported=False,import_id=None,local_basket_id=None,local_basket_status=None)]
     assert page['next_cursor']=='next-cloud-page'
     assert calls[0][1]['subject']=='owner' and 'i.subject=:subject' in calls[0][0]
     page=await catalog.listing('owner',include_imported=True)
