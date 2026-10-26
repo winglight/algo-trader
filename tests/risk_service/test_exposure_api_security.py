@@ -76,3 +76,19 @@ def test_missing_credentials_or_storage_fail_closed():
                 response = await http.get(PATH + "/id", params=query(), headers={"authorization": "Bearer " + TOKENS["orders"]})
                 assert response.status_code == 503 and response.json()["error"]["code"] == code
     asyncio.run(scenario())
+
+
+def test_removed_account_reconciliation_route_cannot_mutate_admission():
+    from src.risk_service.routes.exposure import activation_router
+    async def scenario():
+        app = app_for()
+        activation = AsyncMock()
+        app.state.account_admission_activation = activation
+        app.include_router(activation_router)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://risk') as http:
+            response = await http.post('/internal/exposure/v1/accounts/reconcile',
+                headers={'authorization': 'Bearer ' + TOKENS['options']},
+                json=dict(context=TARGET.model_dump(), command_id='retired-command'))
+        assert response.status_code == 404
+        assert not activation.mock_calls
+    asyncio.run(scenario())

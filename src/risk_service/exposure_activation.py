@@ -76,6 +76,30 @@ class AccountAdmissionActivation:
         async with repo.sessions() as session:
             require_entry_phase(await repo._lock(session,account_key(spec.execution_target)),spec)
 
+    async def ensure_current(self, target):
+        """Adopt only a valid configured policy through ordinary admission guards."""
+        repo, scope = self.exposure.repository, self.exposure.scope(target)
+        async with repo.sessions() as session:
+            budget = await repo._row(session, """SELECT profile_id,generation,options_enabled,
+                admission_evidence,admission_evidence_hash FROM account_exposure_budget
+                WHERE account_key=:key""", {'key': scope.key})
+        retained = None
+        if budget and budget.get('admission_evidence'):
+            evidence = strict_json_loads(budget['admission_evidence'])
+            require(digest(evidence) == budget['admission_evidence_hash'],
+                'ADMISSION_EVIDENCE_INVALID', 'Retained admission evidence changed.')
+            retained = evidence.get('policy')
+        policy = self.policies.resolve(target, repo.clock(), paper_phase=(retained or {}).get('paper_phase'))
+        definition = policy.model_dump(mode='json')
+        if (budget is None or not budget['options_enabled']
+                or (budget['profile_id'], budget['generation']) != (target.profile_id, target.expected_generation)
+                or retained != definition):
+            # A new policy revision at the same connection must not replay a
+            # previous day's successful activation receipt.
+            return await self.activate(AccountAdmissionActivate(context=target,
+                command_id='option-account-' + digest([target.model_dump(mode='json'), definition]),
+                paper_phase=policy.paper_phase))
+
     async def readiness(self, target):
         from ati_shared_sdk.common.options.admission_activation import AccountAdmissionState
         from ati_shared_sdk.common.options.models import ExecutionTarget
@@ -103,68 +127,6 @@ class AccountAdmissionActivation:
         return AccountAdmissionState(context=target,retained_context=retained,reason_codes=sorted(reasons),
             policy_id=policy.get('policy_id') if policy else None,policy_expires_at=policy.get('expires_at') if policy else None,
             as_of=utc_string(repo.clock()))
-
-    async def reconcile(self, request):
-        """Refresh a retained connection without renewing any trading policy.
-
-        In particular, an expired policy stays expired. Context maintenance
-        must not require a new budget or grant entry authority as a side effect.
-        """
-        from ati_shared_sdk.common.options.admission_activation import AccountContextReceipt
-        request = AccountAdmissionActivate.model_validate(request.model_dump(mode='json'))
-        target, body = request.context, request.model_dump(mode='json')
-        repo, scope = self.exposure.repository, self.exposure.scope(target)
-        previous = await repo.command_receipt(scope, request.command_id, 'RECONCILE', body)
-        if previous is not None:
-            return AccountContextReceipt.model_validate(previous)
-        async with repo.sessions() as session:
-            current = await repo._lock(session, scope.key)
-            self._reconcilable(current, target)
-        require(self.orders is not None and self.runner is not None and self.exposure.account is not None,
-            'ADMISSION_WRITERS_INCOMPLETE', 'Reconciliation requires independent Orders, Runner and Account clients.')
-        # Enforcement starts before the native Account refresh. Never submit,
-        # cancel or acquire a writer lease as part of account maintenance.
-        before = RunnerAdmissionFence.model_validate((await self.runner.admission_fence(target, enforce=True)).model_dump(mode='json'))
-        account = AccountEvidenceSnapshot.model_validate((await self.exposure.account.snapshot(target, refresh=True)).model_dump(mode='json'))
-        orders = OrdersAdmissionEvidence.model_validate((await self.orders.admission_readiness(target)).model_dump(mode='json'))
-        fence = RunnerAdmissionFence.model_validate((await self.runner.admission_fence(target, enforce=False)).model_dump(mode='json'))
-        self._check(target, orders, fence, account, repo.clock(), enforced_before=before)
-        proof = dict(account=account.model_dump(mode='json'), orders=orders.model_dump(mode='json'),
-            runner=fence.model_dump(mode='json'), runner_enforced_before=before.model_dump(mode='json'))
-        async def execute(bound):
-            self._check(target, orders, fence, account, bound.clock(), enforced_before=before)
-            async with bound.sessions() as session:
-                current = await bound._lock(session, scope.key)
-                self._reconcilable(current, target)
-                if current['generation'] != target.expected_generation:
-                    claims = await bound._row(session, """SELECT COUNT(*) AS n FROM account_exposure_claims
-                        WHERE account_key=:key AND status IN ('HELD','COMMITTED','REFLECTED')""", {'key': scope.key})
-                    require(claims['n'] == 0, 'ACCOUNT_RECOVERY_REQUIRED', 'Reconnect must reconcile existing exposure first.')
-                    await session.execute('UPDATE account_exposure_budget SET profile_id=:profile,generation=:generation WHERE account_key=:key',
-                        dict(key=scope.key,profile=target.profile_id,generation=target.expected_generation))
-                await bound.refresh_account(account)
-                budget = await bound._lock(session, scope.key)
-                receipt = AccountContextReceipt(context=target,command_id=request.command_id,request_hash=digest(body),
-                    account_checkpoint=account.checkpoint,budget_revision=budget['revision'],evidence_hash=digest(proof),
-                    reconciled_at=utc_string(bound.clock()))
-                await bound._event(session,scope.key,request.command_id,'ACCOUNT_CONTEXT_RECONCILED',
-                    dict(receipt=receipt.model_dump(mode='json'),proof=proof))
-                return receipt.model_dump(mode='json')
-        return AccountContextReceipt.model_validate(await repo.public_command(scope,request.command_id,
-            'RECONCILE',body,execute))
-
-    @staticmethod
-    def _reconcilable(current, target):
-        require(not current['options_enabled'] or current.get('admission_evidence') is not None,
-            'ACCOUNT_ADMISSION_UNAVAILABLE', 'An enabled legacy account needs independent admission before connection maintenance.')
-        require(not current['global_halt'] and not current.get('option_recovery_required', False),
-            'ACCOUNT_RECOVERY_REQUIRED', 'Context maintenance cannot clear halt or recovery.')
-        dormant = current['profile_id'] is None and current['generation'] == 0 and not current['options_enabled']
-        require((dormant or current['profile_id'] == target.profile_id) and current['generation'] <= target.expected_generation,
-            'EXECUTION_TARGET_CHANGED', 'Context maintenance cannot switch profiles or roll back a connection.')
-        if current.get('admission_evidence') is not None:
-            require(digest(strict_json_loads(current['admission_evidence'])) == current['admission_evidence_hash'],
-                'ADMISSION_EVIDENCE_INVALID', 'The retained admission proof changed.')
 
     async def activate(self, request):
         request = AccountAdmissionActivate.model_validate(request.model_dump(mode="json"))

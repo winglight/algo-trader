@@ -58,7 +58,7 @@ REASONS={
  'VERSION_CONFLICT':('状态更新发生版本冲突，需重新读取后处理','FAULT','state-recovery'),
  'RESOURCE_VERSION_CONFLICT':('组合版本已变化，需读取最新版本','FAULT','state-recovery'),
  'TERMINAL_EVIDENCE_CHANGED':('结束核对期间订单事实发生变化，需重新核对','WAIT','state-recovery'),
- 'ACCOUNT_RECONCILIATION_REQUIRED':('等待资金与持仓对账','WAIT','state-recovery'),
+ 'ACCOUNT_RECONCILIATION_REQUIRED':('账户资金或持仓证据待更新','WAIT','state-recovery'),
  'CROSS_BASKET_OPPOSITE_EXPOSURE':('同账户其他组合持有相反方向，应按合约方向分批','DECISION','direction-scheduling'),
  'ENTRY_WINDOW_CLOSED':('已超过计划的开仓时段，需回溯准备与发送耗时','DECISION','direction-scheduling'),
  'ENTRY_DAILY_WINDOW_CLOSED':('当日开仓窗口已结束','DECISION','direction-scheduling'),

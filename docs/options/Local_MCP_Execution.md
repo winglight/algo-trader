@@ -28,45 +28,39 @@ codex mcp add ati-options-local -- /usr/local/bin/docker exec -i -w /app \
 
 ## 操作顺序
 
-1. 在 Studio MCP 读取实际允许的操作，完成研究并保存有来源的 selection。
-2. `local_options_cloud_selections` 按游标读取全部待导入项；使用
-   `import_selection`，或 `receive_import` 接收已有签名包。
-3. 使用 `imports`、`import`、`review_import`、`accept_import` 独立接受本地草案。
-   `import_reference` 读取原 Studio 与本地复核价格对照；`import_history` 按精确
-   selection/contract/date/cursor 读取原生成交历史。来源时钟与覆盖不足原样保留。
-4. `context`、`capabilities`、`limits` 核对当前账户；对每个组合调用 `preflight`。
-   `market_history` 绑定当前 `draft_version` 或确切 `plan_id`，按原有窗口分页。
-   `workspace` 只读取确切已确认计划的观察；不存在确认计划时不能伪造工作区。
-   `templates` 是内置规则目录，`installed_templates` / `template` 才能核实签名模型。
-   目录存在不代表当前账户已具备模型、报价、预算或执行资格。
-   用户授权修复账户上下文后，管理员可使用 `reconcile_account`，由 Risk 采集独立
-   Account/Orders 证明并执行 Runner fencing，仅维护当前连接上下文；未激活账户
-   仍未激活，策略有效期、限额和恢复阻断均保留，不产生订单。
-   `account_readiness` 分列请求与保留上下文、原准入策略和恢复原因。
-   `account_reconciliation` 读取独立 Account 的完整性和时钟；`sync_journal`
-   通过原 Orders collector 分页接收已有原生回报，禁止传入游标或金融事实。
-   先查看已消费游标、捕获的 head 和未解决回报，再继续有进展的下一页。
-   已到期合约需重新研究生成 selection，不能修改原导入组合的经济腿。
-   经授权使用 `archive_basket` 归档或恢复组合，保留历史并拒绝活动轮次，使用精确 CAS。
-5. 明确数量、费用、预算、时段及规则后，使用 `save_preferences`、`estimate`、
-   `propose`/`model_propose`、`proposal`、`adopt_proposal`、`save_draft` 准备计划。
-   `installed_templates`、`template`、`install_template`、`apply_template` 保留精确规则版本。
-6. `review_plan` 调用原可执行行情 Risk 复核。盘前可以显式使用 `prepare_plan`，
-   独立检查固定经济参数、原生路由、日历和账户资金，再进行条件式确认。
-   原历史报价时钟不变；可执行行情、Greeks、触发、当前资金和保护检查在入场时重新执行。
-   此入口不支持跳过模型条款复核，准备回执不能作为订单准入证明。
-   用户明确批准当前完整计划后才能 `confirm_plan`。
-   只有明确的账户/计划交易授权才能调用 `start` 或 `daily_first`。
-7. 使用 `rounds`、`round`、`execution`、`reconciliation` 读取原生委托、成交和对账。
-   `order_identity` 读取原轮次与组的不可变客户端引用和已核实券商关联，
-   允许在连接代次变化后取证；空关联不能单独证明订单从未发送。
-   `control_context` 提供控制命令所需的当前上下文和版本；`control` 恢复持久指令结果。
-8. 已授权时通过 `cancel`、`reprice`、`tighten`、`close`、`emergency_close` 管理交易。
-   `stop_entries` 只停止后续开仓；`grant` 读取每日授权状态。
-9. 通过 `lifecycle`、`review_lifecycle`、`allocate_lifecycle`、`delivery_lots`、
-   `delivery_close` 管理真实到期/指派和交割；`overnight_review`/`carry` 复核隔夜持有。
-   `pending_fees`/`allocate_fee` 保留真实费用归属，`writer` 只读现有 writer 证据。
-   最后使用 `health`、`performance` 读取运行和财务结果。
+跨次行为遵循共享 [期权 MCP 操作约定](../../../ati-shared-sdk/docs/options/mcp-operating-contract.md)。
+当前工具 schema、服务端状态与 `allowedActions` 优先于旧文档和历史验收记录。
+
+1. 使用系统当前绑定账户，不重复要求用户选择或擅自切换。`context` 可用于确认
+   PAPER/LIVE 身份；具体金融动作由原生执行入口再次核对当前账户。
+2. 在 Studio MCP 完成有证据的模板研究、筛选与 selection 保存。
+   研究、导入、草案、模型估值和定价准备无需先调用 `account_readiness`、`limits`、
+   `preflight` 或激活账户；旧执行策略或旧限额不能阻塞这些独立工作。
+3. `cloud_selections` 按游标读取待导入项，`import_selection` 或 `receive_import`
+   接收已有定义，再用 `review_import`、`accept_import` 建立本地草案。
+   `import_reference` 保留原 Studio/Local 参考和时钟；`import_history`、`market_history`
+   绑定实际合约及精确版本，保留覆盖不足。到期合约须重新筛选，不改写原经济腿。
+4. 读取 `templates` 与 `algorithm_options`，按服务真实可用条件选择算法。
+   盘前使用可用的盘前盘后标的行情与原生期权模型估值拟定开仓、SL、TP，保留
+   IV、利率、股息、日历、来源时钟及研究状态；开盘后按实际期权报价、价差和 Greeks
+   重新核对。模型能力缺失时记录具体缺口，不把旧期权报价冒充当前执行价。
+5. 使用本次用户授权的资金、亏损上限、数量、费用、时段及规则；历史测试数值
+   不是通用默认。`recommend_algorithm` 只保存建议，须实际采用可用 proposal
+   或明确支持的 `exit_profile`。用 `save_plan` 直接保存并回读当前计划及算法。
+   此路径不要求另行 `review_plan`、`prepare_plan` 或 `confirm_plan`。
+6. 获准执行后调用 `start` 或 `daily_first`。原生账户准入与入场检查自动处理合格的
+   同账户连接代次更新；没有独立账户对账前置。实际策略期限、资金、持仓、活动占用、
+   Guardian、writer 和券商保护仍须满足，不能伪造许可或修改限额来绕过。
+   `account_readiness`、`limits`、`preflight` 用于相关执行诊断或用户明确要求的检查；
+   单项执行阻塞不暂停其他研究、导入和定价准备。
+7. 通过 `round`、`execution`、轮次 `reconciliation` 验证真实订单、成交、持仓和费用。
+   `start` 受理不是成交。控制前读取 `control_context`；按已有授权使用 `reprice`、
+   `revise_prices`、`tighten`、`cancel`、`close` 或 `emergency_close`。
+   `stop_entries` 仅停止后续开仓，不替代持仓退出。
+8. 保存研究范围与事前选型理由，结束时用 `funnel`、`performance`、`execution_issues`
+   复盘。未成交不算完成一轮，缺失费用或财务证据不能记为零。正常账本、轮次对账、
+   交割与费用归属继续保留。需要收取既有原生事件时，管理员使用 `sync_journal`，
+   保留捕获的 head 和逐页进度，不允许传入伪造金融事实。
 
 以上业务名称均有 `local_options_` 前缀。目录另含账户切换及依赖诊断的
 `local_broker_` 工具；以实际 `tools/list` 为准。
@@ -100,17 +94,70 @@ python scripts/validation/options_all_baskets_preflight.py \
 分页读取全部非归档本地组合，并逐一调用预检。结果仅为逐项观察，非原子快照。
 第二项退出码 2 表示存在阻断/未知或没有组合，不能把它解释成订单失败。
 预检始终 `execution_authority=false`，不会激活 Risk、确认计划或下单。
-资金对账、独立 Risk 复核、Guardian 发单就绪及券商受理仍须沿原执行流程验证。
+原生资金与持仓证据、独立 Risk 复核、Guardian 发单就绪及券商受理仍须沿原执行流程验证。
 
-## 上下文维护迁移
+## 账户功能边界
 
-新增 `RECONCILE` 幂等命令须同步应用 `data/algo_trader.sql` 中的
-`risk_exposure_command` 增量约束。本地可在 Risk 容器执行
-`python scripts/maintenance/migrate_options_context_commands.py --apply`；脚本只执行
-该约束，拒绝非本地开发目标和未知命令集合，不更改账户、预算或订单行。
+独立账户对账的 Local REST、MCP 和 Risk 命令已移除。历史 `RECONCILE`
+回执及数据库枚举仍保留用于读取既有记录，不提供新的执行入口。
+正常资金、委托、成交、持仓与归属账本，以及每轮交易的对账和绩效投影继续保留。
+以下日期快照记录当时的行为，不是当前需要重做的操作步骤。
 
-账户对账不会自动续期过期准入策略，也不会把已停用账户标记为可交易。
-没有活动敞口时才允许迁移连接代次；活动敞口须沿原恢复流程处理。
+## 执行会话策略配置与恢复
+
+`account_snapshot` 是当前绑定账户的资金、仓位及未完成订单观察，不是账户对账
+流程。默认 `refresh=false` 读取已有原生证据；明确 `refresh=true` 时由既有 Account
+服务采集当前证据。调用前后校验同一当前账户与代次，保留源时钟和拒绝，不激活策略、
+切换账户或授予执行权限。仅在诊断或明确观察需要时调用，研究和准备不依赖它。
+原生读取失败时，错误保留固定 `resource_kind` 分类，诊断日志另保留错误类型及 HTTP
+状态；不记录 URL、query、账户/订单标识或响应正文，404 不转换为空仓或空记录。
+
+2026-10-26 的原生观察定位到历史 `FILL` 辅助订单详情返回 404，曾被统一映射为
+broker 不可用并中断整个当前资金/仓位快照。修复限定于现金成交辅助解释的
+`ORDER_DETAIL` 原生 HTTP 404：保留原 activity 证据，该条仍为未知，不生成现金
+成交证明、不缓存缺失或推断它属于期权，继续读取其他证据。
+快照以非阻塞 `advisory_quality_reasons=CASH_EXECUTION_ORDER_DETAIL_UNAVAILABLE`
+保留该次采集的缺证；不将 `executions_complete` 改为 true。
+Risk 仍须逐订单/成交精确匹配现金证明才可更新资金占用；缺失证明不能释放 claim。活动记录页、当前
+仓位/挂单、生命周期合约及其他状态码失败保持拒绝，不能套用此特例。
+
+重载后的首次真实采集还暴露了历史现金扫描超过外层 30 秒、Account→Runner
+60 秒请求期限的问题。现金辅助扫描因此有独立 5 秒总工作预算，为当前资金、
+仓位及挂单采集保留时间；这不延长任何报价、账户事实或风险许可的有效期。
+仅自身预算到期时停止辅助扫描，保留已归档活动及已完成的真实证明，以
+`CASH_EXECUTION_HISTORY_INCOMPLETE` 非阻塞提示未覆盖历史；下一次可重新读取。
+原生权限、限流、服务器或网络错误仍失败，不建立全局现金经济证据缓存，
+不提升 `executions_complete`，未知本单成交仍不能释放资金或风险占用。
+
+`plan_defaults` 中的账户限额只是准备建议的可选来源。旧代次、过期准入或限额
+服务暂不可用时，继续返回已保存条款和建议，并在 `account_limits.available`
+与 `reason_code` 保留缺口；返回值始终没有执行授权。账户身份变化仍由绑定检查
+拒绝，不能把其他账户的条款拿来执行。此修复避免执行诊断阻塞草案定价。
+
+入场原生 `ensure_current` 比较当前连接与**当前合法配置策略**，而不是只检查
+连接代次。同一代次下保留策略过期、已配置新策略时也会调用既有账户准入；自动
+幂等键包含账户上下文和策略内容 hash，新策略不会重放旧日成功回执。该流程仍
+执行原有独立资金、持仓、活动占用与准入检查；过期的配置本身不会被自动延长。
+
+服务端会话策略当前通过 `config/risk_service.env` 的两个配置键管理，不是新增
+MCP 编辑能力：`RISK_OPTIONS_ACCOUNT_POLICIES` 绑定账户资金、同时持仓风险及
+有效期；`RISK_OPTIONS_ENTRY_POLICY_RULES` 绑定标的、结构、合约范围、数量、
+尝试次数、费用边界与有效期。参数须来自本次用户授权及原生日历，不能沿用历史
+测试预算。先生成可审查定义并通过原生模型校验，再精确更新这两个键；既有定义
+使用新 ID 或新 revision，不能覆盖旧不可变定义。确认没有受影响活动交易后，
+最小化重载 Risk，使其载入并留存定义；代码有调整时再重载对应服务。
+
+之后经原生 MCP `activate_account` 或实际入场的自动准入恢复，并回读
+`account_readiness`、`limits` 核对原账户、当前代次、策略期限与实际限额。
+应用配置、服务健康或调用受理都不能替代成功准入证据。若真实账户、持仓或
+执行保护仍拒绝，保留具体原因；其他研究、导入与定价准备继续进行。
+
+`max_open_risk_cash` 是同时持仓风险上限，不是整晚累计亏损熔断。
+每组合轮次限制使用 `daily_round_limit/total_round_limit`；`max_attempts`
+限制同一轮的开仓及重价尝试，不等于轮次数。每次预留风险必须包含实际入场价、
+允许滑点和重复尝试费用。模型中的 Paper 声明零费用、保守 Risk 费用边界及实际
+成交账本费用分别保留，不混为实测费用。整晚预算需按行动层保留的剩余额度控制，
+已实现亏损递减可用预算；禁止隔夜写入 `overnight=DENY` 与日历内时间退出。
 
 ## 早期核查快照（2026-10-20，后续状态见文末）
 

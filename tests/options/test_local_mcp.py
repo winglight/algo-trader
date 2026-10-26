@@ -57,9 +57,84 @@ def test_catalog_binds_all_existing_command_models(client):
     assert preferences['properties']['exit_profile']['anyOf']==[{'enum':['T07','T08','T09'],'type':'string'},{'type':'null'}]
     assert catalog['local_options_start']['annotations']['readOnlyHint'] is False
     assert catalog['local_options_preflight']['annotations']['readOnlyHint'] is True
+    snapshot = catalog['local_options_account_snapshot']
+    assert snapshot['annotations']['readOnlyHint'] is True
+    assert snapshot['inputSchema']['properties']['refresh']['type'] == 'boolean'
+    assert snapshot['inputSchema']['properties']['refresh']['default'] is False
+    assert snapshot['inputSchema']['additionalProperties'] is False
     for name in ('workspace','market_history','import_history','import_reference','order_identity','funnel'):
         assert catalog['local_options_'+name]['annotations']['readOnlyHint'] is True
     assert 'Risk' in init['instructions']
+    service.start.assert_not_awaited()
+
+
+@pytest.mark.parametrize('name,method,path', [
+    ('account_reconciliation', 'GET', '/accounts/current/reconciliation'),
+    ('reconcile_account', 'POST', '/accounts/current/reconcile'),
+])
+def test_removed_account_reconciliation_has_no_mcp_or_rest_entry(client, name, method, path):
+    browser, service = client
+    assert call(browser, name).json()['error']['code'] == -32602
+    assert browser.request(method, '/options-api/v1' + path).status_code == 404
+    service.guard.current.assert_not_awaited()
+    service.start.assert_not_awaited()
+
+
+def test_execution_instructions_keep_preparation_independent_and_use_current_save_path(client):
+    browser, _ = client
+    manual = browser.post('/options-api/v1/mcp', json=dict(jsonrpc='2.0', id=1,
+        method='initialize', params={})).json()['result']['instructions']
+    assert "Use the system's current bound account; do not ask the user to select it again" in manual
+    assert 'Research, imports, drafts, model valuation and pricing preparation do not require account_readiness,' in manual
+    assert 'The standalone account-reconciliation tools and routes have been removed; never require that step.' in manual
+    assert 'refresh=true collects Account evidence without activation or execution authority. It is not a prerequisite.' in manual
+    assert 'The save_plan path does not require review_plan, prepare_plan or confirm_plan.' in manual
+    assert 'same-account connection generation automatically' in manual
+    assert 'extended-hours underlying observations plus native' in manual
+    assert 'After open, revalidate against actual current option quotes' in manual
+    assert 'ati-shared-sdk/docs/options/mcp-operating-contract.md' in manual
+    assert 'Use context/capabilities/limits, then preflight for EVERY selected basket' not in manual
+
+
+@pytest.mark.parametrize('refresh', [False, True])
+def test_native_account_snapshot_preserves_current_scope_and_observation_clocks(client, refresh):
+    from ati_shared_sdk.common.options.models import ExecutionTarget
+    browser, service = client
+    target = ExecutionTarget(broker='ALPACA', environment='PAPER', account_id='current-account',
+        profile_id='current-profile', expected_generation=39)
+    observation = dict(execution_target=target.model_dump(mode='json'), as_of='2026-10-23T12:00:00Z',
+        received_at='2026-10-23T12:00:01Z', quality_reasons=['SOURCE_STALE'])
+    snapshot = N(observation=N(execution_target=target), model_dump=lambda **kw: dict(observation=observation))
+    service.guard.current.return_value = target
+    service.account = N(snapshot=AsyncMock(return_value=snapshot))
+    service.risk = N(activate_account=AsyncMock())
+    result = call(browser, 'account_snapshot', dict(refresh=True) if refresh else {}).json()['result']['structuredContent']
+    assert result['ok'] and result['data']['snapshot']['observation'] == observation
+    assert result['data']['execution_authority'] is False
+    assert result['data']['refresh_requested'] is refresh
+    service.account.snapshot.assert_awaited_once_with(target, refresh=refresh)
+    service.risk.activate_account.assert_not_awaited()
+    service.start.assert_not_awaited()
+
+
+def test_native_account_snapshot_rejects_context_drift_and_preserves_native_refusal(client):
+    from ati_shared_sdk.common.options.models import ExecutionTarget
+    browser, service = client
+    target = ExecutionTarget(broker='ALPACA', environment='PAPER', account_id='current-account',
+        profile_id='current-profile', expected_generation=39)
+    changed = target.model_copy(update={'expected_generation': 40})
+    service.guard.current.side_effect = [target, changed]
+    service.account = N(snapshot=AsyncMock(return_value=N(observation=N(execution_target=target))))
+    result = call(browser, 'account_snapshot', dict(refresh=True)).json()['result']['structuredContent']
+    assert result['data']['error']['code'] == 'EXECUTION_TARGET_CHANGED'
+    service.guard.current.side_effect = None
+    service.guard.current.return_value = target
+    service.account.snapshot.side_effect = OptionDomainError('BROKER_CONNECTION_UNAVAILABLE', 'Native read failed.', status=503)
+    result = call(browser, 'account_snapshot', dict(refresh=True)).json()['result']['structuredContent']
+    assert not result['ok'] and result['http_status'] == 503
+    assert result['data']['error']['code'] == 'BROKER_CONNECTION_UNAVAILABLE'
+    assert call(browser, 'account_snapshot', dict(account_id='another')).json()['error']['code'] == -32602
+    assert call(browser, 'account_snapshot', dict(refresh='true')).json()['error']['code'] == -32602
     service.start.assert_not_awaited()
 
 
@@ -200,46 +275,6 @@ def test_unknown_child_outcome_does_not_retry_or_leak_exception(client):
     assert service.confirm.await_count == 1
 
 
-def test_account_reconciliation_uses_current_target_and_original_admission_without_entry(client):
-    from ati_shared_sdk.common.options.models import ExecutionTarget
-    from ati_shared_sdk.common.options.admission_activation import AccountContextReceipt
-    from ati_shared_sdk.common.options.canonical import digest
-    browser, service = client
-    target = ExecutionTarget(broker='ALPACA',environment='PAPER',account_id='synthetic',
-        profile_id='synthetic-profile',expected_generation=19)
-    service.guard.current.return_value = target
-    async def reconcile(request):
-        return AccountContextReceipt(context=target,command_id=request.command_id,
-            request_hash=digest(request.model_dump(mode='json')),evidence_hash='a'*64,account_checkpoint='b'*64,budget_revision=2,reconciled_at='2026-10-20T09:00:00Z')
-    service.risk = N(reconcile_account=AsyncMock(side_effect=reconcile))
-    args = dict(body=dict(context=target.model_dump(mode='json')),idempotency_key='repair-current')
-    result = call(browser,'reconcile_account',args).json()['result']['structuredContent']
-    assert result['ok'] and result['data']['execution_authority'] is False
-    request = service.risk.reconcile_account.call_args.args[0]
-    assert request.context == target
-    assert request.command_id == digest(['LOCAL_ACCOUNT_RECONCILE','alice','repair-current'])
-    service.start.assert_not_awaited()
-    service.confirm.assert_not_awaited()
-    service.guard.current.return_value = target.model_copy(update=dict(expected_generation=20))
-    rejected = call(browser,'reconcile_account',args).json()['result']['structuredContent']
-    assert rejected['data']['error']['code'] == 'EXECUTION_TARGET_CHANGED'
-    assert service.risk.reconcile_account.await_count == 1
-
-
-def test_account_reconciliation_requires_local_admin_and_rejects_limit_overrides(client):
-    browser, service = client
-    target = dict(broker='ALPACA',environment='PAPER',account_id='synthetic',
-        profile_id='synthetic-profile',expected_generation=19)
-    args = dict(body=dict(context=target),idempotency_key='repair-current')
-    token = create_access_token('alice',secret='isolated-test-secret',expire_minutes=5,roles=[])
-    result = browser.post('/options-api/v1/mcp',headers={'Authorization':'Bearer '+token},json=dict(
-        jsonrpc='2.0',id=1,method='tools/call',params=dict(name='local_options_reconcile_account',arguments=args)))
-    assert result.json()['result']['structuredContent']['http_status'] == 403
-    args['body']['max_open_risk_cash'] = '999999'
-    assert call(browser,'reconcile_account',args).json()['error']['code'] == -32602
-    service.guard.current.assert_not_awaited()
-
-
 def test_native_journal_sync_is_bounded_and_has_no_order_authority(client):
     from ati_shared_sdk.common.options.models import ExecutionTarget
     from ati_shared_sdk.common.options.broker_journal import JournalSyncReceipt
@@ -257,29 +292,6 @@ def test_native_journal_sync_is_bounded_and_has_no_order_authority(client):
     service.confirm.assert_not_awaited()
     arguments['body']['after_sequence']=120
     assert call(browser,'sync_journal',arguments).json()['error']['code']==-32602
-
-
-def test_account_reconciliation_diagnostics_preserve_independent_clocks(client):
-    from ati_shared_sdk.common.options.models import ExecutionTarget
-    browser,service=client
-    target=ExecutionTarget(broker='ALPACA',environment='PAPER',account_id='synthetic',profile_id='profile',expected_generation=19)
-    service.guard.current.return_value=target
-    service.account=N(snapshot=AsyncMock(return_value=N(complete=False,blocking_reasons=['OWNERSHIP_INCOMPLETE'],
-        account_sequence=7,checkpoint='a'*64,recorded_at='2026-10-20T09:00:02Z',position_diffs=[],unallocated_lifecycle=[],
-        unowned_order_refs=[],observation=N(as_of='2026-10-20T09:00:00Z',positions=[],unresolved_positions=[],quality_reasons=[],
-            open_order_refs=['order'],stock_inventory=N(complete=True,positions=[N(instrument_id='ALPACA:native')],
-                as_of='2026-10-20T09:00:00Z',received_at='2026-10-20T09:00:00.5Z'),
-            currency='USD',equity_cash='100000',cash_available='90000',option_buying_power='80000',bp_semantics='AVAILABLE_FUNDS',
-            received_at='2026-10-20T09:00:00.5Z',source_checkpoint='native-source'),
-        ownership=N(as_of='2026-10-20T09:00:01Z',complete=False))))
-    value=call(browser,'account_reconciliation').json()['result']['structuredContent']['data']
-    assert value['blocking_reasons']==['OWNERSHIP_INCOMPLETE'] and value['execution_authority'] is False
-    assert value['broker_as_of']=='2026-10-20T09:00:00Z' and value['ownership_as_of']=='2026-10-20T09:00:01Z'
-    assert value['open_orders_count']==1
-    assert value['stock_inventory']==dict(complete=True,positions_count=1,
-        as_of='2026-10-20T09:00:00Z',received_at='2026-10-20T09:00:00.5Z')
-    service.account.snapshot.assert_awaited_once_with(target,refresh=True)
-    service.start.assert_not_awaited()
 
 
 def test_issue_review_and_retest_schema_cannot_accept_claimed_passes(client,monkeypatch):

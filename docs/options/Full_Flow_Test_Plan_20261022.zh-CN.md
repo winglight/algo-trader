@@ -87,7 +87,7 @@ T0 以当前原生交易日历为准，采用 America/New_York，显示 Asia/Sha
 7. 最终十分钟由三个分片各自 prepare_plan→confirm_plan，立即保存回执；同一 basket 串行，独立 basket 并行。需要 daily_first 或 start 时仅采用一个首单路径，防重复。
 8. 读取 rounds/round/execution/order_identity，按原始客户端引用追踪。超时或响应丢失先查原 ID，再用原幂等键恢复，不生成第二份相同订单。
 9. 不符合预期时 stop_entries；未成交单走 cancel/control；已有仓位按实际数量 close，必要时 emergency_close。撤单与迟到成交竞态持续对账，停止计划与持仓归零分别记录。
-10. 读取 reconciliation/performance/account_reconciliation，按真实原生状态核对 fills、仓位、费用和现金。未知费用记 pending，不填零；未成交不得记完成交易。
+10. 读取轮次 reconciliation/performance，按真实原生状态核对 fills、仓位、费用和现金；不再包含独立账户对账步骤。未知费用记 pending，不填零；未成交不得记完成交易。
 
 ## 6. 并行执行与价格冲击
 

@@ -27,6 +27,17 @@ router = APIRouter(prefix="/broker/options/v1", tags=["broker-options"])
 READERS = frozenset({"account", "orders", "market"})
 CONTEXT_READERS = READERS | frozenset({"options"})
 LOGGER = logging.getLogger(__name__)
+NATIVE_READ_RESOURCE_KINDS = frozenset({"ACCOUNT", "ACCOUNT_ACTIVITIES", "POSITIONS", "ORDERS",
+    "OPTION_CONTRACTS", "ORDER_DETAIL", "OPTION_CONTRACT_DETAIL", "OTHER"})
+
+
+def _log_native_read_failure(method, exc):
+    kind = exc.details.get('resource_kind')
+    if not isinstance(kind, str) or kind not in NATIVE_READ_RESOURCE_KINDS:
+        kind = 'UNKNOWN'
+    LOGGER.warning('Native option operation unavailable: method=%s resource_kind=%s error_type=%s status_code=%s',
+        method, kind, exc.details.get('error_type', type(exc).__name__), exc.details.get('status_code'))
+    return kind
 
 
 @router.post('/reference-inputs/read')
@@ -131,9 +142,9 @@ async def _invoke(request, request_type, response_type, method, *, allowed=READE
     except BrokerConnectionError as exc:
         # Keep provider status/type visible to diagnose a failed read. Never
         # log request payloads, credentials, URLs or native response bodies.
-        LOGGER.warning('Native option operation unavailable: method=%s error_type=%s status_code=%s',
-            method, exc.details.get('error_type', type(exc).__name__), exc.details.get('status_code'))
-        raise OptionDomainError("BROKER_CONNECTION_UNAVAILABLE", "Broker connection is unavailable.", status=503) from exc
+        kind = _log_native_read_failure(method, exc)
+        raise OptionDomainError("BROKER_CONNECTION_UNAVAILABLE",
+            f"Broker native read is unavailable (resource_kind={kind}).", status=503) from exc
     except BrokerContractError as exc:
         raise OptionDomainError("BROKER_OPTIONS_CONTRACT_INVALID", str(exc), status=502) from exc
 

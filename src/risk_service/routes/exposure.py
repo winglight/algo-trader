@@ -73,14 +73,6 @@ async def activate_account(request: Request):
     return (await activation.activate(await body(request, AccountAdmissionActivate))).model_dump(mode="json")
 
 
-@activation_router.post('/reconcile', dependencies=[Depends(limits_auth)])
-async def reconcile_account_context(request: Request):
-    from ati_shared_sdk.common.options.admission_activation import AccountAdmissionActivate
-    activation = getattr(request.app.state,'account_admission_activation',None)
-    require(activation is not None,'ADMISSION_WRITERS_INCOMPLETE','Risk account reconciliation is not configured.')
-    return (await activation.reconcile(await body(request,AccountAdmissionActivate))).model_dump(mode='json')
-
-
 @dispatch_router.post("/authorize")
 async def authorize_dispatch(request: Request):
     auth = getattr(request.app.state, "options_service_auth", None)

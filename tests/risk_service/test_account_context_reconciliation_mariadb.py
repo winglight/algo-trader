@@ -1,4 +1,4 @@
-"""Connection maintenance cannot renew an expired policy or move active claims."""
+"""PAPER policy renewal preserves history and rejects active exposure."""
 import asyncio
 import json
 from datetime import timedelta
@@ -10,7 +10,6 @@ import pytest
 
 from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
 from ati_shared_sdk.common.options.account_evidence import account_readiness_reasons, reconcile_account
-from ati_shared_sdk.common.options.account_limits import AccountLimitsUpdate
 from ati_shared_sdk.common.options.admission_activation import AccountAdmissionActivate, OrdersAdmissionEvidence, RunnerAdmissionFence
 from ati_shared_sdk.common.options.canonical import digest, utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError
@@ -83,83 +82,4 @@ def test_expired_flat_paper_policy_renews_atomically_without_rewriting_history(m
                 assert restored.policy_id==policy['policy_id']
                 async with sessions() as session:current=await repo._lock(session,scope.key)
                 assert Decimal(str(current['max_open_risk_cash']))==Decimal('100')
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize('active_claim,dormant',[(False,False),(True,False),(False,True)])
-def test_reconnect_preserves_expired_policy_limits_and_refuses_active_claims(active_claim,dormant):
-    async def scenario():
-        async with database() as (repo,scope,clock,sessions):
-            target = ExecutionTarget(**scope.model_dump(),profile_id='profile',expected_generation=7)
-            async def account_snapshot(context,refresh=True):
-                observed,owned,caps = evidence(context,clock[0])
-                reconciled = reconcile_account(observed,owned)
-                reasons = sorted(set(reconciled.blocking_reasons)|account_readiness_reasons(observed,owned,caps,clock[0]))
-                sequence = context.expected_generation
-                return AccountEvidenceSnapshot(**{**reconciled.model_dump(mode='json'),
-                    'capabilities':caps.model_dump(mode='json'),'recorded_at':utc_string(clock[0]),
-                    'account_sequence':sequence,'blocking_reasons':reasons,'complete':not reasons,
-                    'checkpoint':digest(dict(evidence=reconciled.checkpoint,capabilities=caps.model_dump(mode='json'),
-                        account_sequence=sequence,blocking_reasons=reasons))})
-            async def fence(context,enforce):
-                return RunnerAdmissionFence(context=context,enforcement_version=1,generation_guard=True,required=True,
-                    checked_at=utc_string(clock[0]-timedelta(milliseconds=100) if enforce else clock[0]),
-                    valid_until=utc_string(clock[0]+timedelta(seconds=4)))
-            async def orders(context):
-                return OrdersAdmissionEvidence(context=context,all_order_writers_admission_version=1,generation_guard=True,
-                    cash_policy_hashes=[],checked_at=utc_string(clock[0]),valid_until=utc_string(clock[0]+timedelta(seconds=4)))
-            account=N(snapshot=AsyncMock(side_effect=account_snapshot))
-            runner=N(admission_fence=AsyncMock(side_effect=fence))
-            order_client=N(admission_readiness=AsyncMock(side_effect=orders))
-            policy=dict(account=scope.model_dump(),policy_id='existing',revision=1,source_ref='synthetic-observation',
-                baseline_open_risk_cash='0',max_open_risk_cash='100',bp_limit_cash='100',
-                as_of=utc_string(clock[0]-timedelta(seconds=1)),expires_at=utc_string(clock[0]+timedelta(seconds=1)))
-            exposure=ExposureService(repo,account=account,certified_sources={})
-            activation=AccountAdmissionActivation(exposure,policies=AccountAdmissionPolicies(json.dumps([policy])),orders=order_client,runner=runner)
-            async with sessions() as session:
-                await session.execute('UPDATE account_exposure_budget SET options_enabled=FALSE WHERE account_key=:key',{'key':scope.key})
-            if dormant:
-                async with sessions() as session:
-                    await session.execute('''UPDATE account_exposure_budget SET profile_id=NULL,generation=0,
-                        snapshot_id=NULL,snapshot_hash=NULL,as_of=NULL WHERE account_key=:key''',{'key':scope.key})
-            else:
-                await activation.activate(AccountAdmissionActivate(context=target,command_id='original-activation'))
-                await repo.update_account_limits(AccountLimitsUpdate(context=target,command_id='limits',actor='owner',
-                    expected_version=0,max_open_risk_cash='30',bp_limit_cash='90'))
-            if active_claim:
-                async with sessions() as session:
-                    current=await repo._lock(session,scope.key)
-                await repo.reserve(reserve_request(scope,required_bp_cash='10',incremental_risk_cash='10',
-                    snapshot_id=current['broker_snapshot_id'],account_checkpoint=current['account_checkpoint']))
-            async with sessions() as session:
-                before=await repo._lock(session,scope.key)
-            clock[0]+=timedelta(seconds=2)
-            fresh=target.model_copy(update=dict(expected_generation=8))
-            if dormant:
-                pending=await activation.readiness(fresh)
-                assert pending.retained_context is None and 'EXECUTION_TARGET_CHANGED' in pending.reason_codes
-            command=AccountAdmissionActivate(context=fresh,command_id='reconnect-only')
-            if active_claim:
-                with pytest.raises(OptionDomainError,match='ACCOUNT_RECOVERY_REQUIRED'):
-                    await activation.reconcile(command)
-            else:
-                receipt=await activation.reconcile(command)
-                reads=account.snapshot.await_count
-                assert await activation.reconcile(command)==receipt
-                assert account.snapshot.await_count==reads
-                assert receipt.context==fresh and receipt.execution_authority is False
-                limits=await repo.account_limits(fresh)
-                assert (limits.max_open_risk_cash,limits.bp_limit_cash,limits.resource_version)==(('100','100',0) if dormant else ('30','90',1))
-                readiness=await activation.readiness(fresh)
-                assert 'ADMISSION_POLICY_UNAVAILABLE' in readiness.reason_codes
-                assert 'EXECUTION_TARGET_CHANGED' not in readiness.reason_codes
-                with pytest.raises(OptionDomainError,match='ACCOUNT_OPTIONS_DISABLED' if dormant else 'ADMISSION_POLICY_UNAVAILABLE'):
-                    await repo.reserve(reserve_request(scope,expected_generation=8,command='cannot-enter'))
-            async with sessions() as session:
-                after=await repo._lock(session,scope.key)
-            for field in ('admission_evidence','admission_evidence_hash','open_risk_cash',
-                    'max_open_risk_cash','bp_limit_cash','options_enabled','global_halt','_limits'):
-                assert after[field]==before[field],field
-            assert after['generation']==(7 if active_claim else 8)
-            assert after['profile_id']=='profile'
     asyncio.run(scenario())
