@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict');
 const path=require('node:path');
-const modules=process.env.ATI_NODE_MODULES||'/app/node_modules';
+const modules=process.env.ATI_NODE_MODULES||path.resolve(__dirname,'../node_modules');
 const {JSDOM}=require(require.resolve('jsdom',{paths:[modules]}));
 const esbuild=require(require.resolve('esbuild',{paths:[modules]}));
 (async()=>{
@@ -32,7 +32,7 @@ const esbuild=require(require.resolve('esbuild',{paths:[modules]}));
  document.querySelector('#account-limits-close').click();assert.equal(document.querySelector('#account-limits-panel').hidden,true);
  unconfigured=true;document.querySelector('#account-limits-open').click();await new Promise(r=>setImmediate(r));
  assert.match(document.querySelector('#account-limits-panel').textContent,/尚未配置期权风控限额/);
- assert.match(document.querySelector('#account-limits-panel').textContent,/当前限额未知/);
+ assert.match(document.querySelector('#account-limits-panel').textContent,/限额数值未知/);
  assert.equal(document.querySelector('#account-limits-form'),null);assert.equal(errors.length,1);
  document.querySelector('#account-limits-close').click();
  controller.abort();document.querySelector('#account-limits-open').click();assert.equal(calls.length,3);

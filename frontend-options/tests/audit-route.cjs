@@ -20,7 +20,7 @@ const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modu
  };`,
  './workspace-navigation':`export const bindWorkspaceNavigation=()=>{};export const invalidateWorkspaceNavigation=()=>{};`,
  './workspace-chrome':`export const bindWorkspaceChrome=()=>{};`,
- './event-sync':`export const followEvents=()=>{};`,
+ './event-sync':`export const followVisibleEvents=()=>{};`,
  './execution-panel':`export const executionPanel=()=>'<section>委托与成交</section>';export const bindExecutionPanel=()=>{};`,
  './workspace-frame':`export const workspaceGuide=()=>'<dialog id="workspace-guide"></dialog>';export const bindWorkspaceFrame=()=>{};export const panelHead=()=>'';export const workspaceSummary=()=>'';export const workspaceFooter=()=>'';export const workspaceOrigin=()=>'';`,
  };

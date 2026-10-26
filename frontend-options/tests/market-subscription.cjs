@@ -5,7 +5,7 @@ const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modu
  const fixture={calls:[],streams:[],observers:[],timers:new Map(),nextTimer:0};global.__marketFixture=fixture;
  const mocks={
   './api':`export class ApiError extends Error{constructor(code,message,status){super(message);this.code=code;this.status=status;}};export class StreamTransportError extends ApiError{};
-   export async function request(path,signal){globalThis.__marketFixture.calls.push(path);if(path.includes('/workspace?'))return new Promise(()=>{});return {bars:[],next_cursor:null,time_from:'2026-10-23T14:00:00Z',time_to:'2026-10-23T15:00:00Z',coverage:'COMPLETE',acquisition_complete:true,underlying:{bars:[]}};}
+   export async function request(path,signal){globalThis.__marketFixture.calls.push(path);if(path.includes('/workspace?'))return new Promise(()=>{});const page={bars:[],next_cursor:null,time_from:'2026-10-23T14:00:00Z',time_to:'2026-10-23T15:00:00Z',coverage:'COMPLETE',acquisition_complete:true,underlying:{bars:[]}};if(path.includes('/history?')&&globalThis.__marketFixture.holdNextHistory){globalThis.__marketFixture.holdNextHistory=false;return new Promise(resolve=>globalThis.__marketFixture.historyPending={signal,resolve:()=>resolve(page)});}return page;}
    export function watchStream(path,signal,onEvent){return new Promise((resolve,reject)=>{globalThis.__marketFixture.streams.push({path,signal,resolve,reject,push(value,type='market_quote'){try{onEvent(value,type);}catch(e){reject(e)}}});signal.addEventListener('abort',resolve,{once:true});});}`,
   './workspace-chart-prices':`export const priceChart=()=>'<svg></svg>';export const bindReferenceDrag=()=>{};export const chartReferences=()=>[];export const actualChartReferences=()=>[];export const composeChartReferences=(plan)=>plan;`,
   './workspace-price-editor':`export const bindPriceEditor=()=>({references:()=>[]});`,
@@ -36,11 +36,14 @@ const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modu
   assert.equal(fixture.calls.length,1,'Offscreen history is still lazy');
   fixture.streams[0].push(tick);await settle();
   assert.equal(status().dataset.state,'live');assert.equal(workspace.querySelector('[data-draft-quote="mid"]').textContent,'2.10');
+  fixture.holdNextHistory=true;
   fixture.observers[0].callback([{target:workspace.querySelector('#workspace-market .workspace-pane-body'),isIntersecting:true}]);await settle();
   assert.equal(fixture.calls.filter(x=>x.includes('/history?')).length,1);
   fixture.observers[0].callback([{target:workspace.querySelector('#workspace-market .workspace-pane-body'),isIntersecting:false}]);await settle();
   assert.equal(fixture.streams[0].signal.aborted,false,'Scrolling never tears down a mounted quote lease');
+  fixture.observers[0].callback([{target:workspace.querySelector('#workspace-market .workspace-pane-body'),isIntersecting:true}]);await settle();
   hidden=true;document.dispatchEvent(new dom.window.Event('visibilitychange'));await settle();
+  assert.equal(fixture.historyPending.signal.aborted,false,'Tab hiding must not cancel a finite history read');
   assert.equal(fixture.streams[0].signal.aborted,true);assert.equal(status().dataset.state,'paused');
   assert.equal(workspace.querySelector('[data-draft-quote="mid"]').textContent,'2.10');
   assert.equal(workspace.querySelector('[data-draft-quote="mid"]').dataset.stale,'true');
@@ -48,6 +51,7 @@ const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modu
   assert.match(workspace.querySelector('[data-underlying-summary]').textContent,/500/);
   assert.match(workspace.querySelector('[data-underlying-summary-time]').textContent,/已过期/);
   hidden=false;document.dispatchEvent(new dom.window.Event('visibilitychange'));await settle();assert.equal(fixture.streams.length,2);
+  assert.equal(fixture.calls.filter(x=>x.includes('/history?')).length,1,'Returning while history is pending must not duplicate it');fixture.historyPending.resolve();await settle();
   const waiting=[...fixture.timers.entries()].find(([,t])=>t.delay===10000);fixture.timers.delete(waiting[0]);waiting[1].callback();
   assert.equal(status().dataset.state,'waiting');assert.match(status().textContent,/尚未收到首帧/);
   fixture.streams[1].push({...tick,underlying_quote:null,underlying_status:'STALE',net_liquidation:null,quality_reasons:['QUOTE_EXPIRED']});await settle();

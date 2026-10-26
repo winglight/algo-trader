@@ -13,7 +13,7 @@ from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.semantics import SUPPORTED_STRUCTURES, execution_status_available
 
 
-async def account_capabilities(service):
+async def account_capabilities(service, *, include_permissions=True):
     require(callable(getattr(service.guard, 'current', None)), 'EXECUTION_CONTEXT_UNAVAILABLE',
         'Current established broker context is unavailable.')
     target = await service.guard.current()
@@ -25,7 +25,7 @@ async def account_capabilities(service):
             return None
         return await source.capabilities(target)
 
-    account, adapter = await asyncio.gather(read(service.account), read(market), return_exceptions=True)
+    account, adapter = await asyncio.gather(read(service.account if include_permissions else None), read(market), return_exceptions=True)
     await service.guard.guard(target)
     require(await service.guard.current() == target, 'EXECUTION_TARGET_CHANGED', 'The current account changed during the read.')
     now = datetime.now(timezone.utc)
@@ -40,6 +40,8 @@ async def account_capabilities(service):
             observed_at=observed, expires_at=expires, evidence=evidence)
 
     account_state, adapter_state = observation(account, account=True), observation(adapter)
+    if not include_permissions:
+        account_state.update(state='NOT_REQUESTED', error_code=None)
     capabilities = adapter_state['evidence'] or {}
     from ati_shared_sdk.common.options.market_reads import select_option_feed
     selected_feed = None

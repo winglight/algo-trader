@@ -153,6 +153,10 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
                     expires_at=datetime.fromtimestamp(claims["exp"], timezone.utc))
             except (InvalidTokenError, KeyError, TypeError, ValueError):
                 request.state.auth_error = "Invalid Local user credential"
+        from .repository import verified_read_scope
+        if request.method == 'GET':
+            with verified_read_scope():
+                return await call_next(request)
         return await call_next(request)
 
     async def command_id(idempotency_key: str = Header(alias="Idempotency-Key")):
@@ -281,8 +285,8 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         return {"execution_target": context.model_dump(mode="json")}
 
     @app.get('/options-api/v1/accounts/current')
-    async def current_account_capabilities(user=Depends(get_current_user)):
-        return await account_capabilities(service)
+    async def current_account_capabilities(include_permissions: bool = True, user=Depends(get_current_user)):
+        return await account_capabilities(service, include_permissions=include_permissions)
 
     @app.get('/options-api/v1/accounts/current/limits')
     async def current_account_limits(user=Depends(get_current_user)):
@@ -291,12 +295,13 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         try:
             result = await service.risk.account_limits(target)
         except OptionDomainError as exc:
-            if exc.code != 'ACCOUNT_ADMISSION_UNAVAILABLE':
+            if exc.code not in {'ACCOUNT_ADMISSION_UNAVAILABLE', 'EXECUTION_TARGET_CHANGED'}:
                 raise
             await service.guard.guard(target)
             require(await service.guard.current() == target, 'EXECUTION_TARGET_CHANGED', 'Current account changed during the read.')
-            # A fresh account has no Risk budget yet. Return that explicit
-            # setup state, with no numeric defaults or permission to save.
+            # A missing budget or a retained budget from another connection
+            # is an unavailable read, not an editing/activation prerequisite.
+            # Guard failures and an actual account change still reject above.
             return {'available': False, 'reason_code': exc.code,
                 'context': target.model_dump(mode='json'), 'can_edit': False}
         await service.guard.guard(target)

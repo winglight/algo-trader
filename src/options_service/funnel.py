@@ -336,7 +336,15 @@ async def funnel_page(repository, subject, query):
         require(len(baskets)<=10000,'FUNNEL_SCOPE_TOO_LARGE','Narrow this report scope.')
         baskets = [dict(b,origin=checked(b['origin_payload'],b['origin_hash']) if b['origin_payload'] else None) for b in baskets]
         async def records(table):
-            return (await session.execute(f"SELECT x.* FROM {table} x JOIN option_local_basket b ON b.basket_id=x.basket_id WHERE b.subject=:subject",params)).mappings().all()
+            join, conditions = '', 'b.subject=:subject'
+            if table == 'option_local_round':
+                conditions += " AND x.trade_date=:day AND JSON_UNQUOTE(JSON_EXTRACT(x.payload,'$.entry_request.context.environment'))=:environment"
+            elif table == 'option_local_grant':
+                conditions += ' AND x.trade_date=:day'
+            elif table == 'option_local_performance':
+                join = ' JOIN option_local_round scoped ON scoped.round_id=x.round_id'
+                conditions += " AND scoped.trade_date=:day AND JSON_UNQUOTE(JSON_EXTRACT(scoped.payload,'$.entry_request.context.environment'))=:environment"
+            return (await session.execute(f"SELECT x.* FROM {table} x JOIN option_local_basket b ON b.basket_id=x.basket_id"+join+' WHERE '+conditions,params)).mappings().all()
         plans = [{**checked(x['payload'],x['payload_hash']),
             '_algorithm_choice':checked(x['reference_snapshot'],x['reference_snapshot_hash']).get('algorithm_selection') if x['reference_snapshot'] else None} for x in await records('option_local_plan')]
         drafts={x['basket_id']:checked(x['payload'],x['payload_hash']) for x in await records('option_local_draft')}

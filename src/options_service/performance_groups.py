@@ -2,6 +2,7 @@
 from typing import get_args
 
 from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.canonical import strict_json_loads
 from ati_shared_sdk.common.options.models import OptionSelection
 
 from .repository import checked
@@ -27,8 +28,17 @@ ALGORITHM_NAMES = {
 }
 
 
+def report_round(record):
+    if 'round_valid' not in record:
+        return checked(record['round_payload'], record['round_hash'])
+    # SQL verifies the full retained bytes before projecting only the immutable
+    # identity/spec. Large preparation and broker observations stay server-side.
+    require(bool(record['round_valid']), 'LOCAL_STATE_CONFLICT', 'Retained Local evidence changed.')
+    return strict_json_loads(record['round_payload'])
+
+
 def report_identity(record, subject, environment, frozen=None):
-    frozen = frozen or checked(record['round_payload'], record['round_hash'])
+    frozen = frozen or report_round(record)
     entry, spec = frozen['entry_request'], frozen['entry_request']['spec']
     basket_id = record.get('basket_id') or frozen.get('basket_id') or spec.get('basket_id')
     require(frozen['round_id'] == record['round_id']
@@ -62,7 +72,7 @@ def report_identity(record, subject, environment, frozen=None):
 def report_options(records, subject, environment):
     structures, algorithms = {}, {}
     for record in records:
-        frozen = checked(record['round_payload'], record['round_hash'])
+        frozen = report_round(record)
         identity = report_identity(record, subject, environment, frozen)
         structures[identity['strategy_template_id']] = identity['strategy_template_name']
         pins = frozen['entry_request']['spec']['template_pins']

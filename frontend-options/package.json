@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "node tests/funnel-page.cjs && node tests/execution-review.cjs && node tests/performance-route.cjs && node tests/audit-page.cjs && node tests/audit-route.cjs"
+    "test": "node tests/funnel-page.cjs && node tests/execution-review.cjs && node tests/performance-route.cjs && node tests/audit-page.cjs && node tests/audit-route.cjs && node tests/visible-events.cjs && node tests/read-coalescing.cjs && node tests/plan-composer.cjs && node tests/account-limits.cjs && node tests/import-visibility.cjs && node tests/lazy-reference-reads.cjs && node tests/market-subscription.cjs && node tests/archive-read-lifetime.cjs && node tests/library-live-refresh.cjs"
   },
   "devDependencies": {
     "jsdom": "^26.1.0",

@@ -9,6 +9,7 @@ type EventView={
   resetCursor:(sequence:number)=>void;
   reload:()=>void;
   notice:(message:string,error?:boolean)=>void;
+  recovered?:(previousNotice:string)=>void;
 };
 
 function retry(signal:AbortSignal,delay:number){return new Promise<void>(resolve=>{
@@ -21,7 +22,7 @@ export async function followEvents(view:EventView){let failures=0;
   while(active()){
     try{await watch(view.cursor(),view.signal,(event,sequence)=>{
       if(!active())return;failures=0;view.event(event,sequence);
-    });}
+    },()=>{if(active())view.recovered?.('状态连接已断开，正在从已确认位置恢复。');});}
     catch(error){
       if(!active())return;
       if(error instanceof ApiError&&(error.status===401||error.status===403)){view.notice(error.message,true);return;}
@@ -40,4 +41,19 @@ export async function followEvents(view:EventView){let failures=0;
       await retry(view.signal,Math.min(30000,1000*2**Math.min(failures++,5)));
     }
   }
+}
+
+/** Visibility owns the stream, never the route, editor or pending commands. */
+export function followVisibleEvents(view:EventView){
+  let stream:AbortController|undefined;
+  const stop=()=>{stream?.abort();stream=undefined;};
+  const sync=()=>{
+    if(document.hidden||view.signal.aborted){stop();return;}
+    if(stream)return;
+    const child=stream=new AbortController();
+    void followEvents({...view,signal:child.signal,active:()=>!document.hidden&&view.active()});
+  };
+  view.signal.addEventListener('abort',stop,{once:true});
+  document.addEventListener('visibilitychange',sync,{signal:view.signal});
+  sync();
 }

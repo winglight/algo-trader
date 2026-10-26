@@ -139,6 +139,8 @@ export function bindPositionStrip(panel:HTMLElement,item:Row,signal:AbortSignal,
     }
     if(updated)draw();
   },{signal,capture:true});
-  document.addEventListener('visibilitychange',()=>{if(document.hidden){stop();needsRefresh=true;observations.clear();draw();refresh.disabled=false;more.disabled=false;host.setAttribute('aria-busy','false');}else if(needsRefresh)void load();},{signal});
+  // Retained facts and the detail dialog survive tab switches. Only an actual
+  // source event queued while hidden (or a first deferred load) needs a read.
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&needsRefresh)void load();},{signal});
   void load();
 }

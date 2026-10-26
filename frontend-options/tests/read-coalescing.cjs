@@ -1,0 +1,20 @@
+const assert=require('node:assert/strict'),path=require('node:path'),os=require('node:os'),fs=require('node:fs');
+const modules=process.env.ATI_NODE_MODULES||path.resolve(__dirname,'../node_modules');
+const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modules,'esbuild'));
+(async()=>{
+ const dom=new JSDOM('',{url:'http://localhost/options/baskets'});
+ for(const name of ['window','document','localStorage','sessionStorage','AbortController'])global[name]=dom.window[name];
+ require('./browser-session-fixture.cjs').installSession('read-owner');
+ const file=path.join(os.tmpdir(),'ati-read-coalescing-'+process.pid+'.cjs');
+ await esbuild.build({entryPoints:[path.resolve(__dirname,'../src/api.ts')],bundle:true,platform:'node',format:'cjs',outfile:file});
+ const {request}=require(file),route=new AbortController();let reads=0,release;
+ global.fetch=async()=>{reads++;await new Promise(resolve=>release=resolve);return Response.json({items:[{version:reads}]});};
+ const settle=async()=>{for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r));};
+ const a=request('/baskets',route.signal),b=request('/baskets',route.signal);await settle();assert.equal(reads,1);
+ release();const [first,second]=await Promise.all([a,b]);first.items[0].version=999;assert.equal(second.items[0].version,1);
+ const fresh=request('/baskets',route.signal);await settle();assert.equal(reads,2,'Completed financial reads are never cached');release();await fresh;
+ global.fetch=async()=>{reads++;return Response.json({error:{code:'TEMPORARY',message:'retry'}},{status:503});};
+ await assert.rejects(request('/baskets',route.signal));await assert.rejects(request('/baskets',route.signal));assert.equal(reads,4,'Failed reads do not poison future retry');
+ route.abort();await assert.rejects(request('/baskets',route.signal));assert.equal(reads,4);
+ dom.window.close();fs.rmSync(file);console.log('PASS concurrent reads share one route-owned request; independent results, fresh subsequent reads, retry and abort isolation.');
+})().catch(e=>{console.error(e);process.exitCode=1;global.window?.close();});

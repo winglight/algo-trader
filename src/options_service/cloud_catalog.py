@@ -1,5 +1,6 @@
 """Bound-account research cards and explicit idempotent Local draft imports."""
 import json
+import asyncio
 from decimal import localcontext
 from contextlib import asynccontextmanager
 from urllib.parse import quote
@@ -118,19 +119,59 @@ class OptionsCloudCatalog:
         return imported
 
     async def reference(self, import_id, subject):
-        # Opening a packet reads its immutable Cloud snapshot, never current
-        # quotes and never another Local user's packet or Cloud account.
+        # Frozen bid/ask needs the native list, not contract_detail: that route
+        # also reads underlying/model inputs and prices a full contract model.
         packet = await self.importer.get(import_id, subject)
         selections = packet['bundle']['selections']
         reviews={item['selection_id']:item for item in (packet.get('review') or {}).get('items',[])}
+        key = lambda selection, leg: (selection['snapshot_id'], leg['contract']['expiry'], leg['contract']['right'])
+        groups = {}
+        for selection in selections:
+            for leg in selection['legs']:
+                groups.setdefault(key(selection, leg), set()).add(leg['contract']['contract_id'])
         items = []
         async with self.client() as client:
+            slots = asyncio.Semaphore(4)
+            async def read_group(scope, wanted):
+                snapshot, expiry, right = scope
+                path = '/strategy-studio/options/v1/snapshots/' + quote(snapshot, safe='') + '/contracts'
+                found, cursor, seen = {}, None, set()
+                while wanted - found.keys():
+                    params = dict(expiry=expiry, right=right, limit=200)
+                    if cursor is not None:
+                        params['cursor'] = cursor
+                    async with slots:
+                        page = self.checked_response(await client.get(self.base + path, params=params))
+                    require(isinstance(page, dict) and isinstance(page.get('items'), list)
+                        and all(isinstance(record, dict) for record in page['items']),
+                        'CLOUD_REFERENCE_RESPONSE_INVALID', 'Frozen contract page is malformed.')
+                    for record in page['items']:
+                        identity = record.get('contract_id')
+                        if identity in wanted:
+                            require(record.get('expiry') == expiry and record.get('right') == right,
+                                'CLOUD_REFERENCE_RESPONSE_INVALID', 'Frozen contract page differs from the requested scope.')
+                            require(record.get('quote_at') is not None, 'SNAPSHOT_QUOTE_MISSING',
+                                'Contract has no retained native quote in this research snapshot.')
+                            found[identity] = {field: record.get(field) for field in ('contract_id', 'bid', 'ask', 'quote_at')}
+                    if not wanted - found.keys():
+                        break
+                    cursor = page.get('next_cursor')
+                    require(cursor is not None, 'OBJECT_NOT_FOUND', 'Contract is not in the selected complete snapshot.')
+                    require(isinstance(cursor, str) and cursor and cursor not in seen,
+                        'CLOUD_CURSOR_INVALID', 'Frozen contract pagination did not advance.')
+                    seen.add(cursor)
+                return found
+            tasks = [asyncio.create_task(read_group(scope, wanted)) for scope, wanted in groups.items()]
+            try:
+                pages = await asyncio.gather(*tasks)
+            except BaseException:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
+            quotes_by_scope = dict(zip(groups, pages))
             for selection in selections:
-                quotes = []
-                for leg in selection['legs']:
-                    path = '/strategy-studio/options/v1/snapshots/' + quote(selection['snapshot_id'], safe='') + '/contracts/' + quote(leg['contract']['contract_id'], safe='')
-                    detail = self.checked_response(await client.get(self.base + path))
-                    quotes.append(dict(contract_id=leg['contract']['contract_id'], **{key: (detail.get('quote') or {}).get(key) for key in ('bid', 'ask', 'quote_at')}))
+                quotes = [quotes_by_scope[key(selection, leg)][leg['contract']['contract_id']] for leg in selection['legs']]
                 cloud=retained_reference_net(selection['legs'],quotes)
                 local=retained_reference_net(selection['legs'],(reviews.get(selection['selection_id'],{}).get('quotes') or {}).get('quotes',[]))
                 with localcontext() as context:
