@@ -79,8 +79,11 @@ def store(request):
     return value
 
 
-def fail(code, *, status=400):
-    return JSONResponse({"error": code}, status_code=status, headers=SECURITY_HEADERS)
+def fail(code, *, status=400, description=None):
+    body = {"error": code}
+    if description is not None:
+        body["error_description"] = description
+    return JSONResponse(body, status_code=status, headers=SECURITY_HEADERS)
 
 
 def challenge(request, scopes=DEFAULT_SCOPES, *, status=401, code="invalid_token"):
@@ -335,10 +338,27 @@ async def register(request: Request):
 async def authorize(request: Request):
     issuer = origin(request)
     if request.headers.get("host", "").lower() != urlsplit(issuer).netloc:
-        return fail("invalid_request", status=403)
+        return fail(
+            "invalid_request",
+            status=403,
+            description="Authorization request Host must match the configured issuer.",
+        )
     try:
-        values = unique_form(request.url.query)
-        if set(values) - {
+        parsed = unique_form(request.url.query)
+    except (ValueError, TypeError, UnicodeError):
+        return fail(
+            "invalid_request",
+            description="Authorization parameters are malformed, repeated or too large.",
+        )
+    # RFC 6749 section 3.1: ignore unrecognized parameters and treat empty
+    # values as omitted. Parse/size/duplicate checks happen FIRST. Extensions
+    # cannot alter trusted issuer/scopes or enter persisted consent values.
+    values = {
+        key: value
+        for key, value in parsed.items()
+        if value != ""
+        and key
+        in {
             "response_type",
             "client_id",
             "redirect_uri",
@@ -347,24 +367,34 @@ async def authorize(request: Request):
             "code_challenge",
             "code_challenge_method",
             "state",
-        }:
-            raise ValueError()
-        client = await asyncio.to_thread(store(request).client, values.get("client_id", ""))
-        if client is None or values.get("redirect_uri") not in client["redirect_uris"]:
-            raise ValueError()
-        scopes = list(dict.fromkeys(values.get("scope", " ".join(DEFAULT_SCOPES)).split()))
-        if (
-            not scopes
-            or set(scopes) - set(SCOPES)
-            or "local-options:connect" not in scopes
-            or values.get("resource") != issuer + MCP_PATH
-            or values.get("response_type") != "code"
-            or values.get("code_challenge_method") != "S256"
-            or not CHALLENGE.fullmatch(values.get("code_challenge", ""))
-        ):
-            raise ValueError()
-    except (ValueError, TypeError, UnicodeError):
-        return fail("invalid_request")
+        }
+    }
+    client = await asyncio.to_thread(store(request).client, values.get("client_id", ""))
+    if client is None or values.get("redirect_uri") not in client["redirect_uris"]:
+        return fail(
+            "invalid_request",
+            description="Client registration or redirect_uri is invalid.",
+        )
+    scopes = list(dict.fromkeys(values.get("scope", " ".join(DEFAULT_SCOPES)).split()))
+    if not scopes or set(scopes) - set(SCOPES) or "local-options:connect" not in scopes:
+        return fail(
+            "invalid_request",
+            description="Requested scope is unsupported or missing local-options:connect.",
+        )
+    if values.get("resource") != issuer + MCP_PATH:
+        return fail(
+            "invalid_request",
+            description="resource must match the canonical MCP resource.",
+        )
+    if values.get("response_type") != "code":
+        return fail("invalid_request", description="Only response_type=code is supported.")
+    if values.get("code_challenge_method") != "S256" or not CHALLENGE.fullmatch(
+        values.get("code_challenge", "")
+    ):
+        return fail(
+            "invalid_request",
+            description="A valid PKCE S256 code_challenge is required.",
+        )
     session = await browser_subject(request)
     if session is None:
         return page(

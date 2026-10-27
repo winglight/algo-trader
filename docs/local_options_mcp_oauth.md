@@ -105,3 +105,32 @@ Primary standards checked 2026-10-27:
 
 Tests are isolated HTTP/SQLite fixtures with mocked upstream transport only;
 they never activate accounts, submit PAPER/live orders or create production grants.
+
+
+## Authorization-page compatibility and safe diagnostics
+
+The GET authorization endpoint ignores unrecognized extension parameters and
+omits empty values, as required by RFC 6749 section 3.1. Parsing, field-count,
+length and duplicate-parameter checks run before filtering. Ignored values are
+not displayed, persisted in consent or used to select identity/permissions.
+Empty optional scope means only the same default connect/read scopes; it never
+means all capabilities. Required resource, registered callback, response type
+and PKCE S256 checks are unchanged. Extra parameters do not enable OIDC,
+implicit grants, remote metadata fetching or additional response modes.
+
+The authorization GET is a cross-site browser navigation and does not require
+an Origin header. Its Host must still match the explicit configured issuer.
+Consent POST still requires the exact same Origin and current session-bound
+one-use nonce. These different CSRF semantics must not be conflated.
+
+Validation errors provide fixed `error_description` text without request values.
+A 403 Host diagnostic points to canonical configuration/proxy forwarding; a 400
+identifies malformed/duplicate parameters, client/callback mismatch, scope,
+resource, response type or PKCE. Client and callback validity share one message.
+For support, report that fixed description and HTTP status, not the full URL.
+If the older release only returns `invalid_request`, report parameter names,
+public redirect/resource/response_type/code_challenge_method/scope fields and
+state/challenge lengths only. Never share code, verifier, cookie, token or state
+values. A reproduced extension-parameter bug does not by itself prove the cause
+of a particular deployed request. Cloudflare 1010 remains an independent edge
+failure and must not be bypassed as an OAuth workaround.
