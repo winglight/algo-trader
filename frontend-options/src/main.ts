@@ -325,9 +325,10 @@ async function load(preserveSelection=false){if(location.pathname.startsWith('/o
     lastCursor=Math.min(feedResult.feed.projection_revision,contentRevision ?? feedResult.feed.projection_revision);
     if(!['settings','archive'].includes(new URLSearchParams(location.search).get('intent')||''))void followVisibleEvents({signal:controller.signal,active:()=>revision===generation,
       cursor:()=>lastCursor,dirty:()=>dirty||!!root.querySelector('dialog[open]'),resetCursor:sequence=>{lastCursor=sequence;},reload:()=>{void load(true);},notice,
-      recovered:message=>{if(document.querySelector('#notice')?.textContent===message)notice('');},
+      recovered:message=>{document.dispatchEvent(new CustomEvent('options-stream-ready'));if(document.querySelector('#notice')?.textContent===message)notice('');},
       event:(event,sequence)=>{lastCursor=sequence;
         const update=object(event.payload),panel=document.querySelector<HTMLElement>('#detail');
+        if(event.event_type==='control.state')document.dispatchEvent(new CustomEvent('options-control-state',{detail:update}));
         if(['basket.state','round.state'].includes(String(event.event_type)))panel?.dispatchEvent(new window.Event('workspace-lifecycle-invalidated'));
         if(['performance.updated','round.state'].includes(String(event.event_type)))panel?.dispatchEvent(new window.Event('position-facts-updated'));
         if(['basket.state','import.state','round.state'].includes(String(event.event_type))){invalidateWorkspaceNavigation();void bindWorkspaceNavigation(controller.signal,esc);}
@@ -373,3 +374,4 @@ document.addEventListener('submit',event=>{if((event.target as HTMLElement).id!=
 window.addEventListener('popstate',()=>void load());
 subscribeSession(()=>{invalidateWorkspaceNavigation(true);if(section==='analysis'){controller.abort();detailController.abort();generation++;document.querySelector('#content')!.innerHTML='会话已结束，请重新登录后进入分析页面。';return;}void load();});
 void load();
+
