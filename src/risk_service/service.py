@@ -7099,6 +7099,11 @@ class RiskService:
         client = self._orders_client
         if client is None:
             return
+        # Validate before modifying/cancelling existing protection. Freeze the
+        # evaluated episode so a cancellation await cannot age out its cache.
+        context = self._bind_protective_order_position_context(context)
+        if context is None:
+            return
         if existing is not None:
             if abs(float(target_price) - existing.stop_price) < min_delta:
                 self._sync_spec_ee_stop_state(record=record, context=context, stop_price=existing.stop_price)
@@ -7368,6 +7373,11 @@ class RiskService:
         client = self._orders_client
         if client is None:
             return
+        # Validate before modifying/cancelling existing protection. Freeze the
+        # evaluated episode so a cancellation await cannot age out its cache.
+        context = self._bind_protective_order_position_context(context)
+        if context is None:
+            return
         if existing is not None:
             if abs(float(target_price) - existing.target_price) < min_delta:
                 self._sync_spec_ee_take_profit_state(record=record, context=context, target_price=existing.target_price)
@@ -7572,6 +7582,34 @@ class RiskService:
             context=context, reason=reason,
         )
 
+    def _bind_protective_order_position_context(
+        self, context: PositionRiskContext
+    ) -> PositionRiskContext | None:
+        try:
+            metadata = self._protective_order_position_metadata(context)
+        except ValueError as exc:
+            LOGGER.warning("Protective order blocked | symbol=%s reason=%s", context.symbol, exc)
+            self._append_exit_log(
+                symbol=context.symbol, event="exit.protective_order.blocked", level="WARN",
+                details={"reason": str(exc)},
+            )
+            return None
+        return replace(context, position_opened_at=self._parse_datetime_value(
+            metadata["expected_position_opened_at"]
+        ))
+
+    def _protective_order_position_metadata(
+        self, context: PositionRiskContext
+    ) -> dict[str, str]:
+        """Bind protective orders to the evaluated position, never legacy FIFO."""
+        opened_at = self._spec_position_opened_at(context)
+        if opened_at is None or not math.isfinite(context.quantity) or context.quantity == 0:
+            raise ValueError("protective_order_position_lifecycle_unavailable")
+        return {
+            "expected_position_opened_at": opened_at.isoformat(),
+            "expected_position_side": "LONG" if context.quantity > 0 else "SHORT",
+        }
+
     def _build_spec_stop_submission(
         self,
         *,
@@ -7626,6 +7664,7 @@ class RiskService:
                 "close_position": True,
                 "reduce_only": True,
                 "protective_stop": True,
+                **self._protective_order_position_metadata(context),
                 "target_price": target_price,
                 "market_price": context.market_price,
                 "avg_cost": context.avg_cost,
@@ -7716,6 +7755,7 @@ class RiskService:
                 "close_position": True,
                 "reduce_only": True,
                 "take_profit_target": True,
+                **self._protective_order_position_metadata(context),
                 "target_price": target_price,
                 "market_price": context.market_price,
                 "avg_cost": context.avg_cost,
@@ -10181,3 +10221,4 @@ class _CloseOrderGuard:
     submitted_at: datetime
     submitted_quantity: float = 0.0
     account: str | None = None
+
