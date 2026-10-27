@@ -10,6 +10,7 @@ from typing import Any, Awaitable
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
+from fastapi.responses import Response
 
 from src.server.market_data import (
     MarketDataCatalog,
@@ -912,3 +913,40 @@ def _schedule_background_task(request: Request, coro: Awaitable[Any]) -> asyncio
 
     task.add_done_callback(_cleanup)
     return task
+
+
+
+@router.get("/local-bars", summary="Read actual local bar timestamp bounds")
+async def local_bars(
+    request: Request,
+    limit: int = Query(100, ge=1, le=100),
+    cursor: str | None = Query(None, max_length=16),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    from ati_shared_sdk.common.market_data.local_files import local_bar_coverage
+    if cursor is not None and (not cursor.isascii() or not cursor.isdecimal()):
+        raise HTTPException(status_code=400, detail="Invalid local bars cursor")
+    offset = int(cursor or "0")
+    catalog = _get_catalog(request)
+    try:
+        items = await asyncio.to_thread(local_bar_coverage, catalog.base_path)
+    except (OSError, ValueError, ImportError):
+        raise HTTPException(status_code=503, detail="Local bar coverage is unavailable") from None
+    return {"items": items[offset:offset + limit],
+            "next_cursor": str(offset + limit) if offset + limit < len(items) else None,
+            "scanned_at": datetime.now(UTC).isoformat()}
+
+
+@router.get("/local-bars/downloads/{filename}", summary="Download a fixed local data helper; never execute it")
+async def local_bar_download(
+    filename: str,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Response:
+    from ati_shared_sdk.common.market_data.local_download_help import download_asset
+    try:
+        content, content_type = download_asset(filename)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Unknown local data helper") from None
+    return Response(content, media_type=content_type,
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"',
+                             "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
