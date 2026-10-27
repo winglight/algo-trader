@@ -30,9 +30,14 @@ Discovery:
 
 Connect the HTTP endpoint in a client, sign in using the existing **ATI Trading**
 account, then approve the exact displayed capabilities. Signing in alone grants
-nothing. Default scope is only `local-options:connect local-options:read`.
-Additional preparation, execution and account-administration capabilities require
-explicit OAuth consent. There is no added per-order human-confirmation workflow.
+nothing. At the user's explicit product-policy request, initial discovery requests
+all five capabilities: `local-options:connect`, `local-options:read`,
+`local-options:prepare`, `local-options:trade`, and `local-options:account-admin`.
+The consent page displays them and highlights order submission/change/cancellation
+and account-policy activation before the user chooses Authorize or Cancel.
+Requesting all is not granting all; explicit client-selected read-only requests
+remain read-only, and existing grants/refresh tokens never gain capabilities
+from a changed discovery default. There is no added per-order human-confirmation workflow.
 Existing native permissions, EULA, lease/entitlement, ownership, current account
 and Risk protections remain mandatory. Real connection authorization is a user
 action, not something performed by engineering tests.
@@ -113,8 +118,10 @@ The GET authorization endpoint ignores unrecognized extension parameters and
 omits empty values, as required by RFC 6749 section 3.1. Parsing, field-count,
 length and duplicate-parameter checks run before filtering. Ignored values are
 not displayed, persisted in consent or used to select identity/permissions.
-Empty optional scope means only the same default connect/read scopes; it never
-means all capabilities. Required resource, registered callback, response type
+For authorization GET, empty optional scope is omitted and follows the displayed
+initial-request policy (now all five capabilities by explicit user requirement);
+it still grants nothing without a new consent. An explicit connect/read scope
+remains limited to those capabilities. Required resource, registered callback, response type
 and PKCE S256 checks are unchanged. Extra parameters do not enable OIDC,
 implicit grants, remote metadata fetching or additional response modes.
 
@@ -134,3 +141,44 @@ state/challenge lengths only. Never share code, verifier, cookie, token or state
 values. A reproduced extension-parameter bug does not by itself prove the cause
 of a particular deployed request. Cloudflare 1010 remains an independent edge
 failure and must not be bypassed as an OAuth workaround.
+
+Token requests also discard unrecognized extensions after form bounds and
+uniqueness checks (RFC6749 section3.2), for both authorization-code and refresh
+exchanges. Unknown issuer/audience aliases cannot replace the required explicit
+canonical resource. Nonempty `scope` remains rejected: this implementation does
+not change/narrow/expand scope at the token endpoint; request a new explicit
+consent for different capabilities. Empty optional scope is omitted. Unsupported
+client-secret/assertion authentication fields are recognized and rejected, not
+silently treated as public-client authentication. PKCE, callback, client binding,
+refresh rotation/replay and all native protections remain unchanged.
+
+Dynamic registration discards metadata it does not understand (RFC7591 section2).
+Supported redirect/auth/grant/response/client-name metadata retains its original
+validation. JSON duplicate keys and malformed/oversized bodies are rejected before
+filtering. Ignored metadata, including logo/JWK URLs or unsupported software
+statements, is never fetched, persisted, displayed, or used to confer permissions.
+This is limited to the OAuth registration contract, not other application JSON.
+Revocation already ignores unknown token-type hints and searches both supported
+token types while binding the token to its client (RFC7009 section2.1); that
+behavior is covered by regression tests. No general revocation-parameter or
+business-API allowlist was relaxed as part of this compatibility repair.
+
+
+### Initial request policy versus existing authorization
+
+`INITIAL_REQUEST_SCOPES` controls only discovery's initial scope request and the
+visible authorization default when scope is omitted. The SDK's `DEFAULT_SCOPES`
+remains connect/read for minimum native admission; it is deliberately unchanged.
+The initial 401 scope guidance and protected-resource metadata now offer the full
+workflow in one user consent, while per-operation insufficient-scope challenges
+still describe that operation's actual needs. This is an explicit product policy,
+not a claim that the MCP specification requires maximum initial scopes.
+
+DCR does not grant any scope. Consent/code/family records keep their exact scopes;
+refresh copies the stored grant, not discovery defaults. Previously created
+read-only pending consent and refresh families remain read-only. Different scopes
+require a fresh client authorization request and user consent. A client can still
+explicitly request `local-options:connect local-options:read`; a client that caches
+that old explicit request must initiate a fresh scope request to see all five.
+Native owner/tenant/license/permission/account/Risk checks remain mandatory even
+after full consent, and the page/API does not add a per-order confirmation step.
