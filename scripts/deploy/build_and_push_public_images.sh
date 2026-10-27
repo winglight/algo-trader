@@ -11,6 +11,11 @@ SDK_DIR="${ATI_SHARED_SDK_DIR:-$(cd "${PROJECT_ROOT}/.." && pwd)/ati-shared-sdk}
   echo "ATI shared SDK not found: ${SDK_DIR}" >&2
   exit 1
 }
+PUBLIC_DIR="${ATI_PUBLIC_SOURCE_DIR:-${PROJECT_ROOT}/public}"
+ORCHESTRATOR_DIR="${ATI_WORKER_ORCHESTRATOR_DIR:-$(cd "${PROJECT_ROOT}/.." && pwd)/ati-worker-orchestrator}"
+[[ -f "$PUBLIC_DIR/Dockerfile.local-tools" && -f "$PUBLIC_DIR/Dockerfile.trading-connector" && -f "$ORCHESTRATOR_DIR/pyproject.toml" ]] || {
+  echo 'Local tools release requires public Dockerfiles and worker-orchestrator sources.' >&2; exit 1
+}
 cd "$PROJECT_ROOT"
 
 OWNER="${GHCR_USERNAME:-winglight}"
@@ -41,8 +46,8 @@ Options:
   --no-prune            Skip GHCR duplicate cleanup after push.
   --load                Build locally for the current platform instead of pushing.
 
-This script only builds images required by public/docker-compose.yml. It does
-not build or publish cloud, Agents, AI Model Ops, or News images.
+This script builds trading images, SDK offline tools and the trading connector for the
+public installer. It does not publish Cloud servers, Agents, AI Model Ops or News.
 BUILDER_NAME (or BUILDX_BUILDER) selects the persistent builder. Default:
 algo-trader-builder. The script never changes the global builder selection.
 Unchanged base inputs reuse a build-<fingerprint> image and receive the release
@@ -293,6 +298,22 @@ for item in "${services[@]}"; do
   run_image_build "Build/push ${target}" "${args[@]}"
 done
 
+# Only the authorized SDK/orchestrator runtimes are distributed, never Cloud backend.
+for component in local-tools trading-connector; do
+  target="ghcr.io/${OWNER}/algo-trader/ati-${component}:${TAG}"
+  args=(docker buildx build --builder "$BUILDER_NAME" --platform "$PLATFORMS"
+    -f "$PUBLIC_DIR/Dockerfile.${component}" -t "$target")
+  if [ "$component" = local-tools ]; then
+    args+=(--build-context "ati_shared_sdk=${SDK_DIR}")
+  else
+    args+=(--build-context "ati_worker_orchestrator=${ORCHESTRATOR_DIR}")
+  fi
+  [ "$TAG" = latest ] || args+=(-t "ghcr.io/${OWNER}/algo-trader/ati-${component}:latest")
+  if [ "$PUSH" -eq 1 ]; then args+=(--push); else args+=(--load); fi
+  args+=("$PUBLIC_DIR")
+  run_image_build "Build/push ${target}" "${args[@]}"
+done
+
 if [ "$PUSH" -eq 1 ] && [ "$NO_PRUNE" -eq 0 ]; then
   echo "Pruning duplicate GHCR package versions for tag: ${TAG}"
   bash "${PROJECT_ROOT}/scripts/deploy/prune_public_image_versions.sh" \
@@ -303,3 +324,4 @@ if [ "$PUSH" -eq 1 ] && [ "$NO_PRUNE" -eq 0 ]; then
 fi
 
 echo "Public image build complete."
+

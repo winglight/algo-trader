@@ -18,6 +18,7 @@ PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 WORKSPACE_DIR="$(cd "${PROJECT_ROOT}/.." && pwd)"
 SDK_DIR="${ATI_SHARED_SDK_DIR:-${WORKSPACE_DIR}/ati-shared-sdk}"
 PUBLIC_SOURCE_DIR="${ATI_PUBLIC_SOURCE_DIR:-${WORKSPACE_DIR}/algo-trader-ib}"
+ORCHESTRATOR_DIR="${ATI_WORKER_ORCHESTRATOR_DIR:-${WORKSPACE_DIR}/ati-worker-orchestrator}"
 BUILD_SCRIPT="${PROJECT_ROOT}/scripts/deploy/build_and_push_public_images.sh"
 LOG_CLEANUP_SCRIPT="${PROJECT_ROOT}/scripts/maintenance/cleanup_old_logs.sh"
 VERSION_FILE="${ATI_PUBLIC_VERSION_FILE:-${WORKSPACE_DIR}/.public-image-current-version}"
@@ -498,6 +499,7 @@ sync_repository "$PROJECT_ROOT" "Algo Trader"
 # The parent pull may advance its pins, so synchronize once more afterwards.
 sync_project_submodules
 sync_repository "$SDK_DIR" "ATI Shared SDK"
+sync_repository "$ORCHESTRATOR_DIR" "ATI Worker Orchestrator"
 sync_repository "$PUBLIC_SOURCE_DIR" "Algo Trader public installer"
 
 set_release_stage "schema_preflight"
@@ -508,7 +510,7 @@ next_version="$(bump_version "$current_version")"
 release_version="$next_version"
 echo "Publishing public images: ${current_version} -> ${next_version}"
 set_release_stage "build_images"
-"$BUILD_SCRIPT" --owner "$OWNER" --version "$next_version" --platforms "$(native_build_platform)"
+ATI_PUBLIC_SOURCE_DIR="$PUBLIC_SOURCE_DIR" "$BUILD_SCRIPT" --owner "$OWNER" --version "$next_version" --platforms "$(native_build_platform)"
 
 set_release_stage "image_validation"
 # Import the exact immutable tag before it is allowed to replace the runtime.
@@ -543,9 +545,18 @@ validate_image_import \
   "ghcr.io/${OWNER}/algo-trader/broker-runner-service:${next_version}" \
   "from src.broker_runner.performance_scope import PerformanceAccountScopeError; assert PerformanceAccountScopeError('ACCOUNT_SCOPE_UNVERIFIED', 'ACCOUNT_UNBOUND').detail['reason'] == 'ACCOUNT_UNBOUND'"
 
+validate_image_import \
+  "ghcr.io/${OWNER}/algo-trader/ati-local-tools:${next_version}" \
+  "from ati_shared_sdk.common.historical_runtime.local_cli import main; from ati_shared_sdk.common.market_data.local_download import main as download_main; assert callable(main); assert callable(download_main)"
+validate_image_import \
+  "ghcr.io/${OWNER}/algo-trader/ati-trading-connector:${next_version}" \
+  "from worker_orchestrator.local_connector import main; assert callable(main)"
+
 echo "Updating the existing public installation non-interactively..."
 set_release_stage "installer"
 ATI_ALLOW_UPDATE=1 ATI_UPDATE_IMAGE_TAG="$next_version" \
+  ATI_LOCAL_TOOLS_IMAGE="ghcr.io/${OWNER}/algo-trader/ati-local-tools:${next_version}" \
+  ATI_TRADING_CONNECTOR_IMAGE="ghcr.io/${OWNER}/algo-trader/ati-trading-connector:${next_version}" \
   ATI_INSTALL_DIR="$PUBLIC_INSTALL_DIR" \
   bash "${PUBLIC_SOURCE_DIR}/scripts/install.sh" --non-interactive --update
 
@@ -586,3 +597,4 @@ done
 echo "Weekly public release completed: ${next_version}"
 release_stage="completed"
 release_reason="release completed successfully"
+
