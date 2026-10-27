@@ -16,9 +16,11 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
   require('./browser-session-fixture.cjs').installSession('isolated-user');
   dom.window.HTMLDialogElement.prototype.showModal=function(){this.setAttribute('open','');};
   dom.window.HTMLDialogElement.prototype.close=function(){this.removeAttribute('open');this.dispatchEvent(new dom.window.Event('close'));};
-  const calls=[];let failedWorkspaceRead=false;
+  const calls=[];let failedWorkspaceRead=false,estimateRequested;
+  const firstEstimate=new Promise(resolve=>{estimateRequested=resolve;});
   global.fetch=async(url,options)=>{
     calls.push({url,signal:options.signal,method:options.method||'GET'});
+    if(String(url).endsWith('/workspace/estimate'))estimateRequested();
     if(String(url).endsWith('/cloud-selections/selection-fixture/import'))return Response.json({error:{code:'SNAPSHOT_HASH_CONFLICT',message:'研究组合来源已变化，请重新选择组合。'}},{status:403});
     if(failedWorkspaceRead && String(url).endsWith('/baskets/card-fixture'))return new Response(JSON.stringify({error:{code:'TEMPORARILY_UNAVAILABLE',message:'Fixture service restarting'}}),{status:503,headers:{'Content-Type':'application/json'}});
     let payload={items:[],next_cursor:null};
@@ -79,7 +81,11 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
   document.querySelector('[data-close-guide]').click();assert.equal(document.querySelector('#workspace-guide').open,false);
   document.querySelector('[data-open-origin]').click();assert.equal(document.querySelector('#workspace-origin-dialog').open,true);document.querySelector('[data-close-origin]').click();
   document.querySelector('[data-open-plan]').click();assert.equal(document.querySelector('#trade-settings').open,true);
-  for(let i=0;i<8;i++)await new Promise(resolve=>setImmediate(resolve));
+  // The POST hashes its idempotency payload with native crypto.subtle.digest.
+  // Event-loop turns are not an I/O completion contract: await the actual mock request.
+  let estimateDeadline;
+  try{await Promise.race([firstEstimate,new Promise((_,reject)=>{estimateDeadline=setTimeout(()=>reject(Error('Initial estimate request did not arrive')),2000);})]);}
+  finally{clearTimeout(estimateDeadline);}
   assert.equal(calls.filter(c=>c.url.endsWith('/workspace/estimate')).length,1,'An unpriced editor performs one initial estimate');
   const settingsDialog=document.querySelector('#trade-settings'),draftInput=settingsDialog.querySelector('input[name]');
   draftInput.value='123';const retainedCalls=calls.length,readSignal=calls.find(c=>c.url.endsWith('/baskets/card-fixture')).signal;
@@ -115,3 +121,4 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
   dom.window.close();
   process.stdout.write('PASS: imports read only when visible; basket cards open their workspace on demand and return to the library.\n');
 })().catch(error=>{process.stderr.write(String(error.stack)+'\n');process.exitCode=1;global.window?.close();});
+
