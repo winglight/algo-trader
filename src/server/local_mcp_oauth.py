@@ -126,9 +126,14 @@ async def form(request):
 async def binding(request):
     capture = getattr(request.state, "local_mcp_capture", None)
     if capture is None:
-        capture = await asyncio.to_thread(
-            get_license_manager(request).delegated_authorization_context
-        )
+        try:
+            capture = await asyncio.to_thread(
+                get_license_manager(request).delegated_authorization_context
+            )
+        except Exception:
+            # Retryable native identity read failure, never a grant revocation
+            # or permission to reuse an earlier observation.
+            raise SessionUnavailable("Native authorization unavailable") from None
         request.state.local_mcp_capture = capture
         request.state.request_license_snapshot = capture["snapshot"]
     snapshot = capture["snapshot"]

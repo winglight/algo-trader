@@ -623,3 +623,19 @@ def test_bundled_access_logger_does_not_record_oauth_urls():
         None,
     )
     assert guard.filter(record)
+
+
+def test_native_read_failure_is_retryable_without_revoking_grant(client, app, monkeypatch):
+    _, tokens = access(client)
+    manager = app.state.license_manager
+    original = type(manager).delegated_authorization_context
+
+    def unavailable(self):
+        raise RuntimeError("fixture storage outage")
+
+    monkeypatch.setattr(type(manager), "delegated_authorization_context", unavailable)
+    r = rpc(client, tokens["access_token"])
+    assert r.status_code == 503 and r.json()["error"] == "authorization_unavailable"
+    assert not app.state.seen
+    monkeypatch.setattr(type(manager), "delegated_authorization_context", original)
+    assert rpc(client, tokens["access_token"]).status_code == 200
