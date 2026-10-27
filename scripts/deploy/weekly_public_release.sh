@@ -489,6 +489,26 @@ normalize_log_directory_permissions() {
   sudo -n find "$log_dir" -xdev -type d -exec chmod u+rwx {} +
 }
 
+# This release entry point updates an existing trading runtime; headless tools
+# use install.sh --components research --update and must not start trading here.
+verify_trading_release_target() {
+  local installed=''
+  if [[ -f "$PUBLIC_INSTALL_DIR/.components.env" ]]; then
+    installed="$(sed -n 's/^ATI_INSTALLED_COMPONENTS=//p' "$PUBLIC_INSTALL_DIR/.components.env")"
+    case "$installed" in
+      trading|all) return 0 ;;
+      research) print_error 'Trading release refused for headless research-only installation; use its component-aware installer.'; return 1 ;;
+      *) print_error 'Invalid installed component scope; trading release refused.'; return 1 ;;
+    esac
+  fi
+  # A compose template alone does not prove a configured trading installation.
+  [[ -f "$PUBLIC_INSTALL_DIR/.env" ]] || {
+    print_error 'No configured trading installation at release target; no services started.'
+    return 1
+  }
+}
+verify_trading_release_target
+
 echo "Synchronizing release source repositories..."
 set_release_stage "sync_sources"
 # A clean submodule checkout can still make the parent repository appear dirty

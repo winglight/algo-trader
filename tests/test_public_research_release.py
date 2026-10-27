@@ -29,3 +29,20 @@ def test_release_builds_same_tag_local_executor_with_native_contexts(tmp_path):
     weekly=(ROOT/'scripts/deploy/weekly_public_release.sh').read_text()
     assert 'sync_repository "$CLOUD_DIR"' not in weekly and 'sync_repository "$ORCHESTRATOR_DIR"' in weekly
     assert 'ATI_LOCAL_TOOLS_IMAGE="ghcr.io/${OWNER}/algo-trader/ati-local-tools:${next_version}"' in weekly
+
+
+def test_weekly_rejects_headless_before_sync_or_service_operations(tmp_path):
+    source=(ROOT/'scripts/deploy/weekly_public_release.sh').read_text()
+    start=source.index('verify_trading_release_target() {')
+    end=source.index('\nverify_trading_release_target',start)
+    function=source[start:end]
+    (tmp_path/'.components.env').write_text('ATI_INSTALLED_COMPONENTS=research\n')
+    (tmp_path/'docker-compose.yml').write_text('services: {}\n')
+    command='print_error() { echo "$*" >&2; }; '+function+'\nverify_trading_release_target'
+    r=subprocess.run(['bash','-c',command],env={**os.environ,'PUBLIC_INSTALL_DIR':str(tmp_path)},capture_output=True,text=True)
+    assert r.returncode!=0 and 'headless' in r.stderr
+    assert source.index('\nverify_trading_release_target\n') < source.index('echo "Synchronizing release')
+    for mode in ['trading','all']:
+        (tmp_path/'.components.env').write_text('ATI_INSTALLED_COMPONENTS='+mode+'\n')
+        r=subprocess.run(['bash','-c',command],env={**os.environ,'PUBLIC_INSTALL_DIR':str(tmp_path)},capture_output=True,text=True)
+        assert r.returncode==0,r.stderr
