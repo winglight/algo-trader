@@ -19,6 +19,10 @@ from ati_shared_sdk.common.options.oauth_scopes import SCOPES
 from .browser_sessions import credential_version, RefreshInvalid, SessionUnavailable
 
 
+class RefreshScopeInvalid(ValueError):
+    """Requested refresh scope is not the unchanged consented scope set."""
+
+
 def hashed(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
@@ -316,6 +320,15 @@ class LocalMCPStore:
             ).issubset(allowed):
                 self._disable(state, record["familyId"])
                 return None
+            # The current record shares access and refresh grant scopes. Accept
+            # explicit same-scope refreshes; do not silently ignore a downscope
+            # request and issue a wider access token. Compare inside this same
+            # transaction, after client/replay/native checks and before consume.
+            requested_scope = values.get("scope")
+            if requested_scope is not None and set(requested_scope.split()) != set(
+                record["scopes"]
+            ):
+                raise RefreshScopeInvalid()
             record["refreshStatus"] = "used"
             return self._issue(state, record, record["familyId"])
 
