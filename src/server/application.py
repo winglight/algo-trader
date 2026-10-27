@@ -2152,6 +2152,10 @@ def create_app(
             allow_headers=allow_headers,
         )
 
+    # Outermost: keep permissive legacy CORS from exposing browser consent.
+    from .local_mcp_oauth import LocalMCPAuthMiddleware, protect_access_logs
+    protect_access_logs()
+    app.add_middleware(LocalMCPAuthMiddleware)
     include_routes(app)
 
     configure_docs_ui(
@@ -2168,3 +2172,4 @@ def create_app(
     )
 
     return app
+

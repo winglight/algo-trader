@@ -1,0 +1,622 @@
+"""Same-origin Local MCP OAuth over the existing Trading login identity."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+import html
+import json
+import logging
+import secrets
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from starlette.middleware.base import BaseHTTPMiddleware
+
+from ati_shared_sdk.common.http_security import AuthenticatedUser, parse_authorization_header
+from ati_shared_sdk.common.oauth_security import CHALLENGE, configured_origin, valid_redirect_uri
+from ati_shared_sdk.common.options.oauth_scopes import DEFAULT_SCOPES, SCOPES, required_scopes
+from .browser_sessions import (
+    COOKIE_NAME,
+    RefreshInvalid,
+    SessionUnavailable,
+    browser_eula_accepted,
+    get_session_store,
+)
+from .license import get_license_manager, load_request_license_snapshot, require_runtime_entitlement
+from .local_mcp_store import LocalMCPStore, hashed
+
+MCP_PATH = "/options-api/v1/mcp"
+OAUTH_PATH = "/api/auth/mcp/oauth"
+PRM_PATH = "/.well-known/oauth-protected-resource/options-api/v1/mcp"
+SECURITY_HEADERS = {
+    "Cache-Control": "no-store",
+    "Pragma": "no-cache",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+}
+router = APIRouter(tags=["local-mcp-oauth"])
+
+
+class OAuthAccessLogFilter(logging.Filter):
+    """Suppress protocol-bearing URLs in the bundled Uvicorn access logger."""
+
+    def filter(self, record):
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
+            path = args[2].split("?", 1)[0]
+            if path.startswith(("/api/auth/mcp/", "/auth/mcp/")):
+                return False
+        return True
+
+
+_ACCESS_LOG_FILTER = OAuthAccessLogFilter()
+
+
+def protect_access_logs():
+    logging.getLogger("uvicorn.access").addFilter(_ACCESS_LOG_FILTER)
+
+
+def origin(request):
+    try:
+        return configured_origin(
+            getattr(request.app.state.settings, "options_mcp_public_origin", "")
+        )
+    except ValueError:
+        raise HTTPException(
+            503, detail={"code": "local_mcp_oauth_unconfigured"}, headers=SECURITY_HEADERS
+        ) from None
+
+
+def store(request):
+    value = getattr(request.app.state, "local_mcp_store", None)
+    if value is None:
+        value = LocalMCPStore(get_session_store(request.app))
+        request.app.state.local_mcp_store = value
+    return value
+
+
+def fail(code, *, status=400):
+    return JSONResponse({"error": code}, status_code=status, headers=SECURITY_HEADERS)
+
+
+def challenge(request, scopes=DEFAULT_SCOPES, *, status=401, code="invalid_token"):
+    issuer = origin(request)
+    headers = {
+        **SECURITY_HEADERS,
+        "WWW-Authenticate": f'Bearer error="{code}", resource_metadata="{issuer}{PRM_PATH}", scope="{" ".join(sorted(scopes))}"',
+    }
+    return JSONResponse({"error": code}, status_code=status, headers=headers)
+
+
+def exact_origin(request):
+    if (
+        request.headers.get("origin") != origin(request)
+        or request.headers.get("sec-fetch-site") == "cross-site"
+    ):
+        raise HTTPException(403, detail={"code": "csrf_rejected"}, headers=SECURITY_HEADERS)
+
+
+def unique_form(raw):
+    if len(raw) > 16384:
+        raise ValueError("invalid_request")
+    values = {}
+    for key, value in parse_qsl(raw, keep_blank_values=True, max_num_fields=30, errors="strict"):
+        if key in values or len(value) > 4096:
+            raise ValueError("invalid_request")
+        values[key] = value
+    return values
+
+
+async def form(request):
+    if (
+        request.headers.get("content-type", "").split(";")[0].strip()
+        != "application/x-www-form-urlencoded"
+    ):
+        raise ValueError("invalid_request")
+    raw = await request.body()
+    if len(raw) > 16384:
+        raise ValueError("invalid_request")
+    return unique_form(raw.decode("utf-8", errors="strict"))
+
+
+async def binding(request):
+    capture = getattr(request.state, "local_mcp_capture", None)
+    if capture is None:
+        try:
+            capture = await asyncio.to_thread(
+                get_license_manager(request).delegated_authorization_context
+            )
+        except Exception:
+            # Retryable native identity read failure, never a grant revocation
+            # or permission to reuse an earlier observation.
+            raise SessionUnavailable("Native authorization unavailable") from None
+        request.state.local_mcp_capture = capture
+        request.state.request_license_snapshot = capture["snapshot"]
+    snapshot = capture["snapshot"]
+    lease = snapshot.get("runtime_lease") or {}
+    value = {
+        key: str(value or "")
+        for key, value in {
+            "install_id": snapshot.get("install_id"),
+            "environment_id": snapshot.get("environment_id"),
+            "user_id": lease.get("user_id"),
+            "tenant_id": lease.get("tenant_id"),
+        }.items()
+    }
+    if (
+        not all(value.values())
+        or snapshot.get("activation_required")
+        or snapshot.get("license_state") in {"revoked", "expired_hard"}
+    ):
+        raise HTTPException(
+            403, detail={"code": "local_mcp_binding_required"}, headers=SECURITY_HEADERS
+        )
+    value["is_admin"] = lease.get("is_admin") is True
+    value["entitlements"] = {
+        key: (lease.get("entitlements") or {}).get(key) is True
+        for key in ("local_trading.monitoring.enabled", "local_trading.enabled")
+    }
+    return value
+
+
+async def native_admission(request, scopes, username):
+    await load_request_license_snapshot(request)
+    require_runtime_entitlement(
+        request,
+        "local_trading.enabled"
+        if set(scopes) - set(DEFAULT_SCOPES)
+        else "local_trading.monitoring.enabled",
+        label="Local Options MCP",
+    )
+    if not await asyncio.to_thread(browser_eula_accepted, request.app, username):
+        raise HTTPException(
+            403, detail={"code": "eula_acceptance_required"}, headers=SECURITY_HEADERS
+        )
+
+
+async def allowed_capabilities(request, username):
+    """Native policy snapshot before an atomic credential write, never after it."""
+    await native_admission(request, DEFAULT_SCOPES, username)
+    try:
+        require_runtime_entitlement(request, "local_trading.enabled", label="Local Options MCP")
+    except HTTPException:
+        return frozenset(DEFAULT_SCOPES)
+    return frozenset(SCOPES)
+
+
+async def browser_subject(request):
+    try:
+        return await asyncio.to_thread(
+            get_session_store(request.app).authenticate_cookie,
+            request.cookies.get(COOKIE_NAME),
+            request.app.state.settings,
+        )
+    except RefreshInvalid:
+        return None
+
+
+def redirect(values, fields):
+    parts = urlsplit(values["redirect_uri"])
+    query = list(fields.items())
+    query.append(("iss", values["issuer"]))
+    if "state" in values:
+        query.append(("state", values["state"]))
+    combined = parts.query + ("&" if parts.query else "") + urlencode(query)
+    return RedirectResponse(
+        urlunsplit((parts.scheme, parts.netloc, parts.path, combined, "")),
+        status_code=303,
+        headers=SECURITY_HEADERS,
+    )
+
+
+def page(title, content, *, script=""):
+    nonce = secrets.token_urlsafe(18)
+    headers = {
+        **SECURITY_HEADERS,
+        "Content-Security-Policy": f"default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    }
+    body = (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+        "<title>"
+        + html.escape(title)
+        + "</title><style>body{font:16px system-ui;background:#eef3f4;color:#183546;margin:0;padding:28px}main{max-width:650px;margin:5vh auto;background:white;border:1px solid #cad8de;border-radius:12px;padding:30px}p,li{line-height:1.6}code{overflow-wrap:anywhere}button,input{font:inherit;padding:11px;margin:6px 0}button{cursor:pointer}label{display:block}small{color:#536a77}#error{color:#a32929}</style></head><body><main><h1>"
+        + html.escape(title)
+        + "</h1>"
+        + content
+        + "</main>"
+        + (f'<script nonce="{nonce}">{script}</script>' if script else "")
+        + "</body></html>"
+    )
+    return HTMLResponse(body, headers=headers)
+
+
+@router.get(PRM_PATH)
+@router.get("/.well-known/oauth-protected-resource")
+async def protected_resource(request: Request):
+    issuer = origin(request)
+    return JSONResponse(
+        dict(
+            resource=issuer + MCP_PATH,
+            authorization_servers=[issuer],
+            scopes_supported=list(DEFAULT_SCOPES),
+            bearer_methods_supported=["header"],
+        ),
+        headers=SECURITY_HEADERS,
+    )
+
+
+@router.get("/.well-known/oauth-authorization-server")
+async def authorization_metadata(request: Request):
+    issuer = origin(request)
+    return JSONResponse(
+        dict(
+            issuer=issuer,
+            authorization_endpoint=issuer + OAUTH_PATH + "/authorize",
+            token_endpoint=issuer + OAUTH_PATH + "/token",
+            registration_endpoint=issuer + OAUTH_PATH + "/register",
+            revocation_endpoint=issuer + OAUTH_PATH + "/revoke",
+            scopes_supported=list(SCOPES),
+            response_types_supported=["code"],
+            grant_types_supported=["authorization_code", "refresh_token"],
+            token_endpoint_auth_methods_supported=["none"],
+            code_challenge_methods_supported=["S256"],
+            authorization_response_iss_parameter_supported=True,
+        ),
+        headers=SECURITY_HEADERS,
+    )
+
+
+@router.post(OAUTH_PATH + "/register", status_code=201)
+async def register(request: Request):
+    origin(request)
+    try:
+        raw = await request.body()
+        if len(raw) > 16384:
+            raise ValueError()
+        data = json.loads(raw)
+        if (
+            not isinstance(data, dict)
+            or set(data)
+            - {
+                "client_name",
+                "redirect_uris",
+                "grant_types",
+                "response_types",
+                "token_endpoint_auth_method",
+            }
+            or not isinstance(data.get("client_name", ""), str)
+            or len(data.get("client_name", "")) > 191
+        ):
+            raise ValueError()
+        uris = data.get("redirect_uris")
+        if (
+            not isinstance(uris, list)
+            or not 1 <= len(uris) <= 8
+            or any(
+                not isinstance(x, str) or len(x) > 2048 or not valid_redirect_uri(x) for x in uris
+            )
+            or len(set(uris)) != len(uris)
+            or data.get("response_types", ["code"]) != ["code"]
+            or data.get("token_endpoint_auth_method", "none") != "none"
+            or not isinstance(data.get("grant_types", []), list)
+            or set(data.get("grant_types", ["authorization_code", "refresh_token"]))
+            - {"authorization_code", "refresh_token"}
+        ):
+            raise ValueError()
+        if any(
+            set(dict(parse_qsl(urlsplit(x).query)))
+            & {"code", "state", "iss", "error", "error_description", "error_uri"}
+            for x in uris
+        ):
+            raise ValueError()
+        metadata = dict(
+            client_name=data.get("client_name") or "MCP client",
+            redirect_uris=uris,
+            response_types=["code"],
+            grant_types=["authorization_code", "refresh_token"],
+            token_endpoint_auth_method="none",
+        )
+        result = await asyncio.to_thread(
+            store(request).register,
+            metadata,
+            peer=hashed(request.client.host if request.client else "unknown"),
+        )
+        result.pop("status", None)
+        return JSONResponse(result, status_code=201, headers=SECURITY_HEADERS)
+    except (ValueError, TypeError, UnicodeError):
+        return fail("invalid_client_metadata")
+
+
+@router.get(OAUTH_PATH + "/authorize")
+async def authorize(request: Request):
+    issuer = origin(request)
+    if request.headers.get("host", "").lower() != urlsplit(issuer).netloc:
+        return fail("invalid_request", status=403)
+    try:
+        values = unique_form(request.url.query)
+        if set(values) - {
+            "response_type",
+            "client_id",
+            "redirect_uri",
+            "scope",
+            "resource",
+            "code_challenge",
+            "code_challenge_method",
+            "state",
+        }:
+            raise ValueError()
+        client = await asyncio.to_thread(store(request).client, values.get("client_id", ""))
+        if client is None or values.get("redirect_uri") not in client["redirect_uris"]:
+            raise ValueError()
+        scopes = list(dict.fromkeys(values.get("scope", " ".join(DEFAULT_SCOPES)).split()))
+        if (
+            not scopes
+            or set(scopes) - set(SCOPES)
+            or "local-options:connect" not in scopes
+            or values.get("resource") != issuer + MCP_PATH
+            or values.get("response_type") != "code"
+            or values.get("code_challenge_method") != "S256"
+            or not CHALLENGE.fullmatch(values.get("code_challenge", ""))
+        ):
+            raise ValueError()
+    except (ValueError, TypeError, UnicodeError):
+        return fail("invalid_request")
+    session = await browser_subject(request)
+    if session is None:
+        return page(
+            "Sign in to ATI Trading",
+            "<p>Use your existing Local Trading account. No OAuth permission is granted by signing in.</p>"
+            '<form id="login"><label>Username <input id="username" autocomplete="username" required></label>'
+            '<label>Password <input id="password" type="password" autocomplete="current-password" required></label>'
+            '<button>Sign in</button><p id="error" role="alert"></p></form>',
+            script="""
+document.getElementById('login').addEventListener('submit',async e=>{e.preventDefault();const p=document.getElementById('password');try{const r=await fetch('/api/login',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-ATI-Client':'browser'},body:JSON.stringify({username:document.getElementById('username').value,password:p.value})});p.value='';if(r.ok)location.reload();else document.getElementById('error').textContent='Sign in failed. Check your existing Trading credentials.';}catch{p.value='';document.getElementById('error').textContent='Trading sign in is temporarily unavailable.';}});
+""",
+        )
+    bound = await binding(request)
+    await native_admission(request, scopes, session.username)
+    values.update(issuer=issuer, scopes=scopes)
+    csrf = await asyncio.to_thread(
+        store(request).consent,
+        session,
+        values,
+        bound,
+        request.app.state.settings,
+        request.cookies.get(COOKIE_NAME),
+    )
+    labels = {
+        "connect": "Connect and discover tools",
+        "read": "Read account mode and owned observations",
+        "prepare": "Import research and prepare non-executing drafts",
+        "trade": "Create, start, change or stop native trading plans and orders",
+        "account-admin": "Activate server-configured account policy and manage native limits and privileged Risk controls",
+    }
+    body = (
+        "<p><strong>"
+        + html.escape(client["client_name"])
+        + "</strong> requests the following capabilities for <strong>"
+        + html.escape(session.username)
+        + "</strong>.</p><ul>"
+    )
+    body += "".join(
+        "<li>"
+        + html.escape(labels[s.split(":")[1]])
+        + "<br><small>"
+        + html.escape(s)
+        + "</small></li>"
+        for s in scopes
+    )
+    body += (
+        "</ul><p><code>"
+        + html.escape(issuer + MCP_PATH)
+        + "</code></p><p>Only these explicitly requested scopes are granted. Existing native permissions, account identity and risk protections remain in force. This adds no per-order confirmation workflow.</p>"
+    )
+    body += "<p>Client callback: <code>" + html.escape(values["redirect_uri"]) + "</code></p>"
+    body += (
+        '<form method="post" action="'
+        + OAUTH_PATH
+        + '/authorize"><input type="hidden" name="csrf" value="'
+        + html.escape(csrf)
+        + '"><button name="decision" value="approve">Authorize these capabilities</button> <button name="decision" value="deny">Cancel</button></form>'
+    )
+    return page("Authorize Local Options MCP", body)
+
+
+@router.post(OAUTH_PATH + "/authorize")
+async def decide(request: Request):
+    exact_origin(request)
+    try:
+        values = await form(request)
+        if set(values) != {"csrf", "decision"} or values["decision"] not in {"approve", "deny"}:
+            raise ValueError()
+        session = await browser_subject(request)
+        if session is None:
+            return fail("login_required", status=401)
+        bound = await binding(request)
+        allowed = await allowed_capabilities(request, session.username)
+        # decide consumes the exact displayed request, never caller-supplied scopes.
+        result = await asyncio.to_thread(
+            store(request).decide,
+            values["csrf"],
+            session,
+            bound,
+            request.app.state.settings,
+            values["decision"] == "approve",
+            request.cookies.get(COOKIE_NAME),
+            allowed,
+        )
+        if result is None:
+            return fail("invalid_request")
+        consent, code = result
+        return redirect(consent, {"code": code} if code else {"error": "access_denied"})
+    except (ValueError, UnicodeError):
+        return fail("invalid_request")
+
+
+@router.post(OAUTH_PATH + "/token")
+async def token(request: Request):
+    issuer = origin(request)
+    try:
+        values = await form(request)
+        if (
+            set(values)
+            - {
+                "grant_type",
+                "client_id",
+                "resource",
+                "code",
+                "redirect_uri",
+                "code_verifier",
+                "refresh_token",
+            }
+            or not values.get("client_id")
+            or values.get("resource") != issuer + MCP_PATH
+        ):
+            return fail("invalid_target")
+        if values.get("grant_type") not in {"authorization_code", "refresh_token"}:
+            return fail("unsupported_grant_type")
+        bound = await binding(request)
+        allowed = await allowed_capabilities(request, request.app.state.settings.admin_username)
+        result = await asyncio.to_thread(
+            store(request).exchange, values, bound, request.app.state.settings, issuer, allowed
+        )
+        if result is None:
+            return fail("invalid_grant")
+        return JSONResponse(result, headers=SECURITY_HEADERS)
+    except (ValueError, UnicodeError):
+        return fail("invalid_request")
+
+
+@router.post(OAUTH_PATH + "/revoke")
+async def revoke(request: Request):
+    origin(request)
+    try:
+        values = await form(request)
+        if set(values) - {"token", "client_id", "token_type_hint"} or not values.get("client_id"):
+            raise ValueError()
+        await asyncio.to_thread(store(request).revoke, values.get("token", ""), values["client_id"])
+        return Response(status_code=200, headers=SECURITY_HEADERS)
+    except (ValueError, UnicodeError):
+        return fail("invalid_request")
+
+
+@router.get("/api/auth/mcp/grants")
+async def grants(request: Request):
+    origin(request)
+    session = await browser_subject(request)
+    if session is None:
+        return fail("login_required", status=401)
+    return JSONResponse(
+        {"items": await asyncio.to_thread(store(request).grants, session.username)},
+        headers=SECURITY_HEADERS,
+    )
+
+
+@router.post("/api/auth/mcp/grants/{family}/revoke")
+async def revoke_grant(family: str, request: Request):
+    exact_origin(request)
+    if request.headers.get("x-ati-csrf") != "1":
+        return fail("csrf_rejected", status=403)
+    session = await browser_subject(request)
+    if session is None:
+        return fail("login_required", status=401)
+    await asyncio.to_thread(store(request).revoke_grant, family, session.username)
+    return Response(status_code=204, headers=SECURITY_HEADERS)
+
+
+async def authenticate(request, token):
+    issuer = origin(request)
+    if (
+        not token.startswith("lmcp_")
+        or token.startswith(("lmcp_refresh_", "lmcp_code_"))
+        or len(token) > 256
+    ):
+        return challenge(request)
+    bound = await binding(request)
+    grant = await asyncio.to_thread(
+        store(request).verify, token, bound, request.app.state.settings, issuer, issuer + MCP_PATH
+    )
+    if grant is None:
+        return challenge(request)
+    if request.method == "POST":
+        raw = await request.body()
+        if len(raw) > 1024 * 1024:
+            return fail("request_too_large", status=413)
+        try:
+            needed = required_scopes(json.loads(raw))
+        except (ValueError, UnicodeError):
+            needed = None
+    else:
+        needed = frozenset({"local-options:connect"})
+    if needed is None or not needed.issubset(grant["scopes"]):
+        return challenge(
+            request, needed or {"local-options:connect"}, status=403, code="insufficient_scope"
+        )
+    await native_admission(request, needed, grant["username"])
+    request.state.user = AuthenticatedUser(
+        grant["username"],
+        tuple(grant["roles"]),
+        datetime.fromtimestamp(grant["issued"], timezone.utc),
+        datetime.fromtimestamp(grant["expires"], timezone.utc),
+    )
+    request.state.auth_error = None
+    request.state.local_mcp_oauth = grant
+    return None
+
+
+class LocalMCPAuthMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        token = parse_authorization_header(request.headers.get("authorization"))
+        path = request.url.path
+        oauth_path = path.startswith(("/api/auth/mcp/", "/auth/mcp/", "/.well-known/oauth-"))
+        try:
+            if request.method != "OPTIONS" and token and token.startswith("lmcp_"):
+                if path != MCP_PATH:
+                    return fail("invalid_token", status=401)
+                denied = await authenticate(request, token)
+                if denied is not None:
+                    return denied
+            elif (
+                path == MCP_PATH
+                and request.method != "OPTIONS"
+                and not token
+                and not request.cookies.get("access_token")
+            ):
+                return challenge(request)
+            response = await call_next(request)
+            if path == MCP_PATH and response.status_code == 401:
+                return challenge(request)
+            if oauth_path:
+                for key, value in SECURITY_HEADERS.items():
+                    response.headers.setdefault(key, value)
+                # Legacy CORS intentionally reflects origins for existing UI.
+                # It must not expose cookie-authenticated consent or grants.
+                browser_path = path.endswith("/authorize") or "/grants" in path
+                if browser_path and request.headers.get("origin") != origin(request):
+                    for key in list(response.headers):
+                        if key.lower().startswith("access-control-"):
+                            del response.headers[key]
+            return response
+        except SessionUnavailable:
+            return fail("authorization_unavailable", status=503)
+        except RefreshInvalid:
+            return fail("login_required", status=401)
+        except HTTPException as exc:
+            return JSONResponse(
+                {"detail": exc.detail},
+                status_code=exc.status_code,
+                headers=exc.headers or SECURITY_HEADERS,
+            )
+
+
+# Same handlers and policy for reverse proxies stripping /api. The browser
+# cookie and advertised endpoints remain /api/auth; no cookie scope widening.
+for _route in list(router.routes):
+    if _route.path.startswith("/api/"):
+        router.add_api_route(
+            _route.path[4:], _route.endpoint, methods=list(_route.methods), include_in_schema=False
+        )

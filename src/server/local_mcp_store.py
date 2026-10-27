@@ -1,0 +1,399 @@
+"""Durable Local OAuth credentials; no raw codes/tokens or copied user database.
+
+All consume/rotate/revoke transitions run under the existing SQLite transaction
+primitive. There is no positive authorization cache and no network I/O here.
+"""
+
+from __future__ import annotations
+
+from copy import deepcopy
+import hashlib
+import hmac
+import json
+import secrets
+import time
+from uuid import uuid4
+
+from ati_shared_sdk.common.oauth_security import consume_code, family_active, refresh_transition
+from ati_shared_sdk.common.options.oauth_scopes import SCOPES
+from .browser_sessions import credential_version, RefreshInvalid, SessionUnavailable
+
+
+def hashed(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+class LocalMCPStore:
+    def __init__(self, sessions):
+        self.sessions = sessions
+        with sessions._transaction() as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS local_mcp_oauth (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)"
+            )
+            db.execute(
+                "INSERT OR IGNORE INTO local_mcp_oauth VALUES (1,?)",
+                (json.dumps(dict(clients=[], consents=[], codes=[], tokens=[], rate=[])),),
+            )
+
+    def transaction(self, operation, *, write=True):
+        with self.sessions._transaction(immediate=write) as db:
+            row = db.execute("SELECT payload FROM local_mcp_oauth WHERE id=1").fetchone()
+            try:
+                state = json.loads(row["payload"])
+                if (
+                    not isinstance(state, dict)
+                    or set(state) != {"clients", "consents", "codes", "tokens", "rate"}
+                    or any(
+                        not isinstance(v, list) or any(not isinstance(x, dict) for x in v)
+                        for v in state.values()
+                    )
+                ):
+                    raise ValueError()
+            except (TypeError, ValueError, KeyError):
+                raise SessionUnavailable() from None
+            try:
+                result = operation(state, db)
+            except (KeyError, TypeError, AttributeError):
+                raise SessionUnavailable() from None
+            if write:
+                db.execute(
+                    "UPDATE local_mcp_oauth SET payload=? WHERE id=1",
+                    (json.dumps(state, separators=(",", ":")),),
+                )
+            return deepcopy(result)
+
+    def register(self, metadata, *, peer):
+        def op(state, db):
+            now = time.time()
+            state["rate"] = [x for x in state["rate"] if x["at"] > now - 60]
+            # Reclaim abandoned registrations, never an in-progress or live grant.
+            protected = {
+                x["clientId"]
+                for x in state["tokens"]
+                if x["refreshExpires"] > now and family_active(state["tokens"], x["familyId"])
+            }
+            protected.update(
+                x["clientId"]
+                for x in state["codes"]
+                if x["expires"] > now and x["status"] == "active"
+            )
+            protected.update(
+                x["values"]["client_id"] for x in state["consents"] if x["expires"] > now
+            )
+            reclaim = sorted(
+                (
+                    x
+                    for x in state["clients"]
+                    if x["client_id"] not in protected and x["client_id_issued_at"] < now - 1800
+                ),
+                key=lambda x: x["client_id_issued_at"],
+            )
+            for item in reclaim:
+                if len(state["clients"]) < 1000 and item["client_id_issued_at"] >= now - 30 * 86400:
+                    break
+                state["clients"].remove(item)
+            if len(state["clients"]) >= 1000 or sum(x["peer"] == peer for x in state["rate"]) >= 10:
+                raise ValueError("registration_rate_limited")
+            state["rate"].append(dict(peer=peer, at=now))
+            item = dict(
+                metadata,
+                client_id="local_mcp_client_" + uuid4().hex,
+                client_id_issued_at=int(now),
+                status="active",
+            )
+            state["clients"].append(item)
+            return item
+
+        return self.transaction(op)
+
+    def client(self, client_id):
+        return self.transaction(
+            lambda state, db: next(
+                (
+                    x
+                    for x in state["clients"]
+                    if x["client_id"] == client_id and x["status"] == "active"
+                ),
+                None,
+            ),
+            write=False,
+        )
+
+    def consent(self, session, values, binding, settings, cookie):
+        nonce = secrets.token_urlsafe(32)
+
+        def op(state, db):
+            current = self.sessions._authenticate_cookie(db, cookie, settings)
+            if current.sid != session.sid:
+                raise RefreshInvalid("Browser session changed")
+            now = time.time()
+            state["consents"] = [x for x in state["consents"] if x["expires"] > now]
+            if len(state["consents"]) >= 200:
+                raise ValueError("too_many_pending_consents")
+            state["consents"].append(
+                dict(
+                    nonce=hashed(nonce),
+                    sid=session.sid,
+                    username=session.username,
+                    roles=list(session.roles),
+                    binding=binding,
+                    credentialVersion=credential_version(settings),
+                    values=values,
+                    expires=now + 300,
+                )
+            )
+
+        self.transaction(op)
+        return nonce
+
+    def decide(self, nonce, session, binding, settings, approve, cookie, allowed):
+        def op(state, db):
+            item = next(
+                (x for x in state["consents"] if hmac.compare_digest(x["nonce"], hashed(nonce))),
+                None,
+            )
+            if item is None or item["sid"] != session.sid:
+                return None
+            state["consents"].remove(item)
+            current = self.sessions._authenticate_cookie(db, cookie, settings)
+            if (
+                item["expires"] <= time.time()
+                or item["binding"] != binding
+                or item["credentialVersion"] != credential_version(settings)
+                or current.sid != session.sid
+            ):
+                return None
+            values = item["values"]
+            if not approve:
+                return values, None
+            if not set(values["scopes"]).issubset(allowed):
+                return None
+            code = "lmcp_code_" + secrets.token_urlsafe(32)
+            state["codes"] = [x for x in state["codes"] if x["expires"] > time.time()]
+            state["codes"].append(
+                dict(
+                    codeHash=hashed(code),
+                    status="active",
+                    expires=time.time() + 120,
+                    clientId=values["client_id"],
+                    redirectUri=values["redirect_uri"],
+                    resource=values["resource"],
+                    issuer=values["issuer"],
+                    scopes=values["scopes"],
+                    codeChallenge=values["code_challenge"],
+                    codeChallengeMethod="S256",
+                    username=item["username"],
+                    roles=item["roles"],
+                    credentialVersion=item["credentialVersion"],
+                    binding=binding,
+                )
+            )
+            return values, code
+
+        return self.transaction(op)
+
+    @staticmethod
+    def _subject(record, binding, settings, issuer):
+        return (
+            record.get("username") == settings.admin_username
+            and record.get("roles") == ["admin"]
+            and isinstance(record.get("scopes"), list)
+            and "local-options:connect" in record["scopes"]
+            and set(record["scopes"]).issubset(SCOPES)
+            and record.get("credentialVersion") == credential_version(settings)
+            and record.get("binding") == binding
+            and record.get("issuer") == issuer
+        )
+
+    @staticmethod
+    def _disable(state, family):
+        for item in state["tokens"]:
+            if item["familyId"] == family:
+                item["status"] = item["refreshStatus"] = "revoked"
+
+    @staticmethod
+    def _issue(state, source, family=None):
+        access, refresh = (
+            "lmcp_" + secrets.token_urlsafe(32),
+            "lmcp_refresh_" + secrets.token_urlsafe(32),
+        )
+        now = time.time()
+        absolute = source.get("familyExpires", now + 90 * 86400)
+        record = {
+            key: deepcopy(source[key])
+            for key in (
+                "clientId",
+                "resource",
+                "issuer",
+                "scopes",
+                "username",
+                "roles",
+                "credentialVersion",
+                "binding",
+            )
+        }
+        record.update(
+            familyId=family or uuid4().hex,
+            accessHash=hashed(access),
+            refreshHash=hashed(refresh),
+            status="active",
+            refreshStatus="active",
+            issued=now,
+            expires=min(now + 900, absolute),
+            refreshExpires=min(now + 30 * 86400, absolute),
+            familyExpires=absolute,
+        )
+        state["tokens"].append(record)
+        return dict(
+            access_token=access,
+            refresh_token=refresh,
+            token_type="Bearer",
+            expires_in=int(record["expires"] - now),
+            scope=" ".join(record["scopes"]),
+        )
+
+    def exchange(self, values, binding, settings, issuer, allowed):
+        def op(state, db):
+            if not any(
+                x["client_id"] == values["client_id"] and x["status"] == "active"
+                for x in state["clients"]
+            ):
+                return None
+            if values["grant_type"] == "authorization_code":
+                record = next(
+                    (
+                        x
+                        for x in state["codes"]
+                        if hmac.compare_digest(x["codeHash"], hashed(values.get("code", "")))
+                    ),
+                    None,
+                )
+                if record is None:
+                    return None
+                valid = consume_code(
+                    record,
+                    now=time.time(),
+                    expires=record["expires"],
+                    client_id=values["client_id"],
+                    resource=values["resource"],
+                    redirect_uri=values.get("redirect_uri", ""),
+                    verifier=values.get("code_verifier", ""),
+                )
+                if (
+                    not valid
+                    or not self._subject(record, binding, settings, issuer)
+                    or not set(record["scopes"]).issubset(allowed)
+                ):
+                    return None
+                record["status"] = "used"
+                return self._issue(state, record)
+            record = next(
+                (
+                    x
+                    for x in state["tokens"]
+                    if hmac.compare_digest(
+                        x["refreshHash"], hashed(values.get("refresh_token", ""))
+                    )
+                ),
+                None,
+            )
+            if record is None:
+                return None
+            transition = refresh_transition(
+                record,
+                tokens=state["tokens"],
+                now=time.time(),
+                expires=record["refreshExpires"],
+                client_id=values["client_id"],
+                resource=values["resource"],
+            )
+            if transition in {"replay", "expired"}:
+                self._disable(state, record["familyId"])
+            if transition != "rotate":
+                return None
+            if not self._subject(record, binding, settings, issuer) or not set(
+                record["scopes"]
+            ).issubset(allowed):
+                self._disable(state, record["familyId"])
+                return None
+            record["refreshStatus"] = "used"
+            return self._issue(state, record, record["familyId"])
+
+        return self.transaction(op)
+
+    def verify(self, token, binding, settings, issuer, resource):
+        def op(state, db):
+            record = next(
+                (x for x in state["tokens"] if hmac.compare_digest(x["accessHash"], hashed(token))),
+                None,
+            )
+            if record is not None and (
+                not self._subject(record, binding, settings, issuer)
+                or record["resource"] != resource
+            ):
+                # An observed identity/credential change permanently kills the
+                # grant; restoring old configuration must not resurrect it.
+                self._disable(state, record["familyId"])
+                return None
+            if (
+                record is None
+                or record["status"] != "active"
+                or record["expires"] <= time.time()
+                or not family_active(state["tokens"], record["familyId"])
+                or not self._subject(record, binding, settings, issuer)
+                or record["resource"] != resource
+                or not any(
+                    c["client_id"] == record["clientId"] and c["status"] == "active"
+                    for c in state["clients"]
+                )
+            ):
+                return None
+            return {
+                k: deepcopy(record[k])
+                for k in ("username", "roles", "scopes", "issued", "expires", "familyId")
+            }
+
+        return self.transaction(op)
+
+    def revoke(self, token, client_id):
+        def op(state, db):
+            record = next(
+                (
+                    x
+                    for x in state["tokens"]
+                    if x["clientId"] == client_id
+                    and (
+                        hmac.compare_digest(x["accessHash"], hashed(token))
+                        or hmac.compare_digest(x["refreshHash"], hashed(token))
+                    )
+                ),
+                None,
+            )
+            if record:
+                self._disable(state, record["familyId"])
+
+        self.transaction(op)
+
+    def grants(self, username):
+        def op(state, db):
+            rows = {}
+            for item in state["tokens"]:
+                if item["username"] == username:
+                    rows[item["familyId"]] = dict(
+                        id=item["familyId"],
+                        client_id=item["clientId"],
+                        scopes=item["scopes"],
+                        resource=item["resource"],
+                        active=family_active(state["tokens"], item["familyId"])
+                        and item["refreshExpires"] > time.time(),
+                    )
+            return list(rows.values())[-100:]
+
+        return self.transaction(op, write=False)
+
+    def revoke_grant(self, family, username):
+        def op(state, db):
+            if any(x["familyId"] == family and x["username"] == username for x in state["tokens"]):
+                self._disable(state, family)
+
+        self.transaction(op)

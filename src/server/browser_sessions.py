@@ -215,6 +215,24 @@ class BrowserSessionStore:
             raise RefreshInvalid("Session expired or revoked")
         return self._session(row)
 
+    def _authenticate_cookie(self, db, token: str, settings: Any) -> Session:
+        """Non-rotating consent authentication, with no previous-cookie grace.
+
+        The caller may hold the grant transaction so logout/refresh and consent
+        cannot race between identity verification and a credential write.
+        """
+        sid, generation = self._verify_refresh(settings, token)
+        row = db.execute("SELECT * FROM browser_session WHERE sid=?", (sid,)).fetchone()
+        if (not self._active(row, settings, int(time.time()))
+                or generation != row["generation"]
+                or not hmac.compare_digest(_digest(token), row["current_hash"])):
+            raise RefreshInvalid("Current browser credential required")
+        return self._session(row)
+
+    def authenticate_cookie(self, token: str, settings: Any) -> Session:
+        with self._transaction(immediate=False) as db:
+            return self._authenticate_cookie(db, token, settings)
+
     def refresh(self, token: str, settings: Any) -> Session:
         sid, generation = self._verify_refresh(settings, token)
         now, token_hash = int(time.time()), _digest(token)
@@ -386,3 +404,4 @@ async def guard_browser_websocket(websocket: Any, *, force: bool = False) -> boo
     except RuntimeError:
         pass
     return False
+
