@@ -15359,8 +15359,24 @@ class StrategySpecService:
                 compact_payload=False,
             )
             deployment = await self.repository.get_deployment(deployment_id) or deployment
-        detail, performance, by_day_performance, risk_ee_summary = await asyncio.gather(
-            asyncio.sleep(0, result=StrategySpecDeploymentSummary.model_validate(deployment)),
+        # Reading a stored deployment must remain possible when current runtime
+        # semantics require an upgrade. Keep activation/edit validation strict,
+        # but report incompatibility instead of failing the whole detail view.
+        detail = StrategySpecDeploymentSummary.model_validate(deployment)
+        if bundle is None:
+            risk_ee_summary = self._build_invalid_stored_spec_summary(
+                deployment, invalid_bundle_errors or [], raw_bundle or {}
+            )
+        else:
+            try:
+                risk_ee_summary = self._build_effective_risk_ee_summary(deployment, bundle)
+            except ValueError as exc:
+                risk_ee_summary = self._build_invalid_stored_spec_summary(
+                    deployment,
+                    [{"loc": ("normalizedSpec",), "msg": str(exc)}],
+                    bundle.model_dump(by_alias=True, mode="json"),
+                )
+        performance, by_day_performance = await asyncio.gather(
             self._build_performance_detail(
                 scope="deployment",
                 deployment=deployment,
@@ -15378,16 +15394,6 @@ class StrategySpecService:
                 orders_page_size=1,
                 include_recent_orders=False,
                 include_position_groups=False,
-            ),
-            asyncio.sleep(
-                0,
-                result=(
-                    self._build_effective_risk_ee_summary(deployment, bundle)
-                    if bundle is not None
-                    else self._build_invalid_stored_spec_summary(
-                        deployment, invalid_bundle_errors or [], raw_bundle or {}
-                    )
-                ),
             ),
         )
         if runtime_log_groups is None:
