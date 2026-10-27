@@ -9,6 +9,7 @@ from typing import Any, Mapping
 from uuid import uuid4
 
 from .account_errors import BrokerAccountManagementError
+from .account_observation import observe_registered_account
 from src.broker_adapters.profile_management import (
     creation_environment, allows_deployment_edits, normalize_update_config,
     normalize_update_secrets, validate_statement_config, require_statement_profile,
@@ -85,6 +86,8 @@ class BrokerAccountProfileService:
                     state = await self.repository.fund_state(profile.current_broker_account_id)
                     if state:
                         view["fund_state"] = self._public_fund_state(state)
+            view["accounts"] = [self._public_account(account)
+                                for account in await self.repository.list_profile_accounts(profile.id)]
             result.append(view)
         return result
 
@@ -116,6 +119,49 @@ class BrokerAccountProfileService:
                 if state:
                     view["fund_state"] = self._public_fund_state(state)
         return view
+
+    async def account_group(self, profile_id: str, *, actual_accounts: list[str]) -> dict[str, Any]:
+        profile = await self._require_profile(profile_id)
+        accounts = await self.repository.list_profile_accounts(profile.id)
+        actual = sorted({value.strip() for value in actual_accounts if value.strip()})
+        observed = observe_registered_account(accounts, actual)
+        # This fingerprint is a stale-observation check, not authentication.
+        # Registration re-observes the broker and requires admin + profile CAS.
+        if len(actual) == 1:
+            observed["identity_hash"] = account_ref_hash(profile.adapter_type, actual[0])
+            observed["masked"] = mask_broker_account_ref(actual[0])
+        return {
+            "profile_id": profile_id, "revision": profile.revision,
+            "execution_account_id": profile.current_broker_account_id,
+            "observed": observed,
+            "accounts": [self._public_account(account) for account in accounts],
+        }
+
+    async def register_observed_account(
+        self, profile_id: str, *, actual_accounts: list[str], expected_identity_hash: str,
+        environment: str, expected_revision: int, actor: str,
+    ) -> dict[str, Any]:
+        profile = await self._require_profile(profile_id)
+        if profile.adapter_type != "ibkr_paper":
+            raise BrokerAccountManagementError("IB_PROFILE_REQUIRED", "An IB connection profile is required.")
+        actual = {value.strip() for value in actual_accounts if value.strip()}
+        if (len(actual) != 1 or not expected_identity_hash
+                or account_ref_hash(profile.adapter_type, next(iter(actual))) != expected_identity_hash):
+            raise BrokerAccountManagementError("BROKER_OBSERVATION_CHANGED", "Refresh the connected account before confirming it.")
+        if profile.revision != expected_revision:
+            raise BrokerAccountManagementError("BROKER_PROFILE_REVISION_CONFLICT", "Refresh the account group before confirming it.")
+        if environment not in {"PAPER", "LIVE"}:
+            raise BrokerAccountManagementError("BROKER_ACCOUNT_ENVIRONMENT_REQUIRED", "Explicitly confirm PAPER or LIVE.", status_code=422)
+        account_ref = next(iter(actual))
+        try:
+            await self.repository.register_observed_account(
+                profile=profile, account_ref=account_ref, account_hash=expected_identity_hash,
+                masked=mask_broker_account_ref(account_ref), environment=environment, actor=actor,
+            )
+        except ValueError as exc:
+            raise BrokerAccountManagementError("BROKER_ACCOUNT_REGISTRATION_CONFLICT", str(exc)) from exc
+        self.profile_changed(profile_id)
+        return await self.account_group(profile_id, actual_accounts=list(actual))
 
     async def create_profile(
         self,
@@ -593,6 +639,7 @@ class BrokerAccountProfileService:
 
     async def _ensure_account_binding(
         self, profile_id: str, rows: list[Any], *, expected_revision: int | None = None,
+        observed_connection: bool = False,
     ) -> str | None:
         """Caller holds the profile lock; only unreadable legacy identity is replaced."""
         profile = await self._require_profile(profile_id)
@@ -601,19 +648,20 @@ class BrokerAccountProfileService:
                 "BROKER_PROFILE_REVISION_CONFLICT", "Profile changed while reading its account identity.",
                 status_code=412,
             )
+        accounts = {str(getattr(row, "account", "") or "").strip() for row in rows}
+        if len(accounts) != 1 or "" in accounts:
+            return None
+        actual = next(iter(accounts))
         if profile.current_broker_account_id:
             current = await self.repository.account_view(profile.current_broker_account_id)
             native = (current or {}).get("broker_account_ref")
             if (current and current.get("profile_id") == profile.id
                     and current.get("deleted_at") is None and isinstance(native, str)
                     and native and native == native.strip()):
-                return profile.current_broker_account_id
+                if not observed_connection or native == actual:
+                    return profile.current_broker_account_id
             # An encrypted legacy identity cannot be assumed to be the
             # connected account. Register fresh identity, retain old history.
-        accounts = {str(getattr(row, "account", "") or "").strip() for row in rows}
-        if len(accounts) != 1 or "" in accounts:
-            return None
-        actual = next(iter(accounts))
         currency = next((str(getattr(row, "currency", "") or "").strip()
                          for row in rows if getattr(row, "currency", None)), "USD")
         account_id = str(uuid4())
@@ -626,10 +674,30 @@ class BrokerAccountProfileService:
         )
         if not bound:
             current = await self._require_profile(profile_id)
+            if observed_connection:
+                account = (await self.repository.account_view(current.current_broker_account_id)
+                           if current.current_broker_account_id else None)
+                return current.current_broker_account_id if (account or {}).get("broker_account_ref") == actual else None
             return current.current_broker_account_id
         current = await self._require_profile(profile_id)
         self.profile_changed(profile_id)
         return current.current_broker_account_id
+
+    async def observe_connected_account(
+        self, profile_id: str, rows: list[Any], *, expected_revision: int,
+    ) -> str | None:
+        """Reconcile a fresh native connection snapshot, not a user-supplied ID.
+
+        Environment labels remain optional. The user's Gateway connection is
+        authoritative for the current account; no strategy is copied or stopped.
+        Stable account rows retain their own funds, orders and risk history.
+        """
+        async with self._fund_locks.setdefault(profile_id, asyncio.Lock()):
+            profile = await self._require_profile(profile_id)
+            return await self._ensure_account_binding(
+                profile_id, rows, expected_revision=expected_revision,
+                observed_connection=profile.adapter_type == "ibkr_paper",
+            )
 
     async def record_active_account_summary(
         self, profile_id: str, rows: list[Any]
@@ -646,6 +714,13 @@ class BrokerAccountProfileService:
                 return False
         snapshot = normalize_account_summary(profile.adapter_type, rows)
         account = await self.repository.account_view(profile.current_broker_account_id)
+        observed_account_id = profile.current_broker_account_id
+        if profile.adapter_type == "ibkr_paper" and (account or {}).get("broker_account_ref") != snapshot.broker_account_ref:
+            accounts = await self.repository.list_profile_accounts(profile.id)
+            observed = observe_registered_account(accounts, [snapshot.broker_account_ref])
+            if observed["account_id"]:
+                observed_account_id = observed["account_id"]
+                account = next(item for item in accounts if str(item["id"]) == observed_account_id)
         if (account or {}).get("broker_account_ref") != snapshot.broker_account_ref:
             await self.repository.mark_fund_state_stale(profile.current_broker_account_id)
             raise BrokerAccountManagementError(
@@ -653,7 +728,7 @@ class BrokerAccountProfileService:
                 "Active Broker account identity differs from the profile binding.",
             )
         return await self.repository.record_fund_snapshot(
-            profile.current_broker_account_id, snapshot
+            observed_account_id, snapshot
         )
 
     async def replace_deployment_account(
@@ -910,6 +985,8 @@ class BrokerAccountProfileService:
             "status": ("active" if row.get("status") in {None, "verified", "unverified", "pending"}
                        else row.get("status")),
             "last_snapshot_at": row.get("last_snapshot_at"),
+            "environment": row.get("environment") or "UNKNOWN",
+            "environment_source": row.get("environment_source") or "UNKNOWN",
         }
 
     @classmethod
@@ -927,3 +1004,4 @@ class BrokerAccountProfileService:
             else:
                 result[str(key)] = value
         return result
+

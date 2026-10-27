@@ -194,3 +194,25 @@ async def test_unverified_profile_reports_actual_runtime_error():
     broker.request_market_snapshot.side_effect = RuntimeError("broker connection unavailable")
     with pytest.raises(RuntimeError, match="broker connection unavailable"):
         await prepare(Repository(account_id=None), broker)
+
+
+
+@pytest.mark.asyncio
+async def test_account_switch_between_risk_and_execution_does_not_redirect_old_request():
+    repo=Repository(account_id='account-A'); broker=client()
+    service=OrderExecutionService(repo,OrdersServiceSettings(),ib_client_factory=lambda:broker)
+    service._ensure_broker_switch_allows_submission=AsyncMock()
+    async def after_risk(*args,**kwargs):
+        assert kwargs['resolved_account_id']=='account-A'
+        repo.account_id='account-B'
+    service._enforce_global_risk_gate=after_risk
+    service._create_pending_record=AsyncMock()
+    service._submit_to_ib=AsyncMock()
+    submission=OrderSubmission(symbol='SPY',sec_type='STK',side=OrderSide.BUY,quantity=1,
+        order_type=OrderType.MARKET,order_source=OrderSource.STRATEGY,position_effect=PositionEffect.OPEN)
+    from src.orders.service import OrderExecutionError
+    with pytest.raises(OrderExecutionError,match='broker_execution_target_changed'):
+        await service.submit_order(submission)
+    assert submission.resolved_execution_context=={'profileId':'profile-A','accountId':'account-A'}
+    service._create_pending_record.assert_not_awaited()
+    service._submit_to_ib.assert_not_awaited()

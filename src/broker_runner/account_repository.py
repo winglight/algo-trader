@@ -350,6 +350,11 @@ class BrokerAccountRepository(BaseRepository):
         """Upgrade existing installations without keys or destructive history edits."""
         await self.execute("""ALTER TABLE broker_accounts
             ADD COLUMN IF NOT EXISTS broker_account_ref VARCHAR(191) NULL""")
+        # Existing profile environment is only a connection configuration hint.
+        # Never relabel historical ledgers from that hint during migration.
+        await self.execute("""ALTER TABLE broker_accounts
+            ADD COLUMN IF NOT EXISTS environment VARCHAR(16) NOT NULL DEFAULT 'UNKNOWN',
+            ADD COLUMN IF NOT EXISTS environment_source VARCHAR(32) NOT NULL DEFAULT 'UNKNOWN'""")
         await self.execute("""CREATE TABLE IF NOT EXISTS broker_adapter_profile_credentials (
             profile_id CHAR(36) NOT NULL PRIMARY KEY,
             secrets_json JSON NOT NULL,
@@ -512,6 +517,57 @@ class BrokerAccountRepository(BaseRepository):
         return await self.fetch_one(
             "SELECT * FROM broker_accounts WHERE id = ? AND deleted_at IS NULL", (account_id,)
         )
+
+    async def list_profile_accounts(self, profile_uuid: str) -> list[Mapping[str, Any]]:
+        return list(await self.fetch_all(
+            "SELECT * FROM broker_accounts WHERE profile_id = ? AND deleted_at IS NULL ORDER BY created_at, id",
+            (profile_uuid,),
+        ))
+
+    async def register_observed_account(
+        self, *, profile: BrokerProfile, account_ref: str, account_hash: str,
+        masked: str, environment: str, actor: str,
+    ) -> str:
+        """Register a confirmed mapping without switching execution or moving funds."""
+        if environment not in {"PAPER", "LIVE"}:
+            raise ValueError("Account environment must be explicitly PAPER or LIVE")
+        async with self.session_factory() as session:
+            current = (await session.execute(
+                "SELECT revision FROM broker_adapter_profiles WHERE id = ? AND deleted_at IS NULL FOR UPDATE",
+                (profile.id,),
+            )).mappings().first()
+            if current is None or current["revision"] != profile.revision:
+                raise ValueError("Broker profile revision changed")
+            existing = (await session.execute(
+                "SELECT * FROM broker_accounts WHERE profile_id = ? AND broker_account_ref_hash = ? FOR UPDATE",
+                (profile.id, account_hash),
+            )).mappings().first()
+            if existing and existing.get("deleted_at") is not None:
+                raise ValueError("Deleted account history cannot be restored by registration")
+            if (existing and existing.get("environment_source") == "USER_CONFIRMED"
+                    and existing.get("environment") != environment):
+                raise ValueError("A confirmed account environment cannot be relabelled")
+            account_id = str(existing["id"]) if existing else str(uuid4())
+            if existing:
+                await session.execute(
+                    "UPDATE broker_accounts SET environment = ?, environment_source = 'USER_CONFIRMED', "
+                    "updated_at = UTC_TIMESTAMP(6) WHERE id = ?",
+                    (environment, account_id),
+                )
+            else:
+                await session.execute(
+                    "INSERT INTO broker_accounts (id, profile_id, broker_account_ref, broker_account_ref_hash, "
+                    "broker_account_masked, environment, environment_source, status, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 'USER_CONFIRMED', 'disabled', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6))",
+                    (account_id, profile.id, account_ref, account_hash, masked, environment),
+                )
+            await session.execute(
+                "UPDATE broker_adapter_profiles SET revision = revision + 1, updated_by = ?, "
+                "updated_at = UTC_TIMESTAMP(6) WHERE id = ? AND revision = ?",
+                (actor, profile.id, profile.revision),
+            )
+            await session.commit()
+            return account_id
 
     async def account_with_profile(self, account_id: str) -> Mapping[str, Any] | None:
         return await self.fetch_one(
@@ -820,3 +876,4 @@ class BrokerAccountRepository(BaseRepository):
             day.sample_count,
             day.source_revision,
         )
+

@@ -601,6 +601,7 @@ class AccountDataService:
         self._primary_account_id: str | None = None
         self._account_snapshots_by_id: dict[str, AccountSnapshot] = {}
         self._positions_by_account: dict[str, tuple[PositionSnapshot, ...]] = {}
+        self._current_connection_accounts: set[str] | None = None
         self._account_update_pending_accounts: set[str] = set()
         self._ib_client: BrokerRunnerClient | None = None
         self._ib_supervisor = ib_client_supervisor
@@ -1270,7 +1271,8 @@ class AccountDataService:
             account_id = str(snapshot.account or "").strip()
             if account_id:
                 grouped_positions.setdefault(account_id, []).append(snapshot)
-        known_accounts = set(self._account_snapshots_by_id)
+        connection_accounts = getattr(self, "_current_connection_accounts", None)
+        known_accounts = set(connection_accounts if connection_accounts is not None else self._account_snapshots_by_id)
         known_accounts.update(grouped_positions)
         if account_snapshot.account:
             known_accounts.add(account_snapshot.account)
@@ -1300,6 +1302,12 @@ class AccountDataService:
     async def _handle_ib_position_update(
         self, positions: Sequence[PositionItem]
     ) -> None:
+        connection_accounts = getattr(self, "_current_connection_accounts", None)
+        observed_accounts = {str(item.account or "").strip() for item in positions}
+        if connection_accounts and observed_accounts and observed_accounts.isdisjoint(connection_accounts):
+            # A delayed old-connection callback is not a flat snapshot for the
+            # new account. Fresh reconnect snapshots establish current identity.
+            return
         cached_account, _cached_positions = await self._cache.get()
         primary_account = (
             self._account_snapshots_by_id.get(self._primary_account_id or "")
@@ -1557,6 +1565,32 @@ class AccountDataService:
                 f"Timed out refreshing account snapshot after {snapshot_budget:.2f}s"
             )
 
+        incoming_accounts = _account_snapshots_from_summary(summary) if summary is not None else []
+        previous_accounts = ({cached_account.account} if cached_account and cached_account.account
+                             else {position.account for position in cached_positions if position.account})
+        if not incoming_accounts and positions is not None and previous_accounts:
+            position_accounts = {str(position.account or "").strip() for position in positions}
+            # A position response cannot certify an empty account or a different
+            # login when the matching summary timed out. Retain history rather
+            # than publishing the previous account as flat under a new login.
+            if not position_accounts or not position_accounts.issubset(previous_accounts):
+                raise AccountDataUnavailable(
+                    "Current account identity is unavailable for this position snapshot"
+                )
+        account_changed = bool(incoming_accounts and previous_accounts
+                               and incoming_accounts[0].account not in previous_accounts)
+        if incoming_accounts and not previous_accounts:
+            self._latest_pnl.clear()
+        if account_changed:
+            # The strategy is environment-independent, but account state is not.
+            # Never attach the previous connection's PnL or cached positions to
+            # the newly observed account after the user's external mode switch.
+            self._latest_pnl.clear()
+            if positions is None:
+                raise AccountDataUnavailable("Connected account changed; its current positions are not available")
+            actual_accounts = {account.account for account in incoming_accounts}
+            if any(str(position.account or "").strip() not in actual_accounts for position in positions):
+                raise AccountDataUnavailable("Account and position snapshots belong to different connections")
         pnl_metrics: dict[str, float] = {}
         if pnl_snapshot is not None:
             updates: dict[str, float] = {}
@@ -1573,11 +1607,10 @@ class AccountDataService:
         elif self._latest_pnl:
             pnl_metrics.update(self._latest_pnl)
 
-        account_snapshots = (
-            _account_snapshots_from_summary(summary) if summary is not None else []
-        )
+        account_snapshots = incoming_accounts
         if account_snapshots:
             account_snapshot = account_snapshots[0]
+            self._current_connection_accounts = {snapshot.account for snapshot in account_snapshots}
             self._primary_account_id = account_snapshot.account
             for snapshot in account_snapshots:
                 self._account_snapshots_by_id[snapshot.account] = snapshot
@@ -3077,3 +3110,4 @@ class AccountDataService:
 
         self._configure_ib_streams(self._ib_client)
         return self._ib_client
+

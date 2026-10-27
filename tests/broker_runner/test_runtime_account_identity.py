@@ -21,7 +21,7 @@ def _rows(account="PAPER-TEST", *, tag="NetLiquidation", value="1000"):
 def runtime(monkeypatch):
     profile = SimpleNamespace(
         id="profile-row", profile_id="ibkr_paper", adapter_type="ibkr_paper",
-        enabled=True, config={}, current_broker_account_id="logical-paper",
+        enabled=True, config={}, current_broker_account_id="logical-paper", revision=1,
     )
     state = SimpleNamespace(
         rows=_rows(), events=[], persisted=[], account_reads=0, profile=profile,
@@ -62,12 +62,15 @@ def runtime(monkeypatch):
                 raise state.binding_error
             return state.accounts.get(account_id)
 
+        async def list_profile_accounts(self, profile_uuid):
+            return list(state.accounts.values())
+
     class ProfileService:
         def __init__(self, repository, *_args, **_kwargs):
             self.repository = repository
         async def ensure_account_binding(self, profile_id, rows, *, expected_revision=None):
             recover = getattr(state, "binding_recovery", None)
-            return await recover(profile_id, rows, expected_revision=expected_revision) if recover else None
+            return await recover(profile_id, rows, expected_revision=expected_revision) if recover else state.profile.current_broker_account_id
 
         async def record_active_account_summary(self, profile_id, rows):
             if state.persist_error is not None:
@@ -170,8 +173,16 @@ def _assert_raw_without_logical_identity(payload, rows):
     assert "BrokerAccountIdentityVerified" not in tags
 
 
+async def _settle_initial_observation(app):
+    # REQ168 intentionally refreshes the native account once at startup even
+    # with a persisted binding; distinguish that full snapshot from callbacks.
+    await app.state.account_binding_recovery_task
+
+
 def test_http_and_incremental_callbacks_verify_binding_before_publication(runtime):
     with TestClient(runtime.app) as client:
+        client.portal.call(_settle_initial_observation, runtime.app)
+        runtime.persisted.clear()
         assert _tags(client.get("/broker/account/summary"))["BrokerAccountId"] == "logical-paper"
         reads = runtime.account_reads
         runtime.events.clear()
@@ -183,6 +194,8 @@ def test_http_and_incremental_callbacks_verify_binding_before_publication(runtim
 
 def test_changed_gateway_account_keeps_raw_http_and_callback_data(runtime, caplog):
     with TestClient(runtime.app) as client:
+        client.portal.call(_settle_initial_observation, runtime.app)
+        runtime.persisted.clear()
         runtime.rows = _rows("LIVE-TEST", value="100")
         response = client.get("/broker/account/summary")
         assert response.status_code == 200
@@ -240,10 +253,13 @@ def test_rebind_refreshes_running_http_and_callback_identity(runtime):
         runtime.events.clear()
         client.portal.call(runtime.adapter._account_update_handler, runtime.rows)
         assert _account_events(runtime)[0]["summary"][-1]["value"] == "logical-live"
-        # A late old-account callback cannot borrow the new logical ID.
+        # A late old-account callback retains its own historical identity,
+        # never borrows the newly selected Live account's identity.
         client.portal.call(runtime.adapter._account_update_handler, _rows())
         assert len(_account_events(runtime)) == 2
-        _assert_raw_without_logical_identity(_account_events(runtime)[1]["summary"], _rows())
+        tags = {row["tag"]: row["value"] for row in _account_events(runtime)[1]["summary"]}
+        assert tags["BrokerAccountId"] == "logical-paper"
+        assert runtime.profile.current_broker_account_id == "logical-live"
 
 
 @pytest.mark.parametrize("change", ["missing_account", "wrong_profile", "deleted"])
@@ -455,3 +471,56 @@ def test_initial_snapshot_recovers_legacy_account_without_update_callbacks(runti
         assert runtime.accounts["logical-paper"]["broker_account_ref_enc"] == b"unreadable-legacy-ciphertext"
         assert runtime.persisted
     assert runtime.app.state.account_binding_recovery_task.done()
+
+
+
+def test_registered_gateway_switch_attributes_own_account_without_changing_execution(runtime):
+    runtime.accounts['logical-live']={
+        'id':'logical-live','profile_id':'profile-row','broker_account_ref':'LIVE-TEST',
+        'broker_account_ref_hash':account_ref_hash('ibkr_paper','LIVE-TEST'), 'status':'disabled',
+        'environment':'LIVE','environment_source':'USER_CONFIRMED',
+    }
+    with TestClient(runtime.app) as client:
+        runtime.rows=_rows('LIVE-TEST')
+        assert _tags(client.get('/broker/account/summary'))['BrokerAccountId']=='logical-live'
+        assert runtime.profile.current_broker_account_id=='logical-paper'
+        assert runtime.accounts['logical-live']['status']=='disabled'
+        runtime.rows=_rows('PAPER-TEST')
+        assert _tags(client.get('/broker/account/summary'))['BrokerAccountId']=='logical-paper'
+        assert runtime.rebinds==0
+
+
+def test_execution_target_mismatch_is_not_reported_as_risk_halt(runtime):
+    with TestClient(runtime.app) as client:
+        runtime.rows=_rows('LIVE-TEST')
+        response=client.post('/broker/orders/stock',json={
+            'symbol':'AAPL','side':'BUY','quantity':1,'order_type':'MKT',
+            'adapter_parameters':{'executionContext':{'profileId':'ibkr_paper','accountId':'logical-paper'}},
+        })
+        assert response.status_code==409
+        assert response.json()['detail']=='broker_execution_account_mismatch'
+        assert client.get('/broker/account/positions').json()==[]
+
+
+def test_native_order_is_pinned_to_selected_account_after_identity_check(runtime, monkeypatch):
+    from contextlib import asynccontextmanager
+    from ati_shared_sdk.common.broker.errors import IBOrderError
+    received=[]
+    async def fake_place(request):
+        received.append(request)
+        # No actual simulator order; capture precisely the adapter boundary.
+        raise IBOrderError('fixture stop', code='fixture_stop')
+    runtime.adapter.place_stock_order=fake_place
+    @asynccontextmanager
+    async def no_network_admission(*args):
+        yield
+    monkeypatch.setattr(application, "ordinary_entry", no_network_admission)
+    with TestClient(runtime.app) as client:
+        response=client.post('/broker/orders/stock',json={
+            'symbol':'AAPL','side':'BUY','quantity':1,'order_type':'MKT',
+            'adapter_parameters':{'executionContext':{'profileId':'ibkr_paper','accountId':'logical-paper'}},
+        })
+        assert response.status_code==422
+        assert len(received)==1
+        assert received[0].account=='PAPER-TEST'
+        assert 'executionContext' not in received[0].adapter_parameters
