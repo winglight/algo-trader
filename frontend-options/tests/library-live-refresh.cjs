@@ -14,6 +14,8 @@ const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modu
  const file=path.join(os.tmpdir(),'ati-library-live-'+process.pid+'.cjs');
  await esbuild.build({entryPoints:[path.resolve(__dirname,'../src/main.ts')],bundle:true,platform:'node',format:'cjs',loader:{'.css':'empty'},outfile:file,plugins:[{name:'services',setup(b){b.onResolve({filter:/^\.\//},a=>mocks[a.path]?{path:a.path,namespace:'mock'}:undefined);b.onLoad({filter:/.*/,namespace:'mock'},a=>({contents:mocks[a.path]}));}}]});
  require(file);const settle=async()=>{for(let i=0;i<10;i++)await new Promise(r=>setImmediate(r));};await settle();
+ let control,ready=0;document.addEventListener('options-control-state',event=>control=event.detail);document.addEventListener('options-stream-ready',()=>ready++);
+ __libraryLive.events.event({event_type:'control.state',payload:{control_id:'receipt1'}},2);assert.equal(control.control_id,'receipt1');__libraryLive.events.recovered('');assert.equal(ready,1);
  const s=__libraryLive,reads=()=>s.calls.filter(c=>c.path==='/baskets?limit=50').length;
  const shell=document.querySelector('.shell'),header=document.querySelector('.topbar'),content=document.querySelector('#content'),refresh=document.querySelector('#refresh');
  s.hold=true;for(let n=0;n<30;n++)s.events.event({event_type:'basket.state',payload:{basket_id:'b'}},n+2);
@@ -28,3 +30,4 @@ const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modu
  late.resolve();await settle();assert.equal(document.querySelector('#page-title').textContent,'本地已安装模型');assert.equal(document.querySelector('.library-metrics'),null);
  dom.window.close();fs.rmSync(file);console.log('PASS basket event bursts update only cards, preserve shell/header/dialogs, coalesce in-flight reads, and cannot repaint a later route.');
 })().catch(e=>{console.error(e);process.exitCode=1;global.window?.close();});
+
