@@ -8,8 +8,8 @@ const {JSDOM}=require('jsdom'),esbuild=require('esbuild');
  const {bindPriceEditor,signedLegPrice}=require('/tmp/options-price-editor.cjs'),legs=[{leg_id:'long',ratio:2,contract:{contract_id:'C1'}},{leg_id:'short',ratio:-3,contract:{contract_id:'C2'}}];
  assert.equal(signedLegPrice(legs,{long:'0.03',short:'0.03'}),'-0.03');assert.throws(()=>signedLegPrice(legs,{long:'1'}));
  const state={round_id:'r1',resource_version:5,control_context:{requests:{},reprice_groups:[{group_id:'g1',action:'OPEN',signed_limit:'3',request:{context:{account_id:'a'},expected_version:5,expected_group_version:8,group_id:'g1',quote_snapshot_hash:'abc'}}]}};
- let posts=[],resolveReceipt,refreshes=0;
- global.apiRequest=async(url,signal,body)=>{if(body){posts.push({url,body});return {resource_id:'receipt1'};}if(url.startsWith('/controls/'))return await new Promise(resolve=>resolveReceipt=resolve);refreshes++;return structuredClone(state);};
+ let posts=[],resolveReceipt,rejectReceipt,refreshes=0,receiptReads=0;
+ global.apiRequest=async(url,signal,body)=>{if(body){posts.push({url,body});return {resource_id:'receipt1'};}if(url.startsWith('/controls/')){receiptReads++;return await new Promise((resolve,reject)=>{resolveReceipt=resolve;rejectReceipt=reject;});}refreshes++;return structuredClone(state);};
  const signal=new dom.window.AbortController(),workspace=document.querySelector('#w'),controller=bindPriceEditor(workspace,{basket_id:'b1',plan:{spec:{legs}}},signal.signal,String),flush=()=>new Promise(resolve=>setImmediate(resolve));
  let planOpened=0;workspace.addEventListener('workspace-edit-plan',()=>planOpened++);
  workspace.dispatchEvent(new CustomEvent('workspace-price-edit',{detail:{scope:'plan',kind:'entry',input:'leg-entry',legId:'long',value:'4'}}));
@@ -20,7 +20,21 @@ const {JSDOM}=require('jsdom'),esbuild=require('esbuild');
  dialog.querySelector('[name="confirmed"]').checked=true;dialog.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));await flush();
  assert.equal(posts.length,1);assert.equal(posts[0].body.new_signed_limit,'4.00');assert.equal(posts[0].body.expected_group_version,8);assert.equal(posts[0].body.leg_prices.length,2);assert.equal(sessionStorage.length,1);assert.match(dialog.textContent,/等待真实回执/);
  assert.equal(controller.references()[0].value,'3','Pending does not rewrite effective order price');
- resolveReceipt({phase:'FAILED',reasons:['VERSION_CONFLICT']});await flush();await flush();assert.match(dialog.textContent,/改价未完成/);assert.equal(sessionStorage.length,0);assert.equal(controller.references()[0].value,'3');
+ // Pending/idle receipts do not query on a clock. Only the matching committed event invalidates.
+ resolveReceipt({phase:'PENDING',reasons:[]});await flush();await new Promise(r=>setTimeout(r,1700));
+ assert.equal(receiptReads,1,'No 1.5-second pending receipt poll');
+ document.dispatchEvent(new CustomEvent('options-control-state',{detail:{control_id:'other'}}));await flush();assert.equal(receiptReads,1);
+ document.dispatchEvent(new CustomEvent('options-control-state',{detail:{control_id:'receipt1'}}));await flush();assert.equal(receiptReads,2);
+ for(let i=0;i<5;i++)document.dispatchEvent(new CustomEvent('options-control-state',{detail:{control_id:'receipt1'}}));
+ resolveReceipt({phase:'PENDING',reasons:[]});await flush();assert.equal(receiptReads,3,'Events during an in-flight read coalesce into one catch-up');
+ rejectReceipt(new Error('temporary read failure'));await flush();
+ assert.equal(dialog.querySelector('[data-price-refresh]').disabled,false,'A pending receipt permits read-only retry');
+ assert.equal(dialog.querySelector('button.primary').disabled,true,'Pending receipt still forbids duplicate command');
+ document.dispatchEvent(new CustomEvent('options-stream-ready'));await flush();assert.equal(receiptReads,4,'Reconnect catches completion without requiring a future event');
+ rejectReceipt(new Error('temporary read failure'));await flush();
+ const retiredGroups=state.control_context.reprice_groups;state.control_context.reprice_groups=[];
+ dialog.querySelector('[data-price-refresh]').click();await flush();assert.equal(receiptReads,5,'Explicit refresh retries a failed pending read');
+ resolveReceipt({phase:'FAILED',reasons:['VERSION_CONFLICT']});await flush();await flush();assert.match(dialog.textContent,/改价未完成/);state.control_context.reprice_groups=retiredGroups;assert.equal(sessionStorage.length,0);assert.equal(controller.references().length,0,'Terminal receipt is read even after the old active group disappears');
  // A retry uses a newly loaded server version, never the drag's stale version.
  state.resource_version=6;state.control_context.reprice_groups[0].request.expected_group_version=9;
  dialog.querySelector('[data-price-refresh]').click();await flush();dialog.querySelector('[name="confirmed"]').checked=true;dialog.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));await flush();assert.equal(posts[1].body.expected_group_version,9);
@@ -41,3 +55,4 @@ const {JSDOM}=require('jsdom'),esbuild=require('esbuild');
  signal.abort();assert.equal(workspace.querySelector('dialog'),null);dom.window.close();
  console.log('PASS: exact credit/ratio pricing, draft routing, active opening drag, explicit confirmation, CAS, real pending/rejected/succeeded receipts, cleanup.');
 })().catch(error=>{console.error(error);process.exitCode=1});
+

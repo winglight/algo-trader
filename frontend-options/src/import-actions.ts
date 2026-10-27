@@ -14,19 +14,19 @@ export function importActions(item:Row,esc:(value:unknown)=>string){
 export function bindImportActions(item:Row,signal:AbortSignal,esc:(value:unknown)=>string,onRefresh:()=>Promise<void>,onError:(error:unknown)=>void){
   if(item.status==='ACCEPTED')return;
   let busy=false,syncing=true;
-  let timer:ReturnType<typeof setTimeout>|undefined,retryDelay=1000;
+  let timer:ReturnType<typeof setTimeout>|undefined,deferredSync:boolean|undefined;
   signal.addEventListener('abort',()=>clearTimeout(timer),{once:true});
   const active=()=>!signal.aborted && !document.querySelector<HTMLElement>('#detail')?.hidden && document.querySelector('#detail')?.getAttribute('data-object')===item.import_id;
   const controls=()=>Array.from(document.querySelectorAll<HTMLButtonElement>('#detail .actions button'));
   const quoteButtons=()=>Array.from(document.querySelectorAll<HTMLButtonElement>('#detail [data-import-retry-quotes]'));
 
   const execute=async(action:()=>Promise<void>)=>{if(busy)return;busy=true;const prior=controls().map(button=>[button,button.disabled] as const);prior.forEach(([button])=>button.disabled=true);
-    try{await action();}catch(error){if(active())onError(error);}finally{busy=false;if(active()){prior.forEach(([button,disabled])=>button.disabled=disabled);}}};
+    try{await action();}catch(error){if(active())onError(error);}finally{busy=false;if(active()){prior.forEach(([button,disabled])=>button.disabled=disabled);if(deferredSync!==undefined){const force=deferredSync;deferredSync=undefined;void sync(force);}}}};
   document.querySelector('#review-context')!.textContent='研究组合与券商无关，可直接创建本地草案。';
   const syncStatus=(message:string)=>{if(active())document.querySelector('#review-sync')!.textContent=message;};
   const sync=async(force=false)=>{
     if(!active())return;
-    if(busy){timer=setTimeout(()=>void sync(force),250);return;}
+    if(busy){deferredSync=force;return;}
     syncing=true;
     quoteButtons().forEach(button=>button.disabled=true);
     const ack=document.querySelector<HTMLInputElement>('#accept-ack');if(ack){ack.checked=false;ack.disabled=true;}
@@ -47,8 +47,10 @@ export function bindImportActions(item:Row,signal:AbortSignal,esc:(value:unknown
       timer=setTimeout(()=>void sync(),Math.max(1,expires-Date.now()+25));
     }catch(error){if(active()){
       if(error instanceof ApiError && error.code==='RESOURCE_VERSION_CONFLICT'){await onRefresh();return;}
-      syncStatus('自动同步暂未完成，将自动重试：'+(error instanceof Error?error.message:'连接暂不可用'));
-      timer=setTimeout(()=>void sync(force),retryDelay);retryDelay=Math.min(30000,retryDelay*2);
+      syncStatus('自动同步暂未完成，请重试：'+(error instanceof Error?error.message:'连接暂不可用'));
+      const retry=document.createElement('button');retry.type='button';retry.textContent='重试复核';
+      retry.addEventListener('click',()=>{retry.remove();void sync(force);},{signal});
+      document.querySelector('#review-sync')!.append(retry);
     }}
   };
   quoteButtons().forEach(button=>button.addEventListener('click',()=>{
@@ -66,3 +68,4 @@ export function bindImportActions(item:Row,signal:AbortSignal,esc:(value:unknown
     if(active()){await onRefresh();if(!active())return;document.querySelector('#import-result')!.innerHTML=rows(receipt.results).map(value=>value.basket_id?`<p><a data-nav href="/options/baskets/${esc(encodeURIComponent(String(value.basket_id)))}">打开交易草案 ${esc(value.basket_id)}</a></p>`:`<p>${esc(value.selection_id)}：${esc(Array.isArray(value.reason_codes)&&value.reason_codes.length?value.reason_codes.map(importReasonText).join('、'):'未能创建草案，请检查最新复核结果。')}</p>`).join('');}
   }));
 }
+

@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict'),path=require('node:path');
-const modules=process.env.ATI_NODE_MODULES||'/app/node_modules';
+const modules=process.env.ATI_NODE_MODULES||path.resolve(__dirname,'../node_modules');
 const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modules,'esbuild'));
 (async()=>{
  const dom=new JSDOM('<section id="detail" data-object="import"></section>',{url:'http://localhost/options/inbox'});
@@ -22,6 +22,11 @@ const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modu
  calls=[];mount({...base,status:'REVIEWED',review:{expires_at:new Date(Date.now()-1).toISOString(),items:[]}});await wait(()=>refreshes===2);assert.equal(calls.length,1,'expired review auto renews');
  calls=[];mount({...base,status:'REVIEWED',context:{...target,account_id:'other'},review:{expires_at:new Date(Date.now()+60000).toISOString(),items:[{status:'REVIEWED'}]}});await wait(()=>document.querySelector('#accept-ack').disabled===false);
  assert.equal(calls.length,0,'broker changes never block a retained definition review');
+ calls=[];global.fetch=async(url,options)=>{calls.push({url,body:options.body});return Response.json({error:{code:'SOURCE_UNAVAILABLE',message:'unavailable'}},{status:503});};
+ mount({...base,status:'RECEIVED'});await wait(()=>!!document.querySelector('#review-sync button'));
+ await new Promise(resolve=>setTimeout(resolve,1200));assert.equal(calls.length,1,'A failed review POST never retries on a timer');
+ document.querySelector('#review-sync button').click();await wait(()=>calls.length===2);assert.equal(calls.length,2,'Retry is explicit');
  calls=[];mount({...base,status:'ACCEPTED'});assert.equal(document.querySelector('#detail').innerHTML,'','accepted packets have no account/review actions');assert.equal(calls.length,0,'accepted evidence stays immutable');
  controller.abort();dom.window.close();console.log('PASS definition review is automatic; pending and accepted reviews never loop; acceptance stays explicit and broker-independent.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
+
