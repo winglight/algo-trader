@@ -167,6 +167,9 @@ class MembershipAccessMiddleware(BaseHTTPMiddleware):
         "/login",
         "/logout",
         "/openapi.json",
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-protected-resource/options-api/v1/mcp",
+        "/.well-known/oauth-authorization-server",
     })
 
     @classmethod
@@ -371,6 +374,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):  # type: ignore[override]
         auth_response = (_normalize_request_path(request.url.path) == "/login"
                          or _starts_with_any(_normalize_request_path(request.url.path), ("/auth",)))
+        if getattr(request.state, 'local_mcp_oauth', None) is not None:
+            # Dedicated MCP middleware has already checked resource, scope,
+            # current identity and native policy. Never fall back to legacy JWT.
+            return await _call_next_allowing_client_disconnect(request, call_next)
         if request.url.path in self._exempt_paths:
             response = await _call_next_allowing_client_disconnect(request, call_next)
             if auth_response:
@@ -473,3 +480,4 @@ class AuthMiddleware(BaseHTTPMiddleware):
             response.headers.setdefault("X-Auth-Path", request.url.path)
             response.headers.setdefault("X-Auth-Server-Time", datetime.now(timezone.utc).isoformat())
         return response
+

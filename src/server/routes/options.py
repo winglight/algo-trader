@@ -66,7 +66,17 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
         {"authorization", "accept", "content-type", "idempotency-key", "last-event-id", "x-request-id"}}
     if "authorization" not in headers and request.cookies.get("access_token"):
         headers["authorization"] = "Bearer " + request.cookies["access_token"]
+    delegated = getattr(request.state, 'local_mcp_oauth', None)
     browser_claims = getattr(request.state, "browser_access_claims", None)
+    if delegated is not None:
+        if path != 'mcp':
+            raise HTTPException(401, 'MCP resource required')
+        remaining = min(60, int(delegated['expires']) - int(time.time()))
+        if remaining <= 0:
+            raise HTTPException(401, 'Token expired')
+        headers['authorization'] = 'Bearer ' + create_access_token(
+            user.username, secret=request.app.state.settings.jwt_secret,
+            expire_minutes=remaining / 60, roles=user.roles)
     if browser_claims:
         # Match the Strategy Spec proxy: the gateway validates the browser
         # session family before exchanging to the trusted service credential.
@@ -81,9 +91,30 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
             path.startswith('imports/') and path.endswith('/cloud-reference') and len(path.split('/')) == 3):
         # Reuse the SPEC Runtime bound-account forwarding contract. Browser
         # supplied private headers are excluded above and replaced here.
-        headers.update(cloud_context_headers_from_request(request))
-        headers['x-ati-cloud-gateway-url']=cloud_gateway_url_from_request(request)
-        binding = get_license_manager(request).load_state()
+        if delegated is not None:
+            # Identity and credentials are from the single revision checked by
+            # OAuth admission. Never re-read a newly rebound owner here.
+            capture = request.state.local_mcp_capture
+            binding = capture['snapshot']
+            context = capture['context']
+            lease = binding.get('runtime_lease') or {}
+            if context.get('enabled') and (
+                    context.get('environment_id') != binding.get('environment_id')
+                    or context.get('runtime_lease_id') != lease.get('cloud_lease_id')):
+                raise HTTPException(403, 'Cloud binding changed')
+            if context.get('enabled'):
+                authorization = (context.get('headers') or {}).get('Authorization')
+                if authorization:
+                    headers['x-ati-cloud-authorization'] = authorization
+                elif context.get('session_token'):
+                    from ati_shared_sdk.common.license_state import default_cloud_session_cookie_name
+                    headers['x-ati-cloud-session-token'] = context['session_token']
+                    headers['x-ati-cloud-session-cookie-name'] = default_cloud_session_cookie_name()
+            headers['x-ati-cloud-gateway-url'] = context['gateway_url']
+        else:
+            headers.update(cloud_context_headers_from_request(request))
+            headers['x-ati-cloud-gateway-url']=cloud_gateway_url_from_request(request)
+            binding = get_license_manager(request).load_state()
         lease = binding.get('runtime_lease') or {}
         for name, value in {'instance-id': binding.get('install_id'),
                 'cloud-user-id': lease.get('user_id'), 'cloud-tenant-id': lease.get('tenant_id')}.items():
@@ -138,3 +169,4 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
         f"license_read;dur={getattr(request.state, 'license_read_ms', 0):.1f}"]
     headers["Server-Timing"] = ", ".join(value for value in timing if value)
     return StreamingResponse(response_body(), status_code=upstream.status_code, headers=headers)
+
