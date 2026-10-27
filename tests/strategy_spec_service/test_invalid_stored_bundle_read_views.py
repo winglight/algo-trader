@@ -166,3 +166,105 @@ def test_runtime_workflow_builds_without_retired_order_and_simulation_specs() ->
 
     assert "orderSpec" not in workflow.runtime_specs.model_dump(by_alias=True)
     assert "simulationSpec" not in workflow.model_dump(by_alias=True)
+
+
+
+@pytest.mark.asyncio
+async def test_structurally_valid_but_nonexecutable_bundle_detail_stays_readable() -> None:
+    repository = _InvalidBundleRepository()
+    repository.payload['normalizedSpec'] = {
+        'metadata': {'workflowId': 'legacy-no-ee', 'name': 'Legacy without EE'},
+    }
+    # This is not a Pydantic-invalid payload: the runtime compiler rejects it.
+    StrategyPackageBundle.model_validate(repository.payload)
+    service = StrategySpecService(repository=repository)  # type: ignore[arg-type]
+    calls = []
+
+    async def performance(**kwargs):
+        calls.append(kwargs)
+        return StrategySpecPerformanceDetailResponse(scope='deployment', deploymentId=15)
+
+    async def runtime_logs(*args, **kwargs):
+        return StrategySpecRuntimeLogGroupsResponse()
+
+    service._build_performance_detail = performance
+    service.get_runtime_log_groups = runtime_logs
+    app = FastAPI()
+    app.state.strategy_spec_service = service
+    app.include_router(router)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+        response = await client.get('/spec/deployments/15/detail', params={
+            'start_time': '2026-10-26T16:00:00.000Z',
+            'end_time': '2026-10-27T11:08:02.636Z',
+            'orders_page': 1, 'orders_page_size': 10, 'runtime_log_limit': 4,
+        })
+        # The dedicated executable-rule endpoint still rejects this spec.
+        executable_response = await client.get('/spec/deployments/15/risk-ee/summary')
+    assert response.status_code == 200
+    data = response.json()
+    assert data['deployment']['deploymentId'] == 15
+    assert data['bundle']['normalizedSpec']['metadata']['name'] == 'Legacy without EE'
+    summary = data['riskEESummary']
+    assert not summary['validation']['ok']
+    assert not summary['supportsHotReload']
+    assert summary['requiresDeploymentUpdate']
+    assert 'requires exitEngineSpec' in summary['validation']['issues'][0]['message']
+    assert executable_response.status_code == 409
+    bundle = await repository.get_version_bundle(48)
+    with pytest.raises(ValueError, match='requires exitEngineSpec'):
+        service._effective_spec_for_deployment(bundle, await repository.get_deployment(15))
+    with pytest.raises(ValueError, match='requires exitEngineSpec'):
+        await service.get_version_risk_ee_editable(48)
+    assert len(calls) == 2
+    assert calls[0]['orders_page_size'] == 10
+    assert calls[0]['start_time'] == '2026-10-26T16:00:00.000Z'
+
+
+@pytest.mark.asyncio
+async def test_detail_does_not_hide_unrelated_performance_failure() -> None:
+    repository = _InvalidBundleRepository()
+    service = StrategySpecService(repository=repository)  # type: ignore[arg-type]
+
+    async def performance(**kwargs):
+        raise RuntimeError('performance storage unavailable')
+
+    async def runtime_logs(*args, **kwargs):
+        return StrategySpecRuntimeLogGroupsResponse()
+
+    service._build_performance_detail = performance
+    service.get_runtime_log_groups = runtime_logs
+    with pytest.raises(RuntimeError, match='performance storage unavailable'):
+        await service.get_deployment_detail(15)
+
+
+@pytest.mark.asyncio
+async def test_valid_executable_bundle_detail_keeps_valid_risk_ee_summary() -> None:
+    from ati_shared_sdk.common.strategy_v3_runtime import compile_strategy_v3_exit
+
+    repository = _InvalidBundleRepository()
+    ee = compile_strategy_v3_exit({
+        'schemaVersion': 'strategy-exit-lifecycle.v3',
+        'rules': [{'ruleId': 'initial', 'semantic': 'hard_stop.fixed_points',
+                   'layer': 'risk', 'enabled': True,
+                   'triggerParams': {'mode': 'fixed_points', 'value': 10}}],
+    }, timeframe='1m')
+    repository.payload['normalizedSpec'] = {
+        'metadata': {'workflowId': 'valid-with-ee', 'name': 'Valid'},
+        'exitEngineSpec': ee.model_dump(by_alias=True, mode='json'),
+    }
+    service = StrategySpecService(repository=repository)  # type: ignore[arg-type]
+
+    async def performance(**kwargs):
+        return StrategySpecPerformanceDetailResponse(scope='deployment', deploymentId=15)
+
+    async def runtime_logs(*args, **kwargs):
+        return StrategySpecRuntimeLogGroupsResponse()
+
+    service._build_performance_detail = performance
+    service.get_runtime_log_groups = runtime_logs
+    detail = await service.get_deployment_detail(15)
+    assert detail.risk_ee_summary.validation.ok
+    assert detail.risk_ee_summary.supports_hot_reload
+    assert not detail.risk_ee_summary.requires_deployment_update
+    assert detail.risk_ee_summary.spec_hash
+    assert detail.bundle.normalized_spec['metadata']['name'] == 'Valid'
