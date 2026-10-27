@@ -1,0 +1,107 @@
+# Local Options MCP OAuth (REQ-171)
+
+HTTP endpoint: `/options-api/v1/mcp`. This is a **Local** resource, not the Studio
+resource or a relay accepting Studio tokens. Existing browser bearer and stdio
+credentials remain supported; no stdio environment or broker tools are exposed.
+Requires the sibling `ati-shared-sdk` source at commit
+`068604340fcf949e204dce70dc4beeed491c4329` or a descendant retaining that API.
+The deployment's existing named build context must include that SDK revision;
+copying only this repository's files onto an older SDK is not a valid rollout.
+
+## Configuration and normal connection
+
+Set `OPTIONS_MCP_PUBLIC_ORIGIN` to the deployment's explicit canonical external
+origin (for example `https://ati-trading.broyustudio.com`). No trailing slash,
+path or query; HTTPS except isolated loopback development. Metadata never trusts
+Host or forwarded headers. The proxy must preserve the canonical Host on the
+authorization page. An absent/invalid origin disables OAuth with a retryable 503;
+it does not create credentials or derive trust from incoming requests.
+
+The existing DATA_DIR browser-session SQLite file stores the OAuth tables, mode
+0600. Keep it on the same persistent local filesystem for all Gateway workers,
+not a network filesystem. No production credentials or configuration were
+created by this change. Code publication is not deployment.
+
+Discovery:
+- `/.well-known/oauth-protected-resource/options-api/v1/mcp` (root fallback also available)
+- `/.well-known/oauth-authorization-server`
+- Browser authorization, registration, token and revocation endpoints are under
+  `/api/auth/mcp/oauth/`; existing nginx `/api` rewrite aliases use the same handlers.
+
+Connect the HTTP endpoint in a client, sign in using the existing **ATI Trading**
+account, then approve the exact displayed capabilities. Signing in alone grants
+nothing. Default scope is only `local-options:connect local-options:read`.
+Additional preparation, execution and account-administration capabilities require
+explicit OAuth consent. There is no added per-order human-confirmation workflow.
+Existing native permissions, EULA, lease/entitlement, ownership, current account
+and Risk protections remain mandatory. Real connection authorization is a user
+action, not something performed by engineering tests.
+
+Browser grant inventory: `GET /api/auth/mcp/grants`; revoke an owned family with
+`POST /api/auth/mcp/grants/{id}/revoke`, exact Origin and `X-ATI-CSRF: 1`.
+These use the current HttpOnly Trading cookie, not bearer credentials or a new
+password database. OAuth consent deliberately does **not** accept the previous
+browser refresh cookie, even inside the browser refresh retry grace window.
+
+## Protocol and lifecycle
+
+Authorization code + PKCE S256 only, exact registered ASCII HTTPS redirect URI
+(loopback HTTP exception), exact client/resource binding, one-use session-bound
+consent nonce (5 minutes), code (2 minutes), opaque access token (15 minutes).
+Refresh rotates atomically, with a 30-day idle and **90-day family absolute**
+deadline. Parent refresh replay revokes the entire family including concurrent
+children. Access expiry alone does not invalidate a valid refresh credential.
+Revocation, changed identity/credentials/entitlements, corrupt/unavailable storage
+fail closed. No positive token-authorization cache exists.
+An observed owner/credential/binding mismatch durably revokes that family, even
+if old configuration is restored later. The existing native binding/credential
+versions are value-derived: a change and reversal that no request observes is
+not an event-level revocation epoch. Explicit grant revocation is durable and is
+the reliable administrative invalidation operation; this implementation does
+not claim otherwise.
+
+The same SQLite transaction checks current browser credential hash/generation
+and creates the code. Credential consumption and rotation serialize across
+processes. Codes, tokens and consent nonces are stored only as hashes. Raw
+credentials, OAuth queries and verifiers must not be logged. Login/consent/error
+pages use HTTP anti-framing CSP, X-Frame-Options, no-store and no-referrer headers.
+The bundled nginx OAuth prefixes disable access logs; the bundled Uvicorn access
+logger suppresses those URLs, and SDK request audits omit OAuth query fields.
+Operators must apply equivalent redaction to any additional edge/proxy logging.
+
+Runtime delegation captures sanitized identity and server-side Cloud forwarding
+context from **one native state revision**. It never switches from validated owner
+A to a separately re-read owner B, nor falls back to an environment session token.
+The Gateway exchanges the validated Local token for the existing short-lived
+internal credential; external tokens are never passed to internal services.
+
+Every one of the 81 current tools has an explicit SDK scope mapping; unknown
+tools, mutation notifications and batches fail closed. Native side effects,
+not HTTP verbs, determine scopes: `save_plan` is execution-level; independent
+drafts/templates/preparation remain preparation-level. `review_plan`,
+`adopt_proposal` and `retire_unsent` additionally require account-admin because
+their native chains can establish Risk/account activation state.
+
+## Supported interoperability and limits
+
+RFC 9728 protected-resource and RFC 8414 authorization-server discovery,
+RFC 9207 issuer response, RFC 8707 resource binding, RFC 7636 S256 and RFC 7009
+revocation are supported. DCR is bounded compatibility (10 registrations/minute
+per direct peer, at most 1000 retained clients, safe abandoned-client reclamation).
+CIMD is not fetched: there is no arbitrary metadata URL/SSRF surface. It is a
+SHOULD in MCP 2026-07-28; deprecated DCR remains MAY, not a mandatory protocol.
+No implicit flow, password OAuth grant, client secret flow or automatic scope
+upgrade is implemented. Token errors use 400 `invalid_grant`; resource failures
+use 401 `invalid_token` or 403 `insufficient_scope`.
+
+Cloudflare 403/1010 is a separate edge policy issue. OAuth code cannot resolve or
+bypass it. Real end-to-end connection still requires authorized deployment,
+reachable discovery and the user's normal consent; no such rollout is implied.
+
+Primary standards checked 2026-10-27:
+- https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization
+- https://www.rfc-editor.org/rfc/rfc9700.html
+- https://www.rfc-editor.org/rfc/rfc9728.html
+
+Tests are isolated HTTP/SQLite fixtures with mocked upstream transport only;
+they never activate accounts, submit PAPER/live orders or create production grants.
