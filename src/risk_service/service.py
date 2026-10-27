@@ -654,8 +654,11 @@ class RiskService:
             raise ValueError("At least one symbol is required to reload Strategy SPEC runtime")
         refreshed: dict[str, bool] = {}
         for symbol in normalized_symbols:
+            previous_targets = self._spec_atr_subscription_targets_for_symbol(symbol)
             refreshed[symbol] = await loader(symbol)
             self._spec_runtime_snapshot_unavailable.discard(symbol)
+            if previous_targets != self._spec_atr_subscription_targets_for_symbol(symbol):
+                self._request_market_data_refresh()
         self.request_session_review()
         return refreshed
 
@@ -4241,6 +4244,29 @@ class RiskService:
             bucket.add(rule.id)
         return targets
 
+    def _spec_atr_subscription_targets_for_symbol(
+        self, symbol: str,
+    ) -> dict[tuple[str, str], set[str]]:
+        """Effective SPEC bar dependencies; no guessed clock or asset fallback."""
+        registry = self._spec_runtime_registry
+        records = registry.records_for_symbol(symbol) if registry is not None else tuple()
+        targets: dict[tuple[str, str], set[str]] = {}
+        for record in records:
+            target_timeframe = self._spec_ee_atr_timeframe(record)
+            if target_timeframe is None:
+                continue
+            spec = self._resolve_atr_subscription_spec(target_timeframe)
+            if spec is None:
+                continue
+            _target, source_timeframe = spec
+            stream = self._normalize_timeframe(source_timeframe)
+            if stream is None:
+                continue
+            targets.setdefault((symbol, stream), set()).add(
+                f"spec-ee:{getattr(record, 'strategy_id', 'unknown')}:atr"
+            )
+        return targets
+
     async def _collect_position_latest_price_subscription_targets(
         self,
     ) -> dict[tuple[str, str | None], set[str]]:
@@ -4275,19 +4301,8 @@ class RiskService:
             if abs(float(quantity)) < epsilon:
                 continue
             targets[(symbol, None)] = {"position"}
-            registry = self._spec_runtime_registry
-            records = registry.records_for_symbol(symbol) if registry is not None else tuple()
-            for record in records:
-                target_timeframe = self._spec_ee_atr_timeframe(record)
-                if target_timeframe is None:
-                    continue
-                spec = self._resolve_atr_subscription_spec(target_timeframe)
-                if spec is None:
-                    continue
-                _target, source_timeframe = spec
-                targets.setdefault((symbol, source_timeframe), set()).add(
-                    f"spec-ee:{getattr(record, 'strategy_id', 'unknown')}:atr"
-                )
+            for key, owners in self._spec_atr_subscription_targets_for_symbol(symbol).items():
+                targets.setdefault(key, set()).update(owners)
         return targets
 
     def _update_subscription_cache(
@@ -5394,8 +5409,14 @@ class RiskService:
             # A load is an authoritative snapshot replacement, not a retry
             # loop.  Only an explicit empty snapshot permits legacy asset EE.
             try:
+                previous_targets = self._spec_atr_subscription_targets_for_symbol(normalized_symbol)
                 await loader(normalized_symbol)
                 self._spec_runtime_snapshot_unavailable.discard(normalized_symbol)
+                if previous_targets != self._spec_atr_subscription_targets_for_symbol(normalized_symbol):
+                    # Position arrival can restore latest_price while the HTTP
+                    # SPEC snapshot is still in flight.  Its later ATR dependency
+                    # is a source change even when the position never changes.
+                    self._request_market_data_refresh()
             except asyncio.CancelledError:
                 raise
             except Exception:
