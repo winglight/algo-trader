@@ -235,6 +235,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     fund_collector: InactiveProfileFundCollector | None = None
     fund_collector_task: asyncio.Task[Any] | None = None
     account_binding_lock = asyncio.Lock()
+    account_observation_task: asyncio.Task[Any] | None = None
 
     def _active_adapter() -> Any:
         if adapter is None:
@@ -398,11 +399,18 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             # A failed reload must leave an unavailable identity.
             app.state.active_account_binding = None
             app.state.active_broker_account_id = ""
+            app.state.registered_account_bindings = {}
             profile_id = str(getattr(app.state, "active_profile_id", "") or "")
             try:
                 profile = await broker_account_profile_service.repository.get_profile(profile_id)
                 if profile is None or profile.adapter_type != _active_adapter().adapter_id:
                     return
+                accounts = await broker_account_profile_service.repository.list_profile_accounts(profile.id)
+                app.state.registered_account_bindings = {
+                    str(item["broker_account_ref"]): str(item["id"])
+                    for item in accounts if item.get("broker_account_ref")
+                    and not item.get("deleted_at") and str(item.get("profile_id")) == profile.id
+                }
                 account_id = str(profile.current_broker_account_id or "")
                 account = (
                     await broker_account_profile_service.repository.account_view(account_id)
@@ -472,6 +480,16 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 )
                 broker_account_id = logical_account_id if matches_binding else ""
                 identity_error = "" if matches_binding else "BROKER_ACCOUNT_IDENTITY_MISMATCH"
+                # A Gateway can normally switch between registered Paper/Live
+                # identities. Attribute observations to their own ledger without
+                # changing the selected execution account or enabling strategies.
+                if (not matches_binding and len(account_ids) == 1
+                        and all(str(item.account or "").strip() for item in normalized)
+                        and profile_id == str(getattr(app.state, "active_profile_id", "") or "")
+                        and adapter_type == active.adapter_id):
+                    observed_id = getattr(app.state, "registered_account_bindings", {}).get(account_ids[0])
+                    if observed_id:
+                        broker_account_id, identity_error = observed_id, ""
             if identity_error:
                 LOGGER.warning(
                     "Broker logical account identity unavailable; retaining raw account data",
@@ -513,12 +531,45 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 )
         return normalized
 
+    async def _reconcile_current_connection() -> None:
+        """Observe the native connection, never switch based on a late callback."""
+        try:
+            active = _active_adapter()
+            profile_id = str(getattr(app.state, "active_profile_id", ""))
+            service = broker_account_profile_service
+            profile = await service.repository.get_profile(profile_id)
+            if profile is None or profile.adapter_type != active.adapter_id:
+                return
+            revision = profile.revision
+            rows = list(await asyncio.wait_for(active.get_account_summary(None), timeout=15.0))
+            if _active_adapter() is not active or str(getattr(app.state, "active_profile_id", "")) != profile_id:
+                return
+            account_id = await service.observe_connected_account(profile_id, rows, expected_revision=revision)
+            if account_id:
+                await _refresh_active_account_binding()
+                await _handle_account_summary(rows)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            LOGGER.warning("Current broker account observation unavailable; retaining independent account history",
+                           extra={"event": "broker.account.observation_unavailable", "broker.error_type": type(exc).__name__})
+
     async def _handle_account_summary(summary: list[Any]) -> None:
+        nonlocal account_observation_task
         accounts = {
             str(item.account or "").strip()
             for item in summary
             if str(item.account or "").strip()
         }
+        binding = getattr(app.state, "active_account_binding", None)
+        if (broker_account_profile_service is not None
+                and hasattr(broker_account_profile_service, "observe_connected_account")
+                and _active_adapter().adapter_id == "ibkr_paper" and len(accounts) == 1
+                and (not binding or accounts != {binding[3]})
+                and (account_observation_task is None or account_observation_task.done())):
+            # A callback only invalidates identity. A fresh native snapshot plus
+            # profile revision CAS determines the new current account.
+            account_observation_task = asyncio.create_task(_reconcile_current_connection(), name="broker-account-observation")
         target = (
             _execution_target_for_asset_class("CRYPTO_PERPETUAL")
             if accounts == {"okx-demo-perpetual"}
@@ -923,6 +974,10 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            if account_observation_task is not None:
+                account_observation_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await account_observation_task
             if account_binding_task is not None:
                 account_binding_task.cancel()
                 with suppress(asyncio.CancelledError):
@@ -1536,9 +1591,21 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     async def positions() -> list[dict[str, Any]]:
         return dataclass_to_payload(await _active_adapter().get_positions())
 
-    async def _guard_execution_context(context: Any, adapter: Any) -> None:
+    async def _guard_execution_context(context: Any, adapter: Any) -> str | None:
         if context is None:
-            return
+            if adapter.adapter_id != "ibkr_paper":
+                return None
+            # Legacy callers may have no logical registration yet. That is not
+            # a new execution gate, but their native order must still be pinned
+            # to this actual connection rather than IB's mutable default account.
+            profile_id = str(getattr(app.state, "active_profile_id", ""))
+            rows = await adapter.get_account_summary(None)
+            actual = {str(item.account or "").strip() for item in rows}
+            if len(actual) != 1 or not next(iter(actual), ""):
+                raise HTTPException(status_code=409, detail="broker_execution_account_unavailable")
+            if _active_adapter() is not adapter or str(getattr(app.state, "active_profile_id", "")) != profile_id:
+                raise HTTPException(status_code=409, detail="Broker profile switched during order preparation")
+            return next(iter(actual))
         if not isinstance(context, Mapping) or not context.get("profileId") or not context.get("accountId"):
             raise HTTPException(status_code=422, detail="Execution context requires profileId and accountId")
         profile_id = str(getattr(app.state, "active_profile_id", ""))
@@ -1550,13 +1617,30 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         profile = await service.repository.get_profile(profile_id)
         if profile is None or str(profile.current_broker_account_id or "") != context["accountId"]:
             raise HTTPException(status_code=409, detail="Broker account changed after order preparation")
+        target_account = None
+        if profile.adapter_type == "ibkr_paper":
+            account = await service.repository.account_view(context["accountId"])
+            target_account = str((account or {}).get("broker_account_ref") or "").strip()
+            rows = await adapter.get_account_summary(None)
+            actual = {str(item.account or "").strip() for item in rows}
+            if not target_account or actual != {target_account}:
+                # Identity mismatch affects execution, never the independent
+                # selected-account reset endpoint. Do not mislabel it as a halt.
+                raise HTTPException(status_code=409, detail="broker_execution_account_mismatch")
         if _active_adapter() is not adapter or str(getattr(app.state, "active_profile_id", "")) != profile_id:
             raise HTTPException(status_code=409, detail="Broker profile switched during order preparation")
+        return target_account
 
     async def _guard_ordinary_request(request: Any, adapter: Any) -> None:
         parameters = dict(request.adapter_parameters)
         parameters.pop("executionRequestTimeoutSeconds", None)
-        await _guard_execution_context(parameters.pop("executionContext", None), adapter)
+        account = await _guard_execution_context(parameters.pop("executionContext", None), adapter)
+        if account:
+            if request.account and request.account != account:
+                raise HTTPException(status_code=409, detail="broker_execution_account_mismatch")
+            # Pin the native order too: a Gateway switch after the check cannot
+            # turn an account-less Paper request into an order on Live.
+            request.account = account
         request.adapter_parameters = parameters
 
     @app.post("/broker/v2/orders")
@@ -1990,3 +2074,4 @@ def _registration_metadata(settings: BrokerRunnerSettings) -> dict[str, Any]:
         config=ServiceConfigMetadata(rest=rest_config, redis=redis_config),
         extra_metadata=extra or None,
     )
+

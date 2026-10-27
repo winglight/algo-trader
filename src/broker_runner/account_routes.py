@@ -60,6 +60,52 @@ class ProfileUpdateRequest(BaseModel):
     secrets: dict[str, Any] | None = None
 
 
+class ObservedAccountRegistration(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_identity_hash: str
+    environment: str
+    confirm_environment: bool
+
+
+async def _observed_accounts(request: Request, profile_id: str) -> list[str]:
+    if profile_id != str(getattr(request.app.state, "active_profile_id", "")):
+        return []
+    adapter = getattr(request.app.state, "adapter", None)
+    if adapter is None:
+        return []
+    rows = await adapter.get_account_summary(None)
+    return [str(item.account or "").strip() for item in rows]
+
+
+@router.get("/profiles/{profile_id}/accounts")
+async def get_profile_accounts(profile_id: str, request: Request):
+    # Offline observation must not hide stored accounts or disable their reset UI.
+    group = await _domain(_service(request).account_group(profile_id, actual_accounts=[]))
+    try:
+        actual_accounts = await _observed_accounts(request, profile_id)
+    except Exception:
+        group["observed"]["status"] = "UNAVAILABLE"
+        return group
+    return await _domain(_service(request).account_group(profile_id, actual_accounts=actual_accounts))
+
+
+@router.post("/profiles/{profile_id}/accounts/register-observed")
+async def register_profile_observed_account(
+    profile_id: str, payload: ObservedAccountRegistration, request: Request,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+):
+    if not payload.confirm_environment:
+        raise HTTPException(status_code=422, detail="Confirm the registered account environment explicitly")
+    result = await _domain(_service(request).register_observed_account(
+        profile_id, actual_accounts=await _observed_accounts(request, profile_id),
+        expected_identity_hash=payload.expected_identity_hash, environment=payload.environment,
+        expected_revision=_revision(if_match), actor=_actor(request)))
+    refresh_binding = getattr(request.app.state, "refresh_active_account_binding", None)
+    if refresh_binding is not None:
+        await refresh_binding()
+    return result
+
+
 class FlexConfigurationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -391,3 +437,4 @@ async def get_operation(operation_id: str, request: Request) -> Mapping[str, Any
     if row is None:
         raise HTTPException(status_code=404, detail="Operation not found")
     return _service(request)._json_safe(row)
+

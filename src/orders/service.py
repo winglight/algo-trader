@@ -9,7 +9,7 @@ from decimal import Decimal, ROUND_HALF_UP
 import re
 from sqlalchemy.exc import IntegrityError
 from collections import OrderedDict
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 import hashlib
 import time
 from datetime import datetime, timedelta, timezone
@@ -23,6 +23,7 @@ from algo_trader_broker_sdk.metadata import (
 )
 
 from ati_shared_sdk.common.runtime_control import invoke_runtime_action
+from ati_shared_sdk.common.account_risk_routing import resolve_account_risk_scope
 from ati_shared_sdk.common.broker_switch import BrokerSwitchGateReader
 from ati_shared_sdk.common.broker import (
     BrokerClientSupervisor,
@@ -242,6 +243,7 @@ class OrderSubmission:
     side: OrderSide
     quantity: float
     order_type: OrderType
+    resolved_execution_context: dict[str, str] | None = field(default=None, init=False)
     limit_price: float | None = None
     stop_price: float | None = None
     tif: str | None = None
@@ -1107,8 +1109,21 @@ class OrderExecutionService:
             )
         return effect in {PositionEffect.CLOSE, PositionEffect.REDUCE}
 
+    async def _resolve_current_execution_account(self) -> str | None:
+        profile_id = str((self._broker_manifest_cache or {}).get("profile_id") or "").strip()
+        if not profile_id:
+            return None
+        try:
+            profile = await self._repository.fetch_one(
+                "SELECT current_broker_account_id FROM broker_adapter_profiles "
+                "WHERE profile_id = ? AND deleted_at IS NULL", (profile_id,),
+            )
+        except Exception as exc:
+            raise OrderExecutionError("broker_execution_target_unavailable") from exc
+        return str((profile or {}).get("current_broker_account_id") or "").strip() or None
+
     async def _enforce_global_risk_gate(
-        self, submission: OrderSubmission | None = None
+        self, submission: OrderSubmission | None = None, *, resolved_account_id: str | None = None
     ) -> None:
         if self._is_reduce_only_submission(submission):
             return
@@ -1128,12 +1143,19 @@ class OrderExecutionService:
             if perpetual_fail_closed:
                 raise OrderExecutionError("risk_global_state_unavailable") from exc
             return
+        account_id = None
         try:
             adapter_id, _environment = await self._active_adapter_identity()
-            scope_raw = await client.get(
-                f"risk:global:adapter_scope:{adapter_id.strip().lower()}"
-            )
-            scope = self._decode_redis_text(scope_raw)
+            account_id = resolved_account_id or await self._resolve_current_execution_account()
+            # Same canonical logical target as execution settings and Risk reset.
+            # Client account/raw_payload fields do not participate in resolution.
+            if account_id:
+                scope = await resolve_account_risk_scope(client, account_id)
+            else:
+                scope_raw = await client.get(
+                    f"risk:global:adapter_scope:{adapter_id.strip().lower()}"
+                )
+                scope = self._decode_redis_text(scope_raw)
             if not scope:
                 raise OrderExecutionError("risk_global_scope_unavailable")
             daily_raw = await client.get(f"risk:global:halt:daily_active:{scope}")
@@ -2204,7 +2226,7 @@ class OrderExecutionService:
             normalized_payload = normalize_order_submission_payload(
                 {
                     item.name: getattr(submission, item.name)
-                    for item in fields(OrderSubmission)
+                    for item in fields(OrderSubmission) if item.init
                 }
             )
         except ValueError as exc:
@@ -2281,7 +2303,14 @@ class OrderExecutionService:
             )
 
         # Global risk gate check from Redis
-        await self._enforce_global_risk_gate(submission)
+        submission.resolved_execution_context = None
+        risk_account_id = await self._resolve_current_execution_account()
+        await self._enforce_global_risk_gate(submission, resolved_account_id=risk_account_id)
+        if risk_account_id:
+            submission.resolved_execution_context = {
+                "profileId": str((self._broker_manifest_cache or {}).get("profile_id") or ""),
+                "accountId": risk_account_id,
+            }
 
         try:
             quantity = float(submission.quantity)
@@ -2910,6 +2939,10 @@ class OrderExecutionService:
         except Exception as exc:
             self._broker_manifest_cache = None
             raise OrderExecutionError(f"Execution settings could not prepare this order: {exc}") from exc
+        if (submission.resolved_execution_context is not None
+                and (str(plan.get("profileId") or "") != submission.resolved_execution_context["profileId"]
+                     or str(plan["snapshot"].get("accountId") or "") != submission.resolved_execution_context["accountId"])):
+            raise OrderExecutionError("broker_execution_target_changed")
         submission.order_type = OrderType(plan["orderType"])
         submission.tif = plan["timeInForce"]
         submission.limit_price = float(plan["limitPrice"]) if plan["limitPrice"] is not None else None
@@ -2934,10 +2967,9 @@ class OrderExecutionService:
             require(sec_type == "STK" and self._guarded_runner_client is not None and self._exposure_admission is not None,
                     "DISPATCH_AUTHORITY_UNAVAILABLE", "Admitted stock orders require the authenticated guarded Runner client.")
         execution_context = self._execution_context(submission)
-        adapter_parameters = {
-            "executionContext": execution_context,
-            "executionRequestTimeoutSeconds": submission.pricing_trace_json["requestTimeoutSeconds"],
-        } if execution_context else {}
+        adapter_parameters = {"executionContext": execution_context} if execution_context else {}
+        if execution_context and isinstance(submission.pricing_trace_json, Mapping) and "requestTimeoutSeconds" in submission.pricing_trace_json:
+            adapter_parameters["executionRequestTimeoutSeconds"] = submission.pricing_trace_json["requestTimeoutSeconds"]
         if sec_type == "FUT":
             contract_id = self._contract_id_from_submission(submission)
             request = FutureOrderRequest(
@@ -3018,6 +3050,8 @@ class OrderExecutionService:
 
     @staticmethod
     def _execution_context(submission: OrderSubmission) -> dict[str, str] | None:
+        if submission.resolved_execution_context is not None:
+            return dict(submission.resolved_execution_context)
         plan = submission.pricing_trace_json
         if submission.pricing_policy != "account_execution_settings" or not isinstance(plan, Mapping):
             return None
@@ -11595,3 +11629,4 @@ class OrderExecutionService:
         if self._settings.redis_channel_prefix:
             return f"{self._settings.redis_channel_prefix}{name}"
         return name
+

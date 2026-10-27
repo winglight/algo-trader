@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import math
+import hashlib
 from time import monotonic
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
@@ -202,34 +203,10 @@ class GlobalRiskCache:
         return scope
 
     async def bind_broker_account(self, broker_account_id: str) -> str | None:
-        normalized = str(broker_account_id or "").strip()
-        if not normalized:
-            return None
-        client = await self._client()
-        raw_scope = await client.get(f"{_KEY_BROKER_ACCOUNT_SCOPE_PREFIX}{normalized}")
-        if isinstance(raw_scope, bytes):
-            raw_scope = raw_scope.decode("utf-8", errors="ignore")
-        scope = str(raw_scope or "").strip()
-        legacy_scope = f"account:{normalized}"
-        if not scope or scope == legacy_scope:
-            # A missing/pre-v2 routing index must not make a current-account
-            # clear operate on an empty legacy key. Use only an active scope
-            # whose stored routing metadata explicitly names this same account.
-            # Readiness flags are not prerequisites, and no state is migrated.
-            active = await client.get(_KEY_ACTIVE_SCOPE)
-            if isinstance(active, bytes):
-                active = active.decode("utf-8", errors="ignore")
-            active = str(active or "").strip()
-            try:
-                metadata = json.loads(await client.get(f"{_KEY_SCOPE_IDENTITY_PREFIX}{active}") or "{}") if active else {}
-            except (TypeError, ValueError):
-                metadata = {}
-            if (isinstance(metadata, Mapping)
-                    and (metadata.get("routing_broker_account_id") or metadata.get("broker_account_id")) == normalized):
-                scope = active
-            else:
-                scope = legacy_scope
-        self._scope = scope
+        from ati_shared_sdk.common.account_risk_routing import resolve_account_risk_scope
+        scope = await resolve_account_risk_scope(await self._client(), broker_account_id)
+        if scope is not None:
+            self._scope = scope
         return scope
 
     async def bind_adapter(self, adapter_id: str) -> str | None:
@@ -752,6 +729,72 @@ class GlobalRiskCache:
         base_key = await self._key(_KEY_HALT_NOTIFY)
         await client.delete(f"{base_key}:daily", f"{base_key}:global")
 
+    async def clear_bound_halt(self) -> None:
+        """One Redis deletion on the already pinned target, never adapter-wide.
+
+        Keeping notification markers in the same command avoids deleting a new
+        event's marker between several awaited reset calls.
+        """
+        client = await self._client()
+        notify_key = await self._key(_KEY_HALT_NOTIFY)
+        await client.delete(
+            await self._key(_KEY_HALT_UNTIL), await self._key(_KEY_HALT_DAILY),
+            await self._key(_KEY_HALT_SNAPSHOT),
+            f"{notify_key}:daily", f"{notify_key}:global",
+        )
+
+    async def _halt_reset_keys(self) -> list[str]:
+        notify = await self._key(_KEY_HALT_NOTIFY)
+        return [await self._key(_KEY_HALT_UNTIL), await self._key(_KEY_HALT_DAILY),
+                await self._key(_KEY_HALT_SNAPSHOT), f"{notify}:daily", f"{notify}:global"]
+
+    @staticmethod
+    def _halt_state_hash(values: Sequence[Any]) -> str:
+        # Fingerprint raw state, including corrupt/non-UTF8 legacy values. Never
+        # interpret or repair business state merely to display diagnostics.
+        normalized = [None if value is None else
+                      (value if isinstance(value, bytes) else str(value).encode("utf-8")).hex()
+                      for value in values]
+        return hashlib.sha256(json.dumps(normalized, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
+
+    async def halt_state_hash(self) -> str:
+        client = await self._client()
+        return self._halt_state_hash([await client.get(key) for key in await self._halt_reset_keys()])
+
+    async def clear_bound_halt_once(self, request_id: str, *, expected_state_hash: str | None = None) -> bool:
+        """Atomically record this reset and clear only the confirmed state.
+
+        Duplicate delivery reads the receipt instead of clearing a newer halt.
+        WATCH covers both the receipt and all trigger-state keys; no process-local
+        lock can substitute for this transaction across Risk replicas.
+        """
+        from redis.exceptions import WatchError
+        client = await self._client()
+        keys = await self._halt_reset_keys()
+        scope = str(self._scope or "")
+        receipt_key = "risk:global:reset_receipt:" + hashlib.sha256(request_id.encode()).hexdigest()
+        for _ in range(3):
+            async with client.pipeline(transaction=True) as pipe:
+                try:
+                    await pipe.watch(receipt_key, *keys)
+                    receipt = await pipe.get(receipt_key)
+                    if receipt:
+                        if json.loads(receipt).get("scope") != scope:
+                            raise ValueError("Reset request belongs to a different account target")
+                        return True
+                    before = self._halt_state_hash([await pipe.get(key) for key in keys])
+                    if expected_state_hash is not None and before != expected_state_hash:
+                        raise ValueError("Account risk event changed; refresh and confirm the new event")
+                    pipe.multi()
+                    pipe.delete(*keys)
+                    pipe.set(receipt_key, json.dumps({"scope": scope, "stateHashBefore": before,
+                             "resetAt": datetime.now(timezone.utc).isoformat()}), ex=30 * 86400)
+                    await pipe.execute()
+                    return False
+                except WatchError:
+                    continue
+        raise ValueError("Account risk state changed concurrently; refresh before retrying")
+
     async def clear_adapter_account_state(self, adapter_id: str) -> bool:
         """Clear a previously bound account scope for the target adapter."""
         normalized_adapter = str(adapter_id or "").strip().lower()
@@ -1099,6 +1142,7 @@ class GlobalRiskRuntime:
             effective_reason_summary = snapshot_reason_summary
         return {
             "settings_status": "CONFIGURED" if settings else "ACCOUNT_RISK_SETTINGS_REQUIRED",
+            "haltStateHash": await self._cache.halt_state_hash(),
             "evaluation_status": "EVALUATED" if settings else "NOT_EVALUATED",
             "settings_problem": getattr(self._cache, "settings_problem", None),
             "adapter_id": adapter_id or (await self._cache.scope_identity() or {}).get("adapter_id"),
@@ -1957,4 +2001,5 @@ class GlobalRiskRuntime:
                 await self._event_sink([event])
         except Exception:
             pass
+
 
