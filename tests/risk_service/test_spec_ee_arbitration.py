@@ -1256,7 +1256,7 @@ async def test_spec_profit_giveback_exit_notes_include_threshold_and_percent(mon
     monkeypatch.setattr(service, "refresh_positions_from_account", refreshed_positions)
 
     await service.evaluate_position(
-        PositionRiskContext(
+        PositionRiskContext(position_opened_at=datetime(2026, 10, 26, tzinfo=timezone.utc), 
             symbol="MNQ",
             account="DU123",
             quantity=1.0,
@@ -1266,7 +1266,7 @@ async def test_spec_profit_giveback_exit_notes_include_threshold_and_percent(mon
         )
     )
     await service.evaluate_position(
-        PositionRiskContext(
+        PositionRiskContext(position_opened_at=datetime(2026, 10, 26, tzinfo=timezone.utc), 
             symbol="MNQ",
             account="DU123",
             quantity=1.0,
@@ -2566,7 +2566,7 @@ def test_spec_protective_order_carries_shadow_runtime_exit_trigger() -> None:
     record = _registry().records_for_symbol("MNQ")[0]
     submission = service._build_spec_stop_submission(
         record=record,
-        context=PositionRiskContext(
+        context=PositionRiskContext(position_opened_at=datetime(2026, 10, 26, tzinfo=timezone.utc), 
             symbol="MNQ",
             account="DU123",
             quantity=1.0,
@@ -2606,7 +2606,7 @@ async def test_protective_submission_timeout_keeps_identity_and_does_not_duplica
     service = RiskService(RiskServiceSettings(), orders_client=orders, state_store=store,
                           spec_ee_state_store=SpecEEStateStore())
     record = _registry().records_for_symbol("MNQ")[0]
-    context = PositionRiskContext(symbol="MNQ", account="DU123", quantity=1,
+    context = PositionRiskContext(position_opened_at=datetime(2026, 10, 26, tzinfo=timezone.utc), symbol="MNQ", account="DU123", quantity=1,
                                   avg_cost=100, market_price=100)
     decision = {"action": {"type": "PLACE_STOP" if kind == "stop" else "PLACE_TAKE_PROFIT",
                            "targetPrice": 95 if kind == "stop" else 105},
@@ -2642,7 +2642,7 @@ async def test_full_broker_stop_fill_and_concurrent_partial_exit_never_reverse(m
         return (await store.get_position("MNQ"),)
     monkeypatch.setattr(service, "refresh_positions_from_account", refreshed_positions)
     def context(quantity, price):
-        return PositionRiskContext(symbol="MNQ", account="DU123", quantity=quantity,
+        return PositionRiskContext(position_opened_at=datetime(2026, 10, 26, tzinfo=timezone.utc), symbol="MNQ", account="DU123", quantity=quantity,
                                    avg_cost=100, market_price=price, atr_value=1)
     await service.evaluate_position(context(side * 100, 100))
     assert len(orders.submissions) == 1
@@ -2669,7 +2669,7 @@ async def test_protective_ack_respects_rejection_and_admitted_quantity(kind, sta
     service = RiskService(RiskServiceSettings(), orders_client=orders, state_store=store,
                           spec_ee_state_store=SpecEEStateStore())
     record = _registry().records_for_symbol("MNQ")[0]
-    context = PositionRiskContext(symbol="MNQ", account="DU123", quantity=100,
+    context = PositionRiskContext(position_opened_at=datetime(2026, 10, 26, tzinfo=timezone.utc), symbol="MNQ", account="DU123", quantity=100,
                                   avg_cost=100, market_price=100)
     decision = {"action": {"type": "PLACE_STOP" if kind == "stop" else "PLACE_TAKE_PROFIT",
                            "targetPrice": 95 if kind == "stop" else 105},
@@ -2683,3 +2683,4 @@ async def test_protective_ack_respects_rejection_and_admitted_quantity(kind, sta
         assert len(orders.submissions) == 2
     else:
         assert next(iter(states.values())).quantity == 20
+
