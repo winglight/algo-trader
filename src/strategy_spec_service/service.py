@@ -11787,6 +11787,77 @@ class StrategySpecService:
             if (symbol := str(value or "").strip().upper())
         ))
 
+    @staticmethod
+    def _risk_snapshot_may_target_symbol(
+        bundle: StrategyPackageBundle, deployment: Mapping[str, Any], symbol: str,
+    ) -> bool:
+        """Exclude only provably unrelated deployments before compiling their EE.
+
+        This is a conservative superset, not an alternative runtime resolver.
+        Unknown/malformed targets retain the existing fail-closed compilation;
+        the effective SPEC is still the final authority for included records.
+        """
+        candidates: set[str] = set()
+
+        def collect(raw: Any) -> bool:
+            if raw is None:
+                return True
+            values = [raw] if isinstance(raw, str) else raw
+            if not isinstance(values, (list, tuple)):
+                return False
+            for value in values:
+                if not isinstance(value, str) or not value.strip():
+                    return False
+                normalized = value.strip().upper()
+                if any(char in normalized for char in "*?[]{}"):
+                    return False
+                candidates.add(normalized)
+            return True
+
+        def target(raw: Any) -> bool:
+            if raw is None:
+                return True
+            # Unknown target selectors must not be treated as a disjoint set.
+            return (isinstance(raw, Mapping) and not set(raw) - {"symbols"}
+                    and collect(raw.get("symbols")))
+
+        spec = bundle.normalized_spec
+        universe = bundle.manifest.universe_spec
+        override = deployment.get("runtime_override")
+        if override is not None and not isinstance(override, Mapping):
+            return True
+        overlay = (override or {}).get("riskEeOverlay")
+        if overlay is not None and not isinstance(overlay, Mapping):
+            return True
+        if not collect(deployment.get("symbol_override") or None):
+            return True
+        if not isinstance(universe, Mapping) or not collect(universe.get("symbols")):
+            return True
+        # Include every subscription: even a non-bars source can provide the
+        # fallback deployment symbol, and source order must not select a clock.
+        if any(not collect(item.symbol) for item in spec.data_subscription_spec.subscriptions):
+            return True
+        payloads = [
+            (spec.risk_management_spec.model_dump(by_alias=True), "risk"),
+            (spec.exit_engine_spec.model_dump(by_alias=True) if spec.exit_engine_spec else None, "ee"),
+            ((overlay or {}).get("riskManagementSpec"), "risk"),
+            ((overlay or {}).get("exitEngineSpec"), "ee"),
+        ]
+        for payload, kind in payloads:
+            if payload is None:
+                continue
+            if not isinstance(payload, Mapping):
+                return True
+            if kind == "ee":
+                payload = payload.get("strategyEESpec")
+                if payload is None:
+                    continue
+                if not isinstance(payload, Mapping):
+                    return True
+            if not target(payload.get("target")):
+                return True
+        return not candidates or symbol in candidates
+
     async def active_risk_runtime_records_for_symbol(self, symbol: str) -> list[dict[str, Any]]:
         """Build the authoritative active Risk/EE runtime snapshot for ``symbol``.
 
@@ -11812,6 +11883,8 @@ class StrategySpecService:
                 if version_id is None:
                     continue
                 bundle = await self._get_version_bundle_or_raise(version_id)
+                if not self._risk_snapshot_may_target_symbol(bundle, projected, normalized_symbol):
+                    continue
                 effective_spec = self._effective_spec_for_deployment(bundle, projected)
             except Exception:
                 LOGGER.exception(
