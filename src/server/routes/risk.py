@@ -86,6 +86,8 @@ async def _require_broker_account(
                     if isinstance(item.get("broker_account"), Mapping)
                     else ""
                 ),
+                *(str(account.get("id") or "") for account in (item.get("accounts") or [])
+                  if isinstance(account, Mapping)),
             }
         ),
         None,
@@ -922,12 +924,18 @@ async def get_global_status(
 async def clear_global_halt(
     request: Request,
     broker_account_id: str,
+    expected_scope_hash: str | None = None,
+    reset_request_id: str | None = None,
+    expected_halt_state_hash: str | None = None,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> GlobalRiskHaltClearResponse:
     client = _get_risk_client(request)
     try:
         return await client.clear_global_halt(
-            await _require_broker_account(request, broker_account_id)
+            await _require_broker_account(request, broker_account_id),
+            **({"expected_scope_hash": expected_scope_hash} if expected_scope_hash is not None else {}),
+            **({"reset_request_id": reset_request_id} if reset_request_id is not None else {}),
+            **({"expected_halt_state_hash": expected_halt_state_hash} if expected_halt_state_hash is not None else {}),
         )
     except RiskServiceUnavailable as exc:
         raise HTTPException(
@@ -1011,3 +1019,4 @@ async def get_risk_metrics(
 
 
 compat_router.include_router(router)
+

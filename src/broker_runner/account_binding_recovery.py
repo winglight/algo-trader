@@ -29,7 +29,10 @@ async def recover_account_binding(
         # repaired by reading account data.
         return
     delay = initial_delay
-    while not binding_available():
+    # Even a valid persisted binding may belong to the previous Gateway login.
+    # Read the newly connected native identity once; persistence is not proof of
+    # the current connection after the user's external switching script runs.
+    while True:
         try:
             adapter = active_adapter()
             profile_id = active_profile()
@@ -47,12 +50,13 @@ async def recover_account_binding(
                     "BROKER_PROFILE_REVISION_CONFLICT", "Active adapter changed during account recovery.",
                     status_code=412,
                 )
-            account_id = await service.ensure_account_binding(
+            observe = getattr(service, "observe_connected_account", service.ensure_account_binding)
+            account_id = await observe(
                 profile_id, rows, expected_revision=expected_revision,
             )
             if account_id:
                 await recovered(rows)
-            if binding_available():
+            if account_id and binding_available():
                 return
         except asyncio.CancelledError:
             raise
@@ -64,3 +68,4 @@ async def recover_account_binding(
             )
         await sleep(delay)
         delay = min(delay * 2, max_delay)
+

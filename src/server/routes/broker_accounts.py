@@ -196,6 +196,27 @@ async def get_broker_account(profile_id: str, request: Request, response: Respon
     return payload
 
 
+@router.get("/broker-accounts/{profile_id}/accounts")
+async def get_profile_accounts(profile_id: str, request: Request):
+    _, payload, _ = await _proxy(
+        request, "GET", f"/broker/admin/profiles/{quote(profile_id, safe='')}/accounts")
+    return payload
+
+
+@router.post("/broker-accounts/{profile_id}/accounts/register-observed")
+async def register_profile_observed_account(
+    profile_id: str, payload: dict[str, Any], request: Request,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    _require_admin(user)
+    _, result, _ = await _proxy(
+        request, "POST", f"/broker/admin/profiles/{quote(profile_id, safe='')}/accounts/register-observed",
+        body=payload, headers={"If-Match": str(if_match or "")})
+    await _publish_profile_operation(request, action="register-account", profile_id=profile_id, result=result)
+    return result
+
+
 @router.patch("/broker-accounts/{profile_id}")
 async def update_broker_account(
     profile_id: str,
@@ -328,3 +349,4 @@ async def get_broker_profile_operation(operation_id: str, request: Request):
         request, "GET", f"/broker/admin/operations/{quote(operation_id, safe='')}"
     )
     return payload
+

@@ -80,6 +80,8 @@ CREATE TABLE IF NOT EXISTS broker_accounts (
     broker_account_ref VARCHAR(191) NULL,
     broker_account_ref_hash CHAR(64) NULL,
     broker_account_masked VARCHAR(64) NULL,
+    environment VARCHAR(16) NOT NULL DEFAULT 'UNKNOWN',
+    environment_source VARCHAR(32) NOT NULL DEFAULT 'UNKNOWN',
     display_name VARCHAR(191) NULL,
     base_currency VARCHAR(16) NULL,
     status VARCHAR(32) NOT NULL,
@@ -3229,3 +3231,4 @@ CREATE TABLE IF NOT EXISTS option_local_notification_read (
     PRIMARY KEY (subject,sequence)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 -- ATI_OPTIONS_V9_NOTIFICATION_READ_END
+

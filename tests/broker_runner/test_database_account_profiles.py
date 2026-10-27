@@ -154,6 +154,9 @@ class _Repository:
     async def account_view(self, account_id):
         return None
 
+    async def list_profile_accounts(self, profile_uuid):
+        return []
+
 
 class _ProbeFactory:
     def __init__(self, result):
@@ -636,3 +639,4 @@ async def test_legacy_validating_profile_can_be_loaded_without_verification():
     row["config_json"] = row["config"]
     loaded = BrokerAccountRepository._profile(row)
     assert loaded.lifecycle_status is ProfileLifecycle.READY and loaded.configured
+
