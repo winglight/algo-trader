@@ -206,7 +206,7 @@ def rpc(client, token, name="local_options_context", **extra):
 def test_discovery_and_trusted_canonical_origin(client, app):
     r = client.post(MCP_PATH, json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
     assert r.status_code == 401 and ORIGIN + PRM_PATH in r.headers["www-authenticate"]
-    assert "account-admin" not in r.headers["www-authenticate"]
+    assert all(scope in r.headers["www-authenticate"] for scope in SCOPES)
     for path in (PRM_PATH, "/.well-known/oauth-protected-resource"):
         r = client.get(
             path, headers={"Host": "attacker.invalid", "X-Forwarded-Host": "attacker.invalid"}
@@ -710,8 +710,8 @@ def test_empty_optional_authorization_values_are_omitted(client):
         OAUTH_PATH + "/authorize", params=authorization_params(cid, scope="", state="")
     )
     assert response.status_code == 200
-    assert "local-options:connect" in response.text and "local-options:read" in response.text
-    assert "local-options:trade" not in response.text
+    assert all(scope in response.text for scope in SCOPES)
+    assert "not granted until you authorize" in response.text
 
 
 @pytest.mark.parametrize(
@@ -860,3 +860,450 @@ def test_reported_chatgpt_ui_locales_authorization_request(client, app):
     assert saved["resource"] == ORIGIN + MCP_PATH
     assert saved["redirect_uri"] == callback
     assert not state["codes"] and not state["tokens"] and not app.state.seen
+
+
+def token_exchange_fixture(client, grant_type):
+    cid, values = grant(client)
+    if grant_type == "refresh_token":
+        first = client.post(OAUTH_PATH + "/token", data=values)
+        assert first.status_code == 200
+        values = dict(
+            grant_type="refresh_token",
+            client_id=cid,
+            resource=ORIGIN + MCP_PATH,
+            refresh_token=first.json()["refresh_token"],
+        )
+    return values
+
+
+@pytest.mark.parametrize("grant_type", ["authorization_code", "refresh_token"])
+def test_token_unknown_extensions_ignored_without_changing_binding(
+    client, app, monkeypatch, grant_type
+):
+    values = token_exchange_fixture(client, grant_type)
+    native_exchange = app.state.local_mcp_store.exchange
+    captured = []
+
+    def exchange(values, *args):
+        captured.append(dict(values))
+        return native_exchange(values, *args)
+
+    monkeypatch.setattr(app.state.local_mcp_store, "exchange", exchange)
+    extra = dict(
+        issuer="fixture-ignored-marker",
+        audience="fixture-ignored-marker",
+        scopes="fixture-ignored-marker",
+        ui_locales="zh-CN",
+        request_uri="https://never-fetch.invalid/fixture-ignored-marker",
+    )
+    response = client.post(OAUTH_PATH + "/token", data={**values, **extra})
+    assert response.status_code == 200, response.text
+    assert response.json()["scope"] == " ".join(DEFAULT_SCOPES)
+    assert captured == [values]
+    state = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+    assert "fixture-ignored-marker" not in json.dumps(state)
+    for issued in state["tokens"]:
+        assert issued["issuer"] == ORIGIN and issued["resource"] == ORIGIN + MCP_PATH
+        assert issued["scopes"] == list(DEFAULT_SCOPES)
+    assert not app.state.seen
+
+
+@pytest.mark.parametrize("grant_type", ["authorization_code", "refresh_token"])
+@pytest.mark.parametrize(
+    "field,value,error",
+    [
+        ("client_secret", "fixture-no-public-secret", "invalid_request"),
+        ("client_assertion", "fixture-no-assertion-auth", "invalid_request"),
+        ("client_assertion_type", "fixture-no-assertion-auth", "invalid_request"),
+        ("resource", "https://wrong.example.test/mcp", "invalid_target"),
+        ("resource", "", "invalid_target"),
+    ],
+)
+def test_token_recognized_fields_not_discarded_or_scope_expanded(
+    client, app, grant_type, field, value, error
+):
+    values = token_exchange_fixture(client, grant_type)
+    before = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+    response = client.post(
+        OAUTH_PATH + "/token", data={**values, field: value, "audience": "ignored"}
+    )
+    assert response.status_code == 400
+    assert response.json()["error"] == error
+    after = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+    assert after == before
+    assert client.post(OAUTH_PATH + "/token", data=values).status_code == 200
+    assert not app.state.seen
+
+
+@pytest.mark.parametrize("grant_type", ["authorization_code", "refresh_token"])
+def test_token_empty_optional_scope_omitted_without_scope_change(client, grant_type):
+    values = token_exchange_fixture(client, grant_type)
+    response = client.post(OAUTH_PATH + "/token", data={**values, "scope": "", "ui_locales": ""})
+    assert response.status_code == 200
+    assert response.json()["scope"] == " ".join(DEFAULT_SCOPES)
+
+
+@pytest.mark.parametrize("grant_type", ["authorization_code", "refresh_token"])
+@pytest.mark.parametrize("field", ["client_id", "resource", "scope", "audience"])
+def test_token_duplicate_core_or_unknown_rejected_before_exchange(client, app, grant_type, field):
+    from urllib.parse import urlencode
+
+    values = token_exchange_fixture(client, grant_type)
+    pairs = list(values.items())
+    if field not in values:
+        pairs.append((field, "first"))
+    pairs.append((field, ""))
+    before = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+    response = client.post(
+        OAUTH_PATH + "/token",
+        content=urlencode(pairs),
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    assert response.status_code == 400 and response.json()["error"] == "invalid_request"
+    assert app.state.local_mcp_store.transaction(lambda state, db: state, write=False) == before
+
+
+def test_registration_ignores_unrecognized_metadata_without_fetch_or_privilege(client, app):
+    response = client.post(
+        OAUTH_PATH + "/register",
+        json={
+            "client_name": "fixture",
+            "redirect_uris": [REDIRECT],
+            "logo_uri": "https://never-fetch.invalid/fixture-ignored-metadata",
+            "jwks_uri": "http://169.254.169.254/fixture-ignored-metadata",
+            "client_id": "fixture-ignored-metadata",
+            "issuer": "fixture-ignored-metadata",
+            "software_statement": "fixture-ignored-metadata",
+            "vendor_extension": {"administrator": True, "scope": "local-options:trade"},
+        },
+    )
+    assert response.status_code == 201, response.text
+    metadata = response.json()
+    assert metadata["client_id"].startswith("local_mcp_client_")
+    assert metadata["token_endpoint_auth_method"] == "none"
+    state = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+    assert "fixture-ignored-metadata" not in json.dumps(state)
+    assert "vendor_extension" not in metadata and "jwks_uri" not in metadata
+    assert (
+        not state["consents"] and not state["codes"] and not state["tokens"] and not app.state.seen
+    )
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("redirect_uris", ["https://user:password@evil.test/callback"]),
+        ("redirect_uris", ["https://client.test/callback#fragment"]),
+        ("token_endpoint_auth_method", "client_secret_post"),
+        ("grant_types", ["client_credentials"]),
+        ("response_types", ["token"]),
+    ],
+)
+def test_registration_ignored_extensions_do_not_override_known_metadata(client, field, value):
+    response = client.post(
+        OAUTH_PATH + "/register",
+        json={
+            "redirect_uris": [REDIRECT],
+            "vendor_extension": "ignored",
+            field: value,
+        },
+    )
+    assert response.status_code == 400 and response.json()["error"] == "invalid_client_metadata"
+
+
+@pytest.mark.parametrize(
+    "field", ["redirect_uris", "token_endpoint_auth_method", "vendor_extension"]
+)
+def test_registration_duplicate_json_metadata_rejected(client, field):
+    value = [REDIRECT] if field == "redirect_uris" else "none"
+    content = '{"redirect_uris":' + json.dumps([REDIRECT])
+    if field != "redirect_uris":
+        content += "," + json.dumps(field) + ":" + json.dumps(value)
+    content += "," + json.dumps(field) + ":" + json.dumps(value) + "}"
+    response = client.post(
+        OAUTH_PATH + "/register", content=content, headers={"Content-Type": "application/json"}
+    )
+    assert response.status_code == 400 and response.json()["error"] == "invalid_client_metadata"
+
+
+@pytest.mark.parametrize("kind", ["access_token", "refresh_token"])
+def test_revocation_unknown_hint_ignored_but_client_binding_unchanged(client, kind):
+    cid, tokens = access(client)
+    assert (
+        client.post(
+            OAUTH_PATH + "/revoke",
+            data={
+                "token": tokens[kind],
+                "client_id": "unrelated-fixture-client",
+                "token_type_hint": "unknown-hint",
+            },
+        ).status_code
+        == 200
+    )
+    headers = {"Authorization": "Bearer " + tokens["access_token"]}
+    assert (
+        client.post(
+            MCP_PATH, json={"jsonrpc": "2.0", "id": 1, "method": "initialize"}, headers=headers
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            OAUTH_PATH + "/revoke",
+            data={
+                "token": tokens[kind],
+                "client_id": cid,
+                "token_type_hint": "unknown-hint",
+            },
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            MCP_PATH, json={"jsonrpc": "2.0", "id": 1, "method": "initialize"}, headers=headers
+        ).status_code
+        == 401
+    )
+
+
+@pytest.mark.parametrize(
+    "field,bad",
+    [("code_verifier", "invalid"), ("redirect_uri", "https://foreign.example.test/callback")],
+)
+def test_code_core_binding_stays_enforced_with_ignored_token_extensions(client, field, bad):
+    values = token_exchange_fixture(client, "authorization_code")
+    response = client.post(OAUTH_PATH + "/token", data={**values, field: bad, "issuer": "ignored"})
+    assert response.status_code == 400 and response.json()["error"] == "invalid_grant"
+    # The existing atomic failed-redemption consumption semantics are unchanged.
+    assert client.post(OAUTH_PATH + "/token", data=values).status_code == 400
+
+
+def test_refresh_client_binding_stays_enforced_with_ignored_extensions(client, app):
+    values = token_exchange_fixture(client, "refresh_token")
+    foreign_client = registered(client)
+    before = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+    response = client.post(
+        OAUTH_PATH + "/token", data={**values, "client_id": foreign_client, "audience": "ignored"}
+    )
+    assert response.status_code == 400 and response.json()["error"] == "invalid_grant"
+    assert app.state.local_mcp_store.transaction(lambda state, db: state, write=False) == before
+    assert client.post(OAUTH_PATH + "/token", data=values).status_code == 200
+
+
+@pytest.mark.parametrize("grant_type", ["authorization_code", "refresh_token"])
+def test_ignored_token_extension_is_still_bounded(client, app, grant_type):
+    values = token_exchange_fixture(client, grant_type)
+    before = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+    response = client.post(OAUTH_PATH + "/token", data={**values, "audience": "x" * 4097})
+    assert response.status_code == 400
+    assert app.state.local_mcp_store.transaction(lambda state, db: state, write=False) == before
+
+
+def test_ignored_registration_metadata_still_bounded_and_malformed_json_rejected(client):
+    for raw in (
+        json.dumps({"redirect_uris": [REDIRECT], "vendor_extension": "x" * 17000}),
+        '{"redirect_uris":'
+        + json.dumps([REDIRECT])
+        + ',"vendor_extension":'
+        + "[" * 2000
+        + "0",  # Deliberately unterminated JSON, not merely an unknown nested value.
+        '["not-a-registration-object"]',
+    ):
+        response = client.post(
+            OAUTH_PATH + "/register", content=raw, headers={"Content-Type": "application/json"}
+        )
+        assert response.status_code == 400
+        assert response.json()["error"] == "invalid_client_metadata"
+
+
+def test_initial_connection_requests_full_scopes_but_only_consent_grants(client, app):
+    discovery = client.post(MCP_PATH, json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+    requested = re.search(r'scope="([^"]+)"', discovery.headers["www-authenticate"]).group(1)
+    assert set(requested.split()) == set(SCOPES)
+    assert set(client.get(PRM_PATH).json()["scopes_supported"]) == set(SCOPES)
+    cid = registered(client)
+    before = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+    assert not before["codes"] and not before["tokens"]
+    login(client)
+    response = client.get(
+        OAUTH_PATH + "/authorize", params=authorization_params(cid, scope=requested)
+    )
+    assert response.status_code == 200
+    assert "submit, change or cancel orders and activate account policy" in response.text
+    assert all(scope in response.text for scope in SCOPES)
+    nonce = re.search('name="csrf" value="([^"]+)"', response.text).group(1)
+    before_consent = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+    assert not before_consent["codes"] and not before_consent["tokens"]
+    accepted = client.post(
+        OAUTH_PATH + "/authorize",
+        data={"csrf": nonce, "decision": "approve"},
+        headers={"Origin": ORIGIN},
+        follow_redirects=False,
+    )
+    assert accepted.status_code == 303
+    code = parse_qs(urlsplit(accepted.headers["location"]).query)["code"][0]
+    exchanged = client.post(
+        OAUTH_PATH + "/token",
+        data=dict(
+            grant_type="authorization_code",
+            client_id=cid,
+            resource=ORIGIN + MCP_PATH,
+            code=code,
+            redirect_uri=REDIRECT,
+            code_verifier=VERIFIER,
+        ),
+    )
+    assert exchanged.status_code == 200
+    assert set(exchanged.json()["scope"].split()) == set(SCOPES)
+    assert not app.state.seen
+
+
+def test_explicit_readonly_client_and_old_refresh_do_not_gain_initial_scopes(client, app):
+    # Explicit read-only consent stands independently of broader discovery defaults.
+    cid, tokens = access(client, DEFAULT_SCOPES)
+    assert tokens["scope"] == " ".join(DEFAULT_SCOPES)
+    family = app.state.local_mcp_store.transaction(
+        lambda state, db: state["tokens"][0]["familyId"], write=False
+    )
+    assert set(client.get(PRM_PATH).json()["scopes_supported"]) == set(SCOPES)
+    renewed = client.post(
+        OAUTH_PATH + "/token",
+        data=dict(
+            grant_type="refresh_token",
+            client_id=cid,
+            resource=ORIGIN + MCP_PATH,
+            refresh_token=tokens["refresh_token"],
+            ui_locales="zh-CN",
+        ),
+    )
+    assert renewed.status_code == 200
+    assert renewed.json()["scope"] == " ".join(DEFAULT_SCOPES)
+    rows = app.state.local_mcp_store.transaction(lambda state, db: state["tokens"], write=False)
+    assert all(
+        item["familyId"] == family and item["scopes"] == list(DEFAULT_SCOPES) for item in rows
+    )
+    for name in ("local_options_save_plan", "local_options_activate_account"):
+        assert rpc(client, renewed.json()["access_token"], name=name).status_code == 403
+    assert not app.state.seen
+
+
+def test_omitted_authorization_scope_requests_full_but_pending_read_consent_stays_read(client, app):
+    cid = registered(client)
+    login(client)
+    pending_read = consent(client, cid, DEFAULT_SCOPES)
+    params = authorization_params(cid)
+    params.pop("scope")
+    response = client.get(OAUTH_PATH + "/authorize", params=params)
+    assert response.status_code == 200 and all(scope in response.text for scope in SCOPES)
+    accepted = client.post(
+        OAUTH_PATH + "/authorize",
+        data={"csrf": pending_read, "decision": "approve"},
+        headers={"Origin": ORIGIN},
+        follow_redirects=False,
+    )
+    assert accepted.status_code == 303
+    state = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+    assert state["codes"][-1]["scopes"] == list(DEFAULT_SCOPES)
+    assert not state["tokens"] and not app.state.seen
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "local-options:connect local-options:read",
+        "local-options:trade",
+        "not-a-recognized-code-grant-parameter",
+    ],
+)
+def test_code_grant_scope_extension_cannot_change_confirmed_scopes(client, app, scope):
+    values = token_exchange_fixture(client, "authorization_code")
+    response = client.post(OAUTH_PATH + "/token", data={**values, "scope": scope})
+    assert response.status_code == 200
+    assert response.json()["scope"] == " ".join(DEFAULT_SCOPES)
+    state = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+    assert state["tokens"][-1]["scopes"] == list(DEFAULT_SCOPES)
+    assert not app.state.seen
+
+
+@pytest.mark.parametrize("original_scopes", [DEFAULT_SCOPES, SCOPES])
+def test_refresh_accepts_same_scope_set_reordered_and_preserves_grant(client, app, original_scopes):
+    cid, tokens = access(client, original_scopes)
+    response = client.post(
+        OAUTH_PATH + "/token",
+        data=dict(
+            grant_type="refresh_token",
+            client_id=cid,
+            resource=ORIGIN + MCP_PATH,
+            refresh_token=tokens["refresh_token"],
+            scope=" ".join(reversed(original_scopes)),
+            audience="ignored-extension",
+        ),
+    )
+    assert response.status_code == 200
+    assert response.json()["scope"] == " ".join(original_scopes)
+    state = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+    assert all(row["scopes"] == list(original_scopes) for row in state["tokens"])
+    assert state["tokens"][0]["refreshStatus"] == "used"
+    assert state["tokens"][1]["refreshStatus"] == "active"
+    assert not app.state.seen
+
+
+@pytest.mark.parametrize(
+    "original_scopes,requested",
+    [
+        (DEFAULT_SCOPES, " ".join(SCOPES)),
+        (DEFAULT_SCOPES, "local-options:connect"),
+        (DEFAULT_SCOPES, "local-options:connect unknown"),
+        (SCOPES, " ".join(DEFAULT_SCOPES)),
+    ],
+)
+def test_refresh_rejects_changed_scope_without_consumption_or_wider_access(
+    client, app, original_scopes, requested
+):
+    cid, tokens = access(client, original_scopes)
+    values = dict(
+        grant_type="refresh_token",
+        client_id=cid,
+        resource=ORIGIN + MCP_PATH,
+        refresh_token=tokens["refresh_token"],
+    )
+    before = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+    response = client.post(OAUTH_PATH + "/token", data={**values, "scope": requested})
+    assert response.status_code == 400 and response.json()["error"] == "invalid_scope"
+    assert app.state.local_mcp_store.transaction(lambda state, db: state, write=False) == before
+    good = client.post(OAUTH_PATH + "/token", data={**values, "scope": " ".join(original_scopes)})
+    assert good.status_code == 200 and good.json()["scope"] == " ".join(original_scopes)
+    assert not app.state.seen
+
+
+def test_replayed_refresh_still_revokes_family_even_with_changed_scope(client):
+    cid, tokens = access(client)
+    values = dict(
+        grant_type="refresh_token",
+        client_id=cid,
+        resource=ORIGIN + MCP_PATH,
+        refresh_token=tokens["refresh_token"],
+    )
+    child = client.post(OAUTH_PATH + "/token", data=values).json()
+    replay = client.post(OAUTH_PATH + "/token", data={**values, "scope": " ".join(SCOPES)})
+    assert replay.status_code == 400 and replay.json()["error"] == "invalid_grant"
+    assert rpc(client, child["access_token"]).status_code == 401
+
+
+def test_same_scope_refresh_is_atomic_and_replay_revokes_child(client):
+    cid, tokens = access(client)
+    values = dict(
+        grant_type="refresh_token",
+        client_id=cid,
+        resource=ORIGIN + MCP_PATH,
+        refresh_token=tokens["refresh_token"],
+        scope=" ".join(reversed(DEFAULT_SCOPES)),
+    )
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(
+            pool.map(lambda _: client.post(OAUTH_PATH + "/token", data=values), range(2))
+        )
+    assert sorted(response.status_code for response in responses) == [200, 400]
+    child = next(response.json() for response in responses if response.status_code == 200)
+    assert child["scope"] == " ".join(DEFAULT_SCOPES)
+    assert rpc(client, child["access_token"]).status_code == 401

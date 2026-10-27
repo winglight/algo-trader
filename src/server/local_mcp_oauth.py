@@ -25,11 +25,14 @@ from .browser_sessions import (
     get_session_store,
 )
 from .license import get_license_manager, load_request_license_snapshot, require_runtime_entitlement
-from .local_mcp_store import LocalMCPStore, hashed
+from .local_mcp_store import LocalMCPStore, RefreshScopeInvalid, hashed
 
 MCP_PATH = "/options-api/v1/mcp"
 OAUTH_PATH = "/api/auth/mcp/oauth"
 PRM_PATH = "/.well-known/oauth-protected-resource/options-api/v1/mcp"
+# Product opt-in request policy only; DEFAULT_SCOPES remains the native minimum.
+# Discovery never grants capabilities or upgrades existing consented records.
+INITIAL_REQUEST_SCOPES = SCOPES
 SECURITY_HEADERS = {
     "Cache-Control": "no-store",
     "Pragma": "no-cache",
@@ -86,7 +89,7 @@ def fail(code, *, status=400, description=None):
     return JSONResponse(body, status_code=status, headers=SECURITY_HEADERS)
 
 
-def challenge(request, scopes=DEFAULT_SCOPES, *, status=401, code="invalid_token"):
+def challenge(request, scopes=INITIAL_REQUEST_SCOPES, *, status=401, code="invalid_token"):
     issuer = origin(request)
     headers = {
         **SECURITY_HEADERS,
@@ -112,6 +115,16 @@ def unique_form(raw):
             raise ValueError("invalid_request")
         values[key] = value
     return values
+
+
+def unique_json_object(pairs):
+    """Reject ambiguous registration JSON before ignoring unsupported metadata."""
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError("invalid_client_metadata")
+        value[key] = item
+    return value
 
 
 async def form(request):
@@ -245,7 +258,7 @@ async def protected_resource(request: Request):
         dict(
             resource=issuer + MCP_PATH,
             authorization_servers=[issuer],
-            scopes_supported=list(DEFAULT_SCOPES),
+            scopes_supported=list(INITIAL_REQUEST_SCOPES),
             bearer_methods_supported=["header"],
         ),
         headers=SECURITY_HEADERS,
@@ -280,18 +293,25 @@ async def register(request: Request):
         raw = await request.body()
         if len(raw) > 16384:
             raise ValueError()
-        data = json.loads(raw)
-        if (
-            not isinstance(data, dict)
-            or set(data)
-            - {
+        data = json.loads(raw, object_pairs_hook=unique_json_object)
+        if not isinstance(data, dict):
+            raise ValueError()
+        # RFC 7591 section 2: unsupported metadata is discarded, never fetched,
+        # rendered or persisted. Known redirect/auth/grant metadata stays strict.
+        data = {
+            key: value
+            for key, value in data.items()
+            if key
+            in {
                 "client_name",
                 "redirect_uris",
                 "grant_types",
                 "response_types",
                 "token_endpoint_auth_method",
             }
-            or not isinstance(data.get("client_name", ""), str)
+        }
+        if (
+            not isinstance(data.get("client_name", ""), str)
             or len(data.get("client_name", "")) > 191
         ):
             raise ValueError()
@@ -330,7 +350,7 @@ async def register(request: Request):
         )
         result.pop("status", None)
         return JSONResponse(result, status_code=201, headers=SECURITY_HEADERS)
-    except (ValueError, TypeError, UnicodeError):
+    except (ValueError, TypeError, UnicodeError, RecursionError):
         return fail("invalid_client_metadata")
 
 
@@ -375,7 +395,7 @@ async def authorize(request: Request):
             "invalid_request",
             description="Client registration or redirect_uri is invalid.",
         )
-    scopes = list(dict.fromkeys(values.get("scope", " ".join(DEFAULT_SCOPES)).split()))
+    scopes = list(dict.fromkeys(values.get("scope", " ".join(INITIAL_REQUEST_SCOPES)).split()))
     if not scopes or set(scopes) - set(SCOPES) or "local-options:connect" not in scopes:
         return fail(
             "invalid_request",
@@ -445,6 +465,13 @@ document.getElementById('login').addEventListener('submit',async e=>{e.preventDe
         + html.escape(issuer + MCP_PATH)
         + "</code></p><p>Only these explicitly requested scopes are granted. Existing native permissions, account identity and risk protections remain in force. This adds no per-order confirmation workflow.</p>"
     )
+    if set(scopes) & {"local-options:trade", "local-options:account-admin"}:
+        body += (
+            "<p><strong>Trading and account-policy permissions requested.</strong> "
+            "These capabilities can submit, change or cancel orders and activate account policy "
+            "within existing native permissions. They are not granted until you authorize this "
+            "displayed request. An existing read-only connection is not upgraded automatically.</p>"
+        )
     body += "<p>Client callback: <code>" + html.escape(values["redirect_uri"]) + "</code></p>"
     body += (
         '<form method="post" action="'
@@ -491,10 +518,22 @@ async def decide(request: Request):
 async def token(request: Request):
     issuer = origin(request)
     try:
-        values = await form(request)
-        if (
-            set(values)
-            - {
+        parsed = await form(request)
+        # Alternative client authentication is recognized but unsupported,
+        # not a harmless unknown parameter. Code-grant scope is fixed by the
+        # stored consent; refresh scope is validated atomically by the store.
+        if any(
+            parsed.get(key)
+            for key in ("client_secret", "client_assertion", "client_assertion_type")
+        ):
+            return fail("invalid_request")
+        # RFC 6749 section 3.2: bounds/duplicates are checked by form() first.
+        values = {
+            key: value
+            for key, value in parsed.items()
+            if value != ""
+            and key
+            in {
                 "grant_type",
                 "client_id",
                 "resource",
@@ -503,9 +542,10 @@ async def token(request: Request):
                 "code_verifier",
                 "refresh_token",
             }
-            or not values.get("client_id")
-            or values.get("resource") != issuer + MCP_PATH
-        ):
+        }
+        if parsed.get("grant_type") == "refresh_token" and parsed.get("scope"):
+            values["scope"] = parsed["scope"]
+        if not values.get("client_id") or values.get("resource") != issuer + MCP_PATH:
             return fail("invalid_target")
         if values.get("grant_type") not in {"authorization_code", "refresh_token"}:
             return fail("unsupported_grant_type")
@@ -517,6 +557,8 @@ async def token(request: Request):
         if result is None:
             return fail("invalid_grant")
         return JSONResponse(result, headers=SECURITY_HEADERS)
+    except RefreshScopeInvalid:
+        return fail("invalid_scope")
     except (ValueError, UnicodeError):
         return fail("invalid_request")
 
