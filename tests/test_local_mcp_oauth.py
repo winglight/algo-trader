@@ -826,3 +826,37 @@ def test_authorization_decoded_duplicate_still_rejected(client):
         response.json()["error_description"]
         == "Authorization parameters are malformed, repeated or too large."
     )
+
+
+def test_reported_chatgpt_ui_locales_authorization_request(client, app):
+    """Public callback/protocol shape only; all identifiers/PKCE are local fixtures."""
+    callback = "https://chatgpt.com/connector_platform_oauth_redirect"
+    cid = registered(client, redirect=callback)
+    values = dict(
+        response_type="code",
+        client_id=cid,
+        redirect_uri=callback,
+        scope="local-options:connect local-options:read",
+        code_challenge=pkce_s256(VERIFIER),
+        code_challenge_method="S256",
+        resource=ORIGIN + MCP_PATH,
+        state="oauth_s_isolated_fixture",
+        ui_locales="zh-CN",
+    )
+    response = client.get(OAUTH_PATH + "/authorize", params=values)
+    assert response.status_code == 200
+    assert "Sign in to ATI Trading" in response.text
+    login(client)
+    response = client.get(OAUTH_PATH + "/authorize", params=values)
+    assert response.status_code == 200
+    assert "Authorize Local Options MCP" in response.text
+    assert callback in response.text
+    assert "local-options:trade" not in response.text
+    state = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+    assert len(state["consents"]) == 1
+    saved = state["consents"][0]["values"]
+    assert "ui_locales" not in saved
+    assert saved["scopes"] == list(DEFAULT_SCOPES)
+    assert saved["resource"] == ORIGIN + MCP_PATH
+    assert saved["redirect_uri"] == callback
+    assert not state["codes"] and not state["tokens"] and not app.state.seen
