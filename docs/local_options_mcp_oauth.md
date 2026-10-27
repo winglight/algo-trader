@@ -145,10 +145,16 @@ failure and must not be bypassed as an OAuth workaround.
 Token requests also discard unrecognized extensions after form bounds and
 uniqueness checks (RFC6749 section3.2), for both authorization-code and refresh
 exchanges. Unknown issuer/audience aliases cannot replace the required explicit
-canonical resource. Nonempty `scope` remains rejected: this implementation does
-not change/narrow/expand scope at the token endpoint; request a new explicit
-consent for different capabilities. Empty optional scope is omitted. Unsupported
-client-secret/assertion authentication fields are recognized and rejected, not
+canonical resource. Authorization-code exchange ignores a `scope` extension;
+the code's confirmed scopes remain fixed. Refresh accepts omitted scope or the
+same scope set (order-independent), compared atomically inside the existing
+store transaction. Scope expansion is rejected without consuming the valid parent.
+Strict-subset refresh downscoping is currently unsupported and returns
+`invalid_scope` rather than ignoring the request and issuing a wider access token;
+this record model shares access/refresh scopes, so a future downscope feature must
+separate access-token scopes from the refresh token's original grant scopes.
+Empty optional scope is omitted. Unsupported client-secret/assertion authentication
+fields are recognized and rejected, not
 silently treated as public-client authentication. PKCE, callback, client binding,
 refresh rotation/replay and all native protections remain unchanged.
 

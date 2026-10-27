@@ -25,7 +25,7 @@ from .browser_sessions import (
     get_session_store,
 )
 from .license import get_license_manager, load_request_license_snapshot, require_runtime_entitlement
-from .local_mcp_store import LocalMCPStore, hashed
+from .local_mcp_store import LocalMCPStore, RefreshScopeInvalid, hashed
 
 MCP_PATH = "/options-api/v1/mcp"
 OAUTH_PATH = "/api/auth/mcp/oauth"
@@ -519,11 +519,9 @@ async def token(request: Request):
     issuer = origin(request)
     try:
         parsed = await form(request)
-        # Scope changes and alternative client authentication are recognized,
-        # unsupported capabilities, not harmless unknown extension parameters.
-        # Keep rejecting them; no token request may broaden the consented grant.
-        if parsed.get("scope"):
-            return fail("invalid_scope")
+        # Alternative client authentication is recognized but unsupported,
+        # not a harmless unknown parameter. Code-grant scope is fixed by the
+        # stored consent; refresh scope is validated atomically by the store.
         if any(
             parsed.get(key)
             for key in ("client_secret", "client_assertion", "client_assertion_type")
@@ -545,6 +543,8 @@ async def token(request: Request):
                 "refresh_token",
             }
         }
+        if parsed.get("grant_type") == "refresh_token" and parsed.get("scope"):
+            values["scope"] = parsed["scope"]
         if not values.get("client_id") or values.get("resource") != issuer + MCP_PATH:
             return fail("invalid_target")
         if values.get("grant_type") not in {"authorization_code", "refresh_token"}:
@@ -557,6 +557,8 @@ async def token(request: Request):
         if result is None:
             return fail("invalid_grant")
         return JSONResponse(result, headers=SECURITY_HEADERS)
+    except RefreshScopeInvalid:
+        return fail("invalid_scope")
     except (ValueError, UnicodeError):
         return fail("invalid_request")
 
