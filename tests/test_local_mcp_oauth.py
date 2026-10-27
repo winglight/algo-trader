@@ -639,3 +639,190 @@ def test_native_read_failure_is_retryable_without_revoking_grant(client, app, mo
     assert not app.state.seen
     monkeypatch.setattr(type(manager), "delegated_authorization_context", original)
     assert rpc(client, tokens["access_token"]).status_code == 200
+
+
+def authorization_params(cid, **overrides):
+    values = dict(
+        client_id=cid,
+        redirect_uri=REDIRECT,
+        response_type="code",
+        scope=" ".join(DEFAULT_SCOPES),
+        resource=ORIGIN + MCP_PATH,
+        code_challenge=pkce_s256(VERIFIER),
+        code_challenge_method="S256",
+        state="fixture-private-state",
+    )
+    values.update(overrides)
+    return values
+
+
+@pytest.mark.parametrize(
+    "extension",
+    [
+        "prompt",
+        "access_type",
+        "audience",
+        "response_mode",
+        "client_metadata",
+        "issuer",
+        "scopes",
+        "request_uri",
+    ],
+)
+def test_authorization_ignores_unknown_extensions_before_consent(client, app, extension):
+    cid = registered(client)
+    login(client)
+    values = authorization_params(cid, **{extension: "fixture-ignored-extension"})
+    response = client.get(OAUTH_PATH + "/authorize", params=values)
+    assert response.status_code == 200, response.text
+    assert "fixture-ignored-extension" not in response.text
+    raw = app.state.local_mcp_store.transaction(lambda state, db: json.dumps(state), write=False)
+    assert "fixture-ignored-extension" not in raw
+    assert not app.state.local_mcp_store.grants("fixture-admin")
+    assert not app.state.seen
+
+
+@pytest.mark.parametrize("signed_in", [False, True])
+@pytest.mark.parametrize(
+    "extra_headers",
+    [{}, {"Origin": "https://external-client.test", "Sec-Fetch-Site": "cross-site"}],
+)
+def test_authorization_get_supports_external_navigation_without_post_csrf(
+    client, extra_headers, signed_in
+):
+    cid = registered(client)
+    if signed_in:
+        login(client)
+    response = client.get(
+        OAUTH_PATH + "/authorize", params=authorization_params(cid), headers=extra_headers
+    )
+    assert response.status_code == 200
+    assert (
+        "Authorize Local Options MCP" if signed_in else "Sign in to ATI Trading"
+    ) in response.text
+    assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
+
+
+def test_empty_optional_authorization_values_are_omitted(client):
+    cid = registered(client)
+    login(client)
+    response = client.get(
+        OAUTH_PATH + "/authorize", params=authorization_params(cid, scope="", state="")
+    )
+    assert response.status_code == 200
+    assert "local-options:connect" in response.text and "local-options:read" in response.text
+    assert "local-options:trade" not in response.text
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "client_id",
+        "redirect_uri",
+        "resource",
+        "response_type",
+        "code_challenge",
+        "code_challenge_method",
+        "scope",
+        "state",
+        "prompt",
+    ],
+)
+def test_authorization_still_rejects_duplicate_even_blank_or_unknown(client, field):
+    cid = registered(client)
+    values = list(authorization_params(cid).items())
+    if field == "prompt":
+        values.append((field, "first"))
+    values.append((field, ""))
+    response = client.get(OAUTH_PATH + "/authorize", params=values)
+    assert response.status_code == 400
+    assert response.json()["error"] == "invalid_request"
+
+
+@pytest.mark.parametrize(
+    "overrides,description",
+    [
+        (
+            {"client_id": "unknown-private-client"},
+            "Client registration or redirect_uri is invalid.",
+        ),
+        (
+            {"redirect_uri": "https://unregistered.example.test/callback"},
+            "Client registration or redirect_uri is invalid.",
+        ),
+        (
+            {"resource": "https://wrong.example.test/mcp"},
+            "resource must match the canonical MCP resource.",
+        ),
+        ({"resource": ""}, "resource must match the canonical MCP resource."),
+        (
+            {"scope": "local-options:trade"},
+            "Requested scope is unsupported or missing local-options:connect.",
+        ),
+        (
+            {"scope": "local-options:connect unknown"},
+            "Requested scope is unsupported or missing local-options:connect.",
+        ),
+        ({"response_type": "token"}, "Only response_type=code is supported."),
+        ({"code_challenge_method": "plain"}, "A valid PKCE S256 code_challenge is required."),
+        (
+            {"code_challenge": "bad-private-challenge"},
+            "A valid PKCE S256 code_challenge is required.",
+        ),
+    ],
+)
+def test_authorization_safe_diagnostics_preserve_core_validation(
+    client, app, overrides, description
+):
+    cid = registered(client)
+    values = authorization_params(cid, **overrides, prompt="consent")
+    response = client.get(OAUTH_PATH + "/authorize", params=values)
+    assert response.status_code == 400
+    assert response.json() == {"error": "invalid_request", "error_description": description}
+    assert "fixture-private-state" not in response.text
+    assert "unknown-private-client" not in response.text
+    assert "bad-private-challenge" not in response.text
+    assert "no-store" in response.headers["cache-control"]
+    assert not app.state.local_mcp_store.grants("fixture-admin")
+    assert not app.state.seen
+
+
+def test_authorization_diagnostics_distinguish_proxy_host_without_trusting_forwarded(client):
+    cid = registered(client)
+    response = client.get(
+        OAUTH_PATH + "/authorize",
+        params=authorization_params(cid),
+        headers={"Host": "internal-proxy", "X-Forwarded-Host": "trading.example.test"},
+    )
+    assert response.status_code == 403
+    assert response.json() == {
+        "error": "invalid_request",
+        "error_description": "Authorization request Host must match the configured issuer.",
+    }
+
+
+@pytest.mark.parametrize("extension", ["x" * 4097, "x" * 17000])
+def test_authorization_ignored_extension_size_limits_remain(client, extension):
+    cid = registered(client)
+    response = client.get(
+        OAUTH_PATH + "/authorize", params=authorization_params(cid, prompt=extension)
+    )
+    assert response.status_code == 400
+    assert (
+        response.json()["error_description"]
+        == "Authorization parameters are malformed, repeated or too large."
+    )
+    assert extension not in response.text
+
+
+def test_authorization_decoded_duplicate_still_rejected(client):
+    from urllib.parse import urlencode
+
+    cid = registered(client)
+    query = urlencode(authorization_params(cid)) + "&%73cope="
+    response = client.get(OAUTH_PATH + "/authorize?" + query)
+    assert response.status_code == 400
+    assert (
+        response.json()["error_description"]
+        == "Authorization parameters are malformed, repeated or too large."
+    )
