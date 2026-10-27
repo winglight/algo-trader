@@ -106,3 +106,19 @@ async def test_shutdown_cancels_a_slow_initial_read_without_registering_partial_
         await task
     assert cancelled.is_set()
     service.ensure_account_binding.assert_not_awaited()
+
+
+
+@pytest.mark.asyncio
+async def test_existing_persisted_binding_is_rechecked_after_external_script_restart():
+    rows=[AccountSummaryItem('CURRENT','NetLiquidation','100','USD')]
+    adapter=SimpleNamespace(adapter_id='ibkr_paper',get_account_summary=AsyncMock(return_value=rows))
+    profile=SimpleNamespace(adapter_type='ibkr_paper',revision=7)
+    service=SimpleNamespace(repository=SimpleNamespace(get_profile=AsyncMock(return_value=profile)),
+                            ensure_account_binding=AsyncMock(),observe_connected_account=AsyncMock(return_value='current-logical'))
+    recovered=AsyncMock()
+    await recover_account_binding(service,startup=asyncio.create_task(asyncio.sleep(0)),
+        active_adapter=lambda:adapter,active_profile=lambda:'ib',binding_available=lambda:True,recovered=recovered)
+    service.observe_connected_account.assert_awaited_once_with('ib',rows,expected_revision=7)
+    service.ensure_account_binding.assert_not_awaited()
+    recovered.assert_awaited_once_with(rows)

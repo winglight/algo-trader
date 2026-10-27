@@ -4,9 +4,11 @@ from dataclasses import asdict
 import json
 from datetime import datetime, timezone
 from typing import Any
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import ValidationError
+from ati_shared_sdk.common.account_risk_scope import parse_account_risk_halt
 from src.risk_service.account_settings_schema import AccountRiskSettingsPayload
 
 from src.risk_service.global_state import (
@@ -130,6 +132,8 @@ async def clear_global_halt(
     adapter_id: str | None = None,
     acknowledge_legacy_identity_unverified: bool = False,
     expected_scope_hash: str | None = None,
+    reset_request_id: str | None = None,
+    expected_halt_state_hash: str | None = None,
 ) -> dict[str, Any]:
     cache = _get_cache(request)
     bound = (
@@ -140,6 +144,8 @@ async def clear_global_halt(
     if bound is None:
         return {"broker_account_id": broker_account_id, "adapter_id": adapter_id, "cleared": False}
     identity = await cache.identity_diagnostics()
+    if expected_scope_hash and expected_scope_hash != identity["scopeHash"]:
+        raise HTTPException(status_code=409, detail="Account risk target changed; refresh diagnostics")
     if acknowledge_legacy_identity_unverified:
         if not expected_scope_hash or expected_scope_hash != identity["scopeHash"]:
             raise HTTPException(status_code=409, detail="Account risk target changed; refresh diagnostics")
@@ -153,15 +159,33 @@ async def clear_global_halt(
                 "cleared": False, "legacyCleared": True,
                 "riskIdentity": await cache.identity_diagnostics(),
                 "currentAccountRiskStillApplies": True}
-    await cache.set_halt_until(None)
-    await cache.set_daily_halt(False)
-    await cache.clear_halt_snapshot()
-    # A later genuine trigger must publish a new notification, even if it has
-    # the same daily/window token as the halt the operator just released.
-    await cache.clear_halt_notifications()
+    replayed = False
+    if reset_request_id is not None or expected_halt_state_hash is not None:
+        try:
+            reset_request_id = str(UUID(reset_request_id)) if reset_request_id is not None else str(uuid4())
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="reset_request_id must be a UUID") from exc
+        try:
+            replayed = await cache.clear_bound_halt_once(reset_request_id, expected_state_hash=expected_halt_state_hash)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+    else:
+        await cache.clear_bound_halt()
+    reset_scope_hash = identity["scopeHash"]
+    current_bound = (await cache.bind_broker_account(broker_account_id) if broker_account_id
+                     else await cache.bind_adapter(str(adapter_id or "")))
+    target_changed = current_bound != bound
+    current_halt = parse_account_risk_halt(
+        "1" if await cache.is_stored_daily_halt() else "0", await cache.get_halt_until()
+    )
+    still_applies = current_halt.blocked(datetime.now(timezone.utc))
     identity = await cache.identity_diagnostics()
     return {"broker_account_id": broker_account_id, "adapter_id": adapter_id,
-            "cleared": True, "riskIdentity": identity}
+            "cleared": not still_applies and not target_changed, "riskIdentity": identity,
+            "currentAccountRiskStillApplies": still_applies,
+            "resetScopeHash": reset_scope_hash, "targetChanged": target_changed,
+            "resetRequestId": reset_request_id, "replayed": replayed,
+            "haltStateHash": await cache.halt_state_hash()}
 
 
 @router.post(
@@ -223,6 +247,7 @@ async def get_global_halt_diagnostics(
     loss_streak_days = await cache.get_loss_streak_days()
     return {
         "settings_status": "CONFIGURED" if settings else "ACCOUNT_RISK_SETTINGS_REQUIRED",
+        "haltStateHash": await cache.halt_state_hash(),
         "evaluation_status": "EVALUATED" if settings else "NOT_EVALUATED",
         "settings_problem": getattr(cache, "settings_problem", None),
         "broker_account_id": broker_account_id,
@@ -251,3 +276,4 @@ async def get_global_halt_diagnostics(
             "loss_streak_days": loss_streak_days >= settings.consecutive_loss_days_threshold if settings else None,
         },
     }
+
