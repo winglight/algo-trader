@@ -912,8 +912,6 @@ def test_token_unknown_extensions_ignored_without_changing_binding(
 @pytest.mark.parametrize(
     "field,value,error",
     [
-        ("scope", "local-options:trade", "invalid_scope"),
-        ("scope", "local-options:connect local-options:read", "invalid_scope"),
         ("client_secret", "fixture-no-public-secret", "invalid_request"),
         ("client_assertion", "fixture-no-assertion-auth", "invalid_request"),
         ("client_assertion_type", "fixture-no-assertion-auth", "invalid_request"),
@@ -1207,3 +1205,105 @@ def test_omitted_authorization_scope_requests_full_but_pending_read_consent_stay
     state = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
     assert state["codes"][-1]["scopes"] == list(DEFAULT_SCOPES)
     assert not state["tokens"] and not app.state.seen
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "local-options:connect local-options:read",
+        "local-options:trade",
+        "not-a-recognized-code-grant-parameter",
+    ],
+)
+def test_code_grant_scope_extension_cannot_change_confirmed_scopes(client, app, scope):
+    values = token_exchange_fixture(client, "authorization_code")
+    response = client.post(OAUTH_PATH + "/token", data={**values, "scope": scope})
+    assert response.status_code == 200
+    assert response.json()["scope"] == " ".join(DEFAULT_SCOPES)
+    state = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+    assert state["tokens"][-1]["scopes"] == list(DEFAULT_SCOPES)
+    assert not app.state.seen
+
+
+@pytest.mark.parametrize("original_scopes", [DEFAULT_SCOPES, SCOPES])
+def test_refresh_accepts_same_scope_set_reordered_and_preserves_grant(client, app, original_scopes):
+    cid, tokens = access(client, original_scopes)
+    response = client.post(
+        OAUTH_PATH + "/token",
+        data=dict(
+            grant_type="refresh_token",
+            client_id=cid,
+            resource=ORIGIN + MCP_PATH,
+            refresh_token=tokens["refresh_token"],
+            scope=" ".join(reversed(original_scopes)),
+            audience="ignored-extension",
+        ),
+    )
+    assert response.status_code == 200
+    assert response.json()["scope"] == " ".join(original_scopes)
+    state = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+    assert all(row["scopes"] == list(original_scopes) for row in state["tokens"])
+    assert state["tokens"][0]["refreshStatus"] == "used"
+    assert state["tokens"][1]["refreshStatus"] == "active"
+    assert not app.state.seen
+
+
+@pytest.mark.parametrize(
+    "original_scopes,requested",
+    [
+        (DEFAULT_SCOPES, " ".join(SCOPES)),
+        (DEFAULT_SCOPES, "local-options:connect"),
+        (DEFAULT_SCOPES, "local-options:connect unknown"),
+        (SCOPES, " ".join(DEFAULT_SCOPES)),
+    ],
+)
+def test_refresh_rejects_changed_scope_without_consumption_or_wider_access(
+    client, app, original_scopes, requested
+):
+    cid, tokens = access(client, original_scopes)
+    values = dict(
+        grant_type="refresh_token",
+        client_id=cid,
+        resource=ORIGIN + MCP_PATH,
+        refresh_token=tokens["refresh_token"],
+    )
+    before = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+    response = client.post(OAUTH_PATH + "/token", data={**values, "scope": requested})
+    assert response.status_code == 400 and response.json()["error"] == "invalid_scope"
+    assert app.state.local_mcp_store.transaction(lambda state, db: state, write=False) == before
+    good = client.post(OAUTH_PATH + "/token", data={**values, "scope": " ".join(original_scopes)})
+    assert good.status_code == 200 and good.json()["scope"] == " ".join(original_scopes)
+    assert not app.state.seen
+
+
+def test_replayed_refresh_still_revokes_family_even_with_changed_scope(client):
+    cid, tokens = access(client)
+    values = dict(
+        grant_type="refresh_token",
+        client_id=cid,
+        resource=ORIGIN + MCP_PATH,
+        refresh_token=tokens["refresh_token"],
+    )
+    child = client.post(OAUTH_PATH + "/token", data=values).json()
+    replay = client.post(OAUTH_PATH + "/token", data={**values, "scope": " ".join(SCOPES)})
+    assert replay.status_code == 400 and replay.json()["error"] == "invalid_grant"
+    assert rpc(client, child["access_token"]).status_code == 401
+
+
+def test_same_scope_refresh_is_atomic_and_replay_revokes_child(client):
+    cid, tokens = access(client)
+    values = dict(
+        grant_type="refresh_token",
+        client_id=cid,
+        resource=ORIGIN + MCP_PATH,
+        refresh_token=tokens["refresh_token"],
+        scope=" ".join(reversed(DEFAULT_SCOPES)),
+    )
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(
+            pool.map(lambda _: client.post(OAUTH_PATH + "/token", data=values), range(2))
+        )
+    assert sorted(response.status_code for response in responses) == [200, 400]
+    child = next(response.json() for response in responses if response.status_code == 200)
+    assert child["scope"] == " ".join(DEFAULT_SCOPES)
+    assert rpc(client, child["access_token"]).status_code == 401
