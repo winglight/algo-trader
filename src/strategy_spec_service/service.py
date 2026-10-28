@@ -11697,9 +11697,47 @@ class StrategySpecService:
                 "symbol": symbol,
                 "symbols": list(symbols),
                 "runtimeKind": "ml" if self._runtime_uses_ml_authority(deployment, spec) else "non_ml",
+                "exitMarketSessions": self._risk_runtime_exit_sessions(spec, deployment),
                 **self._risk_runtime_session_metadata(spec, deployment=deployment),
             },
         }
+
+    @staticmethod
+    def _risk_runtime_exit_sessions(
+        spec: StrategySpecDocument, deployment: Mapping[str, Any],
+    ) -> dict[str, str]:
+        """Carry the effective subscription session into protective exits.
+
+        Match deployment subscription handling: unspecified barUseRth means
+        ETH. Entry time-window gates do not disable protection of an open lot.
+        Conflicting subscriptions never implicitly authorize extended hours.
+        """
+        sessions: dict[str, set[str]] = {}
+        bindings = [row for row in deployment.get("subscription_bindings") or []
+                    if isinstance(row, Mapping)]
+        for subscription in spec.data_subscription_spec.subscriptions:
+            if subscription.stream not in {"bars", "ticker", "latest_price"}:
+                continue
+            symbol = str(deployment.get("symbol_override") or subscription.symbol).strip().upper()
+            stream = "latest_price" if subscription.stream == "ticker" else subscription.stream
+            matching = [row for row in bindings
+                        if str(row.get("symbol") or "").strip().upper() == symbol
+                        and row.get("stream") == stream
+                        and (stream != "bars" or row.get("timeframe") == subscription.timeframe)]
+            for binding in matching or [{}]:
+                metadata = {**subscription.metadata, **dict(binding.get("metadata") or {})}
+                selected = metadata.get("session")
+                use_rth = binding.get("barUseRth", binding.get("bar_use_rth",
+                    metadata.get("barUseRth", metadata.get("bar_use_rth"))))
+                if use_rth is not None:
+                    if isinstance(use_rth, str):
+                        use_rth = use_rth.strip().lower() in {"1", "true", "yes", "on"}
+                    selected = "RTH" if use_rth else "ETH"
+                elif selected not in {"RTH", "ETH"}:
+                    selected = "ETH"
+                sessions.setdefault(symbol, set()).add(selected)
+        return {symbol: next(iter(values)) if len(values) == 1 else "CONFLICT"
+                for symbol, values in sessions.items()}
 
     @staticmethod
     def _risk_runtime_session_metadata(
