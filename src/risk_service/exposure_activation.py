@@ -70,6 +70,12 @@ class AccountAdmissionActivation:
         exposure.admission_policies = policies
         exposure.repository.admission_policies = policies
 
+    def missing_clients(self):
+        """Logical names only: no endpoints, credentials or account data."""
+        return tuple(name for name, client in (
+            ('ORDERS', self.orders), ('RUNNER', self.runner),
+            ('ACCOUNT', self.exposure.account)) if client is None)
+
     async def check_entry_phase(self,spec):
         from .paper_option_phase import require_entry_phase
         repo=self.exposure.repository
@@ -150,7 +156,7 @@ class AccountAdmissionActivation:
             budget = await repo._lock(session,scope.key)
         retained = (ExecutionTarget(**scope.model_dump(),profile_id=budget['profile_id'],expected_generation=budget['generation'])
             if budget['profile_id'] and budget['generation'] > 0 else None)
-        reasons = set()
+        reasons = {'ADMISSION_CLIENT_' + name + '_UNAVAILABLE' for name in self.missing_clients()}
         if retained != target:
             reasons.add('EXECUTION_TARGET_CHANGED')
         policy = None
@@ -267,8 +273,9 @@ class AccountAdmissionActivation:
 
     async def _collect(self, target):
         repo = self.exposure.repository
-        require(self.orders is not None and self.runner is not None and self.exposure.account is not None,
-                "ADMISSION_WRITERS_INCOMPLETE", "Activation requires independent Orders, Runner and Account clients.")
+        missing = self.missing_clients()
+        require(not missing, "ADMISSION_WRITERS_INCOMPLETE",
+                "Admission clients not bound: " + ', '.join(missing) + ".")
         orders = OrdersAdmissionEvidence.model_validate((await self.orders.admission_readiness(target)).model_dump(mode="json"))
         enforced_before = RunnerAdmissionFence.model_validate((await self.runner.admission_fence(target, enforce=True)).model_dump(mode="json"))
         account = AccountEvidenceSnapshot.model_validate((await self.exposure.account.snapshot(target, refresh=True)).model_dump(mode="json"))
