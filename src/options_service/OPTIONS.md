@@ -859,11 +859,15 @@ No caller-supplied balances, certification or account activation flags are
 accepted. The account and research settings pages expose this panel only after
 a user click, including when Studio pairing is unavailable.
 
-Unavailable Risk budgets (missing admission or a retained budget for an older
-connection generation) return an explicit `available=false`, `reason_code`,
-current `context`, and `can_edit=false` without numeric defaults. A genuine
-context change during the read still rejects. This display state does not
-activate admission or relax the POST/entry guards.
+Account risk settings are independent of runtime admission budgets. GET returns
+persistent user values and their CAS version; unconfigured amounts are null,
+not synthetic defaults. An authorized Local administrator can save for the same
+stable broker/environment/account across reconnect generations, without an
+activated budget or installed activation policy. A dialog for a different
+current account is rejected, and ordinary users remain read-only. Saved user
+limits are the authoritative configured risk/BP bounds; actual broker funds,
+permissions and independent admission evidence still govern later execution.
+Saving never activates, switches an account, renews proof or submits an order.
 
 `GET /accounts/current?include_permissions=false` reads the current identity
 and Adapter metadata without a remote broker permission request. The UI uses
@@ -1142,3 +1146,4 @@ Research receipts and model evidence remain nonexecutable and retain separate
 quote, IV, stock and calculation timestamps. The endpoint's default ENTRY
 mode and the independent Risk entry path retain their original freshness and
 synchrony limits. Saving research references never authorizes an opening.
+
