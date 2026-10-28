@@ -14,6 +14,16 @@ from .exposure_dispatch import LegacyExposureAdmission, _wire
 from .exposure_planner import CashExposurePlanner
 
 
+def configured_cash_policy_json(env):
+    """Install guarded writers for options without granting stock coverage."""
+    raw = env.get('ORDERS_CASH_ADMISSION_POLICIES')
+    if raw is None and str(env.get('ORDERS_OPTIONS_DISPATCH_ENABLED', '')).strip().lower() in {'1', 'true', 'yes', 'on'}:
+        # An empty rule set initializes admission and rejects uncovered cash
+        # orders. It never invents fees or permits an unguarded stock writer.
+        return '[]'
+    return raw
+
+
 class CashPolicyRule(EvidenceModel):
     """Operator-owned coverage, bound to stable account and native instrument."""
     broker: Identifier

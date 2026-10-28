@@ -592,12 +592,13 @@ async def test_refresh_does_not_list_downstream_subscriptions_by_default() -> No
 
 def test_crypto_subscription_market_is_open_on_weekends() -> None:
     sunday = datetime(2026, 8, 16, 12, 0, tzinfo=timezone.utc)
+    service = RiskService(RiskServiceSettings())
 
-    assert RiskService._market_data_subscription_open("BTC/USDT", sunday) == (
+    assert service._market_data_subscription_open("BTC/USDT", sunday) == (
         True,
         None,
     )
-    assert RiskService._market_data_subscription_open(
+    assert service._market_data_subscription_open(
         "BTC/USDT:USDT",
         sunday,
     ) == (True, None)

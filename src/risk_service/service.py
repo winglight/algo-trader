@@ -9,6 +9,7 @@ import json
 import logging
 import math
 import re
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from collections import Counter, deque
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
@@ -655,9 +656,11 @@ class RiskService:
         refreshed: dict[str, bool] = {}
         for symbol in normalized_symbols:
             previous_targets = self._spec_atr_subscription_targets_for_symbol(symbol)
+            previous_extended_hours = self._has_extended_hours_exit(symbol)
             refreshed[symbol] = await loader(symbol)
             self._spec_runtime_snapshot_unavailable.discard(symbol)
-            if previous_targets != self._spec_atr_subscription_targets_for_symbol(symbol):
+            if (previous_targets != self._spec_atr_subscription_targets_for_symbol(symbol)
+                    or previous_extended_hours != self._has_extended_hours_exit(symbol)):
                 self._request_market_data_refresh()
         self.request_session_review()
         return refreshed
@@ -1068,10 +1071,18 @@ class RiskService:
                     },
                 )
 
-    @staticmethod
-    def _market_data_subscription_open(symbol: str, now: datetime | None = None) -> tuple[bool, datetime | None]:
+    def _has_extended_hours_exit(self, symbol: str) -> bool:
+        normalized_symbol = str(symbol or "").strip().upper()
+        registry = getattr(self, "_spec_runtime_registry", None)
+        return any(
+            (record.metadata.get("exitMarketSessions") or {}).get(normalized_symbol) == "ETH"
+            for record in registry.records_for_symbol(normalized_symbol)
+        ) if registry is not None else False
+
+    def _market_data_subscription_open(self, symbol: str, now: datetime | None = None) -> tuple[bool, datetime | None]:
         moment = now or datetime.now(timezone.utc)
         normalized_symbol = str(symbol or "").strip().upper()
+        extended_hours = self._has_extended_hours_exit(normalized_symbol)
         crypto_sec_type = None
         if "/" in normalized_symbol:
             crypto_sec_type = (
@@ -1083,6 +1094,7 @@ class RiskService:
             moment,
             symbol=symbol,
             sec_type=crypto_sec_type,
+            extended_hours=extended_hours,
         )
         if market_open:
             return True, None
@@ -1090,6 +1102,7 @@ class RiskService:
             moment,
             symbol=symbol,
             sec_type=crypto_sec_type,
+            extended_hours=extended_hours,
         )
         if next_open.tzinfo is None:
             next_open = next_open.replace(tzinfo=timezone.utc)
@@ -5410,9 +5423,11 @@ class RiskService:
             # loop.  Only an explicit empty snapshot permits legacy asset EE.
             try:
                 previous_targets = self._spec_atr_subscription_targets_for_symbol(normalized_symbol)
+                previous_extended_hours = self._has_extended_hours_exit(normalized_symbol)
                 await loader(normalized_symbol)
                 self._spec_runtime_snapshot_unavailable.discard(normalized_symbol)
-                if previous_targets != self._spec_atr_subscription_targets_for_symbol(normalized_symbol):
+                if (previous_targets != self._spec_atr_subscription_targets_for_symbol(normalized_symbol)
+                        or previous_extended_hours != self._has_extended_hours_exit(normalized_symbol)):
                     # Position arrival can restore latest_price while the HTTP
                     # SPEC snapshot is still in flight.  Its later ATR dependency
                     # is a source change even when the position never changes.
@@ -6903,6 +6918,8 @@ class RiskService:
             "contract_id": context.contract_id,
             "local_symbol": context.local_symbol,
             "market_price": context.market_price,
+            "market_session": (record.metadata.get("exitMarketSessions") or {}).get(
+                context.symbol.strip().upper()),
             "avg_cost": context.avg_cost,
             "position": context.quantity,
             "atr_value": context.atr_value,
@@ -7802,6 +7819,9 @@ class RiskService:
             rule_id=f"spec-ee:{strategy_id}:{ee_rule_id}" if strategy_id else ee_rule_id,
             notes=notes,
             position_effect="CLOSE",
+            outside_rth=(True if (record.metadata.get("exitMarketSessions") or {}).get(
+                context.symbol.strip().upper()) == "ETH" and position_state is not None
+                and (position_state.sec_type or "").upper() == "STK" else None),
             raw_payload=raw_payload,
             **extra_kwargs,
         )
@@ -9151,6 +9171,8 @@ class RiskService:
             ),
             **extra_kwargs,
         )
+        if submission.sec_type.upper() == "STK" and (event.metrics or {}).get("market_session") == "ETH":
+            submission.outside_rth = True
         if action.action in {RiskActionType.CLOSE_POSITION, RiskActionType.REDUCE_POSITION}:
             command_id, client_order_id = self._build_risk_submission_ids(event, action)
             submission.command_id = command_id
@@ -9782,11 +9804,13 @@ class RiskService:
     @staticmethod
     def _is_submission_market_open(submission: "OrderSubmissionRequest") -> tuple[bool, datetime | None]:
         now = datetime.now(timezone.utc)
+        extended_hours = submission.sec_type.upper() == "STK" and submission.outside_rth is True
         market_open = is_market_open(
             now,
             symbol=submission.symbol,
             exchange=submission.exchange,
             sec_type=submission.sec_type,
+            extended_hours=extended_hours,
         )
         if market_open:
             return True, None
@@ -9795,6 +9819,7 @@ class RiskService:
             symbol=submission.symbol,
             exchange=submission.exchange,
             sec_type=submission.sec_type,
+            extended_hours=extended_hours,
         )
         if next_open.tzinfo is None:
             next_open = next_open.replace(tzinfo=timezone.utc)
@@ -9813,6 +9838,50 @@ class RiskService:
                 # A generic stock-hours check must not turn ETH back into RTH.
                 return True, None
         return self._is_submission_market_open(pending.submission)
+
+    async def _prepare_extended_hours_exit(self, pending: "_PendingOrder") -> bool:
+        """US stock ETH exits require an explicit outside-RTH limit order.
+
+        Keep an existing execution-plan limit. For triggered TP use its target;
+        other market exits use a fresh executable-side quote, never a stale mark
+        or the original stop threshold after the market has crossed it.
+        """
+        submission = pending.submission
+        if (submission.sec_type.upper() != "STK" or submission.outside_rth is not True
+                or is_market_open(datetime.now(timezone.utc), symbol=submission.symbol,
+                                  exchange=submission.exchange, sec_type=submission.sec_type)):
+            return True
+        if submission.order_type is OrderType.LIMIT:
+            return submission.limit_price is not None and math.isfinite(submission.limit_price) and submission.limit_price > 0
+        if submission.order_type is not OrderType.MARKET:
+            return False
+        metrics = pending.event.metrics or {}
+        limit = self._to_float(metrics.get("take_profit_threshold"))
+        if limit is None and self._state_store is not None:
+            price = await self._state_store.get_price(submission.symbol,
+                local_symbol=submission.local_symbol,
+                contract_id=self._to_int(metrics.get("contract_id")))
+            now = datetime.now(timezone.utc)
+            if (price is not None and price.timestamp is not None
+                    and 0 <= (now - price.timestamp).total_seconds() <= (self.settings.price_ticker_stale_seconds or 5.0)):
+                limit = self._to_float(price.bid if submission.side is OrderSide.SELL else price.ask)
+                if limit is None or not math.isfinite(limit) or limit <= 0:
+                    limit = price.best_ticker_price_if_fresh(now=now,
+                        stale_seconds=self.settings.price_ticker_stale_seconds or 5.0)
+        if limit is None or not math.isfinite(limit) or limit <= 0:
+            self._append_exit_log(symbol=submission.symbol, event="exit.order.blocked", level="WARN",
+                details={"rule_id": pending.event.rule_id, "reason": "eth_exit_quote_unavailable"})
+            return False
+        rounding = ROUND_FLOOR if submission.side is OrderSide.SELL else ROUND_CEILING
+        # Stock smart-route prices are quoted in cents. Round away from the
+        # executable quote so a binary floating-point tail cannot strand it.
+        submission.limit_price = float(Decimal(str(round(limit, 8))).quantize(Decimal("0.01"), rounding=rounding))
+        submission.order_type = OrderType.LIMIT
+        submission.tif = submission.tif or "DAY"
+        self._append_exit_log(symbol=submission.symbol, event="exit.eth.limit", details={
+            "rule_id": pending.event.rule_id, "limit_price": submission.limit_price,
+            "outside_rth": True})
+        return True
 
     async def _process_order_queue(self, client: OrdersClient) -> None:
         async with self._order_queue_lock:
@@ -9954,6 +10023,10 @@ class RiskService:
                                 },
                             )
                         continue
+                if not await self._prepare_extended_hours_exit(pending):
+                    await self._release_exit_cooldown(symbol=pending.submission.symbol,
+                        account=cooldown_account or pending.submission.account)
+                    continue
                 if not await self._cancel_previous_order_runner_exit_order(client, pending):
                     if pending.action.action in {
                         RiskActionType.CLOSE_POSITION,
