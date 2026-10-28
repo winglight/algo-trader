@@ -144,7 +144,7 @@ services:
         required: false
     environment:
       STRATEGY_SPEC_SERVICE_REGISTRY_HOST: strategy-spec-service
-    command: ["/bin/sh", "./docker/start_strategy_spec_service.sh"]
+    command: ["/bin/bash", "./docker/start_strategy_spec_service.sh"]
     restart: unless-stopped
     networks:
       default:
@@ -222,3 +222,4 @@ networks:
       driver: default
       config:
         - subnet: 172.21.0.0/16
+
