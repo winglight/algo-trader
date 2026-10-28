@@ -198,7 +198,10 @@ async def test_revision_backoff_caps_and_session_close_discards_only_unpersisted
 
 
 @pytest.mark.asyncio
-async def test_evidence_error_does_not_poison_later_revisions_and_cancellation_propagates():
+@pytest.mark.parametrize("error_code", [
+    "SCAN_REVISION_CLOCK_INVALID", "SCAN_PLAN_IMMUTABILITY_CONFLICT", "SCAN_UNKNOWN_FAILURE",
+])
+async def test_evidence_error_does_not_poison_later_revisions_and_cancellation_propagates(error_code, caplog):
     from dataclasses import replace
     from unittest.mock import AsyncMock
     from ati_shared_sdk.common.screener_report_replay import ScanEvidenceError
@@ -213,9 +216,11 @@ async def test_evidence_error_does_not_poison_later_revisions_and_cancellation_p
             await worker._queue_report_scan_revision(plan, first)
         assert worker.report_archive_error_count == 0
         assert len(worker.report_pending_revisions) == 1
-        repo.append_report_scan_revision = AsyncMock(side_effect=ScanEvidenceError("SCAN_OBSERVATION_SUPERSEDED"))
+        repo.append_report_scan_revision = AsyncMock(side_effect=ScanEvidenceError(error_code))
         await worker._retry_report_scan_revisions()
         assert not worker.report_pending_revisions and worker.report_archive_error_count == 1
+        assert any(record.levelname == "ERROR" and record.exc_info
+                   and str(record.exc_info[1]) == error_code for record in caplog.records)
         repo.append_report_scan_revision = append
         later = replace(first, available_at=clock.now + timedelta(seconds=1))
         await worker._queue_report_scan_revision(plan, later)
@@ -366,4 +371,67 @@ async def test_session_close_awaits_candidate_owned_flush_before_clearing_or_reo
     finally:
         release.set()
         await asyncio.gather(task, closing, return_exceptions=True)
+        store.connection.close()
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("empty_replacement", [False, True])
+async def test_superseded_observation_is_a_normal_skip_and_report_consumer_keeps_new_membership(
+    empty_replacement, caplog,
+):
+    from dataclasses import replace
+    import logging
+    from ati_shared_sdk.common.screener_report_replay import select_report_instances
+    from src.screeners.report_archive import scan_from_payload
+    from tests.screeners.test_report_scan_archive import row, scan
+
+    store, repo, clock, worker = await isolated_archive_worker()
+    plan = worker.report_scan_plan
+    caplog.set_level(logging.INFO, logger="src.screeners.runtime_coordinator")
+    original = scan(plan, slot=OPEN, rows=(row("AAA", eligible=None),),
+                    available=OPEN+timedelta(seconds=1))
+    rows = () if empty_replacement else (row("BBB"),)
+    replacement = scan(plan, slot=OPEN, observed=OPEN+timedelta(seconds=2), rows=rows)
+    late = replace(original, rows=(row("AAA"),), status="COMPLETE", reason=None,
+                   available_at=OPEN+timedelta(seconds=5))
+    try:
+        await worker._queue_report_scan_revision(plan, original)
+        await worker._queue_report_scan_revision(plan, replacement)
+        # Both events queue behind an in-flight writer. Rejecting the older
+        # observation must not strand the newer slot or manufacture a revision.
+        async with worker.report_revision_lock:
+            await worker._queue_report_scan_revision(plan, late)
+            await worker._queue_report_scan_revision(plan, scan(
+                plan, slot=OPEN+timedelta(minutes=5), rows=rows))
+        await worker._retry_report_scan_revisions()
+        for minute in (10, 15):
+            await worker._queue_report_scan_revision(plan, scan(
+                plan, slot=OPEN+timedelta(minutes=minute), rows=rows))
+        result = await repo.report_scan_archive(
+            worker.definition.id, definition_hash=worker.plan.definitionHash, session_date=DAY)
+        scans = [scan_from_payload(item) for item in result["scans"]]
+        assert [item.revision for item in scans] == [1, 2, 1, 1, 1]
+        assert scans[1].observed_at == replacement.observed_at
+        assert scans[1].rows == replacement.rows
+        assert all(item.available_at != late.available_at for item in scans)
+        assert not worker.report_pending_revisions
+        assert worker.report_revision_retry_at is None
+        assert worker.report_archive_error_count == 0
+        assert not any(record.levelno >= logging.ERROR for record in caplog.records)
+        skipped = [record for record in caplog.records
+                   if getattr(record, "error_code", None) == "SCAN_OBSERVATION_SUPERSEDED"]
+        assert len(skipped) == 1 and skipped[0].levelno == logging.INFO
+        assert skipped[0].exc_info is None
+        # Exercise the shared report consumer against the actual SQL archive.
+        # A discarded old enrichment cannot replace BBB with AAA, or turn an
+        # authoritative empty replacement back into a selected instrument.
+        selected = select_report_instances(
+            scans=scans, plan=plan.schedule, screener_id=plan.screener_id,
+            definition_hash=plan.definition_hash, session_open=OPEN,
+            session_close=OPEN+timedelta(minutes=21),
+        )
+        assert [item.symbol for item in selected.selections] == ([] if empty_replacement else ["BBB"])
+        assert selected.state == ("COMPLETE_NO_SELECTION" if empty_replacement else "SELECTED")
+    finally:
         store.connection.close()
