@@ -10,6 +10,7 @@ import json
 import logging
 import re
 import secrets
+from uuid import uuid4
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import APIRouter, HTTPException, Request
@@ -44,6 +45,18 @@ SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
 }
 router = APIRouter(tags=["local-mcp-oauth"])
+LOGGER = logging.getLogger(__name__)
+_MCP_DIAGNOSTIC_METHODS = frozenset({
+    "initialize", "notifications/initialized", "ping", "tools/list", "tools/call",
+    "resources/list", "resources/read", "resources/templates/list", "prompts/list",
+    "server/discover",
+})
+_MCP_DIAGNOSTIC_REASONS = frozenset({
+    "invalid_token", "insufficient_scope", "unrecognized_request", "protocol_not_supported",
+    "local_mcp_binding_required", "eula_acceptance_required",
+    "cloud_subscription_upgrade_required", "authorization_unavailable", "login_required",
+    "local_mcp_oauth_unconfigured", "request_too_large", "downstream_unauthorized",
+})
 
 
 class OAuthAccessLogFilter(logging.Filter):
@@ -91,7 +104,8 @@ def fail(code, *, status=400, description=None):
     return JSONResponse(body, status_code=status, headers=SECURITY_HEADERS)
 
 
-def challenge(request, scopes=INITIAL_REQUEST_SCOPES, *, status=401, code="invalid_token"):
+def challenge(request, scopes=INITIAL_REQUEST_SCOPES, *, status=401, code="invalid_token", diagnostic_reason=None):
+    request.state.local_mcp_diagnostic_reason = diagnostic_reason or code
     issuer = origin(request)
     headers = {
         **SECURITY_HEADERS,
@@ -652,21 +666,48 @@ async def authenticate(request, token):
     )
     if grant is None:
         return challenge(request)
+    unsupported_discovery = False
     if request.method == "POST":
         raw = await request.body()
         if len(raw) > 1024 * 1024:
+            request.state.local_mcp_diagnostic_reason = "request_too_large"
             return fail("request_too_large", status=413)
         try:
-            needed = required_scopes(json.loads(raw))
+            payload = json.loads(raw)
+            method = payload.get("method") if isinstance(payload, dict) else None
+            request.state.local_mcp_diagnostic_method = (
+                method if isinstance(method, str) and method in _MCP_DIAGNOSTIC_METHODS
+                else "unknown" if isinstance(method, str) else "invalid"
+            )
+            needed = required_scopes(payload)
+            unsupported_discovery = (
+                isinstance(payload, dict) and payload.get("jsonrpc") == "2.0"
+                and method == "server/discover" and type(payload.get("id")) in (str, int)
+                and isinstance(payload.get("params", {}), dict)
+            )
+            if unsupported_discovery:
+                # Legacy-only endpoint: a known discovery probe is not an
+                # authorization-scope request. Authenticate/admit connect first,
+                # then reject locally; never forward an unknown business method.
+                needed = frozenset({"local-options:connect"})
         except (ValueError, UnicodeError):
+            request.state.local_mcp_diagnostic_method = "invalid"
             needed = None
     else:
         needed = frozenset({"local-options:connect"})
     if needed is None or not needed.issubset(grant["scopes"]):
         return challenge(
-            request, needed or {"local-options:connect"}, status=403, code="insufficient_scope"
+            request, needed or {"local-options:connect"}, status=403, code="insufficient_scope",
+            diagnostic_reason="unrecognized_request" if needed is None else "insufficient_scope",
         )
     await native_admission(request, needed, grant["username"])
+    if unsupported_discovery:
+        request.state.local_mcp_diagnostic_reason = "protocol_not_supported"
+        return JSONResponse(
+            {"jsonrpc": "2.0", "id": payload["id"],
+             "error": {"code": -32601, "message": "Method not found; this endpoint uses initialize."}},
+            status_code=400, headers=SECURITY_HEADERS,
+        )
     request.state.user = AuthenticatedUser(
         grant["username"],
         tuple(grant["roles"]),
@@ -680,6 +721,35 @@ async def authenticate(request, token):
 
 class LocalMCPAuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
+        if request.url.path != MCP_PATH:
+            return await self._dispatch(request, call_next)
+        # Always server-generated, never a token/client identifier supplied in
+        # headers. The outer layer observes refusals before inner audit runs.
+        request_id = uuid4().hex
+        bearer = parse_authorization_header(request.headers.get("authorization"))
+        auth_class = "local_oauth" if bearer and bearer.startswith("lmcp_") else "other" if bearer else "none"
+        status = 500
+        try:
+            response = await self._dispatch(request, call_next)
+            status = response.status_code
+            response.headers["X-ATI-MCP-Request-Id"] = request_id
+            return response
+        finally:
+            reason = getattr(request.state, "local_mcp_diagnostic_reason", None)
+            if not isinstance(reason, str) or reason not in _MCP_DIAGNOSTIC_REASONS:
+                reason = "ok" if status < 400 else "downstream_forbidden" if status == 403 else "request_failed"
+            method = getattr(request.state, "local_mcp_diagnostic_method", "unread")
+            if not isinstance(method, str) or (method not in _MCP_DIAGNOSTIC_METHODS and method not in {"unread", "unknown", "invalid"}):
+                method = "unknown"
+            http_method = request.method if request.method in {"GET", "POST", "DELETE", "OPTIONS", "HEAD"} else "other"
+            # Do not log arbitrary RPC names, ids, arguments, headers, query,
+            # identity, credentials, grants or response bodies.
+            LOGGER.info(
+                "local_mcp.request path=%s http_method=%s rpc_method=%s http_status=%s reason=%s auth_class=%s request_id=%s",
+                MCP_PATH, http_method, method, status, reason, auth_class, request_id,
+            )
+
+    async def _dispatch(self, request, call_next):
         token = parse_authorization_header(request.headers.get("authorization"))
         path = request.url.path
         oauth_path = path.startswith(("/api/auth/mcp/", "/auth/mcp/", "/.well-known/oauth-"))
@@ -699,7 +769,7 @@ class LocalMCPAuthMiddleware(BaseHTTPMiddleware):
                 return challenge(request)
             response = await call_next(request)
             if path == MCP_PATH and response.status_code == 401:
-                return challenge(request)
+                return challenge(request, diagnostic_reason="downstream_unauthorized")
             if oauth_path:
                 for key, value in SECURITY_HEADERS.items():
                     response.headers.setdefault(key, value)
@@ -712,10 +782,16 @@ class LocalMCPAuthMiddleware(BaseHTTPMiddleware):
                             del response.headers[key]
             return response
         except SessionUnavailable:
+            request.state.local_mcp_diagnostic_reason = "authorization_unavailable"
             return fail("authorization_unavailable", status=503)
         except RefreshInvalid:
+            request.state.local_mcp_diagnostic_reason = "login_required"
             return fail("login_required", status=401)
         except HTTPException as exc:
+            if isinstance(exc.detail, dict):
+                code = exc.detail.get("code")
+                if isinstance(code, str) and code in _MCP_DIAGNOSTIC_REASONS:
+                    request.state.local_mcp_diagnostic_reason = code
             return JSONResponse(
                 {"detail": exc.detail},
                 status_code=exc.status_code,
