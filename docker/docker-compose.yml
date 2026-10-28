@@ -209,7 +209,7 @@ services:
     environment:
       # A stale host-local env file must not advertise loopback to containers.
       STRATEGY_SPEC_SERVICE_REGISTRY_HOST: strategy-spec-service
-    command: ["/bin/sh", "./docker/start_strategy_spec_service.sh"]
+    command: ["/bin/bash", "./docker/start_strategy_spec_service.sh"]
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8114/healthz', timeout=3).read()"]
       interval: 5s
@@ -274,7 +274,7 @@ services:
       - path: ../config/screeners_service.env.example
       - path: ../config/screeners_service.env
         required: false
-    command: ["/bin/sh", "./docker/start_screeners_service.sh"]
+    command: ["/bin/bash", "./docker/start_screeners_service.sh"]
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8116/healthz', timeout=3).read()"]
       interval: 5s
@@ -405,5 +405,6 @@ networks:
 volumes:
   redis-data:
   frontend-node-modules:
+
 
 
