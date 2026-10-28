@@ -508,10 +508,19 @@ class _Worker:
             try:
                 await asyncio.wait_for(
                     self.repository.append_report_scan_revision(plan, scan), timeout=remaining)
-            except ScanEvidenceError:
-                # Immutable/causal validation failures cannot recover by retrying.
-                # Keep the gap visible without blocking unrelated later events.
-                self._report_archive_failed()
+            except ScanEvidenceError as exc:
+                if exc.code == "SCAN_OBSERVATION_SUPERSEDED":
+                    # A newer observation for this slot is already persisted.
+                    # Discard late enrichment without rolling membership back;
+                    # this expected causal rejection is not an archive failure.
+                    LOGGER.info("Screener report archive skipped superseded observation", extra={
+                        "screener_id": self.definition.id, "run_id": self.run_id,
+                        "logical_scan_id": scan.logical_scan_id, "error_code": exc.code,
+                    })
+                else:
+                    # Other immutable/causal failures are real evidence gaps.
+                    # Keep them visible without blocking unrelated later events.
+                    self._report_archive_failed()
             except Exception:
                 self._report_archive_failed()
                 self.report_revision_retry_at = self.now() + timedelta(
