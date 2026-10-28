@@ -253,7 +253,7 @@ class AccountAdmissionActivation:
 
     @staticmethod
     def _flat_paper_renewal(current, old, policy, account, now):
-        """A new configured daily policy can only narrow a flat PAPER account."""
+        """Renew proof for a flat PAPER account without overriding user settings."""
         observation=account.observation
         stocks=observation.stock_inventory
         require(observation.execution_target.environment=='PAPER'
@@ -261,11 +261,12 @@ class AccountAdmissionActivation:
             and old['account']==policy.account.model_dump(mode='json')
             and old.get('cash_estimator_certification')==policy.cash_estimator_certification
             and decimal_value(policy.baseline_open_risk_cash)==Decimal(str(current['open_risk_cash']))==0
-            and decimal_value(policy.max_open_risk_cash)<=Decimal(str(current['max_open_risk_cash']))
-            and decimal_value(policy.bp_limit_cash)<=Decimal(str(current['bp_limit_cash']))
+            and (current.get('_limits') is not None or
+                (decimal_value(policy.max_open_risk_cash)<=Decimal(str(current['max_open_risk_cash']))
+                 and decimal_value(policy.bp_limit_cash)<=Decimal(str(current['bp_limit_cash']))))
             and not observation.positions and not observation.unresolved_positions and not observation.open_order_refs
             and stocks is not None and stocks.complete and not stocks.positions,
-            'ADMISSION_POLICY_CONFLICT','Renewal requires an expired policy, independently flat PAPER account and non-increasing risk limits.')
+            'ADMISSION_POLICY_CONFLICT','Renewal requires an expired policy and independently flat PAPER account; unconfigured accounts retain non-increasing policy limits.')
 
     @staticmethod
     def _check(target, orders, fence, account, now, *, enforced_before=None):
@@ -283,3 +284,4 @@ class AccountAdmissionActivation:
                 'Account evidence is incomplete: '+', '.join(account.blocking_reasons))
         require(utc_datetime(account.observation.as_of) >= utc_datetime(enforced_before.checked_at),
                 "ACCOUNT_RECONCILIATION_REQUIRED", "Account evidence must be collected after Runner enforcement.")
+
