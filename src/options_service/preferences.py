@@ -1,6 +1,6 @@
 """Build editable preferences from retained sources; no client contract mapping."""
 from copy import deepcopy
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, model_serializer
 from typing import Literal
 
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel
@@ -11,6 +11,7 @@ from ati_shared_sdk.common.options.models import (
 )
 from ati_shared_sdk.common.options.semantics import execution_status_available
 from .proposals import LegPriceInput, SaveDraft
+from .algorithm_pricing import PriceAlgorithmAdoption
 
 ALGORITHM_VERSIONS = dict(valuation="quote-only-1.0.0", entry="option-entry-1.0.0", risk="option-risk-1.0.0",
     exit="option-exit-1.0.0", cashflow="option-cashflow-1.0.0")
@@ -26,6 +27,12 @@ def check_draft_reconnection(current, target):
 
 
 class PlanPreferences(EvidenceModel):
+    price_algorithm_adoption: PriceAlgorithmAdoption | None = None
+    @model_serializer(mode='wrap')
+    def preserve_price_wire(self,handler):
+        wire=handler(self)
+        if self.price_algorithm_adoption is None:wire.pop('price_algorithm_adoption',None)
+        return wire
     algorithm_recommendation_id: str | None = None
     algorithm_selection_reason: str | None = Field(default=None,max_length=2000)
     exit_profile: Literal['T07','T08','T09'] | None
@@ -137,7 +144,7 @@ async def save_preferences(service, basket_id, request, subject, command_id, *, 
                 from ati_shared_sdk.common.options.model_entry import OptionModelEntryPolicy
                 model_policy=OptionModelEntryPolicy.model_validate({**retained_model.model_dump(mode='json'),
                     'spec_hash':content_hash('OptionExecutionSpec',candidate.model_dump(mode='json'))})
-            return SaveDraft(workspace_estimate_id=request.workspace_estimate_id,workspace_estimate_hash=request.workspace_estimate_hash,
+            return SaveDraft(price_algorithm_adoption=request.price_algorithm_adoption,workspace_estimate_id=request.workspace_estimate_id,workspace_estimate_hash=request.workspace_estimate_hash,
                 expected_version=request.expected_version,spec=candidate,model_policy=model_policy,price_inputs=request.price_inputs,
                 adverse_buffer=request.adverse_buffer,total_fee_bound_cash=request.total_fee_bound_cash)
         # Validate the declared leg/net prices before converting exit semantics;

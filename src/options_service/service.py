@@ -278,6 +278,9 @@ class LocalOptionsService:
         elif kind == "CARRY":
             command = ProtectionCarryApproval(**common, expected_version=request.expected_protection_version, review_hash=request.review_hash)
         elif kind in {"TIGHTEN", "REVISE_PRICES"}:
+            if getattr(request,'price_algorithm_adoption',None) is not None:
+                from .algorithm_pricing import validate_runtime_adoption
+                await validate_runtime_adoption(self,current,entry,request,subject)
             command = ProtectionTighten(**common, expected_version=request.expected_protection_version,
                 reason="USER", new_stop_value=request.new_stop_value, exit_policy=request.exit_policy,
                 price_revision=kind == "REVISE_PRICES")

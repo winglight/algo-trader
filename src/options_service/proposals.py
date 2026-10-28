@@ -17,6 +17,7 @@ from ati_shared_sdk.common.options.semantics import execution_status_available
 from .repository import checked, row, wire
 from .research_proposals import model_proposals, pricing_clock
 from .model_plan import ModelPlanInput
+from .algorithm_pricing import PriceAlgorithmAdoption
 
 
 T01 = {"algorithm": "quote-boundary/1", "pricing": "CROSS_BID_ASK_PLUS_BUFFER",
@@ -53,6 +54,13 @@ class LegPriceInput(EvidenceModel):
 
 
 class SaveDraft(ModelPlanInput):
+    price_algorithm_adoption: PriceAlgorithmAdoption | None = None
+    @model_serializer(mode='wrap')
+    def retain_quote_wire(self,handler):
+        wire=handler(self)
+        if self.model_policy is None:wire.pop('model_policy',None)
+        if self.price_algorithm_adoption is None:wire.pop('price_algorithm_adoption',None)
+        return wire
     workspace_estimate_id: str | None = None
     workspace_estimate_hash: Hash | None = None
     expected_version: int = Field(ge=1)
@@ -140,6 +148,9 @@ class LocalProposalService:
             algorithm=execution_algorithm(request.spec)
             if algorithm['selected']:
                 result['algorithm_selection']=selection_metadata or dict(source='USER',candidate_id=algorithm['profile'] or algorithm['label'])
+            if request.price_algorithm_adoption is not None:
+                from .algorithm_pricing import validate_adoption
+                result['pricing_algorithm_selection']=await validate_adoption(self.repository,session,basket_id,subject,request.price_algorithm_adoption,request)
             from .workspace_estimates import validate_draft_estimate
             layers = await validate_draft_estimate(self.repository, session, basket_id, request)
             if layers is not None: result['price_layers'] = layers

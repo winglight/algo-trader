@@ -8,6 +8,7 @@ from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import CommandAccepted, ExecutionTarget, OptionExitPolicy
 
 from .repository import checked, row, wire
+from .algorithm_pricing import PriceAlgorithmAdoption
 
 
 class RoundControl(EvidenceModel):
@@ -39,8 +40,15 @@ class TightenRound(RoundControl):
 
 
 class RevisePricesRound(TightenRound):
+    price_algorithm_adoption: PriceAlgorithmAdoption | None = None
     exit_policy: OptionExitPolicy
     price_revision: bool = True
+
+    @model_serializer(mode='wrap')
+    def optional_algorithm_source(self,handler):
+        wire=handler(self)
+        if self.price_algorithm_adoption is None:wire.pop('price_algorithm_adoption',None)
+        return wire
 
     @field_validator("price_revision")
     @classmethod

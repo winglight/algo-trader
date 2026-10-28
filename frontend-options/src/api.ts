@@ -27,8 +27,8 @@ function principal(token:string){
 }
 export const sessionSubject=()=>principal(sessionToken() || '');
 const pendingReads=new WeakMap<AbortSignal,Map<string,Promise<unknown>>>();
-export async function request<T>(path:string,signal:AbortSignal,body?:unknown,refreshCompleted=false):Promise<T>{
-  if(body!==undefined)return sendRequest<T>(path,signal,body,refreshCompleted);
+export async function request<T>(path:string,signal:AbortSignal,body?:unknown,refreshCompleted=false,onPrepared?:(commandId:string)=>void):Promise<T>{
+  if(body!==undefined)return sendRequest<T>(path,signal,body,refreshCompleted,onPrepared);
   const token=await restoreSession(signal),key=token+'\n'+path;
   let reads=pendingReads.get(signal);if(!reads){reads=new Map();pendingReads.set(signal,reads);}
   let pending=reads.get(key);
@@ -36,7 +36,7 @@ export async function request<T>(path:string,signal:AbortSignal,body?:unknown,re
   try{return structuredClone(await pending) as T;}
   finally{if(reads.get(key)===pending)reads.delete(key);}
 }
-async function sendRequest<T>(path:string, signal:AbortSignal, body?:unknown, refreshCompleted=false):Promise<T> {
+async function sendRequest<T>(path:string, signal:AbortSignal, body?:unknown, refreshCompleted=false,onPrepared?:(commandId:string)=>void):Promise<T> {
   const token=await restoreSession(signal);
   const headers:Record<string,string>={Accept:'application/json'};
   let commandStorage:string|undefined;
@@ -50,6 +50,7 @@ async function sendRequest<T>(path:string, signal:AbortSignal, body?:unknown, re
     sessionStorage.removeItem(storageKey+'.completed');
     headers['Idempotency-Key']=sessionStorage.getItem(storageKey) || crypto.randomUUID();
     sessionStorage.setItem(storageKey,headers['Idempotency-Key']);
+    onPrepared?.(headers['Idempotency-Key']);
   }
   const response=await authenticatedFetch(path,signal,{method:body===undefined?'GET':'POST',headers,
     body:body===undefined?undefined:JSON.stringify(body)});
