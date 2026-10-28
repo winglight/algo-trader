@@ -55,6 +55,15 @@ _KEY_ACTUAL_SCOPE_PREFIX = "risk:global:actual_account_scope:"
 _KEY_ACTUAL_LOGICAL_PREFIX = "risk:global:actual_account_logical:"
 _UNBOUND_ACTUAL_SCOPE_PREFIX = "actual-unbound:"
 _KEY_TRADE_EVIDENCE = "risk:account:trade_loss_evidence"
+_KEY_TRADE_SEQUENCE = "risk:account:trade_loss_sequence"
+_KEY_HALT_RELEASE = "risk:global:halt:release_baseline"
+
+# Capture inputs, rather than erase financial history on a manual release.
+_RELEASE_INPUTS = {
+    "day": _KEY_DAY_DATE, "drawdown": _KEY_DRAW_RATIO,
+    "loss_trades": _KEY_LOSS_STREAK_TRADES, "trade_sequence": _KEY_TRADE_SEQUENCE,
+    "equity_change": _KEY_DAY_EQUITY_CHANGE, "broker_pnl": _KEY_DAY_BROKER_PNL,
+}
 
 
 @dataclass(slots=True)
@@ -565,9 +574,14 @@ class GlobalRiskCache:
         except (TypeError, ValueError):
             return 0.0
 
-    async def set_loss_streak_trades(self, count: int) -> None:
+    async def set_loss_streak_trades(self, count: int, *, sequence: str | None = None) -> None:
         client = await self._client()
-        await client.set(await self._key(_KEY_LOSS_STREAK_TRADES), str(int(count)))
+        key = await self._key(_KEY_LOSS_STREAK_TRADES)
+        if sequence is None:
+            await client.set(key, str(int(count)))
+        else:
+            # A reset must never capture a new count with an old sequence.
+            await client.mset({key: str(int(count)), await self._key(_KEY_TRADE_SEQUENCE): sequence})
 
     async def get_loss_streak_trades(self) -> int:
         client = await self._client()
@@ -730,18 +744,17 @@ class GlobalRiskCache:
         await client.delete(f"{base_key}:daily", f"{base_key}:global")
 
     async def clear_bound_halt(self) -> None:
-        """One Redis deletion on the already pinned target, never adapter-wide.
+        await self.clear_bound_halt_once(None)
 
-        Keeping notification markers in the same command avoids deleting a new
-        event's marker between several awaited reset calls.
-        """
+    async def load_halt_release(self) -> dict[str, Any]:
         client = await self._client()
-        notify_key = await self._key(_KEY_HALT_NOTIFY)
-        await client.delete(
-            await self._key(_KEY_HALT_UNTIL), await self._key(_KEY_HALT_DAILY),
-            await self._key(_KEY_HALT_SNAPSHOT),
-            f"{notify_key}:daily", f"{notify_key}:global",
-        )
+        raw = await client.get(await self._key(_KEY_HALT_RELEASE))
+        return json.loads(raw) if raw else {}
+
+    async def get_trade_sequence(self) -> str | None:
+        client = await self._client()
+        raw = await client.get(await self._key(_KEY_TRADE_SEQUENCE))
+        return raw.decode() if isinstance(raw, bytes) else raw
 
     async def _halt_reset_keys(self) -> list[str]:
         notify = await self._key(_KEY_HALT_NOTIFY)
@@ -761,7 +774,7 @@ class GlobalRiskCache:
         client = await self._client()
         return self._halt_state_hash([await client.get(key) for key in await self._halt_reset_keys()])
 
-    async def clear_bound_halt_once(self, request_id: str, *, expected_state_hash: str | None = None) -> bool:
+    async def clear_bound_halt_once(self, request_id: str | None, *, expected_state_hash: str | None = None) -> bool:
         """Atomically record this reset and clear only the confirmed state.
 
         Duplicate delivery reads the receipt instead of clearing a newer halt.
@@ -772,12 +785,17 @@ class GlobalRiskCache:
         client = await self._client()
         keys = await self._halt_reset_keys()
         scope = str(self._scope or "")
-        receipt_key = "risk:global:reset_receipt:" + hashlib.sha256(request_id.encode()).hexdigest()
+        release_key = await self._key(_KEY_HALT_RELEASE)
+        inputs = {name: await self._key(base) for name, base in _RELEASE_INPUTS.items()}
+        logical, _ = await self._settings_target(None, None)
+        inputs["settings"] = f"{_KEY_BROKER_ACCOUNT_SETTINGS_PREFIX}{logical}"
+        receipt_key = ("risk:global:reset_receipt:" + hashlib.sha256(request_id.encode()).hexdigest()
+                       if request_id is not None else None)
         for _ in range(3):
             async with client.pipeline(transaction=True) as pipe:
                 try:
-                    await pipe.watch(receipt_key, *keys)
-                    receipt = await pipe.get(receipt_key)
+                    await pipe.watch(*keys, release_key, *inputs.values(), *([receipt_key] if receipt_key else []))
+                    receipt = await pipe.get(receipt_key) if receipt_key else None
                     if receipt:
                         if json.loads(receipt).get("scope") != scope:
                             raise ValueError("Reset request belongs to a different account target")
@@ -785,10 +803,17 @@ class GlobalRiskCache:
                     before = self._halt_state_hash([await pipe.get(key) for key in keys])
                     if expected_state_hash is not None and before != expected_state_hash:
                         raise ValueError("Account risk event changed; refresh and confirm the new event")
+                    baseline = {}
+                    for name, key in inputs.items():
+                        value = await pipe.get(key)
+                        baseline[name] = value.decode() if isinstance(value, bytes) else value
+                    baseline["resetAt"] = datetime.now(timezone.utc).isoformat()
                     pipe.multi()
                     pipe.delete(*keys)
-                    pipe.set(receipt_key, json.dumps({"scope": scope, "stateHashBefore": before,
-                             "resetAt": datetime.now(timezone.utc).isoformat()}), ex=30 * 86400)
+                    pipe.set(release_key, json.dumps(baseline))
+                    if receipt_key:
+                        pipe.set(receipt_key, json.dumps({"scope": scope, "stateHashBefore": before,
+                                 "resetAt": baseline["resetAt"]}), ex=30 * 86400)
                     await pipe.execute()
                     return False
                 except WatchError:
@@ -824,6 +849,8 @@ class GlobalRiskCache:
                 _KEY_DAY_EQUITY_CHANGE,
                 _KEY_DAY_BROKER_PNL,
                 _KEY_TRADE_EVIDENCE,
+                _KEY_TRADE_SEQUENCE,
+                _KEY_HALT_RELEASE,
             )
         ]
         scoped_keys.extend(
@@ -1542,32 +1569,60 @@ class GlobalRiskRuntime:
         self._latest_positions.clear()
         self._latest_positions_by_scope.clear()
 
-    async def _evaluate_daily_halt(self) -> None:
+    async def _evaluate_daily_halt(self, _release_retry: int = 0) -> None:
+        release = await self._cache.load_halt_release()
         settings = await self._load_account_settings()
         if settings is None:
             return
 
-        should_halt = False
-
-        # 1. Drawdown Check
         ratio = await self._cache.get_drawdown_ratio()
-        if ratio >= settings.max_drawdown_ratio:
-            should_halt = True
-
-        # 2. Loss Streak Trades Check
         loss_trades = await self._cache.get_loss_streak_trades()
-        if loss_trades >= settings.max_loss_streak_trades:
-            should_halt = True
+        daily_pnl = await self._calculate_daily_pnl()
+        triggers = {
+            "drawdown": ratio >= settings.max_drawdown_ratio,
+            "loss_trades": loss_trades >= settings.max_loss_streak_trades,
+            "daily_loss": settings.daily_max_loss is not None and daily_pnl < -abs(settings.daily_max_loss),
+        }
+        if release:
+            # Missing/invalid policy never prevents a release. If configuration
+            # is later repaired, evaluate it afresh instead of using that data.
+            try:
+                policy = json.loads(release.get("settings") or "{}")
+            except (TypeError, ValueError):
+                policy = {}
+            if not isinstance(policy, Mapping):
+                policy = {}
+            same_day = release.get("day") == await self._cache.get_day_date()
+            if same_day and policy.get("max_drawdown_ratio") == settings.max_drawdown_ratio:
+                baseline = release.get("drawdown")
+                if baseline is not None and ratio <= float(baseline):
+                    triggers["drawdown"] = False
+            if policy.get("max_loss_streak_trades") == settings.max_loss_streak_trades:
+                baseline = release.get("loss_trades")
+                sequence = await self._cache.get_trade_sequence()
+                if baseline is not None and loss_trades <= int(baseline) and sequence == release.get("trade_sequence"):
+                    triggers["loss_trades"] = False
+            if same_day and policy.get("daily_max_loss") == settings.daily_max_loss:
+                baseline = release.get("equity_change")
+                if baseline is None:
+                    baseline = release.get("broker_pnl")
+                if baseline is not None and daily_pnl >= float(baseline):
+                    triggers["daily_loss"] = False
+        should_halt = any(triggers.values())
 
-        # 3. Daily Max Loss Check
-        if not should_halt and settings.daily_max_loss is not None:
-            daily_pnl = await self._calculate_daily_pnl()
-            if daily_pnl < -abs(settings.daily_max_loss):
-                should_halt = True
+        # Do not restore a decision calculated before an overlapping release.
+        if await self._cache.load_halt_release() != release:
+            if _release_retry < 3:
+                await self._evaluate_daily_halt(_release_retry + 1)
+            return
 
         was_halted = await self._cache.is_stored_daily_halt()
         halt_ttl_until = self._next_day_boundary_utc() if should_halt else None
         await self._cache.set_daily_halt_with_ttl(should_halt, until=halt_ttl_until)
+        if await self._cache.load_halt_release() != release:
+            if _release_retry < 3:
+                await self._evaluate_daily_halt(_release_retry + 1)
+            return
         if should_halt and not was_halted:
             await self._persist_halt_snapshot(
                 scope="daily",
@@ -1601,6 +1656,7 @@ class GlobalRiskRuntime:
                           "broker_account_id": logical,
                           "account_fingerprint": identity["account_fingerprint"]}
         count = 0
+        sequence = hashlib.sha256()
         page = 1
         while True:
             try:
@@ -1647,12 +1703,17 @@ class GlobalRiskRuntime:
                     negative = False
                     break
                 count += 1
+                identity_fields = [str((item.get(name) if isinstance(item, Mapping)
+                                   else getattr(item, name, None)) or "")
+                                   for name in ("id", "client_order_id", "adapter_order_id")]
+                sequence.update(json.dumps(identity_fields + [filled, value], separators=(",", ":")).encode())
+                sequence.update(b"\n")
             if not negative or len(items) < 100:
                 break
             page += 1
         if await self._cache.scope_identity() != identity or await self._cache.active_scope() != scope:
             return
-        await self._cache.set_loss_streak_trades(count)
+        await self._cache.set_loss_streak_trades(count, sequence=sequence.hexdigest())
         await self._cache.set_trade_evidence_verified(True)
         await self._evaluate_daily_halt()
 
