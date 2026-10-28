@@ -351,7 +351,8 @@ def create_app(
         option_market = OptionMarketClient("", service_token=option_auth.outbound_token("orders"),
             base_url_resolver=market_resolver.endpoint.resolve)
 
-    cash_policies_json = env_map.get("ORDERS_CASH_ADMISSION_POLICIES")
+    from .exposure_providers import configured_cash_policy_json
+    cash_policies_json = configured_cash_policy_json(env_map)
     exposure_risk = None
     if cash_policies_json is not None and resources.exposure_admission is None:
         from ati_shared_sdk.common.options.exposure_client import ExposureClient
