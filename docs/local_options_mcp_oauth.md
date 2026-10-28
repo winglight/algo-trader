@@ -199,3 +199,46 @@ explicitly request `local-options:connect local-options:read`; a client that cac
 that old explicit request must initiate a fresh scope request to see all five.
 Native owner/tenant/license/permission/account/Risk checks remain mandatory even
 after full consent, and the page/API does not add a per-order confirmation step.
+
+## MCP discovery refusal diagnostics
+
+OAuth success and MCP discovery are separate checks. The Gateway now writes a
+bounded `local_mcp.request` event under logger `src.server.local_mcp_oauth`, even
+when admission rejects the request before the inner audit/Options service runs.
+It contains only the fixed MCP path, HTTP method class, allowlisted RPC method
+class, HTTP status, fixed reason, bearer class and a server-generated diagnostic
+request ID. The same ID is returned as `X-ATI-MCP-Request-Id`; it is not a client
+or grant identifier. No request/response body, arbitrary RPC name, arguments,
+query, credentials, user/tenant identity or caller-supplied request ID is logged.
+Bearer class `local_oauth` identifies a token format, not successful verification.
+
+Interpret the event, rather than treating every 403 as missing OAuth consent:
+
+- `invalid_token`: token admission failed (or the initial unauthenticated challenge).
+- `unrecognized_request`: malformed/unknown RPC envelope or an unmapped tool;
+  granting more scopes cannot add a tool implementation.
+- `insufficient_scope`: a recognized operation needs capabilities absent from
+  this existing grant. Existing grants are never silently upgraded.
+- `local_mcp_binding_required`, `eula_acceptance_required`, or
+  `cloud_subscription_upgrade_required`: native binding/policy refused access;
+  OAuth consent does not bypass it.
+- `downstream_unauthorized` or `downstream_forbidden`: rejection happened after
+  outer admission. Use the existing backend/service diagnostics to identify the
+  internal hop, without disclosing signing secrets or token values.
+- `authorization_unavailable`: temporary native identity/session-store failure.
+
+This endpoint remains legacy MCP (`initialize` negotiation), not a claim of
+2026 protocol support. A well-formed authenticated `server/discover` probe with
+connect capability and native admission now receives HTTP 400 / JSON-RPC
+`-32601`, without an OAuth insufficient-scope challenge. It is rejected locally:
+no Options or business operation runs. The response lets dual-era clients take
+the legacy fallback path rather than requesting more authorization for an
+unimplemented protocol method. Modern-only clients are still unsupported;
+client fallback behavior and a particular production failure require real
+client evidence. Unknown business methods/tools, invalid envelopes, revoked or
+expired tokens and missing native permissions remain rejected.
+
+Regression coverage includes full synthetic OAuth → real Gateway middleware →
+real Options discovery through in-process ASGI transports, plus a refusal matrix
+and log-canary tests. These are not production grants or broker executions. A
+passing fixture or a code update alone does not establish hosted-client access.
