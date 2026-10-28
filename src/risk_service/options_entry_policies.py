@@ -128,7 +128,8 @@ class OptionEntryPolicyRule(EvidenceModel):
 class OptionEntryPolicies:
     """Exact funding/fee bounds and reusable rules with explicit coverage."""
 
-    def __init__(self, policies=(), *, rules=()):
+    def __init__(self, policies=(), *, rules=(), fallback=None):
+        self.fallback = fallback
         self.policies = {}
         require(len(policies) + len(rules) <= 1000, "EXPOSURE_POLICY_INVALID", "Policy registry is bounded.")
         for value in policies:
@@ -176,5 +177,28 @@ class OptionEntryPolicies:
         now = datetime.now(timezone.utc)
         matches = [rule for rule in self.rules if utc_datetime(rule.as_of) <= now < utc_datetime(rule.expires_at)
                    and rule.covers(request, family)]
+        if (not matches and self.fallback is not None
+                and not self._has_account_configuration(request)):
+            # A missing per-plan registry is not a missing user monetary limit.
+            # Explicit (including expired) configured coverage never silently
+            # falls back to a different source or revives revoked evidence.
+            return await self.fallback.policy(request)
         require(len(matches) == 1, "EXPOSURE_POLICY_UNAVAILABLE", "Exactly one current policy must cover this plan.")
         return matches[0].estimate(request)
+
+    def _has_account_configuration(self, request):
+        key = account_key(request.context)
+        return (any(account == key for account, _ in self.policies)
+                or any(rule.account.key == key for rule in self.rules))
+
+    async def validate_current(self, request, retained):
+        if retained.method != 'PAPER_MODEL_ESTIMATE':
+            require(await self.policy(request) == retained, 'EXPOSURE_POLICY_CHANGED',
+                'The prepared policy was changed or withdrawn.')
+            return
+        require(self.fallback is not None and self.initialized, 'EXPOSURE_POLICY_UNAVAILABLE',
+            'The retained PAPER funding model is no longer available.')
+        require(not self._has_account_configuration(request),
+            'EXPOSURE_POLICY_CHANGED', 'Explicit current policy supersedes the retained PAPER model.')
+        await self.fallback.validate_current(request, retained)
+

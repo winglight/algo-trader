@@ -402,3 +402,55 @@ special-phase policies retain their existing paths. With neither saved user
 settings nor a usable ordinary legacy policy, the error is
 `ACCOUNT_RISK_SETTINGS_REQUIRED`, not a hidden environment-amount requirement. The first implementation does not supply a
 non-flat external-holding valuation provider; that gap is explicit.
+
+
+## Native PAPER paid-long cost model (BUG-455)
+
+An account without any explicit entry-policy configuration can use the
+Risk-owned `PaperNativeEntryPolicies` provider. It consumes the trusted frozen
+execution SPEC, the existing authenticated Runner/Market clients, exact native
+qualification and calendar, and separate OPEN / reversed CLOSE `whatIf=true`
+observations. No browser/research fee estimate or per-plan environment rule is
+installed. Explicit account entry policies (even expired or out of coverage)
+retain precedence and never silently fall back.
+
+The first model supports only IBKR PAPER LONG_CALL, LONG_PUT, LONG_STRADDLE and
+LONG_STRANGLE: standard SPY/QQQ USD 100-share contracts, every ratio +1, fixed
+positive limits, no leg fallback, no model-priced plan, no multi-intent profit
+gate, expiry later than the current trade date, same-day due time before the
+native cutoff, and overnight DENY. Short legs, verticals, ratio/calendar
+structures, expiration-day positions and LIVE do not use this model.
+
+Evidence is explicitly `PAPER_MODEL_ESTIMATE`, model version
+`ibkr-paper-paid-long-1.0.0`, `certification=null`. It retains the full SPEC,
+calendar, two exact native requests and native fee facts, source-field names,
+request/scope hashes and original observation times. Raw hashes detect changes;
+they are not broker signatures. Only the authenticated Runner read boundary
+supplies provenance. The native maxima cover those exact hypothetical orders;
+reserving each maximum for the frozen `max_attempts` is an explicit PAPER model,
+not a guarantee of future fees. Unknown maxima, unsupported reverse previews,
+non-USD fees, invalid ranges and changed scope remain failures. Research fees,
+including zero assumptions, never replace the native source.
+
+`FULLY_PAID_LONG_PREMIUM` funds the frozen adverse debit plus all permitted
+opening and closing fee attempts. Native initial margin, when available, can
+increase the BP requirement. Missing native margin remains null in the proof;
+it is not converted into a broker zero. Assignment cash is zero only because
+this supported topology has no short obligations and its holding window has no
+expiry; this is not a blanket statement about American option exercise.
+
+The model proof expires no later than 30 seconds after its oldest native
+observation and never after the native calendar/order/entry deadlines.
+Preparation caches the exact request and proof. Claim/send validate the
+retained proof and current model implementation instead of issuing a new
+what-if or silently changing its timestamp. Expired old claims remain blocked;
+a new authorized attempt may collect new evidence. Retained proofs can be
+validated after a Risk restart within their original validity. Ordinary fresh
+quotes, Greeks, Account evidence, writer fencing, saved monetary limits,
+reservation/claim rules and exit permits remain unchanged.
+
+This change requires the additive broker SDK native-cost DTO, the IB adapter
+native-cost producer, and the Shared model contract before the new Risk code
+is run. Updating source or passing synthetic tests does not deploy services,
+certify a real account, execute a what-if, or send an order.
+
