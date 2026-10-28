@@ -76,6 +76,36 @@ class AccountAdmissionActivation:
         async with repo.sessions() as session:
             require_entry_phase(await repo._lock(session,account_key(spec.execution_target)),spec)
 
+    def _current_legacy_policy(self, target, budget):
+        """Saving user amounts does not invalidate an existing baseline proof."""
+        from .account_settings_admission import is_settings_policy
+        if (not budget or not budget['options_enabled'] or
+                (budget['profile_id'],budget['generation']) != (target.profile_id,target.expected_generation)
+                or not budget.get('admission_evidence')):
+            return None
+        proof = strict_json_loads(budget['admission_evidence'])
+        require(digest(proof)==budget['admission_evidence_hash'],
+            'ADMISSION_EVIDENCE_INVALID', 'Retained admission evidence changed.')
+        retained = proof['policy']
+        if is_settings_policy(retained):
+            return None
+        try:
+            policy = self.policies.resolve(target,self.exposure.repository.clock(),paper_phase=retained.get('paper_phase'))
+        except OptionDomainError as exc:
+            if exc.code != 'ADMISSION_POLICY_UNAVAILABLE':
+                raise
+            return None
+        return policy if policy.model_dump(mode='json') == retained else None
+
+    def _resolve_policy(self, target, *, paper_phase=None, settings=None):
+        try:
+            return self.policies.resolve(target,self.exposure.repository.clock(),paper_phase=paper_phase)
+        except OptionDomainError as exc:
+            if exc.code == 'ADMISSION_POLICY_UNAVAILABLE' and settings is None and paper_phase is None:
+                raise OptionDomainError('ACCOUNT_RISK_SETTINGS_REQUIRED',
+                    'Save this account user risk settings; no duplicate environment amount policy is required.') from exc
+            raise
+
     async def ensure_current(self, target):
         """Adopt only a valid configured policy through ordinary admission guards."""
         repo, scope = self.exposure.repository, self.exposure.scope(target)
@@ -89,7 +119,19 @@ class AccountAdmissionActivation:
             require(digest(evidence) == budget['admission_evidence_hash'],
                 'ADMISSION_EVIDENCE_INVALID', 'Retained admission evidence changed.')
             retained = evidence.get('policy')
-        policy = self.policies.resolve(target, repo.clock(), paper_phase=(retained or {}).get('paper_phase'))
+        from .account_settings_admission import settings_for, is_settings_policy
+        settings = await settings_for(repo, target)
+        if settings is not None and not (retained or {}).get('paper_phase'):
+            if self._current_legacy_policy(target,budget) is not None:
+                return
+            if (budget and budget['options_enabled'] and is_settings_policy(retained)
+                    and (budget['profile_id'],budget['generation']) == (target.profile_id,target.expected_generation)):
+                return
+            return await self.activate(AccountAdmissionActivate(context=target,
+                command_id='option-account-' + digest(['user-settings',target.model_dump(mode='json'),settings['resource_version']])))
+        require(not is_settings_policy(retained), 'ACCOUNT_RISK_SETTINGS_REQUIRED',
+            'Account user limits must remain configured.')
+        policy = self._resolve_policy(target,paper_phase=(retained or {}).get('paper_phase'),settings=settings)
         definition = policy.model_dump(mode='json')
         if (budget is None or not budget['options_enabled']
                 or (budget['profile_id'], budget['generation']) != (target.profile_id, target.expected_generation)
@@ -116,10 +158,12 @@ class AccountAdmissionActivation:
             evidence = strict_json_loads(budget['admission_evidence'])
             require(digest(evidence) == budget['admission_evidence_hash'],'ADMISSION_EVIDENCE_INVALID','Admission evidence changed.')
             policy = evidence.get('policy')
-        try:
-            self.policies.resolve(target,repo.clock(),paper_phase=(policy or {}).get('paper_phase'))
-        except OptionDomainError as exc:
-            reasons.add(exc.code)
+        # User amounts are not a second environment-policy prerequisite.
+        if budget.get('_limits') is None or (policy or {}).get('paper_phase'):
+            try:
+                self._resolve_policy(target,paper_phase=(policy or {}).get('paper_phase'),settings=budget.get('_limits'))
+            except OptionDomainError as exc:
+                reasons.add(exc.code)
         try:
             repo._ready(budget,repo._now())
         except OptionDomainError as exc:
@@ -142,18 +186,16 @@ class AccountAdmissionActivation:
         previous = await repo.command_receipt(scope, request.command_id, "ACTIVATE", body)
         if previous is not None:
             return AccountAdmissionReceipt.model_validate(previous)
-        policy = self.policies.resolve(target, repo.clock(),paper_phase=request.paper_phase)
-        require(self.orders is not None and self.runner is not None and self.exposure.account is not None,
-                "ADMISSION_WRITERS_INCOMPLETE", "Activation requires independent Orders, Runner and Account clients.")
-        orders = OrdersAdmissionEvidence.model_validate((await self.orders.admission_readiness(target)).model_dump(mode="json"))
-        enforced_before = RunnerAdmissionFence.model_validate((await self.runner.admission_fence(target, enforce=True)).model_dump(mode="json"))
-        account = AccountEvidenceSnapshot.model_validate((await self.exposure.account.snapshot(target, refresh=True)).model_dump(mode="json"))
-        # Re-read coverage after draining ordinary writes and refreshing Account.
-        orders = OrdersAdmissionEvidence.model_validate((await self.orders.admission_readiness(target)).model_dump(mode="json"))
-        # Collection may outlast the five-second writer observation. Retain
-        # proof enforcement preceded Account, then read its current state.
-        fence = RunnerAdmissionFence.model_validate((await self.runner.admission_fence(target, enforce=False)).model_dump(mode="json"))
-        self._check(target, orders, fence, account, repo.clock(), enforced_before=enforced_before)
+        from .account_settings_admission import settings_for, activate as activate_settings
+        settings = await settings_for(repo, target)
+        if settings is not None and request.paper_phase is None:
+            async with repo.sessions() as session:
+                current = await repo._row(session,'SELECT * FROM account_exposure_budget WHERE account_key=:key',{'key':scope.key})
+            legacy = self._current_legacy_policy(target,current)
+            if legacy is None or legacy.paper_phase is not None:
+                return await activate_settings(self, request, settings)
+        policy = self._resolve_policy(target,paper_phase=request.paper_phase,settings=settings)
+        orders, fence, account, enforced_before = await self._collect(target)
         proof = dict(policy=policy.model_dump(mode="json"), orders=orders.model_dump(mode="json"),
             runner=fence.model_dump(mode="json"), runner_enforced_before=enforced_before.model_dump(mode="json"), account=account.model_dump(mode="json"))
         async def execute(bound):
@@ -223,6 +265,21 @@ class AccountAdmissionActivation:
                 return receipt.model_dump(mode="json")
         return AccountAdmissionReceipt.model_validate(await repo.public_command(scope, request.command_id, "ACTIVATE", body, execute))
 
+    async def _collect(self, target):
+        repo = self.exposure.repository
+        require(self.orders is not None and self.runner is not None and self.exposure.account is not None,
+                "ADMISSION_WRITERS_INCOMPLETE", "Activation requires independent Orders, Runner and Account clients.")
+        orders = OrdersAdmissionEvidence.model_validate((await self.orders.admission_readiness(target)).model_dump(mode="json"))
+        enforced_before = RunnerAdmissionFence.model_validate((await self.runner.admission_fence(target, enforce=True)).model_dump(mode="json"))
+        account = AccountEvidenceSnapshot.model_validate((await self.exposure.account.snapshot(target, refresh=True)).model_dump(mode="json"))
+        # Re-read coverage after draining ordinary writes and refreshing Account.
+        orders = OrdersAdmissionEvidence.model_validate((await self.orders.admission_readiness(target)).model_dump(mode="json"))
+        # Collection may outlast the five-second writer observation. Retain
+        # proof enforcement preceded Account, then read its current state.
+        fence = RunnerAdmissionFence.model_validate((await self.runner.admission_fence(target, enforce=False)).model_dump(mode="json"))
+        self._check(target, orders, fence, account, repo.clock(), enforced_before=enforced_before)
+        return orders, fence, account, enforced_before
+
     @staticmethod
     def _flat_paper_phase_change(current,old,policy,account):
         observation=account.observation
@@ -284,4 +341,5 @@ class AccountAdmissionActivation:
                 'Account evidence is incomplete: '+', '.join(account.blocking_reasons))
         require(utc_datetime(account.observation.as_of) >= utc_datetime(enforced_before.checked_at),
                 "ACCOUNT_RECONCILIATION_REQUIRED", "Account evidence must be collected after Runner enforcement.")
+
 
