@@ -693,7 +693,9 @@ def create_app(
                     timeout=max(30.0, settings.orders_rest_timeout), base_url_resolver=resolver.endpoint.resolve),
                 metadata_keys=("orders_base_url", "rest_base_url", "api_url", "url"),
             ),)
-        if admission_policies.rules and risk_token and resources.account_admission_runner is None:
+        # PAPER what-if uses this authenticated runner independently of entry
+        # activation rules; an empty policy set must not disable diagnostics.
+        if risk_token and resources.account_admission_runner is None:
             exposure_specs += (DiscoveredServiceClientSpec(
                 service_name=os.getenv("RISK_BROKER_RUNNER_SERVICE_NAME", "broker-runner"), state_attr="account_admission_runner",
                 factory=lambda resolver: BrokerRunnerClient(resolver, options_service_token=risk_token),
