@@ -69,7 +69,18 @@ The same SQLite transaction checks current browser credential hash/generation
 and creates the code. Credential consumption and rotation serialize across
 processes. Codes, tokens and consent nonces are stored only as hashes. Raw
 credentials, OAuth queries and verifiers must not be logged. Login/consent/error
-pages use HTTP anti-framing CSP, X-Frame-Options, no-store and no-referrer headers.
+pages use HTTP anti-framing CSP, X-Frame-Options and no-store headers. HTML login
+and consent pages use `Referrer-Policy: strict-origin`: native form POSTs retain
+their real Origin for the unchanged CSRF check, while the authorization URL's
+path/query is never included in a Referer. Protocol/error responses and the 303
+callback redirect remain `no-referrer`. Do not allow `Origin: null` to work around
+the Fetch standard's `no-referrer` native-form behavior.
+Only the signed-in consent page also includes the current, already validated
+client callback origin in CSP `form-action`, because browsers enforce this
+directive through the 303 navigation. The login page stays self-only. Callback
+authority is safely serialized without wildcards, directives, path or query;
+the server's exact registered redirect binding remains mandatory. CSP path
+matching after redirects is not used as an authorization boundary.
 The bundled nginx OAuth prefixes disable access logs; the bundled Uvicorn access
 logger suppresses those URLs, and SDK request audits omit OAuth query fields.
 Operators must apply equivalent redaction to any additional edge/proxy logging.
