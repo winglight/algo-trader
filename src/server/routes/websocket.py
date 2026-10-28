@@ -33,6 +33,7 @@ from src.server.routes.license import LICENSE_RECOVERY_TOPIC, publish_license_sn
 from src.server.routes.auth import build_current_user_payload
 from src.server.license import screeners_access_allowed
 from src.server.routes.screeners import screeners_client_for_app
+from ati_shared_sdk.common.screeners_api import ScreenersServiceUnavailable
 from src.server.routes.strategy_spec import _resolve_service_url
 from src.server.routes.system import build_system_info_payload
 from ati_shared_sdk.common.http_security import (
@@ -71,8 +72,37 @@ def _requested_topics(payload: Mapping[str, Any]) -> set[str]:
 async def _push_screeners_runtime_snapshot(
     app: Any, hub: WebSocketHub, client_id: str
 ) -> None:
+    # Authorization can change between the subscribe acknowledgement and snapshot.
+    if not screeners_access_allowed(app):
+        return
     try:
         snapshots = await screeners_client_for_app(app).runtime_snapshots()
+    except ScreenersServiceUnavailable as exc:
+        # Classify known SDK failures without logging chained transport messages:
+        # those can contain credentials or query parameters from a service URL.
+        reason = {
+            "Screeners service endpoint is not registered": "endpoint_not_registered",
+            "Screeners service request failed": "request_failed",
+            "Screeners service returned invalid JSON": "invalid_response",
+            "Screeners service returned invalid definitions": "invalid_response",
+            "Screeners service returned an invalid definition": "invalid_response",
+        }.get(str(exc), "service_unavailable")
+        LOGGER.warning(
+            "Screeners runtime snapshot unavailable: reason=%s cause_type=%s client=%s",
+            reason,
+            type(exc.__cause__).__name__ if exc.__cause__ else "none",
+            client_id,
+        )
+        await hub.send_direct(
+            client_id,
+            {
+                "type": "error",
+                "action": "subscribe",
+                "topic": "screener.runtime.summary",
+                "code": "screeners_service_unavailable",
+            },
+        )
+        return
     except Exception:
         LOGGER.exception(
             "Failed to push Screeners runtime snapshot to WebSocket client %s",
