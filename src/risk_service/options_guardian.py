@@ -84,8 +84,14 @@ class OptionGuardian:
         evidence = details.entry_authorization.risk_evidence if details.entry_authorization else None
         if evidence is not None:
             require(self.entry_policy_provider is not None, "EXPOSURE_POLICY_UNAVAILABLE", "Current entry policy is unavailable.")
-            current = await self.entry_policy_provider.policy(evidence.request)
-            require(current == evidence.policy, "EXPOSURE_POLICY_CHANGED", "The prepared policy was changed or withdrawn.")
+            validate = getattr(self.entry_policy_provider, 'validate_current', None)
+            if validate is not None:
+                # Dynamic native observations are immutable for this prepared
+                # command; claim/send validate them, never refresh their clock.
+                await validate(evidence.request, evidence.policy)
+            else:
+                current = await self.entry_policy_provider.policy(evidence.request)
+                require(current == evidence.policy, "EXPOSURE_POLICY_CHANGED", "The prepared policy was changed or withdrawn.")
         if evidence is not None and evidence.model is not None:
             from .options_model_entry import model_implementation_sha256
             require(evidence.model.implementation_sha256 == model_implementation_sha256(),
@@ -514,3 +520,4 @@ class OptionGuardian:
             await self._runtime.close()
         self._runtime = None
         self._task = self._input_task = None
+

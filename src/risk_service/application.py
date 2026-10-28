@@ -548,6 +548,10 @@ def create_app(
             entry_policies = OptionEntryPolicies.from_json(os.getenv("RISK_OPTIONS_ENTRY_POLICIES"),
                 os.getenv("RISK_OPTIONS_ENTRY_POLICY_RULES"))
             await entry_policies.initialize(protection_repository.sessions)
+            from .paper_entry_policy import PaperNativeEntryPolicies
+            # Uses the same independently discovered clients after startup;
+            # no duplicate per-plan environment policy or caller fee estimate.
+            entry_policies.fallback = PaperNativeEntryPolicies(guardian)
         app.state.option_entry_service = OptionEntryService(guardian, policies=entry_policies)
         admission_policies = AccountAdmissionPolicies(os.getenv("RISK_OPTIONS_ACCOUNT_POLICIES"))
         admission_activation = AccountAdmissionActivation(exposure_service, policies=admission_policies,
@@ -1285,3 +1289,4 @@ def create_app(
     )
 
     return app
+

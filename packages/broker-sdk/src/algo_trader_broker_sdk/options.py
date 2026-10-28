@@ -92,8 +92,8 @@ def option_from_payload(cls, payload):
 @dataclass(frozen=True, slots=True)
 class OptionDTO:
     def __post_init__(self):
-        for field in fields(self):
-            _decode(_hints(type(self))[field.name], getattr(self, field.name), wire=False)
+        for item in fields(self):
+            _decode(_hints(type(self))[item.name], getattr(self, item.name), wire=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -631,6 +631,154 @@ class OptionQuoteLeaseControl(OptionScope):
         check(all(0 < len(value) <= 256 for value in (self.subscription_id, self.owner_id)), "Invalid quote lease control")
 
 
+def option_request_hash(request: OptionExecutionRequest) -> str:
+    """Hash the complete exact request, including scope, intent and freshness."""
+    import json
+    from hashlib import sha256
+    from .serialization import dataclass_to_payload
+    check(type(request) is OptionExecutionRequest, "Expected exact option execution request")
+    request.__post_init__()
+    return sha256(json.dumps(dataclass_to_payload(request), sort_keys=True,
+        separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")).hexdigest()
+
+
+_NATIVE_FEE_FAMILIES = (
+    ("commission", "minCommission", "maxCommission", "commissionCurrency"),
+    ("commissionAndFees", "minCommissionAndFees", "maxCommissionAndFees",
+     "commissionAndFeesCurrency"),
+)
+
+
+def _native_fee_cash(value):
+    # Native UNSET_DOUBLE, nonfinite, negative and excess precision stay unknown.
+    # Preserve the original representation separately; never round to fit the DTO.
+    from decimal import InvalidOperation
+    try:
+        if type(value) not in (str, int):
+            return None
+        number = Decimal(value)
+        if (not number.is_finite() or number < 0 or number >= Decimal("1e53")
+                or (number != 0 and number.adjusted() < -12)):
+            return None
+        result = "0" if number == 0 else format(number, "f")
+        result = result.rstrip("0").rstrip(".") if "." in result else result
+        result = "0" if number == 0 else result
+        decimal_wire(result, nonnegative=True)
+        return result
+    except (InvalidOperation, BrokerContractError, ValueError):
+        return None
+
+
+def _native_fee_values(native):
+    check(type(native) is dict and not set(native) - set(sum(_NATIVE_FEE_FAMILIES, ())),
+          "Unknown native cost field")
+    check(all(type(value) in (str, int, type(None)) for value in native.values()),
+          "Native cost fields must retain scalar wire values")
+    families = [family for family in _NATIVE_FEE_FAMILIES if any(k in native for k in family)]
+    basis = ("IB_BOTH_COMMISSION_FIELD_SETS" if len(families) == 2 else
+             "IB_COMMISSION_FIELDS" if families == [_NATIVE_FEE_FAMILIES[0]] else
+             "IB_COMMISSION_AND_FEES_FIELDS" if families else "IB_NO_COMMISSION_FIELDS")
+    currencies = [native.get(family[3]) for family in families]
+    currency = currencies[0] if currencies and all(c == currencies[0] for c in currencies) else ""
+    currency = currency if type(currency) is str else ""
+    values = []
+    for index in range(3):
+        candidates = [_native_fee_cash(native.get(family[index])) for family in families]
+        values.append(candidates[0] if currency == "USD" and candidates
+                      and all(v == candidates[0] for v in candidates) else None)
+    estimate, minimum, maximum = values
+    # An inconsistent native range must not supply a usable upper observation.
+    if maximum is not None and any(v is not None and Decimal(v) > Decimal(maximum)
+                                   for v in (estimate, minimum)):
+        estimate, minimum, maximum = None, None, None
+    if estimate is not None and minimum is not None and Decimal(estimate) < Decimal(minimum):
+        estimate, minimum, maximum = None, None, None
+    return basis, currency, estimate, minimum, maximum
+
+
+@dataclass(frozen=True, slots=True)
+class NativeOptionCostObservation(OptionDTO):
+    """Native current-order observation, NOT a future fee guarantee or certificate.
+
+    The raw evidence is a scoped fee-only projection of the native callback. Its
+    hash detects changes, not authenticity or durable retention. The authenticated
+    runner/adapter read boundary supplies provenance. It contains no native account ID.
+    """
+    scope: OptionScope
+    request_hash: str
+    native_evidence_sha256: str
+    observed_at: str
+    field_basis: Literal["IB_COMMISSION_FIELDS", "IB_COMMISSION_AND_FEES_FIELDS",
+                         "IB_BOTH_COMMISSION_FIELD_SETS", "IB_NO_COMMISSION_FIELDS"]
+    api_version: str | None
+    currency: str
+    estimate_cash: str | None
+    min_cash: str | None
+    max_cash: str | None
+    coverage: Literal["EXACT_WHAT_IF_ORDER_ONLY"]
+    raw_evidence_json: str
+
+    def __post_init__(self):
+        import json
+        from hashlib import sha256
+        from .serialization import dataclass_to_payload
+        OptionDTO.__post_init__(self)
+        timestamp(self.observed_at)
+        check(bool(re.fullmatch(r"[0-9a-f]{64}", self.request_hash)), "Invalid native cost request hash")
+        check(self.api_version is None or bool(self.api_version.strip()), "Empty native API version")
+        check(len(self.raw_evidence_json.encode("utf-8")) <= 16384
+              and sha256(self.raw_evidence_json.encode("utf-8")).hexdigest() == self.native_evidence_sha256,
+              "Native cost raw evidence missing or changed")
+        try:
+            raw = json.loads(self.raw_evidence_json)
+            canonical = json.dumps(raw, sort_keys=True, separators=(",", ":"),
+                                   ensure_ascii=False, allow_nan=False)
+        except (ValueError, TypeError) as exc:
+            raise BrokerContractError("Invalid native cost raw evidence JSON") from exc
+        check(type(raw) is dict and set(raw) == {"source", "scope", "request_hash",
+              "observed_at", "api_version", "native_fields"}
+              and canonical == self.raw_evidence_json, "Noncanonical native cost evidence")
+        check(raw["source"] == "IB_OPTION_WHAT_IF_COSTS"
+              and json.dumps(raw["scope"], sort_keys=True) == json.dumps(dataclass_to_payload(self.scope), sort_keys=True)
+              and raw["request_hash"] == self.request_hash
+              and raw["observed_at"] == self.observed_at
+              and raw["api_version"] == self.api_version,
+              "Native cost evidence changed request or context")
+        expected = _native_fee_values(raw["native_fields"])
+        check((self.field_basis, self.currency, self.estimate_cash, self.min_cash, self.max_cash)
+              == expected, "Native cost values differ from raw fields")
+        for value in (self.estimate_cash, self.min_cash, self.max_cash):
+            if value is not None:
+                decimal_wire(value, nonnegative=True)
+
+    def require_request(self, request: OptionExecutionRequest) -> None:
+        from .serialization import dataclass_to_payload
+        self.__post_init__()
+        request_hash = option_request_hash(request)
+        payload = dataclass_to_payload(request)
+        scope = {item.name: payload[item.name] for item in fields(OptionScope)}
+        check(scope == dataclass_to_payload(self.scope)
+              and request_hash == self.request_hash,
+              "Native cost observation belongs to another exact request")
+        check(timestamp(self.observed_at) <= timestamp(request.valid_until),
+              "Native cost observation arrived after the exact request expired")
+
+    @classmethod
+    def from_native(cls, *, scope: OptionScope, request_hash: str, observed_at: str,
+                    api_version: str | None, native_fields: dict):
+        import json
+        from hashlib import sha256
+        from .serialization import dataclass_to_payload
+        basis, currency, estimate, minimum, maximum = _native_fee_values(native_fields)
+        raw = json.dumps(dict(source="IB_OPTION_WHAT_IF_COSTS", scope=dataclass_to_payload(scope),
+            request_hash=request_hash, observed_at=observed_at, api_version=api_version,
+            native_fields=native_fields), sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False)
+        return cls(scope, request_hash, sha256(raw.encode("utf-8")).hexdigest(), observed_at,
+                   basis, api_version, currency, estimate, minimum, maximum,
+                   "EXACT_WHAT_IF_ORDER_ONLY", raw)
+
+
 @dataclass(frozen=True, slots=True)
 class OrderPreview(OptionDTO):
     source: Literal["BROKER_WHAT_IF", "LOCAL_ESTIMATE"]
@@ -639,6 +787,7 @@ class OrderPreview(OptionDTO):
     currency: str
     warnings: tuple[str, ...]
     observed_at: str
+    native_costs: NativeOptionCostObservation | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
@@ -646,6 +795,11 @@ class OrderPreview(OptionDTO):
             if value is not None:
                 decimal_wire(value, nonnegative=True)
         timestamp(self.observed_at)
+        if self.native_costs is not None:
+            check(self.source == "BROKER_WHAT_IF"
+                  and self.observed_at == self.native_costs.observed_at
+                  and self.estimated_fee_cash == self.native_costs.estimate_cash,
+                  "Preview and native cost observation disagree")
 
 
 @dataclass(frozen=True, slots=True)
@@ -874,3 +1028,4 @@ class OptionHistoryPage(OptionDTO):
         check(not self.complete or self.next_cursor is None, "Complete page cannot have a next cursor")
         check(bool(self.source.strip()), "History source is required")
         timestamp(self.observed_at)
+
