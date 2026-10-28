@@ -256,13 +256,13 @@ closing coverage retains the original position risk.
 Account settings are read and saved through Options-authenticated
 `GET/POST /internal/exposure/v1/accounts/limits`. They share the stable account
 lock and permanent `LIMITS` command receipts. Local administrators can set
-nonnegative maximum open risk cash and buying-power claim limits, bounded by
-Risk's installed server policy. Zero blocks corresponding new exposure. The
+nonnegative maximum open risk cash and buying-power claim limits independently
+of Risk's installed admission policy. Zero blocks corresponding new exposure. The
 setting has its own CAS version, actor, timestamp and transactional outbox;
 Account refresh preserves it. It cannot activate an account, replace Account
 funds or baseline risk, renew certification, clear halt/recovery, or edit frozen
 plans. Evaluation, reservation, replacement and opening claim/dispatch use the
-lower of user and server limits. Lowering a limit does not cancel existing
+saved user limits (or the preexisting policy when no user settings exist). Lowering a limit does not cancel existing
 orders or close positions; verified reductions keep their existing path.
 
 
@@ -314,3 +314,44 @@ existing prepared/canceled receipts win concurrent recovery. Frozen model terms
 are retained through draft, confirmation and round requests. Numerical/license
 and actual account certification remain release requirements; the existing T01
 workflow and protection/exit paths remain available.
+
+
+## Account user settings versus admission evidence
+
+`account_exposure_limits` is the account-owned configuration, not a clipped view
+of `account_exposure_budget`. GET returns the saved amounts and settings CAS
+version even if no budget exists or its connection generation is old. An
+unconfigured account returns null amounts, never policy/default amounts. The
+optional budget diagnostics are present only for the requested connection;
+`budget_available` is diagnostic and is not an editing permission. Deprecated
+`server_*` fields are null and must not be used as input bounds.
+
+Saving requires the authenticated Local API account-access check, finite
+nonnegative decimal amounts, and the settings CAS version. It does not require
+an activation policy or a reconciled budget. On first save Risk may insert the
+same dormant budget lock row used by activation, solely to serialize settings,
+financial claims and permanent command receipts in one transaction. It does
+not activate an account, collect broker evidence, mutate an existing connection,
+clear a halt, change certification, or send an order. Identical retries retain
+their original receipts. No schema/data migration or default-setting backfill is
+needed; existing settings rows retain their values and versions.
+
+For subsequent opening capacity checks, a saved user configuration replaces the
+legacy policy's two monetary ceilings rather than being minimized against them.
+Current broker buying power and cash, pending claims, observed open risk, account
+permissions, halt/recovery, writer enforcement and fresh source proofs still
+apply. Explicit zero is a valid saved limit. Accounts without user settings
+retain their preexisting runtime policy behavior until configured. Risk-reducing
+operations retain their independent close authorization path.
+
+Activation's non-settings evidence (baseline exposure, phase, certification,
+source/revision and validity) remains separately authoritative and cannot be
+supplied or fabricated by a settings update. Missing activation evidence can
+therefore prevent trading but cannot prevent editing/saving user parameters.
+For already configured accounts, renewing a flat PAPER account does not compare
+obsolete policy ceilings against one another; all non-monetary renewal proofs
+remain mandatory. Unconfigured accounts keep the previous renewal rules.
+Changing user parameters neither silently activates trading nor triggers policy
+renewal; the next current authorized capacity check reads the new configuration
+under the shared account lock. A committed settings update notifies the existing
+`risk.options.budget` change topic.

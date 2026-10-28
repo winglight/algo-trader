@@ -75,24 +75,72 @@ def test_optional_research_reports_pairing_readiness_without_enabling_upload(unp
     assert response.json()['error']['code'] == 'EXCHANGE_UNCONFIGURED'
 
 
-def test_fresh_account_limits_are_explicitly_unknown_without_activation(unpaired_client):
+def test_fresh_account_limits_are_editable_settings_without_activation(unpaired_client):
+    from ati_shared_sdk.common.options.account_limits import AccountLimitsView
     client, service = unpaired_client
-    target = ExecutionTarget(broker='IBKR', environment='PAPER', account_id='isolated', profile_id='ibkr_paper', expected_generation=1)
+    target = ExecutionTarget(broker='IBKR', environment='PAPER', account_id='isolated', profile_id='ibkr_paper', expected_generation=34)
     service.guard = SimpleNamespace(current=AsyncMock(return_value=target), guard=AsyncMock())
-    service.risk = SimpleNamespace(account_limits=AsyncMock(side_effect=OptionDomainError('ACCOUNT_ADMISSION_UNAVAILABLE', 'No budget')))
-    response = client.get('/options-api/v1/accounts/current/limits')
+    value = AccountLimitsView(context=target, resource_version=0, configured=False,
+        max_open_risk_cash=None, bp_limit_cash=None, server_max_open_risk_cash=None, server_bp_limit_cash=None,
+        open_risk_cash=None, claimed_risk_cash=None, claimed_bp_cash=None, updated_by=None, updated_at=None,
+        as_of='2026-10-28T11:00:00Z', budget_available=False)
+    service.risk = SimpleNamespace(account_limits=AsyncMock(return_value=value), update_account_limits=AsyncMock(return_value=value))
+    admin = create_access_token('alice', secret='inbox-read-regression', expire_minutes=5, roles=['admin'])
+    response = client.get('/options-api/v1/accounts/current/limits', headers={'Authorization':'Bearer '+admin})
     assert response.status_code == 200
-    value = response.json()
-    assert value == {'available': False, 'reason_code': 'ACCOUNT_ADMISSION_UNAVAILABLE', 'context': target.model_dump(mode='json'), 'can_edit': False}
-    assert service.guard.guard.await_count == 2
-    service.risk.account_limits.side_effect = OptionDomainError('EXECUTION_TARGET_CHANGED', 'Connection changed', status=409)
-    changed = client.get('/options-api/v1/accounts/current/limits')
-    assert changed.status_code == 200
-    assert changed.json() == {**value, 'reason_code': 'EXECUTION_TARGET_CHANGED'}
-    # An actual connection switch during a read still rejects; no stale
-    # budget or unavailable display may mask a changed execution identity.
-    service.guard.current.side_effect = [target, target.model_copy(update={'expected_generation': 2})]
-    assert client.get('/options-api/v1/accounts/current/limits').status_code == 409
+    assert response.json()['can_edit'] is True
+    assert response.json()['max_open_risk_cash'] is None
+    assert response.json()['budget_available'] is False
+    assert service.risk.update_account_limits.await_count == 0
+    assert client.get('/options-api/v1/accounts/current/limits').json()['can_edit'] is False
+    # Same account, prior connection: settings may be saved independently.
+    prior = target.model_copy(update={'expected_generation': 2})
+    body = dict(context=prior.model_dump(mode='json'), expected_version=0, max_open_risk_cash='100', bp_limit_cash='200')
+    headers = {'Authorization':'Bearer '+admin,'Idempotency-Key':'settings'}
+    old_receipt = value.model_copy(update=dict(context=prior, configured=True, resource_version=1,
+        max_open_risk_cash='100', bp_limit_cash='200', budget_available=True,
+        open_risk_cash='11', claimed_risk_cash='12', claimed_bp_cash='13'))
+    service.risk.update_account_limits.return_value = old_receipt
+    response = client.post('/options-api/v1/accounts/current/limits',json=body,headers=headers)
+    assert response.status_code == 200
+    assert response.json()['context'] == target.model_dump(mode='json')
+    assert response.json()['budget_available'] is False
+    assert all(response.json()[field] is None for field in ('open_risk_cash','claimed_risk_cash','claimed_bp_cash'))
+    assert response.json()['max_open_risk_cash'] == '100'
+    assert service.risk.update_account_limits.await_args.args[0].context == prior
+    assert service.risk.update_account_limits.await_args.args[0].actor == 'alice'
+    # Invalid values never reach Risk, and no server policy ceiling is added.
+    for amount in ('-1', 'NaN', 'Infinity', '0.0000000000001'):
+        invalid = client.post('/options-api/v1/accounts/current/limits', json={**body, 'max_open_risk_cash': amount}, headers=headers)
+        assert invalid.status_code >= 400
+    assert service.risk.update_account_limits.await_count == 1
+    # A viewer remains read only, and a previous account's modal cannot write.
+    assert client.post('/options-api/v1/accounts/current/limits',json=body,headers={'Idempotency-Key':'viewer'}).status_code == 403
+    other = target.model_copy(update={'account_id':'another-account'})
+    service.guard.current.return_value = other
+    assert client.post('/options-api/v1/accounts/current/limits',json=body,headers=headers).status_code == 409
+    assert service.risk.update_account_limits.await_count == 1
+    # A switch in the pre-save verification window must not reach Risk.
+    service.guard.current.side_effect = [target,other]
+    assert client.post('/options-api/v1/accounts/current/limits',json=body,headers=headers).status_code == 409
+    assert service.risk.update_account_limits.await_count == 1
+    service.guard.current.side_effect = [target,other]
+    assert client.get('/options-api/v1/accounts/current/limits',headers=headers).status_code == 409
+    service.guard.current.side_effect = None
+    service.guard.current.return_value = target
+    # Identical browser retry after another reconnect preserves its permanent
+    # command identity while projecting only the current display context.
+    first_command = service.risk.update_account_limits.await_args.args[0]
+    next_target = target.model_copy(update={'expected_generation':35})
+    service.guard.current.return_value = next_target
+    retried = client.post('/options-api/v1/accounts/current/limits',json=body,headers=headers)
+    assert retried.status_code == 200
+    assert service.risk.update_account_limits.await_args.args[0] == first_command
+    assert retried.json()['context'] == next_target.model_dump(mode='json')
+    assert retried.json()['resource_version'] == 1
+    assert retried.json()['budget_available'] is False
+    service.risk.update_account_limits.side_effect = OptionDomainError('VERSION_CONFLICT','changed',status=409)
+    assert client.post('/options-api/v1/accounts/current/limits',json=body,headers=headers).status_code == 409
 
 
 @pytest.mark.parametrize('path', ['/imports', '/imports/owned/review', '/imports/owned/accept'])
@@ -102,3 +150,4 @@ def test_unpaired_receive_review_and_accept_still_require_trust(unpaired_client,
     assert response.status_code >= 400
     assert response.json()['error']['code'] == 'LOCAL_IMPORTS_UNAVAILABLE'
     assert service.imports is None
+

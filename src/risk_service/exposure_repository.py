@@ -181,6 +181,15 @@ class ExposureRepository:
         """
         request_hash = digest(request)
         async with self.sessions() as session:
+            if operation == 'LIMITS':
+                # Settings may precede reconciliation. This dormant lock row
+                # grants no trading authority and never changes an existing
+                # generation, certification, halt or admission proof.
+                await session.execute("""INSERT INTO account_exposure_budget
+                    (account_key,broker,environment,account_id)
+                    VALUES (:key,:broker,:environment,:account_id)
+                    ON DUPLICATE KEY UPDATE account_key=account_key""",
+                    {"key": account.key, **account.model_dump()})
             await self._lock(session, account.key)
             previous = await self._row(session, """SELECT * FROM risk_exposure_command
                 WHERE account_key=:key AND command_id=:command""", {"key": account.key, "command": command_id})
@@ -473,8 +482,8 @@ class ExposureRepository:
     @staticmethod
     def _capacity(budget, totals, bp, cash, risk, *, reducing=False):
         limits = budget if reducing else budget.get('_limits') or budget
-        maximum_risk = min(budget['max_open_risk_cash'], limits['max_open_risk_cash'])
-        maximum_bp = min(budget['bp_limit_cash'], limits['bp_limit_cash'])
+        maximum_risk = limits['max_open_risk_cash']
+        maximum_bp = limits['bp_limit_cash']
         with localcontext() as context:
             context.prec = 160
             require(totals["bp"] + bp <= min(budget["free_bp_cash"], maximum_bp), "ACCOUNT_BP_EXCEEDED", "Shared account buying power is insufficient.")
@@ -745,3 +754,4 @@ class ExposureRepository:
                               {"reservation_id": reservation_id, "orders_evidence_ref": orders_evidence_ref, "terminal_evidence": terminal_evidence})
             row = await self._row(session, "SELECT * FROM account_exposure_claims WHERE reservation_id=:id", {"id": reservation_id})
             return self._read(row)
+
