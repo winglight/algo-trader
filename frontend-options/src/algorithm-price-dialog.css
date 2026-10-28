@@ -3,13 +3,10 @@
 .algorithm-price-dialog header { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; }
 .algorithm-price-dialog h2 { margin:0; font-size:19px; }
 .algorithm-price-dialog header p { margin:6px 0 18px; font-size:12px; }
-.algorithm-radio-tags { display:flex; flex-wrap:wrap; align-items:center; gap:8px; border:0; margin:0 0 14px; padding:0; }
-.algorithm-radio-tags legend { font-size:12px; margin-bottom:8px; }
-.algorithm-price-dialog .algorithm-radio-tags label { display:inline-flex; flex:0 0 auto; width:auto; min-width:max-content; white-space:nowrap; align-items:center; gap:5px; padding:7px 10px; border:1px solid #cbd5e4; border-radius:7px; }
-.algorithm-price-dialog .algorithm-radio-tags input[type="radio"] { flex:none; width:14px; min-width:14px; height:14px; margin:0; padding:0; }
-.algorithm-radio-tags label:has(:checked) { border:2px solid #5274ca; padding:6px 9px; background:#edf2ff; }
-.algorithm-radio-tags label:focus-within { outline:2px solid #274a96; outline-offset:2px; }
-.algorithm-radio-tags label:has(:disabled) { opacity:.55; }
+.algorithm-choice-row { display:flex; flex-wrap:wrap; align-items:center; gap:10px 20px; margin-bottom:14px; }
+.algorithm-choice-group { display:flex; flex-wrap:wrap; align-items:center; gap:8px; max-width:100%; }
+.algorithm-choice-label { color:var(--muted); font-size:11px; white-space:nowrap; }
+.algorithm-choice-group > button { font-size:11px; padding:5px 9px; }
 .algorithm-price-dialog .form-grid { margin-bottom:16px; }
 .algorithm-price-dialog footer { display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:12px; margin-top:20px; }
 .algorithm-price-group { margin:14px 0; padding:12px; border:1px solid #dce4ef; border-radius:8px; }

@@ -2,6 +2,7 @@ import {request,ApiError} from './api';
 import {workspaceSpec} from './workspace-model';
 import {optionLabel} from './contract-labels';
 import './algorithm-price-dialog.css';
+import './plan-composer.css';
 
 type Row=Record<string,any>;
 type Hooks={read:()=>Row;apply:(result:Row,groups:string[])=>void;runtime?:()=>boolean};
@@ -28,10 +29,13 @@ export function bindAlgorithmPriceDialog(workspace:HTMLElement,item:Row,signal:A
     if(result&&Date.parse(result.expires_at)>Date.now())expiryTimer=setTimeout(()=>{error='建议已过期，请重新生成；原输入和当前交易未因过期而修改。';render();},Math.min(Date.parse(result.expires_at)-Date.now()+1,2147483647));
     const focused=document.activeElement instanceof HTMLInputElement&&dialog.contains(document.activeElement)?document.activeElement:null;
     const focus=focused?{name:focused.name,value:focused.value,group:focused.dataset.gexGroup,manual:focused.dataset.gexManual}:null;
+    const focusedSource=dialog.contains(document.activeElement)?(document.activeElement as HTMLElement)?.dataset.gexSource:undefined;
     const available=providers.find(provider=>provider.provider_id==='gex_rules'&&provider.capabilities.includes('plan_pricing'));
     dialog.innerHTML=`<header><div><h2>算法价格推荐</h2><p>固定 ${esc(legs.length)} 腿 · ${esc(legs[0]?.contract.underlying)} · USD / 单位</p></div><button type="button" data-algorithm-close aria-label="关闭算法价格推荐">×</button></header>
-      <form data-algorithm-form><fieldset class="algorithm-radio-tags"><legend>价格建议算法</legend><label><input type="radio" name="gex-provider" value="gex_rules" checked>GEX ${esc(available?.provider_version||'')}</label><button type="submit" class="primary" ${busy||!available?'disabled':''}>${busy?'生成中…':unknown?'核对原建议请求':'生成价格建议'}</button></fieldset>
-      <fieldset class="algorithm-radio-tags"><legend>报价参考来源</legend>${[['A','行情 A'],['B','模型 B'],['MANUAL','人工参考']].map(([value,label])=>`<label><input type="radio" name="gex-source" value="${value}" ${source===value?'checked':''} ${busy||unknown?'disabled':''}>${label}</label>`).join('')}</fieldset>
+      <form data-algorithm-form><div class="algorithm-choice-row">
+        <div class="algorithm-choice-group"><span class="algorithm-choice-label" id="gex-algorithm-label">算法</span><div class="composer-source-tags" role="group" aria-labelledby="gex-algorithm-label"><button type="button" data-gex-provider="gex_rules" aria-pressed="true" ${busy||unknown?'disabled':''}>GEX ${esc(available?.provider_version||'')}</button></div><button type="submit" class="primary" ${busy||!available?'disabled':''}>${busy?'生成中…':unknown?'核对原建议请求':'生成价格建议'}</button></div>
+        <div class="algorithm-choice-group"><span class="algorithm-choice-label" id="gex-source-label">报价来源</span><div class="composer-source-tags" role="group" aria-labelledby="gex-source-label">${[['A','行情 A'],['B','模型 B'],['MANUAL','人工参考']].map(([value,label])=>`<button type="button" data-gex-source="${value}" aria-pressed="${source===value}" ${busy||unknown?'disabled':''}>${label}</button>`).join('')}</div></div>
+      </div>
       <div class="form-grid"><label>情景期限 / 分钟<input name="gex-horizon" type="number" min="1" max="1440" step="1" required value="${esc(horizon)}" ${busy||unknown?'disabled':''}></label><label>链查询半径 / USD<input name="gex-radius" type="number" min="1" max="100" step="1" required value="${esc(radius)}" ${busy||unknown?'disabled':''}></label></div>
       ${source==='MANUAL'?`<div class="form-grid">${legs.map((leg,i)=>`<label>L${i+1} ${esc(optionLabel(leg.contract))} · 人工入场参考<input data-gex-manual="${esc(leg.leg_id)}" inputmode="decimal" required value="${esc(manualEntries[leg.leg_id]??current(leg,'entry_prices'))}" ${busy||unknown?'disabled':''}></label>`).join('')}</div>`:''}
       <p class="section-note">GEX 从原生期权链计算 OI 分布与无符号 Gamma 代理，再以已绑定的美式模型估计固定腿情景。期限和查询半径只用于此次建议。报价源与算法分开，不调用 AI；生成不修改价格或交易。采纳时使用 GEX 链情景替代原价格观点，保留其余计划设置。</p>
@@ -43,7 +47,8 @@ export function bindAlgorithmPriceDialog(workspace:HTMLElement,item:Row,signal:A
       ${result.advice?`<p class="section-note">${esc(result.advice.limitations.join(' '))}</p>`:''}
       <details><summary>冻结链、原生模型及完整价格证据</summary><pre>${esc(JSON.stringify(result,null,2))}</pre></details></section>`:''}
       <footer><button type="button" data-algorithm-close>返回原页面</button>${!runtime()&&result?.advice?`<label><input type="checkbox" data-gex-conflicts>我已核对差异，同意替换勾选组中的人工价格</label><button type="button" class="primary" data-gex-adopt ${stale()||!selected.size?'disabled':''}>采纳勾选组到草稿</button>`:''}</footer>`;
-    if(focus)Array.from(dialog.querySelectorAll<HTMLInputElement>('input')).find(input=>focus.name?input.name===focus.name&&(input.type!=='radio'||input.value===focus.value):focus.group?input.dataset.gexGroup===focus.group:focus.manual?input.dataset.gexManual===focus.manual:false)?.focus();
+    if(focusedSource)dialog.querySelector<HTMLButtonElement>(`[data-gex-source="${focusedSource}"]`)?.focus();
+    if(focus)Array.from(dialog.querySelectorAll<HTMLInputElement>('input')).find(input=>focus.name?input.name===focus.name&&input.value===focus.value:focus.group?input.dataset.gexGroup===focus.group:focus.manual?input.dataset.gexManual===focus.manual:false)?.focus();
   }
   async function open(){
     if(!dialog.open)dialog.showModal();error='';render();
@@ -82,6 +87,8 @@ export function bindAlgorithmPriceDialog(workspace:HTMLElement,item:Row,signal:A
   dialog.addEventListener('submit',event=>{event.preventDefault();void generate();},{signal});
   dialog.addEventListener('click',event=>{
     const target=event.target as Element;
+    const sourceTag=target.closest<HTMLButtonElement>('[data-gex-source]');
+    if(sourceTag&&!busy&&!unknown){source=sourceTag.dataset.gexSource!;result=null;selected.clear();render();}
     if(target.closest('[data-algorithm-close]'))close();
     if(target.closest('[data-gex-adopt]')&&result&&!stale()){
       if(!dialog.querySelector<HTMLInputElement>('[data-gex-conflicts]')?.checked){error='请明确确认勾选组的价格差异；未修改原输入。';render();return;}
@@ -89,14 +96,13 @@ export function bindAlgorithmPriceDialog(workspace:HTMLElement,item:Row,signal:A
     }
   },{signal});
   dialog.addEventListener('change',event=>{const input=event.target as HTMLInputElement;
-    if(input.name==='gex-source'){source=input.value;render();}
     if(input.name==='gex-horizon'||input.name==='gex-radius')render();
     if(input.dataset.gexGroup){input.checked?selected.add(input.dataset.gexGroup):selected.delete(input.dataset.gexGroup);render();}
   },{signal});
   dialog.addEventListener('input',event=>{const input=event.target as HTMLInputElement;
     if(input.name==='gex-horizon')horizon=input.value;if(input.name==='gex-radius')radius=input.value;
     if(input.dataset.gexManual)manualEntries[input.dataset.gexManual]=input.value;
-    if((['gex-horizon','gex-radius','gex-source'].includes(input.name)||input.dataset.gexManual)&&result){result=null;selected.clear();}
+    if((['gex-horizon','gex-radius'].includes(input.name)||input.dataset.gexManual)&&result){result=null;selected.clear();}
   },{signal});
   dialog.addEventListener('cancel',()=>{providerRead?.abort();clearTimeout(expiryTimer);},{signal});
   const button=(label:string)=>{const node=document.createElement('button');node.type='button';node.textContent=label;node.setAttribute('aria-haspopup','dialog');node.addEventListener('click',()=>void open(),{signal});return node;};
