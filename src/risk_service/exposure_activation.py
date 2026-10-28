@@ -152,11 +152,25 @@ class AccountAdmissionActivation:
         from ati_shared_sdk.common.options.admission_activation import AccountAdmissionState
         from ati_shared_sdk.common.options.models import ExecutionTarget
         repo, scope = self.exposure.repository, self.exposure.scope(target)
-        async with repo.sessions() as session:
-            budget = await repo._lock(session,scope.key)
+        reasons = {'ADMISSION_CLIENT_' + name + '_UNAVAILABLE' for name in self.missing_clients()}
+        try:
+            async with repo.sessions() as session:
+                budget = await repo._lock(session,scope.key)
+        except OptionDomainError as exc:
+            if exc.code != 'ACCOUNT_ADMISSION_UNAVAILABLE':
+                raise
+            # Before the first save/activation there is no budget row. This
+            # read-only diagnostic must describe the blocked state, not create
+            # a dormant row or turn missing configuration into an HTTP outage.
+            reasons.add(exc.code)
+            try:
+                self._resolve_policy(target)
+            except OptionDomainError as policy_error:
+                reasons.add(policy_error.code)
+            return AccountAdmissionState(context=target,retained_context=None,reason_codes=sorted(reasons),
+                policy_id=None,policy_expires_at=None,as_of=utc_string(repo.clock()))
         retained = (ExecutionTarget(**scope.model_dump(),profile_id=budget['profile_id'],expected_generation=budget['generation'])
             if budget['profile_id'] and budget['generation'] > 0 else None)
-        reasons = {'ADMISSION_CLIENT_' + name + '_UNAVAILABLE' for name in self.missing_clients()}
         if retained != target:
             reasons.add('EXECUTION_TARGET_CHANGED')
         policy = None
