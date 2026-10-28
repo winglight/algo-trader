@@ -52,6 +52,34 @@ class RunnerOptionContext:
             self._event_binding = None
             adapter.set_option_event_handler(verified, None)
 
+    def connection_notice(self, state, payload):
+        """IB 1102 preserves an existing physical session, not a new epoch.
+
+        All other notices and any uncertain/changed session still invalidate.
+        Profile revisions remain independently checked by _current/_matches.
+        """
+        try:
+            if (state == "restored" and payload.get("code") == 1102
+                    and payload.get("reconnect_reason") == "ib_error_1102"
+                    and self._bound is not None and self._bound[0].broker == "IBKR"):
+                proof = self._bound[0]
+                active = self.active_adapter()
+                if (active is self._bound_adapter and self._nonce == proof.connection_nonce
+                        and self.active_profile() == proof.profile_id):
+                    observed = active.connection_state_snapshot()
+                    connected = observed.connected_since
+                    notified = payload.get("connected_since")
+                    if (observed.connected and isinstance(connected, datetime)
+                            and connected.tzinfo is not None
+                            and isinstance(notified, datetime) and notified.tzinfo is not None
+                            and utc_string(connected) == proof.connected_at
+                            and utc_string(notified) == proof.connected_at):
+                        return
+        except Exception:
+            # Missing/unreliable telemetry must never suppress fencing.
+            pass
+        self.connection_changed()
+
     async def _current(self, profile_id):
         require(self.profiles is not None, "ACCOUNT_REGISTRY_UNAVAILABLE", "Account registry is required.")
         await self.switch_guard()

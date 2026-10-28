@@ -656,7 +656,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     def _handle_connection(state: str, payload: Mapping[str, Any]) -> None:
         option_context = getattr(app.state, "option_context", None)
         if option_context is not None:
-            option_context.connection_changed()
+            option_context.connection_notice(state, payload)
         journal = getattr(app.state, 'option_journal', None)
         if journal is not None and journal.signals is not None:
             journal.signals.notify('runner.options.journal')
