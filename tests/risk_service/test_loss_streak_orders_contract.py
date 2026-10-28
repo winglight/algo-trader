@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 import pytest
 
@@ -37,7 +37,7 @@ async def test_partial_and_cancelled_fills_are_kept_without_synthetic_status():
         {'status': 'Filled', 'filled_quantity': 1, 'realized_pnl': -8},
     ])])
     await r._evaluate_loss_streak_trades()
-    r._cache.set_loss_streak_trades.assert_awaited_once_with(3)
+    r._cache.set_loss_streak_trades.assert_awaited_once_with(3, sequence=ANY)
     r._cache.set_trade_evidence_verified.assert_awaited_once_with(True)
     args = r._orders_client.list_orders.call_args.args[0]
     assert 'status' not in args and 'statuses' not in args
@@ -53,7 +53,7 @@ async def test_page_of_unfilled_orders_does_not_truncate_fill_history():
     calls = r._orders_client.list_orders.call_args_list
     assert [c.args[0]['page'] for c in calls] == [1, 2]
     assert calls[0].args[0]['end'] == calls[1].args[0]['end']
-    r._cache.set_loss_streak_trades.assert_awaited_once_with(1)
+    r._cache.set_loss_streak_trades.assert_awaited_once_with(1, sequence=ANY)
 
 
 @pytest.mark.asyncio

@@ -170,7 +170,10 @@ async def clear_global_halt(
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
     else:
-        await cache.clear_bound_halt()
+        try:
+            await cache.clear_bound_halt()
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
     reset_scope_hash = identity["scopeHash"]
     current_bound = (await cache.bind_broker_account(broker_account_id) if broker_account_id
                      else await cache.bind_adapter(str(adapter_id or "")))

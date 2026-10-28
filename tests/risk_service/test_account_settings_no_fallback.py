@@ -29,6 +29,10 @@ async def test_clear_then_account_update_cannot_rearm_from_retired_three_percent
     await cache.set_daily_halt(True)
     await cache.save_halt_snapshot({'scope': 'daily', 'thresholds': {'max_drawdown_ratio': .03}})
     await cache.set_halt_notification('daily', 'previous-window')
+    import fakeredis.aioredis
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    await redis.mset(manager.client.values)
+    manager.client = redis
     monkeypatch.setattr(routes, '_get_cache', lambda request: GlobalRiskCache(manager))
     response = await routes.clear_global_halt(SimpleNamespace(), broker_account_id='logical')
     assert response['cleared'] is True
@@ -41,6 +45,7 @@ async def test_clear_then_account_update_cannot_rearm_from_retired_three_percent
         assert result['thresholds']['max_drawdown_ratio'] == .05
         assert result['triggers']['drawdown'] is False
         GlobalRiskHaltDiagnosticsResponse.model_validate(result)
+    await redis.aclose()
 
 
 def runtime():

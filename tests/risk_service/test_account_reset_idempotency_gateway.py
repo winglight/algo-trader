@@ -12,11 +12,7 @@ from test_legacy_halt_gateway_contract import build_roundtrip, broker_runtime
 
 
 async def transaction_roundtrip(monkeypatch):
-    app,sdk,manager,engine,scope,calls=await build_roundtrip(monkeypatch)
-    redis=fakeredis.aioredis.FakeRedis(decode_responses=True)
-    await redis.mset(manager.client.values)
-    manager.client=redis
-    return app,sdk,manager,engine,scope,calls
+    return await build_roundtrip(monkeypatch)
 
 
 @pytest.mark.asyncio
@@ -48,6 +44,7 @@ async def test_lost_response_retry_does_not_clear_new_risk_event(monkeypatch):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://gateway') as client:
         first=await client.post('/risk/global-halt/clear',params=params)
         assert first.json()['cleared'] is True
+        release_baseline = await engine._cache.load_halt_release()
         # Simulate first response being lost to the caller, followed by real risk.
         await engine._cache.set_daily_halt(True)
         await engine._cache.save_halt_snapshot({'captured_at':'new-event','reason':'new genuine risk'})
@@ -56,6 +53,7 @@ async def test_lost_response_retry_does_not_clear_new_risk_event(monkeypatch):
         assert duplicate.json()['cleared'] is False
         assert duplicate.json()['currentAccountRiskStillApplies'] is True
         assert await manager.client.get(f'risk:global:halt:daily_active:{scope}')=='1'
+        assert await engine._cache.load_halt_release() == release_baseline
     await sdk.aclose(); await manager.client.aclose()
 
 

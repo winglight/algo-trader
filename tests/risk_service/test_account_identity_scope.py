@@ -22,6 +22,7 @@ class Redis:
         self.values[key] = value
         return True
     async def expire(self, key, seconds): self.expirations[key] = seconds
+    async def mset(self, values): self.values.update(values)
     async def delete(self, *keys):
         for key in keys:
             self.values.pop(key, None)
@@ -364,6 +365,10 @@ async def test_official_clear_requires_explicit_legacy_ack_and_preserves_current
     }
     m.client.values.update(legacy)
     before = dict(m.client.values)
+    import fakeredis.aioredis
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    await redis.mset(m.client.values)
+    m.client = redis
     app = FastAPI()
     app.state.redis_manager = m
     app.include_router(router)
@@ -373,9 +378,11 @@ async def test_official_clear_requires_explicit_legacy_ack_and_preserves_current
             "acknowledge_legacy_identity_unverified": str(acknowledge).lower(),
             "expected_scope_hash": scope,
         })
+    keys = await redis.keys('*')
+    values = dict(zip(keys, await redis.mget(keys)))
     if path == "acknowledge-legacy" and not acknowledge:
         assert response.status_code == 409
-        assert m.client.values == before
+        assert values == before
         return
     assert response.status_code == 200
     result = response.json()
@@ -384,18 +391,18 @@ async def test_official_clear_requires_explicit_legacy_ack_and_preserves_current
         assert result["cleared"] is True
         assert not await r._cache.is_daily_halt()
         for key, value in legacy.items():
-            assert m.client.values[key] == value
+            assert values[key] == value
     else:
         assert result["cleared"] is False
         assert await r._cache.is_daily_halt()
-        assert m.client.values[f"risk:global:halt:daily_active:{scope}"] == "1"
+        assert values[f"risk:global:halt:daily_active:{scope}"] == "1"
         assert result["legacyCleared"] is True and result["currentAccountRiskStillApplies"] is True
-        assert "risk:global:halt:daily_active:account:logical" not in m.client.values
-        assert "risk:global:halt:until:account:logical" not in m.client.values
+        assert "risk:global:halt:daily_active:account:logical" not in values
+        assert "risk:global:halt:until:account:logical" not in values
         for key, value in legacy.items():
             if key not in {"risk:global:halt:daily_active:account:logical", "risk:global:halt:until:account:logical"}:
-                assert m.client.values[key] == value
-        records = [value for key, value in m.client.values.items()
+                assert values[key] == value
+        records = [value for key, value in values.items()
                    if key.startswith(f"risk:global:legacy_halt_acknowledgement:{scope}:")]
         assert len(records) == 1
         record = json.loads(records[0])
@@ -412,6 +419,10 @@ async def test_unverified_legacy_target_can_be_cleared_without_identity_business
 
     m = Manager()
     m.client.values["risk:global:halt:daily_active:account:unknown"] = "1"
+    import fakeredis.aioredis
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    await redis.mset(m.client.values)
+    m.client = redis
     app = FastAPI()
     app.state.redis_manager = m
     app.include_router(router)
@@ -420,8 +431,10 @@ async def test_unverified_legacy_target_can_be_cleared_without_identity_business
             "broker_account_id": "unknown", "acknowledge_legacy_identity_unverified": str(acknowledge).lower(),
             "expected_scope_hash": "account:unknown",
         })
+    keys = await redis.keys('*')
+    values = dict(zip(keys, await redis.mget(keys)))
     assert response.status_code == 200
-    assert "risk:global:halt:daily_active:account:unknown" not in m.client.values
+    assert "risk:global:halt:daily_active:account:unknown" not in values
     assert response.json()["riskIdentity"]["verified"] is False
 
 

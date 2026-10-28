@@ -29,6 +29,9 @@ class _FakeRedisClient:
     async def get(self, key: str) -> Any:
         return self.store.get(key)
 
+    async def mset(self, values) -> None:
+        self.store.update(values)
+
     async def delete(self, *keys: str) -> None:
         for key in keys:
             self.store.pop(key, None)
@@ -307,6 +310,12 @@ async def test_clear_adapter_account_state_clears_only_target_adapter_baseline()
 
 
 class _SpyCache:
+    async def load_halt_release(self):
+        return {}
+
+    async def halt_state_hash(self):
+        return 'synthetic-state-hash'
+
     def __init__(self) -> None:
         self.daily_halt_calls: list[tuple[bool, datetime | None]] = []
         self.cleared_initial_equity = False
@@ -408,7 +417,7 @@ class _SpyCache:
     ) -> None:
         self.daily_halt_calls.append((active, until))
 
-    async def set_loss_streak_trades(self, count: int) -> None:
+    async def set_loss_streak_trades(self, count: int, *, sequence=None) -> None:
         self.loss_streak_trades = count
 
     async def set_loss_streak_days(self, count: int) -> None:
