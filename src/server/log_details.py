@@ -168,6 +168,7 @@ def summary_entries(entries, readers, request: Request) -> list[dict]:
             "sequence": entry.sequence,
         }
         if module is not None:
+            item["module"] = module
             item["log_id"] = _id_for(entry, module, user.username, secret)
         result.append(item)
     return result

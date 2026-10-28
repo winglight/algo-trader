@@ -13,7 +13,11 @@ services:
     container_name: ati-options-service
     env_file:
       - ${OPTIONS_RUNTIME_DIR:?Set the options runtime directory}/options.env
+    environment:
+      LOG_DIRECTORY: /app/logs
+      LOG_MODULE_NAME: options_service
     volumes:
+      - ${OPTIONS_PUBLIC_RUNTIME_DIR:?Set the public runtime directory}/logs/options_service:/app/logs/options_service
       - ../data/algo_trader.sql:/deploy/algo_trader.sql:ro
       - ../scripts/deploy/options_vps.py:/deploy/options_vps.py:ro
     ports:
@@ -52,3 +56,4 @@ networks:
   public:
     external: true
     name: ${OPTIONS_PUBLIC_NETWORK:-stack}
+
