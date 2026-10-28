@@ -45,8 +45,18 @@ class ExposureService:
             # Owned exits are independently proved below and add no risk.
             # Revoking an opening policy must not prevent that reduction.
             if claim.opening_or_reducing == "OPENING":
-                self.admission_policies.resolve(claim.execution_target, self.repository.clock())
-            allowed = allowed | {"US_EQUITY"}
+                try:
+                    self.admission_policies.resolve(claim.execution_target, self.repository.clock())
+                except OptionDomainError as exc:
+                    if exc.code != 'ADMISSION_POLICY_UNAVAILABLE':
+                        raise
+                    # Settings are monetary authority, not estimator certification.
+                    # Report the actual missing capability instead of asking for
+                    # a duplicate environment-level account amount policy.
+                else:
+                    allowed = allowed | {"US_EQUITY"}
+            else:
+                allowed = allowed | {"US_EQUITY"}
         require(all(delta.asset_class in allowed for delta in claim.contract_deltas),
                 "EXPOSURE_ESTIMATE_UNAVAILABLE", "No certified estimator covers these assets.")
 
@@ -269,3 +279,4 @@ class ExposureService:
             request.intent.order_payload_hash, request.intent.order_id)
         evidence = await self.proof(request.context, reduction)
         return await self.repository.authorize_dispatch(request, evidence, reduction_evidence=reduction)
+

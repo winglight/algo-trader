@@ -355,3 +355,50 @@ Changing user parameters neither silently activates trading nor triggers policy
 renewal; the next current authorized capacity check reads the new configuration
 under the shared account lock. A committed settings update notifies the existing
 `risk.options.budget` change topic.
+
+
+### Settings-backed first activation (independent evidence)
+
+A configured ordinary account no longer needs a second copy of its monetary
+limits in `RISK_OPTIONS_ACCOUNT_POLICIES` before first activation. The explicit
+runtime activation path reads the saved settings and collects the same
+independent Orders writer coverage, enforced Runner fence, then fresh Account
+snapshot and final writer observations. It rechecks the settings version under
+the account transaction lock and retains the immutable command receipt. Saving
+settings itself still does not activate or collect broker evidence.
+
+The new retained authority is explicitly tagged `ACCOUNT_USER_SETTINGS`, with
+settings provenance and `INDEPENDENT_FLAT_ACCOUNT` baseline evidence. It does not
+claim PAPER/LIVE estimator certification or invent a special execution phase.
+A zero baseline is derived only when fresh, complete native option/stock
+inventory, unresolved holdings, open orders, ownership and Risk active claims
+prove no existing exposure. Stock inventory currently has quantity/provenance,
+not a worst-loss valuation. Nonzero external holdings therefore produce
+`BASELINE_RISK_EVIDENCE_UNAVAILABLE`; stale inventory produces
+`BASELINE_RISK_EVIDENCE_STALE`. This is a missing independent valuation, not a
+request for another user amount or permission to close/change those holdings.
+No live account was activated or traded by this change.
+
+Existing valid same-connection legacy admission keeps its original independent
+baseline/certification, even when non-flat and user settings are now present;
+saving amounts must not force migration or invalidate that evidence. Current
+user amounts still govern subsequent capacity. Repeating activation at the same
+settings-backed connection with a new command refreshes independently observed
+evidence but preserves its original baseline proof and active claims; it does
+not force an already admitted options position to become flat. Settings-backed authority does
+not expire an arbitrary environment amount policy: current Account evidence,
+permissions, writer enforcement, dispatch proofs and normal halt/recovery
+checks remain mandatory. Original activation proofs are revalidated by kind,
+hash, scope and provenance; the kind label alone grants no authority. New
+external stock holdings are not silently absorbed by a formerly flat baseline.
+
+Ordinary settings cannot clear a retained special phase, including while
+admission is disabled. Option estimator/certification and fee/assignment bounds
+remain separately checked by the existing entry pipeline. Likewise settings do
+not certify a cash estimator: missing coverage is reported as
+`EXPOSURE_ESTIMATE_UNAVAILABLE`, not a demand for duplicate environment amounts.
+Legacy unconfigured accounts with valid policies and explicitly selected
+special-phase policies retain their existing paths. With neither saved user
+settings nor a usable ordinary legacy policy, the error is
+`ACCOUNT_RISK_SETTINGS_REQUIRED`, not a hidden environment-amount requirement. The first implementation does not supply a
+non-flat external-holding valuation provider; that gap is explicit.
