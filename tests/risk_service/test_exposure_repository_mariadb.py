@@ -357,3 +357,57 @@ def test_receipt_serialization_failure_rolls_back_claim_and_outbox_then_retry_ca
                 return {"id":row["reservation_id"],"status":row["status"]}
             assert (await repo.public_command(scope,req.command_id,"RESERVE",wire,valid_receipt))["status"]=="HELD"
     asyncio.run(scenario())
+
+
+
+def test_user_settings_can_precede_admission_and_first_save_cas_is_serialized():
+    """No policy, snapshot, connection or default amounts are needed to save."""
+    from ati_shared_sdk.common.options.account_limits import AccountLimitsUpdate
+    from ati_shared_sdk.common.options.models import ExecutionTarget
+    async def scenario():
+        async with database() as (repo, scope, now, sessions):
+            async with sessions() as session:
+                await session.execute('DELETE FROM account_exposure_budget WHERE account_key=:key', {'key':scope.key})
+            target=ExecutionTarget(**scope.model_dump(),profile_id='new-profile',expected_generation=12)
+            empty=await repo.account_limits(target)
+            assert not empty.configured and empty.max_open_risk_cash is empty.bp_limit_cash is None
+            assert not empty.budget_available
+            def save(command):
+                return repo.update_account_limits(AccountLimitsUpdate(context=target,command_id=command,
+                    actor='verified-test-owner',expected_version=0,max_open_risk_cash='12000',bp_limit_cash='35000'))
+            results=await asyncio.gather(save('initial-a'),save('initial-b'),return_exceptions=True)
+            assert sum(isinstance(value,OptionDomainError) and value.code=='VERSION_CONFLICT' for value in results)==1
+            saved=await repo.account_limits(target)
+            assert saved.configured and saved.resource_version==1 and saved.max_open_risk_cash=='12000'
+            async with sessions() as session:
+                row=await repo._row(session,'SELECT * FROM account_exposure_budget WHERE account_key=:key',{'key':scope.key})
+                assert not row['options_enabled'] and row['generation']==0
+                assert row['admission_evidence'] is None
+    asyncio.run(scenario())
+
+
+def test_user_settings_survive_generation_and_override_old_policy_only_at_capacity():
+    from ati_shared_sdk.common.options.account_limits import AccountLimitsUpdate
+    from ati_shared_sdk.common.options.models import ExecutionTarget
+    async def scenario():
+        async with database() as (repo, scope, now, sessions):
+            target=ExecutionTarget(**scope.model_dump(),profile_id='new-profile',expected_generation=12)
+            command=AccountLimitsUpdate(context=target,command_id='above-old-policy',actor='verified-test-owner',
+                expected_version=0,max_open_risk_cash='500',bp_limit_cash='1000')
+            async with sessions() as session:
+                before=await repo._lock(session,scope.key)
+            saved=await repo.update_account_limits(command)
+            assert saved.max_open_risk_cash=='500' and saved.bp_limit_cash=='1000'
+            assert not saved.budget_available and saved.open_risk_cash is None
+            assert await repo.update_account_limits(command)==saved
+            async with sessions() as session:
+                after=await repo._lock(session,scope.key)
+            assert {k:v for k,v in after.items() if k!='_limits'}=={k:v for k,v in before.items() if k!='_limits'}
+            # A current runtime request consumes the new user risk bound even
+            # though it exceeds the retained 100-cash policy ceiling.
+            admitted=await repo.reserve(request(scope,required_bp_cash='0',incremental_risk_cash='200'))
+            assert admitted['status']=='HELD'
+            with pytest.raises(OptionDomainError) as error:
+                await repo.reserve(request(scope,required_bp_cash='101',incremental_risk_cash='0'))
+            assert error.value.code=='ACCOUNT_BP_EXCEEDED'  # actual broker BP=100
+    asyncio.run(scenario())
