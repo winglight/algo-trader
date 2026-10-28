@@ -3,6 +3,8 @@
 import os
 from urllib.parse import urlparse
 
+from ati_shared_sdk.app_logging import build_logging_config, setup_logging
+
 from algo_trader_broker_sdk.options import OptionScope
 from ati_shared_sdk.common.broker import BrokerRunnerClient
 from ati_shared_sdk.common.discovery import RedisServiceDiscovery
@@ -48,6 +50,12 @@ class RunnerGuard:
 
 def create_runtime(env=None):
     env = dict(os.environ if env is None else env)
+    # Use the same structured rotating files discovered by Local's Logs modal.
+    # Container configuration mounts this directory into the backend log tree.
+    logger = setup_logging(build_logging_config(
+        app_name="algo-trader", module_name="options_service", env=env, default_directory="logs",
+    ))
+    logger.info("Options runtime initializing", extra={"event": "options.runtime.starting"})
     entry_flag = env.get("ATI_OPTIONS_NEW_ENTRY_ENABLED", "true").strip().lower()
     require(entry_flag in {"true", "false"}, "OPTIONS_ENTRY_CONFIG_INVALID", "ATI_OPTIONS_NEW_ENTRY_ENABLED must be true or false.")
     token = OptionServiceAuth.from_json(env.get("ATI_OPTIONS_SERVICE_TOKENS")).outbound_token("options")
@@ -105,3 +113,4 @@ def create_runtime(env=None):
     return create_app(service, jwt_secret=env["JWT_SECRET"], start_callbacks=(registrar.start, announce_recovery),
         close_callbacks=(signals.close, registrar.stop, risk.aclose, orders.aclose, protection.aclose, market.aclose, account.aclose, runner.close, engine.dispose, redis.close)
             + ((exchange.aclose,) if exchange is not None else ()))
+
