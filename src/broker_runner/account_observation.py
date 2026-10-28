@@ -28,3 +28,15 @@ def observe_registered_account(
         result.update(environment=account["environment"],
                       environment_source="USER_CONFIRMED")
     return result
+
+
+
+def account_identity_status(account: Mapping[str, Any]) -> str:
+    """Classify stored identity, never infer identity from a masked suffix.
+
+    Legacy encrypted rows remain separate ledgers. They are history records,
+    not evidence of another currently identifiable broker account.
+    """
+    native = account.get("broker_account_ref")
+    return ("AVAILABLE" if isinstance(native, str) and native and native == native.strip()
+            else "HISTORY_UNVERIFIED")
