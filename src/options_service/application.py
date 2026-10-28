@@ -327,18 +327,7 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     async def current_account_limits(user=Depends(get_current_user)):
         target = await service.guard.current()
         await service.guard.guard(target)
-        try:
-            result = await service.risk.account_limits(target)
-        except OptionDomainError as exc:
-            if exc.code not in {'ACCOUNT_ADMISSION_UNAVAILABLE', 'EXECUTION_TARGET_CHANGED'}:
-                raise
-            await service.guard.guard(target)
-            require(await service.guard.current() == target, 'EXECUTION_TARGET_CHANGED', 'Current account changed during the read.')
-            # A missing budget or a retained budget from another connection
-            # is an unavailable read, not an editing/activation prerequisite.
-            # Guard failures and an actual account change still reject above.
-            return {'available': False, 'reason_code': exc.code,
-                'context': target.model_dump(mode='json'), 'can_edit': False}
+        result = await service.risk.account_limits(target)
         await service.guard.guard(target)
         require(await service.guard.current() == target, 'EXECUTION_TARGET_CHANGED', 'Current account changed during the read.')
         return {**result.model_dump(mode='json'), 'can_edit': bool(set(user.roles) & {'admin','super_admin'})}
@@ -351,12 +340,24 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         if not set(user.roles) & {'admin','super_admin'}:
             raise OptionDomainError('ACCOUNT_LIMIT_EDIT_FORBIDDEN', 'Account-wide limit changes require a Local administrator.', status=403)
         command = await body(request, SaveAccountLimits)
-        target = command.context
+        target = await service.guard.current()
         await service.guard.guard(target)
-        require(await service.guard.current() == target, 'EXECUTION_TARGET_CHANGED', 'Refresh the current account before changing its limits.')
+        # Settings belong to the stable account, not an admission generation.
+        # Never let an old dialog write to a newly selected account.
+        require((command.context.broker, command.context.environment, command.context.account_id) ==
+                (target.broker, target.environment, target.account_id),
+                'EXECUTION_TARGET_CHANGED', 'Current account differs from the account being edited.')
+        require(await service.guard.current() == target, 'EXECUTION_TARGET_CHANGED', 'Current account changed before saving its limits.')
         result = await service.risk.update_account_limits(AccountLimitsUpdate(**command.model_dump(mode='json'),
             command_id=digest([user.username, key]), actor=user.username))
-        return result.model_dump(mode='json')
+        # Keep the original request identity for permanent retry receipts, but
+        # do not expose its old connection as a current budget observation.
+        response = result.model_dump(mode='json')
+        response['context'] = target.model_dump(mode='json')
+        if result.context != target:
+            response.update(budget_available=False, open_risk_cash=None,
+                claimed_risk_cash=None, claimed_bp_cash=None)
+        return response
 
     @app.get('/options-api/v1/accounts/current/readiness')
     async def current_account_readiness(user=Depends(get_current_user)):
@@ -871,4 +872,5 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     from .mcp_api import install_mcp
     install_mcp(app)
     return app
+
 
