@@ -314,8 +314,12 @@ services:
       additional_contexts: *ati-shared-sdk-build-contexts
     env_file:
       - path: ../config/options_service.env
+    environment:
+      LOG_DIRECTORY: /app/logs
+      LOG_MODULE_NAME: options_service
     # Keep Local's shared contract and Options code in sync with Risk/Orders.
     volumes:
+      - ../logs/options_service:/app/logs/options_service
       - ../src/options_service:/app/src/options_service:ro
       - ../../ati-shared-sdk:/app/packages/ati-shared-sdk:ro
       - ../packages/broker-sdk:/app/packages/broker-sdk:ro
@@ -401,4 +405,5 @@ networks:
 volumes:
   redis-data:
   frontend-node-modules:
+
 

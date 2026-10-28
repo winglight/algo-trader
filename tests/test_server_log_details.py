@@ -19,7 +19,7 @@ from src.server.middleware import AuthMiddleware, LocalFeatureEntitlementMiddlew
 
 # Load the real system router without importing every unrelated trading route.
 _spec = importlib.util.spec_from_file_location(
-    "log_detail_system_routes", Path(__file__).parents[1] / "src/server/routes/system.py"
+    "src.server.routes.log_detail_system_routes", Path(__file__).parents[1] / "src/server/routes/system.py"
 )
 system = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(system)
@@ -79,7 +79,8 @@ def test_summary_opt_in_is_lazy_and_legacy_payload_unchanged(env, monkeypatch):
     result = listed(env)
     assert result["pagination"]["total"] == 2
     for item in result["entries"]:
-        assert set(item) == {"timestamp", "level", "message", "logger", "request_id", "sequence", "log_id"}
+        assert set(item) == {"timestamp", "level", "message", "logger", "request_id", "sequence", "log_id", "module"}
+        assert item["module"] == "api"
         assert "Traceback" not in json.dumps(item)
     legacy = env.client.get("/system/logs", headers=headers()).json()["entries"]
     assert legacy[0]["context"]["exc_info"] == content["exc_info"]
@@ -311,5 +312,63 @@ async def test_sse_summary_no_detail_resolver_and_cursor_preserved(env, monkeypa
     assert len(frames) == 1
     payload = json.loads(frames[0].removeprefix("data: "))
     assert payload["entries"][0]["log_id"]
+    assert payload["entries"][0]["module"] == "api"
     assert "context" not in payload["entries"][0]
     assert payload["latest_sequence"] == 0
+
+
+
+def test_options_runtime_logger_is_discovered_with_real_source_and_permissions(env):
+    """Bootstrap → structured file → real router → lazy detail, no live services."""
+    import logging
+    from src.options_service.bootstrap import create_runtime
+    from ati_shared_sdk.common.options.errors import OptionDomainError
+
+    root = logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+    try:
+        # Stop before discovery/database creation, after actual logging bootstrap.
+        with pytest.raises(OptionDomainError):
+            create_runtime({"LOG_DIRECTORY": str(env.root), "LOG_STREAM": "false",
+                            "ATI_OPTIONS_NEW_ENTRY_ENABLED": "invalid"})
+        logging.getLogger("src.options_service.application").warning(
+            "Options MCP request finished", extra={"event": "options.mcp.request",
+                "path": "/options-api/v1/mcp", "http_status": 200,
+                "request_id": "synthetic-safe-request", "token": "synthetic-not-a-real-token"})
+        result = listed(env, "options_service")
+        assert "options_service" in result["available_modules"]
+        assert result["entries"]
+        assert all(item["module"] == "options_service" for item in result["entries"])
+        entry = next(item for item in result["entries"] if item["logger"] == "src.options_service.application")
+        payload = detail(env, entry["log_id"]).json()
+        assert payload["context"]["path"] == "/options-api/v1/mcp"
+        assert payload["context"]["http_status"] == 200
+        assert payload["context"]["token"] == "[REDACTED]"
+        assert "synthetic-not-a-real-token" not in json.dumps(result)
+        assert "synthetic-not-a-real-token" not in json.dumps(payload)
+        assert detail(env, entry["log_id"], headers("other-admin")).status_code == 404
+        assert env.client.get("/system/logs", params={"summary_only": "true", "module": "options_service"},
+                              headers=headers(roles=("viewer",))).status_code == 403
+        # Exercise actual Options middleware and shared RequestIdFilter, not
+        # merely a manually-created log record or caplog-only handler.
+        from src.options_service.application import create_app
+        options = TestClient(create_app(SimpleNamespace(), jwt_secret="synthetic-secret", worker_enabled=False))
+        response = options.post("/options-api/v1/mcp?state=do-not-log-state", json={
+            "jsonrpc": "2.0", "id": "do-not-log-id", "method": "tools/list"})
+        assert response.status_code == 401
+        transport = next(item for item in listed(env, "options_service")["entries"]
+                         if item["message"].startswith("options.mcp.request"))
+        assert len(transport["request_id"]) == 32
+        assert "request_id=" + transport["request_id"] in transport["message"]
+        assert "do-not-log" not in json.dumps(transport)
+        aggregate = listed(env, "all")["entries"]
+        assert {item["module"] for item in aggregate} == {"api", "options_service"}
+    finally:
+        for handler in list(root.handlers):
+            if handler not in handlers:
+                root.removeHandler(handler)
+                handler.close()
+        for handler in handlers:
+            if handler not in root.handlers:
+                root.addHandler(handler)
+        root.setLevel(level)

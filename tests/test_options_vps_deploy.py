@@ -101,3 +101,16 @@ def test_options_only_lifecycle_targets_remain_isolated():
     main = Path('scripts/deploy/deploy_update_cloud.sh').read_text()
     normal = main[main.index('main() {'):]
     assert normal.count('deploy_options_vps\n') == 2
+
+
+
+def test_options_logs_share_public_backend_directory_without_new_runtime():
+    import yaml
+    vps = yaml.safe_load(Path('docker/docker-compose.options-vps.yml').read_text())['services']['options-service']
+    assert vps['environment']['LOG_DIRECTORY'] == '/app/logs'
+    assert vps['environment']['LOG_MODULE_NAME'] == 'options_service'
+    assert '${OPTIONS_PUBLIC_RUNTIME_DIR:?Set the public runtime directory}/logs/options_service:/app/logs/options_service' in vps['volumes']
+    local = yaml.safe_load(Path('docker/docker-compose.yml').read_text())['services']['options-service']
+    assert '../logs/options_service:/app/logs/options_service' in local['volumes']
+    script = Path('scripts/deploy/deploy_options_vps.sh').read_text()
+    assert 'export OPTIONS_PUBLIC_RUNTIME_DIR="${OPTIONS_PUBLIC_RUNTIME_DIR:-$HOME/ati-local-runtime}"' in script

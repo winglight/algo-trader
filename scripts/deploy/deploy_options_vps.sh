@@ -18,7 +18,8 @@ options_public_peer_compose() {
 deploy_options_vps() {
   export OPTIONS_RUNTIME_DIR="${OPTIONS_RUNTIME_DIR:-$HOME/ati-options-runtime}"
   export OPTIONS_PUBLIC_NETWORK="${OPTIONS_PUBLIC_NETWORK:-stack}"
-  local public_dir="${OPTIONS_PUBLIC_RUNTIME_DIR:-$HOME/ati-local-runtime}"
+  export OPTIONS_PUBLIC_RUNTIME_DIR="${OPTIONS_PUBLIC_RUNTIME_DIR:-$HOME/ati-local-runtime}"
+  local public_dir="$OPTIONS_PUBLIC_RUNTIME_DIR"
   local helper="$ROOT_DIR/scripts/deploy/options_vps.py"
   local compose_file="$ROOT_DIR/docker/docker-compose.options-vps.yml"
   local state="$OPTIONS_RUNTIME_DIR/source-fingerprint" before after base_id
@@ -94,3 +95,4 @@ deploy_options_vps() {
   mv "$state.tmp" "$state"
   log "Options deployment verified; public images retained. Future ./deploy_update.sh runs include Options updates."
 }
+

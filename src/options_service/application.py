@@ -2,6 +2,9 @@
 
 import asyncio
 import logging
+from uuid import uuid4
+
+from ati_shared_sdk.app_logging import bind_request_id
 from time import perf_counter
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
@@ -142,6 +145,28 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     app = FastAPI(title="Local Options", lifespan=lifespan)
     app.state.auth_optional = False
     app.add_exception_handler(OptionDomainError, option_error_response)
+
+    @app.middleware("http")
+    async def log_mcp_transport(request, call_next):
+        # Fixed route only: never serialize query strings, request bodies,
+        # credentials, client request IDs or arbitrary exception messages.
+        if request.url.path != "/options-api/v1/mcp":
+            return await call_next(request)
+        request_id = uuid4().hex
+        method = request.method if request.method in {"POST", "GET", "DELETE", "HEAD", "OPTIONS"} else "OTHER"
+        status = 500
+        try:
+            response = await call_next(request)
+            status = response.status_code
+            return response
+        finally:
+            with bind_request_id(request_id):
+                logging.getLogger(__name__).info(
+                    "options.mcp.request path=/options-api/v1/mcp http_method=%s http_status=%s request_id=%s",
+                    method, status, request_id,
+                    extra={"event": "options.mcp.request", "path": "/options-api/v1/mcp",
+                           "http_status": status, "request_id": request_id},
+                )
 
     @app.middleware("http")
     async def authenticate(request, call_next):
@@ -846,3 +871,4 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     from .mcp_api import install_mcp
     install_mcp(app)
     return app
+
