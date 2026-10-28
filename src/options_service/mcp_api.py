@@ -79,12 +79,13 @@ def _body_models():
     from .funnel_review import SummarizeFunnel
     from .execution_issues import RecordIssueRetest
     from .controls import RevisePricesRound
+    from .algorithm_pricing import GexPriceAdvice
     return dict(revise_prices=RevisePricesRound,record_issue_retest=RecordIssueRetest,summarize_funnel=SummarizeFunnel,recommend_algorithm=RecommendAlgorithm,save_funnel_scope=SaveFunnelScope, submit_funnel_analysis=SubmitFunnelAnalysis,
         update_limits=SaveAccountLimits, activate_account=ActivateAccount, sync_journal=AccountContextCommand, review_import=api.ReviewImport,
         receive_import=api.ReceiveImport, accept_import=api.AcceptImport, archive_basket=api.ArchiveBasket,
         install_template=api.InstallTemplate, apply_template=api.ApplyInstalledTemplate,
         save_preferences=api.PlanPreferences, save_plan=api.PlanPreferences,
-        save_draft=api.SaveDraft, estimate=WorkspaceEstimate, propose=api.CreateProposal,
+        save_draft=api.SaveDraft, estimate=WorkspaceEstimate, gex_price_advice=GexPriceAdvice, propose=api.CreateProposal,
         model_propose=CreateServerResearchProposal, adopt_proposal=api.AdoptProposal,
         review_plan=api.ReviewPlan, broker_preview=api.ReviewPlan, prepare_plan=api.PreparePlan, confirm_plan=api.ConfirmPlan, start=api.StartBasket,
         daily_first=api.StartBasket, stop_entries=api.StopEntries, cancel=api.CancelRound, retire_unsent=api.RetireUnsent,

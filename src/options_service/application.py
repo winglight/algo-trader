@@ -676,6 +676,32 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         from .algorithm_selection import algorithm_options
         return await algorithm_options(service,basket_id,user.username,proposal_id)
 
+    @app.get('/options-api/v1/algorithm-providers')
+    async def price_algorithm_providers(user=Depends(get_current_user)):
+        from ati_shared_sdk.common.options.algorithm_providers import providers
+        return providers('OPTIONS_TRADING')
+
+    @app.post('/options-api/v1/baskets/{basket_id}/algorithm-price-advice')
+    async def algorithm_price_advice(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
+        from .algorithm_pricing import GexPriceAdvice, create
+        return await create(service,basket_id,await body(request,GexPriceAdvice),user.username,key)
+
+    @app.get('/options-api/v1/baskets/{basket_id}/algorithm-price-advice/{result_id}')
+    async def read_algorithm_price_advice(basket_id: str, result_id: str, user=Depends(get_current_user)):
+        from .algorithm_pricing import read
+        return await read(service.repository,basket_id,user.username,result_id)
+
+    @app.get('/options-api/v1/baskets/{basket_id}/control-commands/{original_command_id}')
+    async def control_command_receipt(basket_id: str, original_command_id: str, user=Depends(get_current_user)):
+        from .repository import row,checked
+        async with service.repository.sessions() as session:
+            await service.repository.basket(session,basket_id,user.username)
+            identity=service.repository.operation_id(basket_id,user.username,original_command_id)
+            retained=await row(session,"SELECT kind,receipt,receipt_hash FROM option_local_operation WHERE operation_id=:id AND basket_id=:basket",dict(id=identity,basket=basket_id))
+            if retained is None:return dict(state='UNKNOWN',receipt=None)
+            require(retained['kind'] in {'REPRICE','REVISE_PRICES'},'CONTROL_COMMAND_INVALID','This command is not a price control.')
+            return dict(state='ACCEPTED',receipt=checked(retained['receipt'],retained['receipt_hash']))
+
     @app.post('/options-api/v1/baskets/{basket_id}/algorithm-recommendation')
     async def algorithm_advice(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
         from .algorithm_selection import RecommendAlgorithm,recommend_algorithm

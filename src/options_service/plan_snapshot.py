@@ -100,7 +100,7 @@ def freeze_references(plan, reviewed_spec, draft, model_policy=None, *, preparat
         policy=OptionModelEntryPolicy.model_validate(model_policy)
         policy.check_spec(OptionExecutionSpec.model_validate(reviewed_spec))
         frozen=OptionModelEntryPolicy.model_validate({**policy.model_dump(mode="json"),"spec_hash":content_hash("OptionExecutionSpec",plan["spec"])})
-    return PlanReferenceSnapshot(saved_preferences={key:draft[key] for key in ('price_inputs','price_layers','adverse_buffer','total_fee_bound_cash','workspace_estimate_id','workspace_estimate_hash') if key in draft} if saved_configuration and matched else None,algorithm_selection=draft.get('algorithm_selection') if matched else None,model_policy=frozen,preparation_review_hash=preparation_review_hash,
+    return PlanReferenceSnapshot(saved_preferences={key:draft[key] for key in ('price_inputs','price_layers','adverse_buffer','total_fee_bound_cash','workspace_estimate_id','workspace_estimate_hash','price_algorithm_adoption','pricing_algorithm_selection') if key in draft} if saved_configuration and matched else None,algorithm_selection=draft.get('algorithm_selection') if matched else None,model_policy=frozen,preparation_review_hash=preparation_review_hash,
         confirmation_basis='SAVED_CONFIGURATION' if saved_configuration else 'CONDITIONAL_PLAN_PREPARATION' if preparation_review_hash else None,
         plan_id=plan["plan_id"], basket_id=plan["basket_id"], plan_version=plan["version"],
         spec_hash=content_hash("OptionExecutionSpec", plan["spec"]), legs=legs).check(plan).model_dump(mode="json")

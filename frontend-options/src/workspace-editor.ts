@@ -3,6 +3,7 @@ import {paintConstraintSummary,signedReference} from './workspace-constraints';
 import {optionLabel} from './contract-labels';
 import {workspaceSpec} from './workspace-model';
 import {request,ApiError} from './api';
+import {bindAlgorithmPriceDialog} from './algorithm-price-dialog';
 type Row=Record<string,any>;
 class WorkspaceInputError extends Error {}
 const row=(x:any):Row=>x && typeof x==='object'?x:{};
@@ -68,6 +69,7 @@ export function editorValues(panel:Element,item:Row,output:Row){
  const state=panel.querySelector<HTMLElement>('#workspace-estimate-status');
  output.workspace_estimate_id=state?.dataset.estimateId||row(savedPlanInputs(item)).workspace_estimate_id||null;
  output.workspace_estimate_hash=state?.dataset.estimateHash||row(savedPlanInputs(item)).workspace_estimate_hash||null;
+ if(state?.dataset.priceAlgorithmAdoption)output.price_algorithm_adoption=JSON.parse(state.dataset.priceAlgorithmAdoption);
  return output;
 }
 export function profitGateControls(spec:Row,esc:(x:any)=>string){
@@ -79,6 +81,46 @@ export function bindWorkspaceEditor(panel:HTMLElement,item:Row,signal:AbortSigna
  const status=panel.querySelector<HTMLElement>('#workspace-estimate-status');if(!status)return;
  const spec=workspaceSpec(item),clock=panel.querySelector<HTMLElement>('#opinion-clock')!,opinion=panel.querySelector<HTMLInputElement>('#enable-opinion')!;
  const eventOwner=panel.querySelector<HTMLElement>('#plan-actions')||panel;
+ const algorithmRequest=()=>({expected_version:item.resource_version,purpose:'RESEARCH',
+  scenario:{algorithm:(panel.querySelector('#pricing-method') as HTMLSelectElement).value,opinion_enabled:opinion.checked,
+   path:input('scenario.path').value||'none',entry_spot:input('scenario.entry_spot').value||'0',stop_spot:input('scenario.stop_spot').value||'0',
+   target_spot:input('scenario.target_spot').value||'0',iv_shift_points:input('scenario.iv_shift_points').value||'0',target_profit_cash:input('scenario.target_profit_cash').value||'0',
+   target_at:opinion.checked?clock.dataset.targetAt||null:null,entry_at:opinion.checked?clock.dataset.entryAt||null:null},
+  groups:Number(input('groups').value),adverse_buffer:input('adverse_buffer').value,total_fee_bound_cash:input('total_fee_bound_cash').value,
+  risk_budget_cash:input('risk_policy.max_loss_cash').value,include_model:true});
+ bindAlgorithmPriceDialog(eventOwner,item,signal,value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!)),{
+  read:algorithmRequest,runtime:()=>item.status==='RUNNING',apply:(result,groups)=>{
+   const mode=panel.querySelector<HTMLSelectElement>('#exit-rule')?.value;
+   if(!['net','any'].includes(mode||''))throw new Error('当前退出方式与 GEX 逐腿价格组不兼容；请选择现有组合净价或逐腿固定价退出方式后重新生成。');
+   if(Date.parse(result.expires_at)<=Date.now())throw new Error('建议已过期，请重新生成。');
+   const native=result.workspace_estimate;if(!native)throw new Error('缺少原生报价估值证据。');
+   const legIds=Array.from(panel.querySelectorAll<HTMLElement>('[data-leg]')).map(card=>card.dataset.leg!);
+   for(const identity of groups){const group=result.advice.field_groups.find((g:Row)=>g.group_id===identity&&g.available);
+    if(!group||group.leg_prices.length!==legIds.length||!legIds.every(id=>group.leg_prices.some((price:Row)=>price.leg_id===id)))throw new Error('建议字段组不完整，未修改原输入。');
+   }
+   (panel.querySelector('#pricing-method') as HTMLSelectElement).value='quote';opinion.checked=false;updateOpinion();
+   estimate=native;savedLayersCurrent=false;
+   for(const card of panel.querySelectorAll<HTMLElement>('[data-leg]')){
+    const id=card.dataset.leg!,source=card.querySelector<HTMLSelectElement>('[name=price-source]')!;
+    const entrySelected=groups.includes('entry_prices'),quoteSource=result.request.quote_source;
+    source.value=entrySelected&&quoteSource!=='MANUAL'?quoteSource:'MANUAL';
+    for(const identity of groups){const group=result.advice.field_groups.find((g:Row)=>g.group_id===identity&&g.available),price=group?.leg_prices.find((p:Row)=>p.leg_id===id);
+     if(!price)throw new Error('建议字段组不完整，未采用。');
+     card.querySelector<HTMLInputElement>(`[name="leg-${({entry_prices:'entry',sl_prices:'stop',tp_prices:'take_profit'} as Record<string,string>)[identity]}"]`)!.value=price.price;
+    }
+    const manual=source.value==='MANUAL';card.querySelector<HTMLInputElement>('[name=manual-price]')!.value=manual?card.querySelector<HTMLInputElement>('[name=leg-entry]')!.value:'';
+    card.querySelector<HTMLInputElement>('[name=override-reason]')!.value=manual?(entrySelected?'明确采纳 GEX 人工参考开仓价':'本次只采纳 GEX 退出组；明确保留原开仓参考'):'';
+    card.querySelector('[data-price-source-note]')!.textContent=entrySelected?'GEX · '+quoteSource:'保留原开仓参考 · GEX 退出组';
+    card.querySelectorAll<HTMLElement>('[data-manual-field]').forEach(element=>element.hidden=!manual);
+    const layer=native.price_layers.find((p:Row)=>p.leg_id===id);if(layer){card.querySelector('[data-reference-a]')!.textContent=layer.a_price;card.querySelector('[data-reference-b]')!.textContent=layer.b.model_price??'不可用';}
+   }
+   status.dataset.estimateId=native.estimate_id;status.dataset.estimateHash=native.estimate_hash;
+   syncNet();dirty();
+   status.dataset.priceAlgorithmAdoption=JSON.stringify({result_id:result.result_id,snapshot_hash:result.snapshot_hash,selected_group_ids:groups,manual_conflicts_confirmed:true});
+   feedback('已将勾选的 GEX 完整价格组采纳到草稿；未保存、未启动交易。');
+   eventOwner.dispatchEvent(new CustomEvent('workspace-plan-values-updated',{bubbles:true}));
+  }
+ });
  let estimate:Row|null=null,savedLayersCurrent=true;
  const settings=panel.querySelector<HTMLDialogElement>('#trade-settings');
  let pending:{key:string;controller:AbortController;promise:Promise<Row>}|null=null,sourceUpdateQueued=false,initialPricesNeeded=false;
@@ -268,6 +310,8 @@ export function bindWorkspaceEditor(panel:HTMLElement,item:Row,signal:AbortSigna
  },{signal});
  for(const type of ['input','change'])panel.addEventListener(type,event=>{
   const control=event.target as HTMLInputElement;
+  if(control.closest('.algorithm-price-dialog'))return;
+  if(control.name||control.id)delete status.dataset.priceAlgorithmAdoption;
   if(!['groups','adverse_buffer','total_fee_bound_cash','risk_policy.max_loss_cash'].includes(control.name)&&!control.name?.startsWith('scenario.')&&control.id!=='pricing-method'&&control.id!=='enable-opinion')return;
   stopEstimate();estimate=null;savedLayersCurrent=false;delete status.dataset.estimateId;delete status.dataset.estimateHash;
   feedback('价格计算输入已修改，请按当前模式更新价格。');
