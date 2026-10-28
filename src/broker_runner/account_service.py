@@ -9,7 +9,7 @@ from typing import Any, Mapping
 from uuid import uuid4
 
 from .account_errors import BrokerAccountManagementError
-from .account_observation import observe_registered_account
+from .account_observation import account_identity_status, observe_registered_account
 from src.broker_adapters.profile_management import (
     creation_environment, allows_deployment_edits, normalize_update_config,
     normalize_update_secrets, validate_statement_config, require_statement_profile,
@@ -979,6 +979,7 @@ class BrokerAccountProfileService:
     def _public_account(row: Mapping[str, Any]) -> dict[str, Any]:
         return {
             "id": str(row["id"]),
+            "identity_status": account_identity_status(row),
             "masked": row.get("broker_account_masked"),
             "display_name": row.get("display_name"),
             "currency": row.get("base_currency"),
@@ -1004,4 +1005,5 @@ class BrokerAccountProfileService:
             else:
                 result[str(key)] = value
         return result
+
 
