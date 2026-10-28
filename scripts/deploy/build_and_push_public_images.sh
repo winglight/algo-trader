@@ -16,6 +16,10 @@ ORCHESTRATOR_DIR="${ATI_WORKER_ORCHESTRATOR_DIR:-$(cd "${PROJECT_ROOT}/.." && pw
 [[ -f "$PUBLIC_DIR/Dockerfile.local-tools" && -f "$PUBLIC_DIR/Dockerfile.trading-connector" && -f "$ORCHESTRATOR_DIR/pyproject.toml" ]] || {
   echo 'Local tools release requires public Dockerfiles and worker-orchestrator sources.' >&2; exit 1
 }
+CLOUD_DIR="${ATI_CLOUD_SOURCE_DIR:-$(cd "${PROJECT_ROOT}/.." && pwd)/cloud}"
+[[ -f "$CLOUD_DIR/docker/Dockerfile.local-research" ]] || {
+  echo "Native local research Dockerfile not found: $CLOUD_DIR" >&2; exit 1
+}
 cd "$PROJECT_ROOT"
 
 OWNER="${GHCR_USERNAME:-winglight}"
@@ -47,7 +51,8 @@ Options:
   --load                Build locally for the current platform instead of pushing.
 
 This script builds trading images, SDK offline tools and the trading connector for the
-public installer. It does not publish Cloud servers, Agents, AI Model Ops or News.
+public installer, including the allowlisted native local research executor.
+It does not publish Cloud servers, Agents, AI Model Ops or News.
 BUILDER_NAME (or BUILDX_BUILDER) selects the persistent builder. Default:
 algo-trader-builder. The script never changes the global builder selection.
 Unchanged base inputs reuse a build-<fingerprint> image and receive the release
@@ -314,6 +319,18 @@ for component in local-tools trading-connector; do
   run_image_build "Build/push ${target}" "${args[@]}"
 done
 
+# Build with private sources, but COPY only the validated execution allowlist
+# into the final image. The Cloud API/management source must not be distributed.
+target="ghcr.io/${OWNER}/algo-trader/ati-local-research:${TAG}"
+args=(docker buildx build --builder "$BUILDER_NAME" --platform "$PLATFORMS"
+  -f "$CLOUD_DIR/docker/Dockerfile.local-research" -t "$target"
+  --build-context "ati_shared_sdk=${SDK_DIR}"
+  --build-context "ati_worker_orchestrator=${ORCHESTRATOR_DIR}")
+[ "$TAG" = latest ] || args+=(-t "ghcr.io/${OWNER}/algo-trader/ati-local-research:latest")
+if [ "$PUSH" -eq 1 ]; then args+=(--push); else args+=(--load); fi
+args+=("$CLOUD_DIR")
+run_image_build "Build/push ${target}" "${args[@]}"
+
 if [ "$PUSH" -eq 1 ] && [ "$NO_PRUNE" -eq 0 ]; then
   echo "Pruning duplicate GHCR package versions for tag: ${TAG}"
   bash "${PROJECT_ROOT}/scripts/deploy/prune_public_image_versions.sh" \
@@ -324,4 +341,5 @@ if [ "$PUSH" -eq 1 ] && [ "$NO_PRUNE" -eq 0 ]; then
 fi
 
 echo "Public image build complete."
+
 

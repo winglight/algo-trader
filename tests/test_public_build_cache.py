@@ -48,7 +48,7 @@ def test_shared_base_build_is_native_without_installing_emulation(
 def test_python_base_is_pinned_to_a_manifest_digest() -> None:
     source = (ROOT / "docker/Dockerfile.base").read_text()
     base = next(line for line in source.splitlines() if line.startswith("FROM "))
-    assert re.fullmatch(r"FROM python:3\.11-slim@sha256:[0-9a-f]{64} AS base", base)
+    assert re.fullmatch(r"FROM python:3\.11\.18-slim-bookworm@sha256:[0-9a-f]{64} AS base", base)
 
 
 def test_pip_cache_locks_do_not_overlap_between_target_architectures() -> None:
