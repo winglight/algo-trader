@@ -36,6 +36,10 @@ def admission():
     evidence = dict(policy=definition)
     repo._row.return_value = dict(profile_id='profile', generation=3, options_enabled=True,
         admission_evidence=json.dumps(evidence), admission_evidence_hash=digest(evidence))
+    # Settings are independently stored, not another projection of the budget.
+    async def row(session, sql, params):
+        return None if 'account_exposure_limits' in sql else repo._row.return_value
+    repo._row.side_effect = row
     return activation, repo, target, definition
 
 
@@ -87,7 +91,7 @@ def test_policy_recovery_never_extends_expired_configuration_or_accepts_tamperin
             activation.policies = AccountAdmissionPolicies(json.dumps([{**definition,
                 'as_of': utc_string(repo.clock()-timedelta(hours=2)),
                 'expires_at': utc_string(repo.clock()-timedelta(hours=1))}]))
-            code = 'ADMISSION_POLICY_UNAVAILABLE'
+            code = 'ACCOUNT_RISK_SETTINGS_REQUIRED'
         else:
             repo._row.return_value['admission_evidence_hash'] = '0'*64
             code = 'ADMISSION_EVIDENCE_INVALID'
@@ -113,3 +117,4 @@ def test_entry_checks_current_admission_before_collecting_trade_inputs(refused):
         activation.ensure_current.assert_awaited_once_with(target)
         assert activation.check_entry_phase.await_count == int(not refused)
     asyncio.run(scenario())
+

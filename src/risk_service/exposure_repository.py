@@ -238,6 +238,10 @@ class ExposureRepository:
             budget = await self._lock(session, scope.key)
             self._ready(budget, self._now(), reducing=reducing, delivery_evidence=delivery_evidence)
             evidence.require_fresh(self.clock())
+            if not reducing and budget.get('admission_evidence'):
+                from .account_settings_admission import is_settings_policy, require_stock_baseline
+                if is_settings_policy(strict_json_loads(budget['admission_evidence']).get('policy')):
+                    require_stock_baseline(evidence, self.clock())
             if isinstance(delivery_evidence, DeliveryReductionEvidence):
                 require_delivery_account(evidence, delivery_evidence, now=self.clock())
             else:
@@ -418,7 +422,10 @@ class ExposureRepository:
             proof = strict_json_loads(budget["admission_evidence"])
             require(digest(proof) == budget["admission_evidence_hash"], "ADMISSION_EVIDENCE_INVALID", "Account activation proof changed.")
             policy = proof["policy"]
-            if not reducing:
+            from .account_settings_admission import is_settings_policy, ready as settings_ready
+            if not reducing and is_settings_policy(policy):
+                settings_ready(budget, proof, now)
+            elif not reducing:
                 require(utc_datetime(policy["as_of"]).replace(tzinfo=None) <= now < utc_datetime(policy["expires_at"]).replace(tzinfo=None),
                         "ADMISSION_POLICY_UNAVAILABLE", "Account risk policy needs renewal before new exposure.")
                 require(self.admission_policies is not None, "ADMISSION_POLICY_UNAVAILABLE",
@@ -754,4 +761,5 @@ class ExposureRepository:
                               {"reservation_id": reservation_id, "orders_evidence_ref": orders_evidence_ref, "terminal_evidence": terminal_evidence})
             row = await self._row(session, "SELECT * FROM account_exposure_claims WHERE reservation_id=:id", {"id": reservation_id})
             return self._read(row)
+
 
