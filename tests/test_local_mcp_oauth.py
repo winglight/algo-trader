@@ -321,6 +321,151 @@ def test_consent_csrf_deny_single_use_and_cookie_rotation(client, app):
     assert not app.state.local_mcp_store.grants("fixture-admin")
 
 
+def test_public_https_consent_referrer_policy_and_csrf_boundaries(app):
+    """HTTP regression, not a browser run: retain Origin without query referrers.
+
+    Fetch section 3.2 serializes native form POST Origin as null under
+    no-referrer. Only HTML may override it; code redirects remain no-referrer.
+    TestClient never contacts the public host or callback below.
+    """
+    public = "https://ati-trading.broyustudio.com"
+    callback = "https://chatgpt.com/connector_platform_oauth_redirect"
+    app.state.settings = replace(
+        app.state.settings,
+        options_mcp_public_origin=public,
+        browser_auth_allowed_origins=(public,),
+    )
+    with TestClient(app, base_url=public) as browser:
+        cid = registered(browser, callback)
+        params = dict(
+            client_id=cid,
+            redirect_uri=callback,
+            response_type="code",
+            resource=public + MCP_PATH,
+            code_challenge=pkce_s256(VERIFIER),
+            code_challenge_method="S256",
+            state="fake-csrf-regression-state",
+            ui_locales="zh-CN",
+        )
+        signed_out = browser.get(OAUTH_PATH + "/authorize", params=params)
+        assert signed_out.status_code == 200
+        assert "Sign in to ATI Trading" in signed_out.text
+        assert signed_out.headers["referrer-policy"] == "strict-origin"
+        assert signed_out.headers["content-security-policy"].endswith("form-action 'self'")
+        response = browser.post(
+            "/api/login",
+            json={"username": "fixture-admin", "password": "fixture-password"},
+            headers={"Origin": public, "X-ATI-Client": "browser"},
+        )
+        assert response.status_code == 200
+        cookie = response.headers["set-cookie"]
+        assert "Path=/api/auth" in cookie and "HttpOnly" in cookie
+        assert "Secure" in cookie and "SameSite=lax" in cookie
+        shown = browser.get(OAUTH_PATH + "/authorize", params=params)
+        assert shown.status_code == 200
+        assert shown.headers["referrer-policy"] == "strict-origin"
+        assert "form-action 'self'" in shown.headers["content-security-policy"]
+        assert shown.headers["content-security-policy"].endswith("form-action 'self' https://chatgpt.com")
+        assert "connector_platform_oauth_redirect" not in shown.headers["content-security-policy"]
+        assert params["state"] not in shown.headers["content-security-policy"]
+        assert "frame-ancestors 'none'" in shown.headers["content-security-policy"]
+        assert shown.headers["cache-control"] == "no-store"
+        for scope in SCOPES:
+            assert scope in shown.text
+        nonce = re.search('name="csrf" value="([^"]+)"', shown.text).group(1)
+        before = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+        for headers in (
+            {},
+            {"Origin": "null"},
+            {"Origin": "https://foreign.example.test"},
+            {"Origin": public, "Sec-Fetch-Site": "cross-site"},
+        ):
+            rejected = browser.post(
+                OAUTH_PATH + "/authorize",
+                data={"csrf": nonce, "decision": "approve"},
+                headers=headers,
+                follow_redirects=False,
+            )
+            assert rejected.status_code == 403
+            assert rejected.json() == {"detail": {"code": "csrf_rejected"}}
+            assert rejected.headers["referrer-policy"] == "no-referrer"
+            assert app.state.local_mcp_store.transaction(lambda state, db: state, write=False) == before
+        rejected = browser.post(
+            OAUTH_PATH + "/authorize",
+            data={"csrf": "fake-wrong-nonce", "decision": "approve"},
+            headers={"Origin": public},
+        )
+        assert rejected.status_code == 400
+        assert rejected.headers["referrer-policy"] == "no-referrer"
+        assert app.state.local_mcp_store.transaction(lambda state, db: state, write=False) == before
+        approved = browser.post(
+            OAUTH_PATH + "/authorize",
+            data={"csrf": nonce, "decision": "approve"},
+            headers={"Origin": public, "Sec-Fetch-Site": "same-origin"},
+            follow_redirects=False,
+        )
+        assert approved.status_code == 303
+        assert approved.headers["referrer-policy"] == "no-referrer"
+        query = parse_qs(urlsplit(approved.headers["location"]).query)
+        assert query["state"] == [params["state"]] and query["iss"] == [public]
+        exchanged = browser.post(
+            OAUTH_PATH + "/token",
+            data=dict(
+                grant_type="authorization_code", client_id=cid,
+                resource=public + MCP_PATH, redirect_uri=callback,
+                code=query["code"][0], code_verifier=VERIFIER,
+            ),
+        )
+        assert exchanged.status_code == 200
+        assert exchanged.headers["referrer-policy"] == "no-referrer"
+        assert set(exchanged.json()["scope"].split()) == set(SCOPES)
+        assert not app.state.seen
+
+
+@pytest.mark.parametrize(
+    "callback,expected",
+    [
+        ("https://chatgpt.com/connector_platform_oauth_redirect", "https://chatgpt.com"),
+        ("https://client.example.test:8443/callback?query=fixture", "https://client.example.test:8443"),
+        ("https://client.example.test/cb;script-src?x='unsafe-inline'", "https://client.example.test"),
+        ("http://localhost:9001/callback", "http://localhost:9001"),
+        ("http://127.0.0.1:9001/callback", "http://127.0.0.1:9001"),
+        ("http://[::1]:9001/callback", "http://[::1]:9001"),
+    ],
+)
+def test_consent_csp_callback_source_has_only_safe_origin(callback, expected):
+    from src.server.local_mcp_oauth import callback_form_source
+
+    assert callback_form_source(callback) == expected
+
+
+@pytest.mark.parametrize(
+    "callback",
+    [
+        "https://*.example.test/callback",
+        "https://client.example.test;script-src/callback",
+        "https://client.example.test%3bscript-src/callback",
+        "https://client.example.test'/callback",
+        "https://client.example.test\"/callback",
+        "https://client.example.test,/callback",
+        "https://[::1%zone]:9001/callback",
+    ],
+)
+def test_consent_rejects_unsafe_callback_csp_authority_before_nonce(client, app, callback):
+    cid = registered(client, callback)
+    login(client)
+    response = client.get(
+        OAUTH_PATH + "/authorize",
+        params={**authorization_params(cid), "redirect_uri": callback},
+    )
+    assert response.status_code == 400
+    assert response.json()["error"] == "invalid_request"
+    assert response.headers["referrer-policy"] == "no-referrer"
+    assert response.headers["content-security-policy"].endswith("form-action 'self'")
+    state = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+    assert not state["consents"] and not state["codes"] and not state["tokens"]
+
+
 def test_code_binding_and_atomic_redemption(client, app):
     _, values = grant(client)
     with ThreadPoolExecutor(max_workers=2) as pool:

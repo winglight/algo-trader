@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 import html
+import ipaddress
 import json
 import logging
+import re
 import secrets
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -229,11 +231,41 @@ def redirect(values, fields):
     )
 
 
-def page(title, content, *, script=""):
+def callback_form_source(redirect_uri):
+    """Serialize only the already registered callback origin into a CSP source.
+
+    Never interpolate arbitrary netloc/path/query as CSP. Redirect paths still
+    require the server's exact binding; CSP ignores paths after a redirect.
+    """
+    if not valid_redirect_uri(redirect_uri):
+        raise ValueError("invalid_callback_origin")
+    parts = urlsplit(redirect_uri)
+    host = parts.hostname
+    if not host or "%" in host:
+        raise ValueError("invalid_callback_origin")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        if not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9.])?", host, re.IGNORECASE):
+            raise ValueError("invalid_callback_origin") from None
+        authority = host
+    else:
+        authority = f"[{address.compressed}]" if address.version == 6 else address.compressed
+    if parts.port is not None:
+        authority += ":" + str(parts.port)
+    return parts.scheme + "://" + authority
+
+
+def page(title, content, *, script="", callback_source=None):
     nonce = secrets.token_urlsafe(18)
+    form_sources = "'self'" + (" " + callback_source if callback_source else "")
     headers = {
         **SECURITY_HEADERS,
-        "Content-Security-Policy": f"default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        # Native form POSTs use Origin: null under no-referrer (Fetch section 3.2).
+        # Preserve the canonical Origin without leaking authorization URL queries.
+        # Redirects, errors and protocol responses retain no-referrer.
+        "Referrer-Policy": "strict-origin",
+        "Content-Security-Policy": f"default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action {form_sources}",
     }
     body = (
         '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -395,6 +427,10 @@ async def authorize(request: Request):
             "invalid_request",
             description="Client registration or redirect_uri is invalid.",
         )
+    try:
+        callback_source = callback_form_source(values["redirect_uri"])
+    except ValueError:
+        return fail("invalid_request", description="Registered callback origin is unsupported.")
     scopes = list(dict.fromkeys(values.get("scope", " ".join(INITIAL_REQUEST_SCOPES)).split()))
     if not scopes or set(scopes) - set(SCOPES) or "local-options:connect" not in scopes:
         return fail(
@@ -480,7 +516,9 @@ document.getElementById('login').addEventListener('submit',async e=>{e.preventDe
         + html.escape(csrf)
         + '"><button name="decision" value="approve">Authorize these capabilities</button> <button name="decision" value="deny">Cancel</button></form>'
     )
-    return page("Authorize Local Options MCP", body)
+    # Chromium also applies form-action to the 303 callback navigation. Allow
+    # only this validated client's origin, never all registered clients/URLs.
+    return page("Authorize Local Options MCP", body, callback_source=callback_source)
 
 
 @router.post(OAUTH_PATH + "/authorize")
