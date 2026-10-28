@@ -1,0 +1,140 @@
+"""Synthetic OAuth -> real Gateway -> real Options MCP; no external transport."""
+
+# ruff: noqa: F811 -- imported pytest fixtures are intentionally parameter names.
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import httpx
+from jsonschema import Draft202012Validator
+import pytest
+
+from ati_shared_sdk.common.options.local_mcp import TOOLS
+from src.options_service.application import create_app as options_app
+from tests.test_local_mcp_oauth import app as base_app, client, access, MCP_PATH, SCOPES
+from starlette.middleware import Middleware
+from ati_shared_sdk.common.audit_middleware import AuditHTTPMiddleware
+from src.server.middleware import (
+    RequestIdMiddleware,
+    DemoModeMiddleware,
+    MembershipAccessMiddleware,
+    LocalFeatureEntitlementMiddleware,
+)
+
+
+@pytest.fixture
+def app(base_app):
+    # Same ordering as application.create_app, retaining real OAuth/Auth/CORS.
+    # Audit reporter is a local spy; no collector or external network exists.
+    base_app.state.audit_fixture = Mock(enabled=True)
+    base_app.user_middleware.extend(
+        [
+            Middleware(AuditHTTPMiddleware, service="api", reporter=base_app.state.audit_fixture),
+            Middleware(LocalFeatureEntitlementMiddleware),
+            Middleware(MembershipAccessMiddleware),
+            Middleware(DemoModeMiddleware),
+            Middleware(RequestIdMiddleware),
+        ]
+    )
+    return base_app
+
+
+@pytest.fixture
+def actual_options(app):
+    service = SimpleNamespace(
+        guard=SimpleNamespace(current=AsyncMock(), guard=AsyncMock()),
+        start=AsyncMock(),
+        read=AsyncMock(),
+    )
+    upstream = options_app(service, jwt_secret=app.state.settings.jwt_secret, worker_enabled=False)
+    app.state.options_service_transport = httpx.ASGITransport(app=upstream)
+    return service
+
+
+@pytest.mark.parametrize("version", ["2025-03-26", "2025-06-18", "2025-11-25"])
+def test_oauth_gateway_actual_options_discovery(client, app, actual_options, version):
+    _, tokens = access(client, SCOPES)
+    headers = {
+        "Authorization": "Bearer " + tokens["access_token"],
+        "Accept": "application/json, text/event-stream",
+    }
+    response = client.post(
+        MCP_PATH,
+        headers=headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": version,
+                "capabilities": {},
+                "clientInfo": {"name": "isolated-client", "version": "fixture"},
+            },
+        },
+    )
+    assert response.status_code == 200, response.text
+    value = response.json()
+    assert "error" not in value, value
+    negotiated = value["result"]["protocolVersion"]
+    headers["MCP-Protocol-Version"] = negotiated
+    notification = client.post(
+        MCP_PATH, headers=headers, json={"jsonrpc": "2.0", "method": "notifications/initialized"}
+    )
+    assert notification.status_code == 202 and notification.content == b""
+    listing = client.post(
+        MCP_PATH,
+        headers=headers,
+        json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+    )
+    assert listing.status_code == 200, listing.text
+    catalog = listing.json()["result"]["tools"]
+    assert {t["name"] for t in catalog} == {t.name for t in TOOLS}
+    for tool in catalog:
+        Draft202012Validator.check_schema(tool["inputSchema"])
+        Draft202012Validator.check_schema(tool["outputSchema"])
+    actual_options.guard.current.assert_not_awaited()
+    actual_options.guard.guard.assert_not_awaited()
+    actual_options.start.assert_not_awaited()
+    actual_options.read.assert_not_awaited()
+    print(
+        json.dumps(
+            {
+                "requested": version,
+                "negotiated": negotiated,
+                "tools": len(catalog),
+                "response_bytes": len(listing.content),
+            }
+        )
+    )
+
+
+def test_unavailable_options_is_not_oauth_failure(client, app):
+    _, tokens = access(client)
+    app.state.options_service_resolver.resolve = AsyncMock(
+        return_value=SimpleNamespace(base_url="")
+    )
+    response = client.post(
+        MCP_PATH,
+        headers={"Authorization": "Bearer " + tokens["access_token"]},
+        json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+    )
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "OPTIONS_UNAVAILABLE"
+
+
+def test_native_secret_mismatch_is_not_a_scope_bypass(client, app):
+    _, tokens = access(client)
+    service = SimpleNamespace(read=AsyncMock(), start=AsyncMock())
+    upstream = options_app(
+        service, jwt_secret="different-isolated-fixture-secret", worker_enabled=False
+    )
+    app.state.options_service_transport = httpx.ASGITransport(app=upstream)
+    response = client.post(
+        MCP_PATH,
+        headers={"Authorization": "Bearer " + tokens["access_token"]},
+        json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+    )
+    assert response.status_code == 401
+    assert response.json()["error"] == "invalid_token"
+    service.read.assert_not_awaited()
+    service.start.assert_not_awaited()
