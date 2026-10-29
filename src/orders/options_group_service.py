@@ -238,9 +238,11 @@ class OptionGroupService:
         command = OptionOrderGroupCommand.model_validate(command.model_dump(mode="json"))
         group = command.order_group
         require(group.action != "OPEN", "SERVICE_SCOPE_DENIED", "Guardian may submit only closing commands.")
+        receipt = await self.repository.accepted(command)
+        if receipt is not None:
+            return receipt
         require(self.guard is not None, "ORDERS_CONTEXT_UNAVAILABLE", "A current Runner guard is required.")
         await self.guard.guard(group.execution_target)
-        receipt = await self.repository.accepted(command)
         if receipt is None:
             details, permit, issuer = await self._authority(command)
             authority = details.close_authorization
@@ -258,9 +260,11 @@ class OptionGroupService:
         command = OptionOrderGroupCommand.model_validate(command.model_dump(mode="json"))
         group = command.order_group
         require(group.action == "OPEN", "SERVICE_SCOPE_DENIED", "Options may submit only opening commands.")
+        receipt = await self.repository.accepted(command)
+        if receipt is not None:
+            return receipt
         require(self.guard is not None and self.risk is not None, "PROTECTION_UNAVAILABLE", "Runner and Risk authority are required.")
         await self.guard.guard(group.execution_target)
-        receipt = await self.repository.accepted(command)
         if receipt is None:
             details = await self.risk.get(group.protection_session_id, group.execution_target)
             require(details.entry_authorization is not None and details.entry_authorization.command == command

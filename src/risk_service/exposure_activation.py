@@ -358,8 +358,8 @@ class AccountAdmissionActivation:
         require(enforced_before.context == target and enforced_before.required
                 and utc_datetime(enforced_before.checked_at) <= utc_datetime(fence.checked_at),
                 "EXECUTION_TARGET_CHANGED", "Initial writer enforcement differs from the current account.")
-        require(account.complete, 'ACCOUNT_RECONCILIATION_REQUIRED',
-                'Account evidence is incomplete: '+', '.join(account.blocking_reasons))
+        from .account_evidence_errors import require_complete_account
+        require_complete_account(account,phase='admission_activation')
         require(utc_datetime(account.observation.as_of) >= utc_datetime(enforced_before.checked_at),
                 "ACCOUNT_RECONCILIATION_REQUIRED", "Account evidence must be collected after Runner enforcement.")
 

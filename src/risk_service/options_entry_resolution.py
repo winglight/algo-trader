@@ -7,6 +7,7 @@ from ati_shared_sdk.common.options.entry_client import OptionEntryOutcome, Optio
 from ati_shared_sdk.common.options.entry_authorization import option_reservation_id
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.schedule import entry_day, entry_window
+from .account_evidence_errors import AccountEvidenceIncomplete, refusal_reasons
 
 
 def prepared(service, request, saved):
@@ -74,14 +75,21 @@ async def outcome(service, request, *, cancel=False):
     except OptionDomainError as exc:
         if exc.status >= 500:
             raise
-        if exc.code in {"ENTRY_TRIGGER_NOT_MET", "ENTRY_UNDERLYING_TRIGGER_NOT_MET",
+        if isinstance(exc, AccountEvidenceIncomplete) or exc.code in {
+                "ENTRY_INPUTS_UNAVAILABLE", "ACCOUNT_EVIDENCE_UNAVAILABLE", "GUARDIAN_ORDERS_UNAVAILABLE",
+                "ADMISSION_WRITERS_INCOMPLETE", "ADMISSION_EVIDENCE_EXPIRED", "ACCOUNT_CAPABILITIES_EXPIRED",
+                "BASELINE_RISK_EVIDENCE_UNAVAILABLE", "BASELINE_RISK_EVIDENCE_STALE",
+                "BROKER_PREVIEW_UNAVAILABLE", "EXPOSURE_ESTIMATE_EXPIRED",
+                "ENTRY_TRIGGER_NOT_MET", "ENTRY_UNDERLYING_TRIGGER_NOT_MET",
                 "ENTRY_QUOTE_INVALID", "GREEKS_MISSING", "GREEKS_STALE", "MODEL_INPUT_STALE", "MODEL_QUOTE_TIME_SKEW", "QUOTE_MISSING",
                 "UNDERLYING_QUOTE_MISSING", "UNDERLYING_QUOTE_STALE", "ACCOUNT_SNAPSHOT_STALE", "GUARDIAN_MARKET_NOT_READY", "SESSION_QUOTE_REQUIRED",
                 'ENTRY_BREAKOUT_NOT_CONFIRMED','CLOSED_BAR_EVIDENCE_REQUIRED','CLOSED_BAR_STALE','CLOSED_BAR_GAP'}:
             # Recover concurrent preparation/cancellation first; waiting is
             # not a permanent fence and never consumes the command identity.
-            # Invalid current quotes within a confirmed monitoring window wait
+            # Missing current facts within a confirmed monitoring window wait
             # for a new observation. Expired windows/targets still reject.
+            # Account incompleteness is typed: a generic reconciliation error
+            # may mean another target and must not be downgraded to waiting.
             previous = await resolve(service,request)
             if previous is not None:
                 return previous
@@ -94,7 +102,7 @@ async def outcome(service, request, *, cancel=False):
                     'TARGET_EXPIRED', 'The frozen model target has expired.')
             except OptionDomainError as expired:
                 return await resolve(service, request, state='REJECTED', reasons=[expired.code])
-            return OptionEntryOutcome.create(request,"WAITING",reasons=[exc.code])
+            return OptionEntryOutcome.create(request,"WAITING",reasons=refusal_reasons(exc))
         # Under the same account lock, a concurrent successful prepare wins;
         # otherwise this fence prevents its delayed transaction from committing.
-        return await resolve(service, request, state="REJECTED", reasons=[exc.code])
+        return await resolve(service, request, state="REJECTED", reasons=refusal_reasons(exc))

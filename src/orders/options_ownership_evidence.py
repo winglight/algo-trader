@@ -2,6 +2,7 @@
 
 from datetime import timezone
 from hashlib import sha256
+import logging
 from pydantic import ValidationError
 
 from ati_shared_sdk.common.options.account_evidence import OrdersOwnershipEvidence, OwnedLotEvidence, account_key
@@ -20,6 +21,7 @@ from .options_retained_authority import retained_command_hash, retained_spec_has
 
 
 MAX_EVIDENCE_ROWS = 10000
+LOGGER = logging.getLogger(__name__)
 
 
 class OptionOwnershipRepository:
@@ -123,7 +125,7 @@ class OptionOwnershipRepository:
 
     async def _snapshot(self, target, *, observed_runner_head, protection_query=None, research=False):
         target = ExecutionTarget.model_validate(target.model_dump(mode="json"))
-        require(type(observed_runner_head) is int and 0 <= observed_runner_head <= 2**53 - 1,
+        require(observed_runner_head is None or type(observed_runner_head) is int and 0 <= observed_runner_head <= 2**53 - 1,
                 "JOURNAL_CURSOR_INVALID", "A server-observed Runner head is required.")
         key = account_key(target)
         async with self.sessions() as session:
@@ -177,7 +179,10 @@ class OptionOwnershipRepository:
                         reasons.add("ORDER_STATE_UNRESOLVED")
             require(len(unresolved) <= MAX_EVIDENCE_ROWS, "OWNERSHIP_EVIDENCE_LIMIT", "Unresolved evidence exceeds the snapshot budget.")
             consumed = await self._cursor(session, key)
-            if consumed < observed_runner_head: reasons.add("BROKER_JOURNAL_LAG")
+            if observed_runner_head is None:
+                reasons.add("BROKER_JOURNAL_UNAVAILABLE")
+            elif consumed < observed_runner_head:
+                reasons.add("BROKER_JOURNAL_LAG")
             # Orders owns this snapshot and its account lock has excluded
             # mutations throughout the read. Timestamp the completed current
             # database observation, not the start of its evidence assembly.
@@ -276,15 +281,10 @@ class OptionOwnershipService:
         query = ProtectionOrdersQuery.model_validate(query.model_dump(mode="json"))
         # Reporting observes the retained native journal boundary, including
         # after reconnection. It neither collects callbacks nor needs the old
-        # execution connection to remain active. Execution snapshots below
-        # still guard the current connection and consume pending callbacks.
-        require(self.runner is not None, 'ORDERS_CONTEXT_UNAVAILABLE', 'Research requires the retained native journal source.')
-        cursor = await self.repository.delivery_cursor(query.context)
-        page = await self.runner.option_journal_events(JournalQuery(context=query.context, after_sequence=cursor, limit=1))
-        page = JournalPage.model_validate(page.model_dump(mode='json'))
-        require(page.context == query.context and page.after_sequence == cursor and len(page.events) <= 1,
-                'BROKER_OPTIONS_RESPONSE_INVALID', 'Retained journal evidence changed scope or delivery cursor.')
-        return await self.repository.snapshot(query.context, observed_runner_head=page.head_sequence,
+        # execution connection to remain active. Missing source coverage is
+        # explicit; local orders, fills and ownership remain readable.
+        head = await self._observed_head(query.context, collect=False)
+        return await self.repository.snapshot(query.context, observed_runner_head=head,
             protection_query=query, research=True)
 
     async def order_identity(self, query):
@@ -293,36 +293,33 @@ class OptionOwnershipService:
         return await self.repository.order_identity(checked)
 
     async def option_ownership(self, target, *, protection_query=None, research=False):
-        if self.guard is None or self.runner is None:
-            raise OptionDomainError("ORDERS_CONTEXT_UNAVAILABLE", "Ownership requires a scoped Runner guard and journal source.", status=503)
-        await self.guard.guard(target)
-        if self.collector is not None:
-            # Account collects ownership after its fresh native funds read.
-            # Calling Account fees from this foreground path creates a source
-            # cycle and ages those funds. The existing options.account worker
-            # still collects fees; this read retains every journal/fill check
-            # and exposes only the fee allocations already proven in storage.
-            progress = await self.collector.collect(target, limit=100, collect_account_fees=False)
-            for _ in range(4):
-                if not progress['has_more'] and not progress['unresolved_receipts']:
-                    break
-                progress = await self.collector.collect(target, limit=100, collect_account_fees=False)
-            # Observe one delivered journal boundary. Re-reading a newer head
-            # after consuming it creates perpetual lag under live callbacks.
-            result = await self.repository.snapshot(target,
-                observed_runner_head=progress['observed_runner_head'],
-                protection_query=protection_query, research=research)
-            await self.guard.guard(target)
-            return result
-        cursor = await self.repository.delivery_cursor(target)
-        query = JournalQuery(context=target, after_sequence=cursor, limit=1)
-        page = await self.runner.option_journal_events(query)
+        head = await self._observed_head(target, collect=True)
+        return await self.repository.snapshot(target, observed_runner_head=head,
+            protection_query=protection_query, research=research)
+
+    async def _observed_head(self, target, *, collect):
+        # This observation is source coverage, not another service's ready
+        # state or permission to read Orders' own durable ledger. Keep local
+        # facts available if the peer is disconnected or rejects its scope.
+        # Never substitute the consumed cursor for an unknown source head.
         try:
+            if collect and self.collector is not None:
+                # Avoid the Account -> Orders -> Account fee-read cycle.
+                progress = await self.collector.collect(target, limit=100, collect_account_fees=False)
+                for _ in range(4):
+                    if not progress['has_more'] and not progress['unresolved_receipts']:
+                        break
+                    progress = await self.collector.collect(target, limit=100, collect_account_fees=False)
+                return progress['observed_runner_head']
+            require(self.runner is not None, 'BROKER_JOURNAL_UNAVAILABLE', 'Native journal source is unavailable.')
+            cursor = await self.repository.delivery_cursor(target)
+            query = JournalQuery(context=target, after_sequence=cursor, limit=1)
+            page = await self.runner.option_journal_events(query)
             page = JournalPage.model_validate(page.model_dump(mode="json"))
-        except ValidationError as exc:
-            raise OptionDomainError("BROKER_OPTIONS_RESPONSE_INVALID", "Runner returned malformed journal evidence.", status=502) from exc
-        require(page.context == target and page.after_sequence == cursor and len(page.events) <= 1,
+            require(page.context == target and page.after_sequence == cursor and len(page.events) <= 1,
                 "BROKER_OPTIONS_RESPONSE_INVALID", "Runner ownership observation changed scope or delivery cursor.")
-        result = await self.repository.snapshot(target, observed_runner_head=page.head_sequence, protection_query=protection_query, research=research)
-        await self.guard.guard(target)
-        return result
+            return page.head_sequence
+        except Exception as exc:
+            LOGGER.warning('Orders retained facts remain readable; native journal coverage is unavailable: %s',
+                getattr(exc, 'code', type(exc).__name__))
+            return None

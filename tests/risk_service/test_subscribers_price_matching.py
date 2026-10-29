@@ -604,15 +604,34 @@ class _NeverListener:
 
 
 @pytest.mark.asyncio
-async def test_subscription_business_refusal_does_not_reconnect():
-    from unittest.mock import Mock
-    monitor = RiskDataMonitor(Mock(),Mock(),Mock(),Mock())
-    calls = []
-    async def consumer(channel):
-        calls.append(channel)
-        raise ValueError('invalid subscription')
-    await monitor._supervise_subscription('price',consumer,'synthetic.prices')
-    assert calls == ['synthetic.prices']
+async def test_subscription_refusal_recovers_with_new_source_and_does_not_replay_idle_prices(monkeypatch):
+    from types import SimpleNamespace as N
+    from unittest.mock import AsyncMock, Mock
+    from tests.orders.test_options_journal_push import until
+    monkeypatch.setattr('src.risk_service.subscribers._SUBSCRIPTION_RESTART_DELAY_SECONDS', .01)
+    queue = asyncio.Queue()
+    closed = []
+    async def listener():
+        try:
+            while True:
+                yield await queue.get()
+        finally:
+            closed.append(True)
+    pubsub = N(listen=AsyncMock(side_effect=[ValueError('invalid subscription'), listener()]))
+    store = N(update_price=AsyncMock(return_value=None))
+    monitor = RiskDataMonitor(Mock(), Mock(), pubsub, store)
+    task = asyncio.create_task(monitor._supervise_subscription('price', monitor._consume_prices, 'synthetic.prices'))
+    try:
+        await until(lambda: pubsub.listen.await_count == 2)
+        assert not task.done()
+        queue.put_nowait({'symbol': 'SPY', 'last_price': 10})
+        await until(lambda: store.update_price.await_count == 1)
+        for _ in range(20): await asyncio.sleep(0)
+        assert pubsub.listen.await_count == 2 and store.update_price.await_count == 1
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert task.cancelled() and closed == [True]
 
 
 @pytest.mark.asyncio

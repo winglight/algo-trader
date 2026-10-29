@@ -10,7 +10,7 @@
 
 数据库启动时装配 `OptionAccountRepository`。当 `ATI_OPTIONS_SERVICE_TOKENS` 含显式 `account` 凭据时，应用装配 `RunnerAccountEvidence`，使用已有 Runner URL 配置、独立 HTTP 客户端和该凭据；只在新期权 API 被调用时读取，不增加旧股票后台请求。关闭应用时释放客户端。已注入的 evidence port 保留优先级。
 
-Runner `/account/permissions` 和 `/account/state` 使用精确 typed account DTO，保留原生购买力字段、完整合约、绑定、原始成本值/单位、raw ref/hash、逐持仓时间和活动 correction lineage。Account 归一化成本并比较 Orders 已归属证据；无法精确表示的均价不舍入，调整/非支持合约转为 unresolved 并保留数量与原始引用。开放订单必须出现在认证 Orders ownership 的 `owned_order_refs` 中，否则返回 `unowned_order_refs` 并阻断；broker 本身不能声明策略归属。
+Runner `/account/permissions` 和 `/account/state` 使用精确 typed account DTO，保留原生购买力字段、完整合约、绑定、原始成本值/单位、raw ref/hash、逐持仓时间和活动 correction lineage。Account 归一化成本并比较 Orders 已归属证据；无法精确表示的均价不舍入，调整/非支持合约转为 unresolved 并保留数量与原始引用。期权开放订单必须出现在认证 Option Orders ownership 的 `owned_order_refs` 中，否则返回 `unowned_order_refs` 并阻断；broker 本身不能声明策略归属。IB 全账户订单下载须先按实际资产和原生终态分类，明确非期权委托不参加期权订单归属比较；完整原始下载和券商资金占用继续保留。未能确认资产的组合委托仍明确报告缺口，不静默丢弃。Risk 拒绝结果保留具体阻断原因，不把所有问题都解释成等待资金刷新，也不要求独立手动账户对账。
 
 Alpaca 账户读取已采集原生行权、指派、到期活动，并按完整 activity ID 关联独立 OPTRD 交割。原生日期使用 `effective_date`，此时 `effective_at=null`；不从日期或活动 ID 构造经济发生时刻。时间精确的旧活动仍使用原字段，序列化不增加空日期字段。Account 生命周期表允许空 effective_at，日期保留在原始 JSON 证据内；安装 SQL 包含对应升级。
 

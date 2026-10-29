@@ -103,3 +103,134 @@ async def test_late_child_before_parent_identifier_can_be_matched_after_parent_c
     assert await recover_native_protection(service,update) is None
     service._repository.get_by_identifiers.side_effect=find
     assert await recover_native_protection(service,update) is children[0]
+
+
+def historical_fixture():
+    from copy import deepcopy
+    from datetime import datetime, timezone
+    from ati_shared_sdk.common.trade_update import TradeUpdate
+    service,parent,_,children=recovery_fixture()
+    parent.id=524;parent.adapter_order_id='173648';parent.client_order_id='db3fd6e2-a7ae-4a36-be90-8752fd81babd'
+    parent.side=OrderSide.SELL;parent.contract_fingerprint='conid:815824267'
+    parent.raw_payload={'metadata':{'entryProtection':{'distancePoints':105.24929497196426},'ibOpenClose':'O'}}
+    ref='fprot-'+sha256(parent.client_order_id.encode()).hexdigest()[:40]
+    assert ref=='fprot-2534769f851949b303ad1aade7d154198af3946a'
+    service._repository.find_native_future_protection_parent=AsyncMock(return_value=parent)
+    contract={'conId':815824267,'symbol':'MNQ','secType':'FUT','localSymbol':'MNQZ6','multiplier':'2','currency':'USD'}
+    when=datetime(2026,10,29,15,33,28,tzinfo=timezone.utc)
+    completed=TradeUpdate(adapter_id='ibkr_paper',adapter_order_id=None,adapter_order_ref='1426890514',
+        client_order_id=ref,status='Filled',event_time=when,message={
+        'source':'poll.completed_orders','contract':deepcopy(contract),
+        'order':{'orderId':0,'parentId':0,'permId':1426890514,'orderRef':ref,'account':parent.account,
+                 'orderType':'STP','openClose':'C','action':'BUY','totalQuantity':'0.0','auxPrice':29664.75},
+        'status':{'status':'Filled','parentId':0,'completedStatus':'Filled Size: 1'}})
+    execution=TradeUpdate(adapter_id='ibkr_paper',adapter_order_id='173649',adapter_order_ref='1426890514',
+        adapter_execution_id='native-stop-close',status=None,event_time=when,last_fill_quantity=1,
+        last_fill_price=29664,message={'source':'poll.executions','contract':deepcopy(contract),
+        'execution':{'orderId':173649,'permId':1426890514,'orderRef':ref,'execId':'native-stop-close',
+                     'acctNumber':parent.account,'side':'BOT','shares':1,'cumQty':1,'price':29664,'time':when.isoformat()},
+        'commissionReport':{'execId':'native-stop-close','commission':0.61,'currency':'USD'}})
+    return service,parent,completed,execution,children
+
+
+@pytest.mark.parametrize('execution_first',[False,True])
+@pytest.mark.asyncio
+async def test_completed_zero_ids_and_quantity_join_actual_execution_under_exact_parent(execution_first):
+    service,parent,completed,execution,children=historical_fixture()
+    first,second=(execution,completed) if execution_first else (completed,execution)
+    assert await recover_native_protection(service,first) is None
+    service._repository.create.assert_not_awaited()
+    child=await recover_native_protection(service,second)
+    assert child is children[0]
+    assert child.adapter_order_id=='173649' and child.adapter_order_ref=='1426890514'
+    assert child.parent_order_id=='524' and child.account==parent.account
+    assert child.quantity==1 and child.stop_price==29664.75 and child.side is OrderSide.BUY
+    assert child.raw_payload['metadata']['ibOpenClose']=='C'
+    assert child.order_timestamp==execution.event_time and child.metrics_owner_id=='spec-deployment:6'
+    assert child.entry_order_links==[{'order_id':'524','quantity':1,'strategy_id':'spec-deployment:6'}]
+    assert child.raw_payload['nativeProtectionEvidence']['order']['totalQuantity']=='0.0'
+    assert child.raw_payload['nativeProtectionEvidence']['execution']['price']==29664
+    service._repository.find_native_future_protection_parent.assert_awaited_once_with(
+        account=parent.account,contract_fingerprint='conid:815824267',client_order_ref=completed.client_order_id)
+    # Replayed confirmations find the same child and do not create another order.
+    assert await recover_native_protection(service,second) is child
+    service._repository.create.assert_awaited_once()
+    assert '1426890514' in service._replay_cached_updates.await_args.args[1]
+
+
+@pytest.mark.parametrize('change',[
+    'account','contract','ref','perm','side','shares','cumulative','execution_id',
+    'admission','parent_closed','unowned','nonterminal','type','open_close','quantity','stop','api_conflict','price',
+])
+@pytest.mark.asyncio
+async def test_historical_recovery_never_guesses_from_incomplete_or_conflicting_evidence(change):
+    service,parent,completed,execution,children=historical_fixture()
+    if change=='account':execution.message['execution']['acctNumber']='DU_OTHER'
+    elif change=='contract':execution.message['contract']['conId']=999
+    elif change=='ref':execution.message['execution']['orderRef']='fprot-other'
+    elif change=='perm':execution.message['execution']['permId']=1426890515;execution.adapter_order_ref='1426890515'
+    elif change=='side':execution.message['execution']['side']='SLD'
+    elif change=='shares':execution.message['execution']['shares']=2
+    elif change=='cumulative':execution.message['execution']['cumQty']=2
+    elif change=='execution_id':execution.message['execution']['execId']=''
+    elif change=='admission':parent.raw_payload={}
+    elif change=='parent_closed':parent.position_effect=PositionEffect.CLOSE
+    elif change=='unowned':parent.metrics_owner_id=None
+    elif change=='nonterminal':completed.status='PreSubmitted'
+    elif change=='type':completed.message['order']['orderType']='MKT'
+    elif change=='open_close':completed.message['order']['openClose']='O'
+    elif change=='quantity':completed.message['order']['totalQuantity']=2
+    elif change=='stop':completed.message['order']['auxPrice']=float('nan')
+    elif change=='api_conflict':completed.message['order']['orderId']=173650
+    elif change=='price':execution.message['execution']['price']=float('nan')
+    assert await recover_native_protection(service,completed) is None
+    assert await recover_native_protection(service,execution) is None
+    assert not children
+
+
+@pytest.mark.asyncio
+async def test_execution_only_native_stop_is_identified_and_never_enters_fuzzy_matching():
+    from src.orders.future_protection import native_protection_ref
+    from src.orders.service import OrderExecutionService
+    from src.orders.config import OrdersServiceSettings
+    service,parent,completed,execution,children=historical_fixture()
+    repo=AsyncMock()
+    repo.add_change_listener=lambda _:None
+    repo.get_by_adapter_order_ref.return_value=None
+    repo.get_by_adapter_order_id.return_value=None
+    repo.get_fill_by_adapter_execution_id.return_value=None
+    actual=OrderExecutionService(repository=repo,settings=OrdersServiceSettings())
+    actual._match_order_by_context=AsyncMock()
+    assert native_protection_ref(execution)==completed.client_order_id
+    assert await actual._locate_order(execution) is None
+    actual._match_order_by_context.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_recovered_child_actual_fill_enters_existing_pipeline_with_native_multiplier_and_ownership():
+    from src.orders.service import OrderExecutionService
+    from src.orders.config import OrdersServiceSettings
+    service,parent,completed,execution,children=historical_fixture()
+    await recover_native_protection(service,completed)
+    child=await recover_native_protection(service,execution)
+    fills={}
+    async def insert(fill):
+        if fill.adapter_execution_id in fills:return fills[fill.adapter_execution_id],False
+        fills[fill.adapter_execution_id]=fill;return fill,True
+    repo=N(get_fill_by_adapter_execution_id=AsyncMock(side_effect=lambda adapter,ident:fills.get(ident)),
+           insert_fill=AsyncMock(side_effect=insert))
+    actual=OrderExecutionService(repository=repo,settings=OrdersServiceSettings(enable_child_fill_orders=False))
+    actual._refresh_order_metrics=AsyncMock()
+    # Completed status is not an execution and cannot manufacture a fill.
+    assert (await actual._record_order_fill(child,completed))[0] is False
+    assert not fills
+    assert (await actual._record_order_fill(child,execution))[0] is True
+    assert (await actual._record_order_fill(child,execution))[0] is False
+    assert len(fills)==1
+    fill=fills['native-stop-close']
+    assert fill.order_id==child.id and fill.price==29664 and fill.quantity==1
+    assert fill.fill_time==execution.event_time and fill.commission==0.61
+    accounting=fill.adapter_metadata['extensions']['accounting']
+    assert accounting['executionEvidence']['contractMultiplier']=='2'
+    assert accounting['ownership']['ownerId']=='spec-deployment:6'
+    assert accounting['ownership']['entryLinks'][0]['order_id']=='524'

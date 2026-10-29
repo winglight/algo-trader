@@ -34,3 +34,17 @@ def test_missing_chinese_descriptions_are_specific_and_not_fallbacks(code):
 def test_retest_request_cannot_supply_a_pass_regression_or_live_override():
     for field,value in [('verification_status','PAPER_RECOVERY_PASSED'),('regression_passed',True),('environment','LIVE')]:
         with pytest.raises(ValidationError):RecordIssueRetest(issue_id='greeks',round_id='r',note='Observe exact native outcome',**{field:value})
+
+
+@pytest.mark.parametrize(('code', 'detail'), [
+    ('UNOWNED_ORDERS', '归属'),
+    ('NATIVE_OPEN_ORDER_ASSET_UNRESOLVED', '组合腿类型'),
+    ('ACCOUNT_BLOCKING_REASONS_OMITTED', '服务诊断'),
+])
+def test_account_rejection_preserves_the_specific_order_diagnostic(code, detail):
+    from src.options_service.audit_labels import reason_label
+    value = describe(code)
+    assert value['kind'] == 'FAULT'
+    assert value['issue_id'] == 'state-recovery'
+    assert reason_label(code) != '运行存在需检查的问题'
+    assert detail in value['title']

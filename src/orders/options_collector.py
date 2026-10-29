@@ -110,31 +110,64 @@ class OptionJournalCollector:
             {"proof": canonical_bytes(retained).decode(), "hash": digest(retained),
              "id": original["receipt_id"], "key": account_key(page.context)})
 
-    async def _refresh_identity(self, target, receipt_id):
-        if self.client is None:
-            return
+    async def _identity_pending(self, target, receipt_id):
         async with self.sessions() as session:
-            original = await row(session, """SELECT r.normalized,r.native_identity_evidence,
+            await lock_account(session, target)
+            await session.execute("""UPDATE option_order_raw_inbox SET reason='NATIVE_IDENTITY_EVIDENCE_PENDING'
+                WHERE account_key=:key AND receipt_id=:id AND processing_state='PENDING'""",
+                {"key": account_key(target), "id": receipt_id})
+
+    async def _refresh_identity(self, target, receipt_id, *, allow_source=True):
+        async with self.sessions() as session:
+            original = await row(session, """SELECT r.normalized,r.normalized_hash,r.native_identity_evidence,
+                r.native_identity_evidence_hash,
                 f.source_sequence FROM option_order_raw_inbox r JOIN option_broker_feed_event f
                 ON f.local_receipt_id=r.receipt_id AND f.event_kind='NORMALIZED'
                 WHERE r.account_key=:key AND r.receipt_id=:id""",
                 {"key": account_key(target), "id": receipt_id})
         if original is None or original["normalized"] is None:
-            return
-        wire = payload(original["normalized"])
-        facts = wire["facts"] if wire["kind"] == "BATCH" else [wire]
-        retained = {p["fact_hash"] for p in payload(original["native_identity_evidence"]) or []} if original["native_identity_evidence"] else set()
+            return True
+        try:
+            wire = payload(original["normalized"])
+            proofs = payload(original["native_identity_evidence"]) or []
+            # Local integrity conflicts belong to the inbox's existing
+            # transactional rejection/quarantine path, never a source wait.
+            if original["normalized_hash"] != digest(wire) or (
+                    (proofs or original["native_identity_evidence_hash"] is not None)
+                    and original["native_identity_evidence_hash"] != digest(proofs)):
+                return True
+            facts = wire["facts"] if wire["kind"] == "BATCH" else [wire]
+            retained = {proof["fact_hash"] for proof in proofs}
+        except (ValueError, KeyError, TypeError):
+            return True
         missing = any(f["kind"] == "EXECUTION" and f.get("native_evidence") and
                       not all(f["native_evidence"].get(name) for name in ("provider_id", "order_namespace", "match_candidate")) and
                       digest(f) not in retained for f in facts)
         if missing:
+            if not allow_source or self.client is None:
+                await self._identity_pending(target, receipt_id)
+                return False
             query = JournalQuery(context=target, after_sequence=original["source_sequence"] - 1, limit=1)
-            page = await self.client.option_journal_events(query)
+            try:
+                page = await self.client.option_journal_events(query)
+            except Exception:
+                LOGGER.warning('Retained receipt %s awaits native identity source', receipt_id, exc_info=True)
+                await self._identity_pending(target, receipt_id)
+                return False
             require(page.context == target and page.after_sequence == query.after_sequence and len(page.events) == 1,
                     "BROKER_OPTIONS_RESPONSE_INVALID", "Identity refresh changed its retained journal scope.")
             await self.ingest(page)
+            # A valid page can still lack the required identity attestation.
+            # Never let that absence quarantine an otherwise pending receipt.
+            return await self._refresh_identity(target, receipt_id, allow_source=False)
+        return True
 
-    async def replay(self, target, *, limit=100):
+    async def _replay_receipt(self, target, receipt_id, *, refresh_identity=True):
+        if await self._refresh_identity(target, receipt_id, allow_source=refresh_identity):
+            return await self.inbox.apply(target, receipt_id)
+        return await self.inbox.get(target, receipt_id)
+
+    async def replay(self, target, *, limit=100, refresh_identity=True):
         require(type(limit) is int and 1 <= limit <= 100, "PAGE_INVALID", "Replay must use a bounded batch.")
         key = account_key(target)
         async with self.sessions() as session:
@@ -149,8 +182,10 @@ class OptionJournalCollector:
                 candidates = await batch(0)
         results = []
         for item in candidates:
-            await self._refresh_identity(target, item["receipt_id"])
-            results.append(await self.inbox.apply(target, item["receipt_id"]))
+            try:
+                results.append(await self._replay_receipt(target, item["receipt_id"], refresh_identity=refresh_identity))
+            except OptionDomainError as exc:
+                LOGGER.warning('Retained receipt %s rejected independent evidence: %s', item['receipt_id'], exc.code)
         async with self.sessions() as session:
             await lock_account(session, target)
             # This is fairness progress, not proof that earlier events applied.
@@ -159,6 +194,9 @@ class OptionJournalCollector:
         return results
 
     async def collect(self, target, *, limit=100, project=True, collect_account_fees=True):
+        # Runner availability governs new source acquisition, not processing
+        # the exact financial facts already committed in Orders.
+        applied = await self.replay(target, limit=limit, refresh_identity=False) if project else []
         if self.client is None:
             raise OptionDomainError("BROKER_JOURNAL_UNAVAILABLE", "Scoped Runner transport is required.", status=503)
         async with self.sessions() as session:
@@ -169,7 +207,8 @@ class OptionJournalCollector:
         require(page.context == target and page.after_sequence == query.after_sequence and len(page.events) <= limit,
                 "BROKER_OPTIONS_RESPONSE_INVALID", "Runner changed the requested feed scope or cursor.")
         consumed = await self.ingest(page)
-        applied = await self.replay(target, limit=limit) if project else []
+        if project:
+            applied.extend(await self.replay(target, limit=limit))
         if project and collect_account_fees and self.account_fees is not None:
             try:
                 await self.account_fees.collect(target, limit=limit)
@@ -227,10 +266,12 @@ class OptionJournalCollector:
 
     async def run(self):
         require(self.signals is not None, 'EVENT_TRANSPORT_UNAVAILABLE', 'Orders journal collection requires committed change notifications.')
+        delay = 1
         while True:
             try:
                 changes = await self.signals.open()
                 await self._notified()
+                delay = 1
                 while True:
                     hints = await changes.wait()
                     keys = {subject for topic, subject in hints if topic in {
@@ -242,13 +283,10 @@ class OptionJournalCollector:
                         await self._notified(None if '*' in keys else keys)
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
-                from ati_shared_sdk.common.event_consumers import transport_failure
-                if not transport_failure(exc):
-                    LOGGER.exception('Orders journal subscription rejected; awaiting explicit restart')
-                    return
-                LOGGER.exception('Orders journal subscription disconnected; awaiting transport reconnection')
-                await asyncio.sleep(1)
+            except Exception:
+                LOGGER.exception('Orders journal subscription unavailable; restoring its source notifications')
+                await asyncio.sleep(delay)
+                delay = min(30, delay * 2)
 
     async def _notified(self, keys=None):
         self._after_account = ''
@@ -268,12 +306,28 @@ class OptionJournalCollector:
         Failed correlations stay durable until new evidence arrives. Replaying
         them repeatedly until they succeed would be polling in another form.
         """
-        result = await self.collect(target, project=False)
-        through = result['observed_runner_head']
-        while result['consumed_sequence'] < through:
-            previous = result['consumed_sequence']
+        try:
             result = await self.collect(target, project=False)
-            require(result['consumed_sequence'] > previous, 'JOURNAL_NO_PROGRESS', 'Runner journal did not advance its durable cursor.')
+            through = result['observed_runner_head']
+            while result['consumed_sequence'] < through:
+                previous = result['consumed_sequence']
+                result = await self.collect(target, project=False)
+                require(result['consumed_sequence'] > previous, 'JOURNAL_NO_PROGRESS', 'Runner journal did not advance its durable cursor.')
+        except Exception:
+            # Even a failed source read leaves previously committed financial
+            # receipts available. Unknown Runner coverage is still an error;
+            # local replay never advances the consumed source cursor.
+            await self._replay_retained(target, refresh_identity=False)
+            raise
+        await self._replay_retained(target, refresh_identity=True)
+        if self.account_fees is not None:
+            try:
+                await self.account_fees.collect(target, limit=100)
+            except Exception:
+                LOGGER.exception('Option account fees await independent source')
+        return result
+
+    async def _replay_retained(self, target, *, refresh_identity):
         async with self.sessions() as session:
             end = await row(session, 'SELECT MAX(receive_sequence) AS last_sequence FROM option_order_raw_inbox WHERE account_key=:key',
                             {'key': account_key(target)})
@@ -288,11 +342,7 @@ class OptionJournalCollector:
                 break
             for item in candidates:
                 try:
-                    await self._refresh_identity(target, item['receipt_id'])
-                    await self.inbox.apply(target, item['receipt_id'])
+                    await self._replay_receipt(target, item['receipt_id'], refresh_identity=refresh_identity)
                 except OptionDomainError as exc:
                     LOGGER.warning('Retained receipt %s awaits independent evidence: %s', item['receipt_id'], exc.code)
             after = candidates[-1]['receive_sequence']
-        if self.account_fees is not None:
-            await self.account_fees.collect(target, limit=100)
-        return result

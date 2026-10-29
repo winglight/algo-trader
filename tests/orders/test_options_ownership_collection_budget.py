@@ -42,7 +42,8 @@ async def test_auxiliary_fee_choice_preserves_journal_ingest_replay_and_pending_
     progress = await collector.collect(TARGET, **kwargs)
 
     collector.ingest.assert_awaited_once_with(page)
-    collector.replay.assert_awaited_once_with(TARGET, limit=100)
+    assert collector.replay.await_args_list == [
+        call(TARGET, limit=100, refresh_identity=False), call(TARGET, limit=100)]
     assert progress['observed_runner_head'] == 7
     assert not progress['has_more'] and progress['unresolved_receipts'] == 2
     if foreground:
@@ -74,25 +75,29 @@ async def test_foreground_catchup_keeps_incomplete_ownership_and_existing_fee_pr
         call(TARGET, limit=100, collect_account_fees=False)] * (5 if pending else 1)
     repository.snapshot.assert_awaited_once_with(TARGET, observed_runner_head=9,
         protection_query=None, research=False)
-    assert guard.guard.await_args_list == [call(TARGET), call(TARGET)]
+    guard.guard.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_foreground_does_not_treat_journal_failure_as_empty_ownership():
+async def test_foreground_keeps_retained_facts_with_explicit_unknown_source_coverage():
     error = OptionDomainError('BROKER_JOURNAL_UNAVAILABLE', 'Native journal unavailable.', status=503)
     collector = N(collect=AsyncMock(side_effect=error))
-    repository = N(snapshot=AsyncMock())
+    retained = OrdersOwnershipEvidence(execution_target=TARGET, checkpoint='retained',
+        as_of='2026-10-26T14:13:42Z', complete=False, lots=[],
+        allocated_lifecycle_refs=[], owned_order_refs=['existing-native-order'],
+        unresolved_order_refs=[], quality_reasons=['BROKER_JOURNAL_UNAVAILABLE'])
+    repository = N(snapshot=AsyncMock(return_value=retained))
     service = OptionOwnershipService(repository, N(guard=AsyncMock()), N(), collector)
 
-    with pytest.raises(OptionDomainError) as raised:
-        await service.option_ownership(TARGET)
-
-    assert raised.value is error
-    repository.snapshot.assert_not_awaited()
+    result = await service.option_ownership(TARGET)
+    assert result is retained and not result.complete
+    assert result.owned_order_refs == ['existing-native-order']
+    repository.snapshot.assert_awaited_once_with(TARGET,
+        observed_runner_head=None, protection_query=None, research=False)
 
 
 @pytest.mark.asyncio
-async def test_final_connection_guard_still_rejects_context_changed_during_ownership():
+async def test_connection_change_does_not_invalidate_already_retained_ownership():
     collector = N(collect=AsyncMock(return_value=dict(
         observed_runner_head=9, has_more=False, unresolved_receipts=0)))
     repository = N(snapshot=AsyncMock(return_value=N(complete=True)))
@@ -100,8 +105,6 @@ async def test_final_connection_guard_still_rejects_context_changed_during_owner
     guard = N(guard=AsyncMock(side_effect=[None, error]))
     service = OptionOwnershipService(repository, guard, N(), collector)
 
-    with pytest.raises(OptionDomainError) as raised:
-        await service.option_ownership(TARGET)
-
-    assert raised.value is error
+    assert (await service.option_ownership(TARGET)).complete
+    guard.guard.assert_not_awaited()
     repository.snapshot.assert_awaited_once()

@@ -712,6 +712,29 @@ class OrderRepository(BaseRepository):
             return None
         return OrderRecord.from_row(row)
 
+    async def find_native_future_protection_parent(
+        self, *, account: str, contract_fingerprint: str, client_order_ref: str,
+    ) -> OrderRecord | None:
+        """Recover a lost native parent id only from an exact deterministic link.
+
+        IB completed orders can erase parentId. Account, instrument and admitted
+        opening intent stay mandatory; a time/price/symbol match is insufficient.
+        """
+        from hashlib import sha256
+
+        rows = await self.fetch_all(
+            "SELECT * FROM orders WHERE adapter_id = ? AND account = ? "
+            "AND sec_type = ? AND symbol = ? AND contract_fingerprint = ? "
+            "AND position_effect = ? AND quantity = 1 AND is_deleted = 0 "
+            "AND metrics_owner_id LIKE ? AND client_order_id IS NOT NULL",
+            ("ibkr_paper", account, "FUT", "MNQ", contract_fingerprint,
+             PositionEffect.OPEN.value, "spec-deployment:%"),
+        )
+        matches = [OrderRecord.from_row(row) for row in rows
+                   if row.get("client_order_id") and client_order_ref == "fprot-" +
+                   sha256(str(row["client_order_id"]).encode()).hexdigest()[:40]]
+        return matches[0] if len(matches) == 1 else None
+
     async def get_by_identifiers(
         self,
         *,

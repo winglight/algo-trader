@@ -23,6 +23,7 @@ from ati_shared_sdk.common.options.schedule import entry_day, entry_window
 from .exposure_repository import ExposureRequest
 from .exposure_service import ExposureService
 from .options_entry_policies import OptionEntryPolicies
+from .account_evidence_errors import entry_account_refusal, refusal_reasons
 
 
 def fixed_quote_entry(request):
@@ -148,7 +149,13 @@ class OptionEntryService:
             account = await self.guardian.account.snapshot(target, refresh=True)
         self.guardian.require_new_entry()
         now = datetime.now(timezone.utc)
-        metrics = assess_entry(request, account, market, calendar, policy, now=now,model=model,underlying=underlying,closed_bars=closed_bars)
+        try:
+            metrics = assess_entry(request, account, market, calendar, policy, now=now,model=model,underlying=underlying,closed_bars=closed_bars)
+        except OptionDomainError as exc:
+            detailed=entry_account_refusal(exc,account,target)
+            if detailed is exc:
+                raise
+            raise detailed from exc
         expiry = entry_evidence_expiry(request, account, market, calendar, policy,model,underlying,closed_bars)
         wire = dict(request=request.model_dump(mode="json"), account=account.model_dump(mode="json"), market=market.model_dump(mode="json"),
             calendar=calendar.model_dump(mode="json"), policy=policy.model_dump(mode="json"), metrics=metrics.model_dump(mode="json"),
@@ -172,7 +179,7 @@ class OptionEntryService:
             return OptionEntryDecision(request_hash=digest(request.model_dump(mode="json")), allowed=True, reasons=[], evidence=evidence)
         except OptionDomainError as exc:
             logging.getLogger(__name__).warning("Option entry assessment blocked: %s: %s", exc.code, str(exc))
-            return OptionEntryDecision(request_hash=digest(request.model_dump(mode="json")), allowed=False, reasons=[exc.code], evidence=None)
+            return OptionEntryDecision(request_hash=digest(request.model_dump(mode="json")), allowed=False, reasons=refusal_reasons(exc), evidence=None)
 
     def public_receipt(self, request, receipt):
         return dict(request_hash=digest(request.model_dump(mode="json")),
