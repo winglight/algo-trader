@@ -3858,10 +3858,11 @@ class StrategySpecService:
             return base_quantity
         effective_quantity = self._coerce_non_negative_float(signal.get("effectiveQuantity"))
         if effective_quantity is not None:
-            return effective_quantity
+            return min(effective_quantity, base_quantity) if configured_quantity is not None else effective_quantity
         quantity_multiplier = self._coerce_non_negative_float(signal.get("quantityMultiplier"))
         if quantity_multiplier is not None:
-            return base_quantity * quantity_multiplier
+            quantity = base_quantity * quantity_multiplier
+            return min(quantity, base_quantity) if configured_quantity is not None else quantity
         return base_quantity
 
     @classmethod
@@ -9337,6 +9338,11 @@ class StrategySpecService:
                     "intentType": signal_intent_type,
                     "positionEffect": signal_position_effect,
                     "ibOpenClose": "C" if signal_intent_type == "EXIT" else "O",
+                    "entryProtection": {
+                        "distancePoints": self._resolve_pretrade_risk_distance(signal, effective_spec, risk_workflow_atr),
+                        "atr": risk_workflow_atr,
+                        "observedAt": datetime.now(timezone.utc).isoformat(),
+                    } if signal_intent_type != 'EXIT' else None,
                     "eeRuleId": risk_rule_id,
                     "executionPreferences": dict(deployment.get("runtime_override") or {}).get("executionPreferences", {}),
                     "metricsOwnerId": f"spec-deployment:{deployment['deployment_id']}",

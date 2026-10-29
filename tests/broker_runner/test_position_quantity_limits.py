@@ -1,0 +1,83 @@
+import asyncio
+from types import SimpleNamespace as N
+from unittest.mock import AsyncMock
+
+import pytest
+from algo_trader_broker_sdk import FutureOrderRequest,StockOrderRequest,PositionItem
+from ati_shared_sdk.common.position_limits import PositionQuantityLimits
+from ati_shared_sdk.common.options.models import ExecutionTarget
+from ati_shared_sdk.common.options.errors import OptionDomainError
+from src.broker_runner.position_limits import verify_quantity
+from src.broker_runner.admission_control import RunnerAdmissionControl
+
+
+def fixture(symbol='MNQ',quantity=1,held=0,*,pending=False):
+    target=ExecutionTarget(account_id='paper',broker='IBKR',environment='PAPER',profile_id='ibkr_paper',expected_generation=7)
+    policy=PositionQuantityLimits('ibkr_paper','PAPER',{'MNQ':1,'QQQ':40})
+    asset='FUT' if symbol=='MNQ' else 'STK'
+    positions=[] if not held else [PositionItem('DU_TEST',123,symbol,asset,'CME','USD',held,30000)]
+    native_orders=[N(message={'order':{'account':'DU_TEST'},'contract':{'symbol':symbol,'secType':asset}})] if pending else []
+    adapter=N(manifest=lambda:N(environment='PAPER'),get_positions=AsyncMock(return_value=positions),
+              request_open_orders=AsyncMock(side_effect=lambda:list(native_orders)))
+    runtime=N(active_profile=lambda:'ibkr_paper',current_target=AsyncMock(return_value=target),
+              scope=lambda t:t,guard=AsyncMock(return_value=(adapter,'DU_TEST')),repository=N(sessions=None))
+    control=RunnerAdmissionControl(runtime,position_limits=policy)
+    cls=FutureOrderRequest if symbol=='MNQ' else StockOrderRequest
+    request=cls(symbol=symbol,side='BUY',quantity=quantity,order_type='MKT',account='DU_TEST',position_effect='OPEN')
+    return control,adapter,request,target,native_orders
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('symbol,quantity,held,allowed',[
+    ('MNQ',1,0,True),('MNQ',2,0,False),('MNQ',1,1,False),('MNQ',1,-1,False),
+    ('QQQ',40,0,True),('QQQ',41,0,False),('QQQ',20,20,True),('QQQ',40,1,False)])
+async def test_only_order_and_combined_native_quantities_are_limited(symbol,quantity,held,allowed):
+    control,adapter,request,target,_=fixture(symbol,quantity,held)
+    # There is deliberately no cash, margin, option permission or account-budget port.
+    if allowed: assert await verify_quantity(control,adapter,request)==target
+    else:
+        with pytest.raises(OptionDomainError): await verify_quantity(control,adapter,request)
+
+
+@pytest.mark.asyncio
+async def test_pending_unknown_send_and_restart_continue_to_occupy_the_instrument_slot():
+    control,adapter,request,target,_=fixture(pending=True)
+    for actor in [control,RunnerAdmissionControl(control.context,position_limits=control.position_limits)]:
+        with pytest.raises(OptionDomainError,match='MAX_SYMBOL_POSITION'):
+            await verify_quantity(actor,adapter,request)
+
+
+@pytest.mark.asyncio
+async def test_two_strategies_cannot_both_cross_the_serialized_native_boundary():
+    control,adapter,request,target,native_orders=fixture()
+    writes=[]
+    async def send(owner):
+        async with control.ordinary(adapter,request) as authorized:
+            assert authorized==target
+            await asyncio.sleep(0)
+            writes.append(owner)
+            native_orders.append(N(message={'order':{'account':'DU_TEST'},'contract':{'symbol':'MNQ','secType':'FUT'}}))
+            return 'accepted'
+    results=await asyncio.gather(send('Noise'),send('TrendTracker'),return_exceptions=True)
+    assert results.count('accepted')==1 and len(writes)==1
+    assert sum(isinstance(r,OptionDomainError) and r.code=='MAX_SYMBOL_POSITION' for r in results)==1
+
+
+@pytest.mark.asyncio
+async def test_wrong_account_and_nonfinite_native_position_fail_before_any_send():
+    control,adapter,request,*_=fixture()
+    request.account='DU_OTHER'
+    with pytest.raises(OptionDomainError,match='EXECUTION_TARGET_CHANGED'):await verify_quantity(control,adapter,request)
+    request.account='DU_TEST'
+    adapter.get_positions.return_value=[PositionItem('DU_TEST',123,'MNQ','FUT','CME','USD',float('nan'),30000)]
+    with pytest.raises(OptionDomainError,match='POSITION_QUANTITY_UNAVAILABLE'):await verify_quantity(control,adapter,request)
+
+
+@pytest.mark.asyncio
+async def test_qqq_close_uses_the_native_reducing_direction_without_an_option_cash_budget():
+    control,adapter,request,target,_=fixture('QQQ',40,40)
+    request.position_effect='CLOSE';request.side='SELL'
+    assert await verify_quantity(control,adapter,request)==target
+    request.side='BUY'
+    with pytest.raises(OptionDomainError,match='POSITION_REDUCTION_UNCONFIRMED'):
+        await verify_quantity(control,adapter,request)

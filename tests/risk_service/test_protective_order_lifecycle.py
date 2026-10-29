@@ -137,3 +137,33 @@ async def test_future_stop_is_submitted_natively_and_recovered_without_losing_id
     await service._sync_tracked_virtual_stop_from_ee_state(record=record,context=context)
     service._orders_client.submit_order.assert_awaited_once()
     assert service._protective_stops[key].order_id==55
+
+
+@pytest.mark.asyncio
+async def test_attached_native_future_stop_is_adopted_without_sending_a_second_stop():
+    from unittest.mock import AsyncMock, Mock
+    from ati_shared_sdk.common.risk.engine import PositionRiskContext
+    service, _ = service_and_context()
+    context = PositionRiskContext(symbol='MNQ', account='DU1', quantity=1, avg_cost=29465,
+        position_opened_at=OPENED, contract_id=123, local_symbol='MNQZ6')
+    record = SimpleNamespace(metadata={'deploymentId':44}, strategy_id='strategy44', workflow_id='wf', spec_hash='hash')
+    service._exit_position_epsilon = 1e-9
+    service._protective_stops = {}
+    service._append_exit_log = Mock()
+    service._state_store = SimpleNamespace(get_position=AsyncMock(return_value=SimpleNamespace(sec_type='FUT')))
+    child = {'id':901, 'source':'native_future_protection', 'sec_type':'FUT', 'account':'DU1',
+        'metrics_owner_id':'spec-deployment:44', 'contract_fingerprint':'conid:123', 'side':'SELL',
+        'quantity':1, 'adapter_order_id':'native-child', 'client_order_id':'fprot-test',
+        'parent_order_id':'900', 'stop_price':29425.25, 'order_type':'STP', 'reduce_only':True}
+    parent = {'account':'DU1', 'metrics_owner_id':'spec-deployment:44', 'executed_at':OPENED.isoformat()}
+    service._orders_client = SimpleNamespace(list_orders=AsyncMock(return_value={'items':[child]}),
+        get_order=AsyncMock(return_value=parent), submit_order=AsyncMock(), modify_stop_order=AsyncMock())
+    service._spec_ee_state_store = SimpleNamespace(get_or_create=lambda **kw:SimpleNamespace(
+        risk=SimpleNamespace(current_stop_price=29425.25)))
+    await service._sync_tracked_virtual_stop_from_ee_state(record=record, context=context)
+    key = service._protective_stop_key(record=record, context=context)
+    assert service._protective_stops[key].order_id == 901
+    service._orders_client.submit_order.assert_not_awaited()
+    service._orders_client.modify_stop_order.assert_not_awaited()
+    parent['executed_at'] = (OPENED - timedelta(days=1)).isoformat()
+    assert await service._adopt_native_future_stop(record, context, datetime.now(timezone.utc)) is None

@@ -133,6 +133,7 @@ async def test_real_submit_path_applies_preferences_before_persistence_but_prese
     }}})
     broker = client()
     service = OrderExecutionService(repo, OrdersServiceSettings(), ib_client_factory=lambda: broker)
+    broker.get_manifest.return_value['capabilities']['order_types'].append('STP')
     service._ensure_broker_switch_allows_submission = AsyncMock()
     service._enforce_global_risk_gate = AsyncMock()
     service._create_pending_record = AsyncMock(return_value=SimpleNamespace(id=None))

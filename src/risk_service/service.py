@@ -7067,6 +7067,52 @@ class RiskService:
             return False
         return (position_state.sec_type or "").strip().upper() == "FUT"
 
+    async def _adopt_native_future_stop(self, record, context, now):
+        """Recover the attached stop only for this account, contract and filled entry."""
+        client = self._orders_client
+        if not callable(getattr(client, 'list_orders', None)) or not callable(getattr(client, 'get_order', None)):
+            return None
+        if context.contract_id is None or context.position_opened_at is None:
+            return None
+        payload = await client.list_orders({'symbol': context.symbol, 'status': [
+            OrderStatus.SUBMITTED.value, OrderStatus.PRESUBMITTED.value, OrderStatus.PENDING_SUBMIT.value],
+            'include_deleted': False, 'page': 1, 'page_size': 100})
+        items = payload.get('items') if isinstance(payload, Mapping) else None
+        if not isinstance(items, list) or len(items) >= 100:
+            return None
+        candidates = []
+        owner = self._spec_runtime_owner_id(record)
+        side = OrderSide.SELL if context.quantity > 0 else OrderSide.BUY
+        for item in items:
+            value = item.model_dump(mode='json') if callable(getattr(item, 'model_dump', None)) else item
+            if not isinstance(value, Mapping):
+                continue
+            if (value.get('source') != 'native_future_protection' or value.get('sec_type') != 'FUT'
+                    or value.get('account') != context.account or value.get('metrics_owner_id') != owner
+                    or value.get('order_type') != 'STP' or value.get('reduce_only') is not True
+                    or value.get('contract_fingerprint') != f'conid:{context.contract_id}'
+                    or value.get('side') != side.value or value.get('quantity') != abs(context.quantity)
+                    or not value.get('adapter_order_id') or not value.get('parent_order_id')):
+                continue
+            parent = await client.get_order(int(value['parent_order_id']))
+            parent = parent.model_dump(mode='json') if callable(getattr(parent, 'model_dump', None)) else parent
+            if not isinstance(parent, Mapping):
+                continue
+            opened = self._parse_datetime_value(parent.get('executed_at'))
+            if (parent.get('account') != context.account or parent.get('metrics_owner_id') != owner
+                    or opened is None or opened != context.position_opened_at):
+                continue
+            stop = self._to_float(value.get('stop_price'))
+            if stop is None or not math.isfinite(stop) or stop <= 0:
+                continue
+            candidates.append(_ProtectiveStopState(context.symbol, context.account, side, abs(context.quantity),
+                stop, value.get('client_order_id'), int(value['id']), now, now))
+        if len(candidates) == 1:
+            self._append_exit_log(symbol=context.symbol, event='exit.stop.native_child_adopted',
+                details={'order_id': candidates[0].order_id, 'stop_price': candidates[0].stop_price})
+            return candidates[0]
+        return None
+
     async def _handle_spec_stop_decision(
         self,
         *,
@@ -7107,6 +7153,10 @@ class RiskService:
         context = self._bind_protective_order_position_context(context)
         if context is None:
             return
+        if existing is None and self._is_futures_position(position_state):
+            existing = await self._adopt_native_future_stop(record, context, now)
+            if existing is not None:
+                self._protective_stops[key] = existing
         if existing is not None:
             if abs(float(target_price) - existing.stop_price) < min_delta:
                 self._sync_spec_ee_stop_state(record=record, context=context, stop_price=existing.stop_price)

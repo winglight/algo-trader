@@ -88,6 +88,13 @@ class ConfiguredCashExposurePlanner(CashExposurePlanner):
     """
 
     async def plan(self, order, submission, *, modification=False):
+        limits = getattr(self, 'position_limits', None)
+        if limits is not None:
+            target = await self.policies.runner.current_option_context()
+            if limits.covers(target.profile_id, target.environment, submission.symbol, submission.sec_type):
+                # This product's normal strategy Risk/EE and native quantity
+                # guard own its execution; option cash budgets do not.
+                return None
         effect = getattr(submission.position_effect, "value", submission.position_effect)
         if (submission.sec_type == "FUT" and submission.reduce_only
                 and effect == "CLOSE"):
@@ -95,9 +102,10 @@ class ConfiguredCashExposurePlanner(CashExposurePlanner):
         return await super().plan(order, submission, modification=modification)
 
 
-def build_cash_admission(repository, *, policies_json, runner, guard, account, risk):
+def build_cash_admission(repository, *, policies_json, runner, guard, account, risk, position_limits=None):
     require(all(value is not None for value in (runner, guard, account, risk)),
             "EXPOSURE_POLICY_UNAVAILABLE", "Configured admission requires Runner, Account and Risk service clients.")
     planner = ConfiguredCashExposurePlanner(repository, policies=ConfiguredCashPolicies(policies_json, runner),
         instruments=RunnerCashInstruments(runner), account=account)
+    planner.position_limits = position_limits
     return LegacyExposureAdmission(repository, planner=planner, risk=risk, guard=guard)
