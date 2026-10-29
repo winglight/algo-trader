@@ -1,5 +1,6 @@
 """Native, retained GEX price advice. Calculation never writes a plan/order."""
 import asyncio
+from dataclasses import replace
 from datetime import timedelta
 from typing import Literal
 
@@ -18,6 +19,8 @@ from .repository import checked, row
 from .workspace_estimates import WorkspaceEstimate, estimate_workspace
 
 PRICE_PROVIDER_HASH=price_provider_content_hash()
+CHAIN_PAGE_SIZE=10
+CHAIN_MAX_PAGES=10
 
 
 class GexPriceAdvice(WorkspaceEstimate):
@@ -51,6 +54,29 @@ class PriceAlgorithmAdoption(EvidenceModel):
         return self
 
 
+async def native_contracts(market,target,query):
+    """Bound each native catalog read, retaining the complete 100-slot scope.
+
+    IB qualifies catalog candidates sequentially. A single 100-slot page can
+    exhaust the Runner transport budget before returning its opaque cursor.
+    Empty intermediate pages are valid: the native cross-product can include
+    nonexistent contracts. Only the final native completeness flag is authority.
+    """
+    contracts=[];identities=set();cursors=set();cursor=None
+    for _ in range(CHAIN_MAX_PAGES):
+        page=await market.contracts(target,replace(query,cursor=cursor))
+        require(len(page.contracts)<=CHAIN_PAGE_SIZE,'CHAIN_SNAPSHOT_INCOMPLETE','The native catalog exceeded its requested page size.')
+        for contract in page.contracts:
+            require(contract.canonical_id not in identities,'CHAIN_SNAPSHOT_INCOMPLETE','The native catalog repeated a contract across pages.')
+            identities.add(contract.canonical_id);contracts.append(contract)
+        if page.next_cursor is None:
+            require(page.complete,'CHAIN_SNAPSHOT_INCOMPLETE','The native catalog could not resolve the full chain. Partial chains are not scored.')
+            return tuple(contracts)
+        require(page.next_cursor not in cursors,'CHAIN_SNAPSHOT_INCOMPLETE','The native catalog repeated a pagination cursor.')
+        cursors.add(page.next_cursor);cursor=page.next_cursor
+    require(False,'CHAIN_SCOPE_TOO_WIDE','The query exceeds 100 candidate contracts; narrow the strike radius. Partial chains are not scored.')
+
+
 async def native_chain(service,target,legs,radius):
     market=service.proposals.market
     quote=await market.underlying_snapshot(UnderlyingScope(context=target,underlying=legs[0].contract.underlying))
@@ -58,25 +84,24 @@ async def native_chain(service,target,legs,radius):
         'UNDERLYING_REFERENCE_UNAVAILABLE','A native underlying bid/ask snapshot is required.')
     spot=(D(quote.bid)+D(quote.ask))/2
     scope=dataclass_to_payload(market_scope(target))
-    page=await market.contracts(target,OptionContractQuery(**scope,underlying=quote.underlying,
+    contracts=await native_contracts(market,target,OptionContractQuery(**scope,underlying=quote.underlying,
         expiry_from=min(leg.contract.expiry for leg in legs),expiry_to=max(leg.contract.expiry for leg in legs),
-        right=None,strike_min=S(max(D('0.01'),spot-D(radius))),strike_max=S(spot+D(radius)),cursor=None,limit=100))
-    require(page.complete and page.next_cursor is None,'CHAIN_SCOPE_TOO_WIDE','The query exceeds 100 contracts; narrow the strike radius. Partial chains are not scored.')
-    require(bool(page.contracts),'CHAIN_SNAPSHOT_MISSING','No native contracts cover the requested chain.')
-    batch=await market.resolve(target,QualificationRequest(**scope,contracts=page.contracts))
+        right=None,strike_min=S(max(D('0.01'),spot-D(radius))),strike_max=S(spot+D(radius)),cursor=None,limit=CHAIN_PAGE_SIZE))
+    require(bool(contracts),'CHAIN_SNAPSHOT_MISSING','No native contracts cover the requested chain.')
+    batch=await market.resolve(target,QualificationRequest(**scope,contracts=contracts))
     found={entry.canonical_id:entry for entry in batch.results}
-    require(set(found)=={contract.canonical_id for contract in page.contracts} and all(found[c.canonical_id].status=='EXACT'
-        and found[c.canonical_id].contract.key==c.key and found[c.canonical_id].binding is not None for c in page.contracts),
+    require(set(found)=={contract.canonical_id for contract in contracts} and all(found[c.canonical_id].status=='EXACT'
+        and found[c.canonical_id].contract.key==c.key and found[c.canonical_id].binding is not None for c in contracts),
         'CONTRACT_QUALIFICATION_REQUIRED','Every chain contract must be qualified in the current account.')
     capabilities=await market.capabilities(target)
     feed=select_option_feed(capabilities,service.proposals.feed)
-    native=await market.raw_snapshot(target,SnapshotRequest(**scope,bindings=tuple(found[c.canonical_id].binding for c in page.contracts),
+    native=await market.raw_snapshot(target,SnapshotRequest(**scope,bindings=tuple(found[c.canonical_id].binding for c in contracts),
         feed=feed,purpose='RESEARCH',max_age_ms=900000,max_leg_skew_ms=900000))
     by_id={q.canonical_id:q for q in native.quotes}
     context=dict(snapshot_id=native.snapshot_id,source_hash=digest(dataclass_to_payload(native)),underlying=quote.underlying,
         as_of=max((native.observed_at,quote.observed_at),key=utc_datetime),spot=S(spot),spot_at=quote.as_of,source=feed,
         complete=native.complete and set(by_id)==set(found),reference_only=True,legs=[])
-    for contract in page.contracts:
+    for contract in contracts:
         q=by_id.get(contract.canonical_id);k=contract.key
         context['legs'].append(dict(contract_id=contract.canonical_id,expiry=k.expiry,right=k.right,strike=k.strike,multiplier=k.multiplier,
             bid=q.bid if q else None,ask=q.ask if q else None,quote_at=q.quote_at if q else None,
