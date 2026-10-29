@@ -11759,7 +11759,7 @@ class StrategySpecService:
     def _risk_runtime_session_metadata(
         spec: StrategySpecDocument, *, deployment: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Select broker calendar sources from effective qualified bindings.
+        """Select the configured clock or broker calendar sources.
 
         Authored/subscription windows are not proof of exchange hours. Live
         Risk resolves these identities against the active broker before entry.
