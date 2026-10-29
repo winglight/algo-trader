@@ -111,3 +111,26 @@ mounts, and recreates only data and Studio with `--no-deps --no-build --pull nev
 It does not run cron/prune, regenerate env files, push images, update unrelated
 repositories, touch broker/IB Gateway, or recreate frontend/product services.
 Both health gates must pass before recording the successful revisions.
+
+
+Studio's existing worker pool automatically synchronizes its idle workers to
+the Studio image and runtime. This is expected business behavior, confirmed
+by the user on 2026-10-09; the named-service Compose command does not disable
+that synchronization. Acceptance includes every synchronized worker's image,
+workflow contract/runtime version and health, unchanged frozen research plans,
+and unchanged container identities for services outside this Studio pool.
+Do not roll workers back or change synchronization merely to enforce a count
+of two changed containers.
+
+The 2026-10-09 update recreated Market Data and Studio through the original
+entrypoint; four Studio workers subsequently synchronized to the same image
+and runtime. All five Studio health endpoints passed and their runtime and
+contract versions matched. The other 34 containers, including broker and IB
+Gateway, retained their identities. The two paused research plans retained
+their content hashes and automation remained disabled. No repeat deployment,
+manual worker restart, cache flush or deletion was performed.
+
+Registered IB source bindings are available only for accepted SPY/QQQ RTH 1m
+development dates. This registration does not itself change the asset-class
+default provider route or clean the old canonical cache. Report those actions
+separately; preserve frozen source dependencies before any recoverable move.
