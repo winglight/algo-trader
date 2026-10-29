@@ -4652,8 +4652,10 @@ class MarketDataService:
         target_close = floor_timestamp(now, interval_seconds) + interval
         if target_close <= now:
             target_close += interval
-        if target_close <= datetime.now(UTC):
-            return
+        # Native adapters publish closed bars with their interval OPEN as the
+        # timestamp. Their target close is therefore already due on arrival.
+        # Still confirm that boundary once; rejecting past targets silently
+        # disabled final OHLCV reconciliation for every normal closed push.
 
         subscription_id = handle.config.subscription_id
         existing_target = self._bar_close_confirmation_targets.get(subscription_id)

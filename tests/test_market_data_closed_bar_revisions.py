@@ -5,9 +5,42 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.ib.market_data import HistoricalBar
+from ati_shared_sdk.common.broker import HistoricalBar
 from src.market_data.config import MarketDataServiceSettings, MarketDataSubscription
 from src.market_data.service import MarketDataService, _SubscriptionHandle
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('minutes', [1, 5])
+@pytest.mark.parametrize('delivery_delay', [1, 75])
+async def test_closed_native_push_confirms_its_due_boundary_once(monkeypatch, minutes, delivery_delay):
+    import asyncio
+    from src.market_data import service as module
+
+    target = datetime(2026, 10, 29, 1, 40, tzinfo=UTC)
+    received = target + timedelta(seconds=delivery_delay)
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return received
+    monkeypatch.setattr(module, 'datetime', Clock)
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(symbol='MNQ', sec_type='FUT', bar_timeframe=f'bar_{minutes}m', enable_bars=True)
+    handle = _SubscriptionHandle(service, config, object())
+    service._subscriptions[config.subscription_id] = handle
+    confirm = AsyncMock()
+    monkeypatch.setattr(service, '_confirm_closed_bar_after_close', confirm)
+    try:
+        # IB labels a closed update by its OPEN, even when delivery is late.
+        for _ in range(2):
+            service._schedule_bar_close_confirmation(handle, reference_at=target-timedelta(minutes=minutes))
+        pending = service._bar_close_confirmation_tasks[config.subscription_id]
+        await asyncio.wait_for(asyncio.shield(pending), 2)
+        confirm.assert_awaited_once_with(handle, target)
+        assert not service._bar_close_confirmation_tasks
+        assert not service._bar_close_confirmation_targets
+    finally:
+        await service.shutdown()
 
 
 @pytest.mark.asyncio

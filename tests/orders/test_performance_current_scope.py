@@ -78,6 +78,64 @@ def test_ledger_sdk_roundtrip_filters_history_using_verified_current_binding(mon
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("endpoint", [
+    "overview", "calendar", "performance", "charts/daily", "charts/duration",
+    "charts/time", "charts/symbols", "charts/weekly", "trades",
+])
+def test_calendar_routes_use_verified_current_account_with_historical_fills(monkeypatch, endpoint):
+    async def run():
+        from fastapi import FastAPI
+        from src.orders.routes.orders import router
+
+        repo, calls = setup(monkeypatch, [(200, wire_summary())])
+        app = FastAPI()
+        app.state.order_repository = repo
+        app.include_router(router)
+        async with httpx.AsyncClient(
+            base_url="http://orders", transport=httpx.ASGITransport(app=app),
+        ) as client:
+            response = await client.get(
+                f"/orders/pnl-calendar/{endpoint}",
+                params={"month_anchor": "2026-10-01", "date": "2026-10-01", "symbol": "AAPL"},
+            )
+        assert response.status_code == 200, response.text
+        assert calls.count("/broker/account/performance-scope") == 2
+        if endpoint == "overview":
+            assert response.json()["stats"]["netPnl"] == 294
+        assert len(repo.calls) == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("replies,code,reason,status", [
+    ([(503, {"detail": {"code": "ACCOUNT_SCOPE_UNAVAILABLE", "reason": "DATABASE_UNAVAILABLE"}})],
+     "ACCOUNT_SCOPE_UNAVAILABLE", "DATABASE_UNAVAILABLE", 503),
+    ([(200, wire_summary()), (200, wire_summary(account="NEXT_TEST_ACCOUNT"))],
+     "ACCOUNT_SCOPE_CHANGED", "LEDGER_SCOPE_CHANGED", 409),
+])
+def test_calendar_preserves_binding_failures_and_rejects_mid_read_switch(
+    monkeypatch, replies, code, reason, status,
+):
+    async def run():
+        from fastapi import FastAPI
+        from src.orders.routes.orders import router
+
+        repo, _ = setup(monkeypatch, replies)
+        app = FastAPI()
+        app.state.order_repository = repo
+        app.include_router(router)
+        async with httpx.AsyncClient(
+            base_url="http://orders", transport=httpx.ASGITransport(app=app),
+        ) as client:
+            response = await client.get("/orders/pnl-calendar/overview?month_anchor=2026-10-01")
+        assert response.status_code == status
+        assert response.json()["detail"]["code"] == code
+        assert response.json()["detail"]["reason"] == reason
+        assert "TEST_ACCOUNT" not in response.text
+
+    asyncio.run(run())
+
+
 def test_spec_deployment_summary_uses_same_current_ledger_not_all_accounts(monkeypatch):
     async def run():
         repo, calls = setup(monkeypatch, [(200, wire_summary())])

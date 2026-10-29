@@ -43,9 +43,15 @@ async def calendar_snapshot(
         return datetime.combine(day, datetime.min.time(), MARKET_TZ).astimezone(timezone.utc)
 
     try:
-        ledger = await PerformanceService(repository).ledger(matched_reporting=matched_reporting)
+        ledger = await PerformanceService(repository).current_account_ledger(
+            matched_reporting=matched_reporting,
+        )
     except PerformanceScopeError as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
+        code = str(exc)
+        raise HTTPException(
+            503 if code == "ACCOUNT_SCOPE_UNAVAILABLE" else 409,
+            detail=exc.detail if "reason" in exc.detail else code,
+        ) from None
     owners = None if strategy_filter in {None, "", "all"} else {strategy_filter}
     # Base-symbol filters only affect presentation/query scope, never lot match.
     matching_symbols = None
