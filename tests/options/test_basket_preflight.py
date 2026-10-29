@@ -250,3 +250,21 @@ async def test_preflight_flags_real_missing_greeks_and_clears_only_after_native_
     assert 'GREEKS_MISSING' not in ready['reason_codes'] and ready['checks']['market']['greeks_state']=='CURRENT'
     assert not ready['execution_authority']
     service.risk.prepare.assert_not_awaited()
+
+
+
+@pytest.mark.asyncio
+async def test_preflight_explicitly_leaves_funding_scope_and_start_unverified(case):
+    service, basket, spec, clock, snapshot, _ = case
+    basket['plan']={'spec':spec.model_dump(mode='json')}
+    snapshot.quotes=[q.model_copy(update=dict(delta='0.4',gamma='0.02',vega_per_vol_point='0.05',theta_per_day='-0.1',
+        greeks_source='PROVIDER_MODEL',greeks_as_of=utc_string(clock[0]))) for q in snapshot.quotes]
+    result=await preflight.basket_preflight(service,spec.basket_id,'owner')
+    assert result['reason_codes']==[]
+    assert result['state']=='REVIEW_REQUIRED'
+    assert result['checks']['capabilities']['capability_scope']=='ADAPTER_ONLY'
+    assert result['funding_model_state']==result['start_eligibility']=='NOT_EVALUATED'
+    assert 'FUNDING_MODEL_SCOPE' in result['unverified']
+    assert result['execution_authority'] is False
+    service.risk.prepare.assert_not_awaited()
+    service.risk.evaluate.assert_not_awaited()
