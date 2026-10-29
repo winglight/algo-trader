@@ -100,7 +100,11 @@ def runtime(monkeypatch):
 
     class Manager:
         def __init__(self, settings):
-            pass
+            from unittest.mock import AsyncMock
+            self.client = SimpleNamespace(get=AsyncMock(return_value=None), xadd=AsyncMock(return_value="1-0"))
+
+        async def get_client(self):
+            return self.client
 
         async def init_pool(self):
             pass
@@ -133,6 +137,14 @@ def runtime(monkeypatch):
         async def dispose(self):
             pass
 
+    # Account identity tests do not persist auxiliary service tables.
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    @asynccontextmanager
+    async def session():
+        yield SimpleNamespace(execute=AsyncMock())
+
     monkeypatch.setattr(application, "RedisClientManager", Manager)
     monkeypatch.setattr(application, "PubSubChannel", Publisher)
     monkeypatch.setattr(application, "RedisActiveAdapterSelectionStore", Selection)
@@ -140,7 +152,7 @@ def runtime(monkeypatch):
     monkeypatch.setattr(application, "DatabaseProfileAdapterFactory", Factory)
     monkeypatch.setattr(application, "DatabaseSettings", SimpleNamespace(from_env=lambda **kw: None))
     monkeypatch.setattr(application, "create_async_engine", lambda _: Engine())
-    monkeypatch.setattr(application, "create_session_factory", lambda _: None)
+    monkeypatch.setattr(application, "create_session_factory", lambda _: session)
     monkeypatch.setattr(application, "BrokerAccountRepository", lambda _: Repository())
     monkeypatch.setattr(application, "BrokerAccountProfileService", ProfileService)
 
@@ -385,7 +397,13 @@ def test_auxiliary_persistence_failure_cannot_drop_raw_callback_or_log_account(r
         runtime.persist_error = RuntimeError("snapshot failed for LIVE-TEST")
         runtime.events.clear()
         client.portal.call(runtime.adapter._account_update_handler, runtime.rows)
-        _assert_raw_without_logical_identity(_account_events(runtime)[0]["summary"], runtime.rows)
+        # Startup can publish its PAPER snapshot concurrently. Match the native
+        # callback under test instead of assuming it is the first account event.
+        live_events = [event for event in _account_events(runtime)
+                       if any(row.get("account") == "LIVE-TEST" for row in event["summary"])]
+        assert live_events
+        for event in live_events:
+            _assert_raw_without_logical_identity(event["summary"], runtime.rows)
         assert "LIVE-TEST" not in caplog.text
         assert any(getattr(record, "event", None) == "broker.account.snapshot_persist_failed" for record in caplog.records)
 
