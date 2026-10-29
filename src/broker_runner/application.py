@@ -1726,6 +1726,19 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             for item in result
         ]
 
+    @app.get('/broker/execution/quantity-limits')
+    async def quantity_limits():
+        control = getattr(app.state, 'admission_control', None)
+        policy = getattr(control, 'position_limits', None)
+        if policy is None:
+            return {'configured': False, 'active': False, 'symbols': []}
+        active = _active_adapter()
+        return {'configured': True, 'active': control.context.active_profile() == policy.profile_id
+                and active.manifest().environment == policy.environment,
+                'profileId': policy.profile_id, 'environment': policy.environment,
+                'symbols': [{'symbol': symbol, 'maxOrderQuantity': quantity, 'maxSymbolPosition': quantity}
+                            for symbol, quantity in sorted(policy.quantities.items())]}
+
     @app.post("/broker/orders/stock")
     async def stock_order(payload: Mapping[str, Any]) -> dict[str, Any]:
         request = dataclass_from_payload(StockOrderRequest, payload)
