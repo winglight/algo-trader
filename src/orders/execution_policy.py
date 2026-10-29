@@ -122,7 +122,8 @@ async def prepare_strategy_execution(repository: Any, client: Any, *,
                   "snapshot": resolved.model_dump(by_alias=True, mode="json"),
                   "requestTimeoutSeconds": settings.request_timeout_seconds}
         quote = await client.request_market_snapshot(dict(contract), snapshot_timeout=settings.request_timeout_seconds)
-        executable_quote(quote, max_age=resolved.preferences.quote_max_age_seconds, now=datetime.now(timezone.utc))
+        bid, ask = executable_quote(quote, max_age=resolved.preferences.quote_max_age_seconds, now=datetime.now(timezone.utc))
+        result['referencePrice'] = str(ask if side == 'BUY' else bid)
         result["quoteTimestamp"] = quote.get("quoteTimestamp", quote.get("timestamp"))
         if order_type == "LMT":
             details = await client.request_contract_details(dict(contract))

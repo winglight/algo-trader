@@ -928,8 +928,10 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         # Keep the HTTP service alive so health checks and callers can receive
         # an explicit connection error instead of a restart loop or 500.
         if database_engine is not None:
+            from ati_shared_sdk.common.position_limits import PositionQuantityLimits
             app.state.admission_control = RunnerAdmissionControl(app.state.option_context,
-                sessions=create_session_factory(database_engine))
+                sessions=create_session_factory(database_engine),
+                position_limits=PositionQuantityLimits.from_json(env_map.get('STRATEGY_POSITION_LIMITS_JSON')))
         adapter_start_task = asyncio.create_task(
             _start_adapter_with_recovery(active_adapter),
             name="broker-runner.adapter-start",
@@ -1729,7 +1731,10 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         request = dataclass_from_payload(StockOrderRequest, payload)
         adapter = _active_adapter()
         await _guard_ordinary_request(request, adapter)
-        async with ordinary_entry(app, adapter, request):
+        async with ordinary_entry(app, adapter, request) as position_target:
+            if position_target is not None:
+                from .position_limits import place_guarded
+                return _validated_order_payload(await place_guarded(app.state.admission_control, adapter, request, position_target))
             return _validated_order_payload(await adapter.place_stock_order(request))
 
     @app.post("/broker/orders/future")
@@ -1737,7 +1742,10 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         request = dataclass_from_payload(FutureOrderRequest, payload)
         adapter = _active_adapter()
         await _guard_ordinary_request(request, adapter)
-        async with ordinary_entry(app, adapter, request):
+        async with ordinary_entry(app, adapter, request) as position_target:
+            if position_target is not None:
+                from .position_limits import place_guarded
+                return _validated_order_payload(await place_guarded(app.state.admission_control, adapter, request, position_target))
             return _validated_order_payload(await adapter.place_future_order(request))
 
     @app.post("/broker/orders/option")

@@ -572,10 +572,12 @@ def create_app(
         exposure_admission = resources.exposure_admission
         if exposure_admission is None and cash_policies_json is not None:
             from .exposure_providers import build_cash_admission
+            from ati_shared_sdk.common.position_limits import PositionQuantityLimits
             exposure_admission = build_cash_admission(app.state.exposure_dispatch_repository,
                 policies_json=cash_policies_json,
                 runner=option_runner_client or getattr(resources.option_context_guard, "client", None),
-                guard=resources.option_context_guard, account=option_account, risk=exposure_risk)
+                guard=resources.option_context_guard, account=option_account, risk=exposure_risk,
+                position_limits=PositionQuantityLimits.from_json(env_map.get('STRATEGY_POSITION_LIMITS_JSON')))
 
         trade_log_repository = resources.trade_log_repository
         if trade_log_repository is None:

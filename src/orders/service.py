@@ -2981,6 +2981,21 @@ class OrderExecutionService:
             adapter_parameters["executionRequestTimeoutSeconds"] = submission.pricing_trace_json["requestTimeoutSeconds"]
         if sec_type == "FUT":
             contract_id = self._contract_id_from_submission(submission)
+            effect = getattr(submission.position_effect, 'value', submission.position_effect)
+            protection = ((submission.raw_payload or {}).get('metadata') or {}).get('entryProtection') or {}
+            if submission.symbol == 'MNQ' and effect == 'OPEN' and str(submission.metrics_owner_id or '').startswith('spec-deployment:'):
+                require(protection.get('distancePoints') is not None, 'FUTURE_STOP_REQUIRED', 'Strategy futures entries require their effective native protection.')
+            if submission.symbol == 'MNQ' and effect == 'OPEN' and protection.get('distancePoints') is not None:
+                from decimal import ROUND_CEILING
+                distance = Decimal(str(protection['distancePoints']))
+                require(distance.is_finite() and distance > 0, 'FUTURE_STOP_REQUIRED', 'Effective futures protection is unavailable.')
+                distance = (distance / Decimal('.25')).to_integral_value(rounding=ROUND_CEILING) * Decimal('.25')
+                reference = submission.limit_price or (submission.pricing_trace_json or {}).get('referencePrice')
+                require(reference is not None and Decimal(str(reference)) > 0,
+                        'FUTURE_STOP_REFERENCE_REQUIRED', 'Native quote reference is required for attached protection.')
+                reference = Decimal(str(reference))
+                stop = reference + (-distance if submission.side is OrderSide.BUY else distance)
+                adapter_parameters.update(protectiveStopPrice=str(stop), protectiveReferencePrice=str(reference))
             request = FutureOrderRequest(
                 symbol=submission.symbol,
                 side=submission.side.value,
@@ -4877,7 +4892,12 @@ class OrderExecutionService:
 
     async def _finalise_submission(self, order, *args, **kwargs):
         try:
-            return await self._finalise_submission_impl(order, *args, **kwargs)
+            updated = await self._finalise_submission_impl(order, *args, **kwargs)
+            result = kwargs.get('result') if 'result' in kwargs else args[1] if len(args) > 1 else None
+            if result is not None:
+                from .future_protection import register_native_protection
+                await register_native_protection(self, updated, result)
+            return updated
         finally:
             if order.id is not None:
                 self._inflight_submission_ids.discard(order.id)
@@ -11298,10 +11318,6 @@ class OrderExecutionService:
         # Commission-only corrections must invalidate performance even when
         # the order status has not changed.
         await self._publish_spec_daily_metrics(record, event_time)
-        if not self._publisher:
-            return
-        if not self._settings.enable_status_events:
-            return
         if not self._has_publishable_status_change(
             previous_record=previous_record,
             current_record=record,

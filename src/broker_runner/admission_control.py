@@ -18,8 +18,8 @@ BROKERS = {"alpaca_paper": "ALPACA", "ibkr_paper": "IBKR"}
 async def ordinary_entry(app, active, request=None):
     control = getattr(app.state, "admission_control", None)
     if control is not None:
-        async with control.ordinary(active, request):
-            yield
+        async with control.ordinary(active, request) as position_target:
+            yield position_target
         return
     auth = getattr(app.state, "options_service_auth", None)
     require(active.adapter_id not in BROKERS or auth is None or not auth.outbound_token("broker-runner"),
@@ -28,8 +28,9 @@ async def ordinary_entry(app, active, request=None):
 
 
 class RunnerAdmissionControl:
-    def __init__(self, context, *, sessions=None):
+    def __init__(self, context, *, sessions=None, position_limits=None):
         self.context = context
+        self.position_limits = position_limits
         self.sessions = sessions if sessions is not None else context.repository.sessions
         # Drain ordinary in-flight writes before persisting enforcement. The
         # SQL transaction itself never holds a lock over broker I/O.
@@ -73,8 +74,11 @@ class RunnerAdmissionControl:
     @asynccontextmanager
     async def ordinary(self, active, request=None):
         async with self._writes:
-            await self._ordinary_account(active, request)
-            yield
+            from .position_limits import verify_quantity
+            position_target = await verify_quantity(self, active, request)
+            if position_target is None:
+                await self._ordinary_account(active, request)
+            yield position_target
 
     async def _ordinary_account(self, active, request):
         broker = BROKERS.get(active.adapter_id)

@@ -315,7 +315,15 @@ class RunnerOptionContext:
             self.activity_calendar_sink(target, calendar)
         return calendar
 
-    async def guarded_stock_order(self, scope, request, *, authorize, check_authority=None):
+    async def guarded_future_order(self, scope, request, *, authorize, check_authority=None):
+        from algo_trader_broker_sdk import FutureOrderRequest
+        require(type(request) is FutureOrderRequest and scope.environment == 'paper',
+                'FUTURE_PAPER_REQUIRED', 'Guarded futures entry requires the selected paper scope.')
+        return await self.guarded_stock_order(scope, request, authorize=authorize,
+            check_authority=check_authority, _native_method='place_future_order_guarded')
+
+    async def guarded_stock_order(self, scope, request, *, authorize, check_authority=None,
+                                  _native_method='place_stock_order_guarded'):
         """Internal dispatch port; the caller must independently prove admission.
 
         It is deliberately not exposed as an unverified public write route.
@@ -325,7 +333,8 @@ class RunnerOptionContext:
         require(callable(authorize), "EXPOSURE_ADMISSION_UNAVAILABLE", "A current admission authority check is required.")
         active, native = await self.guard(scope)
         require(scope == self.scope(self._bound[1]), 'RECOVERY_REDUCE_ONLY', 'Recovered option scopes cannot submit ordinary stock orders.')
-        require(getattr(active, "submission_gate_version", None) == 1 and callable(getattr(active, "place_stock_order_guarded", None)),
+        require(_native_method in {'place_stock_order_guarded','place_future_order_guarded'} and
+                getattr(active, "submission_gate_version", None) == 1 and callable(getattr(active, _native_method, None)),
                 "BROKER_SUBMISSION_GUARD_UNAVAILABLE", "Adapter has no verified native submission gate.")
         require(request.account in {None, "", scope.account}, "EXECUTION_TARGET_CHANGED", "Caller cannot override the verified account.")
         prepared = deepcopy(request)
@@ -359,7 +368,7 @@ class RunnerOptionContext:
 
         gate = SubmissionGate(validate, current)
         try:
-            result = await active.place_stock_order_guarded(prepared, gate)
+            result = await getattr(active, _native_method)(prepared, gate)
             require(gate.consumed, "BROKER_SUBMISSION_GUARD_UNAVAILABLE", "Adapter did not consume the native submission gate.")
             return result
         finally:
