@@ -78,10 +78,15 @@ async def account_capabilities(service, *, include_permissions=True):
             reasons.append('DATA_FEED_UNAVAILABLE')
         rows.append(dict(structure=shape['structure'], route=shape['route'], status=shape['capability']['status'],
             max_legs=shape['max_legs'], max_ratio=shape['max_ratio'], net_tick=shape['net_tick'], native_combo=shape['native_combo'],
-            capability_ready=not reasons, reason_codes=sorted(set(reasons))))
+            capability_ready=not reasons, capability_scope='ADAPTER_ONLY',
+            funding_model_state='NOT_EVALUATED', start_eligibility='NOT_EVALUATED',
+            reason_codes=sorted(set(reasons))))
     return dict(execution_target=target.model_dump(mode='json'), as_of=utc_string(now),
         account=account_state, adapter=adapter_state, structures=rows, feed=selected_feed,
-        entry_authorized=False, basis='READ_ONLY_CURRENT_CAPABILITIES')
+        entry_authorized=False, basis='READ_ONLY_CURRENT_CAPABILITIES',
+        capability_scope='ADAPTER_ONLY', funding_model_state='NOT_EVALUATED',
+        start_eligibility='NOT_EVALUATED',
+        unverified=['FUNDING_MODEL_SCOPE', 'RISK_PLAN_REVIEW', 'ENTRY_AUTHORIZATION', 'BROKER_ACCEPTANCE'])
 
 
 
@@ -104,3 +109,4 @@ class AccountContextCommand(EvidenceModel):
 
 class ActivateAccount(AccountContextCommand):
     paper_phase: Literal['S19_CASH_SECURED_PUT'] | None = None
+

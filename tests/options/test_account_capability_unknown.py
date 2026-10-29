@@ -62,3 +62,28 @@ async def test_current_broker_denial_is_displayed_without_blocking_route():
     assert result['account']['evidence']['trading_entitlement']=='DENIED'
     assert result['structures'][0]['reason_codes']==[]
     assert result['entry_authorized'] is False
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('structure', ['LONG_CALL', 'PUT_DEBIT_VERTICAL', 'IRON_CONDOR'])
+async def test_adapter_support_never_claims_funding_or_start_eligibility(structure):
+    service, _, _ = setup()
+    service.proposals.market.capabilities.return_value['shapes'][0].update(
+        structure=structure, max_legs=4 if structure=='IRON_CONDOR' else 2, native_combo=True)
+    # A capability read has no plan or funding policy. Do not substitute the
+    # four-structure fallback allowlist for an account-specific policy.
+    service.risk=N(prepare=AsyncMock(),evaluate=AsyncMock())
+    with patch('src.options_service.account_views.dataclass_to_payload', lambda value:value), patch(
+            'ati_shared_sdk.common.options.market_reads.select_option_feed', return_value='OPRA'):
+        result=await account_capabilities(service)
+    shape=result['structures'][0]
+    assert shape['capability_ready'] is True and shape['reason_codes']==[]
+    for scope in (result,shape):
+        assert scope['capability_scope']=='ADAPTER_ONLY'
+        assert scope['funding_model_state']=='NOT_EVALUATED'
+        assert scope['start_eligibility']=='NOT_EVALUATED'
+    assert 'FUNDING_MODEL_SCOPE' in result['unverified']
+    assert result['entry_authorized'] is False
+    service.risk.prepare.assert_not_awaited()
+    service.risk.evaluate.assert_not_awaited()
