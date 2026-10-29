@@ -507,3 +507,18 @@ def test_independent_full_size_take_profit_cannot_displace_protective_stop(claim
         assert stop.quantity == 100
         service._repository.update_fields.assert_not_awaited()
     asyncio.run(scenario())
+
+def test_retained_admission_rejection_keeps_close_reservation():
+    async def scenario():
+        from ati_shared_sdk.common.options.errors import OptionDomainError
+        service, submission, pending = setup([entry()])
+        service._active_adapter_identity = AsyncMock(return_value=("ibkr_paper", "PAPER"))
+        service._create_pending_record = AsyncMock(return_value=pending)
+        service._mark_submission_failed = AsyncMock()
+        service._exposure_admission = SimpleNamespace(
+            repository=SimpleNamespace(has_order=AsyncMock(return_value=True)),
+            dispatch=AsyncMock(side_effect=OptionDomainError("ACCOUNT_BP_EXCEEDED", "Retained authority")))
+        with pytest.raises(OrderExecutionError, match="ACCOUNT_BP_EXCEEDED"):
+            await service.submit_order(submission)
+        service._mark_submission_failed.assert_not_awaited()
+    asyncio.run(scenario())

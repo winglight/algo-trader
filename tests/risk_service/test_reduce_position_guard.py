@@ -6,8 +6,8 @@ from typing import Mapping
 import pytest
 
 from ati_shared_sdk.common.orders import OrderSide
-from src.orders.models import OrderSource, OrderStatus
-from src.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel
+from ati_shared_sdk.common.orders import OrderSource, OrderStatus
+from ati_shared_sdk.common.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import (
     RiskService,
@@ -856,6 +856,10 @@ async def test_close_position_does_not_store_guard_for_unfilled_terminal_respons
 
     assert len(orders.submissions) == 1
     assert service._close_order_guards == {}
+    assert service._stats_for_symbol("M2K").triggered_orders == 0
+    assert service._stats_for_symbol("M2K").blocked_orders == 1
+    assert any(log["event"] == "exit.order.rejected" for log in service._exit_logs)
+    assert not any(log["event"] == "exit.order.submitted" for log in service._exit_logs)
 
 
 @pytest.mark.asyncio
