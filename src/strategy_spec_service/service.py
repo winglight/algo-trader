@@ -11463,6 +11463,22 @@ class StrategySpecService:
             riskManagementSpec=overlay.risk_management_spec or base.risk_management_spec,
             exitEngineSpec=overlay.exit_engine_spec if overlay.exit_engine_spec is not None else base.exit_engine_spec,
         )
+        # Price/size editors serialize empty state arrays. They are not an
+        # instruction to remove the source strategy's signal exits. An explicit
+        # rule with enabled=false remains the supported way to disable one.
+        if isinstance(base.exit_engine_spec, Mapping) and isinstance(merged.exit_engine_spec, Mapping):
+            base_state = ((base.exit_engine_spec.get('strategyEESpec') or {}).get('layers') or {}).get('state') or []
+            ee = dict(merged.exit_engine_spec)
+            strategy_ee = dict(ee.get('strategyEESpec') or {})
+            layers = dict(strategy_ee.get('layers') or {})
+            state = list(layers.get('state') or [])
+            explicit_ids = {r.get('ruleId') for r in state if isinstance(r, Mapping)}
+            inherited = [dict(r) for r in base_state if isinstance(r, Mapping) and r.get('ruleId') not in explicit_ids]
+            if inherited:
+                layers['state'] = [*inherited, *state]
+                strategy_ee['layers'] = layers
+                ee['strategyEESpec'] = strategy_ee
+                merged = merged.model_copy(update={'exit_engine_spec': ee})
         resolved = StrategySpecService._ensure_symbol_position_limit(merged)
         if not isinstance(resolved.exit_engine_spec, Mapping):
             raise ValueError("Local strategy activation requires exitEngineSpec.")
@@ -11755,6 +11771,9 @@ class StrategySpecService:
         if no_overnight_rule_params(spec.risk_management_spec) is None:
             return {}
         deployment = deployment or {}
+        calendar_session = (deployment.get('runtime_override') or {}).get('noOvernightMarketSession')
+        if calendar_session is not None and calendar_session not in {'RTH', 'ETH'}:
+            raise ValueError('noOvernightMarketSession must be RTH or ETH')
         bindings = [row for row in deployment.get("subscription_bindings") or [] if isinstance(row, Mapping)]
         sources: list[dict[str, Any]] = []
         for subscription in spec.data_subscription_spec.subscriptions:
@@ -11777,7 +11796,7 @@ class StrategySpecService:
                 binding_metadata = binding.get("metadata")
                 metadata = {**subscription.metadata,
                             **(dict(binding_metadata) if isinstance(binding_metadata, Mapping) else {})}
-                selected_session = metadata.get("session")
+                selected_session = calendar_session or metadata.get("session")
                 use_rth = binding.get("barUseRth", metadata.get("barUseRth"))
                 if selected_session not in {"RTH", "ETH"} and isinstance(use_rth, bool):
                     selected_session = "RTH" if use_rth else "ETH"
@@ -11934,6 +11953,7 @@ class StrategySpecService:
                 raise
             if normalized_symbol not in self._risk_runtime_target_symbols(effective_spec):
                 continue
+            projected = await self._qualified_risk_calendar_deployment(bundle, projected, effective_spec)
             records.append(
                 self._risk_runtime_registration_payload(
                     deployment=projected,
@@ -11943,6 +11963,30 @@ class StrategySpecService:
             )
         return records
 
+    async def _qualified_risk_calendar_deployment(self, bundle, deployment, spec):
+        """Qualify read-only calendar identities before registration, even pre-subscription."""
+        from ati_shared_sdk.common.session_risk import no_overnight_rule_params
+        if no_overnight_rule_params(spec.risk_management_spec) is None:
+            return dict(deployment)
+        bindings = deployment.get('subscription_bindings') or self._build_subscription_bindings(bundle, deployment)
+        qualified = []
+        cache = getattr(self, '_risk_calendar_identity_cache', None)
+        if cache is None:
+            cache = self._risk_calendar_identity_cache = {}
+        now = time_module.monotonic()
+        for binding in bindings:
+            key = json.dumps(binding, sort_keys=True, default=str)
+            cached = cache.get(key)
+            if cached and now - cached[0] < 60:
+                enriched = dict(cached[1])
+            else:
+                enriched = await self._binding_with_adapter_contract_identity(binding)
+                identity = enriched.get('contractIdentity') or {}
+                if identity.get('contractId') or identity.get('conId'):
+                    cache[key] = (now, enriched)
+            qualified.append(enriched)
+        return {**deployment, 'subscription_bindings': qualified}
+
     async def _register_risk_spec_runtime(
         self,
         *,
@@ -11951,6 +11995,7 @@ class StrategySpecService:
         record_event: bool = True,
     ) -> None:
         effective_spec = self._effective_spec_for_deployment(bundle, deployment)
+        deployment = await self._qualified_risk_calendar_deployment(bundle, deployment, effective_spec)
         payload = self._risk_runtime_registration_payload(
             deployment=deployment,
             spec=effective_spec,

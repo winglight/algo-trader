@@ -114,3 +114,26 @@ def test_cached_episode_is_frozen_before_cancellation_await():
     for builder in BUILDERS:
         assert build(service, bound, builder).raw_payload['metadata'][
             'expected_position_opened_at'] == OPENED.isoformat()
+
+
+@pytest.mark.asyncio
+async def test_future_stop_is_submitted_natively_and_recovered_without_losing_identity():
+    from unittest.mock import AsyncMock, Mock
+    from ati_shared_sdk.common.risk.engine import PositionRiskContext
+    service,_=service_and_context()
+    context=PositionRiskContext(symbol='MNQ',account='DU1',quantity=1,avg_cost=29465,
+                                position_opened_at=OPENED,contract_id=123,local_symbol='MNQZ6')
+    record=SimpleNamespace(metadata={'deploymentId':44},strategy_id='strategy44',workflow_id='wf',spec_hash='hash')
+    service._exit_position_epsilon=1e-9;service._protective_stops={};service._append_exit_log=Mock()
+    service._state_store=SimpleNamespace(get_position=AsyncMock(return_value=SimpleNamespace(sec_type='FUT')))
+    submission=build(service,context,'_build_spec_stop_submission')
+    service._build_spec_stop_submission=Mock(return_value=submission)
+    service._orders_client=SimpleNamespace(submit_order=AsyncMock(return_value={'id':55,'status':'Submitted','quantity':1}),modify_stop_order=AsyncMock())
+    service._spec_ee_state_store=SimpleNamespace(get_or_create=lambda **kw:SimpleNamespace(risk=SimpleNamespace(current_stop_price=29425.25)))
+    await service._sync_tracked_virtual_stop_from_ee_state(record=record,context=context)
+    service._orders_client.submit_order.assert_awaited_once()
+    key=service._protective_stop_key(record=record,context=context)
+    assert service._protective_stops[key].order_id==55
+    await service._sync_tracked_virtual_stop_from_ee_state(record=record,context=context)
+    service._orders_client.submit_order.assert_awaited_once()
+    assert service._protective_stops[key].order_id==55

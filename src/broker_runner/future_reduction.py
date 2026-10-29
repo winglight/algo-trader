@@ -2,6 +2,7 @@
 
 import math
 import time
+from dataclasses import dataclass
 
 from algo_trader_broker_sdk.dto import FutureOrderRequest
 from ati_shared_sdk.common.options.errors import require
@@ -24,10 +25,15 @@ async def verify_future_reduction(active, request):
     # A caller's CLOSE flag alone cannot release the account's opening fence.
     require(isinstance(request, FutureOrderRequest)
             and _value(request.position_effect) == "CLOSE"
-            and _value(request.order_type) == "MKT"
-            and request.adapter_order_id is None and bool(request.account)
+            and _value(request.order_type) in {"MKT", "STP"}
+            and bool(request.account)
             and request.contract_id is not None and request.contract_id > 0,
-            "ACCOUNT_ADMISSION_REQUIRED", "This account requires admitted entry; only a verified native futures market close is supported.")
+            "ACCOUNT_ADMISSION_REQUIRED", "This account requires admitted entry; only verified native futures reductions are supported.")
+    stop = _value(request.order_type) == "STP"
+    if stop:
+        require(_quantity(request.stop_price) > 0, "FUTURE_REDUCTION_UNCONFIRMED", "A positive native protective stop price is required.")
+    else:
+        require(request.adapter_order_id is None, "FUTURE_REDUCTION_UNCONFIRMED", "Market close modification is unsupported.")
     quantity = _quantity(request.quantity)
     require(quantity > 0 and quantity.is_integer(), "FUTURE_REDUCTION_UNCONFIRMED", "Future close quantity must be positive whole contracts.")
     # Both reads are native requests. Failure or missing identity never proves
@@ -46,6 +52,7 @@ async def verify_future_reduction(active, request):
     require(side in {"BUY", "SELL"} and position != 0 and (side == "BUY") == (position < 0),
             "FUTURE_REDUCTION_UNCONFIRMED", "Order side must reduce the native futures position.")
     reserved = 0.0
+    modified = False
     for update in orders:
         payload = update.message or {}
         order = payload.get("order") or {}
@@ -59,11 +66,41 @@ async def verify_future_reduction(active, request):
         if identity not in {None, 0, "", request.contract_id, str(request.contract_id)}:
             continue
         require(identity not in {None, 0, ""}, "FUTURE_REDUCTION_UNCONFIRMED", "An active native order has unresolved contract identity.")
+        if request.adapter_order_id is not None and str(update.adapter_order_id) == str(request.adapter_order_id):
+            require(stop and order.get('account') == request.account and order.get('action') == side
+                    and order.get('orderType') == 'STP' and _quantity(order.get('totalQuantity')) == quantity,
+                    'FUTURE_REDUCTION_UNCONFIRMED', 'Only the exact same native protective stop may be modified.')
+            old_stop = _quantity(order.get('auxPrice'))
+            require((request.stop_price >= old_stop if side == 'SELL' else request.stop_price <= old_stop),
+                    'FUTURE_REDUCTION_UNCONFIRMED', 'A protective stop modification cannot loosen risk.')
+            require(_quantity(update.filled or 0) == 0, 'FUTURE_REDUCTION_UNCONFIRMED', 'Partially filled protection requires recovery before modification.')
+            modified = True
+            continue
         remaining = update.remaining
         if remaining is None:
             remaining = _quantity(order.get("totalQuantity")) - _quantity(update.filled)
         remaining = _quantity(remaining)
         require(remaining >= 0, "FUTURE_REDUCTION_UNCONFIRMED", "Native remaining quantity is invalid.")
         reserved += remaining
+    require(request.adapter_order_id is None or modified, 'FUTURE_REDUCTION_UNCONFIRMED', 'The native stop to modify was not found.')
     require(quantity <= abs(position) - reserved + 1e-9,
             "FUTURE_REDUCTION_UNCONFIRMED", "Native position is already filled or reserved by another order.")
+
+
+@dataclass
+class FutureReductionCancellation:
+    adapter_order_id: str
+    account: str | None = None
+
+
+async def verify_future_cancellation(active, request):
+    started = time.monotonic()
+    orders = await active.request_open_orders()
+    require(time.monotonic() - started <= 5 and isinstance(orders, list),
+            'FUTURE_REDUCTION_UNCONFIRMED', 'Fresh native orders are required for cancellation.')
+    matches = [u for u in orders if str(u.adapter_order_id) == str(request.adapter_order_id)]
+    require(len(matches) == 1, 'FUTURE_REDUCTION_UNCONFIRMED', 'The exact native future order to cancel is required.')
+    payload = matches[0].message or {}
+    require((payload.get('order') or {}).get('account') == request.account
+            and (payload.get('contract') or {}).get('secType') == 'FUT',
+            'FUTURE_REDUCTION_UNCONFIRMED', 'Future cancellation must match the selected native account.')

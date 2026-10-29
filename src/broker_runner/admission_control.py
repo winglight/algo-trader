@@ -125,8 +125,11 @@ class RunnerAdmissionControl:
                 fenced = True
             request.account = native
         if fenced:
-            from .future_reduction import verify_future_reduction
-            await verify_future_reduction(active, request)
+            from .future_reduction import FutureReductionCancellation, verify_future_cancellation, verify_future_reduction
+            if isinstance(request, FutureReductionCancellation):
+                await verify_future_cancellation(active, request)
+            else:
+                await verify_future_reduction(active, request)
         require(runtime.active_adapter() is active and runtime.active_profile() == profile_id
                 and await runtime.selected_profile() == profile_id,
                 "EXECUTION_TARGET_CHANGED", "Broker profile changed while checking admission enforcement.")

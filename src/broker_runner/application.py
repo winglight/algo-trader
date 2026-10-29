@@ -733,6 +733,11 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 )
             secrets = await repository.get_profile_secrets(active_profile.id) or {}
             active_config = dict(active_profile.config)
+            if active_profile.adapter_type == "ibkr_paper":
+                from src.broker_adapters.ib_account_mode import ib_account_mode_store, ib_account_mode_config
+                ib_mode = await ib_account_mode_store(redis_manager, active_profile.profile_id).read_selection()
+                if ib_mode is not None:
+                    active_config = ib_account_mode_config(active_config, ib_mode, env_map)
             mode_store = BrokerSwitchStore(redis_manager)
             persisted_mode = await mode_store.read_execution_mode(active_profile.profile_id)
             if persisted_mode is not None:
@@ -1746,7 +1751,8 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     @app.post("/broker/orders/{order_id}/cancel")
     async def cancel_order(order_id: str) -> dict[str, Any]:
         adapter = _active_adapter()
-        async with ordinary_entry(app, adapter):
+        from .future_reduction import FutureReductionCancellation
+        async with ordinary_entry(app, adapter, FutureReductionCancellation(order_id)):
             await adapter.cancel_order(order_id)
         return {"status": "ok"}
 

@@ -74,6 +74,21 @@ def test_legacy_executable_ee_does_not_require_a_v3_clock():
     assert result.exit_engine_spec == compiled.model_dump(by_alias=True, exclude_none=True, mode='json')
 
 
+@pytest.mark.parametrize('disable', [False, True])
+def test_price_overlay_inherits_signal_exit_unless_explicitly_disabled(disable):
+    base = StrategySpecService._runtime_rule_payload_from_spec(spec())
+    changed = deepcopy(base.exit_engine_spec)
+    layers = changed['strategyEESpec']['layers']
+    reverse = deepcopy(layers['state'][0])
+    reverse['enabled'] = False
+    layers['state'] = [reverse] if disable else []
+    overlay = StrategySpecRiskEESpecPayload(exitEngineSpec=changed)
+    effective = StrategySpecService._merge_runtime_rule_payload(base, overlay)
+    result = effective.exit_engine_spec['strategyEESpec']['layers']['state']
+    assert len(result) == 1 and result[0]['enabled'] is (not disable)
+    assert base.exit_engine_spec['strategyEESpec']['layers']['state'][0]['enabled'] is True
+
+
 @pytest.mark.parametrize('enabled', [False, True])
 def test_projection_serialization_and_recompile_preserve_all_rules(enabled):
     source = spec(enabled=enabled)

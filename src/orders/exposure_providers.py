@@ -90,7 +90,7 @@ class ConfiguredCashExposurePlanner(CashExposurePlanner):
     async def plan(self, order, submission, *, modification=False):
         effect = getattr(submission.position_effect, "value", submission.position_effect)
         if (submission.sec_type == "FUT" and submission.reduce_only
-                and effect == "CLOSE" and not modification):
+                and effect == "CLOSE"):
             return None
         return await super().plan(order, submission, modification=modification)
 

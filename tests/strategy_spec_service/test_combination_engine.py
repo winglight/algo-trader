@@ -79,7 +79,7 @@ async def test_real_frozen_bundle_reaches_real_sdk_with_fee_risk_ee_and_no_warmu
     assert frozen['workflow']['runtimeSpecs']['riskSpec']['schemaVersion'] == 'strategy-risk-overlay.v3'
     assert frozen['workflow']['executionProfile']['mode'] == 'backtest'
     assert frozen['execution'] == RUN_TEMPLATE_DEFAULT.defaults_by_run_type['backtest']['execution']
-    assert frozen['execution']['feeProfileId'] == 'fee_profile.ibkr_default.v1'
+    assert frozen['execution']['feeProfileId'] == 'fee_profile.ibkr_default.v2'
     assert len(frozen['bars']) == 74 and len(frozen['warmup_bars']) > 15
     assert any(datetime.fromisoformat(bar['timestamp']).astimezone(UTC).hour == 13
                for bar in frozen['warmup_bars'])

@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 import os
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
+from pydantic import BaseModel, ConfigDict, Field
 from urllib.parse import quote
 
 import httpx
@@ -350,3 +351,52 @@ async def get_broker_profile_operation(operation_id: str, request: Request):
     )
     return payload
 
+
+
+class IBAccountModeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["paper", "live"]
+    expected_mode: Literal["paper", "live"]
+    expected_identity_hash: str = Field(min_length=1)
+    confirm_live: bool = False
+
+
+def _ib_mode(request):
+    from src.server.ib_account_mode import IBAccountModeCoordinator
+    coordinator = getattr(request.app.state, "ib_account_mode_coordinator", None)
+    if coordinator is None:
+        coordinator = IBAccountModeCoordinator(_orchestrator(request))
+        request.app.state.ib_account_mode_coordinator = coordinator
+    return coordinator
+
+
+@router.get("/broker-accounts/{profile_id}/ib-account-mode")
+async def get_ib_account_mode(profile_id: str, request: Request, user: AuthenticatedUser = Depends(get_current_user)):
+    _require_admin(user)
+    try:
+        return await _ib_mode(request).snapshot(profile_id)
+    except BrokerSwitchConflict as exc:
+        raise HTTPException(409, detail={"code": exc.code, "message": str(exc)}) from exc
+
+
+@router.post("/broker-accounts/{profile_id}/ib-account-mode", status_code=202)
+async def change_ib_account_mode(profile_id: str, payload: IBAccountModeRequest, request: Request,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    user: AuthenticatedUser = Depends(get_current_user)):
+    _require_admin(user)
+    try:
+        return await _ib_mode(request).start(profile_id, payload, str(idempotency_key or ""),
+            user.username, str(getattr(request.state, "request_id", "") or ""))
+    except BrokerSwitchConflict as exc:
+        raise HTTPException(409, detail={"code": exc.code, "message": str(exc)}) from exc
+
+
+@router.post("/broker-accounts/{profile_id}/ib-account-mode/recover", status_code=202)
+async def recover_ib_account_mode(profile_id: str, request: Request, user: AuthenticatedUser = Depends(get_current_user)):
+    _require_admin(user)
+    if profile_id != "ibkr_paper":
+        raise HTTPException(422, detail="Select the installed IB connection")
+    try:
+        return await _ib_mode(request).recover()
+    except BrokerSwitchConflict as exc:
+        raise HTTPException(409, detail={"code": exc.code, "message": str(exc)}) from exc
