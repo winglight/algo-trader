@@ -11768,8 +11768,12 @@ class StrategySpecService:
         """
         from ati_shared_sdk.common.session_risk import no_overnight_rule_params
 
-        if no_overnight_rule_params(spec.risk_management_spec) is None:
+        params = no_overnight_rule_params(spec.risk_management_spec)
+        if params is None:
             return {}
+        if params.get('fixedSession') is not None:
+            return {'sessionCalendarStatus': 'fixed_clock', 'sessionCalendarSources': [],
+                    'fixedSession': dict(params['fixedSession'])}
         deployment = deployment or {}
         calendar_session = (deployment.get('runtime_override') or {}).get('noOvernightMarketSession')
         if calendar_session is not None and calendar_session not in {'RTH', 'ETH'}:
@@ -11966,7 +11970,8 @@ class StrategySpecService:
     async def _qualified_risk_calendar_deployment(self, bundle, deployment, spec):
         """Qualify read-only calendar identities before registration, even pre-subscription."""
         from ati_shared_sdk.common.session_risk import no_overnight_rule_params
-        if no_overnight_rule_params(spec.risk_management_spec) is None:
+        params = no_overnight_rule_params(spec.risk_management_spec)
+        if params is None or params.get('fixedSession') is not None:
             return dict(deployment)
         bindings = deployment.get('subscription_bindings') or self._build_subscription_bindings(bundle, deployment)
         qualified = []
