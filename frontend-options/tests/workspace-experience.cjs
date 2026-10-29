@@ -4,7 +4,7 @@ const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modu
 const output=path.join(os.tmpdir(),'ati-experience-'+process.pid+'.cjs');
 (async()=>{
  const dom=new JSDOM('<div id="detail"></div>',{url:'http://localhost/options/baskets/basket',pretendToBeVisual:true});
- for(const name of ['window','document','localStorage','sessionStorage','HTMLElement','HTMLSelectElement','HTMLInputElement','HTMLDetailsElement','HTMLDialogElement','AbortController','CustomEvent','Event','FormData'])global[name]=dom.window[name];
+ for(const name of ['window','document','localStorage','sessionStorage','HTMLElement','HTMLSelectElement','HTMLInputElement','HTMLDetailsElement','HTMLDialogElement','AbortController','CustomEvent','Event','FormData','MutationObserver'])global[name]=dom.window[name];
  dom.window.HTMLDialogElement.prototype.showModal=function(){this.open=true};dom.window.HTMLDialogElement.prototype.close=function(){this.open=false};
  const api=`export const calls=[];export const sessionSubject=()=> 'test-owner';export class ApiError extends Error{};export class StreamTransportError extends Error{};export const watchStream=async()=>{};export const downloadCsv=()=>{};export const downloadDiagnostics=()=>{};export async function request(path,signal,body){calls.push({path,body,signal});if(path.startsWith('/baskets?'))return {items:[]};return {resource_version:2};}`;
  await esbuild.build({stdin:{contents:`export {planActions,bindPlanActions} from './plan-actions';export {prepareWorkspaceExperience,consumeWorkspacePriceIntent} from './workspace-experience';export {calls} from './api';`,resolveDir:path.resolve(__dirname,'../src'),loader:'ts'},bundle:true,platform:'node',format:'cjs',loader:{'.css':'empty'},outfile:output,plugins:[{name:'api-stub',setup(b){b.onResolve({filter:/^\.\/api$/},()=>({path:'api',namespace:'stub'}));b.onLoad({filter:/.*/,namespace:'stub'},()=>({contents:api}));}}]});
@@ -19,6 +19,9 @@ const output=path.join(os.tmpdir(),'ati-experience-'+process.pid+'.cjs');
    const model=mode==='draft'?item:{...item,status:mode==='confirmed'?'READY':'RUNNING',plan:{plan_id:'plan',version:1,spec},draft:mode==='confirmed'?null:{...item.draft,spec:{...spec,plan_version:2}}};
    panel.innerHTML=planActions(model,esc);const before=controlSignature();const controller=new AbortController();
    prepareWorkspaceExperience(panel,model,controller.signal,esc);
+   assert.ok(panel.querySelector('#market-timeframe'),'Shared timeframe remains present');
+   assert.equal(panel.querySelector('#market-timeframe').closest('.market-display-options'),null,'Shared timeframe stays visible, not buried in settings');
+   assert.equal(panel.querySelector('[data-chart-reset]').closest('.market-display-options'),null,'Reset zoom stays visible beside shared timeframe');
    for(const prior of before){
      assert.ok(panel.contains(prior.node),'Moving controls preserves every actual field: '+mode+' '+prior.name);
      if(prior.value!=='')assert.equal(prior.node.value,prior.value,'Moving controls preserves saved values: '+mode+' '+prior.name);
@@ -72,3 +75,4 @@ const output=path.join(os.tmpdir(),'ati-experience-'+process.pid+'.cjs');
  panel.querySelector('[data-workspace-view=trade]').click();assert.equal(calls.filter(c=>c.path!=='/accounts/current/limits').length,calls.slice(0,beforeBoard).filter(c=>c.path!=='/accounts/current/limits').length+6,'Returning to trading reconstructs selected windows');
  boardController.abort();dom.window.close();fs.rmSync(output,{force:true});console.log('PASS existing fields and values preserved in 3 states, dialog-only editing, 1/2/4 panes, active current-plan fact hosts, dirty review guard, no mutation on view actions, hidden comparison stream cleanup');
 })().catch(e=>{console.error(e);process.exitCode=1});
+

@@ -41,7 +41,7 @@ function compactMarketPresentation(root: HTMLElement) {
   if(layout)toolbar.prepend(layout);heading?.remove();
   const options=document.createElement('details');options.className='market-display-options';options.innerHTML='<summary>行情设置</summary><div class="market-display-fields"></div>';
   const fields=options.querySelector('div')!;
-  [...toolbar.children].filter(el=>el.id!=='market-status').forEach(el=>fields.append(el));
+  [...toolbar.children].filter(el=>el.id!=='market-status'&&!el.querySelector('#market-timeframe')&&!el.hasAttribute('data-chart-reset')).forEach(el=>fields.append(el));
   const history=root.querySelector('#market-window');if(history)fields.append(history);
   const picker=document.createElement('label');picker.className='market-chart-picker';picker.innerHTML='查看 <select aria-label="当前显示图表"><option value="all">全部图表</option></select>';
   const select=picker.querySelector('select')!,charts=Array.from(root.querySelectorAll<HTMLElement>('.workspace-chart'));
@@ -294,3 +294,4 @@ function bindMarketBoard(workspace:HTMLElement,item:Row,signal:AbortSignal,esc:E
   signal.addEventListener('abort',()=>{++epoch;children.forEach(c=>c.abort());choose.close();},{once:true});
   void renderBoard();
 }
+
