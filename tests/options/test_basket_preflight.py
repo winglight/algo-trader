@@ -268,3 +268,24 @@ async def test_preflight_explicitly_leaves_funding_scope_and_start_unverified(ca
     assert result['execution_authority'] is False
     service.risk.prepare.assert_not_awaited()
     service.risk.evaluate.assert_not_awaited()
+
+
+def test_real_mcp_preflight_roundtrip_keeps_unverified_scope(case):
+    from fastapi.testclient import TestClient
+    from jsonschema import Draft202012Validator
+    from ati_shared_sdk.common.http_security import create_access_token
+    from src.options_service.application import create_app
+    service, _, spec, *_=case
+    app=create_app(service,jwt_secret='isolated-test-secret',worker_enabled=False)
+    token=create_access_token('alice',secret='isolated-test-secret',expire_minutes=5,roles=['admin'])
+    client=TestClient(app,headers={'Authorization':'Bearer '+token})
+    catalog=client.post('/options-api/v1/mcp',json=dict(jsonrpc='2.0',id=1,method='tools/list')).json()['result']['tools']
+    result=client.post('/options-api/v1/mcp',json=dict(jsonrpc='2.0',id=2,method='tools/call',
+        params=dict(name='local_options_preflight',arguments=dict(basket_id=spec.basket_id)))).json()['result']['structuredContent']
+    Draft202012Validator(next(t for t in catalog if t['name']=='local_options_preflight')['outputSchema']).validate(result)
+    assert result['ok'] is True
+    assert result['data']['funding_model_state']=='NOT_EVALUATED'
+    assert result['data']['checks']['capabilities']['capability_scope']=='ADAPTER_ONLY'
+    assert result['data']['execution_authority'] is False
+    service.risk.prepare.assert_not_awaited()
+    service.risk.evaluate.assert_not_awaited()
