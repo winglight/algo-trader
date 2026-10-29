@@ -7094,46 +7094,6 @@ class RiskService:
         min_delta = 0.25
         min_interval_seconds = 15.0
         position_state = await self._state_store.get_position(context.symbol)
-        if self._is_futures_position(position_state):
-            if existing is not None:
-                if abs(float(target_price) - existing.stop_price) < min_delta:
-                    self._sync_spec_ee_stop_state(record=record, context=context, stop_price=existing.stop_price)
-                    return
-                if (now - existing.updated_at).total_seconds() < min_interval_seconds:
-                    LOGGER.debug(
-                        "Skipping virtual futures protective stop move due to throttle | key=%s current=%s target=%s",
-                        key,
-                        existing.stop_price,
-                        target_price,
-                    )
-                    return
-                submitted_at = existing.submitted_at
-            else:
-                submitted_at = now
-            order_side = OrderSide.SELL if context.quantity > 0 else OrderSide.BUY
-            self._protective_stops[key] = _ProtectiveStopState(
-                symbol=context.symbol,
-                account=context.account,
-                side=order_side,
-                quantity=abs(float(context.quantity)),
-                stop_price=float(target_price),
-                client_order_id=None,
-                order_id=None,
-                submitted_at=submitted_at,
-                updated_at=now,
-            )
-            self._sync_spec_ee_stop_state(record=record, context=context, stop_price=float(target_price))
-            self._append_exit_log(
-                symbol=context.symbol,
-                event="exit.stop.tracked",
-                details={
-                    "action": action_type,
-                    "stop_price": target_price,
-                    "execution_mode": "virtual_market_trigger",
-                    "sec_type": position_state.sec_type,
-                },
-            )
-            return
         client = self._orders_client
         if client is None:
             return
@@ -7275,64 +7235,26 @@ class RiskService:
             return
         if self._spec_runtime_owner_id(record) is None:
             return
-        position_state = await self._state_store.get_position(context.symbol)
-        if not self._is_futures_position(position_state):
+        position = await self._state_store.get_position(context.symbol)
+        if not self._is_futures_position(position) or not context.quantity:
             return
-        side = "long" if context.quantity > 0 else "short"
-        ee_context = self._spec_ee_state_store.get_or_create(
-            record=record,
-            symbol=context.symbol,
-            quantity=context.quantity,
-            avg_cost=context.avg_cost,
-            side=side,
-            local_symbol=context.local_symbol,
-            contract_id=context.contract_id,
-        )
-        stop_price = self._to_float(ee_context.risk.current_stop_price)
-        if stop_price is None or not math.isfinite(stop_price):
+        state = self._spec_ee_state_store.get_or_create(
+            record=record, symbol=context.symbol, quantity=context.quantity,
+            avg_cost=context.avg_cost, side='long' if context.quantity > 0 else 'short',
+            local_symbol=context.local_symbol, contract_id=context.contract_id)
+        stop = self._to_float(state.risk.current_stop_price)
+        if stop is None or not math.isfinite(stop):
             return
         key = self._protective_stop_key(record=record, context=context)
-        existing = self._protective_stops.get(key)
-        min_delta = 0.25
-        min_interval_seconds = 15.0
-        now = datetime.now(timezone.utc)
-        if existing is not None:
-            delta = abs(float(stop_price) - existing.stop_price)
-            if delta < min_delta:
-                return
-            tighter = (
-                float(stop_price) > existing.stop_price
-                if context.quantity > 0
-                else float(stop_price) < existing.stop_price
-            )
-            if not tighter:
-                return
-            if (now - existing.updated_at).total_seconds() < min_interval_seconds:
-                return
-            submitted_at = existing.submitted_at
-        else:
-            submitted_at = now
-        order_side = OrderSide.SELL if context.quantity > 0 else OrderSide.BUY
-        self._protective_stops[key] = _ProtectiveStopState(
-            symbol=context.symbol,
-            account=context.account,
-            side=order_side,
-            quantity=abs(float(context.quantity)),
-            stop_price=float(stop_price),
-            client_order_id=None,
-            order_id=None,
-            submitted_at=submitted_at,
-            updated_at=now,
-        )
-        self._append_exit_log(
-            symbol=context.symbol,
-            event="exit.stop.tracked.sync",
-            details={
-                "source": "spec_ee_state",
-                "stop_price": stop_price,
-                "rule_id": f"spec-ee:{getattr(record, 'strategy_id', None)}:strategy_ee",
-            },
-        )
+        tracked = self._protective_stops.get(key)
+        if tracked is not None and tracked.order_id is None and tracked.client_order_id is None:
+            # A legacy virtual line has no broker identity to preserve.
+            self._protective_stops.pop(key, None)
+        await self._handle_spec_stop_decision(
+            record=record, context=context, decision_trace_id='native-stop-recovery',
+            decision={'source': {'ruleId': 'hard_stop.recovered'},
+                      'action': {'type': 'MOVE_STOP' if tracked else 'PLACE_STOP',
+                                 'targetPrice': stop, 'reason': 'native_protection_recovery'}})
 
     async def _handle_spec_take_profit_decision(
         self,

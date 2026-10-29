@@ -2111,7 +2111,32 @@ class OrderRepository(BaseRepository):
             sql += " ORDER BY " + ", ".join(order_parts)
 
         rows = await self.fetch_all(sql, params)
-        return [OrderRecord.from_row(row) for row in rows]
+        records = [OrderRecord.from_row(row) for row in rows]
+        if records:
+            # Accountless order annotations are not financial account evidence.
+            # Recover only from that order's own immutable native executions.
+            ids = [r.id for r in records if r.id is not None]
+            evidence = {}
+            for start in range(0, len(ids), 500):
+                part = ids[start:start + 500]
+                facts = await self.fetch_all('SELECT order_id, adapter_metadata FROM order_fills WHERE order_id IN ('
+                                            + ','.join('?' for _ in part) + ')', part)
+                for fact in facts:
+                    metadata = fact.get('adapter_metadata') or {}
+                    if isinstance(metadata, str):
+                        metadata = json.loads(metadata)
+                    native = (((metadata.get('extensions') or {}).get('accounting') or {}).get('executionEvidence') or {}).get('account')
+                    if native:
+                        evidence.setdefault(fact['order_id'], set()).add(str(native).strip())
+            for record in records:
+                proven = evidence.get(record.id, set())
+                if len(proven) == 1 and (not record.account or record.account in proven):
+                    record.account = next(iter(proven))
+                elif proven:
+                    record.account = None
+            if account:
+                records = [r for r in records if r.account == account]
+        return records
 
     async def _get_fill_table_columns(self) -> set[str]:
         columns: set[str] = set()

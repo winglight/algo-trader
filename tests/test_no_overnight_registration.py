@@ -1,5 +1,6 @@
 """Real Strategy Spec registration contract, without starting a broker/service."""
 from copy import deepcopy
+import pytest
 
 from ati_shared_sdk.common.schemas import StrategySpecDocument
 from strategy_spec_service.service import StrategySpecService
@@ -57,6 +58,32 @@ def test_persisted_qualified_bindings_supply_effective_symbol_and_identity():
 
 def test_disabled_policy_never_claims_calendar_prepared():
     assert StrategySpecService._risk_runtime_session_metadata(_spec(enabled=False)) == {}
+
+
+def test_exit_calendar_can_be_rth_while_indicator_feed_remains_eth():
+    spec=_spec();spec.data_subscription_spec.subscriptions[0].metadata['session']='ETH'
+    deployment={'runtime_override':{'noOvernightMarketSession':'RTH'},'subscription_bindings':[{
+        'symbol':'MNQ','stream':'bars','timeframe':'1m','metadata':{'session':'ETH'},
+        'contractIdentity':{'contractId':123,'symbol':'MNQ'}}]}
+    result=StrategySpecService._risk_runtime_session_metadata(spec,deployment=deployment)
+    assert result['sessionCalendarSources'][0]['session']=='RTH'
+    assert spec.data_subscription_spec.subscriptions[0].metadata['session']=='ETH'
+
+
+@pytest.mark.asyncio
+async def test_calendar_identity_is_qualified_before_market_subscription_and_cached():
+    from unittest.mock import AsyncMock
+    service=StrategySpecService(broker_contract_qualifier=AsyncMock(return_value={
+        'symbol':'MNQ','secType':'FUT','contractId':123,'localSymbol':'MNQZ6','exchange':'CME'}))
+    deployment={'symbol_override':'MNQ','runtime_override':{'noOvernightMarketSession':'RTH'},
+                'subscription_bindings':[{'symbol':'MNQ','stream':'bars','timeframe':'1m','metadata':{'session':'ETH'}}]}
+    result=await service._qualified_risk_calendar_deployment(None,deployment,_spec())
+    metadata=service._risk_runtime_session_metadata(_spec(),deployment=result)
+    assert metadata['sessionCalendarSources'][0]['contractIdentity']['contractId']==123
+    assert metadata['sessionCalendarSources'][0]['session']=='RTH'
+    await service._qualified_risk_calendar_deployment(None,deployment,_spec())
+    service._broker_contract_qualifier.assert_awaited_once()
+    assert 'contractIdentity' not in deployment['subscription_bindings'][0]
 
 
 def test_risk_target_precedes_subscription_fallback():

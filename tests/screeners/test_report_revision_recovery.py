@@ -47,7 +47,13 @@ async def test_finished_empty_scan_recovers_at_retry_deadline_without_another_ob
                                      redis=None, clock=clock)
 
     async def first_attempt():
-        return repo.attempts
+        worker = coordinator._workers.get(definition.id)
+        # append_report_scan_revision records the attempt before wait_for
+        # resumes its caller's exception handler. Wait for that handler's
+        # observable state, rather than racing its scheduled continuation.
+        return (repo.attempts and worker is not None
+                and worker.report_archive_error_count == 1
+                and worker.report_revision_retry_at is not None)
 
     await coordinator.start(definition=definition, plan=physical)
     try:

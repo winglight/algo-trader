@@ -7,7 +7,7 @@ import pytest
 
 from ati_shared_sdk.common.orders import OrderSide
 from ati_shared_sdk.common.strategy_orders_api import OrdersClientResponseError
-from src.risk.engine import PositionRiskContext
+from ati_shared_sdk.common.risk.engine import PositionRiskContext
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService, _ProtectiveStopState
 

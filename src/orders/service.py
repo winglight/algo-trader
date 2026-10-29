@@ -3767,6 +3767,9 @@ class OrderExecutionService:
             sim_run_id=order.sim_run_id,
             exec_plan_id=order.exec_plan_id,
             position_effect=order.position_effect,
+            reduce_only=self._is_reduce_only_submission(OrderSubmission(
+                symbol=order.symbol, side=side, quantity=float(order.quantity or 0.0),
+                order_type=order_type, position_effect=order.position_effect, raw_payload=order.raw_payload)),
             package_id=order.package_id,
             package_version_id=order.package_version_id,
             deployment_id=order.deployment_id,
@@ -4694,6 +4697,20 @@ class OrderExecutionService:
         command_id_value = _truncate_varchar(command_id)
         client_order_id_value = _truncate_varchar(submission.client_order_id)
         account_value = _truncate_varchar(submission.account)
+        profile_id = str((self._broker_manifest_cache or {}).get('profile_id') or '').strip()
+        if profile_id:
+            # Pin before preview/frozen ownership, not after the first fill.
+            # The Runner rechecks this same execution target under its lock.
+            binding = await self._repository.fetch_one(
+                'SELECT a.broker_account_ref FROM broker_adapter_profiles p '
+                'JOIN broker_accounts a ON a.id = p.current_broker_account_id '
+                'WHERE p.profile_id = ? AND p.deleted_at IS NULL AND a.deleted_at IS NULL',
+                (profile_id,))
+            native_account = self._normalise_identifier((binding or {}).get('broker_account_ref'))
+            if not native_account or (account_value and account_value != native_account):
+                raise OrderExecutionError('broker_execution_account_unconfirmed')
+            account_value = native_account
+            submission.account = native_account
         parent_order_id_value = _truncate_varchar(submission.parent_order_id)
         invoker_value = _truncate_varchar(submission.invoker)
         invoker_type_value = _truncate_varchar(submission.invoker_type)
@@ -7327,6 +7344,9 @@ class OrderExecutionService:
         metadata = raw.get("metadata")
         metadata = metadata if isinstance(metadata, Mapping) else {}
         opened_at = self._parse_datetime_hint(metadata.get("expected_position_opened_at"))
+        account = self._normalize_account(order.account)
+        records = [r for r in records if r.adapter_id == order.adapter_id
+                   and (not account or self._normalize_account(r.account) == account)]
         if opened_at is None or not self._order_is_exit_submission(order):
             return list(records)
         # The shared attribution replay still handles fills/partials/owners.

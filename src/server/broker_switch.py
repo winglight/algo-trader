@@ -157,6 +157,7 @@ class HttpBrokerSwitchControl:
             from ati_shared_sdk.common.change_signals import ChangeSignals
             signals = ChangeSignals(redis_manager)
         self.signals = signals
+        self.redis_manager = redis_manager
 
     async def _get(self, url: str, **kwargs: Any) -> Any:
         async with httpx.AsyncClient(timeout=self.timeout) as client:

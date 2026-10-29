@@ -29,6 +29,35 @@ async def test_native_futures_close_uses_exact_position_and_open_orders():
 
 
 @pytest.mark.asyncio
+async def test_native_protection_and_tightening_do_not_release_opening_fence():
+    active, request, _ = setup()
+    stop = replace(request, order_type='STP', stop_price=30000)
+    await verify_future_reduction(active, stop)
+    active.request_open_orders.return_value = [TradeUpdate(adapter_id='ibkr_paper', adapter_order_id='77',
+        remaining=2, filled=0, message={'order': {'account':'DU123','action':'BUY','orderType':'STP',
+        'totalQuantity':2,'auxPrice':30000},'contract': {'conId':815824267,'secType':'FUT'}})]
+    await verify_future_reduction(active, replace(stop, adapter_order_id='77', stop_price=29950))
+    for invalid in [replace(stop,adapter_order_id='77',stop_price=30050),
+                    replace(stop,adapter_order_id='78'), replace(stop,adapter_order_id='77',quantity=1)]:
+        with pytest.raises(OptionDomainError):
+            await verify_future_reduction(active, invalid)
+    # The native protective stop consumes capacity until confirmed cancelled.
+    with pytest.raises(OptionDomainError):
+        await verify_future_reduction(active, request)
+
+
+@pytest.mark.asyncio
+async def test_fenced_cancellation_requires_exact_native_account_and_future():
+    from src.broker_runner.future_reduction import FutureReductionCancellation, verify_future_cancellation
+    active, _, _ = setup()
+    active.request_open_orders.return_value = [TradeUpdate(adapter_id='ibkr_paper',adapter_order_id='77',
+        message={'order':{'account':'DU123'},'contract':{'secType':'FUT'}})]
+    await verify_future_cancellation(active, FutureReductionCancellation('77','DU123'))
+    for req in [FutureReductionCancellation('78','DU123'),FutureReductionCancellation('77','OTHER')]:
+        with pytest.raises(OptionDomainError):await verify_future_cancellation(active, req)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('changes', [dict(position_effect='OPEN'), dict(position_effect='REVERSE'),
     dict(order_type='LMT'), dict(contract_id=None), dict(account=None), dict(adapter_order_id='12'),
     dict(quantity=3), dict(quantity=0), dict(quantity=1.5), dict(quantity=float('nan')), dict(side='SELL')])

@@ -1231,6 +1231,17 @@ class EventCollector:
                     return None
 
             def do_GET(self) -> None:  # noqa: N802
+                if self.path == "/watchdog/actions/ib-gateway/account-mode":
+                    expected = str(os.getenv("BROKER_RUNNER_ADMIN_TOKEN") or "")
+                    supplied = str(self.headers.get("X-Broker-Admin-Token") or "")
+                    if not expected or not hmac.compare_digest(expected, supplied):
+                        self._send_json(401, {"detail": "IB account mode authentication required"})
+                        return
+                    config = collector._ib_gateway_watchdog
+                    path = str(os.getenv("SERVICE_WATCHDOG_IB_MODE_COMPOSE_PATH") or "")
+                    available = bool(config and config.enabled and path and Path(path).is_file())
+                    self._send_json(200, {"available": available})
+                    return
                 if self.path == "/watchdog/containers":
                     self._send_json(200, _container_inventory())
                     return
@@ -1274,6 +1285,27 @@ class EventCollector:
                         result = collector._release_maintenance(payload)
                     status_code = 200 if result.get("succeeded") else 409 if result.get("blocked") else 400
                     self._send_json(status_code, result)
+                    return
+                if self.path == "/watchdog/actions/ib-gateway/account-mode":
+                    expected = str(os.getenv("BROKER_RUNNER_ADMIN_TOKEN") or "")
+                    supplied = str(self.headers.get("X-Broker-Admin-Token") or "")
+                    if not expected or not hmac.compare_digest(expected, supplied):
+                        self._send_json(401, {"detail": "IB account mode authentication required"})
+                        return
+                    payload = self._read_json_body()
+                    config = collector._ib_gateway_watchdog
+                    if config is None or not config.enabled:
+                        self._send_json(503, {"detail": "IB Gateway control unavailable"})
+                        return
+                    try:
+                        from tools.ib_account_mode import apply_gateway_mode
+                        if not isinstance(payload, Mapping) or set(payload) != {"mode", "operation_id"}:
+                            raise ValueError("Only mode and operation_id are accepted")
+                        result = asyncio.run(apply_gateway_mode(config, payload["mode"], payload["operation_id"]))
+                        self._send_json(200, result)
+                    except Exception:
+                        # Docker errors can include configuration. Never expose them.
+                        self._send_json(409, {"detail": {"code": "ib_gateway_mode_failed", "message": "Gateway mode change failed; verify operation recovery status"}})
                     return
                 if self.path in {
                     "/watchdog/actions/ib-gateway/start",
