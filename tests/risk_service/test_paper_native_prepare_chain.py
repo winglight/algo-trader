@@ -39,6 +39,7 @@ from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.market import OptionMarketEvidence
 from ati_shared_sdk.common.options.market_reads import market_scope
 from ati_shared_sdk.common.options.models import ExecutionTarget, OptionExecutionSpec
+from ati_shared_sdk.common.options.semantics import structure_family
 from ati_shared_sdk.common.options.orders_control import WriterLease
 from ati_shared_sdk.common.options.protection import (
     ProtectionOrdersEvidence,
@@ -115,16 +116,35 @@ def strangle(now, scenario="fresh"):
             exchange="SMART",
             metadata_hash=digest(leg["contract"]),
         )
+    if scenario in {'long_call', 'vertical', 'butterfly'}:
+        from copy import deepcopy
+        pattern = {'long_call': [(1, '600')], 'vertical': [(1, '600'), (-1, '601')],
+                   'butterfly': [(1, '600'), (-2, '601'), (1, '602')]}[scenario]
+        prototype_leg, prototype_binding = data['legs'][0], data['bindings'][0]
+        data['legs'], data['bindings'] = [], []
+        for i, (ratio, strike) in enumerate(pattern):
+            leg, binding = deepcopy(prototype_leg), deepcopy(prototype_binding)
+            leg.update(leg_id='leg-' + str(i), ratio=ratio)
+            leg['contract'].update(right='C', strike=strike)
+            leg['contract']['contract_id'] = 'opt_' + content_hash('CanonicalContract', leg['contract'])
+            binding.update(leg_id=leg['leg_id'], contract_id=leg['contract']['contract_id'],
+                provider_contract_id=str(990001+i), local_symbol='SPY SYNTHETIC '+str(i),
+                metadata_hash=digest(leg['contract']))
+            data['legs'].append(leg)
+            data['bindings'].append(binding)
     data["order_policy"].update(
         entry_signed_limit="2.5", max_adverse_slippage="0", max_attempts=3
     )
     data["risk_policy"].update(
         max_loss_cash="500",
         max_bp_claim="90000",
-        max_contracts=2,
+        max_contracts=sum(abs(leg['ratio']) for leg in data['legs']),
         assignment_cash_bound="0",
     )
     data["exit_policy"].update(initial_stop_value="1", take_profit_value="3.2")
+    if scenario in {'vertical', 'butterfly'}:
+        data['order_policy']['entry_signed_limit'] = '0.5'
+        data['exit_policy'].update(initial_stop_value='0.2', take_profit_value='0.8')
     return OptionExecutionSpec.model_validate(data)
 
 
@@ -134,13 +154,13 @@ class NativeMarket(Market):
         self.spec = spec
         self.native = []
         self.shape = N(
-            structure="LONG_STRANGLE",
+            structure=structure_family([leg.model_dump(mode='json') for leg in spec.legs]),
             route="NATIVE",
             capability=N(status="IMPLEMENTED"),
             net_tick="0.01",
-            max_legs=2,
-            max_ratio=1,
-            native_combo=True,
+            max_legs=len(spec.legs),
+            max_ratio=max(abs(leg.ratio) for leg in spec.legs),
+            native_combo=len(spec.legs)>1,
         )
 
     async def snapshot(self, query):
@@ -148,7 +168,8 @@ class NativeMarket(Market):
         body = source.model_dump(mode="json", exclude={"snapshot_hash"})
         for q in body["quotes"]:
             q.update(bid="1.1", ask="1.2", delta="0.1")
-        body["execution_shape"]["structure"] = "LONG_STRANGLE"
+        body['execution_shape'].update(structure=self.shape.structure, max_legs=self.shape.max_legs,
+            max_ratio=self.shape.max_ratio, native_combo=self.shape.native_combo)
         return OptionMarketEvidence.model_validate(
             dict(**body, snapshot_hash=digest(body))
         )
@@ -156,11 +177,14 @@ class NativeMarket(Market):
     async def capabilities(self, target):
         assert target == self.target
         return N(
+            adapter_id='ibkr_paper',
+            adapter_version='synthetic',
             scope=market_scope(target),
             observed_at=utc_string(self.now),
             expires_at=utc_string(self.now + timedelta(minutes=1)),
             revision="fixture",
-            shapes=[self.shape],
+            shapes=[self.shape, *(N(structure=family, route='NATIVE', capability=N(status='IMPLEMENTED'),
+                net_tick='0.01', max_legs=1, max_ratio=1, native_combo=False) for family in ('LONG_CALL','LONG_PUT'))],
             feeds=["OPRA"],
             quotes=N(status="IMPLEMENTED"),
         )
@@ -250,7 +274,7 @@ class NativeRunner:
         )
         return OrderPreview(
             "BROKER_WHAT_IF",
-            None,
+            '100' if self.scenario in {'vertical', 'butterfly'} else None,
             native.estimate_cash,
             "USD",
             (),
@@ -419,10 +443,10 @@ async def test_native_paper_strangle_reaches_preparation_without_second_amount_p
     command = intake.await_args.args[0]
     details = await h.protection.get(command.order_group.protection_session_id, TARGET)
     policy = details.entry_authorization.risk_evidence.policy
-    assert policy.method == "PAPER_MODEL_ESTIMATE" and policy.certification is None
-    assert policy.required_cash_bound == policy.incremental_risk_cash_bound == "259"
-    assert policy.opening_fee_cash == "1.5" and policy.closing_fee_cash == "4.5"
-    assert policy.paper_model.opening_preview["required_buying_power_cash"] is None
+    assert policy.method == "BROKER_WHAT_IF" and policy.certification is None
+    assert policy.required_cash_bound == policy.incremental_risk_cash_bound == "252.6"
+    assert policy.opening_fee_cash == policy.closing_fee_cash == "1.3"
+    assert policy.paper_model is None
     if claim_delay:
         h.moment[0] += timedelta(seconds=claim_delay)
         assert (await h.activation.readiness(TARGET)).reason_codes == [
@@ -446,6 +470,12 @@ async def test_native_paper_strangle_reaches_preparation_without_second_amount_p
         )
 
     h.orders.protection_snapshot = AsyncMock(side_effect=current_orders)
+    if claim_delay:
+        with pytest.raises(OptionDomainError, match='EXPOSURE_ESTIMATE_EXPIRED'):
+            await h.guardian.entry_authority(command, expected_version=1)
+        assert next(iter(h.db.claims.values()))['status'] == 'HELD'
+        assert len(h.runner.previews) == 2
+        return
     reservation = await h.guardian.entry_authority(command, expected_version=1)
     assert reservation["status"] == "COMMITTED"
     assert (
@@ -478,17 +508,48 @@ async def test_native_paper_strangle_reaches_preparation_without_second_amount_p
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('scenario', ['long_call', 'vertical', 'butterfly', 'sentinel', 'expiry_today'])
+async def test_native_rth_routes_reach_guarded_orders_intake_with_actual_fee_estimates(scenario):
+    h = await harness(scenario)
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return h.moment[0] if tz else h.moment[0].replace(tzinfo=None)
+    with patch('src.risk_service.options_entry_service.datetime', Clock):
+        receipt, local, intake = await start_and_advance(h.service, h.spec, h.moment[0])
+    assert receipt['state'] == 'PREPARED', receipt
+    assert local['state'] == 'OPEN_ACCEPTED' and not local['entry_counted']
+    command = intake.await_args.args[0]
+    details = await h.protection.get(command.order_group.protection_session_id, TARGET)
+    policy = details.entry_authorization.risk_evidence.policy
+    assert policy.method == 'BROKER_WHAT_IF' and policy.paper_model is None
+    assert policy.opening_fee_cash == policy.closing_fee_cash == '1.3'
+    assert policy.certification is None
+    async def current_orders(query):
+        body = dict(query=query.model_dump(mode='json'),
+            ownership=h.account.snapshot.return_value.ownership.model_dump(mode='json'),
+            financial_sequence=1, raw_sequence=1, groups=[], lots=[])
+        return ProtectionOrdersEvidence.model_validate({**body, 'checkpoint': digest(body)})
+    h.orders.protection_snapshot = AsyncMock(side_effect=current_orders)
+    reservation = await h.guardian.entry_authority(command, expected_version=1)
+    assert reservation['status'] == 'COMMITTED'
+    approval = await h.guardian.entry_authority(command)
+    approval.check(command, h.moment[0])
+    assert len(command.order_group.legs) == len(h.spec.legs)
+    assert len(h.runner.previews) == 2
+    h.runner.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "scenario,expected",
     [
-        ("fees_none", "PAPER_MODEL_NATIVE_FEE_MAX_UNAVAILABLE"),
-        ("currency", "PAPER_MODEL_NATIVE_FEE_MAX_UNAVAILABLE"),
-        ("sentinel", "PAPER_MODEL_NATIVE_FEE_MAX_UNAVAILABLE"),
-        ("mismatch", "PAPER_MODEL_ORDER_MISMATCH"),
-        ("expired_native_request", "PAPER_MODEL_ORDER_MISMATCH"),
-        ("expiry_today", "PAPER_MODEL_STRUCTURE_UNSUPPORTED"),
+        ("fees_none", "FEE_ESTIMATE_UNAVAILABLE"),
+        ("currency", "NATIVE_ENTRY_COST_INVALID"),
+        ("mismatch", "NATIVE_ENTRY_COST_INVALID"),
+        ("expired_native_request", "NATIVE_ENTRY_COST_INVALID"),
         ("live", "PAPER_MODEL_SCOPE_UNSUPPORTED"),
-        ("short_leg", "PAPER_MODEL_STRUCTURE_UNSUPPORTED"),
+        ("short_leg", "NATIVE_MARGIN_UNAVAILABLE"),
         ("limits", "ACCOUNT_RISK_EXCEEDED"),
     ],
 )
@@ -511,7 +572,7 @@ async def test_native_paper_chain_remains_fail_closed(scenario, expected):
         "100" if scenario == "limits" else "500"
     )
     assert next(iter(h.db.limits.values()))["bp_limit_cash"] == D("90000")
-    if scenario in {"expiry_today", "live", "short_leg"}:
+    if scenario == 'live':
         assert not h.runner.previews
 
 
@@ -762,7 +823,7 @@ async def test_mock_filled_paid_longs_keep_close_authority_and_attempt_limits(
             )
             assert (
                 retained.entry_authorization.risk_evidence.policy.closing_fee_cash
-                == "4.5"
+                == "1.3"
             )
             assert (
                 retained.entry_authorization.risk_evidence.policy.certification is None

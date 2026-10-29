@@ -28,7 +28,10 @@ async def test_quote_refresh_with_missing_quotes_returns_unavailable_t01():
     from ati_shared_sdk.common.options.models import CreateProposal
     from src.options_service.proposals import LocalProposalService
 
+    from src.options_service.plan_binding import plan_spec
+    runtime=saved().spec
     draft=saved().model_dump(mode='json')
+    draft['spec']=plan_spec(runtime).model_dump(mode='json')
     now=datetime(2026,10,5,14,tzinfo=timezone.utc)
     session=N(execute=AsyncMock())
     @asynccontextmanager
@@ -44,10 +47,13 @@ async def test_quote_refresh_with_missing_quotes_returns_unavailable_t01():
         check_plan_source=AsyncMock(return_value={'origin':{'selection':{}}}))
     proposer=LocalProposalService(service,market=market,feed='test-native')
     request=CreateProposal(expected_version=1,groups=1,template_pins=[],target_at=None)
-    with patch('src.options_service.proposals.row',AsyncMock(return_value={
+    binding=AsyncMock(return_value=runtime)
+    with patch('src.options_service.plan_binding.bind_execution_plan',binding), patch('src.options_service.proposals.row',AsyncMock(return_value={
             'payload':__import__('json').dumps(draft),'payload_hash':digest(draft)})):
         result=await proposer.generate(draft['spec']['basket_id'],request,'owner','refresh')
     t01=next(item for item in result['variants'] if item['variant_id']=='T01')
     assert not t01['available'] and t01['spec'] is None
     assert t01['price_layers']==[] and 'QUOTE_NOT_EXECUTABLE' in t01['reason_codes']
     repo.receipt.assert_awaited_once()
+    binding.assert_awaited_once_with(service,draft['spec'])
+    market.snapshot.assert_awaited_once()

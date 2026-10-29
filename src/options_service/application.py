@@ -19,7 +19,7 @@ from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Hash, 
 from ati_shared_sdk.common.options.canonical import canonical_bytes, strict_json_loads
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.http_errors import option_error_response
-from ati_shared_sdk.common.options.models import Consent, CreateProposal, ExecutionTarget, OptionExecutionSpec, StartBasket
+from ati_shared_sdk.common.options.models import Consent, CreateProposal, ExecutionTarget, OptionExecutionSpec, OptionPlanSpec, StartBasket
 
 from .controls import CarryRound, CloseRound, EmergencyRound, RepriceRound, TightenRound
 from .grants import StopEntries
@@ -65,7 +65,7 @@ class ArchiveBasket(EvidenceModel):
 
 class ReviewPlan(ModelPlanInput):
     expected_version: int = Field(ge=1)
-    spec: OptionExecutionSpec
+    spec: OptionExecutionSpec | OptionPlanSpec
 
 
 class PreparePlan(ReviewPlan):
@@ -612,12 +612,17 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
         current=await service.check_plan_source(command.spec,user.username,model_policy=command.model_policy)
         require(current['resource_version']==command.expected_version and current.get('draft') is not None
             and current['draft']['spec']==command.spec.model_dump(mode='json'),'PLAN_DRAFT_CHANGED','Save the exact draft before native preview.')
-        await service.guard.guard(command.spec.execution_target)
+        from .plan_binding import bind_execution_plan
+        runtime_spec = await bind_execution_plan(service, command.spec)
+        runtime_policy = command.model_policy
+        if runtime_policy is not None:
+            from ati_shared_sdk.common.options.contract import content_hash
+            runtime_policy = runtime_policy.model_copy(update={'spec_hash':content_hash('OptionExecutionSpec',runtime_spec.model_dump(mode='json'))})
         identity=digest([user.username,basket_id,key])
-        result=await service.risk.broker_preview(OptionEntryRequest(context=command.spec.execution_target,spec=command.spec,
+        result=await service.risk.broker_preview(OptionEntryRequest(context=runtime_spec.execution_target,spec=runtime_spec,
             command_id='preview_'+identity,round_id='preview_round_'+identity,order_group_id='preview_group_'+identity,
-            intent_id='preview_intent_'+identity,assessment_phase='PLAN_REVIEW',model_policy=command.model_policy))
-        await service.guard.guard(command.spec.execution_target)
+            intent_id='preview_intent_'+identity,assessment_phase='PLAN_REVIEW',model_policy=runtime_policy))
+        await service.guard.guard(runtime_spec.execution_target)
         return result
 
     @app.get("/options-api/v1/baskets/{basket_id}/workspace")

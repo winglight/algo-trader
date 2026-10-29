@@ -89,7 +89,11 @@ def test_execution_instructions_keep_preparation_independent_and_use_current_sav
     assert 'The standalone account-reconciliation tools and routes have been removed; never require that step.' in manual
     assert 'refresh=true collects Account evidence without activation or execution authority. It is not a prerequisite.' in manual
     assert 'The save_plan path does not require review_plan, prepare_plan or confirm_plan.' in manual
-    assert 'same-account connection generation automatically' in manual
+    assert 'OptionPlanSpec is account-independent' in manual
+    assert 'no execution_target, generation or broker contract bindings' in manual
+    assert 'separate OptionExecutionSpec retained by that round' in manual
+    assert 'A Runner reconnect never invalidates the plan' in manual
+    assert 'no old plan/account generation equality is an entry prerequisite' in manual
     assert 'extended-hours underlying observations plus native' in manual
     assert 'After open, revalidate against actual current option quotes' in manual
     assert 'ati-shared-sdk/docs/options/mcp-operating-contract.md' in manual

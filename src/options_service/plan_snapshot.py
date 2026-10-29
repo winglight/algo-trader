@@ -12,6 +12,13 @@ from ati_shared_sdk.common.options.models import OptionExecutionSpec
 from .algorithm_selection import AlgorithmChoice
 
 
+def _reference_hash(spec):
+    if spec.get('protocol')=='option-execution/1.0':
+        return content_hash('OptionExecutionSpec',spec)
+    from .plan_binding import plan_hash
+    return plan_hash(spec)
+
+
 class LegReference(EvidenceModel):
     leg_id: Identifier
     selected_source: Literal["A", "B", "MANUAL"] | None
@@ -61,16 +68,35 @@ class PlanReferenceSnapshot(EvidenceModel):
 
     def check(self, plan):
         spec = plan["spec"]
+        legacy=spec.get('protocol')=='option-execution/1.0'
+        from .plan_binding import plan_spec
+        expected_hash=_reference_hash(spec)
         require(self.plan_id == plan["plan_id"] and self.basket_id == plan["basket_id"]
                 and self.plan_version == plan["version"]
-                and self.spec_hash == content_hash("OptionExecutionSpec", spec)
+                and self.spec_hash == expected_hash
                 and [leg.leg_id for leg in self.legs] == [leg["leg_id"] for leg in spec["legs"]],
                 "PLAN_REFERENCE_CHANGED", "Display references must belong to the exact frozen plan.")
         from .model_plan import check_policy
         require((self.preparation_review_hash is not None)==(self.confirmation_basis=='CONDITIONAL_PLAN_PREPARATION'),
             'PLAN_REFERENCE_CHANGED','Conditional preparation metadata is incomplete.')
-        check_policy(OptionExecutionSpec.model_validate(spec),self.model_policy)
+        check_policy(OptionExecutionSpec.model_validate(spec) if legacy else plan_spec(spec),self.model_policy)
         return self
+
+
+def project_references(raw_snapshot, original_plan, projected_plan):
+    """Validate legacy evidence before projecting its economic plan identity.
+
+    The old execution hash is checked against the original stored payload;
+    never relabel unverified account-bound evidence with a new plan hash.
+    """
+    snapshot=PlanReferenceSnapshot.model_validate(raw_snapshot).check(original_plan)
+    from .plan_binding import plan_hash
+    neutral_hash=plan_hash(projected_plan['spec'])
+    result=snapshot.model_dump(mode='json')
+    result['spec_hash']=neutral_hash
+    if result.get('model_policy') is not None:
+        result['model_policy']={**result['model_policy'],'spec_hash':neutral_hash}
+    return PlanReferenceSnapshot.model_validate(result).check(projected_plan).model_dump(mode='json')
 
 
 def freeze_references(plan, reviewed_spec, draft, model_policy=None, *, preparation_review_hash=None, saved_configuration=False):
@@ -98,9 +124,12 @@ def freeze_references(plan, reviewed_spec, draft, model_policy=None, *, preparat
     frozen=None
     if model_policy is not None:
         policy=OptionModelEntryPolicy.model_validate(model_policy)
-        policy.check_spec(OptionExecutionSpec.model_validate(reviewed_spec))
-        frozen=OptionModelEntryPolicy.model_validate({**policy.model_dump(mode="json"),"spec_hash":content_hash("OptionExecutionSpec",plan["spec"])})
+        from .model_plan import check_policy
+        from .plan_binding import plan_spec
+        reviewed=OptionExecutionSpec.model_validate(reviewed_spec) if reviewed_spec.get('protocol')=='option-execution/1.0' else plan_spec(reviewed_spec)
+        check_policy(reviewed,policy)
+        frozen=OptionModelEntryPolicy.model_validate({**policy.model_dump(mode="json"),"spec_hash":_reference_hash(plan['spec'])})
     return PlanReferenceSnapshot(saved_preferences={key:draft[key] for key in ('price_inputs','price_layers','adverse_buffer','total_fee_bound_cash','workspace_estimate_id','workspace_estimate_hash','price_algorithm_adoption','pricing_algorithm_selection') if key in draft} if saved_configuration and matched else None,algorithm_selection=draft.get('algorithm_selection') if matched else None,model_policy=frozen,preparation_review_hash=preparation_review_hash,
         confirmation_basis='SAVED_CONFIGURATION' if saved_configuration else 'CONDITIONAL_PLAN_PREPARATION' if preparation_review_hash else None,
         plan_id=plan["plan_id"], basket_id=plan["basket_id"], plan_version=plan["version"],
-        spec_hash=content_hash("OptionExecutionSpec", plan["spec"]), legs=legs).check(plan).model_dump(mode="json")
+        spec_hash=_reference_hash(plan['spec']), legs=legs).check(plan).model_dump(mode="json")

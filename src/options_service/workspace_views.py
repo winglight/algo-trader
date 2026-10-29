@@ -5,7 +5,6 @@ from ati_shared_sdk.common.options.canonical import utc_datetime, utc_string
 from .retained_preparation import round_preparation_session
 from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
 from ati_shared_sdk.common.options.errors import require, OptionDomainError
-from ati_shared_sdk.common.options.models import OptionExecutionSpec
 from ati_shared_sdk.common.options.position_value import position_value
 from .execution_views import round_orders_evidence
 
@@ -15,33 +14,23 @@ async def load_workspace(service, basket_id, subject, plan_id, spec=None):
         basket = await service.repository.read(basket_id, subject)
         require(basket["plan"] is not None and basket["plan"]["plan_id"] == plan_id,
                 "CHART_PLAN_CHANGED", "Refresh the confirmed workspace plan.")
-        spec = OptionExecutionSpec.model_validate(basket["plan"]["spec"])
+        from .plan_binding import plan_spec
+        spec = plan_spec(basket["plan"]["spec"])
     current = await service.repository.workspace_round(basket_id, subject, plan_id)
     source = dict(spec=spec, current=current, evidence=None, protection=None)
     if current is None:
         return source
     entry = OptionEntryRequest.model_validate(current["entry_request"])
     observed_spec = entry.spec
-    same_plan = observed_spec == spec
-    same_account = all(getattr(observed_spec.execution_target, key) == getattr(spec.execution_target, key)
-        for key in ("broker", "environment", "account_id", "profile_id"))
-    active_revision = not same_plan and current['state'] not in {'CLOSED','CANCELED','BLOCKED'} and observed_spec.execution_target==spec.execution_target and observed_spec.legs==spec.legs
-    historical = not same_plan and current["state"] == "CLOSED" and same_account
+    from .plan_binding import plan_hash
+    same_plan = observed_spec == spec or (hasattr(spec,'model_dump') and plan_hash(observed_spec)==plan_hash(spec))
+    # The visible saved settings may be a later revision, but actual exposure
+    # always comes from its retained round, including that round's account.
+    active_revision = not same_plan and current['state'] not in {'CLOSED','CANCELED','BLOCKED'} and observed_spec.legs==spec.legs
+    historical = not same_plan and current["state"] == "CLOSED" and observed_spec.legs==spec.legs
     completed = current["state"] == "CLOSED"
     require(same_plan or historical or active_revision,
             "WORKSPACE_ROUND_PLAN_CHANGED", "The latest round belongs to another plan; inspect that round before continuing.")
-    if historical and observed_spec.execution_target != spec.execution_target:
-        # The closed round's native terminal receipt survives reconnection.
-        # A new plan must not pretend the old connection is still current.
-        from ati_shared_sdk.common.options.protection import ProtectionDetails
-        closed = ProtectionDetails.model_validate(current.get("protection"))
-        require(closed.spec == observed_spec and closed.session.round_id == current["round_id"]
-                and closed.session.status == "CLOSED" and closed.terminal_receipt is not None
-                and not any(leg.signed_contracts for leg in closed.session.actual_legs),
-                "WORKSPACE_ROUND_PLAN_CHANGED", "The prior connection's round needs a retained flat terminal receipt.")
-        return dict(spec=spec, current=None, evidence=None, protection=None,
-            previous_round=dict(round_id=current["round_id"], round_no=current["round_no"],
-                plan_version=observed_spec.plan_version, checked_at=closed.terminal_receipt.checked_at))
     source["spec"] = observed_spec
     if current.get("preparation"):
         current, entry, evidence = await round_orders_evidence(service, current["round_id"], subject)

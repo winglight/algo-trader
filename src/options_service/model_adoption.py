@@ -1,5 +1,4 @@
 """Adopt fixed model terms only after independent, read-only Risk review."""
-from copy import deepcopy
 from datetime import datetime, timezone
 
 from ati_shared_sdk.common.options.canonical import digest, utc_datetime
@@ -7,7 +6,7 @@ from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
 from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.model_entry import OptionModelEntryPolicy, MODEL_ENTRY_VERSION
-from ati_shared_sdk.common.options.models import OptionExecutionSpec
+from ati_shared_sdk.common.options.models import OptionPlanSpec
 from .template_installation import installed_definition
 
 
@@ -36,7 +35,8 @@ async def candidate(service,basket_id,proposal_id,request,subject,command_id):
     term_key={'T03':'threshold','T05':'profit_cap','T06':'stress_cap'}[kind]
     terms=inputs.get(term_key)
     require(terms is not None,'MODEL_INPUT_MISSING','Proposal has no explicit fixed model terms.')
-    spec=deepcopy(current['draft']['spec'])
+    from .plan_binding import plan_spec, plan_hash, bind_execution_plan
+    spec=plan_spec(current['draft']['spec']).model_dump(mode='json')
     if kind=='T06':
         spec['plan_profile']='T06'
         require(spec['exit_policy'].get('rule') is None or spec['exit_policy']['rule']['mode']=='net',
@@ -58,19 +58,23 @@ async def candidate(service,basket_id,proposal_id,request,subject,command_id):
     spec['algorithm_versions']['entry']=MODEL_ENTRY_VERSION
     spec['order_policy']['max_adverse_slippage']='0'
     spec['groups']=proposal['groups']
-    spec=OptionExecutionSpec.model_validate(spec)
-    policy=OptionModelEntryPolicy(spec_hash=content_hash('OptionExecutionSpec',spec.model_dump(mode='json')),
+    spec=OptionPlanSpec.model_validate(spec)
+    policy=OptionModelEntryPolicy(spec_hash=plan_hash(spec),
         template_pin=pin,kind=kind,target_at=target,adverse_buffer=current['draft']['adverse_buffer'],
         **{term_key:terms})
-    await service.check_plan_source(spec,subject,model_policy=policy)
-    await service.guard.guard(spec.execution_target)
+    policy.check_spec(spec)
+    runtime=await bind_execution_plan(service,spec)
+    runtime_policy=OptionModelEntryPolicy.model_validate({**policy.model_dump(mode='json'),
+        'spec_hash':content_hash('OptionExecutionSpec',runtime.model_dump(mode='json'))})
+    await service.check_plan_source(runtime,subject,model_policy=runtime_policy)
+    await service.guard.guard(runtime.execution_target)
     identity=service.repository.operation_id(basket_id,subject,command_id)
-    entry=OptionEntryRequest(context=spec.execution_target,spec=spec,model_policy=policy,assessment_phase='PLAN_REVIEW',
+    entry=OptionEntryRequest(context=runtime.execution_target,spec=runtime,model_policy=runtime_policy,assessment_phase='PLAN_REVIEW',
         command_id='adopt_'+identity,round_id='adopt_round_'+identity,order_group_id='adopt_group_'+identity,intent_id='adopt_intent_'+identity)
     decision=await service.risk.evaluate(entry)
     require(decision.request_hash==digest(entry.model_dump(mode='json')),'ENTRY_RESPONSE_INVALID','Risk reviewed another model plan.')
     require(decision.allowed and decision.evidence is not None,decision.reasons[0] if decision.reasons else 'MODEL_ADOPTION_BLOCKED',
         'Independent Risk review does not approve these fixed model terms.')
-    await service.guard.guard(spec.execution_target)
+    await service.guard.guard(runtime.execution_target)
     return dict(spec=spec.model_dump(mode='json'),model_policy=policy.model_dump(mode='json'),
         model_adoption_review=decision.model_dump(mode='json'))

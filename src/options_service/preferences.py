@@ -7,7 +7,7 @@ from ati_shared_sdk.common.options.account_evidence import EvidenceModel
 from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value, digest, utc_datetime, utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import (
-    OptionEntryPolicy, OptionExitPolicy, OptionOrderPolicy, OptionRiskPolicy, OptionExecutionSpec, OptionValuationScenario,
+    OptionEntryPolicy, OptionExitPolicy, OptionOrderPolicy, OptionRiskPolicy, OptionExecutionSpec, OptionPlanSpec, OptionValuationScenario,
 )
 from ati_shared_sdk.common.options.semantics import execution_status_available
 from .proposals import LegPriceInput, SaveDraft
@@ -84,7 +84,13 @@ async def save_preferences(service, basket_id, request, subject, command_id, *, 
         if retained_model is not None:
             from ati_shared_sdk.common.options.model_entry import OptionModelEntryPolicy
             retained_model=OptionModelEntryPolicy.model_validate(retained_model)
-            retained_model.check_spec(OptionExecutionSpec.model_validate(previous_spec))
+            from .plan_binding import plan_spec, plan_hash
+            if previous_spec.get('protocol') == 'option-execution/1.0':
+                retained_model.check_spec(OptionExecutionSpec.model_validate(previous_spec))
+                retained_model = OptionModelEntryPolicy.model_validate({**retained_model.model_dump(mode='json'),
+                    'spec_hash': plan_hash(previous_spec)})
+            else:
+                retained_model.check_spec(plan_spec(previous_spec))
             old_entry=previous_spec['entry_policy']
             scenario=request.valuation_scenario.model_dump(mode='json') if request.valuation_scenario else None
             old_scenario=previous_spec.get('valuation_scenario')
@@ -100,19 +106,13 @@ async def save_preferences(service, basket_id, request, subject, command_id, *, 
                 '模型估值、缓冲或触发条件已改变，请重新计算并采用模型方案；原模型条款未被替换。')
     origin = current["origin"]
     require(origin is not None, "PLAN_SOURCE_REQUIRED", "An accepted source selection is required.")
-    from .analysis_context import current_analysis_target, execution_bindings
     from ati_shared_sdk.common.options.models import EconomicLeg
-    target = await current_analysis_target(service)
-    context = target.model_dump(mode='json')
-    refresh_context = check_draft_reconnection(current,target) if context != current['execution_target'] else None
     legs = [EconomicLeg.model_validate(value) for value in origin['selection']['legs']]
-    qualified, _ = await execution_bindings(service,legs,target)
-    bindings = [value.model_dump(mode='json') for value in qualified]
     async with service.repository.sessions() as session:
         now = await service.repository.now(session)
-    spec_payload = dict(protocol="option-execution/1.0", basket_id=basket_id,
+    spec_payload = dict(protocol="option-plan/1.0", basket_id=basket_id,
         selection_hash=origin["selection"]["content_hash"], plan_version=(current["plan"]["version"] if current["plan"] else 0)+1,
-        execution_target=context, legs=origin["selection"]["legs"], bindings=bindings, groups=request.groups,
+        legs=origin["selection"]["legs"], groups=request.groups,
         entry_policy=request.entry_policy, order_policy=request.order_policy, risk_policy=request.risk_policy,
         exit_policy=request.exit_policy,
         template_pins=deepcopy(previous_spec.get('template_pins',[])) if request.exit_profile is None else [],
@@ -143,19 +143,19 @@ async def save_preferences(service, basket_id, request, subject, command_id, *, 
                 from ati_shared_sdk.common.options.contract import content_hash
                 from ati_shared_sdk.common.options.model_entry import OptionModelEntryPolicy
                 model_policy=OptionModelEntryPolicy.model_validate({**retained_model.model_dump(mode='json'),
-                    'spec_hash':content_hash('OptionExecutionSpec',candidate.model_dump(mode='json'))})
+                    'spec_hash':content_hash('OptionPlanSpec',candidate.model_dump(mode='json'))})
             return SaveDraft(price_algorithm_adoption=request.price_algorithm_adoption,workspace_estimate_id=request.workspace_estimate_id,workspace_estimate_hash=request.workspace_estimate_hash,
                 expected_version=request.expected_version,spec=candidate,model_policy=model_policy,price_inputs=request.price_inputs,
                 adverse_buffer=request.adverse_buffer,total_fee_bound_cash=request.total_fee_bound_cash)
         # Validate the declared leg/net prices before converting exit semantics;
         # clearing a net-price rule must not hide malformed submitted prices.
-        prepare_draft(OptionExecutionSpec.model_validate(spec_payload))
+        prepare_draft(OptionPlanSpec.model_validate(spec_payload))
         if request.exit_profile:
             from ati_shared_sdk.common.options.plan_profiles import configure_exit_profile,profile_pin
             raw=spec_payload['exit_policy']
             spec_payload['exit_policy']=configure_exit_profile(raw.model_dump(mode='json') if hasattr(raw,'model_dump') else raw,request.exit_profile)
             spec_payload.update(plan_profile=request.exit_profile,template_pins=[profile_pin(request.exit_profile)])
-        spec = OptionExecutionSpec.model_validate(spec_payload)
+        spec = OptionPlanSpec.model_validate(spec_payload)
         draft = prepare_draft(spec)
     except ValidationError as exc:
         # This is still read-only preparation: nothing has reached save_draft.
@@ -171,4 +171,4 @@ async def save_preferences(service, basket_id, request, subject, command_id, *, 
     selected=execution_algorithm(spec)
     candidate_id=request.exit_profile or (retained_model.kind if retained_model is not None else selected['profile'] or selected['label'])
     metadata=await choice_metadata(service.repository,basket_id,subject,request.expected_version,candidate_id,request.algorithm_recommendation_id,selected_spec=spec,manual_reason=request.algorithm_selection_reason)
-    return await service.proposals.save_draft(draft, subject, command_id, receipt_kind="SAVE_PLAN" if publish else "PREFERENCES", receipt_request=body, refresh_context=refresh_context,selection_metadata=metadata, **({"publish":True} if publish else {}))
+    return await service.proposals.save_draft(draft, subject, command_id, receipt_kind="SAVE_PLAN" if publish else "PREFERENCES", receipt_request=body,selection_metadata=metadata, **({"publish":True} if publish else {}))

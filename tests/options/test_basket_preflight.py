@@ -208,6 +208,22 @@ async def test_aligned_context_does_not_hide_expired_admission_policy(case):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('legacy',[False,True])
+async def test_saved_plan_generation_is_not_an_execution_preflight_condition(case,legacy):
+    from src.options_service.plan_binding import plan_spec
+    service,basket,spec,*_=case
+    saved=spec.model_dump(mode='json')
+    saved['execution_target']['expected_generation']+=100
+    basket['plan']={'spec':saved if legacy else plan_spec(saved).model_dump(mode='json')}
+    basket['status']='READY'
+    result=await preflight.basket_preflight(service,spec.basket_id,'owner')
+    assert 'EXECUTION_TARGET_CHANGED' not in result['reason_codes']
+    assert result['execution_target']==spec.execution_target.model_dump(mode='json')
+    assert service.proposals.market.snapshot.await_args.args[0].context==spec.execution_target
+    service.risk.prepare.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_slow_final_read_expires_original_quotes(case):
     service, _, spec, clock, *_ = case
     original = service.repository.read.side_effect

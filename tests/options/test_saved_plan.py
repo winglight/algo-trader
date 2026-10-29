@@ -4,6 +4,7 @@ from ati_shared_sdk.common.options.models import OptionExecutionSpec
 from ati_shared_sdk.common.options.plan_profiles import profile_pin
 from ati_shared_sdk.common.options.canonical import strict_json_loads
 from src.options_service.plan_snapshot import PlanReferenceSnapshot
+from src.options_service.plan_binding import plan_spec
 from tests.options.test_active_future_draft import environment
 
 @pytest.mark.asyncio
@@ -16,7 +17,8 @@ async def test_save_publishes_ready_plan_without_review_or_draft_and_keeps_live_
     request=request.model_copy(update={'spec':OptionExecutionSpec.model_validate(payload)})
     with patch('src.options_service.workspace_estimates.validate_draft_estimate',AsyncMock(return_value=None)),patch('src.options_service.grants.DailyGrantRepository.revoke_available',AsyncMock()),patch('src.options_service.saved_plans.row',AsyncMock(return_value={'round_id':'active'} if running else None)):
         result=await proposals.save_draft(request,'owner','save-plan',receipt_kind='SAVE_PLAN',publish=True)
-    assert result['saved'] and result['plan']['spec']==payload
+    assert result['saved'] and result['plan']['spec']==plan_spec(payload).model_dump(mode='json')
+    assert 'execution_target' not in result['plan']['spec'] and 'bindings' not in result['plan']['spec']
     assert result['active_round_id']==('active' if running else None)
     calls=session.execute.await_args_list
     assert len(calls)==3
@@ -77,7 +79,10 @@ async def test_preparation_defaults_keep_saved_terms_when_execution_limits_are_u
     result = await plan_defaults(service, request.spec.basket_id, 'owner')
     assert result['risk_policy']['max_loss_cash'] == '400'
     assert result['risk_policy']['max_bp_claim'] == '8000'
-    assert result['account_limits'] == dict(available=False, reason_code=code)
+    assert result['account_limits'] == dict(available=False, reason_code='PLAN_ACCOUNT_INDEPENDENT')
+    service.guard.current.assert_not_awaited()
+    service.guard.guard.assert_not_awaited()
+    service.risk.account_limits.assert_not_awaited()
     assert result['execution_authority'] is False
 
 @pytest.mark.asyncio

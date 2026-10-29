@@ -69,7 +69,7 @@ class LocalQueries:
             conditions.append("b.status<>'ARCHIVED'")
         target = "JSON_EXTRACT(r.payload,'$.entry_request.context')" if rounds else "COALESCE(JSON_EXTRACT(d.payload,'$.spec.execution_target'),JSON_EXTRACT(p.payload,'$.spec.execution_target'))"
         for name in ("broker", "environment", "account_id"):
-            if filters[name] is not None:
+            if rounds and filters[name] is not None:
                 conditions.append(f"JSON_UNQUOTE(JSON_EXTRACT({target},'$.{name}'))=:{name}")
                 params[name] = filters[name]
         for name, column in (("basket_id", "b.basket_id"), ("plan_id", "p.plan_id"),
@@ -130,7 +130,7 @@ class LocalQueries:
         for record in records[:query.limit]:
             item = {name: record[name] for name in ("basket_id", "resource_version", "plan_id", "plan_version", "underlying")}
             retained = checked(record['payload'],record['payload_hash']) if rounds else (checked(record['target_payload'],record['target_hash']) if record['target_payload'] is not None else None)
-            execution_target = retained['entry_request']['context'] if rounds else (retained['spec']['execution_target'] if retained else None)
+            execution_target = retained['entry_request']['context'] if rounds else None
             item.update(execution_target=execution_target,
                 template_pins=strict_json_loads(record["template_pins"]) if record["template_pins"] is not None else [],
                 created_at=utc_string(record["created_at"].replace(tzinfo=timezone.utc)))

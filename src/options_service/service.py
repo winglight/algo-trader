@@ -32,7 +32,7 @@ class LocalOptionsService:
         from .performance import LocalPerformance
         self.performance = LocalPerformance(self)
         self.controls = LocalControlRepository(repository)
-        self.grants = DailyGrantRepository(repository)
+        self.grants = DailyGrantRepository(repository, service=self)
         self.imports = imports
         from .proposals import LocalProposalService
         self.proposals = LocalProposalService(self, market=market, feed=feed, model_source=model_source) if market is not None else None
@@ -65,10 +65,10 @@ class LocalOptionsService:
                 target=await current_analysis_target(self)
             current['analysis_execution_target']=target.model_dump(mode='json')
             current['current_binding_unavailable']=False
-            frozen_target=(current.get('plan') or {}).get('spec',{}).get('execution_target',current['execution_target'])
-            current['execution_context_changed']=any(frozen_target.get(key)!=current['analysis_execution_target'].get(key)
-                for key in ('broker','environment','account_id'))
-            current['execution_connection_changed']=frozen_target!=current['analysis_execution_target']
+            # Plans do not own an execution connection. This observation is
+            # display-only; a round binds the current target when it starts.
+            current['execution_context_changed']=False
+            current['execution_connection_changed']=False
             if current['plan'] is None:
                 current['execution_target']=current['analysis_execution_target']
         except Exception as exc:
@@ -107,18 +107,22 @@ class LocalOptionsService:
         current = await self.repository.read(spec.basket_id, subject)
         if source_context is not None:
             require(current['execution_target']==source_context,'EXECUTION_TARGET_CHANGED','Execution preferences changed during save.')
-        await self.guard.guard(spec.execution_target)
+        from ati_shared_sdk.common.options.models import OptionExecutionSpec
+        execution_bound = isinstance(spec, OptionExecutionSpec)
+        if execution_bound:
+            await self.guard.guard(spec.execution_target)
         if current['origin'] is not None:
             origin=current['origin']
             require(spec.selection_hash==origin['selection']['content_hash']
                 and [leg.model_dump(mode='json') for leg in spec.legs]==origin['selection']['legs'],
                 'IMPORTED_SELECTION_CHANGED','An imported basket keeps its original economic legs.')
-            from .analysis_context import resolve_legs
-            resolved=await resolve_legs(self,spec.legs,spec.execution_target)
-            require(all((binding.provider_contract_id,binding.local_symbol,binding.exchange)==
-                (resolved[binding.contract_id].binding.broker_contract_id,resolved[binding.contract_id].binding.local_symbol,
-                 resolved[binding.contract_id].binding.exchange) for binding in spec.bindings),
-                'CONTRACT_BINDING_CHANGED',"Plan must retain this execution context's fresh exact mappings.")
+            if execution_bound:
+                from .analysis_context import resolve_legs
+                resolved=await resolve_legs(self,spec.legs,spec.execution_target)
+                require(all((binding.provider_contract_id,binding.local_symbol,binding.exchange)==
+                    (resolved[binding.contract_id].binding.broker_contract_id,resolved[binding.contract_id].binding.local_symbol,
+                     resolved[binding.contract_id].binding.exchange) for binding in spec.bindings),
+                    'CONTRACT_BINDING_CHANGED',"Execution must retain the current connection's exact mappings.")
         from .proposals import T01_PIN
         from ati_shared_sdk.common.options.plan_profiles import is_release_pin
         from .template_installation import installed_definition
@@ -128,7 +132,7 @@ class LocalOptionsService:
             if wire_pin!=T01_PIN and not is_release_pin(wire_pin):
                 package=await installed_definition(self.repository,subject,wire_pin)
                 if pin.kind=="PRICING" and package.definition.algorithm_version=="model-pricing/1":
-                    require(package.environment==spec.execution_target.environment and
+                    require((not execution_bound or package.environment==spec.execution_target.environment) and
                         {leg.contract.underlying for leg in spec.legs}<=set(package.definition.underlying_scope),
                         "TEMPLATE_SCOPE_MISMATCH","Model template does not cover this environment and underlying.")
                     require(model_policy is not None,"MODEL_POLICY_REQUIRED","Model templates need explicit frozen entry terms.")
@@ -148,35 +152,60 @@ class LocalOptionsService:
                     "PLAN_DRAFT_CHANGED", "Save edited preferences before requesting a new review.")
             require(current["draft"].get("model_policy")== (request.model_policy.model_dump(mode="json") if request.model_policy else None),
                 "MODEL_POLICY_CHANGED","Save the exact model terms before plan review.")
-        await self.guard.guard(request.spec.execution_target)
+        from .plan_binding import bind_execution_plan
+        runtime_spec = await bind_execution_plan(self, request.spec)
+        runtime_policy = request.model_policy
+        if runtime_policy is not None:
+            from ati_shared_sdk.common.options.contract import content_hash
+            runtime_policy = runtime_policy.model_copy(update={'spec_hash':content_hash('OptionExecutionSpec',runtime_spec.model_dump(mode='json'))})
         identity = self.repository.operation_id(request.spec.basket_id, subject, command_id)
-        entry = OptionEntryRequest(context=request.spec.execution_target, spec=request.spec,
+        entry = OptionEntryRequest(context=runtime_spec.execution_target, spec=runtime_spec,
             command_id="review_" + identity, round_id="preview_" + identity,
             order_group_id="preview_group_" + identity, intent_id="preview_intent_" + identity,
-            model_policy=request.model_policy,assessment_phase="PLAN_REVIEW")
+            model_policy=runtime_policy,assessment_phase="PLAN_REVIEW")
         decision = OptionEntryDecision.model_validate((await self.risk.evaluate(entry)).model_dump(mode="json"))
         require(decision.request_hash == digest(entry.model_dump(mode="json")), "ENTRY_RESPONSE_INVALID", "Risk reviewed another plan.")
-        await self.guard.guard(request.spec.execution_target)
+        await self.guard.guard(runtime_spec.execution_target)
         return await self.repository.save_review(request, subject, command_id, decision)
 
     async def confirm(self, basket_id, request, subject, command_id):
-        current = await self.repository.read(basket_id, subject)
-        from ati_shared_sdk.common.options.models import ExecutionTarget
-        await self.guard.guard(ExecutionTarget.model_validate(current["execution_target"]))
         return await self.repository.confirm(basket_id, request, subject, command_id)
 
     async def start(self, basket_id, request, subject, command_id):
-        await self.guard.guard(request.execution_target)
-        return await self.repository.start(basket_id, request, subject, command_id, new_entry_enabled=self.new_entry_enabled)
+        # Recover the original receipt before consulting a connection which may
+        # have reconnected since the original submission.
+        body = request.model_dump(mode='json')
+        async with self.repository.sessions() as session:
+            await self.repository.basket(session, basket_id, subject)
+            prior = await self.repository.previous(session, basket_id, subject, command_id, 'START', body)
+        if prior is not None:
+            return prior
+        current = await self.repository.read(basket_id, subject)
+        self.repository.version(current, request.expected_version)
+        require(current['plan'] is not None, 'PLAN_CONFIRMATION_REQUIRED', 'Save a plan before starting.')
+        from .plan_binding import bind_execution_plan, plan_hash
+        require(request.plan_hash == plan_hash(current['plan']['spec']),
+            'PLAN_REVIEW_CHANGED', 'Start must name the saved economic plan.')
+        spec = await bind_execution_plan(self, current['plan']['spec'])
+        return await self.repository.start(basket_id, request, subject, command_id,
+            execution_spec=spec, new_entry_enabled=self.new_entry_enabled)
 
     async def approve_daily(self, basket_id, request, subject, command_id):
-        await self.repository.read(basket_id, subject)
-        await self.guard.guard(request.execution_target)
-        return await self.grants.approve(basket_id, request, subject, command_id, new_entry_enabled=self.new_entry_enabled)
+        async with self.repository.sessions() as session:
+            await self.repository.basket(session, basket_id, subject)
+            prior = await self.repository.previous(session, basket_id, subject, command_id,
+                'APPROVE_DAILY', request.model_dump(mode='json'))
+        if prior is not None:
+            return prior
+        current = await self.repository.read(basket_id, subject)
+        require(current['plan'] is not None, 'PLAN_CONFIRMATION_REQUIRED', 'Save a plan before approving entries.')
+        from .plan_binding import bind_execution_plan
+        spec = await bind_execution_plan(self, current['plan']['spec'])
+        return await self.grants.approve(basket_id, request, subject, command_id,
+            execution_spec=spec, new_entry_enabled=self.new_entry_enabled)
 
     async def stop_entries(self, basket_id, request, subject, command_id):
         await self.repository.read(basket_id, subject)
-        await self.guard.guard(request.execution_target)
         return await self.grants.stop(basket_id, request, subject, command_id)
 
     async def advance_daily(self, grant_id):
@@ -200,6 +229,19 @@ class LocalOptionsService:
                 return await self.grants.record_check(grant_id, reason="OPTIONS_NEW_ENTRY_DISABLED")
             if now < entry_window(entry.spec, grant["trade_date"])[0]:
                 return await self.grants.record_check(grant_id, reason="ENTRY_WINDOW_NOT_OPEN")
+            from .plan_binding import bind_execution_plan
+            from .model_plan import policy_from_plan
+            from .repository import row
+            from ati_shared_sdk.common.options.models import PlanVersion
+            runtime_spec = await bind_execution_plan(self, current['plan']['spec'])
+            async with self.repository.sessions() as session:
+                retained_plan = await row(session, 'SELECT * FROM option_local_plan WHERE plan_id=:id',
+                    {'id': current['plan']['plan_id']})
+            policy = policy_from_plan(retained_plan, PlanVersion.model_validate(current['plan']), execution_spec=runtime_spec)
+            entry = OptionEntryRequest.model_validate({**entry.model_dump(mode='json'),
+                'context': runtime_spec.execution_target.model_dump(mode='json'),
+                'spec': runtime_spec.model_dump(mode='json'),
+                **({'model_policy': policy.model_dump(mode='json')} if policy is not None else {})})
             await self.guard.guard(entry.context)
             # This preflight is read-only. Blocking capability/price/data does
             # not consume the day's opportunity or allocate a round.
@@ -215,7 +257,8 @@ class LocalOptionsService:
             request = StartBasket(expected_version=current["resource_version"], plan_hash=grant["plan_hash"],
                 trade_date=grant["trade_date"], execution_target=entry.context)
             return await self.repository.start(grant["basket_id"], request, grant["approved_by"], "auto_" + grant_id,
-                daily_grant_id=grant_id, daily_decision=decision, new_entry_enabled=self.new_entry_enabled)
+                execution_spec=entry.spec, daily_grant_id=grant_id, daily_decision=decision, new_entry_enabled=self.new_entry_enabled,
+                daily_execution_request=entry)
 
     async def cancel(self, round_id, request, subject, command_id):
         await self.repository.round(round_id, subject)

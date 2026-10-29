@@ -19,7 +19,7 @@ def fixture():
     retained = dict(basket_id='basket', resource_version=3, status='READY',
         execution_target=target.model_dump(mode='json'),
         plan=dict(plan_id='retained-plan', version=2,
-            spec=dict(execution_target=target.model_dump(mode='json'))))
+            spec=dict(protocol='option-plan/1.0', groups=1)))
     repository = N(read=AsyncMock(side_effect=lambda *_: deepcopy(retained)), sessions=None)
     guard = N(current=AsyncMock(return_value=target), guard=AsyncMock())
     service = LocalOptionsService(repository, risk=None, orders=None, guard=guard)
@@ -116,7 +116,7 @@ def test_success_reports_verified_binding_and_preserves_frozen_plan():
         assert result['current_binding_unavailable'] is False
         assert result['analysis_execution_target']['expected_generation'] == 24
         assert result['execution_context_changed'] is False
-        assert result['execution_connection_changed'] is True
+        assert result['execution_connection_changed'] is False
         assert result['plan'] == retained['plan']
         assert result['execution_target'] == retained['execution_target']
     asyncio.run(run())

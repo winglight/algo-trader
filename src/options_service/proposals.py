@@ -11,7 +11,7 @@ from ati_shared_sdk.common.options.canonical import decimal_string, decimal_valu
 from ati_shared_sdk.common.options.economics import expiry_risk, quote_boundary_limit, quote_value, signed_net
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.market import OptionMarketQuery
-from ati_shared_sdk.common.options.models import ExecutionTarget, JobAccepted, OptionExecutionSpec, TemplatePin
+from ati_shared_sdk.common.options.models import ExecutionTarget, JobAccepted, OptionExecutionSpec, OptionPlanSpec, TemplatePin
 from ati_shared_sdk.common.options.semantics import execution_status_available
 
 from .repository import checked, row, wire
@@ -64,7 +64,7 @@ class SaveDraft(ModelPlanInput):
     workspace_estimate_id: str | None = None
     workspace_estimate_hash: Hash | None = None
     expected_version: int = Field(ge=1)
-    spec: OptionExecutionSpec
+    spec: OptionExecutionSpec | OptionPlanSpec
     price_inputs: list[LegPriceInput] = Field(min_length=1, max_length=4)
     adverse_buffer: str
     total_fee_bound_cash: str
@@ -130,7 +130,8 @@ class LocalProposalService:
 
     async def save_draft(self, request, subject, command_id, *, receipt_kind="DRAFT", receipt_request=None, refresh_context=None,selection_metadata=None,publish=False):
         await self.service.check_plan_source(request.spec, subject,model_policy=request.model_policy,source_context=refresh_context)
-        await self.service.guard.guard(request.spec.execution_target)
+        if isinstance(request.spec, OptionExecutionSpec):
+            await self.service.guard.guard(request.spec.execution_target)
         body, basket_id = request.model_dump(mode="json"), request.spec.basket_id
         receipt_request = body if receipt_request is None else receipt_request
         async with self.repository.sessions() as session:
@@ -163,6 +164,10 @@ class LocalProposalService:
             return result
 
     async def _draft(self, session, basket_id, result):
+        from .plan_binding import plan_spec, plan_hash
+        result['spec'] = plan_spec(result['spec']).model_dump(mode='json')
+        if result.get('model_policy') is not None:
+            result['model_policy'] = {**result['model_policy'], 'spec_hash': plan_hash(result['spec'])}
         await session.execute("""INSERT INTO option_local_draft (basket_id,payload,payload_hash)
             VALUES (:id,:payload,:hash) ON DUPLICATE KEY UPDATE payload=:payload,payload_hash=:hash""",
             {"id": basket_id, "payload": wire(result), "hash": digest(result)})
@@ -196,9 +201,18 @@ class LocalProposalService:
         pricing_pin=next((pin for pin in draft_pins if pin['kind']=='PRICING'),T01_PIN)
         if is_release_pin(pricing_pin):pricing_pin=T01_PIN
         retained_pins=[pin for pin in draft_pins if pin['kind']!='PRICING']
-        spec = OptionExecutionSpec.model_validate(draft["spec"])
+        from .plan_binding import bind_execution_plan
+        spec = await bind_execution_plan(self.service, draft['spec'])
         from ati_shared_sdk.common.options.model_entry import OptionModelEntryPolicy
         draft_model = OptionModelEntryPolicy.model_validate(draft["model_policy"]) if draft.get("model_policy") else None
+        if draft_model is not None:
+            from .plan_binding import plan_spec
+            original_spec = (OptionExecutionSpec.model_validate(draft['spec'])
+                if draft['spec'].get('protocol') == 'option-execution/1.0' else plan_spec(draft['spec']))
+            draft_model.check_spec(original_spec)
+            from ati_shared_sdk.common.options.contract import content_hash
+            draft_model = OptionModelEntryPolicy.model_validate({**draft_model.model_dump(mode='json'),
+                'spec_hash':content_hash('OptionExecutionSpec',spec.model_dump(mode='json'))})
         current = await self.service.check_plan_source(spec, subject,model_policy=draft_model)
         fixed_target=request.target_at
         if draft_model is not None:
@@ -375,7 +389,6 @@ class LocalProposalService:
         else:
             require(request.model_template_pin is None,"MODEL_POLICY_CHANGED","Quote adoption does not accept a model pin.")
         current = await self.repository.read(basket_id, subject)
-        await self.service.guard.guard(ExecutionTarget.model_validate(current["execution_target"]))
         async with self.repository.sessions() as session:
             basket = await self.repository.basket(session, basket_id, subject, lock=True)
             prior = await self.repository.previous(session, basket_id, subject, command_id, "ADOPT", body)

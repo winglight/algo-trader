@@ -104,11 +104,11 @@ async def test_confirm_and_both_enable_paths_reject_an_empty_algorithm_before_fi
         with pytest.raises(OptionDomainError,match='ALGORITHM_SELECTION_REQUIRED'):
             await LocalOptionsRepository.confirm(repo,'basket',request,'owner','key')
     plan=dict(plan_id='plan',basket_id=spec['basket_id'],version=spec['plan_version'],spec=spec,content_hash='0'*64,resource_version=1,status='CONFIRMED')
-    plan['content_hash']=content_hash('PlanVersion',plan)
+    plan['content_hash']=content_hash('LegacyPlanVersion',plan)
     record=dict(payload=wire(plan),payload_hash=digest(plan))
     with patch('src.options_service.repository.row',AsyncMock(return_value=record)):
         with pytest.raises(OptionDomainError,match='ALGORITHM_SELECTION_REQUIRED'):
-            await LocalOptionsRepository.start(repo,'basket',request,'owner','key')
+            await LocalOptionsRepository.start(repo,'basket',request,'owner','key',execution_spec=spec)
     with patch('src.options_service.grants.row',AsyncMock(return_value=record)):
         with pytest.raises(OptionDomainError,match='ALGORITHM_SELECTION_REQUIRED'):
             await DailyGrantRepository(repo).approve('basket',request,'owner','key')

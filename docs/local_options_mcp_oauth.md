@@ -50,6 +50,30 @@ browser refresh cookie, even inside the browser refresh retry grace window.
 
 ## Protocol and lifecycle
 
+### Account-independent trading plans
+
+`OptionPlanSpec` stores the combination's economic contracts, quantity, entry
+price, SL/TP, algorithm and schedule. It has no account, broker connection
+generation or provider contract bindings. Reading, editing, saving or stopping
+future entries for a plan does not require Runner/account discovery.
+
+`start` and daily execution resolve the system's currently bound execution
+account and qualify the same economic contracts into a separate
+`OptionExecutionSpec`. The concrete round retains that context alongside its
+source plan ID, version and economic hash. Orders, fills, positions, Risk and
+Guardian refer to that round's actual scope; reconnecting Runner does not alter
+or invalidate the saved plan. A connection change during qualification is still
+an execution read failure, with no synthetic order or successful state.
+
+Legacy account-bound plan payloads and references are verified against their
+original hashes before an explicit account-free projection. Original persisted
+bytes and existing financial rounds are not rewritten by reads. A plan hash
+and its round's execution hash are distinct identities. Stopping future entries
+uses the plan/day gate; cancel/close controls act on the actual round scope.
+
+This contract requires the matching shared SDK, Options service and UI release.
+Source changes and unit tests do not establish deployed behavior or a fill.
+
 Authorization code + PKCE S256 only, exact registered ASCII HTTPS redirect URI
 (loopback HTTP exception), exact client/resource binding, one-use session-bound
 consent nonce (5 minutes), code (2 minutes), opaque access token (15 minutes).

@@ -28,8 +28,10 @@ async def calendar_page(repository, subject, query):
     conditions, params = ["b.subject=:subject"], dict(subject=subject, limit=query.limit + 1)
     for field in ("broker", "environment", "account_id"):
         if filters[field] is not None:
-            target = "CASE WHEN r.round_id IS NOT NULL THEN JSON_EXTRACT(r.payload,'$.entry_request.context') WHEN p.plan_id IS NOT NULL THEN JSON_EXTRACT(p.payload,'$.spec.execution_target') ELSE JSON_EXTRACT(d.payload,'$.spec.execution_target') END"
-            conditions.append(f"JSON_UNQUOTE(JSON_EXTRACT({target},'$.{field}'))=:{field}")
+            # Account filters select actual rounds. Economic plan events have
+            # no account identity and remain visible under any execution view.
+            target = "JSON_EXTRACT(r.payload,'$.entry_request.context')"
+            conditions.append(f"(r.round_id IS NULL OR JSON_UNQUOTE(JSON_EXTRACT({target},'$.{field}'))=:{field})")
             params[field] = filters[field]
     for field in ("basket_id", "status"):
         if filters[field] is not None:
@@ -98,12 +100,16 @@ async def calendar_page(repository, subject, query):
         spec = None
         if record["source_payload"] is not None:
             saved = checked(record["source_payload"], record["source_hash"])
-            spec = OptionExecutionSpec.model_validate(saved["entry_request"]["spec"] if record["source_kind"] == "ROUND" else saved["spec"])
+            if record['source_kind']=='ROUND':
+                spec=OptionExecutionSpec.model_validate(saved['entry_request']['spec'])
+            else:
+                from .plan_binding import read_plan_version, plan_spec
+                spec=read_plan_version(saved).spec if record['source_kind']=='CONFIRMED' else plan_spec(saved['spec'])
         elif record["origin_payload"] is not None:
             checked(record["origin_payload"], record["origin_hash"])
         items.append(dict(event_id=digest([record["basket_id"], record["kind"]]), basket_id=record["basket_id"],
             round_id=record["round_id"], status=record["status"], resource_version=record["resource_version"],
-            execution_target=spec.execution_target.model_dump(mode='json') if spec else None, underlying=record["underlying"],
+            execution_target=spec.execution_target.model_dump(mode='json') if isinstance(spec,OptionExecutionSpec) else None, underlying=record["underlying"],
             kind=record["kind"], label=EVENTS[record["kind"]], at=record["event_at"], expiry_date=record["expiry_date"],
             trade_date=record["trade_date"], plan_version=spec.plan_version if spec else None,
             plan_id=record["plan_id"], template_pins=[pin.model_dump(mode='json') for pin in spec.template_pins] if spec else [],
@@ -127,9 +133,13 @@ async def calendar_details(service, basket_id, subject, trade_date=None):
         plan = basket["plan"] or basket["draft"]
         require(plan is not None, "CALENDAR_PLAN_REQUIRED", "Save a local plan before reading bound broker sessions.")
         raw, source = plan["spec"], "CONFIRMED" if basket["plan"] else "DRAFT"
-    spec = OptionExecutionSpec.model_validate(raw)
     require(service.proposals is not None and service.proposals.market is not None,
         "CALENDAR_UNAVAILABLE", "Local Market calendar is unavailable.")
+    if active:
+        spec=OptionExecutionSpec.model_validate(raw)
+    else:
+        from .plan_binding import bind_execution_plan
+        spec=await bind_execution_plan(service,raw)
     query = OptionMarketCalendarQuery(context=spec.execution_target, legs=spec.legs, bindings=spec.bindings,
         trade_date=trade_date.isoformat() if trade_date else (min(max(datetime.now(timezone.utc).astimezone(ZoneInfo('America/New_York')).date().isoformat(),spec.entry_policy.schedule.valid_from),spec.entry_policy.schedule.valid_to) if spec.entry_policy.schedule else spec.entry_policy.trade_date))
     await service.guard.guard(query.context)

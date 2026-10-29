@@ -1,6 +1,7 @@
 """Explicit daily-first approval and durable basket/day opportunity gate."""
 
 from datetime import date
+from copy import deepcopy
 from zoneinfo import ZoneInfo
 
 from pydantic import Field, field_validator
@@ -11,9 +12,23 @@ from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.schedule import entry_window, ny_date, automatic_day_eligible
 from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
-from ati_shared_sdk.common.options.models import EntryGrant, ExecutionTarget, PlanVersion
+from ati_shared_sdk.common.options.models import EntryGrant, ExecutionTarget
 
 from .repository import checked, row, wire, require_new_entry
+
+
+def project_grant(payload):
+    """Expose an old grant's verified economic approval without its old pin."""
+    from .plan_binding import plan_hash
+    result=deepcopy(payload)
+    grant=EntryGrant.model_validate(result['grant'])
+    evaluation=OptionEntryRequest.model_validate(result['evaluation_request'])
+    economic_hash=plan_hash(evaluation.spec)
+    if grant.plan_hash!=economic_hash:
+        require(grant.plan_hash==content_hash('OptionExecutionSpec',evaluation.spec.model_dump(mode='json')),
+            'DAILY_GRANT_CHANGED','Retained approval differs from its original verified plan.')
+        result['grant']['plan_hash']=economic_hash
+    return result
 
 
 def entry_trigger(request, evidence, now):
@@ -33,7 +48,8 @@ def entry_trigger(request, evidence, now):
 
 
 class StopEntries(EvidenceModel):
-    execution_target: ExecutionTarget
+    # Deprecated input accepted for old clients; a plan stop is account-free.
+    execution_target: ExecutionTarget | None = None
     expected_version: int = Field(ge=1)
     trade_date: str
     reason: str = Field(min_length=1, max_length=1000)
@@ -46,8 +62,9 @@ class StopEntries(EvidenceModel):
 
 
 class DailyGrantRepository:
-    def __init__(self, rounds):
+    def __init__(self, rounds, *, service=None):
         self.rounds, self.sessions = rounds, rounds.sessions
+        self.service=service
 
     @staticmethod
     async def day(session, basket_id, trade_date):
@@ -56,7 +73,7 @@ class DailyGrantRepository:
         return await row(session, "SELECT * FROM option_local_day WHERE basket_id=:basket AND trade_date=:day FOR UPDATE",
             dict(basket=basket_id, day=trade_date))
 
-    async def approve(self, basket_id, request, subject, command_id, *, new_entry_enabled=True):
+    async def approve(self, basket_id, request, subject, command_id, *, new_entry_enabled=True, execution_spec=None):
         body = request.model_dump(mode="json")
         async with self.sessions() as session:
             basket = await self.rounds.basket(session, basket_id, subject, lock=True)
@@ -67,12 +84,15 @@ class DailyGrantRepository:
             self.rounds.version(basket, request.expected_version)
             require(basket["current_plan_id"] is not None, "PLAN_CONFIRMATION_REQUIRED", "Confirm a plan before approving its daily-first grant.")
             saved = await row(session, "SELECT * FROM option_local_plan WHERE plan_id=:id", {"id": basket["current_plan_id"]})
-            plan = PlanVersion.model_validate(checked(saved["payload"], saved["payload_hash"]))
+            from .plan_binding import read_plan_version, plan_hash
+            plan = read_plan_version(checked(saved["payload"], saved["payload_hash"]))
             spec, now = plan.spec, await self.rounds.now(session)
             from ati_shared_sdk.common.options.plan_profiles import require_execution_algorithm
             require_execution_algorithm(spec)
-            require(request.execution_target == spec.execution_target and request.plan_hash == content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
-                    "PLAN_REVIEW_CHANGED", "Approval requires the exact confirmed plan and execution target.")
+            require(request.plan_hash == plan_hash(spec),
+                    "PLAN_REVIEW_CHANGED", "Approval requires the exact confirmed economic plan.")
+            require(execution_spec is not None and plan_hash(execution_spec)==plan_hash(spec),
+                    'EXECUTION_CONTEXT_REQUIRED','Daily execution needs a freshly resolved round context.')
             require(spec.entry_policy.mode == "DAILY_FIRST_APPROVED", "DAILY_MODE_REQUIRED", "The confirmed plan must request daily-first mode.")
             start, end = entry_window(spec, request.trade_date)
             require(request.trade_date >= ny_date(now) and now < end, "ENTRY_WINDOW_CLOSED", "Approval must name an unexpired trading day.")
@@ -89,11 +109,11 @@ class DailyGrantRepository:
                     "ROUND_ACTIVE", "Finish the active round before approving another entry.")
             identity = "grant_" + self.rounds.operation_id(basket_id, subject, command_id)
             grant = EntryGrant(grant_id=identity, basket_id=basket_id, plan_hash=request.plan_hash,
-                execution_target=spec.execution_target, trade_date=request.trade_date, mode="DAILY_FIRST_APPROVED", max_rounds=1,
+                execution_target=execution_spec.execution_target, trade_date=request.trade_date, mode="DAILY_FIRST_APPROVED", max_rounds=1,
                 approved_by=subject, approved_at=utc_string(now), expires_at=utc_string(end), status="AVAILABLE")
             from .model_plan import policy_from_plan
-            model_policy=policy_from_plan(saved,plan)
-            evaluation = OptionEntryRequest(context=spec.execution_target, spec=spec, model_policy=model_policy,command_id="check_" + identity,
+            model_policy=policy_from_plan(saved,plan,execution_spec=execution_spec)
+            evaluation = OptionEntryRequest(context=execution_spec.execution_target, spec=execution_spec, model_policy=model_policy,command_id="check_" + identity,
                 round_id="check_round_" + identity, order_group_id="check_group_" + identity, intent_id="check_intent_" + identity)
             payload = dict(grant=grant.model_dump(mode="json"), plan_id=plan.plan_id, resource_version=1,
                 round_id=None, reasons=[], evaluation_request=evaluation.model_dump(mode="json"), last_decision=None)
@@ -116,7 +136,7 @@ class DailyGrantRepository:
                 raise OptionDomainError("GRANT_NOT_FOUND", "Grant was not found.", status=404)
             if subject is not None:
                 await self.rounds.basket(session, saved["basket_id"], subject)
-            return checked(saved["payload"], saved["payload_hash"])
+            return project_grant(checked(saved["payload"], saved["payload_hash"]))
 
     async def save(self, session, payload):
         saved = await row(session, "SELECT * FROM option_local_grant WHERE grant_id=:id", {"id": payload["grant"]["grant_id"]})
@@ -149,7 +169,6 @@ class DailyGrantRepository:
             if prior is not None:
                 return prior
             self.rounds.version(basket, request.expected_version)
-            require(checked(basket["context"], basket["context_hash"]) == body["execution_target"], "EXECUTION_TARGET_CHANGED", "Stop context differs from the basket.")
             now = await self.rounds.now(session)
             require(request.trade_date == now.astimezone(ZoneInfo("America/New_York")).date().isoformat(),
                     "TRADE_DATE_CHANGED", "Stop names the current New York trading date.")
@@ -178,24 +197,30 @@ class DailyGrantRepository:
                 await session.execute("UPDATE option_local_day SET active_grant_id=NULL WHERE active_grant_id=:id", {"id": identity})
             await self.save(session, payload)
 
-    async def claim(self, session, basket, plan, identity, round_id, decision, now):
+    async def claim(self, session, basket, plan, identity, round_id, decision, now, *, execution_request=None):
         saved = await row(session, "SELECT * FROM option_local_grant WHERE grant_id=:id AND basket_id=:basket FOR UPDATE",
             dict(id=identity, basket=basket["basket_id"]))
         require(saved is not None and saved["status"] == "AVAILABLE", "DAILY_GRANT_UNAVAILABLE", "The exact daily-first approval must still be available.")
-        payload = checked(saved["payload"], saved["payload_hash"])
+        payload = project_grant(checked(saved["payload"], saved["payload_hash"]))
         grant = EntryGrant.model_validate(payload["grant"])
         gate = await self.day(session, basket["basket_id"], grant.trade_date)
         require(not gate["auto_claimed"] and not gate["suppressed_by_user"] and gate["active_grant_id"] == identity,
                 "DAILY_OPPORTUNITY_FINISHED", "Today's opportunity has been consumed or stopped.")
-        require(payload["plan_id"] == plan.plan_id and grant.plan_hash == content_hash("OptionExecutionSpec", plan.spec.model_dump(mode="json"))
-                and grant.execution_target == plan.spec.execution_target and now < utc_datetime(grant.expires_at),
+        from .plan_binding import plan_hash
+        require(payload["plan_id"] == plan.plan_id and grant.plan_hash == plan_hash(plan.spec)
+                and now < utc_datetime(grant.expires_at),
                 "DAILY_GRANT_CHANGED", "The daily approval is no longer current for this frozen plan.")
+        evaluation=execution_request or OptionEntryRequest.model_validate(payload['evaluation_request'])
+        require(plan_hash(evaluation.spec)==plan_hash(plan.spec),
+                'DAILY_GRANT_CHANGED','The execution context must retain the approved economic plan.')
         require(decision is not None and decision.allowed and decision.evidence is not None
-                and decision.request_hash == digest(payload["evaluation_request"]) and now < utc_datetime(decision.evidence.expires_at),
+                and decision.request_hash == digest(evaluation.model_dump(mode='json')) and now < utc_datetime(decision.evidence.expires_at),
                 "DAILY_REVIEW_REQUIRED", "A fresh independent Risk preflight is required before claiming the opportunity.")
-        require(entry_trigger(OptionEntryRequest.model_validate(payload["evaluation_request"]), decision.evidence, now),
+        require(entry_trigger(evaluation, decision.evidence, now),
                 "ENTRY_TRIGGER_UNMET", "The confirmed entry trigger must still be satisfied.")
-        payload.update(round_id=round_id, last_decision=decision.model_dump(mode="json"), reasons=[])
+        payload.update(round_id=round_id, last_decision=decision.model_dump(mode="json"), reasons=[],
+            evaluation_request=evaluation.model_dump(mode='json'))
+        payload['grant']['execution_target']=evaluation.context.model_dump(mode='json')
         payload["grant"]["status"] = "CLAIMED"
         await self.save(session, payload)
         await session.execute("UPDATE option_local_day SET auto_claimed=1,active_grant_id=NULL WHERE basket_id=:basket AND trade_date=:day",
@@ -226,11 +251,10 @@ class DailyGrantRepository:
                 FROM option_local_basket b JOIN option_local_plan p ON p.plan_id=b.current_plan_id
                 WHERE b.status IN ('READY','CLOSED','RUNNING')""")).mappings().all()
         for item in candidates:
-            plan = PlanVersion.model_validate(checked(item['payload'], item['payload_hash']))
-            if keys is not None and item['basket_id'] not in keys and item['subject'] not in keys:
-                from ati_shared_sdk.common.options.account_evidence import account_key
-                if account_key(plan.spec.execution_target) not in keys:
-                    continue
+            from .plan_binding import read_plan_version, plan_hash, bind_execution_plan
+            plan = read_plan_version(checked(item['payload'], item['payload_hash']))
+            # Plans have no account key. Recheck the bounded candidate list on
+            # any source wake; basket/day CAS gates deduplicate actual work.
             spec, day = plan.spec, ny_date(now)
             if spec.entry_policy.schedule is None or spec.entry_policy.mode != 'DAILY_FIRST_APPROVED': continue
             try:
@@ -245,9 +269,12 @@ class DailyGrantRepository:
                         if not gate['auto_claimed']:
                             await session.execute('UPDATE option_local_day SET auto_claimed=1 WHERE basket_id=:basket AND trade_date=:day',dict(basket=item['basket_id'],day=day))
                         continue
-                request = StartBasket(expected_version=item['resource_version'], execution_target=spec.execution_target,
-                    plan_hash=content_hash('OptionExecutionSpec', spec.model_dump(mode='json')), trade_date=day)
-                await self.approve(item['basket_id'], request, item['subject'], 'schedule_'+plan.plan_id+'_'+day)
+                require(self.service is not None,'EXECUTION_CONTEXT_REQUIRED','Schedule execution needs the Local service context.')
+                execution=await bind_execution_plan(self.service,spec)
+                request = StartBasket(expected_version=item['resource_version'],
+                    plan_hash=plan_hash(spec), trade_date=day)
+                await self.approve(item['basket_id'], request, item['subject'], 'schedule_'+plan.plan_id+'_'+day,
+                    execution_spec=execution)
             except OptionDomainError as exc:
                 if exc.code not in {'ENTRY_WINDOW_CLOSED','DAILY_OPPORTUNITY_FINISHED','DAILY_GRANT_EXISTS',
                         'DAILY_FIRST_ALREADY_STARTED','ROUND_ACTIVE','VERSION_CONFLICT','RESOURCE_VERSION_CONFLICT','ROUND_LIMIT_REACHED'}: raise

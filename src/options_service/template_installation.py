@@ -4,7 +4,7 @@ from pydantic import Field, ValidationError
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Hash
 from ati_shared_sdk.common.options.canonical import digest, utc_string
 from ati_shared_sdk.common.options.errors import require, OptionDomainError
-from ati_shared_sdk.common.options.models import TemplatePin, OptionExecutionSpec
+from ati_shared_sdk.common.options.models import TemplatePin, OptionPlanSpec
 from ati_shared_sdk.common.options.policy_templates import EDITABLE, require_execution_template
 from ati_shared_sdk.common.options.template_exchange import TemplateDelivery, TemplatePackage, read_template_package
 from .repository import checked, row, wire
@@ -67,26 +67,28 @@ async def install_template(service,request,subject,command_id):
 
 async def apply_template(service,basket_id,request,subject,command_id):
     body=request.model_dump(mode='json');repository=service.repository
-    current=await repository.read(basket_id,subject)
-    from ati_shared_sdk.common.options.models import ExecutionTarget
-    await service.guard.guard(ExecutionTarget.model_validate(current['execution_target']))
     async with repository.sessions() as session:
         basket=await repository.basket(session,basket_id,subject,lock=True)
         prior=await repository.previous(session,basket_id,subject,command_id,'APPLY_TEMPLATE',body)
         if prior:return prior
         repository.version(basket,request.expected_version)
-        require(await row(session,'SELECT round_id FROM option_local_round WHERE active_basket_id=:id',dict(id=basket_id)) is None,
-            'ROUND_ACTIVE','A running round retains its frozen plan.')
         saved=await row(session,'SELECT * FROM option_local_draft WHERE basket_id=:id',dict(id=basket_id))
         require(saved is not None,'PLAN_DRAFT_REQUIRED','Save preferences for the next plan first.')
-        draft=checked(saved['payload'],saved['payload_hash']);spec=deepcopy(draft['spec'])
+        draft=checked(saved['payload'],saved['payload_hash'])
+        from .plan_binding import plan_spec, plan_hash
+        if draft.get('model_policy') is not None:
+            from .model_plan import check_policy
+            from ati_shared_sdk.common.options.model_entry import OptionModelEntryPolicy
+            from ati_shared_sdk.common.options.models import OptionExecutionSpec
+            retained=OptionExecutionSpec.model_validate(draft['spec']) if draft['spec'].get('protocol')=='option-execution/1.0' else plan_spec(draft['spec'])
+            check_policy(retained,OptionModelEntryPolicy.model_validate(draft['model_policy']))
+        spec=plan_spec(draft['spec']).model_dump(mode='json')
         require(spec['plan_version']==basket['plan_version']+1,'PLAN_DRAFT_REQUIRED','Save preferences for the next plan first.')
         pin=body['pin'];package=await installed_definition(repository,subject,pin,session)
         require_execution_template(package.definition)
         if pin['kind']=='PRICING' and package.definition.algorithm_version=='model-pricing/1':
             require(draft.get('model_policy') is not None, 'MODEL_POLICY_REQUIRED',
                 'Save the model target and fixed entry terms before applying this template.')
-        require(package.environment==spec['execution_target']['environment'],'EXCHANGE_AUDIENCE_MISMATCH','Template environment differs from the plan.')
         require({leg['contract']['underlying'] for leg in spec['legs']}<=set(package.definition.underlying_scope),
             'TEMPLATE_SCOPE_MISMATCH','Plan underlying is outside the installed template scope.')
         definition=package.definition.model_dump(mode='json',by_alias=True)
@@ -100,7 +102,7 @@ async def apply_template(service,basket_id,request,subject,command_id):
         for field in ['order_policy','entry_policy','exit_policy']:
             if field in defaults:spec[field]=defaults[field]
         spec['template_pins']=[value for value in spec['template_pins'] if value['kind']!=pin['kind']]+[pin]
-        try:spec=OptionExecutionSpec.model_validate(spec).model_dump(mode='json')
+        try:spec=OptionPlanSpec.model_validate(spec).model_dump(mode='json')
         except ValidationError as exc:
             raise OptionDomainError('TEMPLATE_PARAMETERS_INVALID','Template defaults or overrides do not form a valid execution draft.') from exc
         draft={key:value for key,value in draft.items() if key not in {'adopted_proposal_id','adopted_variant_id','price_layers'}}
@@ -108,16 +110,15 @@ async def apply_template(service,basket_id,request,subject,command_id):
         if 'adverse_buffer' in defaults:result['adverse_buffer']=defaults['adverse_buffer']
         if result.get('model_policy'):
             from ati_shared_sdk.common.options.model_entry import MODEL_ENTRY_VERSION
-            from ati_shared_sdk.common.options.contract import content_hash
             if pin['kind']=='PRICING' and package.definition.algorithm_version=='quote-boundary/1':
                 result.pop('model_policy',None);result.pop('model_adoption_review',None)
                 if result['spec']['algorithm_versions']['entry']==MODEL_ENTRY_VERSION:
                     result['spec']['algorithm_versions']['entry']='option-entry-1.0.0'
             else:
-                result['model_policy']={**result['model_policy'],'spec_hash':content_hash('OptionExecutionSpec',result['spec'])}
+                result['model_policy']={**result['model_policy'],'spec_hash':plan_hash(result['spec'])}
                 result.pop('model_adoption_review',None)
-        # Validate the full draft and retain immutable origin/policies. It must
-        # subsequently be valued, reviewed, confirmed and started explicitly.
+        # Only the next draft changes; an existing financial round retains its
+        # own immutable execution spec. Saving/starting remain separate actions.
         from .proposals import SaveDraft
         SaveDraft.model_validate({key:result[key] for key in SaveDraft.model_fields if key in result})
         await service.proposals._draft(session,basket_id,result)

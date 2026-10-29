@@ -145,7 +145,8 @@ async def validate_draft_estimate(repository, session, basket_id, request):
         dict(id=request.workspace_estimate_id,basket=basket_id))
     require(saved is not None,'PRICE_ESTIMATE_REQUIRED','Calculate A/B prices before saving their selection.')
     result=checked(saved['receipt'],saved['receipt_hash']);inputs=result['request']
-    require(result['estimate_hash']==request.workspace_estimate_hash and result['execution_target']==spec.execution_target.model_dump(mode='json')
+    # A price reference is economic evidence, not an account/connection pin.
+    require(result['estimate_hash']==request.workspace_estimate_hash
         and spec.valuation_scenario is not None
         and inputs['scenario']==spec.valuation_scenario.model_dump(mode='json') and inputs['groups']==spec.groups
         and inputs['adverse_buffer']==request.adverse_buffer and inputs['total_fee_bound_cash']==request.total_fee_bound_cash,

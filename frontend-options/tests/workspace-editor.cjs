@@ -3,7 +3,7 @@ const {JSDOM}=require(require.resolve('jsdom',{paths:[process.env.ATI_NODE_MODUL
 const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MODULES||'/app/node_modules',require('node:path').resolve(__dirname,'../node_modules')]}));
 (async()=>{
  const dom=new JSDOM('<div id="detail" data-object="basket-test"></div>',{url:'http://localhost/options/baskets/basket-test'});
- for(const k of ['window','document','localStorage','sessionStorage','FormData','Event','CustomEvent','HTMLElement','HTMLInputElement','HTMLSelectElement','HTMLFormElement','HTMLDialogElement','AbortController'])global[k]=dom.window[k];
+ for(const k of ['window','document','localStorage','sessionStorage','FormData','Event','CustomEvent','HTMLElement','HTMLInputElement','HTMLSelectElement','HTMLFormElement','HTMLDialogElement','AbortController','MutationObserver'])global[k]=dom.window[k];
  global.crypto=require('node:crypto').webcrypto;
  dom.window.HTMLDialogElement.prototype.showModal=function(){this.open=true};dom.window.HTMLDialogElement.prototype.close=function(){this.open=false};
  require('./browser-session-fixture.cjs').installSession('fixture');
@@ -19,7 +19,7 @@ const esbuild=require(require.resolve('esbuild',{paths:[process.env.ATI_NODE_MOD
  assert.match(planActions({...item,draft:{...item.draft,adopted_variant_id:'T01',spec:{...spec,template_pins:[{template_id:'T01',version:1,kind:'PRICING',content_hash:'a'.repeat(64)}]}}},escape),/交易方案 · T01 · 已选算法/);
  assert.match(planActions(item,escape),/交易方案 · UNSELECTED · 未选择算法/);
  const changedAccountMarkup=planActions({...item,status:'READY',draft:null,plan:{spec,version:1},execution_context_changed:true},escape);
- assert.ok(!changedAccountMarkup.includes('id="start-plan"'));assert.ok(changedAccountMarkup.includes('重新估价、预检并确认'));
+ assert.ok(changedAccountMarkup.includes('id="start-plan"'));assert.ok(changedAccountMarkup.includes('开始时使用当前账户'));assert.ok(!changedAccountMarkup.includes('重新估价、预检并确认'));
  const panel=document.querySelector('#detail');panel.innerHTML=planActions(item,escape);
  const calls=[];global.fetch=async(url,options)=>{const body=options.body?JSON.parse(options.body):null;calls.push({url,body,key:options.headers['Idempotency-Key']});return new Response(JSON.stringify(url.endsWith('/workspace/estimate')?{estimate_id:'e',estimate_hash:'a'.repeat(64),estimated_at:'2026-10-14T13:31:00Z',price_layers:layers}:{}),{headers:{'Content-Type':'application/json'}})};
  let errors=[],refreshes=0;bindPlanActions(item,new AbortController().signal,escape,async()=>{refreshes++},e=>errors.push(String(e)),()=>{},()=>{});
