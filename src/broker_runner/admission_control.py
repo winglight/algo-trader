@@ -110,8 +110,7 @@ class RunnerAdmissionControl:
             )).mappings().all()
         profile_hashes = {item["broker_account_ref_hash"] for item in retained}
         profile_hashes.add(account.get("broker_account_ref_hash"))
-        if profile_hashes & {item["profile_identity_hash"] for item in required}:
-            raise OptionDomainError("ACCOUNT_ADMISSION_REQUIRED", "This account requires the admitted Orders entry point.", status=409)
+        fenced = bool(profile_hashes & {item["profile_identity_hash"] for item in required})
         # An explicit account cannot bypass the selected account's fence. Pin
         # default broker selection to the independently verified native account.
         if request is not None:
@@ -123,8 +122,11 @@ class RunnerAdmissionControl:
             require(request.account in {None, "", native}, "EXECUTION_TARGET_CHANGED", "Ordinary request cannot override the selected account.")
             if account_ref_hash(f"options:{broker}:{environment}", native) in {
                     item["native_identity_hash"] for item in required}:
-                raise OptionDomainError("ACCOUNT_ADMISSION_REQUIRED", "Native account requires admitted order entry.", status=409)
+                fenced = True
             request.account = native
+        if fenced:
+            from .future_reduction import verify_future_reduction
+            await verify_future_reduction(active, request)
         require(runtime.active_adapter() is active and runtime.active_profile() == profile_id
                 and await runtime.selected_profile() == profile_id,
                 "EXECUTION_TARGET_CHANGED", "Broker profile changed while checking admission enforcement.")

@@ -80,9 +80,24 @@ class RunnerCashInstruments:
             limit_price=str(_wire(submission.limit_price))))
 
 
+class ConfiguredCashExposurePlanner(CashExposurePlanner):
+    """Route bounded futures reductions to Runner's native position check.
+
+    LegacyExposureAdmission still checks for a retained admission before sending
+    a request for which this planner returns no cash plan.
+    """
+
+    async def plan(self, order, submission, *, modification=False):
+        effect = getattr(submission.position_effect, "value", submission.position_effect)
+        if (submission.sec_type == "FUT" and submission.reduce_only
+                and effect == "CLOSE" and not modification):
+            return None
+        return await super().plan(order, submission, modification=modification)
+
+
 def build_cash_admission(repository, *, policies_json, runner, guard, account, risk):
     require(all(value is not None for value in (runner, guard, account, risk)),
             "EXPOSURE_POLICY_UNAVAILABLE", "Configured admission requires Runner, Account and Risk service clients.")
-    planner = CashExposurePlanner(repository, policies=ConfiguredCashPolicies(policies_json, runner),
+    planner = ConfiguredCashExposurePlanner(repository, policies=ConfiguredCashPolicies(policies_json, runner),
         instruments=RunnerCashInstruments(runner), account=account)
     return LegacyExposureAdmission(repository, planner=planner, risk=risk, guard=guard)

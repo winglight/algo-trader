@@ -2551,6 +2551,15 @@ class OrderExecutionService:
         except OptionDomainError as exc:
             if resume_delivery is not None:
                 raise
+            # A failed policy/estimate before any retained admission or broker
+            # send is a definite rejection, not an outstanding close reservation.
+            # Retained or uncertain sends must keep their durable authority.
+            if not dispatch_started and exc.code != "EXPOSURE_DISPATCH_UNRESOLVED":
+                retained = (self._exposure_admission is not None
+                            and await self._exposure_admission.repository.has_order(pending_record.id))
+                if not retained:
+                    self._inflight_submission_ids.discard(pending_record.id)
+                    await self._mark_submission_failed(pending_record, exc, reason=str(exc))
             raise OrderExecutionError(str(exc)) from exc
         except IBOrderError as exc:
             if spec_exit_key and not dispatch_started:

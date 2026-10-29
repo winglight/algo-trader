@@ -30,11 +30,13 @@ def test_every_submission_source_and_asset_crosses_admission_after_legacy_risk_a
             if allowed == "unknown":
                 raise OptionDomainError("EXPOSURE_DISPATCH_UNRESOLVED", "Requires reconciliation", status=503)
             return result
-        admission = SimpleNamespace(dispatch=AsyncMock(side_effect=admit))
+        admission = SimpleNamespace(dispatch=AsyncMock(side_effect=admit),
+            repository=SimpleNamespace(has_order=AsyncMock(return_value=False)))
         service = OrderExecutionService(repository, OrdersServiceSettings(), exposure_admission=admission)
-        async def risk(submission): events.append("risk")
+        async def risk(submission, **kwargs): events.append("risk")
         async def persist(*args): events.append("persist"); return pending
         async def send(**kwargs): events.append("broker"); return "accepted"
+        service._broker_manifest_cache = {"capabilities": {"asset_classes": ["STK", "FUT", "CRYPTO_SPOT", "CRYPTO_PERPETUAL"], "order_types": ["MKT", "LMT", "STP", "STP LMT"], "time_in_force": ["DAY", "GTC"]}}
         service._active_adapter_identity = AsyncMock(return_value=(pending.adapter_id, "PAPER"))
         service._enforce_global_risk_gate = risk
         service._create_pending_record = persist
@@ -66,11 +68,13 @@ def test_every_submission_source_and_asset_crosses_admission_after_legacy_risk_a
                 await service.submit_order(submission)
             assert events == ["risk", "persist", "admission"]
             assert not service._inflight_submission_ids
+            service._mark_submission_failed.assert_awaited_once()
             service._submit_to_ib.assert_not_awaited()
             service._submit_crypto_spot_order.assert_not_awaited()
             service._submit_crypto_perpetual_order.assert_not_awaited()
         admission.dispatch.assert_awaited_once()
     asyncio.run(scenario())
+
 
 
 @pytest.mark.parametrize("sec_type,payload,currency", [("STK", None, "USD"), ("FUT", None, "USD"),

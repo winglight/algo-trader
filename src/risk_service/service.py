@@ -10145,7 +10145,10 @@ class RiskService:
                                 pending.reduce_guard.account,
                             )
                         ] = pending.reduce_guard
-                    self._stats_for_symbol(pending.submission.symbol).triggered_orders += 1
+                    if response_is_unfilled_terminal:
+                        self._stats_for_symbol(pending.submission.symbol).blocked_orders += 1
+                    else:
+                        self._stats_for_symbol(pending.submission.symbol).triggered_orders += 1
                     order_id = response.get("id") if isinstance(response, Mapping) else None
                     order_status = response.get("status") if isinstance(response, Mapping) else None
                     self._exit_orders.append(
@@ -10162,26 +10165,31 @@ class RiskService:
                     )
                     self._append_exit_log(
                         symbol=pending.submission.symbol,
-                        event="exit.order.submitted",
+                        event="exit.order.rejected" if response_is_unfilled_terminal else "exit.order.submitted",
+                        level="ERROR" if response_is_unfilled_terminal else "INFO",
                         details={
                             "rule_id": pending.event.rule_id,
                             "action": pending.action.action.value,
                             "quantity": pending.submission.quantity,
                             "order_id": order_id,
                             "status": order_status,
+                            "reason": response.get("rejection_reason") if isinstance(response, Mapping) else None,
                         },
                     )
-                    self._record_order_runner_submission_ack(
-                        pending=pending,
-                        order_id=order_id,
-                        order_status=order_status,
-                    )
-                    LOGGER.info(
-                        "Submitted risk order | rule_id=%s action=%s symbol=%s quantity=%s",
+                    if not response_is_unfilled_terminal:
+                        self._record_order_runner_submission_ack(
+                            pending=pending,
+                            order_id=order_id,
+                            order_status=order_status,
+                        )
+                    LOGGER.log(
+                        logging.WARNING if response_is_unfilled_terminal else logging.INFO,
+                        "Risk order response | rule_id=%s action=%s symbol=%s quantity=%s status=%s",
                         pending.event.rule_id,
                         pending.action.action.value,
                         pending.submission.symbol,
                         pending.submission.quantity,
+                        order_status,
                     )
 
     async def _cancel_previous_order_runner_exit_order(
