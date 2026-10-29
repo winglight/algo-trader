@@ -161,6 +161,27 @@ async def test_wall_clock_supervisor_works_without_price_and_without_ee():
 
 
 @pytest.mark.asyncio
+async def test_fixed_clock_liquidates_without_broker_calendar_or_price():
+    risk, account, orders = await service()
+    rec = risk._spec_runtime_registry.records()[0]
+    rec.risk_management_spec.rules['position'][0]['params'] = {
+        'noEntryBeforeCloseMinutes': 30, 'forceCloseBeforeCloseMinutes': 15,
+        'fixedSession': {'timezone': 'America/New_York', 'open': '09:30',
+                         'close': '16:00', 'weekdays': [0, 1, 2, 3, 4]}}
+    rec.metadata.pop('sessionWindows', None)
+    rec.metadata.pop('sessionCalendarSources', None)
+    async def unavailable(*args):
+        pytest.fail('Fixed session must not request a broker calendar')
+    risk.set_session_calendar_loader(unavailable)
+    cutoff = datetime(2026, 11, 27, 20, 45, tzinfo=timezone.utc)
+    await risk.enforce_no_overnight_positions(cutoff)
+    assert rec.metadata['sessionCalendarStatus'] == 'fixed_clock'
+    assert len(orders.submissions) == 1
+    assert orders.submissions[0].quantity == 1
+    assert orders.submissions[0].side is OrderSide.SELL
+
+
+@pytest.mark.asyncio
 async def test_cancel_ack_and_refreshed_position_required_before_close():
     risk, account, orders = await service(pending=True)
     await risk.enforce_no_overnight_positions(NOW)

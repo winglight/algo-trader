@@ -30,3 +30,14 @@ def test_explicit_rth_and_symbol_override_are_preserved():
 def test_conflicting_bindings_do_not_authorize_eth():
     assert sessions(bindings=[{'symbol':'QQQ','stream':'bars','timeframe':'5m','barUseRth':v}
                               for v in (True,False)]) == {'QQQ':'CONFLICT'}
+
+
+def test_fixed_clock_registration_does_not_require_qualified_calendar_binding():
+    clock = {'timezone': 'America/New_York', 'open': '09:30', 'close': '16:00',
+             'weekdays': [0, 1, 2, 3, 4]}
+    spec = SimpleNamespace(risk_management_spec={'rules': {'position': [{
+        'type': 'no_overnight_positions', 'params': {'fixedSession': clock,
+        'noEntryBeforeCloseMinutes': 30, 'forceCloseBeforeCloseMinutes': 15}}]}})
+    metadata = StrategySpecService._risk_runtime_session_metadata(spec, deployment={})
+    assert metadata == {'sessionCalendarStatus': 'fixed_clock',
+                        'sessionCalendarSources': [], 'fixedSession': clock}

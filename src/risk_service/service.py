@@ -574,7 +574,7 @@ class RiskService:
         self._session_calendar_loader = loader
 
     async def refresh_session_calendar(self, record: Any, symbol: str, timestamp: datetime) -> None:
-        """Resolve broker calendar evidence before a live session Risk decision."""
+        """Use a configured fixed clock, otherwise refresh broker sessions."""
         from ati_shared_sdk.common.session_risk import no_overnight_rule_params
         params = no_overnight_rule_params(record.risk_management_spec)
         if params is not None and params.get('fixedSession') is not None:
