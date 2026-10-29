@@ -434,6 +434,13 @@ class StrategySpecScreenerBinding(BaseModel):
 class StrategySpecOneShotCandidateEvent(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
+    # The screener publisher includes this envelope discriminator. Keep a
+    # v1 default for retained snapshots/internal typed construction, while
+    # rejecting unknown wire versions rather than ignoring arbitrary extras.
+    schema_version: Literal["screeners.one-shot-candidate.v1"] = Field(
+        default="screeners.one-shot-candidate.v1", alias="schemaVersion"
+    )
+
     event_id: str = Field(alias="eventId", min_length=1, max_length=191)
     candidate_id: str = Field(alias="candidateId", min_length=1, max_length=191)
     screener_id: str = Field(alias="screenerId", min_length=1, max_length=191)
@@ -956,3 +963,4 @@ class StrategySpecDeploymentDetailResponse(BaseModel):
     by_day_performance: StrategySpecPerformanceDetailResponse = Field(alias="byDayPerformance")
     risk_ee_summary: StrategySpecRiskEESummaryResponse = Field(alias="riskEESummary")
     bundle: StrategySpecDeploymentDetailBundle
+
