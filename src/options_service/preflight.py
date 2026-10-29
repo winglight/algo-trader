@@ -68,6 +68,8 @@ async def basket_preflight(service, basket_id, subject, *, feed=None):
             if value['execution_target'] != target.model_dump(mode='json'):
                 raise OptionDomainError('EXECUTION_TARGET_CHANGED', 'Capabilities belong to another connection.')
             checks['capabilities'] = dict(state='OBSERVED', feed=value['feed'],
+                capability_scope='ADAPTER_ONLY', funding_model_state='NOT_EVALUATED',
+                start_eligibility='NOT_EVALUATED',
                 account_state=value['account']['state'], adapter_state=value['adapter']['state'],
                 account_expires_at=value['account']['expires_at'], adapter_expires_at=value['adapter']['expires_at'])
             # Account permission metadata is displayed, never an admission veto.
@@ -179,7 +181,8 @@ async def basket_preflight(service, basket_id, subject, *, feed=None):
         execution_target=target.model_dump(mode='json') if target is not None else None,
         as_of=utc_string(now), atomic_snapshot=False, state='BLOCKED' if blockers else 'REVIEW_REQUIRED',
         reason_codes=sorted(blockers), checks=checks, execution_authority=False,
-        unverified=['ACCOUNT_FUNDS_RECONCILIATION', 'RISK_PLAN_REVIEW', 'ENTRY_AUTHORIZATION',
+        funding_model_state='NOT_EVALUATED', start_eligibility='NOT_EVALUATED',
+        unverified=['FUNDING_MODEL_SCOPE', 'ACCOUNT_FUNDS_RECONCILIATION', 'RISK_PLAN_REVIEW', 'ENTRY_AUTHORIZATION',
             'GUARDIAN_SEND_READINESS', 'BROKER_ACCEPTANCE'])
     report['content_hash'] = digest(report)
     return report

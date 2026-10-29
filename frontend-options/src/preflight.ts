@@ -12,8 +12,8 @@ export function bindPreflight(signal:AbortSignal,esc:(value:unknown)=>string){
     button.disabled=true;
     const results:Row[]=[];
     const render=()=>{
-      host.innerHTML=`<p>已检查 ${results.length} 个组合。结果仅为读取时的预检，开始交易仍须重新复核。</p><div class="table-wrap"><table><thead><tr><th>交易组合</th><th>策略模板</th><th>到期日</th><th>检查结果</th><th>需处理的事项</th></tr></thead><tbody>${results.map(item=>{
-        return `<tr><td><a data-nav href="/options/baskets/${encodeURIComponent(String(item.basket_id))}">${esc(auditBasketName(item))}${optionLegIcons(item.leg_summary,{compact:true,focusable:false})}</a></td><td>${esc(auditStructureLabel(item.structure))}</td><td>${esc(Array.isArray(item.expiries)&&item.expiries.length?item.expiries.join(' / '):'未留存')}</td><td>${item.state==='BLOCKED'?'未就绪':item.state==='REVIEW_REQUIRED'?'需独立风控复核':'读取未完成'}</td><td>${esc(Array.isArray(item.reason_codes)&&item.reason_codes.length?[...new Set(item.reason_codes.map(auditReasonLabel))].join('；'):'无已识别阻断事项')}</td></tr>`;
+      host.innerHTML=`<p>已检查 ${results.length} 个组合。结果仅为读取时的预检，资金模型支持范围尚未评估，不代表可开始交易、已启动或已成交。</p><div class="table-wrap"><table><thead><tr><th>交易组合</th><th>策略模板</th><th>到期日</th><th>检查结果</th><th>需处理的事项</th></tr></thead><tbody>${results.map(item=>{
+        return `<tr><td><a data-nav href="/options/baskets/${encodeURIComponent(String(item.basket_id))}">${esc(auditBasketName(item))}${optionLegIcons(item.leg_summary,{compact:true,focusable:false})}</a></td><td>${esc(auditStructureLabel(item.structure))}</td><td>${esc(Array.isArray(item.expiries)&&item.expiries.length?item.expiries.join(' / '):'未留存')}</td><td>${item.state==='BLOCKED'?'未就绪':item.state==='REVIEW_REQUIRED'?'资金模型与开始资格未评估':'读取未完成'}</td><td>${esc(Array.isArray(item.reason_codes)&&item.reason_codes.length?[...new Set(item.reason_codes.map(auditReasonLabel))].join('；'):'无已识别阻断事项')}</td></tr>`;
       }).join('')}</tbody></table></div>`;
     };
     try{
