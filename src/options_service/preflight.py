@@ -48,7 +48,6 @@ async def basket_preflight(service, basket_id, subject, *, feed=None):
         (not basket.get('draft') and not basket.get('plan'), 'PLAN_DRAFT_REQUIRED'),
         (not basket.get('plan'), 'PLAN_CONFIRMATION_REQUIRED'),
         (not service.new_entry_enabled, 'OPTIONS_NEW_ENTRY_DISABLED'),
-        (target is not None and bool(spec) and spec.get('execution_target') != target.model_dump(mode='json'), 'EXECUTION_TARGET_CHANGED'),
     ):
         if blocked:
             blockers.add(code)

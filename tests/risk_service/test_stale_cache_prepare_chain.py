@@ -221,6 +221,27 @@ class Market:
         self.calls = []
         self.target = target
 
+    async def resolve(self, target, query):
+        from algo_trader_broker_sdk.options import (BrokerOptionBinding, OptionContract,
+            OptionContractKey, QualificationResult, QualificationBatch)
+        assert target == self.target
+        rows = []
+        for leg, binding in zip(self.spec.legs, self.spec.bindings):
+            native = BrokerOptionBinding('synthetic-adapter', 'synthetic', target.environment.lower(),
+                target.account_id, leg.contract.contract_id, binding.provider_contract_id,
+                binding.local_symbol, binding.exchange, binding.qualified_at, 'synthetic')
+            contract = OptionContract(leg.contract.contract_id,
+                OptionContractKey(**leg.contract.model_dump(exclude={'contract_id'})), None, None, None, 'UNKNOWN')
+            rows.append(QualificationResult(leg.contract.contract_id, 'EXACT', native, contract, ()))
+        return QualificationBatch(tuple(rows), utc_string(self.now))
+
+    async def capabilities(self, target):
+        return N(adapter_id='synthetic-adapter', adapter_version='synthetic',
+            observed_at=utc_string(self.now), expires_at=utc_string(self.now+timedelta(minutes=1)),
+            shapes=[N(structure=family, max_legs=1, native_combo=False,
+                      capability=N(status='IMPLEMENTED'), net_tick='0.01')
+                    for family in ('LONG_CALL', 'LONG_PUT')])
+
     async def snapshot(self, query):
         self.calls.append("quote")
         now = utc_string(self.now)
@@ -338,6 +359,7 @@ async def start_and_advance(service, spec, moment):
     )
     from src.options_service.repository import LocalOptionsRepository
     from src.options_service.service import LocalOptionsService
+    from src.options_service.plan_binding import plan_spec, plan_hash
 
     class LocalDB(LocalOptionsRepository):
         def __init__(self):
@@ -354,10 +376,8 @@ async def start_and_advance(service, spec, moment):
                 plan_id="synthetic-plan",
                 basket_id=spec.basket_id,
                 version=1,
-                spec=spec,
-                content_hash=content_hash(
-                    "OptionExecutionSpec", spec.model_dump(mode="json")
-                ),
+                spec=plan_spec(spec),
+                content_hash=plan_hash(spec),
                 resource_version=1,
                 status="CONFIRMED",
             )
@@ -367,6 +387,11 @@ async def start_and_advance(service, spec, moment):
                 reference_snapshot=None,
                 reference_snapshot_hash=None,
             )
+            self.plan_document = plan.model_dump(mode='json')
+
+        async def read(self, basket_id, subject):
+            assert basket_id == spec.basket_id and subject == 'synthetic-user'
+            return {**self.basket_row, 'plan': deepcopy(self.plan_document)}
 
         @asynccontextmanager
         async def sessions(self):
@@ -434,7 +459,9 @@ async def start_and_advance(service, spec, moment):
     local.repository = repository
     local.risk = N(prepare_outcome=outcome)
     local.orders = N(submit_group=intake)
-    local.guard = N(guard=AsyncMock())
+    local.guard = N(guard=AsyncMock(), current=AsyncMock(return_value=spec.execution_target))
+    service.guardian.market.spec = spec
+    local.proposals = N(market=service.guardian.market)
     local.protection = None
     local.new_entry_enabled = True
     local.worker_locks = WeakValueDictionary()
@@ -442,7 +469,7 @@ async def start_and_advance(service, spec, moment):
         spec.basket_id,
         StartBasket(
             expected_version=1,
-            plan_hash=content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
+            plan_hash=plan_hash(spec),
             trade_date=moment.date().isoformat(),
             execution_target=spec.execution_target,
         ),

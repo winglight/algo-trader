@@ -9,13 +9,15 @@ from .plan_snapshot import freeze_references
 
 
 async def publish_saved_plan(repository, session, basket, draft):
-    spec = draft['spec']
+    from .plan_binding import plan_spec
+    reviewed_spec = draft['spec']
+    spec = plan_spec(reviewed_spec).model_dump(mode='json')
     require_execution_algorithm(spec)
     plan = dict(plan_id='plan_' + str(uuid4()), basket_id=spec['basket_id'], version=spec['plan_version'],
         spec=spec, content_hash='0'*64, resource_version=basket['resource_version']+1, status='CONFIRMED')
     plan['content_hash'] = content_hash('PlanVersion', plan)
     plan = PlanVersion.model_validate(plan).model_dump(mode='json')
-    references = freeze_references(plan, spec, draft, draft.get('model_policy'), saved_configuration=True)
+    references = freeze_references(plan, reviewed_spec, draft, draft.get('model_policy'), saved_configuration=True)
     from .grants import DailyGrantRepository
     await DailyGrantRepository(repository).revoke_available(session, spec['basket_id'], 'PLAN_CHANGED')
     await session.execute('''INSERT INTO option_local_plan

@@ -27,9 +27,15 @@ async def review_preparation(service, request, subject, key):
         now=await repo.now(session)
     require(utc_datetime(request.reference_quote_as_of)<=now,'QUOTE_FUTURE','A historical manual reference cannot be in the future.')
     identity=repo.operation_id(basket,subject,key)
-    entry=OptionEntryRequest(context=request.spec.execution_target,spec=request.spec,assessment_phase='PLAN_REVIEW',
+    from .plan_binding import bind_execution_plan
+    runtime_spec=await bind_execution_plan(service,request.spec)
+    runtime_policy=request.model_policy
+    if runtime_policy is not None:
+        from ati_shared_sdk.common.options.contract import content_hash
+        runtime_policy=runtime_policy.model_copy(update={'spec_hash':content_hash('OptionExecutionSpec',runtime_spec.model_dump(mode='json'))})
+    entry=OptionEntryRequest(context=runtime_spec.execution_target,spec=runtime_spec,assessment_phase='PLAN_REVIEW',
         command_id='prep_'+identity,round_id='prep_round_'+identity,order_group_id='prep_group_'+identity,intent_id='prep_intent_'+identity,
-        model_policy=request.model_policy)
+        model_policy=runtime_policy)
     decision=PlanPreparationDecision.model_validate((await service.risk.review_preparation(entry)).model_dump(mode='json'))
     require(decision.request_hash==digest(entry.model_dump(mode='json')),'PLAN_PREPARATION_INVALID','Risk prepared another fixed plan.')
     await service.guard.guard(entry.context)
@@ -52,6 +58,7 @@ def conditional_confirmation(review, now):
     decision=PlanPreparationDecision.model_validate(review['preparation'])
     require(decision.prepared and decision.evidence is not None,'PLAN_REVIEW_BLOCKED','Preparation was rejected by independent Risk.')
     require(now<utc_datetime(review['confirm_until']),'PLAN_REVIEW_EXPIRED','Refresh the conditional plan review.')
-    require(decision.evidence.request.spec.model_dump(mode='json')==review['request']['spec'],
+    from .plan_binding import plan_hash
+    require(plan_hash(decision.evidence.request.spec)==plan_hash(review['request']['spec']),
         'PLAN_REVIEW_CHANGED','Conditional review belongs to another exact plan.')
     return dict(review_snapshot_hash=decision.evidence.evidence_hash,quote_as_of=review['request']['reference_quote_as_of'])

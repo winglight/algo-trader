@@ -17,6 +17,7 @@ from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarEvidence, calendar_deadlines
 from ati_shared_sdk.common.options.market_reads import market_scope
 from ati_shared_sdk.common.options.models import OptionExecutionSpec
+from ati_shared_sdk.common.options.semantics import structure_family
 from src.risk_service.options_entry_policies import OptionEntryPolicies, OptionEntryPolicyRule
 from src.risk_service.paper_entry_policy import PaperNativeEntryPolicies
 
@@ -44,10 +45,11 @@ def spec():
     return OptionExecutionSpec.model_validate(raw)
 
 
-def fixture(*, maximum='1.3', close_error=None):
-    plan = spec()
+def fixture(*, maximum='1.3', close_error=None, plan_override=None, assessment_phase='PLAN_REVIEW',
+            margin=None, estimate='1'):
+    plan = plan_override or spec()
     request = OptionEntryRequest(context=plan.execution_target, spec=plan, command_id='synthetic-command', round_id='synthetic-round',
-        order_group_id='synthetic-group', intent_id='synthetic-intent')
+        order_group_id='synthetic-group', intent_id='synthetic-intent', assessment_phase=assessment_phase)
     now = [NOW]
     async def calendar(query):
         current = now[0]
@@ -65,16 +67,16 @@ def fixture(*, maximum='1.3', close_error=None):
     qualified = N(results=[N(canonical_id=b.canonical_id, status='EXACT', binding=b, contract=leg.contract) for b, leg in zip(bindings, plan.legs)])
     market = N(calendar=AsyncMock(side_effect=calendar), resolve=AsyncMock(return_value=qualified),
         capabilities=AsyncMock(return_value=N(scope=market_scope(request.context), observed_at=utc_string(NOW),
-            expires_at=utc_string(NOW+timedelta(minutes=5)), revision='fixture', shapes=[N(structure='LONG_STRANGLE', route='NATIVE',
-                capability=N(status='IMPLEMENTED'), net_tick='0.01', max_legs=2, native_combo=True)])))
+            expires_at=utc_string(NOW+timedelta(minutes=5)), revision='fixture', shapes=[N(structure=structure_family([leg.model_dump(mode='json') for leg in plan.legs]), route='NATIVE',
+                capability=N(status='IMPLEMENTED'), net_tick='0.01', max_legs=len(plan.legs), max_ratio=2, native_combo=True)])))
     async def preview(native):
         assert native.authorization_ref == 'BROKER_PREVIEW_NO_EXECUTION_AUTHORITY'
         if native.legs[0].position_effect == 'CLOSE' and close_error:
             raise close_error
         costs = NativeOptionCostObservation.from_native(scope=market_scope(request.context), request_hash=option_request_hash(native),
-            observed_at=utc_string(now[0]), api_version='178', native_fields=dict(commission='1', minCommission='0.8',
+            observed_at=utc_string(now[0]), api_version='178', native_fields=dict(commission=estimate, minCommission='0.8' if estimate else None,
                 maxCommission=maximum, commissionCurrency='USD'))
-        return OrderPreview('BROKER_WHAT_IF', None, costs.estimate_cash, 'USD', (), utc_string(now[0]), costs)
+        return OrderPreview('BROKER_WHAT_IF', margin, costs.estimate_cash, 'USD', (), utc_string(now[0]), costs)
     runner = N(admission_fence=AsyncMock(), preview_option_order=AsyncMock(side_effect=preview))
     guardian = N(market=market, admission_activation=N(runner=runner))
     provider = PaperNativeEntryPolicies(guardian, clock=lambda: now[0])

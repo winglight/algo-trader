@@ -29,7 +29,11 @@ limits, preflight or account activation first. Do not block these stages on old 
 The standalone account-reconciliation tools and routes have been removed; never require that step.
 account_snapshot is optional observation of current native funds, positions and open orders; explicit
 refresh=true collects Account evidence without activation or execution authority. It is not a prerequisite.
-Keep source contract identity, account ownership, original evidence clocks and immutable economic legs.
+Keep source contract identity, original evidence clocks and immutable economic legs.
+OptionPlanSpec is account-independent: it contains economic legs, quantities, prices, SL/TP,
+algorithms and timing rules, with no execution_target, generation or broker contract bindings.
+Saving, reading, editing and stopping future plan entries do not discover or pin a broker account.
+Account ownership belongs to concrete execution rounds, orders, fills and positions.
 Expired contracts require a new sourced selection, never editing an imported selection's legs.
 Use import_reference for frozen Studio/Local comparisons and import_history for reviewed contracts.
 Read templates and algorithm_options before selecting available pricing/entry/exit rules; advice from
@@ -44,8 +48,12 @@ Use user-authorized quantities, funding/loss limits, fees, rules and schedule, n
 Use save_plan to persist the selected plan directly; then start only within the authorized execution scope.
 The save_plan path does not require review_plan, prepare_plan or confirm_plan. These legacy calls are
 not additional mandatory approval steps. Save and read back the selected algorithm and exact plan.
-At execution, native activation/entry checks validate the current bound account and restore an eligible
-same-account connection generation automatically, without a separate reconciliation prerequisite.
+At start/daily execution, resolve the currently bound native account and contract mappings into a
+separate OptionExecutionSpec retained by that round. A Runner reconnect never invalidates the plan
+or its economic hash, and no old plan/account generation equality is an entry prerequisite.
+Historical account-bound plans are verified before explicit projection to account-independent plans;
+their original stored bytes and financial rounds remain retained evidence.
+Native activation/entry checks validate the actual execution account without a separate reconciliation prerequisite.
 Risk policy, funds, position ownership, active exposure, Guardian, writer fencing and broker refusals remain
 native protections. Do not fabricate authority, extend policy expiry or change risk limits to pass them.
 Use account_readiness/limits/preflight only when relevant to execution diagnostics or explicitly requested;

@@ -15,6 +15,7 @@ from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Identi
 from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, digest, strict_json_loads, utc_datetime, utc_string
 from ati_shared_sdk.common.options.economics import quote_value
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
 from ati_shared_sdk.common.options.market_reads import market_scope
 from ati_shared_sdk.common.options.models import EconomicLeg, ExecutionTarget, OptionExecutionSpec, Quote
 from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarQuery
@@ -100,15 +101,18 @@ async def _workspace_calendar(service, market, spec):
     """One bounded, scoped provider read; never infer sessions from weekday/time."""
     try:
         async with asyncio.timeout(5):
-            bindings = spec.bindings
-            if not isinstance(spec, OptionExecutionSpec):
-                from .analysis_context import execution_bindings
-                bindings, _ = await execution_bindings(service, spec.legs, spec.execution_target)
-            query = OptionMarketCalendarQuery(context=spec.execution_target, legs=spec.legs,
+            from .analysis_context import current_analysis_target, execution_bindings
+            # A saved plan has no transport scope. Resolve only the read's
+            # temporary context; an active round retains its actual scope.
+            target=getattr(spec,'execution_target',None)
+            if target is None:
+                target=await current_analysis_target(service)
+            bindings = spec.bindings if isinstance(spec,OptionExecutionSpec) else (await execution_bindings(service,spec.legs,target))[0]
+            query = OptionMarketCalendarQuery(context=target, legs=spec.legs,
                 bindings=bindings, trade_date=datetime.now(ZoneInfo('America/New_York')).date().isoformat())
-            await service.guard.guard(spec.execution_target)
+            await service.guard.guard(target)
             evidence = await market.calendar(query)
-            await service.guard.guard(spec.execution_target)
+            await service.guard.guard(target)
             require(evidence.query == query, 'CALENDAR_SCOPE_CHANGED', 'Calendar returned another workspace scope.')
             return evidence.model_dump(mode='json')
     except Exception as exc:
@@ -209,10 +213,13 @@ async def frozen_market(service, basket_id, subject, plan_id, draft_version=None
     from .analysis_context import current_analysis_target, resolve_legs
     if basket.get('status') == 'RUNNING':
         require(plan is not None,'CHART_CONTEXT_REQUIRED','Active rounds require their frozen plan.')
-        frozen=OptionExecutionSpec.model_validate(plan['spec'])
-        await service.guard.guard(frozen.execution_target)
-        return frozen,service.proposals.market
-    frozen=OptionExecutionSpec.model_validate(plan['spec']) if plan is not None else None
+        current=await service.repository.workspace_round(basket_id,subject,plan_id)
+        if current is not None and current['state'] not in {'CLOSED','CANCELED','BLOCKED'}:
+            entry=OptionEntryRequest.model_validate(current['entry_request'])
+            await service.guard.guard(entry.context)
+            return entry.spec,service.proposals.market
+    from .plan_binding import plan_spec
+    frozen=plan_spec(plan['spec']) if plan is not None else None
     legs=list(frozen.legs) if frozen is not None else [EconomicLeg.model_validate(value) for value in basket['origin']['selection']['legs']]
     target=await current_analysis_target(service)
     resolved=await resolve_legs(service,legs,target) if qualify else None

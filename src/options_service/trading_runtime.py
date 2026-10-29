@@ -8,7 +8,6 @@ from zoneinfo import ZoneInfo
 from ati_shared_sdk.common.change_workers import run_change_worker
 from ati_shared_sdk.common.options.canonical import digest, strict_json_loads, utc_datetime
 from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
-from ati_shared_sdk.common.options.models import PlanVersion
 from ati_shared_sdk.common.options.plan_streams import plan_market_changes, subscription_transport_failed
 from ati_shared_sdk.common.options.schedule import entry_window, ny_date
 
@@ -95,7 +94,8 @@ class LocalTradingRuntime:
         wanted, deadlines = {}, archive_deadlines
         for saved in plans:
             try:
-                plan = PlanVersion.model_validate(checked(saved['payload'], saved['payload_hash']))
+                from .plan_binding import read_plan_version
+                plan = read_plan_version(checked(saved['payload'], saved['payload_hash']))
                 if plan.spec.entry_policy.schedule is not None:
                     for kind, at in plan_deadlines(plan.spec, now):
                         key = (kind, saved['basket_id'])
@@ -107,6 +107,21 @@ class LocalTradingRuntime:
         for item in pending:
             try:
                 request = OptionEntryRequest.model_validate(strict_json_loads(item['request']))
+                if item['priority']==1:
+                    # An unused daily approval watches its economic plan on
+                    # the currently selected transport. An already-started
+                    # round (priority 0) retains its exact financial scope.
+                    from .plan_binding import bind_execution_plan
+                    from ati_shared_sdk.common.options.contract import content_hash
+                    execution=await bind_execution_plan(self.service,request.spec)
+                    policy=request.model_policy
+                    if policy is not None:
+                        policy=policy.model_copy(update={'spec_hash':content_hash(
+                            'OptionExecutionSpec',execution.model_dump(mode='json'))})
+                    request=OptionEntryRequest.model_validate({**request.model_dump(mode='json'),
+                        'context':execution.execution_target.model_dump(mode='json'),
+                        'spec':execution.model_dump(mode='json'),
+                        'model_policy':policy.model_dump(mode='json') if policy is not None else None})
                 if request.spec.basket_id != item['basket_id']:
                     raise ValueError('Retained request differs from its basket')
                 day = item['trade_date'].isoformat() if isinstance(item['trade_date'], date) else item['trade_date']

@@ -1,6 +1,6 @@
 import { currentDteLabel, bindCurrentDte } from './current-dte';
 import {optionLegIcons} from './option-leg-icons';
-import {workspaceSpec,workspaceName} from './workspace-model';
+import {workspaceSpec,workspaceName,workspaceAccountLabel} from './workspace-model';
 import {bindModelReadouts} from './workspace-model-readouts';
 import {marketMarkup,bindMarket} from './market-workspace';
 import {bindWorkspaceLayout} from './workspace-layout';
@@ -22,7 +22,7 @@ export function workspaceSummary(item:Row,esc:Escape){
   const plan=row(item.plan),spec=workspaceSpec(item),policy=row(spec.entry_policy),exit=row(spec.exit_policy);
   const selection=row(row(item.origin).selection),legs=rows(spec.legs),draftMode=!plan.spec || !!item.draft && spec.plan_version!==plan.version;
   const metric=(id:string,label:string,value:unknown,note:string)=>`<div><label>${label}</label><strong data-workspace-${id}>${esc(value)}</strong><small data-workspace-${id}-note ${draftMode && ['net','stop'].includes(id)?'hidden':''}>${note}</small></div>`;
-  return `<section class="card workspace-overview" aria-label="组合状态摘要"><div class="card-title"><h3>${esc(workspaceName(item))}${optionLegIcons(spec.legs)}</h3><span class="badge">${draftMode?'价格待确认':'已保存计划 v'+esc(plan.version)}</span><small>${esc(row(item.execution_target).broker)} · ${esc(row(item.execution_target).environment)}</small></div><div class="workspace-metrics">
+  return `<section class="card workspace-overview" aria-label="组合状态摘要"><div class="card-title"><h3>${esc(workspaceName(item))}${optionLegIcons(spec.legs)}</h3><span class="badge">${draftMode?'价格待确认':'已保存计划 v'+esc(plan.version)}</span><small>${esc(workspaceAccountLabel(item))}</small></div><div class="workspace-metrics">
     <div data-underlying-metric><label>${esc(selection.underlying ?? row(legs[0]?.contract).underlying)} · Bid / Ask / Price</label><strong data-underlying-summary>— / — / —</strong></div><div data-archived-trades hidden><label>本轮实际成交</label><strong data-archived-trade-count></strong><small>开平仓明细见归档表</small></div>
     <div><label>当前 DTE</label><strong data-current-dte>${esc(currentDteLabel(legs))}</strong><small>纽约自然日 · 非快照值</small></div>
     ${metric('quantity','实际数量 / 合约张数',draftMode?legs.map(()=>0).join(' / '):'—',`· ${legs.length} 合约${draftMode?'':' · 读取本轮归属数量'}`)}

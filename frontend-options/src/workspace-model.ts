@@ -1,7 +1,20 @@
 // Display identity exists immediately after acceptance, before executable preferences.
 export type Row=Record<string,any>;
 export function workspaceSpec(item:Row):Row {
-  return item.draft?.spec ?? item.plan?.spec ?? {legs:item.origin?.selection?.legs ?? [],execution_target:item.execution_target,entry_policy:{max_quote_age_ms:3000,max_leg_skew_ms:1000},order_policy:{},exit_policy:{}};
+  return item.draft?.spec ?? item.plan?.spec ?? {legs:item.origin?.selection?.legs ?? [],entry_policy:{max_quote_age_ms:3000,max_leg_skew_ms:1000},order_policy:{},exit_policy:{}};
+}
+/** Execution belongs to a round or a current observation, never to plan terms. */
+export function workspaceExecutionTarget(item:Row):Row {
+  return item.current_round?.entry_request?.context ?? item.current_round?.execution_target ?? item.analysis_execution_target ?? item.execution_target ?? {};
+}
+export function workspaceAccountLabel(item:Row){
+  const round=item.current_round,target=round?.entry_request?.context ?? round?.execution_target;
+  return target ? [target.broker,target.environment,target.account_id].filter(Boolean).join(' · ') : '开始时使用当前账户';
+}
+export function basketPerformanceQuery(item:Row,extra:Record<string,string>={}){
+  const query=new URLSearchParams({basket_id:item.basket_id,view:'rounds',...extra}),environment=workspaceExecutionTarget(item).environment;
+  if(environment)query.set('environment',environment);
+  return query;
 }
 export function workspaceName(item:Row){
   const selection=item.origin?.selection ?? {}, spec=workspaceSpec(item);

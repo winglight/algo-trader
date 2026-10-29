@@ -2,7 +2,7 @@ import {basketDisplayName} from './basket-display';
 import {request,sessionSubject,subscribeSession} from './api';
 import {optionLegIcons} from './option-leg-icons';
 import {optionLabel} from './contract-labels';
-import {workspaceSpec,workspaceName} from './workspace-model';
+import {workspaceSpec,workspaceName,workspaceExecutionTarget} from './workspace-model';
 import {tradeSummary} from './trade-summary';
 import './position-strip.css';
 type Row=Record<string,any>;
@@ -63,7 +63,7 @@ export function positionDetail(row:Row,esc:Escape,observation?:Observation){
 
 /** Retained performance projection, plus bounded owned workspace snapshots. No trade commands. */
 export function bindPositionStrip(panel:HTMLElement,item:Row,signal:AbortSignal,esc:Escape){
-  const target=item.execution_target||workspaceSpec(item).execution_target;
+  const target=workspaceExecutionTarget(item);
   const host=document.createElement('section');host.className='position-strip';host.setAttribute('aria-label','今日期权持仓');
   host.innerHTML='<header class="position-strip-heading"><div><h2>今日持仓</h2><p data-strip-scope></p></div><div><a data-nav href="/options/performance">交易记录 →</a><button type="button" data-strip-refresh>刷新持仓</button></div></header><p data-strip-status role="status"></p><div class="position-strip-track" tabindex="0" role="region" aria-label="今日持仓横栏，可横向滚动"></div><footer><button type="button" data-strip-more hidden>加载更多持仓</button></footer><dialog class="position-detail-dialog" aria-labelledby="position-detail-title"></dialog>';
   panel.append(host);panel.classList.add('has-position-strip');

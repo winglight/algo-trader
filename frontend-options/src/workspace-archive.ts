@@ -1,3 +1,4 @@
+import {basketPerformanceQuery} from './workspace-model';
 import {optionLegIcons,summaryLegs} from './option-leg-icons';
 import {downloadCsv,request} from './api';
 import {tradeSummary} from './trade-summary';
@@ -24,8 +25,8 @@ export function archiveRoundStatus(item:Row){
 }
 
 export function archiveMarkup(head:(id:string,title:string,extra?:string)=>string,item:Row){
-  const basket=encodeURIComponent(item.basket_id);
-  return `<section id="workspace-results" class="card workspace-pane" hidden>${head('workspace-results','轮次绩效与归档',optionLegIcons(item.plan?.spec?.legs))}<div class="workspace-pane-body pad"><div data-archive-results>进入此区域后读取本组合实际轮次绩效。</div><div class="workspace-event-actions"><button type="button" id="workspace-results-refresh">刷新归档结果</button><button type="button" id="workspace-results-more" hidden>更多轮次</button><button type="button" id="workspace-results-export" disabled>导出本组合轮次报告 CSV</button><a class="button" data-nav href="/options/performance?basket_id=${basket}&environment=${encodeURIComponent(item.execution_target.environment)}&view=rounds">查看本组合绩效报表 →</a></div></div></section><section id="workspace-archive" class="card workspace-pane" hidden>${head('workspace-archive','复盘与复用',optionLegIcons(item.plan?.spec?.legs))}<div class="workspace-pane-body pad"><p data-archive-status>${archiveRoundStatus(item)}</p><p class="section-note">历史成交与费用按原轮次保留。费用更正更新原结果；新行情不改变归档收益。下一轮需重新人工开始，并再次通过入场条件。</p><div class="archive-actions" data-archive-start></div><div class="archive-actions"><button type="button" id="archive-revalue">原合约重新评估</button><button type="button" id="archive-snapshot">查看原分析与确认快照</button><a class="button" data-nav href="/options/inbox">导入重新选约方案 →</a></div><p class="section-note">修改执行价或到期日须生成新组合；编辑当前计划需重新保存、预检和确认。</p></div></section>`;
+  const query=basketPerformanceQuery(item);
+  return `<section id="workspace-results" class="card workspace-pane" hidden>${head('workspace-results','轮次绩效与归档',optionLegIcons(item.plan?.spec?.legs))}<div class="workspace-pane-body pad"><div data-archive-results>进入此区域后读取本组合实际轮次绩效。</div><div class="workspace-event-actions"><button type="button" id="workspace-results-refresh">刷新归档结果</button><button type="button" id="workspace-results-more" hidden>更多轮次</button><button type="button" id="workspace-results-export" disabled>导出本组合轮次报告 CSV</button><a class="button" data-nav href="/options/performance?${query}">查看本组合绩效报表 →</a></div></div></section><section id="workspace-archive" class="card workspace-pane" hidden>${head('workspace-archive','复盘与复用',optionLegIcons(item.plan?.spec?.legs))}<div class="workspace-pane-body pad"><p data-archive-status>${archiveRoundStatus(item)}</p><p class="section-note">历史成交与费用按原轮次保留。费用更正更新原结果；新行情不改变归档收益。下一轮需重新人工开始，并再次通过入场条件。</p><div class="archive-actions" data-archive-start></div><div class="archive-actions"><button type="button" id="archive-revalue">原合约重新评估</button><button type="button" id="archive-snapshot">查看原分析与确认快照</button><a class="button" data-nav href="/options/inbox">导入重新选约方案 →</a></div><p class="section-note">修改执行价或到期日须生成新组合；编辑当前计划后重新保存；开始时检查当前账户与入场条件。</p></div></section>`;
 }
 
 /** Existing retained performance projection only; no remote collection or trade. */
@@ -42,7 +43,7 @@ export function bindWorkspaceArchive(workspace:HTMLElement,item:Row,signal:Abort
     if(!eligible() || controller)return;
     const current=controller=new AbortController();refresh.disabled=more.disabled=true;host.setAttribute('aria-busy','true');
     try{
-      const query=new URLSearchParams({basket_id:item.basket_id,environment:item.execution_target.environment,view:'rounds',limit:'20'});
+      const query=basketPerformanceQuery(item,{limit:'20'});
       if(next && cursor)query.set('cursor',cursor);
       const page=await request<Row>('/performance?'+query,current.signal);if(current.signal.aborted || !mounted())return;
       items=next?[...items,...page.items]:page.items;cursor=page.next_cursor;loaded=true;
@@ -73,7 +74,7 @@ export function bindWorkspaceArchive(workspace:HTMLElement,item:Row,signal:Abort
     if(!eligible() || !loaded || exportController)return;
     const current=exportController=new AbortController();exportButton.disabled=true;
     try{
-      const query=new URLSearchParams({basket_id:item.basket_id,environment:item.execution_target.environment,view:'rounds'});
+      const query=basketPerformanceQuery(item);
       await downloadCsv('/performance/export','options-basket-rounds.csv',query,current.signal);
     }catch(error){if(!current.signal.aborted){const notice=document.createElement('p');notice.className='notice error';notice.textContent=error instanceof Error?error.message:'报告导出失败，请重试。';host.querySelector('.notice.error')?.remove();host.append(notice);}}
     finally{if(exportController===current){exportController=undefined;exportButton.disabled=!loaded || !eligible();}}

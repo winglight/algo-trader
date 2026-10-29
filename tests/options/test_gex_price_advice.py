@@ -1,4 +1,5 @@
 from copy import deepcopy
+from dataclasses import dataclass
 from contextlib import asynccontextmanager
 from datetime import datetime,timezone
 from types import SimpleNamespace as N
@@ -12,6 +13,30 @@ from src.options_service import algorithm_pricing as module
 from tests.options.test_workspace_estimate_proof import saved
 
 NOW=datetime(2026,10,5,14,tzinfo=timezone.utc)
+
+
+@dataclass
+class CatalogQuery:
+    cursor: str | None = None
+
+
+@pytest.mark.asyncio
+async def test_native_catalog_keeps_pagination_after_an_empty_intermediate_page():
+    contract=N(canonical_id='native-contract')
+    market=N(contracts=AsyncMock(side_effect=[N(contracts=[],next_cursor='next',complete=False),
+        N(contracts=[contract],next_cursor=None,complete=True)]))
+    assert await module.native_contracts(market,'target',CatalogQuery())==(contract,)
+    assert [call.args[1].cursor for call in market.contracts.await_args_list]==[None,'next']
+
+
+@pytest.mark.asyncio
+async def test_native_catalog_rejects_duplicate_contracts_and_incomplete_final_pages():
+    contract=N(canonical_id='native-contract')
+    for pages in ([N(contracts=[contract],next_cursor='next',complete=False),
+                   N(contracts=[contract],next_cursor=None,complete=True)],
+                  [N(contracts=[contract],next_cursor=None,complete=False)]):
+        with pytest.raises(OptionDomainError,match='CHAIN_SNAPSHOT_INCOMPLETE'):
+            await module.native_contracts(N(contracts=AsyncMock(side_effect=pages)),'target',CatalogQuery())
 
 
 def request_for(draft):
@@ -90,6 +115,21 @@ async def test_draft_adoption_checks_exact_evidence_all_fixed_legs_and_selected_
         result['expires_at']='2026-10-05T14:00:00Z'
         with pytest.raises(OptionDomainError,match='RESULT_EXPIRED'):
             await module.validate_adoption(s.repository,None,draft.spec.basket_id,'owner',adoption,draft)
+
+
+@pytest.mark.asyncio
+async def test_plan_adoption_uses_economic_terms_without_pinning_quote_source_account():
+    from src.options_service.plan_binding import plan_spec
+    s,draft=service();result=price_result(draft)
+    neutral=draft.model_copy(update={'spec':plan_spec(draft.spec)})
+    adoption=module.PriceAlgorithmAdoption(result_id='price-id',snapshot_hash=result['snapshot_hash'],
+        selected_group_ids=['sl_prices'],manual_conflicts_confirmed=True)
+    with patch.object(module,'read',AsyncMock(return_value=result)):
+        evidence=await module.validate_adoption(s.repository,None,draft.spec.basket_id,'owner',adoption,neutral)
+        assert evidence['source']=='gex_rules' and not hasattr(neutral.spec,'execution_target')
+        different=neutral.model_copy(update={'spec':neutral.spec.model_copy(update={'groups':neutral.spec.groups+1})})
+        with pytest.raises(OptionDomainError,match='ALGORITHM_INPUT_CHANGED'):
+            await module.validate_adoption(s.repository,None,draft.spec.basket_id,'owner',adoption,different)
 
 
 def test_runtime_preview_tracks_positions_orders_and_versions_but_not_market_ticks():

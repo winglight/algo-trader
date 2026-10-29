@@ -57,6 +57,10 @@ async def test_confirmed_plan_history_is_not_rebound_when_market_adapter_changes
 @pytest.mark.asyncio
 async def test_active_round_keeps_its_frozen_account_and_never_resolves_another_adapter():
     service,basket,spec,old,fresh=setup_market(confirmed=True,status='RUNNING')
+    from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
+    entry=OptionEntryRequest(context=old,spec=OptionExecutionSpec.model_validate(spec),command_id='open',
+        round_id='round',order_group_id='group',intent_id='intent')
+    service.repository.workspace_round=AsyncMock(return_value=dict(state='OPEN',entry_request=entry.model_dump(mode='json')))
     display,_=await frozen_market(service,'basket','owner','plan')
     assert display.execution_target==old
     service.guard.current.assert_not_awaited();service.proposals.market.resolve.assert_not_awaited()

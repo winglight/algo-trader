@@ -180,13 +180,15 @@ class LocalOptionsRepository:
                 result["origin"] = checked(origin["payload"], origin["payload_hash"])
             if item["current_plan_id"]:
                 plan = await row(session, "SELECT * FROM option_local_plan WHERE plan_id=:id", {"id": item["current_plan_id"]})
-                result["plan"] = PlanVersion.model_validate(checked(plan["payload"], plan["payload_hash"])).model_dump(mode="json")
+                from .plan_binding import read_plan_version
+                raw_plan = checked(plan['payload'], plan['payload_hash'])
+                result["plan"] = read_plan_version(raw_plan).model_dump(mode="json")
                 require((plan["reference_snapshot"] is None) == (plan["reference_snapshot_hash"] is None),
                         "PLAN_REFERENCE_CHANGED", "Display reference retention is incomplete.")
                 if plan["reference_snapshot"] is not None:
-                    from .plan_snapshot import PlanReferenceSnapshot
-                    result["plan_reference_snapshot"] = PlanReferenceSnapshot.model_validate(
-                        checked(plan["reference_snapshot"], plan["reference_snapshot_hash"])).check(result["plan"]).model_dump(mode="json")
+                    from .plan_snapshot import project_references
+                    result["plan_reference_snapshot"] = project_references(
+                        checked(plan['reference_snapshot'], plan['reference_snapshot_hash']), raw_plan, result['plan'])
                 # Only the saved plan's latest attempt describes its current lifecycle.
                 # Read a narrow local summary; page startup must not call broker/Orders.
                 latest = await row(session, """SELECT round_id,basket_id,round_no,state,trade_date,
@@ -202,13 +204,14 @@ class LocalOptionsRepository:
                         ('round_id','round_no','state','entry_counted','resource_version')}
                     result['current_round'].update(trade_date=str(latest['trade_date']),plan_version=plan['version'])
                 spec = result["plan"]["spec"]
+                from .plan_binding import plan_hash, plan_spec
                 result["start_request"] = dict(expected_version=item["resource_version"],
-                    plan_hash=content_hash("OptionExecutionSpec", spec), trade_date=entry_day(OptionExecutionSpec.model_validate(spec), observed_at),
-                    execution_target=spec["execution_target"])
+                    plan_hash=plan_hash(spec), trade_date=entry_day(plan_spec(spec), observed_at))
             # Compatibility metadata in the basket row is not an execution binding.
             # A saved draft/plan carries its own explicitly selected target.
             selected_spec=(result['draft'] or result['plan'] or {}).get('spec')
-            if selected_spec is not None:result['execution_target']=selected_spec['execution_target']
+            if selected_spec is not None and 'execution_target' in selected_spec:
+                result['execution_target']=selected_spec['execution_target']
             return result
 
     async def save_review(self, request, subject, command_id, decision):
@@ -264,7 +267,8 @@ class LocalOptionsRepository:
             spec = deepcopy(reviewed_spec)
             spec["confirmation"] = {**spec["confirmation"], "confirmed_by": subject, "confirmed_at": utc_string(now),
                 **confirmation_evidence}
-            spec = OptionExecutionSpec.model_validate(spec)
+            from .plan_binding import plan_spec
+            spec = plan_spec(spec)
             require(spec.plan_version == basket["plan_version"] + 1, "PLAN_VERSION_CONFLICT", "Plan version must advance once.")
             from .grants import DailyGrantRepository
             await DailyGrantRepository(self).revoke_available(session, basket_id, "PLAN_CHANGED")
@@ -289,7 +293,7 @@ class LocalOptionsRepository:
             await self.receipt(session, basket_id, subject, command_id, "CONFIRM", body, result)
             return result
 
-    async def start(self, basket_id, request, subject, command_id, *, daily_grant_id=None, daily_decision=None, new_entry_enabled=True):
+    async def start(self, basket_id, request, subject, command_id, *, execution_spec=None, daily_grant_id=None, daily_decision=None, daily_execution_request=None, new_entry_enabled=True):
         body = request.model_dump(mode="json")
         if daily_grant_id is not None:
             body = {**body, "daily_grant_id": daily_grant_id}
@@ -302,12 +306,15 @@ class LocalOptionsRepository:
             self.version(basket, request.expected_version)
             require(basket["current_plan_id"] is not None, "PLAN_CONFIRMATION_REQUIRED", "Confirm a plan before starting.")
             saved = await row(session, "SELECT * FROM option_local_plan WHERE plan_id=:id", {"id": basket["current_plan_id"]})
-            plan = PlanVersion.model_validate(checked(saved["payload"], saved["payload_hash"]))
-            spec = plan.spec
+            from .plan_binding import read_plan_version, plan_hash, plan_spec
+            plan = read_plan_version(checked(saved["payload"], saved["payload_hash"]))
+            require(execution_spec is not None, 'EXECUTION_BINDING_REQUIRED',
+                'The execution adapter must resolve the current round before starting.')
+            spec = OptionExecutionSpec.model_validate(execution_spec)
             from ati_shared_sdk.common.options.plan_profiles import require_execution_algorithm
             require_execution_algorithm(spec)
-            require(request.execution_target == spec.execution_target and request.plan_hash == content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
-                    "PLAN_REVIEW_CHANGED", "Start must name the exact confirmed plan and context.")
+            require(request.plan_hash == plan_hash(plan.spec) and plan_spec(spec) == plan.spec,
+                    "PLAN_REVIEW_CHANGED", "Start must name the exact saved economic plan.")
             now = await self.now(session)
             window_start, window_end = entry_window(spec, request.trade_date)
             require(request.trade_date == ny_date(now) and now < window_end
@@ -324,7 +331,7 @@ class LocalOptionsRepository:
                     "ROUND_LIMIT_REACHED", "The confirmed round limits have been reached.")
             identity = "round_" + str(uuid4())
             from .model_plan import policy_from_plan
-            model_policy=policy_from_plan(saved,plan)
+            model_policy=policy_from_plan(saved,plan,execution_spec=spec)
             monitoring_end = min(window_end, max(now,window_start) + timedelta(minutes=spec.entry_policy.schedule.monitor_minutes)) if spec.entry_policy.schedule else window_end
             entry = OptionEntryRequest(entry_expires_at=utc_string(monitoring_end) if spec.entry_policy.schedule else None, context=spec.execution_target, spec=spec, round_id=identity,model_policy=model_policy,
                 command_id="open_" + str(uuid4()), order_group_id="group_" + str(uuid4()), intent_id="intent_" + str(uuid4()))
@@ -332,7 +339,7 @@ class LocalOptionsRepository:
             grants = DailyGrantRepository(self)
             if daily_grant_id is not None:
                 require(count["daily_attempts"] == 0, "DAILY_FIRST_ALREADY_STARTED", "Further rounds require a new manual start.")
-                grant = await grants.claim(session, basket, plan, daily_grant_id, identity, daily_decision, now)
+                grant = await grants.claim(session, basket, plan, daily_grant_id, identity, daily_decision, now, execution_request=daily_execution_request)
             else:
                 # Explicit manual start supersedes an unused automatic permit.
                 await grants.revoke_available(session, basket_id, "MANUAL_START")
@@ -341,6 +348,7 @@ class LocalOptionsRepository:
                     approved_by=subject, approved_at=utc_string(now), expires_at=utc_string(monitoring_end), status="CLAIMED")
             payload = {"round_id": identity, "basket_id": basket_id, "round_no": count["attempts"] + 1,
                        "state": "PREPARING", "entry_request": entry.model_dump(mode="json"), "grant": grant.model_dump(mode="json"),
+                       "source_plan": dict(plan_id=plan.plan_id, version=plan.version, plan_hash=plan_hash(plan.spec)),
                        "preparation": None, "accepted": None, "reasons": [], "resource_version": 1, "entry_counted": False,
                        "cancel_requested": None, "cancel_close_request": None}
             await session.execute("""INSERT INTO option_local_round
