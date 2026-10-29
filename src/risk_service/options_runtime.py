@@ -8,7 +8,7 @@ from uuid import uuid4
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import utc_datetime
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
-from ati_shared_sdk.common.options.plan_streams import plan_market_changes, subscription_transport_failed
+from ati_shared_sdk.common.options.plan_streams import plan_market_changes
 from ati_shared_sdk.common.options.schedule import entry_window, ny_date
 
 LOGGER = logging.getLogger(__name__)
@@ -117,8 +117,8 @@ class GuardianRuntime:
                 require(market is not None and self.pubsub is not None, 'OPTION_STREAM_UNAVAILABLE', 'Guardian needs Market quote subscription transport.')
                 owner = 'guardian_' + uuid4().hex
                 source = plan_market_changes(market, spec, self.pubsub, owner_id=owner, underlying=spot)
-                failures = 0
                 async for kind, value in source:
+                    failures = 0
                     if kind == 'OPTION':
                         observed = utc_datetime(value.quote_at)
                         previous = self.quote_times[identity].get(value.canonical_id)
@@ -140,19 +140,30 @@ class GuardianRuntime:
                     if identity in self.details:
                         self.enqueue(identity)
                         self.request_review(identity)
+                raise OptionDomainError('OPTION_STREAM_UNAVAILABLE', 'Native quote subscription ended.')
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 self.stream_errors[identity] = exc
                 self.covered.discard(identity)
                 self.coverage[identity].clear()
-                await self.failure(identity, getattr(exc, 'code', 'OPTION_STREAM_UNAVAILABLE'))
-                if not subscription_transport_failed(exc):
-                    return
-                LOGGER.warning('Guardian quote subscription disconnected: %s', getattr(exc, 'code', type(exc).__name__))
+                self.quote_times[identity].clear()
+                self.spot_times.pop(identity, None)
+                try:
+                    await self.failure(identity, getattr(exc, 'code', 'OPTION_STREAM_UNAVAILABLE'))
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    LOGGER.exception('Guardian quote failure could not be recorded; subscription recovery continues')
+                LOGGER.warning('Guardian quote subscription awaits source recovery: %s', getattr(exc, 'code', type(exc).__name__))
             finally:
                 if source is not None:
-                    await source.aclose()
+                    try:
+                        await source.aclose()
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        LOGGER.exception('Guardian quote subscription cleanup failed')
             await asyncio.sleep(min(30, 0.5*2**min(failures, 6)))
             failures += 1
 
@@ -431,11 +442,7 @@ class GuardianRuntime:
             except Exception as exc:
                 self.ready.clear()
                 self.transport_ready = False
-                from ati_shared_sdk.common.event_consumers import transport_failure
-                if not transport_failure(exc):
-                    LOGGER.exception('Guardian event subscription rejected; awaiting explicit restart')
-                    return
-                LOGGER.exception('Guardian event subscription awaits transport recovery')
+                LOGGER.exception('Guardian event subscription awaits source recovery')
                 await asyncio.sleep(min(30, 0.5*2**min(failures, 6)))
                 failures += 1
 

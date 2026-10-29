@@ -247,11 +247,7 @@ class RunnerOptionActivityWorker:
                         await self.notified(acquire=acquire, keys=None if reset or '*' in keys else keys, restore_schedule=reset)
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
-                from ati_shared_sdk.common.event_consumers import transport_failure
-                if not transport_failure(exc):
-                    LOGGER.exception('Option activity subscription rejected; awaiting explicit restart')
-                    return
-                LOGGER.exception('Option activity subscription awaits transport recovery')
+            except Exception:
+                LOGGER.exception('Option activity subscription awaits source recovery')
                 await asyncio.sleep(min(30, .5*2**min(failures,6)))
                 failures += 1

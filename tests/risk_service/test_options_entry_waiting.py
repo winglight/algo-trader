@@ -31,7 +31,11 @@ def request():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('code', ['ENTRY_QUOTE_INVALID', 'GREEKS_MISSING', 'GREEKS_STALE', 'MODEL_INPUT_STALE', 'MODEL_QUOTE_TIME_SKEW',
-    'QUOTE_MISSING', 'UNDERLYING_QUOTE_MISSING', 'ACCOUNT_SNAPSHOT_STALE', 'SESSION_QUOTE_REQUIRED'])
+    'QUOTE_MISSING', 'UNDERLYING_QUOTE_MISSING', 'ACCOUNT_SNAPSHOT_STALE', 'SESSION_QUOTE_REQUIRED',
+    'ENTRY_INPUTS_UNAVAILABLE', 'ACCOUNT_EVIDENCE_UNAVAILABLE', 'GUARDIAN_ORDERS_UNAVAILABLE',
+    'ADMISSION_WRITERS_INCOMPLETE', 'ADMISSION_EVIDENCE_EXPIRED', 'ACCOUNT_CAPABILITIES_EXPIRED',
+    'BASELINE_RISK_EVIDENCE_UNAVAILABLE', 'BASELINE_RISK_EVIDENCE_STALE',
+    'BROKER_PREVIEW_UNAVAILABLE', 'EXPOSURE_ESTIMATE_EXPIRED'])
 async def test_transient_quote_observation_waits_without_a_terminal_fence(code):
     entry = request()
     service = SimpleNamespace(prepare=AsyncMock(side_effect=OptionDomainError(code, 'Observation unavailable')))
@@ -43,7 +47,8 @@ async def test_transient_quote_observation_waits_without_a_terminal_fence(code):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('code', ['MODEL_INPUT_CHANGED', 'EXECUTION_TARGET_CHANGED', 'TARGET_EXPIRED', 'ENTRY_WINDOW_CLOSED'])
+@pytest.mark.parametrize('code', ['MODEL_INPUT_CHANGED', 'EXECUTION_TARGET_CHANGED', 'TARGET_EXPIRED', 'ENTRY_WINDOW_CLOSED',
+    'ACCOUNT_RECONCILIATION_REQUIRED', 'BUYING_POWER_INSUFFICIENT', 'NATIVE_ORDER_REJECTED'])
 async def test_changed_identity_or_expired_permission_still_creates_terminal_fence(code):
     entry = request(); terminal = object()
     service = SimpleNamespace(prepare=AsyncMock(side_effect=OptionDomainError(code, 'Rejected')))

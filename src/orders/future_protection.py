@@ -17,7 +17,7 @@ async def register_native_protection(service, parent, result):
         child = await _register_native_protection_locked(service, parent, result)
     if child is None:
         return None
-    return await service._replay_cached_updates(child, [child.adapter_order_id, child.client_order_id])
+    return await service._replay_cached_updates(child, [child.adapter_order_id, child.client_order_id, child.adapter_order_ref])
 
 
 async def _register_native_protection_locked(service, parent, result):
@@ -30,22 +30,28 @@ async def _register_native_protection_locked(service, parent, result):
             and parent.quantity == 1 and parent.client_order_id and parent.account,
             'FUTURE_PROTECTION_CONFLICT', 'Native protective child differs from the exact admitted entry.')
     native_id = str(proof['adapterOrderId'])
+    permanent_id = proof.get('adapterOrderRef')
     client_id = 'fprot-' + sha256(parent.client_order_id.encode()).hexdigest()[:40]
     old = await service._repository.get_by_identifiers(adapter_id=parent.adapter_id,
-                                                      adapter_order_id=native_id, client_order_id=client_id)
+                                                      adapter_order_id=native_id, adapter_order_ref=permanent_id,
+                                                      client_order_id=client_id)
     if old is not None:
         require(old.parent_order_id == str(parent.id) and old.account == parent.account
-                and old.metrics_owner_id == parent.metrics_owner_id,
+                and old.metrics_owner_id == parent.metrics_owner_id
+                and (not permanent_id or old.adapter_order_ref in (None, str(permanent_id))),
                 'FUTURE_PROTECTION_CONFLICT', 'Native child already belongs to another entry.')
         return old
     side = OrderSide.SELL if parent.side is OrderSide.BUY else OrderSide.BUY
-    now = datetime.now(timezone.utc)
+    now = getattr(result, 'event_time', None) or datetime.now(timezone.utc)
     links = [{'order_id': str(parent.id), 'quantity': 1, 'strategy_id': parent.metrics_owner_id}]
     raw = dict(parent.raw_payload or {})
-    raw['metadata'] = {**(raw.get('metadata') or {}), 'positionEffect': 'CLOSE', 'reduceOnly': True,
+    raw['metadata'] = {**(raw.get('metadata') or {}), 'positionEffect': 'CLOSE', 'reduceOnly': True, 'ibOpenClose': 'C',
                        'performanceEntryLinks': links, 'nativeFutureParentId': parent.adapter_order_id}
+    if proof.get('nativeEvidence'):
+        raw['nativeProtectionEvidence'] = proof['nativeEvidence']
     child = OrderRecord(command_id=client_id, client_order_id=client_id, adapter_id=parent.adapter_id,
-        adapter_order_id=native_id, adapter_metadata=empty_adapter_metadata(),
+        adapter_order_id=native_id, adapter_order_ref=str(permanent_id) if permanent_id else None,
+        adapter_metadata=empty_adapter_metadata(),
         symbol=parent.symbol, side=side, action=side.value, quantity=1, order_type=OrderType.STOP,
         stop_price=float(proof['stopPrice']), status=OrderStatus.SUBMITTED, order_timestamp=now,
         order_source=parent.order_source, strategy=parent.strategy, strategy_name=parent.strategy_name,
@@ -59,62 +65,145 @@ async def _register_native_protection_locked(service, parent, result):
     return await service._repository.create(child)
 
 
+def _execution(message):
+    execution = message.get('execution')
+    if not isinstance(execution, Mapping):
+        fill = message.get('fill')
+        execution = fill.get('execution') if isinstance(fill, Mapping) else None
+    return execution if isinstance(execution, Mapping) else {}
+
+
 def native_protection_ref(update):
     if update.adapter_id != 'ibkr_paper':
         return None
     message = update.message if isinstance(update.message, Mapping) else {}
     order = message.get('order')
     ref = order.get('orderRef') if isinstance(order, Mapping) else None
-    ref = ref or update.client_order_id
+    ref = ref or _execution(message).get('orderRef') or update.client_order_id
     return ref if isinstance(ref, str) and ref.startswith('fprot-') else None
 
 
+def _positive_id(value):
+    return str(value) if str(value or '').isdigit() and int(value) > 0 else None
+
+
+def _admitted_protection(parent):
+    raw = parent.raw_payload if isinstance(parent.raw_payload, Mapping) else {}
+    metadata = raw.get('metadata')
+    if not isinstance(metadata, Mapping):
+        return False
+    protection = metadata.get('entryProtection')
+    if not isinstance(protection, Mapping):
+        return False
+    try:
+        distance = Decimal(str(protection.get('distancePoints')))
+        return (metadata.get('ibOpenClose') == 'O' and distance.is_finite() and distance > 0
+                and str(parent.metrics_owner_id or '').startswith('spec-deployment:'))
+    except (ValueError, TypeError, InvalidOperation):
+        return False
+
+
 async def recover_native_protection(service, update):
-    """Adopt a confirmed native child after an uncertain response, without a broker write."""
+    """Adopt a proven native stop, including completed-order replay after restart.
+
+    A completed IB row can have parentId/orderId/totalQuantity all zero. Join it
+    to the actual execution by permanent id plus account, contract and fprot ref;
+    never infer a fill or submit a replacement stop from the completed row.
+    """
     if update.adapter_id != 'ibkr_paper':
         return None
     message = update.message if isinstance(update.message, Mapping) else {}
-    order, contract = message.get('order'), message.get('contract')
-    if not isinstance(order, Mapping) or not isinstance(contract, Mapping):
-        return None
-    if contract.get('secType') != 'FUT' or contract.get('symbol') != 'MNQ':
-        return None
+    contract = message.get('contract')
     ref = native_protection_ref(update)
-    if ref is None:
+    if (not isinstance(contract, Mapping) or contract.get('secType') != 'FUT'
+            or contract.get('symbol') != 'MNQ' or ref is None
+            or not _positive_id(contract.get('conId'))):
         return None
+    order = message.get('order') if isinstance(message.get('order'), Mapping) else {}
+    execution = _execution(message)
     status = message.get('status') if isinstance(message.get('status'), Mapping) else {}
-    state = update.status or status.get('status')
-    state = getattr(state, 'value', state)
-    perm_id = order.get('permId') or status.get('permId')
-    if state not in {'Submitted', 'PreSubmitted', 'Filled'} or not str(perm_id or '').isdigit() or int(perm_id) <= 0:
+    perm_id = _positive_id(order.get('permId') or status.get('permId') or execution.get('permId'))
+    if not perm_id or (getattr(update, 'adapter_order_ref', None) not in (None, perm_id)):
         return None
-    parent_id = order.get('parentId') or status.get('parentId')
-    native_id = str(update.adapter_order_id or '')
-    if not str(parent_id or '').isdigit() or int(parent_id) <= 0 or not native_id.isdigit() or int(native_id) <= 0:
+    # Keep at most one order proof and execution per permanent id. Both are
+    # replayed by IB after reconnect; only the joined evidence authorizes adoption.
+    evidence = getattr(service, '_native_future_protection_evidence', None)
+    if evidence is None:
+        evidence = service._native_future_protection_evidence = {}
+    previous = evidence.get(perm_id, {})
+    account = order.get('account') or execution.get('acctNumber')
+    identity = (ref, str(contract['conId']), account)
+    if not account or (previous and previous['identity'] != identity):
         return None
-    parent = await service._repository.get_by_identifiers(adapter_id='ibkr_paper', adapter_order_id=str(parent_id))
+    state = getattr(update.status or status.get('status'), 'value', update.status or status.get('status'))
+    if order and state not in {'Submitted', 'PreSubmitted', 'Filled'}:
+        return None
+    joined = dict(previous or {'identity': identity, 'contract': dict(contract)})
+    if order:
+        joined.update(order=dict(order), state=state, source=message.get('source'), status=dict(status))
+    if execution:
+        joined.update(execution=dict(execution), event_time=getattr(update, 'event_time', None))
+    evidence[perm_id] = joined
+    if len(evidence) > 1024:
+        evidence.pop(next(iter(evidence)))
+    order, execution = joined.get('order', {}), joined.get('execution', {})
+    if not order:
+        return None
+    parent_id = _positive_id(order.get('parentId') or joined['status'].get('parentId'))
+    order_native_id = _positive_id(order.get('orderId'))
+    execution_native_id = _positive_id(execution.get('orderId'))
+    if order_native_id and execution_native_id and order_native_id != execution_native_id:
+        return None
+    native_id = order_native_id or execution_native_id
+    if native_id is None and parent_id is not None:
+        native_id = _positive_id(update.adapter_order_id)
+    if native_id is None:
+        return None
+    historical = parent_id is None
+    if historical:
+        if joined['state'] != 'Filled' or joined.get('source') != 'poll.completed_orders' or not execution:
+            return None
+        parent = await service._repository.find_native_future_protection_parent(
+            account=account, contract_fingerprint='conid:' + str(contract['conId']), client_order_ref=ref)
+    else:
+        parent = await service._repository.get_by_identifiers(adapter_id='ibkr_paper', adapter_order_id=parent_id)
     if parent is None:
-        return None  # Existing native-event retry wakes when the parent is committed.
-    execution = message.get('execution')
-    if isinstance(execution, Mapping) and execution.get('acctNumber') not in (None, parent.account):
-        return None
+        return None  # Native-event retry wakes when the parent is committed.
     if not (parent.sec_type == 'FUT' and parent.symbol == 'MNQ' and parent.quantity == 1
             and parent.client_order_id and parent.account and parent.metrics_owner_id
+            and _positive_id(parent.adapter_order_id)
             and parent.position_effect is PositionEffect.OPEN
-            and str(parent.adapter_order_id) == str(parent_id)
-            and str(parent.contract_fingerprint) == 'conid:' + str(contract.get('conId'))
+            and (historical or str(parent.adapter_order_id) == parent_id)
+            and str(parent.contract_fingerprint) == 'conid:' + str(contract['conId'])
             and order.get('account') == parent.account
             and ref == 'fprot-' + sha256(parent.client_order_id.encode()).hexdigest()[:40]
             and order.get('orderType') == 'STP' and order.get('openClose') == 'C'
-            and order.get('action') == ('SELL' if parent.side is OrderSide.BUY else 'BUY')):
+            and order.get('action') == ('SELL' if parent.side is OrderSide.BUY else 'BUY')
+            and (not historical or _admitted_protection(parent))):
         return None
     try:
         qty = Decimal(str(order.get('totalQuantity')))
         stop = Decimal(str(order.get('auxPrice')))
-        if qty != 1 or not stop.is_finite() or stop <= 0 or stop % Decimal('.25') != 0:
+        if not stop.is_finite() or stop <= 0 or stop % Decimal('.25') != 0:
+            return None
+        if execution:
+            execution_price = Decimal(str(execution.get('price')))
+            if not (execution_price.is_finite() and execution_price > 0
+                    and execution.get('acctNumber') == parent.account
+                    and _positive_id(execution.get('permId')) == perm_id
+                    and execution.get('orderRef') == ref
+                    and execution.get('side') == ('SLD' if parent.side is OrderSide.BUY else 'BOT')
+                    and execution.get('execId')
+                    and Decimal(str(execution.get('shares'))) == 1
+                    and Decimal(str(execution.get('cumQty'))) == 1):
+                return None
+        if qty != 1 and not (historical and qty == 0 and execution):
             return None
     except (ValueError, TypeError, InvalidOperation):
         return None
-    result = SimpleNamespace(adapter_metadata={'extensions': {'nativeFuturesProtection': {
-        'parentAdapterOrderId': str(parent_id), 'adapterOrderId': native_id, 'stopPrice': str(stop)}}})
+    result = SimpleNamespace(event_time=joined.get('event_time'), adapter_metadata={'extensions': {'nativeFuturesProtection': {
+        'parentAdapterOrderId': str(parent.adapter_order_id), 'adapterOrderId': native_id,
+        'adapterOrderRef': perm_id, 'stopPrice': str(stop),
+        'nativeEvidence': {'source': joined.get('source'), 'state': joined['state'],
+                           'order': order, 'execution': execution, 'contract': joined['contract']}}}})
     return await register_native_protection(service, parent, result)

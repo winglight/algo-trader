@@ -68,3 +68,30 @@ async def test_startup_drains_account_pages_and_failed_projection_waits_for_anot
     for _ in range(20):
         await asyncio.sleep(0)
     collector.run_once.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_subscription_error_restores_the_worker_and_successful_idle_does_not_poll(monkeypatch):
+    signals = Signals()
+    signals.open = AsyncMock(side_effect=[RuntimeError('source subscription rejected'), signals])
+    collector = OptionJournalCollector(None, None, None, signals=signals)
+    collector.run_once = AsyncMock()
+    original_sleep = asyncio.sleep
+    delays = []
+    async def backoff(delay):
+        if delay:
+            delays.append(delay)
+        await original_sleep(0)
+    monkeypatch.setattr(asyncio, 'sleep', backoff)
+    worker = asyncio.create_task(collector.run())
+    try:
+        await until(lambda: collector.run_once.await_count == 1)
+        for _ in range(20):
+            await original_sleep(0)
+        assert signals.open.await_count == 2 and not worker.done()
+        assert delays == [1] and collector.run_once.await_count == 1
+        signals.queue.put_nowait([('runner.options.journal', 'account-key')])
+        await until(lambda: collector.run_once.await_count == 2)
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)

@@ -53,6 +53,11 @@ separate OptionExecutionSpec retained by that round. A Runner reconnect never in
 or its economic hash, and no old plan/account generation equality is an entry prerequisite.
 Historical account-bound plans are verified before explicit projection to account-independent plans;
 their original stored bytes and financial rounds remain retained evidence.
+Ordinary trading and options have separate order-ownership domains; an unrelated stock or futures
+order must not become an unowned option order. Preserve native funds and complete original evidence.
+Peer availability never terminates a service's workers or hides its own retained order/fill facts.
+Missing source facts remain explicit recoverable waits within the original entry window and command;
+unknown coverage is not complete evidence and never grants a new financial send.
 Native activation/entry checks validate the actual execution account without a separate reconciliation prerequisite.
 Risk policy, funds, position ownership, active exposure, Guardian, writer fencing and broker refusals remain
 native protections. Do not fabricate authority, extend policy expiry or change risk limits to pass them.

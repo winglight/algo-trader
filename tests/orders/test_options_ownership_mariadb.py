@@ -76,7 +76,7 @@ def test_real_http_snapshot_uses_exact_current_lots_after_partial_close_bust_and
                 assert utc_datetime(result.as_of) <= datetime.now(timezone.utc)
                 assert all(lot.source_ref.startswith("opt:") for lot in result.lots)
             assert await lots(sessions, target) == before  # Query never repairs or consumes reservations.
-            assert service.guard.guard.await_count == 2
+            service.guard.guard.assert_not_awaited()
             await record(groups, fills, target, close_command, revision=2, quantity=1, bust=True)
             updated = await OptionOwnershipRepository(sessions).snapshot(target, observed_runner_head=0)
             assert sorted(lot.signed_remaining_contracts for lot in updated.lots) == [-2, 2]
@@ -95,6 +95,9 @@ def test_unreceived_unprocessed_quarantined_and_unknown_orders_all_block_complet
             await prepare(groups, sessions, spec, command)
             repository = OptionOwnershipRepository(sessions)
             assert "BROKER_JOURNAL_LAG" in (await repository.snapshot(target, observed_runner_head=1)).quality_reasons
+            unavailable = await repository.snapshot(target, observed_runner_head=None)
+            assert not unavailable.complete
+            assert 'BROKER_JOURNAL_UNAVAILABLE' in unavailable.quality_reasons
             inbox = OptionEventInbox(sessions)
             raw = await inbox.receive(target, source="fixture", raw_payload=b'{}')
             value = await repository.snapshot(target, observed_runner_head=0)

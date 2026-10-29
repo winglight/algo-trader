@@ -1,0 +1,151 @@
+"""Orders processes committed receipts even when an independent source is down."""
+
+import asyncio
+from contextlib import asynccontextmanager
+from copy import deepcopy
+from types import SimpleNamespace as N
+from unittest.mock import AsyncMock
+
+import pytest
+
+from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.options.canonical import digest
+from ati_shared_sdk.common.options.errors import OptionDomainError
+from src.orders import options_collector as module
+from src.orders.options_collector import OptionJournalCollector
+from tests.orders.test_options_ownership_collection_budget import TARGET
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('missing_client', [False, True])
+async def test_collect_replays_local_receipts_before_reporting_unavailable_source(monkeypatch, missing_client):
+    events = []
+    @asynccontextmanager
+    async def sessions():
+        yield N()
+    async def local(*args, **kwargs):
+        events.append('local-replay')
+        assert kwargs == dict(limit=100, refresh_identity=False)
+        return []
+    async def remote(*args):
+        events.append('remote-source')
+        raise OptionDomainError('BROKER_JOURNAL_UNAVAILABLE', 'Source offline', status=503)
+    monkeypatch.setattr(module, 'lock_account', AsyncMock())
+    client = None if missing_client else N(option_journal_events=AsyncMock(side_effect=remote))
+    collector = OptionJournalCollector(sessions, client, None)
+    collector.replay = AsyncMock(side_effect=local)
+    collector._cursor = AsyncMock(return_value=dict(consumed_sequence=7, replay_sequence=3))
+    collector.ingest = AsyncMock()
+    with pytest.raises(OptionDomainError, match='BROKER_JOURNAL_UNAVAILABLE'):
+        await collector.collect(TARGET)
+    expected = ['local-replay'] if missing_client else ['local-replay', 'remote-source']
+    assert events == expected
+    collector.ingest.assert_not_awaited()
+
+
+def retained(fact, **overrides):
+    return dict(normalized=fact, normalized_hash=digest(fact), native_identity_evidence=None,
+        native_identity_evidence_hash=None, source_sequence=2, **overrides)
+
+
+def legacy_fact():
+    return dict(kind='EXECUTION', native_evidence=dict(source='fixture-native', order_id='17',
+        native_contract_id='contract-17', local_symbol='option-leg'))
+
+
+@pytest.mark.asyncio
+async def test_one_receipt_missing_remote_identity_stays_pending_while_later_local_fact_applies(monkeypatch):
+    session = N(execute=AsyncMock())
+    @asynccontextmanager
+    async def sessions():
+        yield session
+    records = {'legacy': retained(legacy_fact()), 'local': retained(dict(kind='STATUS'))}
+    originals = deepcopy(records)
+    async def lookup(session, sql, params):
+        return records[params['id']]
+    monkeypatch.setattr(module, 'lock_account', AsyncMock())
+    monkeypatch.setattr(module, 'row', lookup)
+    monkeypatch.setattr(module, 'rows', AsyncMock(return_value=[
+        dict(receipt_id='legacy', receive_sequence=1), dict(receipt_id='local', receive_sequence=2)]))
+    client = N(option_journal_events=AsyncMock(side_effect=ConnectionError('Runner offline')))
+    collector = OptionJournalCollector(sessions, client, None)
+    collector._cursor = AsyncMock(return_value=dict(consumed_sequence=7, replay_sequence=0))
+    collector.inbox = N(apply=AsyncMock(return_value=dict(receipt_id='local', processing_state='APPLIED')),
+        get=AsyncMock(return_value=dict(receipt_id='legacy', processing_state='PENDING')))
+    results = await collector.replay(TARGET)
+    assert [result['processing_state'] for result in results] == ['PENDING', 'APPLIED']
+    collector.inbox.apply.assert_awaited_once_with(TARGET, 'local')
+    client.option_journal_events.assert_awaited_once()
+    assert records == originals, 'No raw/normalized facts or identity proof can be fabricated on source failure.'
+    writes = [call.args[0] for call in session.execute.await_args_list]
+    assert any("NATIVE_IDENTITY_EVIDENCE_PENDING" in sql for sql in writes)
+    assert not any('SET consumed_sequence' in sql for sql in writes)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('conflicting_hash', [False, True])
+async def test_local_proof_never_needs_source_and_local_integrity_failure_reaches_inbox(monkeypatch, conflicting_hash):
+    @asynccontextmanager
+    async def sessions():
+        yield N()
+    fact = legacy_fact()
+    fact['native_evidence'].update(provider_id='ALPACA', order_namespace='fixture', match_candidate='execution')
+    original = retained(fact)
+    if conflicting_hash:
+        original['normalized_hash'] = '0' * 64
+    monkeypatch.setattr(module, 'row', AsyncMock(return_value=original))
+    client = N(option_journal_events=AsyncMock(side_effect=ConnectionError('offline')))
+    collector = OptionJournalCollector(sessions, client, None)
+    collector.inbox = N(apply=AsyncMock(return_value=dict(processing_state='QUARANTINED' if conflicting_hash else 'APPLIED')))
+    result = await collector._replay_receipt(TARGET, 'retained')
+    assert result['processing_state'] == ('QUARANTINED' if conflicting_hash else 'APPLIED')
+    collector.inbox.apply.assert_awaited_once_with(TARGET, 'retained')
+    client.option_journal_events.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_catchup_finishes_local_projection_after_a_partially_acquired_source_fails():
+    collector = OptionJournalCollector(None, None, None)
+    error = OptionDomainError('BROKER_JOURNAL_UNAVAILABLE', 'Source offline', status=503)
+    collector.collect = AsyncMock(side_effect=[dict(consumed_sequence=2, observed_runner_head=4), error])
+    collector._replay_retained = AsyncMock()
+    with pytest.raises(OptionDomainError, match='BROKER_JOURNAL_UNAVAILABLE'):
+        await collector.catch_up(TARGET)
+    collector._replay_retained.assert_awaited_once_with(TARGET, refresh_identity=False)
+    assert all(call.kwargs == dict(project=False) for call in collector.collect.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_cancellation_does_not_start_another_local_financial_pass():
+    collector = OptionJournalCollector(None, None, None)
+    collector.collect = AsyncMock(side_effect=asyncio.CancelledError())
+    collector._replay_retained = AsyncMock()
+    with pytest.raises(asyncio.CancelledError):
+        await collector.catch_up(TARGET)
+    collector._replay_retained.assert_not_awaited()
+
+
+@pytest.mark.integration
+def test_committed_execution_is_applied_and_raw_hash_preserved_without_runner_transport():
+    from src.orders.options_inbox import OptionEventInbox
+    from src.orders.options_store import row
+    from tests.orders.test_options_groups_mariadb import database, inputs, lots, prepare
+    from tests.orders.test_options_inbox_mariadb import execution, staged
+    async def scenario():
+        async with database() as (groups, _, sessions, target):
+            spec, command = inputs(target)
+            await prepare(groups, sessions, spec, command)
+            inbox = OptionEventInbox(sessions)
+            receipt = await staged(inbox, target, execution(target, command))
+            before = await inbox.get(target, receipt, include_raw=True)
+            with pytest.raises(OptionDomainError, match='BROKER_JOURNAL_UNAVAILABLE'):
+                await OptionJournalCollector(sessions, None, None).collect(target)
+            after = await inbox.get(target, receipt, include_raw=True)
+            assert after['processing_state'] == 'APPLIED'
+            assert after['raw_hash'] == before['raw_hash'] and after['raw_payload'] == before['raw_payload']
+            assert len(await lots(sessions, target)) == 1
+            async with sessions() as session:
+                cursor = await row(session, 'SELECT consumed_sequence FROM option_broker_feed_cursor WHERE account_key=:key',
+                    {'key': account_key(target)})
+                assert cursor['consumed_sequence'] == 0, 'Local progress cannot invent a source head or consumed event.'
+    asyncio.run(scenario())

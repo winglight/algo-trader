@@ -134,12 +134,8 @@ class RiskDataMonitor:
                 await consumer(channel)
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
-                from ati_shared_sdk.common.event_consumers import transport_failure
-                if not transport_failure(exc):
-                    LOGGER.exception("Risk %s subscription rejected; awaiting explicit source reconfiguration", name)
-                    return
-                LOGGER.warning("Risk %s event transport disconnected", name, exc_info=True)
+            except Exception:
+                LOGGER.warning("Risk %s event source unavailable", name, exc_info=True)
             if self._shutdown.is_set():
                 return
             LOGGER.warning(

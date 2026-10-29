@@ -48,7 +48,6 @@ class OptionWriterLeaseService:
         return receipt
 
     async def get(self, session_id: str, target: ExecutionTarget):
-        await self._guard(target)
-        receipt = await self.repository.get(target, session_id)
-        await self._guard(target)
-        return receipt
+        # This is Orders' retained lease, not permission to send to a broker.
+        # Reconnection cannot make local ownership evidence unreadable.
+        return await self.repository.get(target, session_id)

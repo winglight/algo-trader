@@ -83,12 +83,8 @@ class ExposureAccountCollector:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                from ati_shared_sdk.common.event_consumers import transport_failure
-                if not transport_failure(exc):
-                    LOGGER.exception('Account budget subscription rejected; awaiting explicit restart')
-                    return
-                LOGGER.exception('Account budget subscription disconnected; durable evidence will be replayed on reconnect')
-                # Reconnect failed transport; successful idle reads remain
+                LOGGER.exception('Account budget subscription unavailable; durable evidence will be replayed on reconnect')
+                # Reconnect the subscription; successful idle reads remain
                 # blocked and never trigger periodic account/DB calls.
                 await asyncio.sleep(min(30, 0.5 * 2 ** min(failures, 6)))
                 failures += 1
