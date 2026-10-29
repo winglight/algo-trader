@@ -575,6 +575,11 @@ class RiskService:
 
     async def refresh_session_calendar(self, record: Any, symbol: str, timestamp: datetime) -> None:
         """Resolve broker calendar evidence before a live session Risk decision."""
+        from ati_shared_sdk.common.session_risk import no_overnight_rule_params
+        params = no_overnight_rule_params(record.risk_management_spec)
+        if params is not None and params.get('fixedSession') is not None:
+            record.metadata['sessionCalendarStatus'] = 'fixed_clock'
+            return
         try:
             if self._session_calendar_loader is None:
                 raise RuntimeError("BROKER_SESSION_PROVIDER_UNAVAILABLE")

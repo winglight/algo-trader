@@ -97,6 +97,32 @@ def test_override_never_relabels_original_contract_identity():
     spec.data_subscription_spec.subscriptions[0].metadata["contractIdentity"] = {"contractId": 123, "symbol": "MNQ"}
     result = StrategySpecService._risk_runtime_session_metadata(spec, deployment={"symbol_override": "MES"})
     assert result["sessionCalendarSources"] == []
+
+
+@pytest.mark.asyncio
+async def test_fixed_clock_registration_and_refresh_do_not_read_broker_calendar():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from risk_service.service import RiskService
+    spec = _spec()
+    clock = {'timezone':'America/New_York','open':'09:30','close':'16:00','weekdays':[0,1,2,3,4]}
+    spec.risk_management_spec.rules['position'][0]['params']['fixedSession'] = clock
+    qualifier = AsyncMock(side_effect=AssertionError('fixed clock cannot request broker calendar'))
+    service = StrategySpecService(broker_contract_qualifier=qualifier)
+    deployment = {'symbol_override':'MNQ'}
+    actual = await service._qualified_risk_calendar_deployment(None, deployment, spec)
+    assert actual == deployment
+    metadata = service._risk_runtime_session_metadata(spec, deployment=actual)
+    assert metadata['sessionCalendarStatus'] == 'fixed_clock'
+    assert metadata['sessionCalendarSources'] == [] and metadata['fixedSession'] == clock
+    qualifier.assert_not_awaited()
+    risk = object.__new__(RiskService)
+    risk._session_calendar_loader = AsyncMock(side_effect=AssertionError('unexpected calendar lookup'))
+    record = SimpleNamespace(risk_management_spec=spec.risk_management_spec, metadata={})
+    from datetime import datetime, timezone
+    await risk.refresh_session_calendar(record, 'MNQ', datetime(2026,10,29,14,tzinfo=timezone.utc))
+    assert record.metadata['sessionCalendarStatus'] == 'fixed_clock'
+    risk._session_calendar_loader.assert_not_awaited()
     result = StrategySpecService._risk_runtime_session_metadata(spec, deployment={"subscription_bindings": [{
         "symbol": "MNQ", "stream": "bars", "timeframe": "1m", "contractIdentity": {"symbol": "MES", "contractId": 123},
     }]})
