@@ -405,6 +405,7 @@ class OrderExecutionService:
         self._resubscription_registered = False
         self._pending_updates: dict[str, list[TradeUpdate]] = {}
         self._pending_updates_lock = asyncio.Lock()
+        self._native_future_protection_lock = asyncio.Lock()
         self._pending_order_updates: dict[int, list[_BufferedOrderUpdate]] = {}
         self._pending_order_updates_lock = asyncio.Lock()
         self._deferred_terminal_updates: dict[int, _DeferredTerminalUpdate] = {}
@@ -5924,6 +5925,12 @@ class OrderExecutionService:
                             record.id,
                         )
                         break
+        if record is None:
+            from .future_protection import recover_native_protection, native_protection_ref
+            record = await recover_native_protection(self, update)
+            if record is None and native_protection_ref(update) is not None:
+                # A native child must never fall through to fuzzy entry matching.
+                return None
         if record is None:
             record = await self._match_order_by_context(update)
         return record
