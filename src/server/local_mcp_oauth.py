@@ -354,6 +354,7 @@ async def register(request: Request):
                 "grant_types",
                 "response_types",
                 "token_endpoint_auth_method",
+                "scope",
             }
         }
         if (
@@ -382,8 +383,15 @@ async def register(request: Request):
             for x in uris
         ):
             raise ValueError()
+        client_scopes = data.get("scope", " ".join(SCOPES))
+        if not isinstance(client_scopes, str):
+            raise ValueError()
+        client_scopes = list(dict.fromkeys(client_scopes.split()))
+        if "local-options:connect" not in client_scopes or set(client_scopes) - set(SCOPES):
+            raise ValueError()
         metadata = dict(
             client_name=data.get("client_name") or "MCP client",
+            scope=" ".join(client_scopes),
             redirect_uris=uris,
             response_types=["code"],
             grant_types=["authorization_code", "refresh_token"],
@@ -445,8 +453,15 @@ async def authorize(request: Request):
         callback_source = callback_form_source(values["redirect_uri"])
     except ValueError:
         return fail("invalid_request", description="Registered callback origin is unsupported.")
-    scopes = list(dict.fromkeys(values.get("scope", " ".join(INITIAL_REQUEST_SCOPES)).split()))
-    if not scopes or set(scopes) - set(SCOPES) or "local-options:connect" not in scopes:
+    client_allowed = set(client.get("scope", " ".join(SCOPES)).split())
+    initial = [scope for scope in INITIAL_REQUEST_SCOPES if scope in client_allowed]
+    scopes = list(dict.fromkeys(values.get("scope", " ".join(initial)).split()))
+    if (
+        not scopes
+        or set(scopes) - set(SCOPES)
+        or set(scopes) - client_allowed
+        or "local-options:connect" not in scopes
+    ):
         return fail(
             "invalid_request",
             description="Requested scope is unsupported or missing local-options:connect.",
@@ -478,8 +493,12 @@ document.getElementById('login').addEventListener('submit',async e=>{e.preventDe
 """,
         )
     bound = await binding(request)
-    await native_admission(request, scopes, session.username)
-    values.update(issuer=issuer, scopes=scopes)
+    allowed = await allowed_capabilities(request, session.username)
+    # RFC 6749 section 3.3: explicit resource-owner selection may differ
+    # from the initial request, within this resource and client policy ceiling.
+    # The exact selection is returned in the token response's scope field.
+    offered = [scope for scope in SCOPES if scope in allowed and scope in client_allowed]
+    values.update(issuer=issuer, scopes=scopes, offeredScopes=offered)
     csrf = await asyncio.to_thread(
         store(request).consent,
         session,
@@ -498,24 +517,42 @@ document.getElementById('login').addEventListener('submit',async e=>{e.preventDe
     body = (
         "<p><strong>"
         + html.escape(client["client_name"])
-        + "</strong> requests the following capabilities for <strong>"
+        + "</strong> is requesting access for <strong>"
         + html.escape(session.username)
-        + "</strong>.</p><ul>"
+        + "</strong>.</p><p>Select the optional capabilities you want to allow. Nothing is granted until you authorize.</p>"
+        + '<form method="post" action="'
+        + OAUTH_PATH
+        + '/authorize"><input type="hidden" name="csrf" value="'
+        + html.escape(csrf)
+        + '"><fieldset><legend>Available permissions</legend>'
     )
-    body += "".join(
-        "<li>"
-        + html.escape(labels[s.split(":")[1]])
-        + "<br><small>"
-        + html.escape(s)
-        + "</small></li>"
-        for s in scopes
-    )
+    for scope in offered:
+        required = scope == "local-options:connect"
+        body += (
+            '<label style="display:block;margin:1em 0"><input type="checkbox" name="scope_'
+            + html.escape(scope)
+            + '" value="1"'
+            + (" checked disabled" if required else "")
+            + "> "
+            + html.escape(labels[scope.split(":")[1]])
+            + (" (Required to connect)" if required else " (Optional)")
+            + (
+                " — requested by client"
+                if scope in scopes
+                else " — additional permission; only granted if selected"
+            )
+            + "<br><small>"
+            + html.escape(scope)
+            + "</small></label>"
+        )
+        if required:
+            body += '<input type="hidden" name="scope_local-options:connect" value="1">'
     body += (
-        "</ul><p><code>"
+        "</fieldset><p><code>"
         + html.escape(issuer + MCP_PATH)
-        + "</code></p><p>Only these explicitly requested scopes are granted. Existing native permissions, account identity and risk protections remain in force. This adds no per-order confirmation workflow.</p>"
+        + "</code></p><p>Only selected permissions are granted. Existing native permissions, account identity and risk protections remain in force. This adds no per-order confirmation workflow.</p>"
     )
-    if set(scopes) & {"local-options:trade", "local-options:account-admin"}:
+    if set(offered) & {"local-options:trade", "local-options:account-admin"}:
         body += (
             "<p><strong>Trading and account-policy permissions requested.</strong> "
             "These capabilities can submit, change or cancel orders and activate account policy "
@@ -524,11 +561,8 @@ document.getElementById('login').addEventListener('submit',async e=>{e.preventDe
         )
     body += "<p>Client callback: <code>" + html.escape(values["redirect_uri"]) + "</code></p>"
     body += (
-        '<form method="post" action="'
-        + OAUTH_PATH
-        + '/authorize"><input type="hidden" name="csrf" value="'
-        + html.escape(csrf)
-        + '"><button name="decision" value="approve">Authorize these capabilities</button> <button name="decision" value="deny">Cancel</button></form>'
+        '<button name="decision" value="approve">Authorize selected capabilities</button> '
+        '<button name="decision" value="deny">Cancel authorization</button></form>'
     )
     # Chromium also applies form-action to the 303 callback navigation. Allow
     # only this validated client's origin, never all registered clients/URLs.
@@ -540,14 +574,21 @@ async def decide(request: Request):
     exact_origin(request)
     try:
         values = await form(request)
-        if set(values) != {"csrf", "decision"} or values["decision"] not in {"approve", "deny"}:
+        scope_fields = {"scope_" + scope for scope in SCOPES}
+        if (
+            not {"csrf", "decision"}.issubset(values)
+            or set(values) - {"csrf", "decision"} - scope_fields
+            or values["decision"] not in {"approve", "deny"}
+            or any(values[key] != "1" for key in scope_fields & values.keys())
+        ):
             raise ValueError()
         session = await browser_subject(request)
         if session is None:
             return fail("login_required", status=401)
         bound = await binding(request)
         allowed = await allowed_capabilities(request, session.username)
-        # decide consumes the exact displayed request, never caller-supplied scopes.
+        # Selection is untrusted: the store intersects no permissions silently and
+        # validates it against the bound offer and current native capabilities.
         result = await asyncio.to_thread(
             store(request).decide,
             values["csrf"],
@@ -557,6 +598,7 @@ async def decide(request: Request):
             values["decision"] == "approve",
             request.cookies.get(COOKIE_NAME),
             allowed,
+            [scope for scope in SCOPES if "scope_" + scope in values],
         )
         if result is None:
             return fail("invalid_request")

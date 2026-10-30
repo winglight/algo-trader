@@ -29,14 +29,16 @@ Discovery:
   `/api/auth/mcp/oauth/`; existing nginx `/api` rewrite aliases use the same handlers.
 
 Connect the HTTP endpoint in a client, sign in using the existing **ATI Trading**
-account, then approve the exact displayed capabilities. Signing in alone grants
+account, then select and approve the exact capabilities you want. Signing in alone grants
 nothing. At the user's explicit product-policy request, initial discovery requests
 all five capabilities: `local-options:connect`, `local-options:read`,
 `local-options:prepare`, `local-options:trade`, and `local-options:account-admin`.
-The consent page displays them and highlights order submission/change/cancellation
-and account-policy activation before the user chooses Authorize or Cancel.
-Requesting all is not granting all; explicit client-selected read-only requests
-remain read-only, and existing grants/refresh tokens never gain capabilities
+The consent page displays all capabilities allowed by the current native user and
+this client registration, not only the initial requested list. Only connect is
+required; optional capabilities start unchecked. The page labels requested versus
+additional capabilities and highlights order submission/change/cancellation and
+account-policy activation before the user chooses Authorize selected or Cancel.
+Requesting all is not granting all; selecting only connect/read remains read-only, and existing grants/refresh tokens never gain capabilities
 from a changed discovery default. There is no added per-order human-confirmation workflow.
 Existing native permissions, EULA, lease/entitlement, ownership, current account
 and Risk protections remain mandatory. Real connection authorization is a user
@@ -266,3 +268,27 @@ Regression coverage includes full synthetic OAuth â†’ real Gateway middleware â†
 real Options discovery through in-process ASGI transports, plus a refusal matrix
 and log-canary tests. These are not production grants or broker executions. A
 passing fixture or a code update alone does not establish hosted-client access.
+
+
+
+## Selectable consent and scope receipts
+
+The browser offer, initial client request and actual grant are separate sets.
+Per RFC 6749 section 3.3, the resource owner may explicitly select additional
+permissions shown by this authorization server policy; the token response always
+returns the exact granted `scope`. No optional permission is preselected, and
+submitting a missing selection fails closed rather than restoring a default.
+The mandatory `local-options:connect` allows protocol connection/discovery only;
+read, preparation, trading and account-policy operations remain optional and
+retain all independent native enforcement. Studio management scopes never belong
+to this Local issuer/resource.
+
+DCR now recognizes optional `scope` as a client permission ceiling, rejecting
+unknown scopes or ceilings without connect. Omission keeps the existing Local
+five-capability registration policy; registration grants nothing. An explicit
+ceiling is never expanded by owner selection. The consent nonce binds the offered
+set; approval atomically verifies the selected subset, the current native
+capability set, active client and registered callback/ceiling. Old pending
+consents without a broader offer cannot gain capabilities. Existing codes and
+refresh families keep their stored selection and never inherit new defaults.
+Cancellation consumes the nonce without issuing code or grant.

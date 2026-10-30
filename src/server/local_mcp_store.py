@@ -150,7 +150,7 @@ class LocalMCPStore:
         self.transaction(op)
         return nonce
 
-    def decide(self, nonce, session, binding, settings, approve, cookie, allowed):
+    def decide(self, nonce, session, binding, settings, approve, cookie, allowed, selected):
         def op(state, db):
             item = next(
                 (x for x in state["consents"] if hmac.compare_digest(x["nonce"], hashed(nonce))),
@@ -170,7 +170,20 @@ class LocalMCPStore:
             values = item["values"]
             if not approve:
                 return values, None
-            if not set(values["scopes"]).issubset(allowed):
+            offered = values.get("offeredScopes", values["scopes"])
+            if (
+                "local-options:connect" not in selected
+                or len(selected) != len(set(selected))
+                or not set(selected).issubset(offered)
+                or not set(selected).issubset(allowed)
+                or not any(
+                    c["client_id"] == values["client_id"]
+                    and c["status"] == "active"
+                    and values["redirect_uri"] in c["redirect_uris"]
+                    and set(selected).issubset(c.get("scope", " ".join(SCOPES)).split())
+                    for c in state["clients"]
+                )
+            ):
                 return None
             code = "lmcp_code_" + secrets.token_urlsafe(32)
             state["codes"] = [x for x in state["codes"] if x["expires"] > time.time()]
@@ -183,7 +196,7 @@ class LocalMCPStore:
                     redirectUri=values["redirect_uri"],
                     resource=values["resource"],
                     issuer=values["issuer"],
-                    scopes=values["scopes"],
+                    scopes=[scope for scope in offered if scope in selected],
                     codeChallenge=values["code_challenge"],
                     codeChallengeMethod="S256",
                     username=item["username"],
