@@ -7,15 +7,14 @@ import hashlib
 import hmac
 import json
 import math
-import os
 import re
-import stat
 from pathlib import Path
 
 from fastapi import HTTPException, Request
 
 from ati_shared_sdk.common.http_security import AuthenticatedUser
 from ati_shared_sdk.common.log_reader import LogEntry, _SEQUENCE_OFFSET
+from ati_shared_sdk.common.retained_logs import RetainedLogError, iter_retained_lines
 
 MAX_SCAN_BYTES = 32 * 1024 * 1024
 MAX_FILES = 32
@@ -155,7 +154,7 @@ def summary_entries(entries, readers, request: Request) -> list[dict]:
     result = []
     for entry in entries:
         index = entry.sequence // _SEQUENCE_OFFSET if len(sources) > 1 else 0
-        module = sources[index][0] if 0 <= index < len(sources) else None
+        module = entry.source_module or (sources[index][0] if 0 <= index < len(sources) else None)
         projection = _Projection()
         # A logger may put a traceback in message itself; summary is one line.
         message = entry.message.splitlines()[0] if entry.message else ""
@@ -176,48 +175,19 @@ def summary_entries(entries, readers, request: Request) -> list[dict]:
 
 def _read_record(path: Path, digest: str, root: Path) -> str:
     """Bounded on-demand lookup, including retained rotations; no arbitrary paths."""
-    root = root.resolve()
     try:
-        resolved = path.resolve()
-        if not resolved.is_relative_to(root) or path.is_symlink():
-            raise HTTPException(404, detail={"code": "log_detail_not_found"})
-        candidates = sorted(path.parent.glob(path.name + "*"), key=lambda p: p.stat().st_mtime, reverse=True)
-    except OSError:
-        raise HTTPException(410, detail={"code": "log_detail_expired"}) from None
-    remaining = MAX_SCAN_BYTES
-    limited = len(candidates) > MAX_FILES
-    for candidate in candidates[:MAX_FILES]:
-        if candidate.is_symlink() or not candidate.is_file() or not candidate.resolve().is_relative_to(root):
-            continue
-        try:
-            fd = os.open(candidate, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-            with os.fdopen(fd, "rb") as handle:
-                info = os.fstat(handle.fileno())
-                if not stat.S_ISREG(info.st_mode):
-                    continue
-                size = info.st_size
-                read_size = min(size, remaining)
-                if read_size < size:
-                    limited = True
-                if not read_size:
-                    continue
-                handle.seek(size - read_size)
-                data = handle.read(read_size)
-                remaining -= len(data)
-                # Drop a partial first record rather than match a fragment.
-                if read_size < size:
-                    data = data.partition(b"\n")[2]
-                for raw in reversed(data.splitlines()):
-                    line = raw.decode("utf-8", errors="ignore").strip()
-                    if hashlib.sha256(line.encode("utf-8")).hexdigest() != digest:
-                        continue
-                    if len(raw) > MAX_RECORD_BYTES:
-                        raise HTTPException(413, detail={"code": "log_detail_too_large"})
-                    return line
-        except OSError:
-            continue
-    if limited:
-        raise HTTPException(413, detail={"code": "log_detail_scan_limit"})
+        for _, _, line in iter_retained_lines(
+            path, root, max_files=MAX_FILES, max_bytes=MAX_SCAN_BYTES,
+            max_record_bytes=MAX_RECORD_BYTES,
+        ):
+            if hashlib.sha256(line.encode("utf-8")).hexdigest() == digest:
+                return line
+    except RetainedLogError as exc:
+        if exc.code == "unsafe_path":
+            raise HTTPException(404, detail={"code": "log_detail_not_found"}) from None
+        if exc.code in {"scan_limit", "record_too_large"}:
+            code = "log_detail_too_large" if exc.code == "record_too_large" else "log_detail_scan_limit"
+            raise HTTPException(413, detail={"code": code}) from None
     raise HTTPException(410, detail={"code": "log_detail_expired"})
 
 
