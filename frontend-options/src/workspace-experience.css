@@ -62,3 +62,11 @@
 .workspace-modern .workspace-market-board[data-layout=four] .workspace-panelhead,.workspace-modern .workspace-market-board[data-layout=four] .workspace-board-caption{padding-top:6px;padding-bottom:6px;min-height:36px}
 
 .options-workspace-fullscreen .workspace-modern .workspace-contextbar,.options-workspace-fullscreen .workspace-modern .workspace-view-tabs{display:none}
+
+/* Keep trading state in the title instead of reserving a context row above charts. */
+.workspace-title-status{display:inline-flex;vertical-align:middle;margin-left:10px;font-size:11px;white-space:nowrap}
+.workspace-context-actions{display:flex;align-items:center;gap:8px;margin-left:auto}
+.workspace-modern .workspace-context-actions button{border:1px solid var(--line);border-radius:6px;padding:6px 10px;font-size:11px}
+.workspace-modern .workspace-view-tabs{gap:16px;margin-bottom:8px}
+.workspace-modern .workspace-board-toolbar{justify-content:flex-end;margin:8px 0}
+@media(max-width:760px){.workspace-context-actions{margin-left:0;flex-wrap:wrap}.workspace-modern .workspace-view-tabs{gap:10px}}
