@@ -186,7 +186,7 @@ class LocalOptionsService:
         from .plan_binding import bind_execution_plan, plan_hash
         require(request.plan_hash == plan_hash(current['plan']['spec']),
             'PLAN_REVIEW_CHANGED', 'Start must name the saved economic plan.')
-        spec = await bind_execution_plan(self, current['plan']['spec'])
+        spec = await bind_execution_plan(self, current['plan']['spec'], expected_target=request.execution_target)
         return await self.repository.start(basket_id, request, subject, command_id,
             execution_spec=spec, new_entry_enabled=self.new_entry_enabled)
 
@@ -200,7 +200,7 @@ class LocalOptionsService:
         current = await self.repository.read(basket_id, subject)
         require(current['plan'] is not None, 'PLAN_CONFIRMATION_REQUIRED', 'Save a plan before approving entries.')
         from .plan_binding import bind_execution_plan
-        spec = await bind_execution_plan(self, current['plan']['spec'])
+        spec = await bind_execution_plan(self, current['plan']['spec'], expected_target=request.execution_target)
         return await self.grants.approve(basket_id, request, subject, command_id,
             execution_spec=spec, new_entry_enabled=self.new_entry_enabled)
 
@@ -682,3 +682,4 @@ class LocalOptionsService:
         current["local_observation"] = dict(last_attempt_at=observed_at, last_successful_at=observed_at, last_error=None)
         await self.repository.transition(round_id, expected, current)
         return await self.repository.round(round_id)
+
