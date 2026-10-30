@@ -311,6 +311,8 @@ class LocalOptionsRepository:
             require(execution_spec is not None, 'EXECUTION_BINDING_REQUIRED',
                 'The execution adapter must resolve the current round before starting.')
             spec = OptionExecutionSpec.model_validate(execution_spec)
+            from .plan_binding import require_requested_target
+            require_requested_target(request.execution_target, spec.execution_target)
             from ati_shared_sdk.common.options.plan_profiles import require_execution_algorithm
             require_execution_algorithm(spec)
             require(request.plan_hash == plan_hash(plan.spec) and plan_spec(spec) == plan.spec,
@@ -450,3 +452,4 @@ class LocalOptionsRepository:
             JOIN option_local_basket b ON b.basket_id=r.basket_id
             WHERE r.state NOT IN ('CLOSED','BLOCKED','CANCELED') AND r.round_id>:after AND r.created_at<=:as_of
             ORDER BY r.round_id LIMIT 100""", keys=keys)
+
