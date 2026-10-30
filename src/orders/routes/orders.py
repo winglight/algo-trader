@@ -951,7 +951,7 @@ async def _account_history_scope(
                 failure_stage = "client_close"
             try:
                 await client.close()
-            except BaseException as exc:
+            except Exception as exc:
                 if not read_failed:
                     raise
                 # Cleanup must not replace a read error or cancellation. Never
