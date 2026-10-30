@@ -250,3 +250,4 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
   sync();
   signal.addEventListener('abort',()=>{stop();resetHistory();observer.disconnect();mutation.disconnect();settingsObserver.disconnect();resize.disconnect();if(drawFrame!==undefined)cancelAnimationFrame(drawFrame);},{once:true});
 }
+
