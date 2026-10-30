@@ -7,7 +7,7 @@ import {constraintSummary} from './workspace-constraints';
 import {optionLabel} from './contract-labels';
 import {scheduleFields,profitGateControls,entryTriggerControls,scenarioControls,exitControls,priceCard,editorValues,bindWorkspaceEditor,nyInput,nyUTC} from './workspace-editor';
 import {workspaceSpec,savedPlanInputs,workspaceAccountLabel} from './workspace-model';
-import {request} from './api';
+import {request,ApiError} from './api';
 import {proposalResults,type ProposalSort} from './proposal-results';
 import {researchPlan,bindResearchPlan} from './research-plan';
 import {panelHead,workspaceSummary,workspaceFooter,workspaceOrigin} from './workspace-frame';
@@ -98,11 +98,19 @@ export function bindPlanActions(item:Row,signal:AbortSignal,esc:(value:unknown)=
   const result=(message:string)=>{if(active())document.querySelector('#plan-result')!.textContent=message;};
   const run=async(action:()=>Promise<void>)=>{if(busy)return;busy=true;const buttons=Array.from(panel.querySelectorAll<HTMLInputElement|HTMLButtonElement|HTMLSelectElement|HTMLTextAreaElement>('#plan-actions button,#plan-actions input,#plan-actions select,#plan-actions textarea')).map(button=>[button,button.disabled] as const);buttons.forEach(([button])=>button.disabled=true);
     lockedControls=buttons;
-    try{await action();}catch(error){if(active()){onError(error);const status=panel.querySelector('#trade-settings [data-plan-save-status]');if(status)status.textContent=error instanceof Error?error.message:'操作未完成，已保留输入';const inline=panel.querySelector('#price-review-inline #plan-review');if(inline)inline.textContent=error instanceof Error?error.message:'检查未完成，请重试；已保留计划';}}finally{busy=false;if(active())buttons.forEach(([button,disabled])=>button.disabled=disabled || preferencesDirty && ['generate-plan','generate-research','preview-plan','start-plan','daily-plan'].includes(button.id));lockedControls=[];}};
+    try{await action();}catch(error){if(active()){onError(error);const status=panel.querySelector('#trade-settings [data-plan-save-status]');if(status)status.textContent=error instanceof Error?error.message:'操作未完成，已保留输入';const inline=panel.querySelector('#price-review-inline #plan-review');if(inline)inline.textContent=error instanceof Error?error.message:'检查未完成，请重试；已保留计划';}}finally{busy=false;if(active())buttons.forEach(([button,disabled])=>button.disabled=disabled || button.hasAttribute('data-start-uncertain') || preferencesDirty && ['generate-plan','generate-research','preview-plan','start-plan','daily-plan'].includes(button.id));lockedControls=[];}};
   // FormData omits disabled inputs. During the multi-step recommendation only,
   // read the original enabled controls synchronously, then restore the lock.
   const readLockedForm=<T>(read:()=>T)=>{const controls=lockedControls.filter(([,disabled])=>!disabled).map(([control])=>control);controls.forEach(control=>control.disabled=false);try{return read();}finally{controls.forEach(control=>control.disabled=true);}};
   const after=async(message:string)=>{if(active()){await refresh();result(message);}};
+  panel.addEventListener('workspace-refresh-state',()=>void run(async()=>{
+    if(preferencesDirty){
+      const latest=await request<Row>(path,signal);if(!active())return;
+      result('当前状态：'+String(latest.status??'待核对')+'；未保存输入已保留，保存后将载入最新可用操作。');
+      return;
+    }
+    await refresh();
+  }),{signal});
   bindTemplateHelp(panel,signal,esc);
   const savedModel=row(row(item.draft).model_policy);
   let selectedModelPin:Row|null=savedModel.template_pin?row(savedModel.template_pin):null,selectedModelKind=typeof savedModel.kind==='string'?savedModel.kind:undefined,latestProposal:Row|null=null,proposalSort:ProposalSort={key:"entry",direction:"asc"};
@@ -239,9 +247,32 @@ export function bindPlanActions(item:Row,signal:AbortSignal,esc:(value:unknown)=
   }));
   for(const[action,endpoint]of [['start-plan','/start'],['daily-plan','/grants/daily-first']])document.querySelector('#'+action)?.addEventListener('click',()=>void run(async()=>{
     const start=row(item.start_request),body={expected_version:start.expected_version,plan_hash:start.plan_hash,trade_date:start.trade_date};
-    const accepted=await request<Row>(path+endpoint,signal,body);if(!active())return;
-    if(endpoint==='/start')navigate('/options/baskets/'+encodeURIComponent(String(item.basket_id)));
-    else await after('每日首轮许可已受理，当前持仓保护继续运行。');
+    const button=panel.querySelector<HTMLButtonElement>('#'+action),label=button?.textContent;
+    if(button){button.setAttribute('aria-busy','true');button.textContent=endpoint==='/start'?'正在开始…':'正在提交…';}
+    result(endpoint==='/start'?'正在提交本次启动，请勿重复点击。':'正在提交每日许可…');
+    const started=async(confirmed=true)=>{
+      await refresh();
+      // refresh owns a new detail lifetime; never navigate to the identical URL.
+      if(panel.isConnected && !panel.hidden && panel.dataset.object===item.basket_id){
+        panel.querySelector('#plan-actions')?.dispatchEvent(new CustomEvent('workspace-started'));
+        const output=panel.querySelector('#plan-result');if(output)output.textContent=confirmed?'本次启动已受理，正在同步执行状态；受理不代表成交。':'当前组合正在运行，但本次启动回执仍待核对；未自动重发。';
+      }
+    };
+    try{
+      await request<Row>(path+endpoint,signal,body);if(!active())return;
+      if(endpoint==='/start')await started();
+      else await after('每日首轮许可已受理，当前持仓保护继续运行。');
+    }catch(error){
+      if(!active())return;
+      // An uncertain command is never replayed. Reconcile only with a read.
+      if(endpoint==='/start' && (!(error instanceof ApiError)||error.status>=500)){
+        if(button)button.dataset.startUncertain='true';
+        try{const latest=await request<Row>(path,signal);if(!active())return;if(latest.status==='RUNNING'){await started(false);return;}}catch{/* Preserve the original command failure; no second write. */}
+        result('启动结果待核对，未自动重发。请重新读取当前组合后再操作。');
+      }
+      throw error;
+    }finally{if(button?.isConnected){button.removeAttribute('aria-busy');button.textContent=label??'开始本次交易';}}
+
   }));
   document.querySelector('#stop-plan')?.addEventListener('click',()=>void run(async()=>{const start=row(item.start_request),current=await request<Row>('/execution-context',signal);await request(path+'/stop',signal,{execution_target:current.execution_target,expected_version:item.resource_version,trade_date:start.trade_date,reason:'用户停止计划交易日新开仓'});await after('计划交易日的新开仓已停止，已有持仓保护继续运行。');}));
   const pendingRecommendation=takePlanRecommendation(String(item.basket_id));if(pendingRecommendation)showWholeRecommendation(pendingRecommendation);

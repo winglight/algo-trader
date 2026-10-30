@@ -211,6 +211,26 @@ export function prepareWorkspaceExperience(panel: HTMLElement, item: Row, signal
     if (button.dataset.paneExpand) owner.querySelector('#'+button.dataset.paneExpand)?.classList.toggle('pane-expanded');
     if (button.dataset.chartExpand) owner.querySelector('#'+button.dataset.chartExpand)?.classList.toggle('pane-expanded');
   },{signal});
+  workspace.addEventListener('workspace-execution-state',event=>{
+    const update=(event as CustomEvent<Row>).detail;
+    const active=update.status==='RUNNING'||['PREPARING','OPEN_REQUESTED','OPEN_ACCEPTED','OPEN_CANCEL_REQUESTED','ARMED','EXIT_REQUESTED','EXIT_WORKING','RECOVERING','RESIDUAL_EXPOSURE','FLAT_PENDING_RECONCILE'].includes(update.state);
+    if(['CLOSED','CANCELED','BLOCKED'].includes(update.state)){
+      stageBadge.textContent=update.state==='BLOCKED'?'启动受阻':update.state==='CANCELED'?'已取消':'本轮已结束';
+      // Never re-enable the stale start_request captured by this workspace.
+      if(!shell.querySelector('[data-refresh-trade-state]')){
+        const refresh=document.createElement('button');refresh.type='button';refresh.dataset.refreshTradeState='';refresh.textContent='更新当前状态';
+        refresh.addEventListener('click',()=>workspace.dispatchEvent(new CustomEvent('workspace-refresh-state',{bubbles:true})),{signal});
+        shell.querySelector('.workspace-view-tabs')!.append(refresh);
+      }
+    }
+    if(active){
+      stageBadge.textContent='交易中';
+      const start=workspace.querySelector<HTMLButtonElement>('#start-plan');if(start){start.disabled=true;start.hidden=true;}
+      preparation.querySelector('h2')!.textContent='本次已开始，等待执行结果';
+      if(!manualView)showView('trade',false);
+    }
+  },{signal});
+  workspace.addEventListener('workspace-started',()=>{showView('trade');},{signal});
   workspace.addEventListener('workspace-stage',event=>{
     if (event.target !== workspace) return;
     const stage=(event as CustomEvent<Row>).detail.stage;

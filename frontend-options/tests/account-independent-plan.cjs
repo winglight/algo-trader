@@ -25,14 +25,14 @@ const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modu
  const panel=document.querySelector('#detail');panel.innerHTML=ui.planActions(accountless,esc);
  assert.ok(panel.querySelector('#start-plan'),'Saved plans remain startable after reconnection and without an account');
  assert.ok(!panel.textContent.includes('重新估价、预检并确认'));
- const calls=[],errors=[],navigation=[];
+ const calls=[],errors=[],navigation=[];let refreshes=0;
  global.fetch=async(url,options)=>{const body=options.body?JSON.parse(options.body):undefined;calls.push({url,body});return Response.json(String(url).endsWith('/execution-context')?{execution_target:currentTarget}:{});};
- const controller=new AbortController();ui.bindPlanActions(accountless,controller.signal,esc,async()=>{},e=>errors.push(String(e)),()=>{},url=>navigation.push(url));
+ const controller=new AbortController();ui.bindPlanActions(accountless,controller.signal,esc,async()=>{refreshes++},e=>errors.push(String(e)),()=>{},url=>navigation.push(url));
  assert.equal(calls.length,0,'Viewing and editing a plan does not require account reads');
- panel.querySelector('#start-plan').click();for(let i=0;i<50&&!navigation.length;i++)await new Promise(r=>setImmediate(r));
+ panel.querySelector('#start-plan').click();for(let i=0;i<400&&panel.querySelector('#start-plan').disabled;i++)await new Promise(r=>setTimeout(r,5));assert.equal(refreshes,1);assert.equal(navigation.length,0,'Successful start refreshes the same workspace rather than no-op navigation');
  const start=calls.find(call=>call.url.endsWith('/start'));assert.ok(start);
  assert.deepEqual(start.body,{expected_version:3,plan_hash:'a'.repeat(64),trade_date:'2099-12-01'});assert.equal(calls.some(call=>call.url.endsWith('/execution-context')),false,'Start resolves the account on the server');
- panel.querySelector('#stop-plan').click();for(let i=0;i<50&&!calls.some(call=>call.url.endsWith('/stop'));i++)await new Promise(r=>setImmediate(r));
+ panel.querySelector('#stop-plan').click();for(let i=0;i<400&&!calls.some(call=>call.url.endsWith('/stop'));i++)await new Promise(r=>setTimeout(r,5));
  const stop=calls.find(call=>call.url.endsWith('/stop'));assert.ok(stop);assert.deepEqual(stop.body.execution_target,currentTarget,'Stop uses the currently observed account rather than old plan metadata');
  assert.deepEqual(errors,[]);controller.abort();dom.window.close();fs.rmSync(output,{force:true});
  console.log('PASS account-independent plans: reconnect preserves start, start omits account, stop observes current account, round ownership and accountless archives remain valid.');
