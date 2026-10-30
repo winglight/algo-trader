@@ -884,6 +884,32 @@ async def _spec_exit_admission_capability(repository: OrderRepository) -> dict[s
     return {"supported": True, "version": "v1"}
 
 
+def _log_account_history_scope_failure(request: Request, *, stage: str, error: BaseException | None = None) -> None:
+    """Log classifications only: broker exceptions and identities are private."""
+    reason = (
+        "FACTORY_UNAVAILABLE" if error is None
+        else "PROVIDER_TIMEOUT" if isinstance(error, TimeoutError)
+        else "PROVIDER_CONNECTION_ERROR" if isinstance(error, ConnectionError)
+        else "PROVIDER_ERROR"
+    )
+    request_id = getattr(request.state, "request_id", None)
+    safe_request_id = (
+        request_id if isinstance(request_id, str)
+        and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", request_id) else None
+    )
+    LOGGER.warning(
+        "Account history scope unavailable",
+        extra={
+            "event": "orders.account_history_scope.unavailable",
+            "source_component": "broker_runner",
+            "failure_stage": stage,
+            "failure_reason": reason,
+            "is_timeout": isinstance(error, TimeoutError),
+            "upstream_request_id": safe_request_id,
+        },
+    )
+
+
 async def _account_history_scope(
     request: Request,
     *,
@@ -904,20 +930,39 @@ async def _account_history_scope(
 
     factory = getattr(request.app.state, "ib_client_factory", None)
     if not callable(factory):
+        _log_account_history_scope_failure(request, stage="factory_create")
         raise HTTPException(503, detail="account history scope unavailable")
 
+    failure_stage = "factory_create"
+
     async def read_summary():
+        nonlocal failure_stage
         client = factory()
+        read_failed = False
         try:
+            failure_stage = "summary_read"
             # Read only: do not start/connect a broker or subscribe to updates.
             return await client.get_account_summary(None)
+        except BaseException:
+            read_failed = True
+            raise
         finally:
-            await client.close()
+            if not read_failed:
+                failure_stage = "client_close"
+            try:
+                await client.close()
+            except BaseException as exc:
+                if not read_failed:
+                    raise
+                # Cleanup must not replace a read error or cancellation. Never
+                # log exception text, dynamic type names, traceback or identities.
+                _log_account_history_scope_failure(request, stage="client_close", error=exc)
 
     try:
         rows = await asyncio.wait_for(read_summary(), timeout=_ACCOUNT_HISTORY_SCOPE_TIMEOUT_SECONDS)
-    except Exception:
-        # Broker errors may contain account data. Do not expose or log them.
+    except Exception as exc:
+        _log_account_history_scope_failure(request, stage=failure_stage, error=exc)
+        # The public contract remains unchanged; diagnostics contain no values.
         raise HTTPException(503, detail="account history scope unavailable") from None
 
     try:
@@ -1597,3 +1642,4 @@ async def sync_orders(request: Request) -> dict[str, Any]:
         "status": sync_state,
         "received_at": datetime.now(timezone.utc).isoformat(),
     }
+

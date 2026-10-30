@@ -378,3 +378,127 @@ def test_missing_empty_or_mixed_profile_identity_rejected(setup, profile_values)
     with TestClient(app) as client:
         response = client.get("/orders", params=PARAMS)
     assert response.status_code == 409 and repository.queries == []
+
+
+
+_DIAGNOSTIC_EVENT = "orders.account_history_scope.unavailable"
+_SECRET = "SYNTHETIC_PRIVATE_ACCOUNT_AND_TOKEN"
+
+
+def _diagnostic_records(caplog):
+    records = [r for r in caplog.records if getattr(r, "event", None) == _DIAGNOSTIC_EVENT]
+    for record in records:
+        assert record.exc_info is None and record.stack_info is None
+        assert _SECRET not in repr(record.__dict__)
+        assert ACCOUNT not in repr(record.__dict__)
+        assert FINGERPRINT not in repr(record.__dict__)
+        assert "https://" not in repr(record.__dict__)
+    return records
+
+
+def _request_id_middleware(app, value):
+    @app.middleware("http")
+    async def request_id(request, call_next):
+        request.state.request_id = value
+        return await call_next(request)
+
+
+@pytest.mark.parametrize("error,reason", [
+    (RuntimeError("https://private/" + _SECRET), "PROVIDER_ERROR"),
+    (ConnectionError(_SECRET), "PROVIDER_CONNECTION_ERROR"),
+    (TimeoutError(_SECRET), "PROVIDER_TIMEOUT"),
+    (type(_SECRET, (Exception,), {})(_SECRET), "PROVIDER_ERROR"),
+])
+def test_scope_diagnostics_classify_without_private_exception_data(setup, caplog, error, reason):
+    app, repository, state = setup
+    state.error = error
+    _request_id_middleware(app, "scope-request-123")
+    with TestClient(app) as client:
+        response = client.get("/orders", params=PARAMS)
+    assert response.status_code == 503
+    assert response.json() == {"detail": "account history scope unavailable"}
+    records = _diagnostic_records(caplog)
+    assert len(records) == 1
+    record = records[0]
+    assert record.failure_stage == "summary_read"
+    assert record.failure_reason == reason
+    assert record.is_timeout is isinstance(error, TimeoutError)
+    assert record.source_component == "broker_runner"
+    assert record.upstream_request_id == "scope-request-123"
+    assert not repository.queries and state.closed == 1
+
+
+@pytest.mark.parametrize("request_id", [None, 123, "bad\n" + _SECRET, "https://private/" + _SECRET, "x" * 65])
+def test_scope_diagnostics_reject_invalid_correlation_id(setup, caplog, request_id):
+    app, _, state = setup
+    state.error = RuntimeError(_SECRET)
+    _request_id_middleware(app, request_id)
+    with TestClient(app) as client:
+        assert client.get("/orders", params=PARAMS).status_code == 503
+    assert _diagnostic_records(caplog)[0].upstream_request_id is None
+
+
+@pytest.mark.parametrize("kind", ["missing", "raises"])
+def test_factory_diagnostics_are_distinct_from_summary_read(setup, caplog, kind):
+    app, repository, state = setup
+    def bad_factory():
+        raise RuntimeError(_SECRET)
+    app.state.ib_client_factory = None if kind == "missing" else bad_factory
+    with TestClient(app) as client:
+        assert client.get("/orders", params=PARAMS).status_code == 503
+    record, = _diagnostic_records(caplog)
+    assert record.failure_stage == "factory_create"
+    assert record.failure_reason == ("FACTORY_UNAVAILABLE" if kind == "missing" else "PROVIDER_ERROR")
+    assert not repository.queries and not state.calls and not state.closed
+
+
+@pytest.mark.parametrize("read_error", [None, ConnectionError(_SECRET)])
+def test_cleanup_failure_does_not_hide_original_read_classification(setup, caplog, read_error):
+    app, repository, state = setup
+    class Broker:
+        async def get_account_summary(self, account):
+            if read_error is not None:
+                raise read_error
+            return summary()
+        async def close(self):
+            state.closed += 1
+            raise RuntimeError("https://private/" + _SECRET)
+    app.state.ib_client_factory = Broker
+    with TestClient(app) as client:
+        response = client.get("/orders", params=PARAMS)
+    assert response.status_code == 503
+    assert response.json() == {"detail": "account history scope unavailable"}
+    records = _diagnostic_records(caplog)
+    assert [(r.failure_stage, r.failure_reason) for r in records] == (
+        [("client_close", "PROVIDER_ERROR")] if read_error is None else
+        [("client_close", "PROVIDER_ERROR"), ("summary_read", "PROVIDER_CONNECTION_ERROR")]
+    )
+    assert not repository.queries and state.closed == 1
+
+
+def test_real_wait_timeout_preserved_when_cleanup_also_fails(setup, monkeypatch, caplog):
+    app, repository, state = setup
+    monkeypatch.setattr(routes, "_ACCOUNT_HISTORY_SCOPE_TIMEOUT_SECONDS", 0.01)
+    class SlowBroker:
+        async def get_account_summary(self, account):
+            await asyncio.sleep(1)
+        async def close(self):
+            state.closed += 1
+            raise RuntimeError(_SECRET)
+    app.state.ib_client_factory = SlowBroker
+    with TestClient(app) as client:
+        assert client.get("/orders", params=PARAMS).status_code == 503
+    records = _diagnostic_records(caplog)
+    assert [(r.failure_stage, r.failure_reason) for r in records] == [
+        ("client_close", "PROVIDER_ERROR"), ("summary_read", "PROVIDER_TIMEOUT")]
+    assert records[-1].is_timeout is True
+    assert not repository.queries and state.closed == 1
+
+
+@pytest.mark.parametrize("params,expected", [(PARAMS, 200), ({**PARAMS, "account_fingerprint": "bad"}, 422),
+                                               ({**PARAMS, "broker_account_id": "other"}, 409)])
+def test_success_invalid_and_mismatched_scope_are_not_transport_failures(setup, caplog, params, expected):
+    app, _, _ = setup
+    with TestClient(app) as client:
+        assert client.get("/orders", params=params).status_code == expected
+    assert not _diagnostic_records(caplog)
