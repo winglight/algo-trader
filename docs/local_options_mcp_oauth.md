@@ -210,7 +210,8 @@ business-API allowlist was relaxed as part of this compatibility repair.
 ### Initial request policy versus existing authorization
 
 `INITIAL_REQUEST_SCOPES` controls only discovery's initial scope request and the
-visible authorization default when scope is omitted. The SDK's `DEFAULT_SCOPES`
+initial request interpretation when scope is omitted (bounded by the client
+ceiling). It does not preselect any optional checkbox. The SDK's `DEFAULT_SCOPES`
 remains connect/read for minimum native admission; it is deliberately unchanged.
 The initial 401 scope guidance and protected-resource metadata now offer the full
 workflow in one user consent, while per-operation insufficient-scope challenges
@@ -220,9 +221,10 @@ not a claim that the MCP specification requires maximum initial scopes.
 DCR does not grant any scope. Consent/code/family records keep their exact scopes;
 refresh copies the stored grant, not discovery defaults. Previously created
 read-only pending consent and refresh families remain read-only. Different scopes
-require a fresh client authorization request and user consent. A client can still
-explicitly request `local-options:connect local-options:read`; a client that caches
-that old explicit request must initiate a fresh scope request to see all five.
+require a fresh authorization and explicit user selection. A client can still
+initially request `local-options:connect local-options:read`; the consent page
+shows all capabilities within current native and client policy, labels additional
+permissions, and grants them only when the user explicitly selects them.
 Native owner/tenant/license/permission/account/Risk checks remain mandatory even
 after full consent, and the page/API does not add a per-order confirmation step.
 
