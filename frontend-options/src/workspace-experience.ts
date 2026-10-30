@@ -192,6 +192,18 @@ export function prepareWorkspaceExperience(panel: HTMLElement, item: Row, signal
     if (button.dataset.paneExpand) owner.querySelector('#'+button.dataset.paneExpand)?.classList.toggle('pane-expanded');
     if (button.dataset.chartExpand) owner.querySelector('#'+button.dataset.chartExpand)?.classList.toggle('pane-expanded');
   },{signal});
+  workspace.addEventListener('workspace-execution-state',event=>{
+    const update=(event as CustomEvent<Row>).detail;
+    const active=update.status==='RUNNING'||['PREPARING','READY','ENTERING','OPEN','EXITING'].includes(update.state);
+    if(['CLOSED','CANCELED','BLOCKED'].includes(update.state))shell.querySelector('[data-stage-name]')!.textContent=update.state==='BLOCKED'?'启动受阻':update.state==='CANCELED'?'已取消':'本轮已结束';
+    if(active){
+      shell.querySelector('[data-stage-name]')!.textContent='交易中';
+      const start=workspace.querySelector<HTMLButtonElement>('#start-plan');if(start){start.disabled=true;start.hidden=true;}
+      preparation.querySelector('h2')!.textContent='本次已开始，等待执行结果';
+      if(!manualView)showView('trade',false);
+    }
+  },{signal});
+  workspace.addEventListener('workspace-started',()=>{showView('trade');},{signal});
   workspace.addEventListener('workspace-stage',event=>{
     if (event.target !== workspace) return;
     const stage=(event as CustomEvent<Row>).detail.stage;
