@@ -200,7 +200,7 @@ export function prepareWorkspaceExperience(panel: HTMLElement, item: Row, signal
   },{signal});
   workspace.addEventListener('workspace-execution-state',event=>{
     const update=(event as CustomEvent<Row>).detail;
-    const active=update.status==='RUNNING'||['PREPARING','READY','ENTERING','OPEN','EXITING'].includes(update.state);
+    const active=update.status==='RUNNING'||['PREPARING','OPEN_REQUESTED','OPEN_ACCEPTED','OPEN_CANCEL_REQUESTED','ARMED','EXIT_REQUESTED','EXIT_WORKING','RECOVERING','RESIDUAL_EXPOSURE','FLAT_PENDING_RECONCILE'].includes(update.state);
     if(['CLOSED','CANCELED','BLOCKED'].includes(update.state))stageBadge.textContent=update.state==='BLOCKED'?'启动受阻':update.state==='CANCELED'?'已取消':'本轮已结束';
     if(active){
       stageBadge.textContent='交易中';
