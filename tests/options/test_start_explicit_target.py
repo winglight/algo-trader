@@ -1,6 +1,6 @@
 """Caller execution constraints survive account-independent economic plans."""
 from copy import deepcopy
-from types import MethodType
+from types import MethodType, SimpleNamespace as N
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -15,22 +15,28 @@ from tests.options.test_account_independent_plans import environment
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('operation', ['start', 'approve_daily'])
 @pytest.mark.parametrize('field,value', [
     ('environment', 'PAPER'), ('environment', 'LIVE'),
     ('account_id', 'another-account'), ('profile_id', 'another-profile'),
     ('broker', 'another-broker'), ('expected_generation', 92),
 ])
-async def test_explicit_start_target_mismatch_rejected_before_qualification_or_writes(field, value):
+async def test_explicit_start_target_mismatch_rejected_before_qualification_or_writes(field, value, operation):
     service, basket, neutral, session, target, market = environment()
     if field == 'environment':
         target = target.model_copy(update={'environment': 'LIVE' if value == 'PAPER' else 'PAPER'})
         service.guard.current.return_value = target
     expected = target.model_copy(update={field: value})
     service.repository.start = AsyncMock()
+    service.grants = N(approve=AsyncMock())
     request = StartBasket(expected_version=4, plan_hash=plan_hash(neutral),
         trade_date='2026-10-05', execution_target=expected)
-    with pytest.raises(OptionDomainError, match='EXECUTION_TARGET_CHANGED'):
-        await LocalOptionsService.start(service, neutral.basket_id, request, 'owner', 'explicit-target')
+    with pytest.raises(OptionDomainError, match='EXECUTION_TARGET_CHANGED') as rejected:
+        await getattr(LocalOptionsService, operation)(service, neutral.basket_id, request, 'owner', 'explicit-target')
+    from ati_shared_sdk.common.options.http_errors import option_error_response
+    response = await option_error_response(N(state=N()), rejected.value)
+    assert response.status_code == 409
+    service.grants.approve.assert_not_awaited()
     service.repository.start.assert_not_awaited()
     market.resolve.assert_not_awaited()
     session.execute.assert_not_awaited()
@@ -102,4 +108,50 @@ async def test_binding_keeps_native_guard_after_contract_qualification():
     assert service.guard.guard.await_count == 4
     service.guard.guard.assert_awaited_with(target)
     service.repository.start.assert_not_awaited()
+    session.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('explicit', [False, True])
+async def test_daily_approval_same_target_or_omitted_keeps_existing_binding_behavior(explicit):
+    service, basket, neutral, session, target, _ = environment()
+    frozen = deepcopy(basket['plan'])
+    service.grants = N(approve=AsyncMock(return_value={'synthetic': 'accepted'}))
+    request = StartBasket(expected_version=4, plan_hash=plan_hash(neutral), trade_date='2026-10-05',
+        **({'execution_target': target} if explicit else {}))
+    assert await LocalOptionsService.approve_daily(service, neutral.basket_id, request, 'owner', 'daily-target') == {'synthetic': 'accepted'}
+    assert service.grants.approve.await_args.kwargs['execution_spec'].execution_target == target
+    assert basket['plan'] == frozen
+    session.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_daily_repository_rechecks_target_before_day_gate_or_grant_mutations():
+    from src.options_service.grants import DailyGrantRepository
+    service, basket, neutral, session, target, _ = environment()
+    execution = await bind_execution_plan(service, neutral)
+    request = StartBasket(expected_version=4, plan_hash=plan_hash(neutral), trade_date='2026-10-05',
+        execution_target=target.model_copy(update={'environment': 'LIVE' if target.environment == 'PAPER' else 'PAPER'}))
+    saved = dict(payload=wire(basket['plan']), payload_hash=digest(basket['plan']))
+    grants = DailyGrantRepository(service.repository)
+    grants.day = AsyncMock()
+    with patch('src.options_service.grants.row', AsyncMock(return_value=saved)):
+        with pytest.raises(OptionDomainError, match='EXECUTION_TARGET_CHANGED'):
+            await grants.approve(neutral.basket_id, request, 'owner', 'daily-repo-target', execution_spec=execution)
+    grants.day.assert_not_awaited()
+    session.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_daily_explicit_target_receipt_replay_does_not_rebind_or_regrant():
+    service, _, neutral, session, target, market = environment()
+    prior = {'synthetic': 'retained-daily-receipt'}
+    service.repository.previous.return_value = prior
+    service.guard.current.side_effect = AssertionError('Receipt replay must not rebind')
+    service.grants = N(approve=AsyncMock())
+    request = StartBasket(expected_version=4, plan_hash=plan_hash(neutral), trade_date='2026-10-05', execution_target=target)
+    assert await LocalOptionsService.approve_daily(service, neutral.basket_id, request, 'owner', 'same-daily-key') == prior
+    service.guard.current.assert_not_awaited()
+    service.grants.approve.assert_not_awaited()
+    market.resolve.assert_not_awaited()
     session.execute.assert_not_awaited()
