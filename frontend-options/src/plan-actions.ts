@@ -231,12 +231,12 @@ export function bindPlanActions(item:Row,signal:AbortSignal,esc:(value:unknown)=
     const button=panel.querySelector<HTMLButtonElement>('#'+action),label=button?.textContent;
     if(button){button.setAttribute('aria-busy','true');button.textContent=endpoint==='/start'?'正在开始…':'正在提交…';}
     result(endpoint==='/start'?'正在提交本次启动，请勿重复点击。':'正在提交每日许可…');
-    const started=async()=>{
+    const started=async(confirmed=true)=>{
       await refresh();
       // refresh owns a new detail lifetime; never navigate to the identical URL.
       if(panel.isConnected && !panel.hidden && panel.dataset.object===item.basket_id){
         panel.querySelector('#plan-actions')?.dispatchEvent(new CustomEvent('workspace-started'));
-        const output=panel.querySelector('#plan-result');if(output)output.textContent='本次启动已受理，正在同步执行状态；受理不代表成交。';
+        const output=panel.querySelector('#plan-result');if(output)output.textContent=confirmed?'本次启动已受理，正在同步执行状态；受理不代表成交。':'当前组合正在运行，但本次启动回执仍待核对；未自动重发。';
       }
     };
     try{
@@ -248,7 +248,7 @@ export function bindPlanActions(item:Row,signal:AbortSignal,esc:(value:unknown)=
       // An uncertain command is never replayed. Reconcile only with a read.
       if(endpoint==='/start' && (!(error instanceof ApiError)||error.status>=500)){
         if(button)button.dataset.startUncertain='true';
-        try{const latest=await request<Row>(path,signal);if(!active())return;if(latest.status==='RUNNING'){await started();return;}}catch{/* Preserve the original command failure; no second write. */}
+        try{const latest=await request<Row>(path,signal);if(!active())return;if(latest.status==='RUNNING'){await started(false);return;}}catch{/* Preserve the original command failure; no second write. */}
         result('启动结果待核对，未自动重发。请重新读取当前组合后再操作。');
       }
       throw error;
