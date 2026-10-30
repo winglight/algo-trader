@@ -1,3 +1,4 @@
+import {createEventInvalidation} from './event-invalidation';
 import {basketDisplayName} from './basket-display';
 import {funnelPage,bindFunnel} from './funnel-page';
 import {tradeSummary} from './trade-summary';
@@ -240,6 +241,7 @@ async function details(id:string,path:string,tradeDate?:string){const revision=g
     bindDiagnostics(detailSignal,panel);
     panel.dataset.object=id;
     panel.dataset.version=String(item.resource_version ?? 0);
+    panel.dataset.roundId=String(object(item.current_round).round_id||'');
     panel.dataset.guideState=String(item.state??item.status??'UNKNOWN');panel.dataset.guideKind=path;panel.dataset.guideConfirmed=String(!!object(item.plan).spec);
     if(path==='baskets' && newDetail)window.scrollTo({top:0,behavior:'instant'});
     if(path==='imports')bindImportCharts(item,detailSignal,esc);
@@ -323,15 +325,17 @@ async function load(preserveSelection=false){if(location.pathname.startsWith('/o
     if(revision!==generation)return;
     if('error' in feedResult){notice('实时状态暂不可用，请核对页面提示后重试。',true);return;}
     lastCursor=Math.min(feedResult.feed.projection_revision,contentRevision ?? feedResult.feed.projection_revision);
+    const invalidation=createEventInvalidation();
     if(!['settings','archive'].includes(new URLSearchParams(location.search).get('intent')||''))void followVisibleEvents({signal:controller.signal,active:()=>revision===generation,
       cursor:()=>lastCursor,dirty:()=>dirty||!!root.querySelector('dialog[open]'),resetCursor:sequence=>{lastCursor=sequence;},reload:()=>{void load(true);},notice,
       recovered:message=>{document.dispatchEvent(new CustomEvent('options-stream-ready'));if(document.querySelector('#notice')?.textContent===message)notice('');},
       event:(event,sequence)=>{lastCursor=sequence;
         const update=object(event.payload),panel=document.querySelector<HTMLElement>('#detail');
         if(event.event_type==='control.state')document.dispatchEvent(new CustomEvent('options-control-state',{detail:update}));
-        if(['basket.state','round.state'].includes(String(event.event_type)))panel?.dispatchEvent(new window.Event('workspace-lifecycle-invalidated'));
-        if(['performance.updated','round.state'].includes(String(event.event_type)))panel?.dispatchEvent(new window.Event('position-facts-updated'));
-        if(['basket.state','import.state','round.state'].includes(String(event.event_type))){invalidateWorkspaceNavigation();void bindWorkspaceNavigation(controller.signal,esc);}
+        const changed=invalidation(event);
+        if(changed.lifecycle)panel?.dispatchEvent(new window.Event('workspace-lifecycle-invalidated'));
+        if(changed.positions)panel?.dispatchEvent(new CustomEvent('position-facts-updated',{detail:event}));
+        if(changed.navigation){invalidateWorkspaceNavigation();void bindWorkspaceNavigation(controller.signal,esc);}
         if(section==='inbox' && ['import.state','basket.state'].includes(String(event.event_type)))void refreshInbox?.();
         if(event.event_type==='import.state' && section==='inbox'){
           const card=Array.from(document.querySelectorAll<HTMLElement>('.received-packet')).find(node=>node.dataset.detail===update.import_id);
@@ -355,10 +359,16 @@ async function load(preserveSelection=false){if(location.pathname.startsWith('/o
           if(observation)observation.outerHTML=protectionObservation(liveRound,esc);
           return;
         }
-        if(section==='baskets' && !selected && !dirty && ['basket.state','import.state','round.state'].includes(String(event.event_type))){
+        if(section==='baskets' && !selected && !dirty && changed.navigation){
           void refreshBaskets?.();return;
         }
-        notice(dirty?'交易状态已更新，已保留当前输入。':'交易状态已更新，请刷新查看。');}});
+        if(section==='baskets' && selected){
+          const sameBasket=update.basket_id===selected || event.aggregate_type==='LocalBasket'&&event.aggregate_id===selected;
+          const sameRound=update.round_id && update.round_id===panel?.dataset.roundId;
+          if(sameBasket || sameRound)panel?.querySelector('#plan-actions')?.dispatchEvent(new CustomEvent('workspace-execution-state',{detail:update}));
+          return;
+        }
+        if(changed.navigation||changed.positions)notice(dirty?'交易状态已更新，已保留当前输入。':'交易状态已更新。');}});
   }catch(error){if(revision!==generation || controller.signal.aborted)return;if(section==='settings'&&error instanceof ApiError&&['EXCHANGE_UNCONFIGURED','RESEARCH_OWNER_REQUIRED'].includes(error.code)){document.querySelector('#content')!.innerHTML=accountLimitsPanel()+settingsUnavailable(error,esc);bindAccountLimits(controller.signal,esc,error=>notice(error instanceof Error?error.message:'限额操作未完成',true),()=>{dirty=true;});return;}document.querySelector('#content')!.innerHTML=(section==='audit'?auditTabs(auditView(),new URLSearchParams(location.search)):'')+readFailureMarkup(error,esc);document.querySelector('#retry-list-read')?.addEventListener('click',()=>void load(true),{signal:controller.signal});if(error instanceof ApiError)notice(auditSection()?error.message:error.code,true);}
 }
 function navigate(path:string){if(path===location.pathname+location.search)return;history.pushState(null,'',path);void load();}
