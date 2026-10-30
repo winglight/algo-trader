@@ -5,6 +5,7 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
+from html.parser import HTMLParser
 import re
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -1472,7 +1473,7 @@ def test_same_scope_refresh_is_atomic_and_replay_revokes_child(client):
     assert rpc(client, child["access_token"]).status_code == 401
 
 
-class ConsentHTMLParser(__import__("html.parser", fromlist=["HTMLParser"]).HTMLParser):
+class ConsentHTMLParser(HTMLParser):
     def __init__(self, text):
         super().__init__()
         self.inputs = []
@@ -1662,3 +1663,33 @@ def test_cancel_with_checked_permissions_and_duplicate_submission_issues_nothing
     assert replay.status_code == 400
     saved = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
     assert not saved["codes"] and not saved["tokens"]
+
+
+def test_pre_upgrade_pending_consent_cannot_gain_new_offer(client, app):
+    cid = registered(client)
+    login(client)
+    nonce = consent(client, cid, DEFAULT_SCOPES)
+    # Records from the previous release have no offeredScopes field.
+    def legacy_record(state, db):
+        state['consents'][-1]['values'].pop('offeredScopes')
+    app.state.local_mcp_store.transaction(legacy_record)
+    result = client.post(OAUTH_PATH + '/authorize', data={'csrf': nonce, 'decision': 'approve', **selection(SCOPES)}, headers={'Origin': ORIGIN}, follow_redirects=False)
+    assert result.status_code == 400
+    assert not app.state.local_mcp_store.transaction(lambda state, db: state['codes'], write=False)
+
+
+def test_duplicate_selection_field_and_query_injection_fail_closed(client, app):
+    cid = registered(client)
+    login(client)
+    shown = client.get(OAUTH_PATH + '/authorize', params={**authorization_params(cid), 'scope_local-options:trade': '1', 'decision': 'approve'})
+    assert shown.status_code == 200
+    inputs = ConsentHTMLParser(shown.text).inputs
+    assert not any(x.get('name') == 'decision' for x in inputs)
+    assert not any(x.get('name') == 'scope_local-options:trade' and 'checked' in x for x in inputs)
+    nonce = next(x['value'] for x in inputs if x.get('name') == 'csrf')
+    from urllib.parse import urlencode
+    raw = urlencode({'csrf': nonce, 'decision': 'approve', **selection(DEFAULT_SCOPES)}) + '&scope_local-options%3Aread=1'
+    result = client.post(OAUTH_PATH + '/authorize', content=raw, headers={'Origin': ORIGIN, 'Content-Type': 'application/x-www-form-urlencoded'}, follow_redirects=False)
+    assert result.status_code == 400
+    saved = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+    assert not saved['codes'] and not saved['tokens']
