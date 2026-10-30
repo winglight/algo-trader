@@ -15,7 +15,8 @@ def item():
 
 
 def record(identity='round',**updates):
-    return {**dict(basket_id='owned',round_id=identity,entry_counted=False,trade_date=date(2026,10,18),active_basket_id=None,state='CLOSED',resource_version=1,payload=None,payload_hash=None,last_error=None),**updates}
+    frozen = dict(round_id=identity, basket_id='owned', state=updates.get('state', 'CLOSED'), reasons=[])
+    return {**dict(round_payload=wire(frozen), round_hash=digest(frozen), basket_id='owned',round_id=identity,entry_counted=False,trade_date=date(2026,10,18),active_basket_id=None,state='CLOSED',resource_version=1,payload=None,payload_hash=None,last_error=None),**updates}
 
 
 def projection(identity='round',environment='PAPER',net='5'):
@@ -24,6 +25,32 @@ def projection(identity='round',environment='PAPER',net='5'):
 
 def retained():
     return {'spec':{'plan_version':2,'entry_policy':{'mode':'DAILY_FIRST_APPROVED','daily_round_limit':2,'total_round_limit':5,'schedule':{'valid_from':'2026-10-18','valid_to':'2026-10-19','entry_start':'09:35','entry_end':'10:20'}},'exit_policy':{'overnight':'DENY'}}}
+
+
+def test_blocked_execution_is_not_lost_when_confirmed_basket_returns_ready():
+    basket = {**item(), 'status': 'READY', 'plan_id': 'current'}
+    frozen = dict(round_id='latest', basket_id='owned', state='BLOCKED', reasons=['FEE_ESTIMATE_UNAVAILABLE'])
+    latest = record('latest', state='BLOCKED', plan_id='current', created_at='2026-10-18T14:01:00',
+                    round_payload=wire(frozen), round_hash=digest(frozen))
+    old = record('old', plan_id='current', created_at='2026-10-18T13:00:00')
+    result = decorate_basket(basket, retained(), [latest, old], '2026-10-18T14:02:00Z')
+    assert result['status'] == 'READY'  # Plan confirmation is not execution success.
+    assert result['execution_summary']['state'] == 'BLOCKED'
+    assert result['execution_summary']['reasons'] == ['FEE_ESTIMATE_UNAVAILABLE']
+    assert result['execution_summary']['round_id'] == 'latest'
+    assert decorate_basket({**basket, 'plan_id': 'new-plan'}, retained(), [latest], '2026-10-18T14:02:00Z')['execution_summary'] is None
+
+
+def test_active_frozen_plan_wins_over_next_confirmed_plan():
+    frozen = dict(round_id='active', basket_id='owned', state='PREPARING', reasons=['FEE_ESTIMATE_UNAVAILABLE'])
+    active = record('active', state='PREPARING', plan_id='old-plan', active_basket_id='owned',
+                    round_payload=wire(frozen), round_hash=digest(frozen))
+    result = decorate_basket({**item(), 'status': 'RUNNING', 'plan_id': 'next'}, retained(), [active], '2026-10-18T14:02:00Z')
+    assert result['execution_summary']['state'] == 'PREPARING'
+    assert result['execution_summary']['reasons'] == ['FEE_ESTIMATE_UNAVAILABLE']
+    active['round_hash'] = '0' * 64
+    with pytest.raises(OptionDomainError):
+        decorate_basket(item(), retained(), [active], '2026-10-18T14:02:00Z')
 
 
 def test_missing_settings_and_observations_remain_explicitly_unknown():
@@ -101,3 +128,4 @@ def test_pending_open_or_other_environment_does_not_pollute_known_realized_cash(
     assert summary['net_pnl']=='5' and summary['fees_cash']=='2'
     assert summary['pending_projection_rounds']==1 and summary['pending_closed_rounds']==0
     assert summary['summary_complete'] is True
+

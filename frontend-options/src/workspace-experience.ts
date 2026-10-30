@@ -36,7 +36,7 @@ export function consumeWorkspacePriceIntent(panel: HTMLElement, item: Row) {
   if(output)output.textContent='已带入图上拖动的价格。尚未保存，请核对逐腿价格后提交计划。';
 }
 
-function compactMarketPresentation(root: HTMLElement) {
+function compactMarketPresentation(root: HTMLElement, basketId: string) {
   const heading=root.querySelector('.market-chart-heading'),layout=heading?.querySelector('label'),toolbar=root.querySelector('.market-toolbar');
   if(!toolbar)return;
   if(layout)toolbar.prepend(layout);heading?.remove();
@@ -46,14 +46,27 @@ function compactMarketPresentation(root: HTMLElement) {
   const history=root.querySelector('#market-window');if(history)fields.append(history);
   const picker=document.createElement('label');picker.className='market-chart-picker';picker.innerHTML='查看 <select aria-label="当前显示图表"><option value="all">全部图表</option></select>';
   const select=picker.querySelector('select')!,charts=Array.from(root.querySelectorAll<HTMLElement>('.workspace-chart'));
-  for(const chart of charts){const option=document.createElement('option');option.value=chart.id;option.textContent=chart.id==='market-underlying'?'底层 K 线':chart.id==='market-net'?'组合净价':chart.querySelector('h3')!.textContent;select.append(option);}
-  select.addEventListener('change',()=>charts.forEach(chart=>chart.hidden=select.value!=='all'&&chart.id!==select.value));
-  toolbar.prepend(picker,options);
+  for(const chart of charts){const option=document.createElement('option');option.value=chart.id;option.textContent=chart.id==='market-underlying'?'底层 K 线':chart.id==='market-net'?'组合净价（本会话）':chart.querySelector('h3')!.textContent;select.append(option);}
+  const preferenceKey='ati.options.chart-choice:'+JSON.stringify([sessionSubject(),basketId]);
+  let chosen:string|undefined,multi=false,preferred='market-underlying';
+  const historyNotice=document.createElement('small');historyNotice.className='section-note';historyNotice.dataset.chartHistoryNote='';historyNotice.textContent='正在读取历史 K 线；组合净价只记录本会话报价。';
+  try {const saved=localStorage.getItem(preferenceKey);if(saved && Array.from(select.options).some(option=>option.value===saved))chosen=saved;}catch{}
+  const apply=()=>{select.value=chosen??(multi?preferred:'all');charts.forEach(chart=>chart.hidden=select.value!=='all'&&chart.id!==select.value);};
+  select.addEventListener('change',()=>{chosen=select.value;try{localStorage.setItem(preferenceKey,chosen);}catch{}apply();});
+  root.addEventListener('market-chart-mode',event=>{multi=!!(event as CustomEvent).detail.multi;apply();});
+  root.addEventListener('market-history-ready',event=>{
+    const detail=(event as CustomEvent<{contracts:string[];underlying:boolean;failed?:boolean}>).detail;
+    const leg=charts.find(chart=>chart.dataset.marketLeg && detail.contracts.includes(chart.dataset.marketLeg));
+    preferred=leg?.id??'market-underlying';
+    historyNotice.textContent=detail.failed?'历史 K 线读取失败，请在行情设置中查看原因。':!leg&&!detail.underlying?'该时段暂无逐腿或底层历史 K 线；组合净价仅保留本会话报价。':'';apply();
+  });
+  apply();
+  toolbar.prepend(picker,options);toolbar.append(historyNotice);
 }
 
 function setBoardChartMode(root: HTMLElement, multi: boolean) {
   const select=root.querySelector<HTMLSelectElement>('.market-chart-picker select');
-  if(!select)return;select.value=multi?'market-net':'all';select.dispatchEvent(new Event('change'));
+  if(select)root.dispatchEvent(new CustomEvent('market-chart-mode',{detail:{multi}}));
 }
 
 function arrangeDialogFields(settings: HTMLElement) {
@@ -154,7 +167,7 @@ export function prepareWorkspaceExperience(panel: HTMLElement, item: Row, signal
   const title=panel.ownerDocument.querySelector('#page-title')??marketTitle;
   title?.append(stageBadge);
   signal.addEventListener('abort',()=>stageBadge.remove(),{once:true});
-  compactMarketPresentation(market);
+  compactMarketPresentation(market,item.basket_id);
   for (const el of workspace.querySelectorAll(':scope > .workspace-stage-notice,:scope > .plan-statusbar,:scope > .workspace-toolbar,:scope > .workspace-grid')) el.remove();
   workspace.prepend(shell); workspace.append(facts);
   if (origin) shell.querySelector('[data-workspace-page=records]')!.append(origin);
@@ -201,7 +214,15 @@ export function prepareWorkspaceExperience(panel: HTMLElement, item: Row, signal
   workspace.addEventListener('workspace-execution-state',event=>{
     const update=(event as CustomEvent<Row>).detail;
     const active=update.status==='RUNNING'||['PREPARING','OPEN_REQUESTED','OPEN_ACCEPTED','OPEN_CANCEL_REQUESTED','ARMED','EXIT_REQUESTED','EXIT_WORKING','RECOVERING','RESIDUAL_EXPOSURE','FLAT_PENDING_RECONCILE'].includes(update.state);
-    if(['CLOSED','CANCELED','BLOCKED'].includes(update.state))stageBadge.textContent=update.state==='BLOCKED'?'启动受阻':update.state==='CANCELED'?'已取消':'本轮已结束';
+    if(['CLOSED','CANCELED','BLOCKED'].includes(update.state)){
+      stageBadge.textContent=update.state==='BLOCKED'?'启动受阻':update.state==='CANCELED'?'已取消':'本轮已结束';
+      // Never re-enable the stale start_request captured by this workspace.
+      if(!shell.querySelector('[data-refresh-trade-state]')){
+        const refresh=document.createElement('button');refresh.type='button';refresh.dataset.refreshTradeState='';refresh.textContent='更新当前状态';
+        refresh.addEventListener('click',()=>workspace.dispatchEvent(new CustomEvent('workspace-refresh-state',{bubbles:true})),{signal});
+        shell.querySelector('.workspace-view-tabs')!.append(refresh);
+      }
+    }
     if(active){
       stageBadge.textContent='交易中';
       const start=workspace.querySelector<HTMLButtonElement>('#start-plan');if(start){start.disabled=true;start.hidden=true;}
@@ -280,7 +301,7 @@ function bindMarketBoard(workspace:HTMLElement,item:Row,signal:AbortSignal,esc:E
           if (signal.aborted||child.signal.aborted||current!==epoch)return;
           const activeItem=detail.status==='RUNNING'&&detail.plan?.spec?{...detail,draft:null}:detail;
           host.innerHTML=`<header class="workspace-board-caption"><h3>${esc(workspaceName(detail))}</h3><a class="button" data-nav href="/options/baskets/${encodeURIComponent(id)}">进入组合 →</a></header><div class="board-live-quote"><strong data-underlying-summary>等待底层行情</strong><small data-underlying-summary-time></small></div><section id="workspace-market"><div class="workspace-pane-body pad">${marketMarkup(activeItem,esc)}</div></section><p class="pad" data-board-position>正在读取持仓…</p>`;
-          host.dataset.basketId=id;compactMarketPresentation(host);setBoardChartMode(host,true);
+          host.dataset.basketId=id;compactMarketPresentation(host,id);setBoardChartMode(host,true);
           host.addEventListener('workspace-observation',event=>{
             event.stopPropagation();const detail=(event as CustomEvent<Row>).detail,facts=detail.workspace;
             const output=host.querySelector<HTMLElement>('[data-board-position]')!;
@@ -312,5 +333,6 @@ function bindMarketBoard(workspace:HTMLElement,item:Row,signal:AbortSignal,esc:E
   signal.addEventListener('abort',()=>{++epoch;children.forEach(c=>c.abort());choose.close();},{once:true});
   void renderBoard();
 }
+
 
 

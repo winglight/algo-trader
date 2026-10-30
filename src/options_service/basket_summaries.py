@@ -12,7 +12,7 @@ async def load_basket_summaries(session, subject, basket_ids):
     params={'subject':subject,**{f'basket_{i}':identity for i,identity in enumerate(basket_ids)}}
     slots=','.join(':'+f'basket_{i}' for i in range(len(basket_ids)))
     records=(await session.execute("""SELECT r.basket_id,r.round_id,r.entry_counted,r.trade_date,
-        r.active_basket_id,r.state,r.resource_version,r.payload AS round_payload,r.payload_hash AS round_hash,p.payload,p.payload_hash,p.last_error
+        r.active_basket_id,r.state,r.resource_version,r.plan_id,r.created_at,r.payload AS round_payload,r.payload_hash AS round_hash,p.payload,p.payload_hash,p.last_error
         FROM option_local_round r JOIN option_local_basket b ON b.basket_id=r.basket_id
         LEFT JOIN option_local_performance p ON p.round_id=r.round_id
         WHERE b.subject=:subject AND r.basket_id IN ("""+slots+") ORDER BY r.round_id",params)).mappings().all()
@@ -24,6 +24,21 @@ async def load_basket_summaries(session, subject, basket_ids):
 
 
 def decorate_basket(item, retained, records, as_of):
+    # Basket READY means only that its plan remains confirmed. Preserve the
+    # latest execution outcome separately instead of hiding a blocked attempt.
+    matching = [record for record in records if item.get('plan_id') is not None
+                and record.get('plan_id') == item['plan_id']]
+    active = [record for record in records if record['active_basket_id'] is not None]
+    candidates = active or matching
+    latest = max(candidates, key=lambda record: (str(record.get('created_at', '')), record['round_id']), default=None)
+    item['execution_summary'] = None
+    if latest is not None:
+        frozen = checked(latest['round_payload'], latest['round_hash'])
+        require(frozen.get('round_id') == latest['round_id'] and frozen.get('basket_id') == item['basket_id']
+                and frozen.get('state') == latest['state'],
+                'LOCAL_STATE_CONFLICT', 'Execution summary differs from its retained round.')
+        item['execution_summary'] = dict(round_id=latest['round_id'], state=latest['state'],
+            reasons=frozen.get('reasons', []), resource_version=latest['resource_version'], as_of=as_of)
     # Current draft is already hash-checked by LocalQueries. It is visibly
     # labelled as draft settings when it differs from the confirmed version.
     spec=(retained or {}).get('spec',{})
@@ -83,3 +98,4 @@ def decorate_basket(item, retained, records, as_of):
     end=item['trading_summary']['valid_to'] or expiry
     item['portfolio_stage']='RUNNING' if active else 'HISTORICAL' if end is not None and end<day else 'PREPARATION'
     return item
+
