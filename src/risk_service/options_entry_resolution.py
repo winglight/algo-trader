@@ -79,7 +79,7 @@ async def outcome(service, request, *, cancel=False):
                 "ENTRY_INPUTS_UNAVAILABLE", "ACCOUNT_EVIDENCE_UNAVAILABLE", "GUARDIAN_ORDERS_UNAVAILABLE",
                 "ADMISSION_WRITERS_INCOMPLETE", "ADMISSION_EVIDENCE_EXPIRED", "ACCOUNT_CAPABILITIES_EXPIRED",
                 "BASELINE_RISK_EVIDENCE_UNAVAILABLE", "BASELINE_RISK_EVIDENCE_STALE",
-                "BROKER_PREVIEW_UNAVAILABLE", "EXPOSURE_ESTIMATE_EXPIRED",
+                "BROKER_PREVIEW_UNAVAILABLE", "EXPOSURE_ESTIMATE_EXPIRED", "FEE_ESTIMATE_UNAVAILABLE",
                 "ENTRY_TRIGGER_NOT_MET", "ENTRY_UNDERLYING_TRIGGER_NOT_MET",
                 "ENTRY_QUOTE_INVALID", "GREEKS_MISSING", "GREEKS_STALE", "MODEL_INPUT_STALE", "MODEL_QUOTE_TIME_SKEW", "QUOTE_MISSING",
                 "UNDERLYING_QUOTE_MISSING", "UNDERLYING_QUOTE_STALE", "ACCOUNT_SNAPSHOT_STALE", "GUARDIAN_MARKET_NOT_READY", "SESSION_QUOTE_REQUIRED",
@@ -106,3 +106,4 @@ async def outcome(service, request, *, cancel=False):
         # Under the same account lock, a concurrent successful prepare wins;
         # otherwise this fence prevents its delayed transaction from committing.
         return await resolve(service, request, state="REJECTED", reasons=refusal_reasons(exc))
+
