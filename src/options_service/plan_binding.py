@@ -33,12 +33,10 @@ def read_plan_version(raw):
     return PlanVersion.model_validate(value)
 
 
-async def bind_execution_plan(service, plan, *, expected_target=None):
+async def bind_execution_plan(service, plan):
     from .analysis_context import current_analysis_target, execution_bindings
     neutral = plan_spec(plan)
     target = await current_analysis_target(service)
-    # An optional caller target constrains this command, never the saved plan.
-    require_requested_target(expected_target, target)
     bindings, _ = await execution_bindings(service, neutral.legs, target)
     await service.guard.guard(target)
     return OptionExecutionSpec.model_validate({
@@ -46,10 +44,3 @@ async def bind_execution_plan(service, plan, *, expected_target=None):
         'execution_target': target.model_dump(mode='json'),
         'bindings': [binding.model_dump(mode='json') for binding in bindings],
     })
-
-
-
-def require_requested_target(expected_target, actual_target):
-    from ati_shared_sdk.common.options.errors import require
-    require(expected_target is None or expected_target == actual_target,
-        "EXECUTION_TARGET_CHANGED", "Current execution target differs from the explicitly requested target.")
