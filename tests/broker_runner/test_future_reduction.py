@@ -1,4 +1,5 @@
 from dataclasses import replace
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -120,11 +121,13 @@ async def test_stock_close_cannot_use_future_reduction_path():
 
 
 @pytest.mark.asyncio
-async def test_fenced_account_checks_native_close_without_releasing_opening_fence():
+async def test_ordinary_identity_and_close_checks_do_not_consult_option_account_fence():
     active, request, position = setup()
     active.adapter_id = 'ibkr_paper'
     active.manifest = lambda: SimpleNamespace(environment='PAPER')
     active.get_account_summary = AsyncMock(return_value=[SimpleNamespace(account='DU123')])
+    active.connection_state_snapshot = lambda: SimpleNamespace(connected=True, connected_since=connected_at)
+    connected_at = datetime.now(timezone.utc)
     native_hash = account_ref_hash('options:IBKR:PAPER', 'DU123')
     profile_hash = account_ref_hash('ibkr_paper', 'DU123')
     class Session:
@@ -145,9 +148,19 @@ async def test_fenced_account_checks_native_close_without_releasing_opening_fenc
     async with control.ordinary(active, request):
         assert control._writes.locked()
         assert request.account == position.account
-    with pytest.raises(OptionDomainError, match='ACCOUNT_ADMISSION_REQUIRED'):
-        async with control.ordinary(active, replace(request, position_effect='OPEN')):
-            pytest.fail('opening must remain fenced')
+    async with control.ordinary(active, replace(request, position_effect='OPEN')):
+        assert control._writes.locked()
     with pytest.raises(OptionDomainError, match='EXECUTION_TARGET_CHANGED'):
         async with control.ordinary(active, replace(request, account='OTHER')):
             pytest.fail('another account must remain fenced')
+
+
+@pytest.mark.asyncio
+async def test_native_future_limit_exit_and_exact_repricing_remain_reducing():
+    active,request,_=setup()
+    request=replace(request,order_type='LMT',limit_price=29000)
+    await verify_future_reduction(active,request)
+    active.request_open_orders.return_value=[TradeUpdate(adapter_id='ibkr_paper',adapter_order_id='77',filled=0,remaining=2,
+        message={'order':{'account':'DU123','action':'BUY','orderType':'LMT','totalQuantity':2},
+                 'contract':{'conId':815824267,'secType':'FUT'}})]
+    await verify_future_reduction(active,replace(request,adapter_order_id='77',limit_price=29001))

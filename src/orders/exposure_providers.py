@@ -18,8 +18,8 @@ def configured_cash_policy_json(env):
     """Install guarded writers for options without granting stock coverage."""
     raw = env.get('ORDERS_CASH_ADMISSION_POLICIES')
     if raw is None and str(env.get('ORDERS_OPTIONS_DISPATCH_ENABLED', '')).strip().lower() in {'1', 'true', 'yes', 'on'}:
-        # An empty rule set initializes admission and rejects uncovered cash
-        # orders. It never invents fees or permits an unguarded stock writer.
+        # Keep option-owned cash/delivery recovery wired without inventing fees.
+        # Ordinary stock/future routing does not consult these policies.
         return '[]'
     return raw
 
@@ -81,23 +81,24 @@ class RunnerCashInstruments:
 
 
 class ConfiguredCashExposurePlanner(CashExposurePlanner):
-    """Route bounded futures reductions to Runner's native position check.
+    """Keep ordinary equities/futures outside the option cash-admission domain.
 
-    LegacyExposureAdmission still checks for a retained admission before sending
-    a request for which this planner returns no cash plan.
+    Option-assignment delivery closes retain their dedicated ownership and cash
+    reduction proof. Previously admitted uncertain commands also retain their
+    durable fence in LegacyExposureAdmission; a routing change cannot resend them.
     """
 
     async def plan(self, order, submission, *, modification=False):
-        limits = getattr(self, 'position_limits', None)
-        if limits is not None:
-            target = await self.policies.runner.current_option_context()
-            if limits.covers(target.profile_id, target.environment, submission.symbol, submission.sec_type):
-                # This product's normal strategy Risk/EE and native quantity
-                # guard own its execution; option cash budgets do not.
-                return None
-        effect = getattr(submission.position_effect, "value", submission.position_effect)
-        if (submission.sec_type == "FUT" and submission.reduce_only
-                and effect == "CLOSE"):
+        raw = getattr(submission, 'raw_payload', None) or {}
+        owner = str(getattr(submission, 'metrics_owner_id', None) or '')
+        source = getattr(submission, 'order_source', None)
+        source = getattr(source, 'value', source)
+        option_owned = (source == 'options' or owner.startswith('delivery:')
+                        or bool(raw.get('delivery_request_ref')))
+        if submission.sec_type in {'STK', 'FUT'} and not option_owned:
+            # No symbol, quantity, selected-option-account or option-fee policy
+            # lookup belongs here. Normal strategy Risk/EE and native broker
+            # checks own all ordinary equities/futures.
             return None
         return await super().plan(order, submission, modification=modification)
 

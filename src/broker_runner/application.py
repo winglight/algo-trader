@@ -654,6 +654,9 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             )
 
     def _handle_connection(state: str, payload: Mapping[str, Any]) -> None:
+        ordinary = getattr(getattr(app.state, 'admission_control', None), 'ordinary_context', None)
+        if ordinary is not None:
+            ordinary.connection_notice(state, payload)
         option_context = getattr(app.state, "option_context", None)
         if option_context is not None:
             option_context.connection_notice(state, payload)

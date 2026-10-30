@@ -18,22 +18,24 @@ def amount(value):
 
 async def verify_quantity(control, active, request):
     """The enclosing Runner writer lock stays held through native acknowledgement."""
-    policy, runtime = control.position_limits, control.context
-    if policy is None or type(request) not in {FutureOrderRequest,StockOrderRequest}:
+    policy, runtime = control.position_limits, control.ordinary_context
+    if type(request) not in {FutureOrderRequest,StockOrderRequest}:
         return None
     sec_type='FUT' if type(request) is FutureOrderRequest else 'STK'
-    if not policy.covers(runtime.active_profile(),active.manifest().environment,request.symbol,sec_type):
-        return None
     closing = getattr(request.position_effect,'value',request.position_effect) == 'CLOSE'
+    covered = policy is not None and policy.covers(runtime.active_profile(),active.manifest().environment,request.symbol,sec_type)
+    if not covered and not closing:
+        return None
     target=await runtime.current_target()
     scope=runtime.scope(target)
     selected,native=await runtime.guard(scope)
-    require(selected is active and target.profile_id==policy.profile_id and target.environment==policy.environment,
+    require(selected is active and (not covered or target.profile_id==policy.profile_id and target.environment==policy.environment),
             'EXECUTION_TARGET_CHANGED', 'Quantity control must retain the selected paper account.')
     require(request.account in {None,'',native,target.account_id}, 'EXECUTION_TARGET_CHANGED', 'Order overrides the selected account.')
     quantity=amount(request.quantity)
-    limit=policy.quantities[request.symbol]
-    require(quantity > 0 and quantity == quantity.to_integral_value() and (closing or quantity <= limit),
+    limit=policy.quantities[request.symbol] if covered else None
+    require(quantity > 0 and (not covered and sec_type=='STK' or quantity == quantity.to_integral_value())
+            and (closing or quantity <= limit),
             'MAX_ORDER_QUANTITY', 'Order quantity exceeds the configured instrument maximum.')
     request.account=native
     if closing and sec_type == 'FUT':
@@ -52,12 +54,15 @@ async def verify_quantity(control, active, request):
         if row.sec_type==sec_type:
             held+=abs(amount(row.position))
             signed+=amount(row.position)
+    already_filled=Decimal(0)
     for update in orders:
         message=update.message or {}
         order,contract=message.get('order') or {},message.get('contract') or {}
         if contract.get('symbol')!=request.symbol or order.get('account') not in {None,'',native}:
             continue
-        if closing and request.adapter_order_id is not None and str(update.adapter_order_id)==str(request.adapter_order_id):
+        if request.adapter_order_id is not None and str(update.adapter_order_id)==str(request.adapter_order_id):
+            already_filled=amount(update.filled or 0)
+            require(0 <= already_filled <= quantity, 'POSITION_QUANTITY_UNAVAILABLE', 'Modification cannot discard an existing fill.')
             continue
         require(contract.get('secType') not in {None,''}, 'POSITION_QUANTITY_UNAVAILABLE', 'Native working-order asset type is unavailable.')
         require(contract.get('secType') != sec_type, 'MAX_SYMBOL_POSITION', 'An existing native order still occupies this instrument slot.')
@@ -66,7 +71,7 @@ async def verify_quantity(control, active, request):
         require(0 < quantity <= abs(signed) and ((side=='SELL' and signed>0) or (side=='BUY' and signed<0)),
                 'POSITION_REDUCTION_UNCONFIRMED', 'Closing stock order must reduce the actual native position.')
     else:
-        require(held+quantity <= limit, 'MAX_SYMBOL_POSITION', 'Combined native position and new order exceed the instrument maximum.')
+        require(held+quantity-already_filled <= limit, 'MAX_SYMBOL_POSITION', 'Combined native position and new order exceed the instrument maximum.')
     checked,after_native=await runtime.guard(scope)
     require(checked is active and after_native==native and monotonic()-started<=5,
             'POSITION_QUANTITY_UNAVAILABLE', 'Native quantity evidence expired or changed.')
@@ -75,11 +80,11 @@ async def verify_quantity(control, active, request):
 
 
 async def place_guarded(control, active, request, target):
-    runtime=control.context
+    runtime=control.ordinary_context
     prepared=deepcopy(request)
     prepared.account=target.account_id
     async def authorize():
-        checked=await verify_quantity(control,active,request)
+        checked=await control.verify_ordinary(active,request)
         require(checked==target, 'EXECUTION_TARGET_CHANGED', 'Position scope changed during native preparation.')
     if type(request) is FutureOrderRequest:
         return await runtime.guarded_future_order(runtime.scope(target),prepared,authorize=authorize)

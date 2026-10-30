@@ -809,7 +809,7 @@ async def test_scoped_detail_cannot_use_cached_identity_while_broker_switch_is_b
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://orders") as client:
         response = await client.get(f"/orders/{entry.id}", headers={"X-Spec-Exit-Scope": json.dumps(expected_scope())})
         assert response.status_code == 503
-        assert response.json() == {"detail": "order scope verification unavailable"}
+        assert response.json() == {"detail": "order scope unavailable"}
         app.state.order_service._active_adapter_identity.assert_not_awaited()
         assert (await client.get(f"/orders/{entry.id}")).status_code == 200
         app.state.order_service._ensure_broker_switch_allows_submission.assert_awaited_once()

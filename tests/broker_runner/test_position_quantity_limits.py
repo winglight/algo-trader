@@ -24,6 +24,9 @@ def fixture(symbol='MNQ',quantity=1,held=0,*,pending=False):
     control=RunnerAdmissionControl(runtime,position_limits=policy)
     cls=FutureOrderRequest if symbol=='MNQ' else StockOrderRequest
     request=cls(symbol=symbol,side='BUY',quantity=quantity,order_type='MKT',account='DU_TEST',position_effect='OPEN')
+    # This unit exercises only quantity accounting. Its independent native
+    # identity port has no option policy, budget or permission dependency.
+    control.ordinary_context=runtime
     return control,adapter,request,target,native_orders
 
 
@@ -42,7 +45,8 @@ async def test_only_order_and_combined_native_quantities_are_limited(symbol,quan
 @pytest.mark.asyncio
 async def test_pending_unknown_send_and_restart_continue_to_occupy_the_instrument_slot():
     control,adapter,request,target,_=fixture(pending=True)
-    for actor in [control,RunnerAdmissionControl(control.context,position_limits=control.position_limits)]:
+    for actor in [control,RunnerAdmissionControl(control.context,position_limits=control.position_limits,
+                                               ordinary_context=control.ordinary_context)]:
         with pytest.raises(OptionDomainError,match='MAX_SYMBOL_POSITION'):
             await verify_quantity(actor,adapter,request)
 
@@ -52,7 +56,8 @@ async def test_two_strategies_cannot_both_cross_the_serialized_native_boundary()
     control,adapter,request,target,native_orders=fixture()
     writes=[]
     async def send(owner):
-        async with control.ordinary(adapter,request) as authorized:
+        async with control._writes:
+            authorized=await verify_quantity(control,adapter,request)
             assert authorized==target
             await asyncio.sleep(0)
             writes.append(owner)
