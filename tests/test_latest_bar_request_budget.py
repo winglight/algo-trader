@@ -166,3 +166,65 @@ async def test_gateway_total_budget_cancels_nonresponsive_legacy_service(
         assert calls == [1]
     finally:
         await client.aclose()
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("active", [True, False])
+@pytest.mark.parametrize("by_symbol", [True, False])
+async def test_cold_latest_bar_cache_does_not_start_broker_history(active, by_symbol):
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(
+        symbol="UUUU", sec_type="STK", bar_timeframe="bar_1d", enable_bars=True
+    )
+    if active:
+        service._subscriptions[config.subscription_id] = SimpleNamespace(config=config)
+    else:
+        await service._store_passive_config(config)
+    service._fetch_bar_snapshot = AsyncMock(side_effect=AssertionError("cache read must not query broker"))
+    if by_symbol:
+        result = await service.get_latest_bar_by_symbol("UUUU", timeframe="bar_1d", ensure_snapshot=False)
+    else:
+        result = await service.get_latest_bar(config.subscription_id, force_refresh=False)
+    assert result is None
+    service._fetch_bar_snapshot.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cold_route_returns_honest_404_then_recovers_when_stream_populates_cache():
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(symbol="UUUU", sec_type="STK", bar_timeframe="bar_1d", enable_bars=True)
+    service._subscriptions[config.subscription_id] = SimpleNamespace(config=config)
+    service._fetch_bar_snapshot = AsyncMock(side_effect=AssertionError("no implicit broker request"))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=market_app(service)), base_url="http://market") as client:
+        response = await client.get("/market/bar/latest?symbol=UUUU&timeframe=bar_1d")
+        assert response.status_code == 404
+        assert response.json() == {"detail": "No bar data available for symbol"}
+        service._latest_bar[config.subscription_id] = {**BAR, "symbol": "UUUU"}
+        recovered = await client.get("/market/bar/latest?symbol=UUUU&timeframe=bar_1d")
+        assert recovered.status_code == 200
+        assert recovered.json()["close"] == BAR["close"]
+    service._fetch_bar_snapshot.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by_symbol", [True, False])
+async def test_explicit_refresh_still_requests_broker_on_cold_or_warm_cache(by_symbol):
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(symbol="UUUU", sec_type="STK", bar_timeframe="bar_1d", enable_bars=True)
+    service._subscriptions[config.subscription_id] = SimpleNamespace(config=config)
+    service._latest_bar[config.subscription_id] = {**BAR, "close": 1.0}
+    fresh = {**BAR, "symbol": "UUUU", "close": 2.0}
+    service._fetch_bar_snapshot = AsyncMock(return_value=fresh)
+    result = await (service.get_latest_bar_by_symbol("UUUU", timeframe="bar_1d", ensure_snapshot=True)
+                    if by_symbol else service.get_latest_bar(config.subscription_id, force_refresh=True))
+    assert result == fresh
+    service._fetch_bar_snapshot.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_unknown_subscription_keeps_explicit_missing_identity_error():
+    service = MarketDataService(MarketDataServiceSettings())
+    with pytest.raises(RealTimeDataUnavailableError) as error:
+        await service.get_latest_bar("missing", force_refresh=False)
+    assert error.value.reason == "subscription_missing"
