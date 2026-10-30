@@ -1,8 +1,10 @@
+import {withCurrentPlanVersion} from './plan-version';
 import {request} from './api';
 type Row=Record<string,any>;
 /** Settings are saved independently of live commands; each live result stays explicit. */
-export async function saveExecutablePlan(path:string,signal:AbortSignal,values:Row):Promise<string>{
-  const saved=await request<Row>(path+'/plans/save',signal,values);
+export async function saveExecutablePlan(path:string,signal:AbortSignal,values:Row,item?:Row):Promise<string>{
+  const save=(version:number)=>request<Row>(path+'/plans/save',signal,{...values,expected_version:version});
+  const saved=item?await withCurrentPlanVersion<Row>(path,item,signal,save):await save(values.expected_version);
   if(!saved.active_round_id)return '计划已保存，可以开始交易。';
   const base='/rounds/'+encodeURIComponent(saved.active_round_id),messages:string[]=[];
   try{
@@ -22,3 +24,4 @@ export async function saveExecutablePlan(path:string,signal:AbortSignal,values:R
   }catch(error){messages.push('本轮修改未完成：'+(error instanceof Error?error.message:'执行状态待核对'));}
   return '设置已保存。'+messages.join('；')+'。当前委托及持仓以实际执行回执为准。';
 }
+
