@@ -476,14 +476,13 @@ finality and busts still require explicit native evidence; they are not inferred
 from a completed order, repeated callback or cleared pending-price flag.
 
 
-## Durable account admission enforcement
+## Product-domain admission and native identity
 
-Risk can call authenticated `POST /broker/options/v1/admission/enforce` with an exact ExecutionTarget. Orders/Risk can read `/admission/status`; Shared exposes `BrokerRunnerClient.admission_fence`. The short-lived response proves the current connection guard and the Runner enforcement version, not Risk account activation or broker certification. Both cash and options writers must expose the existing native submission gate.
+Risk can call authenticated `POST /broker/options/v1/admission/enforce` with an exact ExecutionTarget. The persisted `broker_account_admission_fence` applies to option-domain writers and cannot be disabled by ordinary callers. Option entry/cancellation retain their own native submission gates, generation checks and Orders/Risk authority. `/admission/status` is option-domain evidence, not a global trading permission.
 
-Runner persists enforcement in `broker_account_admission_fence`, bound to the verified native account and its profile identity hash. Enabling it drains ordinary writes in this process before committing the fence; no SQL lock spans broker I/O. Legacy stock/future/option, v2, modification, cancellation and provider close routes cross the same control. A coordinated account must use admitted Orders routes; controlled stock and options dispatch retain their independent authorities. No ordinary caller can disable the fence.
+Every ordinary STK/FUT symbol uses `OrdinaryAccountAuthority`, independently of option account activation, option cash/fee policies, Guardian and option financial tables. It proves the selected broker profile, actual native account, connection, adapter and prepared payload at the native send boundary. Account switching remains a physical broker control shared by both domains. Native order modification/cancellation verifies the real account and asset type; an option order ID or contract cannot enter an ordinary writer.
 
-The fence survives controller replacement and does not require an in-memory option binding to reject an ordinary coordinated-account write. When another account is coordinated on the same broker/environment, an ordinary stock/future/option request must match the verified selected native account; the Runner pins omitted account selection instead of trusting broker defaults. Other adapter families retain their existing path. Local/Public installer SQL matches. The existing cash dispatch and actual application lifecycle flows exercise enforcement, normal admitted dispatch and persistent status. Orders readiness and Risk budget activation remain separate integration work.
-
+`PositionQuantityLimits` adds configured quantity caps for any covered instrument. Uncovered stocks/futures still use ordinary strategy Risk/EE and broker acceptance, without acquiring an option cash or margin limit. CLOSE requests must prove actual reducing capacity. The Runner writer lock spans quantity checks through native acknowledgement so concurrent strategies cannot consume the same slot. Existing admitted cash/delivery commands keep their durable receipts and unknown-send protection; separation does not authorize replaying them.
 
 ## Alpaca native lifecycle revisions
 

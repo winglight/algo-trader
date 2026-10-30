@@ -29,7 +29,7 @@ async def test_options_only_writers_do_not_require_unrelated_stock_fee_policies(
         option_group_service=groups, exposure_dispatch_repository=repository)
     proof = await admission_readiness(state, target)
     assert proof.context == target and proof.cash_policy_hashes == []
-    assert guard.guard.await_count == 2
+    assert guard.guard.await_count == 1
     with pytest.raises(OptionDomainError, match='No cash policy covers'):
         await policies.resolve(SimpleNamespace(adapter_id='ibkr_paper'), SimpleNamespace(account='paper', sec_type='STK', symbol='SPY'))
 
@@ -55,13 +55,23 @@ async def test_configured_stock_admission_routes_futures_close_to_native_guard(r
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('effect,reduce_only', [('OPEN', False), ('CLOSE', False), ('REVERSE', True)])
-async def test_futures_opening_flags_cannot_skip_configured_admission(effect, reduce_only):
+async def test_ordinary_future_flags_are_owned_by_normal_risk_not_option_cash_admission(effect, reduce_only):
     target = ExecutionTarget(broker='IBKR', environment='PAPER', account_id='paper', profile_id='ibkr_paper', expected_generation=1)
     runner = SimpleNamespace(current_option_context=AsyncMock(return_value=target))
-    admission = build_cash_admission(SimpleNamespace(), policies_json='[]', runner=runner,
+    admission = build_cash_admission(SimpleNamespace(has_order=AsyncMock(return_value=False)), policies_json='[]', runner=runner,
         guard=object(), account=object(), risk=object())
     send = AsyncMock()
-    with pytest.raises(OptionDomainError, match='EXPOSURE_ESTIMATE_UNAVAILABLE'):
-        await admission.dispatch(SimpleNamespace(id=458), SimpleNamespace(account=None, symbol='MNQ', sec_type='FUT',
-            reduce_only=reduce_only, position_effect=effect), send)
-    send.assert_not_awaited()
+    await admission.dispatch(SimpleNamespace(id=458), SimpleNamespace(account=None, symbol='MNQ', sec_type='FUT',
+        reduce_only=reduce_only, position_effect=effect), send)
+    send.assert_awaited_once_with()
+    runner.current_option_context.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_option_readiness_is_independent_of_absent_ordinary_writers_and_cash_fees():
+    target=ExecutionTarget(broker='IBKR',environment='PAPER',account_id='paper',profile_id='ibkr_paper',expected_generation=1)
+    guard=SimpleNamespace(guard=AsyncMock())
+    groups=OptionGroupService(SimpleNamespace(sessions=None),guard=guard,risk=object(),runner=object())
+    proof=await admission_readiness(SimpleNamespace(option_group_service=groups),target)
+    assert proof.cash_policy_hashes==[] and proof.context==target
+    guard.guard.assert_awaited_once_with(target)

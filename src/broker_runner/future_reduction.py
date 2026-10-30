@@ -1,4 +1,4 @@
-"""Bound a fenced futures market close by fresh native exposure under the writer lock."""
+"""Bound an ordinary futures close by fresh native exposure under the writer lock."""
 
 import math
 import time
@@ -22,17 +22,19 @@ def _quantity(value):
 
 
 async def verify_future_reduction(active, request):
-    # A caller's CLOSE flag alone cannot release the account's opening fence.
+    # A caller's CLOSE flag alone cannot establish native reducing capacity.
     require(isinstance(request, FutureOrderRequest)
             and _value(request.position_effect) == "CLOSE"
-            and _value(request.order_type) in {"MKT", "STP"}
+            and _value(request.order_type) in {"MKT", "STP", "LMT"}
             and bool(request.account)
             and request.contract_id is not None and request.contract_id > 0,
-            "ACCOUNT_ADMISSION_REQUIRED", "This account requires admitted entry; only verified native futures reductions are supported.")
+            "ACCOUNT_ADMISSION_REQUIRED", "A futures reduction requires an exact native account, contract and supported close order.")
     stop = _value(request.order_type) == "STP"
+    if _value(request.order_type) == 'LMT':
+        require(_quantity(request.limit_price) > 0, 'FUTURE_REDUCTION_UNCONFIRMED', 'Future limit exits need a positive price.')
     if stop:
         require(_quantity(request.stop_price) > 0, "FUTURE_REDUCTION_UNCONFIRMED", "A positive native protective stop price is required.")
-    else:
+    elif _value(request.order_type) == 'MKT':
         require(request.adapter_order_id is None, "FUTURE_REDUCTION_UNCONFIRMED", "Market close modification is unsupported.")
     quantity = _quantity(request.quantity)
     require(quantity > 0 and quantity.is_integer(), "FUTURE_REDUCTION_UNCONFIRMED", "Future close quantity must be positive whole contracts.")
@@ -67,12 +69,15 @@ async def verify_future_reduction(active, request):
             continue
         require(identity not in {None, 0, ""}, "FUTURE_REDUCTION_UNCONFIRMED", "An active native order has unresolved contract identity.")
         if request.adapter_order_id is not None and str(update.adapter_order_id) == str(request.adapter_order_id):
-            require(stop and order.get('account') == request.account and order.get('action') == side
-                    and order.get('orderType') == 'STP' and _quantity(order.get('totalQuantity')) == quantity,
-                    'FUTURE_REDUCTION_UNCONFIRMED', 'Only the exact same native protective stop may be modified.')
-            old_stop = _quantity(order.get('auxPrice'))
-            require((request.stop_price >= old_stop if side == 'SELL' else request.stop_price <= old_stop),
-                    'FUTURE_REDUCTION_UNCONFIRMED', 'A protective stop modification cannot loosen risk.')
+            require(order.get('account') == request.account and order.get('action') == side
+                    and order.get('orderType') == _value(request.order_type)
+                    and _value(request.order_type) in {'STP','LMT'}
+                    and _quantity(order.get('totalQuantity')) == quantity,
+                    'FUTURE_REDUCTION_UNCONFIRMED', 'Only the exact same native protective stop or limit exit may be modified.')
+            if stop:
+                old_stop = _quantity(order.get('auxPrice'))
+                require((request.stop_price >= old_stop if side == 'SELL' else request.stop_price <= old_stop),
+                        'FUTURE_REDUCTION_UNCONFIRMED', 'A protective stop modification cannot loosen risk.')
             require(_quantity(update.filled or 0) == 0, 'FUTURE_REDUCTION_UNCONFIRMED', 'Partially filled protection requires recovery before modification.')
             modified = True
             continue
@@ -82,7 +87,7 @@ async def verify_future_reduction(active, request):
         remaining = _quantity(remaining)
         require(remaining >= 0, "FUTURE_REDUCTION_UNCONFIRMED", "Native remaining quantity is invalid.")
         reserved += remaining
-    require(request.adapter_order_id is None or modified, 'FUTURE_REDUCTION_UNCONFIRMED', 'The native stop to modify was not found.')
+    require(request.adapter_order_id is None or modified, 'FUTURE_REDUCTION_UNCONFIRMED', 'The native exit order to modify was not found.')
     require(quantity <= abs(position) - reserved + 1e-9,
             "FUTURE_REDUCTION_UNCONFIRMED", "Native position is already filled or reserved by another order.")
 
