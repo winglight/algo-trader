@@ -5,6 +5,7 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
+from html.parser import HTMLParser
 import re
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -158,13 +159,17 @@ def consent(client, cid, scopes=DEFAULT_SCOPES):
     return re.search('name="csrf" value="([^"]+)"', r.text).group(1)
 
 
+def selection(scopes):
+    return {"scope_" + scope: "1" for scope in scopes}
+
+
 def grant(client, scopes=DEFAULT_SCOPES):
     cid = registered(client)
     login(client)
     nonce = consent(client, cid, scopes)
     r = client.post(
         OAUTH_PATH + "/authorize",
-        data={"csrf": nonce, "decision": "approve"},
+        data={"csrf": nonce, "decision": "approve", **selection(scopes)},
         headers={"Origin": ORIGIN},
         follow_redirects=False,
     )
@@ -282,7 +287,7 @@ def test_consent_csrf_deny_single_use_and_cookie_rotation(client, app):
         assert (
             client.post(
                 OAUTH_PATH + "/authorize",
-                data={"csrf": nonce, "decision": "approve"},
+                data={"csrf": nonce, "decision": "approve", **selection(DEFAULT_SCOPES)},
                 headers={"Origin": origin},
             ).status_code
             == 403
@@ -299,7 +304,7 @@ def test_consent_csrf_deny_single_use_and_cookie_rotation(client, app):
     assert (
         client.post(
             OAUTH_PATH + "/authorize",
-            data={"csrf": nonce, "decision": "approve"},
+            data={"csrf": nonce, "decision": "approve", **selection(DEFAULT_SCOPES)},
             headers={"Origin": ORIGIN},
         ).status_code
         == 400
@@ -313,7 +318,7 @@ def test_consent_csrf_deny_single_use_and_cookie_rotation(client, app):
     assert (
         client.post(
             OAUTH_PATH + "/authorize",
-            data={"csrf": nonce, "decision": "approve"},
+            data={"csrf": nonce, "decision": "approve", **selection(DEFAULT_SCOPES)},
             headers={"Origin": ORIGIN},
         ).status_code
         == 401
@@ -365,7 +370,9 @@ def test_public_https_consent_referrer_policy_and_csrf_boundaries(app):
         assert shown.status_code == 200
         assert shown.headers["referrer-policy"] == "strict-origin"
         assert "form-action 'self'" in shown.headers["content-security-policy"]
-        assert shown.headers["content-security-policy"].endswith("form-action 'self' https://chatgpt.com")
+        assert shown.headers["content-security-policy"].endswith(
+            "form-action 'self' https://chatgpt.com"
+        )
         assert "connector_platform_oauth_redirect" not in shown.headers["content-security-policy"]
         assert params["state"] not in shown.headers["content-security-policy"]
         assert "frame-ancestors 'none'" in shown.headers["content-security-policy"]
@@ -382,14 +389,17 @@ def test_public_https_consent_referrer_policy_and_csrf_boundaries(app):
         ):
             rejected = browser.post(
                 OAUTH_PATH + "/authorize",
-                data={"csrf": nonce, "decision": "approve"},
+                data={"csrf": nonce, "decision": "approve", **selection(SCOPES)},
                 headers=headers,
                 follow_redirects=False,
             )
             assert rejected.status_code == 403
             assert rejected.json() == {"detail": {"code": "csrf_rejected"}}
             assert rejected.headers["referrer-policy"] == "no-referrer"
-            assert app.state.local_mcp_store.transaction(lambda state, db: state, write=False) == before
+            assert (
+                app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+                == before
+            )
         rejected = browser.post(
             OAUTH_PATH + "/authorize",
             data={"csrf": "fake-wrong-nonce", "decision": "approve"},
@@ -400,7 +410,7 @@ def test_public_https_consent_referrer_policy_and_csrf_boundaries(app):
         assert app.state.local_mcp_store.transaction(lambda state, db: state, write=False) == before
         approved = browser.post(
             OAUTH_PATH + "/authorize",
-            data={"csrf": nonce, "decision": "approve"},
+            data={"csrf": nonce, "decision": "approve", **selection(SCOPES)},
             headers={"Origin": public, "Sec-Fetch-Site": "same-origin"},
             follow_redirects=False,
         )
@@ -411,9 +421,12 @@ def test_public_https_consent_referrer_policy_and_csrf_boundaries(app):
         exchanged = browser.post(
             OAUTH_PATH + "/token",
             data=dict(
-                grant_type="authorization_code", client_id=cid,
-                resource=public + MCP_PATH, redirect_uri=callback,
-                code=query["code"][0], code_verifier=VERIFIER,
+                grant_type="authorization_code",
+                client_id=cid,
+                resource=public + MCP_PATH,
+                redirect_uri=callback,
+                code=query["code"][0],
+                code_verifier=VERIFIER,
             ),
         )
         assert exchanged.status_code == 200
@@ -607,7 +620,12 @@ def test_storage_failure_and_no_plaintext_credentials(client, app):
     _, tokens = access(client)
     path = get_session_store(app).path
     contents = path.read_bytes()
-    for secret in (*tokens.values(), VERIFIER, client.cookies.get(COOKIE_NAME)):
+    for secret in (
+        tokens["access_token"],
+        tokens["refresh_token"],
+        VERIFIER,
+        client.cookies.get(COOKIE_NAME),
+    ):
         if isinstance(secret, str) and len(secret) > 20:
             assert secret.encode() not in contents
     assert path.stat().st_mode & 0o077 == 0
@@ -660,7 +678,7 @@ def test_policy_denial_issues_no_hidden_credentials(client, app):
     manager.save_state(state)
     r = client.post(
         OAUTH_PATH + "/authorize",
-        data={"csrf": nonce, "decision": "approve"},
+        data={"csrf": nonce, "decision": "approve", **selection(DEFAULT_SCOPES)},
         headers={"Origin": ORIGIN},
     )
     assert r.status_code == 403
@@ -996,7 +1014,8 @@ def test_reported_chatgpt_ui_locales_authorization_request(client, app):
     assert response.status_code == 200
     assert "Authorize Local Options MCP" in response.text
     assert callback in response.text
-    assert "local-options:trade" not in response.text
+    assert 'name="scope_local-options:trade" value="1">' in response.text
+    assert "additional permission; only granted if selected" in response.text
     state = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
     assert len(state["consents"]) == 1
     saved = state["consents"][0]["values"]
@@ -1281,7 +1300,7 @@ def test_initial_connection_requests_full_scopes_but_only_consent_grants(client,
     assert not before_consent["codes"] and not before_consent["tokens"]
     accepted = client.post(
         OAUTH_PATH + "/authorize",
-        data={"csrf": nonce, "decision": "approve"},
+        data={"csrf": nonce, "decision": "approve", **selection(SCOPES)},
         headers={"Origin": ORIGIN},
         follow_redirects=False,
     )
@@ -1342,7 +1361,7 @@ def test_omitted_authorization_scope_requests_full_but_pending_read_consent_stay
     assert response.status_code == 200 and all(scope in response.text for scope in SCOPES)
     accepted = client.post(
         OAUTH_PATH + "/authorize",
-        data={"csrf": pending_read, "decision": "approve"},
+        data={"csrf": pending_read, "decision": "approve", **selection(DEFAULT_SCOPES)},
         headers={"Origin": ORIGIN},
         follow_redirects=False,
     )
@@ -1452,3 +1471,225 @@ def test_same_scope_refresh_is_atomic_and_replay_revokes_child(client):
     child = next(response.json() for response in responses if response.status_code == 200)
     assert child["scope"] == " ".join(DEFAULT_SCOPES)
     assert rpc(client, child["access_token"]).status_code == 401
+
+
+class ConsentHTMLParser(HTMLParser):
+    def __init__(self, text):
+        super().__init__()
+        self.inputs = []
+        self.feed(text)
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "input":
+            self.inputs.append(dict(attrs))
+
+
+def test_all_available_scopes_are_selectable_but_optional_defaults_are_empty(client, app):
+    cid = registered(client)
+    login(client)
+    response = client.get(
+        OAUTH_PATH + "/authorize", params=authorization_params(cid, scope=" ".join(DEFAULT_SCOPES))
+    )
+    inputs = ConsentHTMLParser(response.text).inputs
+    boxes = [item for item in inputs if item.get("type") == "checkbox"]
+    assert {item["name"] for item in boxes} == {"scope_" + scope for scope in SCOPES}
+    assert [item["name"] for item in boxes if "checked" in item] == ["scope_local-options:connect"]
+    assert [item["name"] for item in boxes if "disabled" in item] == ["scope_local-options:connect"]
+    data = {item["name"]: item["value"] for item in inputs if item.get("type") == "hidden"}
+    # Actual native form defaults: only the mandatory connect capability.
+    result = client.post(
+        OAUTH_PATH + "/authorize",
+        data={**data, "decision": "approve"},
+        headers={"Origin": ORIGIN},
+        follow_redirects=False,
+    )
+    assert result.status_code == 303
+    saved = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+    assert saved["codes"][-1]["scopes"] == ["local-options:connect"]
+    assert not saved["tokens"]
+
+
+def test_explicit_additional_selection_returns_exact_scope_receipt(client, app):
+    cid = registered(client)
+    login(client)
+    nonce = consent(client, cid, DEFAULT_SCOPES)
+    selected = ["local-options:connect", "local-options:prepare"]
+    result = client.post(
+        OAUTH_PATH + "/authorize",
+        data={"csrf": nonce, "decision": "approve", **selection(selected)},
+        headers={"Origin": ORIGIN},
+        follow_redirects=False,
+    )
+    assert result.status_code == 303
+    code = parse_qs(urlsplit(result.headers["location"]).query)["code"][0]
+    tokens = client.post(
+        OAUTH_PATH + "/token",
+        data=dict(
+            grant_type="authorization_code",
+            client_id=cid,
+            resource=ORIGIN + MCP_PATH,
+            redirect_uri=REDIRECT,
+            code=code,
+            code_verifier=VERIFIER,
+        ),
+    )
+    assert tokens.status_code == 200
+    assert tokens.json()["scope"].split() == selected
+    assert rpc(client, tokens.json()["access_token"]).status_code == 403
+    assert not app.state.seen
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {},
+        selection(["local-options:read"]),
+        {"scope_local-options:connect": "0"},
+        {"scope_strategy-studio:market-data-admin": "1"},
+        {"scope": "local-options:trade"},
+    ],
+)
+def test_invalid_selection_never_creates_code_or_grant(client, app, bad):
+    cid = registered(client)
+    login(client)
+    nonce = consent(client, cid)
+    result = client.post(
+        OAUTH_PATH + "/authorize",
+        data={"csrf": nonce, "decision": "approve", **bad},
+        headers={"Origin": ORIGIN},
+        follow_redirects=False,
+    )
+    assert result.status_code == 400
+    saved = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+    assert not saved["codes"] and not saved["tokens"]
+
+
+@pytest.mark.parametrize(
+    "scope", ["", "local-options:read", "strategy-studio:connect", ["local-options:connect"]]
+)
+def test_registration_scope_ceiling_validation(client, scope):
+    result = client.post(
+        OAUTH_PATH + "/register", json={"redirect_uris": [REDIRECT], "scope": scope}
+    )
+    assert result.status_code == 400
+
+
+def test_client_scope_ceiling_restricts_offer_and_rejects_forged_selection(client, app):
+    registered_response = client.post(
+        OAUTH_PATH + "/register",
+        json={"redirect_uris": [REDIRECT], "scope": " ".join(DEFAULT_SCOPES)},
+    )
+    assert registered_response.status_code == 201
+    cid = registered_response.json()["client_id"]
+    login(client)
+    shown = client.get(OAUTH_PATH + "/authorize", params=authorization_params(cid))
+    assert shown.status_code == 200
+    assert "scope_local-options:trade" not in shown.text
+    excessive = client.get(
+        OAUTH_PATH + "/authorize", params=authorization_params(cid, scope=" ".join(SCOPES))
+    )
+    assert excessive.status_code == 400
+    nonce = consent(client, cid)
+    result = client.post(
+        OAUTH_PATH + "/authorize",
+        data={"csrf": nonce, "decision": "approve", **selection(SCOPES)},
+        headers={"Origin": ORIGIN},
+        follow_redirects=False,
+    )
+    assert result.status_code == 400
+    assert not app.state.local_mcp_store.transaction(lambda state, db: state["codes"], write=False)
+
+
+@pytest.mark.parametrize("change", ["client-disabled", "client-ceiling", "native-entitlement"])
+def test_offer_is_not_authority_after_policy_changes(client, app, change):
+    cid = registered(client)
+    login(client)
+    nonce = consent(client, cid)
+    if change == "native-entitlement":
+        state = app.state.license_manager.load_state()
+        state["runtime_lease"]["entitlements"]["local_trading.enabled"] = False
+        app.state.license_manager.save_state(state)
+    else:
+
+        def update(state, db):
+            item = next(c for c in state["clients"] if c["client_id"] == cid)
+            if change == "client-disabled":
+                item["status"] = "revoked"
+            else:
+                item["scope"] = " ".join(DEFAULT_SCOPES)
+
+        app.state.local_mcp_store.transaction(update)
+    result = client.post(
+        OAUTH_PATH + "/authorize",
+        data={"csrf": nonce, "decision": "approve", **selection(SCOPES)},
+        headers={"Origin": ORIGIN},
+        follow_redirects=False,
+    )
+    assert result.status_code == 400
+    saved = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+    assert not saved["codes"] and not saved["tokens"]
+
+
+def test_monitoring_only_offer_hides_unavailable_native_capabilities(client, app):
+    cid = registered(client)
+    login(client)
+    state = app.state.license_manager.load_state()
+    state["runtime_lease"]["entitlements"]["local_trading.enabled"] = False
+    app.state.license_manager.save_state(state)
+    shown = client.get(
+        OAUTH_PATH + "/authorize", params=authorization_params(cid, scope=" ".join(SCOPES))
+    )
+    assert shown.status_code == 200
+    boxes = [x for x in ConsentHTMLParser(shown.text).inputs if x.get("type") == "checkbox"]
+    assert {x["name"] for x in boxes} == {"scope_" + scope for scope in DEFAULT_SCOPES}
+
+
+def test_cancel_with_checked_permissions_and_duplicate_submission_issues_nothing(client, app):
+    cid = registered(client)
+    login(client)
+    nonce = consent(client, cid)
+    values = {"csrf": nonce, "decision": "deny", **selection(SCOPES)}
+    result = client.post(
+        OAUTH_PATH + "/authorize", data=values, headers={"Origin": ORIGIN}, follow_redirects=False
+    )
+    assert result.status_code == 303
+    assert parse_qs(urlsplit(result.headers["location"]).query)["error"] == ["access_denied"]
+    replay = client.post(
+        OAUTH_PATH + "/authorize",
+        data={**values, "decision": "approve"},
+        headers={"Origin": ORIGIN},
+        follow_redirects=False,
+    )
+    assert replay.status_code == 400
+    saved = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+    assert not saved["codes"] and not saved["tokens"]
+
+
+def test_pre_upgrade_pending_consent_cannot_gain_new_offer(client, app):
+    cid = registered(client)
+    login(client)
+    nonce = consent(client, cid, DEFAULT_SCOPES)
+    # Records from the previous release have no offeredScopes field.
+    def legacy_record(state, db):
+        state['consents'][-1]['values'].pop('offeredScopes')
+    app.state.local_mcp_store.transaction(legacy_record)
+    result = client.post(OAUTH_PATH + '/authorize', data={'csrf': nonce, 'decision': 'approve', **selection(SCOPES)}, headers={'Origin': ORIGIN}, follow_redirects=False)
+    assert result.status_code == 400
+    assert not app.state.local_mcp_store.transaction(lambda state, db: state['codes'], write=False)
+
+
+def test_duplicate_selection_field_and_query_injection_fail_closed(client, app):
+    cid = registered(client)
+    login(client)
+    shown = client.get(OAUTH_PATH + '/authorize', params={**authorization_params(cid), 'scope_local-options:trade': '1', 'decision': 'approve'})
+    assert shown.status_code == 200
+    inputs = ConsentHTMLParser(shown.text).inputs
+    assert not any(x.get('name') == 'decision' for x in inputs)
+    assert not any(x.get('name') == 'scope_local-options:trade' and 'checked' in x for x in inputs)
+    nonce = next(x['value'] for x in inputs if x.get('name') == 'csrf')
+    from urllib.parse import urlencode
+    raw = urlencode({'csrf': nonce, 'decision': 'approve', **selection(DEFAULT_SCOPES)}) + '&scope_local-options%3Aread=1'
+    result = client.post(OAUTH_PATH + '/authorize', content=raw, headers={'Origin': ORIGIN, 'Content-Type': 'application/x-www-form-urlencoded'}, follow_redirects=False)
+    assert result.status_code == 400
+    saved = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
+    assert not saved['codes'] and not saved['tokens']
