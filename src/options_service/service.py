@@ -200,7 +200,7 @@ class LocalOptionsService:
         current = await self.repository.read(basket_id, subject)
         require(current['plan'] is not None, 'PLAN_CONFIRMATION_REQUIRED', 'Save a plan before approving entries.')
         from .plan_binding import bind_execution_plan
-        spec = await bind_execution_plan(self, current['plan']['spec'])
+        spec = await bind_execution_plan(self, current['plan']['spec'], expected_target=request.execution_target)
         return await self.grants.approve(basket_id, request, subject, command_id,
             execution_spec=spec, new_entry_enabled=self.new_entry_enabled)
 
