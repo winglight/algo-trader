@@ -199,7 +199,17 @@ export function bindWorkspaceEditor(panel:HTMLElement,item:Row,signal:AbortSigna
  });
  for(const name of ['order_policy.entry_signed_limit','exit_policy.initial_stop_value','exit_policy.take_profit_value']){const control=input(name) as HTMLInputElement;if(control){control.readOnly=true;control.title='由逐腿价格与签名比例汇总';}}
  const mode=panel.querySelector<HTMLSelectElement>('#exit-rule')!;
- mode.addEventListener('change',()=>{panel.querySelector<HTMLElement>('#trailing-fields')!.hidden=!mode.value.startsWith('trail');panel.querySelector<HTMLElement>('#underlying-trailing')!.hidden=mode.value!=='trailSpot';input('exit_policy.trailing_distance').closest('label')!.firstChild!.textContent=trailingLabel(mode.value);syncNet();dirty();},{signal});
+ // Hidden controls still participate in native form validation. Inactive exit
+ // modes must neither validate nor serialize, while retaining edits for a switch back.
+ const syncExitControls=()=>{
+  for(const [id,enabled] of [['trailing-fields',mode.value.startsWith('trail')],['underlying-trailing',mode.value==='trailSpot']] as const){
+   const group=panel.querySelector<HTMLElement>('#'+id)!;group.hidden=!enabled;
+   group.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select').forEach(control=>control.disabled=!enabled);
+  }
+  input('exit_policy.trailing_distance').closest('label')!.firstChild!.textContent=trailingLabel(mode.value);
+ };
+ syncExitControls();
+ mode.addEventListener('change',()=>{syncExitControls();syncNet();dirty();},{signal});
  input('keep-tp').addEventListener('change',()=>syncNet(),{signal});
  input('groups').addEventListener('input',()=>{paintConstraintSummary(panel,spec);const groups=Number(input('groups').value);panel.querySelectorAll<HTMLElement>('[data-leg]').forEach(card=>{const ratio=Number(card.dataset.ratio);card.querySelector('[data-planned-quantity]')!.textContent=(ratio>0?'买 ':'卖 ')+(Number.isInteger(groups)&&groups>0?Math.abs(ratio)*groups+' 张':'待设置');});},{signal});
  const pricing=panel.querySelector<HTMLSelectElement>('#pricing-method')!;
