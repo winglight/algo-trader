@@ -1693,3 +1693,29 @@ def test_duplicate_selection_field_and_query_injection_fail_closed(client, app):
     assert result.status_code == 400
     saved = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
     assert not saved['codes'] and not saved['tokens']
+
+
+@pytest.mark.parametrize('name', ['algorithm_providers', 'gex_price_result'])
+def test_provider_catalog_read_scope_http_regression(client, app, name):
+    _, connect = access(client, ('local-options:connect',))
+    denied = rpc(client, connect['access_token'], name='local_options_' + name)
+    assert denied.status_code == 403
+    assert 'local-options:read' in denied.headers['www-authenticate']
+    assert app.state.seen == []
+    _, allowed = access(client, DEFAULT_SCOPES)
+    assert rpc(client, allowed['access_token'], name='local_options_' + name).status_code == 200
+    assert len(app.state.seen) == 1
+    unknown = rpc(client, allowed['access_token'], name='local_options_unknown_algorithm_providers')
+    assert unknown.status_code == 403
+    assert len(app.state.seen) == 1
+
+
+def test_gex_price_prepare_scope_http_regression(client, app):
+    _, readonly = access(client, DEFAULT_SCOPES)
+    denied = rpc(client, readonly['access_token'], name='local_options_gex_price_advice')
+    assert denied.status_code == 403
+    assert 'local-options:prepare' in denied.headers['www-authenticate']
+    assert app.state.seen == []
+    _, prepare = access(client, ('local-options:connect', 'local-options:prepare'))
+    assert rpc(client, prepare['access_token'], name='local_options_gex_price_advice').status_code == 200
+    assert len(app.state.seen) == 1
