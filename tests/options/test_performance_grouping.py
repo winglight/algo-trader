@@ -88,7 +88,7 @@ async def test_multiple_algorithms_do_not_duplicate_structure_rounds_or_cash():
     assert group['closed_rounds']==2 and group['net_pnl']=='7'
     assert result['summary']['closed_rounds']==2 and result['summary']['net_pnl']=='7'
     assert len(repo.calls)==2
-    assert all('b.subject=:subject' in sql and params['environment']=='PAPER' for sql,params in repo.calls)
+    assert all('b.subject=:subject' in sql and 'environment' not in params for sql,params in repo.calls)
     assert all('current_plan_id' not in sql and "b.status<>'ARCHIVED'" not in sql for sql,_ in repo.calls)
 
 
@@ -263,3 +263,4 @@ async def test_supported_structure_without_translated_label_retains_stable_ident
     result, _ = await page([record('r1')], strategy_template_id='LONG_CALL')
     assert result['items'][0]['strategy_template_id'] == 'LONG_CALL'
     assert result['items'][0]['strategy_template_name'] == 'LONG_CALL'
+

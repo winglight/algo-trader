@@ -42,7 +42,7 @@ def report_identity(record, subject, environment, frozen=None):
     entry, spec = frozen['entry_request'], frozen['entry_request']['spec']
     basket_id = record.get('basket_id') or frozen.get('basket_id') or spec.get('basket_id')
     require(frozen['round_id'] == record['round_id']
-            and entry['context']['environment'] == environment
+            and (environment is None or entry['context']['environment'] == environment)
             and spec.get('basket_id', basket_id) == basket_id,
             'PERFORMANCE_SCOPE_INVALID', 'Report identity differs from the retained round scope.')
     structure = 'UNKNOWN'
@@ -84,3 +84,4 @@ def report_options(records, subject, environment):
             algorithms['CUSTOM'] = '未指定交易算法'
     return dict(strategy_templates=[dict(id=key, name=name) for key, name in sorted(structures.items())],
         trading_algorithms=[dict(id=key, name=name) for key, name in sorted(algorithms.items())])
+
