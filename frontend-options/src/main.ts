@@ -368,7 +368,7 @@ async function load(preserveSelection=false){if(location.pathname.startsWith('/o
           if(sameBasket || sameRound)panel?.querySelector('#plan-actions')?.dispatchEvent(new CustomEvent('workspace-execution-state',{detail:update}));
           return;
         }
-        if(changed.navigation||changed.positions)notice(dirty?'交易状态已更新，已保留当前输入。':'交易状态已更新。');}});
+        if(dirty&&(changed.navigation||changed.positions))notice('交易状态已更新，已保留当前输入。');}});
   }catch(error){if(revision!==generation || controller.signal.aborted)return;if(section==='settings'&&error instanceof ApiError&&['EXCHANGE_UNCONFIGURED','RESEARCH_OWNER_REQUIRED'].includes(error.code)){document.querySelector('#content')!.innerHTML=accountLimitsPanel()+settingsUnavailable(error,esc);bindAccountLimits(controller.signal,esc,error=>notice(error instanceof Error?error.message:'限额操作未完成',true),()=>{dirty=true;});return;}document.querySelector('#content')!.innerHTML=(section==='audit'?auditTabs(auditView(),new URLSearchParams(location.search)):'')+readFailureMarkup(error,esc);document.querySelector('#retry-list-read')?.addEventListener('click',()=>void load(true),{signal:controller.signal});if(error instanceof ApiError)notice(auditSection()?error.message:error.code,true);}
 }
 function navigate(path:string){if(path===location.pathname+location.search)return;history.pushState(null,'',path);void load();}
