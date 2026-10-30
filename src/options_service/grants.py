@@ -93,8 +93,6 @@ class DailyGrantRepository:
                     "PLAN_REVIEW_CHANGED", "Approval requires the exact confirmed economic plan.")
             require(execution_spec is not None and plan_hash(execution_spec)==plan_hash(spec),
                     'EXECUTION_CONTEXT_REQUIRED','Daily execution needs a freshly resolved round context.')
-            from .plan_binding import require_requested_target
-            require_requested_target(request.execution_target, execution_spec.execution_target)
             require(spec.entry_policy.mode == "DAILY_FIRST_APPROVED", "DAILY_MODE_REQUIRED", "The confirmed plan must request daily-first mode.")
             start, end = entry_window(spec, request.trade_date)
             require(request.trade_date >= ny_date(now) and now < end, "ENTRY_WINDOW_CLOSED", "Approval must name an unexpired trading day.")
@@ -287,4 +285,3 @@ class DailyGrantRepository:
             JSON_EXTRACT(g.payload,'$.evaluation_request.context') AS context FROM option_local_grant g
             JOIN option_local_basket b ON b.basket_id=g.basket_id WHERE g.status='AVAILABLE' AND g.grant_id>:after AND g.created_at<=:as_of
             ORDER BY g.grant_id LIMIT 100""", keys=keys)
-
