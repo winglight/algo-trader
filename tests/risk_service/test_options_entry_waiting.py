@@ -35,7 +35,7 @@ def request():
     'ENTRY_INPUTS_UNAVAILABLE', 'ACCOUNT_EVIDENCE_UNAVAILABLE', 'GUARDIAN_ORDERS_UNAVAILABLE',
     'ADMISSION_WRITERS_INCOMPLETE', 'ADMISSION_EVIDENCE_EXPIRED', 'ACCOUNT_CAPABILITIES_EXPIRED',
     'BASELINE_RISK_EVIDENCE_UNAVAILABLE', 'BASELINE_RISK_EVIDENCE_STALE',
-    'BROKER_PREVIEW_UNAVAILABLE', 'EXPOSURE_ESTIMATE_EXPIRED'])
+    'BROKER_PREVIEW_UNAVAILABLE', 'EXPOSURE_ESTIMATE_EXPIRED', 'FEE_ESTIMATE_UNAVAILABLE'])
 async def test_transient_quote_observation_waits_without_a_terminal_fence(code):
     entry = request()
     service = SimpleNamespace(prepare=AsyncMock(side_effect=OptionDomainError(code, 'Observation unavailable')))
@@ -66,7 +66,24 @@ async def test_concurrent_cancellation_wins_over_transient_wait():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('code',['MODEL_INPUT_STALE','GREEKS_MISSING','GREEKS_STALE'])
+async def test_fee_wait_reuses_command_and_cancellation_never_reprepares():
+    entry = request()
+    service = SimpleNamespace(prepare=AsyncMock(side_effect=OptionDomainError('FEE_ESTIMATE_UNAVAILABLE', 'Missing native fee')))
+    with patch('src.risk_service.options_entry_resolution.resolve', AsyncMock(return_value=None)) as resolve:
+        for _ in range(3):
+            result = await outcome(service, entry)
+            assert result.state == 'WAITING' and result.request.command_id == entry.command_id
+            assert result.preparation is None
+        assert all(not call.kwargs for call in resolve.await_args_list)
+    canceled = object()
+    with patch('src.risk_service.options_entry_resolution.resolve', AsyncMock(return_value=canceled)) as resolve:
+        assert await outcome(service, entry, cancel=True) is canceled
+        assert resolve.await_args.kwargs == dict(state='CANCELED', reasons=['ENTRY_CANCELED_BEFORE_PREPARATION'])
+    assert service.prepare.await_count == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('code',['MODEL_INPUT_STALE','GREEKS_MISSING','GREEKS_STALE','FEE_ESTIMATE_UNAVAILABLE'])
 async def test_stale_quotes_cannot_keep_an_expired_monitor_alive(monitoring_clock,code):
     monitoring_clock.current = datetime(2026, 10, 5, 20, tzinfo=timezone.utc)
     entry = request(); terminal = object()
@@ -74,3 +91,4 @@ async def test_stale_quotes_cannot_keep_an_expired_monitor_alive(monitoring_cloc
     with patch('src.risk_service.options_entry_resolution.resolve', AsyncMock(side_effect=[None, None, terminal])) as resolve:
         assert await outcome(service, entry) is terminal
     assert resolve.await_args.kwargs == dict(state='REJECTED', reasons=['ENTRY_WINDOW_CLOSED'])
+

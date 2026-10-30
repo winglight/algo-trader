@@ -37,7 +37,11 @@ export async function bindWorkspaceNavigation(signal:AbortSignal,esc:(value:unkn
     const states:Record<string,string>={DRAFT:'草案',READY:'已确认',RUNNING:'运行中',RETIRED:'已归档'};
     const markup=(summary.items.slice(0,20).map(item=>{
       const name=workspaceName({origin:{selection:{underlying:item.underlying,structure:item.structure}}});
-      return `<a class="sideworkspace" data-nav href="/options/baskets/${encodeURIComponent(item.basket_id)}" aria-label="${esc(name+' · '+optionLegLabel(item.leg_summary))}" title="${esc(name+' · '+optionLegLabel(item.leg_summary))}">${optionLegIcons(item.leg_summary,{compact:true,name,focusable:false})}<span class="navlabel">${esc(name)}<small>${esc(states[item.status]??item.status)} · ${esc(item.leg_summary?.[0]?.expiry??'待设置到期日')}</small></span></a>`;
+      const execution=item.execution_summary;
+      const reasons=Array.isArray(execution?.reasons)?execution.reasons:[];
+      const status=execution?.state==='BLOCKED'?'启动受阻':execution?.state==='PREPARING'&&reasons.includes('FEE_ESTIMATE_UNAVAILABLE')?'等待费用估算':states[item.status]??item.status;
+      const detail=reasons.includes('FEE_ESTIMATE_UNAVAILABLE')?'原生费用估算暂不可用；未提交订单':reasons.join(' / ');
+      return `<a class="sideworkspace" data-nav href="/options/baskets/${encodeURIComponent(item.basket_id)}" aria-label="${esc(name+' · '+optionLegLabel(item.leg_summary))}" title="${esc([name,optionLegLabel(item.leg_summary),status,detail].filter(Boolean).join(' · '))}">${optionLegIcons(item.leg_summary,{compact:true,name,focusable:false})}<span class="navlabel">${esc(name)}<small>${esc(status)} · ${esc(item.leg_summary?.[0]?.expiry??'待设置到期日')}</small></span></a>`;
     }).join('') || '<p class="section-note">暂无本地组合</p>')+
       (summary.next_cursor || summary.items.length>20?'<a data-nav href="/options/baskets"><span class="navlabel">查看全部组合 →</span></a>':'');
     if(rendered.get(host)?.markup!==markup){
@@ -51,3 +55,4 @@ export async function bindWorkspaceNavigation(signal:AbortSignal,esc:(value:unkn
     selectWorkspace(host);
   }catch(error){if(!signal.aborted && current===revision && subject===sessionSubject() && host.isConnected){host.textContent='组合目录暂不可用；可从本地交易组合重试。';rendered.delete(host);}}
 }
+
