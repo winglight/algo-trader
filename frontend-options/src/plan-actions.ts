@@ -103,6 +103,14 @@ export function bindPlanActions(item:Row,signal:AbortSignal,esc:(value:unknown)=
   // read the original enabled controls synchronously, then restore the lock.
   const readLockedForm=<T>(read:()=>T)=>{const controls=lockedControls.filter(([,disabled])=>!disabled).map(([control])=>control);controls.forEach(control=>control.disabled=false);try{return read();}finally{controls.forEach(control=>control.disabled=true);}};
   const after=async(message:string)=>{if(active()){await refresh();result(message);}};
+  panel.addEventListener('workspace-refresh-state',()=>void run(async()=>{
+    if(preferencesDirty){
+      const latest=await request<Row>(path,signal);if(!active())return;
+      result('当前状态：'+String(latest.status??'待核对')+'；未保存输入已保留，保存后将载入最新可用操作。');
+      return;
+    }
+    await refresh();
+  }),{signal});
   bindTemplateHelp(panel,signal,esc);
   const savedModel=row(row(item.draft).model_policy);
   let selectedModelPin:Row|null=savedModel.template_pin?row(savedModel.template_pin):null,selectedModelKind=typeof savedModel.kind==='string'?savedModel.kind:undefined,latestProposal:Row|null=null,proposalSort:ProposalSort={key:"entry",direction:"asc"};

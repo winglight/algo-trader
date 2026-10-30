@@ -31,7 +31,7 @@ class PerformanceQuery(ListOptions):
     include_position_legs: bool = False
     open_positions_only: bool = False
     executed_only: bool = False
-    environment: Literal['PAPER', 'LIVE'] = 'PAPER'
+    environment: Literal['PAPER', 'LIVE'] | None = None
     view: Literal['templates', 'rounds', 'days', 'structures', 'baskets'] = 'templates'
     strategy_template_id: Identifier | None = None
     template_id: Identifier | None = None
@@ -302,7 +302,10 @@ async def performance_page(repository, subject, query, *, export=False):
     filters = query.model_dump(mode='json', exclude={'cursor', 'limit'})
     filters['executed_only'] = executed_only
     scope = digest([subject, filters])
-    conditions, params = ['b.subject=:subject', "j.environment=:environment"], dict(subject=subject, environment=query.environment)
+    conditions, params = ['b.subject=:subject'], dict(subject=subject)
+    if query.environment is not None:
+        conditions.append("j.environment=:environment")
+        params['environment'] = query.environment
     for name in ('account_id', 'broker'):
         if getattr(query, name) is not None:
             conditions.append(f"j.{name}=:{name}")
@@ -348,7 +351,7 @@ async def performance_page(repository, subject, query, *, export=False):
         now = utc_string(await repository.now(session))
         available = None
         if grouped:
-            # Dropdowns cover this owner's retained environment, not the current
+            # Dropdowns cover this owner's optional historical environment, not the current
             # filter/page. This is one local read, never a remote per-round fanout.
             available = (await session.execute("""SELECT r.round_id,r.basket_id,
                 JSON_OBJECT('round_id',JSON_EXTRACT(j.embedded_round_id,'$'),'basket_id',JSON_EXTRACT(j.embedded_basket_id,'$'),'entry_request',JSON_EXTRACT(j.entry_request,'$')) AS round_payload,
@@ -356,8 +359,10 @@ async def performance_page(repository, subject, query, *, export=False):
                 o.payload AS origin_payload,o.payload_hash AS origin_hash
                 FROM option_local_round r"""+performance_round_projection()+""" JOIN option_local_basket b ON b.basket_id=r.basket_id
                 LEFT JOIN option_local_origin o ON o.basket_id=r.basket_id
-                WHERE b.subject=:subject AND j.environment=:environment
-                ORDER BY r.created_at,r.round_id""", dict(subject=subject, environment=query.environment))).mappings().all()
+                WHERE b.subject=:subject"""
+                + (" AND j.environment=:environment" if query.environment is not None else "")
+                + " ORDER BY r.created_at,r.round_id",
+                dict(subject=subject, **({'environment':query.environment} if query.environment is not None else {})))).mappings().all()
     # JSON validation, identity checks and aggregation are CPU work. Keep them
     # outside both the SQL transaction and the HTTP event loop; contextvars
     # retain the request-scoped evidence deduplication, never cross-read state.
@@ -375,7 +380,7 @@ def _performance_result(records, available, now, subject, query, filters, scope,
             return
         frozen=report_round(record)
         require(frozen['round_id']==record['round_id'] and
-            frozen['entry_request']['context']['environment']==query.environment,
+            (query.environment is None or frozen['entry_request']['context']['environment']==query.environment),
             'PERFORMANCE_SCOPE_INVALID','Pending closed projection differs from the retained round scope.')
         pending_closed.append(frozen['entry_request']['spec']['template_pins'])
         if identity is not None:
@@ -539,7 +544,7 @@ def _performance_result(records, available, now, subject, query, filters, scope,
                 cell=cells[name]
                 if isinstance(cell,str) and cell.startswith(('=','+','-','@','\t','\r','\n')):
                     cells[name]="'"+cell
-            writer.writerow(dict(report_as_of=now,environment=query.environment,
+            writer.writerow(dict(report_as_of=now,environment=(item.get('execution_target') or {}).get('environment', query.environment),
                 report_coverage='PARTIAL' if pending_closed else 'COMPLETE',pending_closed_rounds=len(pending_closed),**cells))
         return output.getvalue()
     page_items = report_groups if grouped else groups if query.view == 'templates' else daily if query.view == 'days' else items
@@ -549,3 +554,4 @@ def _performance_result(records, available, now, subject, query, filters, scope,
         summary=covered_metrics(items,len(pending_closed)), view=query.view, pending_projection_rounds=pending,
         source_error_rounds=sum(bool(record['last_error']) for record in matched_records),
         environment=query.environment,basis='LOCAL_ACTUAL_EXECUTIONS',filters=filters,**options)
+
