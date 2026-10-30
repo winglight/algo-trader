@@ -25,6 +25,28 @@ system = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(system)
 
 
+@pytest.fixture(params=["source", "release-cleaned"])
+def route_variant(request, tmp_path, monkeypatch):
+    """Exercise HTTP against both source and the actual release transformation."""
+    if request.param == "source":
+        return system
+    root = Path(__file__).parents[1]
+    cleanup_spec = importlib.util.spec_from_file_location(
+        "log_test_cleanup", root / "docker/cleanup_source.py"
+    )
+    cleanup = importlib.util.module_from_spec(cleanup_spec)
+    cleanup_spec.loader.exec_module(cleanup)
+    staged = tmp_path / "app/src/server/routes/system.py"
+    staged.parent.mkdir(parents=True)
+    staged.write_text((root / "src/server/routes/system.py").read_text())
+    cleanup.process_file(str(staged))
+    spec = importlib.util.spec_from_file_location("src.server.routes.release_cleaned_system_routes", staged)
+    packaged = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(packaged)
+    monkeypatch.setitem(globals(), "system", packaged)
+    return packaged
+
+
 def token(username="owner", roles=("admin",), expiry=60):
     return create_access_token(username, secret="synthetic-log-test-secret", expire_minutes=expiry, roles=roles)
 
@@ -42,7 +64,7 @@ def record(message="cache unavailable", **fields):
 
 
 @pytest.fixture
-def env(tmp_path):
+def env(tmp_path, route_variant):
     log_dir = tmp_path / "logs" / "api"
     log_dir.mkdir(parents=True)
     config = LoggingConfig(module_name="api", log_dir=log_dir)
