@@ -526,7 +526,15 @@ async def _fetch_retained_page(reader, query):
         http_status = 413 if exc.code in {"scan_limit", "record_too_large"} else 409
         if exc.code == "unsafe_path":
             http_status = 404
-        raise HTTPException(http_status, detail={"code": code}) from None
+        detail = {"code": code}
+        if exc.code == "scan_limit":
+            detail["message"] = (
+                "Retained log scan limit reached. Select one module in Logs; "
+                "date filters do not reduce physical scanning. If a single module "
+                "still exceeds the limit, use the operator-managed log archive. "
+                "No partial results were returned."
+            )
+        raise HTTPException(http_status, detail=detail) from None
 
 
 @router.get("/logs", summary="Query application log entries")
