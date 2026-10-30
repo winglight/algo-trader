@@ -32,6 +32,7 @@ from ati_shared_sdk.common.notification_localization import (
 )
 from src.server.license import screeners_access_allowed
 from src.server.log_details import decode_log_id, read_detail, require_log_admin, summary_entries
+from ati_shared_sdk.common.retained_logs import RetainedLogBudget, RetainedLogError
 
 router = APIRouter(prefix="/system", tags=["system"])
 LOGGER = logging.getLogger(__name__)
@@ -400,16 +401,17 @@ def _normalize_module_param(value: str | None) -> list[str] | None:
     return lowered
 
 
-def _prepare_log_readers(logging_config, module_param: str | None) -> list[tuple[str, LogReader]]:
+def _prepare_log_readers(logging_config, module_param: str | None, *, retained: bool = False) -> list[tuple[str, LogReader]]:
     log_path = logging_config.resolve_log_path()
     log_dir = Path(logging_config.log_dir)
     base_dir = log_dir.parent
     discovered = discover_log_files(base_dir)
     discovered.setdefault(logging_config.module_name, log_path)
 
+    budget = RetainedLogBudget() if retained else None
     normalized = _normalize_module_param(module_param)
     if normalized is None:
-        return [(logging_config.module_name, LogReader(log_path))]
+        return [(logging_config.module_name, LogReader(log_path, retained_root=base_dir if retained else None, retained_budget=budget))]
 
     if normalized == ["all"]:
         selected = sorted(discovered.items())
@@ -436,7 +438,7 @@ def _prepare_log_readers(logging_config, module_param: str | None) -> list[tuple
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Requested log module not found",
             )
-    return [(name, LogReader(path)) for name, path in selected]
+    return [(name, LogReader(path, retained_root=base_dir if retained else None, retained_budget=budget)) for name, path in selected]
 
 
 def _list_available_log_modules(logging_config) -> list[str]:
@@ -516,6 +518,25 @@ async def list_services(request: Request) -> dict:
     }
 
 
+async def _fetch_retained_page(reader, query):
+    try:
+        return await to_thread.run_sync(reader.fetch, query)
+    except RetainedLogError as exc:
+        code = "log_query_" + exc.code
+        http_status = 413 if exc.code in {"scan_limit", "record_too_large"} else 409
+        if exc.code == "unsafe_path":
+            http_status = 404
+        detail = {"code": code}
+        if exc.code == "scan_limit":
+            detail["message"] = (
+                "Retained log scan limit reached. Select one module in Logs; "
+                "date filters do not reduce physical scanning. If a single module "
+                "still exceeds the limit, use the operator-managed log archive. "
+                "No partial results were returned."
+            )
+        raise HTTPException(http_status, detail=detail) from None
+
+
 @router.get("/logs", summary="Query application log entries")
 async def read_logs(
     request: Request,
@@ -542,7 +563,7 @@ async def read_logs(
         start, end = end, start
 
     available_modules = _list_available_log_modules(logging_config)
-    readers = _prepare_log_readers(logging_config, module)
+    readers = _prepare_log_readers(logging_config, module, retained=summary_only is True)
     query = LogQuery(
         page=page,
         page_size=page_size,
@@ -553,10 +574,10 @@ async def read_logs(
     )
     if len(readers) == 1:
         reader = readers[0][1]
-        result = await to_thread.run_sync(reader.fetch, query)
+        result = await _fetch_retained_page(reader, query)
         entries = (summary_entries(result.entries, readers, request) if summary_only is True
                    else [entry.to_dict() for entry in result.entries])
-        latest_sequence = result.entries[0].sequence if result.entries else None
+        latest_sequence = next((entry.sequence for entry in result.entries if not entry.retained), None)
         source_path = str(result.source_path)
         updated_at = (
             result.source_updated_at.isoformat() if result.source_updated_at else None
@@ -564,10 +585,10 @@ async def read_logs(
         source_payload = {"path": source_path, "updated_at": updated_at}
     else:
         aggregate = AggregateLogReader(readers)
-        result = await to_thread.run_sync(aggregate.fetch, query)
+        result = await _fetch_retained_page(aggregate, query)
         entries = (summary_entries(result.entries, readers, request) if summary_only is True
                    else [entry.to_dict() for entry in result.entries])
-        latest_sequence = result.entries[0].sequence if result.entries else None
+        latest_sequence = next((entry.sequence for entry in result.entries if not entry.retained), None)
         source_paths = [str(path) for path in result.source_paths]
         updated_at = (
             result.source_updated_at.isoformat() if result.source_updated_at else None
