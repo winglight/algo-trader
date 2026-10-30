@@ -2,7 +2,7 @@ import {basketDisplayName} from './basket-display';
 import {request,sessionSubject,subscribeSession} from './api';
 import {optionLegIcons} from './option-leg-icons';
 import {optionLabel} from './contract-labels';
-import {workspaceSpec,workspaceName,workspaceExecutionTarget} from './workspace-model';
+import {workspaceSpec,workspaceName} from './workspace-model';
 import {tradeSummary} from './trade-summary';
 import './position-strip.css';
 type Row=Record<string,any>;
@@ -63,7 +63,6 @@ export function positionDetail(row:Row,esc:Escape,observation?:Observation){
 
 /** Retained performance projection, plus bounded owned workspace snapshots. No trade commands. */
 export function bindPositionStrip(panel:HTMLElement,item:Row,signal:AbortSignal,esc:Escape){
-  const target=workspaceExecutionTarget(item);
   const host=document.createElement('section');host.className='position-strip';host.setAttribute('aria-label','今日期权持仓');
   host.innerHTML='<header class="position-strip-heading"><div><h2>今日持仓</h2><p data-strip-scope></p></div><div><a data-nav href="/options/performance">交易记录 →</a><button type="button" data-strip-refresh>刷新持仓</button></div></header><p data-strip-status role="status"></p><div class="position-strip-track" tabindex="0" role="region" aria-label="今日持仓横栏，可横向滚动"></div><footer><button type="button" data-strip-more hidden>加载更多持仓</button></footer><dialog class="position-detail-dialog" aria-labelledby="position-detail-title"></dialog>';
   panel.append(host);panel.classList.add('has-position-strip');
@@ -86,13 +85,10 @@ export function bindPositionStrip(panel:HTMLElement,item:Row,signal:AbortSignal,
   };
   const stop=()=>{reading?.abort();clearTimeout(refreshTimer);++revision;};
   signal.addEventListener('abort',()=>{stop();unsubscribe();dialog.close();host.remove();panel.classList.remove('has-position-strip');},{once:true});
-  const unsubscribe=subscribeSession(()=>{stop();rows=[];observations.clear();cursor=null;track.replaceChildren();dialog.close();more.hidden=true;refresh.disabled=true;status.textContent='执行身份已变化，正在重新读取页面。';});
-  if(!target?.account_id||!target?.broker||!['PAPER','LIVE'].includes(target?.environment)){
-    scope.textContent='当前组合尚无明确执行账户；不混合不同账户或模拟/实盘仓位。';refresh.disabled=true;return;
-  }
+  const unsubscribe=subscribeSession(()=>{stop();rows=[];observations.clear();cursor=null;track.replaceChildren();dialog.close();more.hidden=true;refresh.disabled=true;status.textContent='平台登录身份已变化，正在重新读取页面。';});
   let day=item.round_occupancy?.trade_date||nyTradingDay();
-  scope.textContent=`纽约 ${day} · ${target.environment==='LIVE'?'实盘':'模拟'} · ${target.broker} · 同一执行账户 · 浮动 PnL 未扣费；已平仓见交易记录。`;
-  const base=new URLSearchParams({view:'rounds',environment:target.environment,broker:target.broker,account_id:target.account_id,limit:'50',include_position_legs:'true',executed_only:'true',open_positions_only:'true'});
+  scope.textContent=`纽约 ${day} · 逐轮持仓 · 浮动 PnL 未扣费；已平仓见交易记录。`;
+  const base=new URLSearchParams({view:'rounds',limit:'50',include_position_legs:'true',executed_only:'true',open_positions_only:'true'});
   async function snapshots(source:Row[],active:AbortController,version:number){
     const queue=source.filter(row=>visible(row)&&row.plan_id);
     await Promise.all(Array.from({length:Math.min(3,queue.length)},async()=>{
