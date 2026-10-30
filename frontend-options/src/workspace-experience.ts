@@ -1,6 +1,7 @@
 import {request, sessionSubject} from './api';
 import {preparePlanComposer} from './plan-composer';
-import {workspaceName, workspaceSpec, workspaceAccountLabel, basketPerformanceQuery} from './workspace-model';
+import {workspaceSpec, basketPerformanceQuery} from './workspace-model';
+import {basketDisplayName as workspaceName} from './basket-display';
 import {marketMarkup, bindMarket} from './market-workspace';
 import {roundActions, bindRoundActions} from './round-actions';
 import './workspace-experience.css';
@@ -123,7 +124,7 @@ export function prepareWorkspaceExperience(panel: HTMLElement, item: Row, signal
   arrangeDialogFields(settings);
 
   const shell = document.createElement('div'); shell.className = 'workspace-stage-shell';
-  shell.innerHTML = `<header class="workspace-contextbar"><div><span class="badge" data-stage-name>${running?'交易中':plan.spec?'已保存':'未保存'}</span><span>${esc(workspaceAccountLabel(item))}</span><small>设置版本 ${plan.version?'v'+esc(plan.version):'尚未生成'}</small></div><div><button type="button" data-open-plan>编辑计划</button><button type="button" data-open-facts>持仓与执行详情</button></div></header><nav class="workspace-view-tabs" aria-label="组合工作区"><button type="button" data-workspace-view="prepare">交易准备</button><button type="button" data-workspace-view="trade">行情交易台</button><button type="button" data-workspace-view="records">交易记录</button></nav><section data-workspace-page="prepare"></section><section data-workspace-page="trade"><div class="workspace-board-toolbar"><div><h3>行情工作区</h3><small>底层 / 组合 / 逐腿 · 价格变更需核对回执</small></div><div class="workspace-board-layout">${Object.entries(layouts).map(([id,label])=>`<button type="button" data-board-layout="${id}" aria-pressed="false">${label}</button>`).join('')}<button type="button" data-board-choose>选择组合</button><button type="button" id="workspace-fullscreen">全屏 ⛶</button></div></div><div class="workspace-market-board"></div></section><section data-workspace-page="records"><div class="workspace-record-links"><h3>成交、费用与历史归属</h3><a class="button" data-nav href="/options/performance?${basketPerformanceQuery(item)}">全部交易记录 →</a><a class="button" data-nav href="/options/baskets/${encodeURIComponent(item.basket_id)}?intent=archive">组合归档详情 →</a></div></section>`;
+  shell.innerHTML = `<nav class="workspace-view-tabs" aria-label="组合工作区"><button type="button" data-workspace-view="prepare">交易准备</button><button type="button" data-workspace-view="trade">行情交易台</button><button type="button" data-workspace-view="records">交易记录</button><span class="workspace-context-actions"><button type="button" data-open-plan>编辑计划</button><button type="button" data-open-facts>持仓与执行详情</button></span></nav><section data-workspace-page="prepare"></section><section data-workspace-page="trade"><div class="workspace-board-toolbar"><div class="workspace-board-layout">${Object.entries(layouts).map(([id,label])=>`<button type="button" data-board-layout="${id}" aria-pressed="false">${label}</button>`).join('')}<button type="button" data-board-choose>选择组合</button><button type="button" id="workspace-fullscreen">全屏 ⛶</button></div></div><div class="workspace-market-board"></div></section><section data-workspace-page="records"><div class="workspace-record-links"><h3>成交、费用与历史归属</h3><a class="button" data-nav href="/options/performance?${basketPerformanceQuery(item)}">全部交易记录 →</a><a class="button" data-nav href="/options/baskets/${encodeURIComponent(item.basket_id)}?intent=archive">组合归档详情 →</a></div></section>`;
   const preparation = shell.querySelector<HTMLElement>('[data-workspace-page=prepare]')!;
   const policy = object(spec.entry_policy), exit = object(spec.exit_policy);
   const fact = (label: string, value: unknown) => `<div><dt>${label}</dt><dd>${esc(display(value))}</dd></div>`;
@@ -148,6 +149,11 @@ export function prepareWorkspaceExperience(panel: HTMLElement, item: Row, signal
   market.remove(); shell.querySelector('.workspace-market-board')!.append(market);
   market.classList.add('workspace-board-primary');
   const marketTitle=market.querySelector('.workspace-panelhead h3');if(marketTitle)marketTitle.textContent=workspaceName(item);
+  const stageBadge=document.createElement('span');stageBadge.className='badge workspace-title-status';stageBadge.dataset.stageName='';
+  stageBadge.textContent=running?'交易中':plan.spec?'已保存':'未保存';
+  const title=panel.ownerDocument.querySelector('#page-title')??marketTitle;
+  title?.append(stageBadge);
+  signal.addEventListener('abort',()=>stageBadge.remove(),{once:true});
   compactMarketPresentation(market);
   for (const el of workspace.querySelectorAll(':scope > .workspace-stage-notice,:scope > .plan-statusbar,:scope > .workspace-toolbar,:scope > .workspace-grid')) el.remove();
   workspace.prepend(shell); workspace.append(facts);
@@ -195,9 +201,9 @@ export function prepareWorkspaceExperience(panel: HTMLElement, item: Row, signal
   workspace.addEventListener('workspace-execution-state',event=>{
     const update=(event as CustomEvent<Row>).detail;
     const active=update.status==='RUNNING'||['PREPARING','READY','ENTERING','OPEN','EXITING'].includes(update.state);
-    if(['CLOSED','CANCELED','BLOCKED'].includes(update.state))shell.querySelector('[data-stage-name]')!.textContent=update.state==='BLOCKED'?'启动受阻':update.state==='CANCELED'?'已取消':'本轮已结束';
+    if(['CLOSED','CANCELED','BLOCKED'].includes(update.state))stageBadge.textContent=update.state==='BLOCKED'?'启动受阻':update.state==='CANCELED'?'已取消':'本轮已结束';
     if(active){
-      shell.querySelector('[data-stage-name]')!.textContent='交易中';
+      stageBadge.textContent='交易中';
       const start=workspace.querySelector<HTMLButtonElement>('#start-plan');if(start){start.disabled=true;start.hidden=true;}
       preparation.querySelector('h2')!.textContent='本次已开始，等待执行结果';
       if(!manualView)showView('trade',false);
@@ -207,7 +213,7 @@ export function prepareWorkspaceExperience(panel: HTMLElement, item: Row, signal
   workspace.addEventListener('workspace-stage',event=>{
     if (event.target !== workspace) return;
     const stage=(event as CustomEvent<Row>).detail.stage;
-    shell.querySelector('[data-stage-name]')!.textContent=stage==='archive'?'已结束':stage==='position'||running?'交易中':unconfirmed?'设置价格':'待交易';
+    stageBadge.textContent=stage==='archive'?'已结束':stage==='position'||running?'交易中':unconfirmed?'设置价格':'待交易';
     if (!manualView) showView(stage==='archive'?'records':stage==='position'||running?'trade':'prepare',false);
   },{signal});
   workspace.addEventListener('workspace-observation',event=>{
@@ -306,4 +312,5 @@ function bindMarketBoard(workspace:HTMLElement,item:Row,signal:AbortSignal,esc:E
   signal.addEventListener('abort',()=>{++epoch;children.forEach(c=>c.abort());choose.close();},{once:true});
   void renderBoard();
 }
+
 

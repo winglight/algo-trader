@@ -132,7 +132,18 @@ export function bindPlanActions(item:Row,signal:AbortSignal,esc:(value:unknown)=
   };
   for(const id of ['workspace-settings','edit-plan'])document.querySelector('#'+id)?.addEventListener('click',openSettings,{signal});
   settings.querySelectorAll('[data-close-settings]').forEach(button=>button.addEventListener('click',()=>settings.close(),{signal}));
-  document.querySelector('#preferences')?.addEventListener('invalid',event=>{if(settings.contains(event.target as Node))openSettings();},{capture:true,signal});
+  const saveStatus=(message:string)=>{const status=settings.querySelector('[data-plan-save-status]');if(status){status.setAttribute('role','status');status.textContent=message;}};
+  // Most controls were relocated outside the form but retain form="preferences".
+  // Capture at their shared dialog ancestor so native validation is never silent.
+  settings.addEventListener('invalid',event=>{
+    const control=event.target as HTMLInputElement;
+    if(control.form?.id!=='preferences')return;
+    openSettings();
+    let node:HTMLElement|null=control;
+    while(node&&node!==settings){node.hidden=false;if(node instanceof HTMLDetailsElement)node.open=true;node=node.parentElement;}
+    const label=control.labels?.[0]?.firstChild?.textContent?.trim()||control.getAttribute('aria-label')||control.name;
+    saveStatus('未保存：请检查「'+label+'」：'+control.validationMessage+'；已保留全部输入。');
+  },{capture:true,signal});
   document.querySelector('#custom-plan')?.addEventListener('click',()=>{
     panel.querySelector('#plan-actions')?.dispatchEvent(new CustomEvent('workspace-edit-plan'));const input=document.querySelector<HTMLInputElement>('#pref-order_policy-entry_signed_limit');input?.focus();
   },{signal});
@@ -154,7 +165,7 @@ export function bindPlanActions(item:Row,signal:AbortSignal,esc:(value:unknown)=
   document.querySelector('#preferences')?.addEventListener('input',dirtyPreferences,{signal});
   document.querySelectorAll('[form="preferences"]').forEach(control=>control.addEventListener('input',dirtyPreferences,{signal}));
   panel.querySelector('[data-save-review]')?.addEventListener('click',()=>{const form=panel.querySelector<HTMLFormElement>('#preferences')!;saveAndReview=true;if(form.reportValidity())form.requestSubmit();else {saveAndReview=false;const status=settings.querySelector('[data-plan-save-status]');if(status)status.textContent='请补齐已标出的项目；已保留本页价格和全部输入。';}},{signal});
-  document.querySelector('#preferences')?.addEventListener('submit',event=>{event.preventDefault();if(busy)return;let values:Row;try{values=preferences(event.target as HTMLFormElement,item);}catch(error){onError(error);return;}void run(async()=>{const message=await saveExecutablePlan(path,signal,values,item);if(!active())return;await refresh();const output=panel.querySelector('#plan-result');if(output)output.textContent=message;});},{signal});
+  document.querySelector('#preferences')?.addEventListener('submit',event=>{event.preventDefault();if(busy)return;let values:Row;try{values=preferences(event.target as HTMLFormElement,item);}catch(error){saveStatus(error instanceof Error?error.message:'无法读取计划，已保留输入');onError(error);return;}void run(async()=>{saveStatus('正在保存设置，请等待结果；尚未确认本轮价格已生效。');const message=await saveExecutablePlan(path,signal,values,item);if(!active())return;await refresh();const output=panel.querySelector('#plan-result');if(output)output.textContent=message;});},{signal});
   const dialog=document.querySelector<HTMLDialogElement>('#proposal-dialog')!;
   dialog.querySelectorAll('[data-close-proposal]').forEach(button=>button.addEventListener('click',()=>{if(!busy)dialog.close();},{signal}));
   dialog.addEventListener('cancel',event=>{if(busy)event.preventDefault();},{signal});
