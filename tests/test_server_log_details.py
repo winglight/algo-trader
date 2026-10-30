@@ -453,3 +453,57 @@ def test_archive_detail_fingerprint_survives_replacement_at_same_line(env):
     env.path.rename(env.path.with_name(env.path.name + ".2026-10-29"))
     env.path.write_text(json.dumps(record("replacement", job_id="wrong-job")) + "\n")
     assert detail(env, log_id).json()["context"]["job_id"] == "original-job"
+
+
+def test_five_modules_week_has_complete_total_and_pagination(env):
+    for name in ('api', 'one', 'two', 'three', 'four'):
+        directory = env.root / name
+        directory.mkdir(exist_ok=True)
+        path = directory / (name + '.log')
+        path.write_text(json.dumps(record(name)) + '\n')
+        for day in range(22, 29):
+            path.with_name(path.name + f'.2026-10-{day}').write_text(json.dumps(record(name)) + '\n')
+    params = {'summary_only': 'true', 'module': 'all', 'page_size': 7}
+    response = env.client.get('/system/logs', params=params, headers=headers())
+    assert response.status_code == 200
+    assert response.json()['pagination']['total'] == 40
+    assert len(response.json()['entries']) == 7
+    ids = set()
+    for page in range(1, 7):
+        result = env.client.get('/system/logs', params={**params, 'page': page}, headers=headers()).json()
+        assert result['pagination']['total'] == 40
+        ids.update(item['log_id'] for item in result['entries'])
+    assert len(ids) == 40
+    assert listed(env, 'api')['pagination']['total'] == 8
+    legacy = env.client.get('/system/logs', params={'module': 'all'}, headers=headers()).json()
+    assert legacy['pagination']['total'] == 5
+
+
+def test_global_256_file_budget_is_explicit_and_single_module_recovers(env):
+    for index in range(33):
+        name = 'api' if index == 0 else f'module_{index}'
+        directory = env.root / name
+        directory.mkdir(exist_ok=True)
+        path = directory / (name + '.log')
+        path.write_text(json.dumps(record(name)) + '\n')
+        for day in range(22, 29):
+            path.with_name(path.name + f'.2026-10-{day}').write_text(json.dumps(record(name)) + '\n')
+    params = {'summary_only': 'true', 'module': 'all', 'start': '2026-10-30T00:00:00Z'}
+    response = env.client.get('/system/logs', params=params, headers=headers())
+    assert response.status_code == 413
+    assert response.json()['detail']['code'] == 'log_query_scan_limit'
+    assert 'Select one module' in response.json()['detail']['message']
+    assert 'date filters do not reduce' in response.json()['detail']['message']
+    assert 'pagination' not in response.json()
+    assert listed(env, 'api')['pagination']['total'] == 8
+
+
+def test_single_module_byte_cap_does_not_return_partial_total(env):
+    archive = env.path.with_name(env.path.name + '.2026-10-28')
+    with archive.open('wb') as handle:
+        handle.truncate(32 * 1024 * 1024)
+    response = env.client.get('/system/logs', params={'summary_only': 'true', 'module': 'api'}, headers=headers())
+    assert response.status_code == 413
+    assert response.json()['detail']['code'] == 'log_query_scan_limit'
+    assert 'single module' in response.json()['detail']['message']
+    assert 'pagination' not in response.json()
