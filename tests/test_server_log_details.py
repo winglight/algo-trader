@@ -263,6 +263,12 @@ def test_summary_file_reads_are_not_n_plus_one(env, monkeypatch):
     from ati_shared_sdk.common.log_files import LogFileTool
     env.path.write_text("\n".join(json.dumps(record(f"row-{i}")) for i in range(200)) + "\n")
     calls = []
+    from ati_shared_sdk.common import retained_logs
+    original_retained = retained_logs.iter_retained_lines
+    def count_retained(path, root, **kwargs):
+        calls.append(path)
+        yield from original_retained(path, root, **kwargs)
+    monkeypatch.setattr(retained_logs, "iter_retained_lines", count_retained)
     original = LogFileTool.iter_lines
     def count_reads(tool):
         calls.append(tool.path)
@@ -295,6 +301,9 @@ def test_local_membership_entitlement_still_applies(env):
 
 @pytest.mark.asyncio
 async def test_sse_summary_no_detail_resolver_and_cursor_preserved(env, monkeypatch):
+    import sys
+    monkeypatch.setitem(sys.modules, "src.server.routes.system", system)
+    env.path.with_name(env.path.name + ".2026-10-28").write_text(json.dumps(record("do not replay archive")) + "\n")
     from datetime import datetime, timedelta, timezone
     from ati_shared_sdk.common.http_security import AuthenticatedUser
     request = Request({"type": "http", "app": env.app, "headers": []})
@@ -372,3 +381,75 @@ def test_options_runtime_logger_is_discovered_with_real_source_and_permissions(e
             if handler not in root.handlers:
                 root.addHandler(handler)
         root.setLevel(level)
+
+
+def test_native_rotation_list_to_signed_detail_and_pagination(env):
+    from logging.handlers import TimedRotatingFileHandler
+    import logging
+    handler = TimedRotatingFileHandler(env.path, when='midnight', backupCount=7, encoding='utf-8')
+    handler.setFormatter(logging.Formatter('%(message)s'))
+    stack = 'Traceback (most recent call last):\nRuntimeError: archived fixture'
+    env.path.write_text(json.dumps(record('archived failure', exc_info=stack, job_id='synthetic-job', password='do-not-expose')) + '\n')
+    handler.doRollover()
+    handler.close()
+    env.path.write_text(json.dumps(record('active', timestamp='2026-10-16T05:00:00Z')) + '\n')
+    first = env.client.get('/system/logs', params={'summary_only':'true', 'module':'all', 'page_size':1}, headers=headers()).json()
+    assert first['pagination']['total'] == 2
+    assert first['entries'][0]['message'] == 'active'
+    assert first['latest_sequence'] == 0
+    old = env.client.get('/system/logs', params={'summary_only':'true', 'module':'all', 'page':2, 'page_size':1}, headers=headers()).json()
+    assert old['latest_sequence'] is None  # never poison the active-file tail cursor
+    item = old['entries'][0]
+    assert item['module'] == 'api'
+    assert item['message'] == 'archived failure'
+    assert 'do-not-expose' not in json.dumps(old)
+    payload = detail(env, item['log_id']).json()
+    assert payload['stacktrace'] == stack
+    assert payload['context']['job_id'] == 'synthetic-job'
+    assert payload['context']['password'] == '[REDACTED]'
+    assert detail(env, item['log_id'], headers('other-admin')).status_code == 404
+    assert detail(env, item['log_id'], headers(roles=('reader',))).status_code == 403
+    filtered = env.client.get('/system/logs', params={'summary_only':'true', 'module':'api', 'start':'2026-10-15T04:00:00Z', 'end':'2026-10-15T06:00:00Z', 'level':'ERROR', 'search':'archived'}, headers=headers()).json()
+    assert filtered['pagination']['total'] == 1
+    # Legacy callers and the default SDK reader still see only the active file.
+    assert env.client.get('/system/logs', headers=headers()).json()['pagination']['total'] == 1
+
+
+def test_archive_module_mapping_is_not_neighbor(env):
+    other = env.root / 'zzz'; other.mkdir()
+    (other / 'zzz.log').write_text('new\n')
+    (other / 'zzz.log.2026-10-14').write_text(json.dumps(record('old neighbor', job_id='neighbor')) + '\n')
+    item = next(x for x in listed(env, 'all')['entries'] if x['message'] == 'old neighbor')
+    assert item['module'] == 'zzz'
+    assert detail(env, item['log_id']).json()['context']['job_id'] == 'neighbor'
+
+
+def test_list_rejects_symlink_and_only_recognizes_native_rotations(env, tmp_path):
+    outside = tmp_path / 'outside'; outside.write_text(json.dumps(record('outside'))+'\n')
+    archive = env.path.with_name(env.path.name + '.2026-10-14')
+    archive.symlink_to(outside)
+    response = env.client.get('/system/logs?summary_only=true', headers=headers())
+    assert response.status_code == 404
+    assert 'outside' not in response.text
+    archive.unlink()
+    env.path.with_name(env.path.name + '.gz').write_text(json.dumps(record('not archive'))+'\n')
+    assert listed(env)['pagination']['total'] == 1
+
+
+def test_retained_query_budget_shared_across_modules(env, monkeypatch):
+    from ati_shared_sdk.common.retained_logs import RetainedLogBudget
+    other = env.root / "other"
+    other.mkdir()
+    (other / "other.log").write_text(json.dumps(record("other")) + "\n")
+    monkeypatch.setattr(system, "RetainedLogBudget", lambda: RetainedLogBudget(files=1))
+    response = env.client.get("/system/logs", params={"summary_only": "true", "module": "all"}, headers=headers())
+    assert response.status_code == 413
+    assert response.json()["detail"]["code"] == "log_query_scan_limit"
+
+
+def test_archive_detail_fingerprint_survives_replacement_at_same_line(env):
+    env.path.write_text(json.dumps(record("original", job_id="original-job")) + "\n")
+    log_id = listed(env)["entries"][0]["log_id"]
+    env.path.rename(env.path.with_name(env.path.name + ".2026-10-29"))
+    env.path.write_text(json.dumps(record("replacement", job_id="wrong-job")) + "\n")
+    assert detail(env, log_id).json()["context"]["job_id"] == "original-job"
