@@ -13,7 +13,7 @@ const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modu
  const mod={exports:{}};new Function('module','exports',result.outputFiles[0].text)(mod,mod.exports);
  const render=async(status,execution_summary)=>{await mod.exports.bindWorkspaceNavigation(new AbortController().signal,x=>String(x??'').replaceAll('<','&lt;'),{items:[{basket_id:'basket',status,execution_summary,leg_summary:[{expiry:'2026-10-30'}]}],next_cursor:null});return document.querySelector('[data-workspace-navigation]');};
  let host=await render('READY',{state:'BLOCKED',reasons:['FEE_ESTIMATE_UNAVAILABLE']});
- assert.match(host.textContent,/启动受阻/);assert.doesNotMatch(host.textContent,/已确认/);assert.match(host.querySelector('a').title,/原生费用估算暂不可用；未提交订单/);
+ assert.match(host.textContent,/启动受阻/);assert.doesNotMatch(host.textContent,/已确认/);assert.match(host.querySelector('a').title,/原生费用估算暂不可用；本次开仓未提交/);
  host=await render('RUNNING',{state:'PREPARING',reasons:['FEE_ESTIMATE_UNAVAILABLE']});assert.match(host.textContent,/等待费用估算/);
  host=await render('RUNNING',{state:'OPEN_REQUESTED',reasons:[]});assert.match(host.textContent,/运行中/);
  host=await render('READY',null);assert.match(host.textContent,/已确认/);
