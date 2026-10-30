@@ -502,3 +502,38 @@ def test_success_invalid_and_mismatched_scope_are_not_transport_failures(setup, 
     with TestClient(app) as client:
         assert client.get("/orders", params=params).status_code == expected
     assert not _diagnostic_records(caplog)
+
+
+@pytest.mark.parametrize("cancel_at", ["summary_read", "client_close"])
+def test_external_cancellation_is_never_replaced_or_swallowed(setup, caplog, cancel_at):
+    from starlette.requests import Request
+    app, repository, state = setup
+
+    async def scenario():
+        reached = asyncio.Event()
+        class Broker:
+            async def get_account_summary(self, account):
+                if cancel_at == "summary_read":
+                    reached.set()
+                    await asyncio.Event().wait()
+                raise RuntimeError(_SECRET)
+            async def close(self):
+                state.closed += 1
+                if cancel_at == "client_close":
+                    reached.set()
+                    await asyncio.Event().wait()
+                raise RuntimeError(_SECRET)
+        app.state.ib_client_factory = Broker
+        request = Request({"type": "http", "app": app, "state": {}})
+        task = asyncio.create_task(routes._account_history_scope(request, **PARAMS))
+        await asyncio.wait_for(reached.wait(), timeout=1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+    assert not repository.queries and state.closed == 1
+    records = _diagnostic_records(caplog)
+    assert [(r.failure_stage, r.failure_reason) for r in records] == (
+        [("client_close", "PROVIDER_ERROR")] if cancel_at == "summary_read" else []
+    )
