@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 from datetime import datetime, timezone
 from ati_shared_sdk.common.change_workers import run_change_worker
 
@@ -25,9 +26,39 @@ class CashOrderReconciler:
         self.admission, self.runner = service._exposure_admission, service._guarded_runner_client
         self.repository = CashControlRepository(self.admission.repository)
         self.last_errors = {}
+        self.context_wait = None
+        self._context_wait_logged_at = None
 
     async def tick(self, keys=None):
-        target = await self.runner.current_option_context()
+        try:
+            target = await self.runner.current_option_context()
+        except OptionDomainError as exc:
+            # This read does not authorize work. Retain the durable commands and
+            # retry only on committed source notifications; never bypass guards.
+            # Authentication, malformed responses and unknown failures still fail
+            # loudly through run_change_worker. Do not log remote error payloads.
+            if exc.code != "BROKER_CONNECTION_UNAVAILABLE" or exc.status != 422:
+                raise
+            now = time.monotonic()
+            if self.context_wait is None:
+                self.context_wait = {
+                    "state": "WAITING_CONTEXT", "reason": exc.code,
+                    "since": datetime.now(timezone.utc).isoformat(),
+                }
+            if self._context_wait_logged_at is None or now - self._context_wait_logged_at >= 60:
+                LOGGER.warning("Cash reconciliation WAITING_CONTEXT: BROKER_CONNECTION_UNAVAILABLE; "
+                    "durable work retained until a committed source notification",
+                    extra={"reconciliation_state": "WAITING_CONTEXT",
+                           "reason_code": "BROKER_CONNECTION_UNAVAILABLE",
+                           "waiting_since": self.context_wait["since"]})
+                self._context_wait_logged_at = now
+            return []
+        if self.context_wait is not None:
+            LOGGER.info("Cash reconciliation context restored; retrying retained work",
+                extra={"reconciliation_state": "CONTEXT_RESTORED",
+                       "previous_reason_code": self.context_wait["reason"]})
+            self.context_wait = None
+            self._context_wait_logged_at = None
         key = account_key(target)
         if keys is not None and key not in keys:
             return []
