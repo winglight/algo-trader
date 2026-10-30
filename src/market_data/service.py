@@ -3976,6 +3976,12 @@ class MarketDataService:
                 reason="subscription_missing",
             )
 
+        # A chart/cache read must not turn a cold subscription into a blocking
+        # broker historical request. The owning stream fills this cache; callers
+        # that intentionally want a broker snapshot opt in with force_refresh.
+        if not force_refresh:
+            return None
+
         return await self._fetch_bar_snapshot(
             config=config,
             is_active=is_active,
@@ -11049,4 +11055,5 @@ def _safe_current_task() -> asyncio.Task[Any] | None:
         return asyncio.current_task()
     except RuntimeError:
         return None
+
 
