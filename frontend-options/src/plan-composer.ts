@@ -150,7 +150,7 @@ export function preparePlanComposer(settings:HTMLDialogElement,workspace:HTMLEle
     area('[data-composer-leg-summary]').innerHTML=`<h4>逐腿价格参考</h4><table><thead><tr><th>期权腿</th><th>开仓</th><th>SL</th><th>TP</th></tr></thead><tbody>${cards.map((card,i)=>`<tr><td>${Number(card.dataset.ratio)>0?'买':'卖'} L${i+1}<small>${esc(optionLabel(legs[i]?.contract||{}))}</small></td>${['entry','stop','take_profit'].map(k=>`<td>${mode==='income'&&k!=='entry'?'待重算':money(card.querySelector<HTMLInputElement>(`[name="leg-${k}"]`)!.value)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
     area('[data-composer-conditions]').innerHTML=`<dl><div><dt>交易数量</dt><dd>${esc(current('groups'))} 组</dd></div><div><dt>最大损失预算</dt><dd>${money(current('risk_policy.max_loss_cash'))} USD</dd></div><div><dt>开仓窗口 · 纽约</dt><dd>${esc(current('schedule.entry_start'))}–${esc(current('schedule.entry_end'))}</dd></div><div><dt>退出截止 · 纽约</dt><dd>${mode==='income'?'保存后计算':esc(current('exit_policy.due_at').replace('T',' ')||'待设置')}</dd></div></dl>`;
     const missing=Array.from(settings.querySelectorAll<HTMLInputElement|HTMLSelectElement>('[form=preferences][required]')).filter(c=>!c.disabled&&!c.value);
-    area('[data-composer-missing]').textContent=missing.length?`还有 ${missing.length} 项待补齐：${Array.from(new Set(missing.map(c=>c.closest('label')?.firstChild?.textContent?.trim()||c.name))).slice(0,4).join('、')}${missing.length>4?'…':''}`:'';
+    area('[data-composer-missing]').textContent=missing.length?`还有 ${missing.length} 项待补齐：${Array.from(new Set(missing.map(c=>c.labels?.[0]?.textContent?.trim()||c.getAttribute('aria-label')||({leg_entry:'计划入场', 'leg-entry':'计划入场','leg-stop':'初始止损参考','leg-take_profit':'止盈参考','order_policy.entry_signed_limit':'参考组合净价','exit_policy.initial_stop_value':'组合止损','exit_policy.take_profit_value':'组合止盈'} as Record<string,string>)[c.name]||'待填写参数'))).slice(0,4).join('、')}${missing.length>4?'…':''}`:'';
     const review=footer.querySelector<HTMLElement>('[data-save-review]');if(review)review.hidden=true;
     sourceTags.querySelectorAll<HTMLElement>('button').forEach(button=>button.setAttribute('aria-pressed',String(sources.length>0&&sources.every(source=>source.value===button.dataset.source))));
     cards.forEach(priceMap);
@@ -196,3 +196,4 @@ export function preparePlanComposer(settings:HTMLDialogElement,workspace:HTMLEle
   // Route mounting only paints. The editor initializes prices once on open.
   queueMicrotask(()=>{if(!signal.aborted)paint();});
 }
+
