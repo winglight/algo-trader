@@ -1,3 +1,4 @@
+import {withCurrentPlanVersion} from './plan-version';
 import {savedPlanInputs} from './workspace-model';
 import {paintConstraintSummary,signedReference} from './workspace-constraints';
 import {optionLabel} from './contract-labels';
@@ -232,7 +233,8 @@ export function bindWorkspaceEditor(panel:HTMLElement,item:Row,signal:AbortSigna
  };
  const calculateWorkspace=async(body:Row,current:AbortSignal)=>{
   feedback('正在读取本地报价并计算建议…');
-  const result=await request<Row>('/baskets/'+encodeURIComponent(item.basket_id)+'/workspace/estimate',current,body,true).catch(error=>{
+  const basketPath='/baskets/'+encodeURIComponent(item.basket_id);
+  const result=await withCurrentPlanVersion<Row>(basketPath,item,current,version=>request<Row>(basketPath+'/workspace/estimate',current,{...body,expected_version:version},true)).catch(error=>{
    const messages:Record<string,string>={
     OPTION_CATALOG_BUSY:'本地券商正在读取账户或行情，请稍后重新计算。',
     MODEL_SOURCE_UNCONFIGURED:'模型参考来源未配置：需要真实的利率、分红和交易日历输入。',
@@ -245,12 +247,15 @@ export function bindWorkspaceEditor(panel:HTMLElement,item:Row,signal:AbortSigna
     QUOTE_LEG_SKEW:'各期权腿的报价时间不同步，请等待同步行情后重试；已填写的价格已保留。',
     QUOTE_FUTURE:'期权报价时间晚于服务端时间，请检查行情源与本地时钟后重试。',
     MODEL_IV_MISSING:'盘前模型估值需要最近的原生期权 IV。当前快照缺少 IV，请更新期权快照或使用已核实的人工价格。',
-    VERSION_CONFLICT:'组合已被更新，请重新打开计划后再更新行情。',
-    RESOURCE_VERSION_CONFLICT:'组合已被更新，请重新打开计划后再更新行情。',
+    PRICE_REFERENCE_UNAVAILABLE:'当前买卖价及每腿缓冲后的组合净价没有可用的止损或止盈空间。这是价格参考条件问题，不是风险预算不足或服务中断；请更新报价、核对价格缓冲或调整入场参考。原输入已保留，未生成虚构退出价格。',
+    PLAN_EDIT_CONFLICT:'其他操作已修改计划或合约，本页输入已保留；请核对最新计划后重新编辑，未覆盖其他修改。',
+    VERSION_CONFLICT:'组合状态再次变化，本页输入已保留，请重试更新行情。',
+    RESOURCE_VERSION_CONFLICT:'组合状态再次变化，本页输入已保留，请重试更新行情。',
    };
    if(!current.aborted)feedback(error instanceof ApiError
     ?(messages[error.code] || error.message || '估值未完成，请稍后重试。')+'（'+error.code+'）'
     :'估值未完成，请检查数据连接后重试。');
+   if(error instanceof ApiError&&messages[error.code])throw new ApiError(error.code,messages[error.code],error.status);
    throw error;
   });
   current.throwIfAborted();signal.throwIfAborted();initialPricesNeeded=false;estimate=result;status.dataset.estimateId=result.estimate_id;status.dataset.estimateHash=result.estimate_hash;
@@ -322,3 +327,4 @@ export function bindWorkspaceEditor(panel:HTMLElement,item:Row,signal:AbortSigna
  syncNet(true);updateClock();draw();queueMicrotask(()=>{if(!signal.aborted)syncDialog();});
  return estimateCurrentWorkspace;
 }
+

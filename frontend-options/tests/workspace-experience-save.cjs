@@ -4,7 +4,7 @@ const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modu
 const output=path.join(os.tmpdir(),'ati-experience-save-'+process.pid+'.cjs');
 (async()=>{
  const dom=new JSDOM('<div id="detail"></div>',{url:'http://localhost/options/baskets/basket',pretendToBeVisual:true});
- for(const name of ['window','document','localStorage','sessionStorage','HTMLElement','HTMLSelectElement','HTMLInputElement','HTMLDetailsElement','HTMLDialogElement','AbortController','CustomEvent','Event','FormData'])global[name]=dom.window[name];
+ for(const name of ['window','document','localStorage','sessionStorage','HTMLElement','HTMLSelectElement','HTMLInputElement','HTMLDetailsElement','HTMLDialogElement','MutationObserver','AbortController','CustomEvent','Event','FormData'])global[name]=dom.window[name];
  dom.window.HTMLDialogElement.prototype.showModal=function(){this.open=true};dom.window.HTMLDialogElement.prototype.close=function(){this.open=false};
  const api=`export const calls=[];export const sessionSubject=()=> 'test-owner';export class ApiError extends Error{};export class StreamTransportError extends Error{};export const watchStream=async()=>{};export const downloadCsv=()=>{};export const downloadDiagnostics=()=>{};export async function request(path,signal,body){calls.push({path,body});if(path.startsWith('/baskets?'))return {items:[]};return {resource_version:2};}`;
  await esbuild.build({stdin:{contents:`export {planActions,bindPlanActions} from './plan-actions';export {prepareWorkspaceExperience} from './workspace-experience';export {calls} from './api';`,resolveDir:path.resolve(__dirname,'../src'),loader:'ts'},bundle:true,platform:'node',format:'cjs',loader:{'.css':'empty'},outfile:output,plugins:[{name:'api-stub',setup(b){b.onResolve({filter:/^\.\/api$/},()=>({path:'api',namespace:'stub'}));b.onLoad({filter:/.*/,namespace:'stub'},()=>({contents:api}));}}]});
@@ -39,3 +39,4 @@ const output=path.join(os.tmpdir(),'ati-experience-save-'+process.pid+'.cjs');
  }
  assert.equal(calls.some(c=>/\/(start|grants|confirm|orders)/.test(c.path)),false);dom.window.close();fs.rmSync(output,{force:true});console.log('PASS real preferences payload parity after dialog migration: draft, confirmed, active next-plan; multi-day dates, risk limits, T04, manual leg prices, trailing exits and quantity preserved.');
 })().catch(e=>{console.error(e);process.exitCode=1;global.window?.close();});
+
