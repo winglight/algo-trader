@@ -43,7 +43,14 @@ export function bindMarket(workspace:HTMLElement,item:Row,signal:AbortSignal,esc
   const chartRefs=(kind:'leg'|'net',legId?:string)=>{const active=activeRound(),compare=!!showPlans?.checked;
     const toggle=own<HTMLElement>('[data-plan-reference-toggle]');if(toggle)toggle.hidden=!active;
     ownAll<HTMLElement>('.legend-reference').forEach(label=>label.hidden=active&&!compare);
-    return composeChartReferences(chartReferences(workspace,spec,item,legId),actualChartReferences(workspaceSnapshot,kind,protectionObserved,legId),prices.references(legId),active,compare);
+    const references=composeChartReferences(chartReferences(workspace,spec,item,legId),actualChartReferences(workspaceSnapshot,kind,protectionObserved,legId),prices.references(legId),active,compare);
+    // A one-leg net price has an exact contract equivalent; never allocate a
+    // multi-leg net limit arbitrarily or attach net-edit handles to leg values.
+    if(kind==='leg' && spec.legs.length===1 && Number.isFinite(spec.legs[0].ratio) && spec.legs[0].ratio!==0){
+      const netRefs=composeChartReferences(chartReferences(workspace,spec,item),actualChartReferences(workspaceSnapshot,'net',protectionObserved),prices.references(),active,compare);
+      for(const ref of netRefs){if(finite(ref.value) && !references.some(r=>finite(r.value)&&r.kind===ref.kind&&r.scope===ref.scope))references.push({...ref,value:Number(ref.value)/spec.legs[0].ratio,legId,input:undefined,label:ref.label+'（单腿折算）'});}
+    }
+    return references;
   };
   const underlyingHost=pane.querySelector('#market-underlying')!;
   const summary=own<HTMLElement>('[data-underlying-summary]')!,summaryTime=own<HTMLElement>('[data-underlying-summary-time]')!;

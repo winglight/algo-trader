@@ -23,4 +23,3 @@ const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modu
  state.events.event({event_type:'performance.updated',payload:{round_id:'round'}},42);await settle();assert.equal(positions,4,'Late fee/performance projection remains live');
  dom.window.close();fs.rmSync(file);console.log('PASS actual main event dispatch suppresses 30 observation-only refreshes while keeping lifecycle, positions and late fees live.');
 })().catch(e=>{console.error(e);process.exitCode=1;global.window?.close();});
-
