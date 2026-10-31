@@ -68,7 +68,8 @@ def decorate_basket(item, retained, records, as_of):
         pending+=1
         if record['state']=='CLOSED':
             frozen=checked(record['round_payload'],record['round_hash']) if record.get('round_payload') is not None else {}
-            frozen_environment=frozen.get('entry_request',{}).get('context',{}).get('environment')
+            frozen_context=(frozen.get('entry_request') or {}).get('context') or {}
+            frozen_environment=frozen_context.get('environment')
             if frozen_environment is None or frozen_environment==environment:
                 pending_closed+=1
     for record in records:
