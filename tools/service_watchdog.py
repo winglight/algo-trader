@@ -23,7 +23,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 from urllib import error as urllib_error
 from urllib import parse as urllib_parse
 from urllib import request as urllib_request
@@ -214,6 +214,7 @@ def _maintenance_blocks_service(service_name: str) -> bool:
 
 
 _LOG_LOCK = threading.RLock()
+_DIAGNOSTIC_FILE_SINK: Callable[[Path, str], None] | None = None
 _LOG_RECENT: dict[str, float] = {}
 _LOG_MAX_BYTES = 5 * 1024 * 1024
 _LOG_BACKUPS = 3
@@ -224,6 +225,20 @@ _LOG_OUTPUT_SCAN_BYTES = 65536
 _LOG_MAX_FRAMES = 64
 _LOG_MAX_CHAINS = 8
 _LOG_MAX_WORKERS = 32
+
+
+def configure_diagnostic_file_sink(sink: Callable[[Path, str], None] | None) -> None:
+    """Configure an embedding application's file sink before starting main.
+
+    Receives the existing path and already serialized/redacted JSON (no newline).
+    stdout stays independent. None preserves the standalone legacy file sink.
+    The embedding application owns sink resources and must close them on exit.
+    """
+    if sink is not None and not callable(sink):
+        raise TypeError("diagnostic file sink must be callable")
+    global _DIAGNOSTIC_FILE_SINK
+    with _LOG_LOCK:
+        _DIAGNOSTIC_FILE_SINK = sink
 
 
 def _diagnostic_log_path() -> Path:
@@ -256,6 +271,9 @@ def _emit_log(record: Mapping[str, Any]) -> None:
         pass
     try:
         path = _diagnostic_log_path()
+        if _DIAGNOSTIC_FILE_SINK is not None:
+            _DIAGNOSTIC_FILE_SINK(path, line)
+            return
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists() and path.stat().st_size + len(line.encode("utf-8")) + 1 > _LOG_MAX_BYTES:
             for index in range(_LOG_BACKUPS, 0, -1):
@@ -4431,4 +4449,5 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
 
