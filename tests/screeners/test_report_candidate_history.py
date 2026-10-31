@@ -53,8 +53,8 @@ async def test_discovery_exposes_changed_revision_but_execution_never_mixes_it()
         await store.report_candidate_history('s', definition_hash='frozen', session_date=date(2026, 10, 22))
     archive = await store.report_candidate_history('s', definition_hash='changed', session_date=date(2026, 10, 22))
     assert archive['definitionScope'] == 'frozen'
-    assert archive['events'][0]['sourceDefinitionHash'] == 'changed'
-    assert archive['events'][0]['sourceRevisionId'] == 2
+    assert archive['definitionHash'] == 'changed'
+    assert 'sourceRevisionId' not in archive['events'][0]  # Keep existing economic content hashes.
     for event in archive['events']:
         assert event['contentHash'] == payload_hash({k:v for k,v in event.items() if k != 'contentHash'})
 

@@ -48,8 +48,7 @@ class ReportScanArchiveRepositoryMixin:
         # These are append-only records, not runtime_candidates' latest projection.
         # Keep every status revision so no later enrichment leaks into earlier checks.
         rows = await self.fetch_all("""
-            SELECT result.id,result.symbol_key,result.status,result.input_json,result.output_json,result.created_at,
-                   revision.id AS source_revision_id,revision.definition_hash AS source_definition_hash
+            SELECT result.id,result.symbol_key,result.status,result.input_json,result.output_json,result.created_at
             FROM screeners_stage_symbol_results result
             JOIN screeners_run_stages stage ON stage.id=result.stage_id AND stage.stage_key='RESULTS'
             JOIN screeners_runs run ON run.run_id=stage.run_id
@@ -87,9 +86,7 @@ class ReportScanArchiveRepositoryMixin:
                 "availableAt": max(stamp.astimezone(timezone.utc), parse_timestamp(inp["cycleAt"])).isoformat(), "instrumentId": row["symbol_key"],
                 "symbol": out.get("symbol") or row["symbol_key"], "rank": int(inp["rank"]),
                 "summaryVisible": inp.get("summaryVisible", True), "status": row["status"],
-                "fields": out.get("fields") or {}, "contract": out.get("contract") or {},
-                "sourceRevisionId": row["source_revision_id"],
-                "sourceDefinitionHash": row["source_definition_hash"]}
+                "fields": out.get("fields") or {}, "contract": out.get("contract") or {}}
             event["contentHash"] = payload_hash(event)
             events.append(event)
         specs = []

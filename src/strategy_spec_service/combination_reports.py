@@ -200,6 +200,10 @@ class CombinationReports:
             days = [dict(day) for day in (await session.execute("""
                 SELECT d.*,r.gross_pnl,r.fees,r.price_view,h.desired_job_id AS job_id,
                     JSON_EXTRACT(result_job.input_json,'$.scanCoverage') AS scan_coverage_json,
+                    JSON_EXTRACT(result_job.input_json,'$.scanPlanHash') AS scan_plan_hash,
+                    JSON_EXTRACT(result_job.input_json,'$.snapshotHash') AS result_snapshot_hash,
+                    JSON_EXTRACT(result_job.input_json,'$.sessionDate') AS result_session_date,
+                    JSON_EXTRACT(result_job.input_json,'$.selectionPolicy') AS selection_policy,
                     JSON_LENGTH(JSON_EXTRACT(result_job.input_json,'$.selection')) AS selection_count
                 FROM report_combination_days d
                 LEFT JOIN report_combination_job_heads h ON h.combo_id=d.combo_id AND h.session_date=d.session_date
@@ -208,10 +212,21 @@ class CombinationReports:
                 LEFT JOIN report_combination_jobs result_job ON result_job.job_id=r.job_id
                 WHERE d.combo_id=? ORDER BY d.session_date
             """, (identity,))).mappings().all()]
+        snapshot = json.loads(row["snapshot_json"])
         for day in days:
+            def scalar(key):
+                value = day.pop(key, None)
+                # MySQL JSON_EXTRACT returns quoted strings; SQLite fixtures
+                # return scalars. Neither representation changes the identity.
+                return json.loads(value) if isinstance(value, str) and value.startswith('"') else value
+            manifest = dict(scanPlanHash=scalar("scan_plan_hash"), snapshotHash=scalar("result_snapshot_hash"),
+                            sessionDate=scalar("result_session_date"), selectionPolicy=scalar("selection_policy"))
             coverage = day.get("scan_coverage_json")
             day["scan_coverage"] = normalize_candidate_coverage(
-                json.loads(coverage) if isinstance(coverage, str) else coverage)
+                json.loads(coverage) if isinstance(coverage, str) else coverage,
+                manifest=manifest, snapshot_hash=row["snapshot_hash"],
+                screener_id=row["screener_id"], definition_hash=snapshot.get("definitionHash"),
+                session_date=day["session_date"])
         valid = [
             d
             for d in days

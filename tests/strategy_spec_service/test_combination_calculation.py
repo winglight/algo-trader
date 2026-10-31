@@ -165,3 +165,4 @@ async def test_changed_definition_is_a_visible_exclusion_not_a_replay_manifest()
     args = value.jobs.enqueue_calculation.call_args.kwargs
     assert [m['sessionDate'] for m in args['manifests']] == [END.isoformat()]
     assert args['skipped'] == [{'sessionDate': START.isoformat(), 'reason':'REPORT_SCREENER_REVISION_CHANGED'}]
+
