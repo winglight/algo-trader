@@ -563,6 +563,7 @@ class CombinationRefreshService:
                 metadata = [value for value in archive.get("instrumentSpecs", [])
                             if value["instrumentId"] == item.instrument_id
                             and datetime.fromisoformat(value["availableAt"]) <= item.selected_at]
+                metadata.sort(key=lambda value: datetime.fromisoformat(value["availableAt"]))
                 spec = event["fields"].get("reportInstrumentSpec") or (metadata[-1]["spec"] if metadata else None)
                 selected_row = {"fields": {"reportInstrumentSpec": spec}}
             else:

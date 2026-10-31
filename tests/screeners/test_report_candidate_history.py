@@ -140,3 +140,15 @@ def test_report_identity_preserves_economic_fields(field,value):
     from src.screeners.report_archive_repository import report_definition_identity
     before = dict(id='s', filters=[1], runtime={'timezone':'America/New_York'}, discoverySources=[{'instrument':'STK'}], actions={'strategyVersionId':1})
     assert report_definition_identity(before) != report_definition_identity(dict(before, **{field:value}))
+
+@pytest.mark.asyncio
+async def test_primary_instrument_terms_survive_later_optional_enrichment_failure():
+    store = Store()
+    out = json.loads(store.db.execute('SELECT output_json FROM screeners_stage_symbol_results WHERE id=1').fetchone()[0])
+    spec = {'instrumentId':'conid:1','conId':1,'symbol':'A','secType':'STK','currency':'USD',
+            'tickSize':0.01,'pointValue':1,'source':'broker-contract-details','observedAt':'2026-10-23T13:30:00+00:00'}
+    out['fields']['reportInstrumentSpec'] = spec
+    store.db.execute('UPDATE screeners_stage_symbol_results SET output_json=? WHERE id=1', (json.dumps(out),))
+    archive = await store.report_candidate_history('s',definition_hash='frozen',session_date=date(2026,10,23))
+    assert not archive['events'][1]['fields'].get('reportInstrumentSpec')
+    assert archive['instrumentSpecs'] == [{'instrumentId':'conid:1','availableAt':'2026-10-23T13:30:00+00:00','spec':spec}]

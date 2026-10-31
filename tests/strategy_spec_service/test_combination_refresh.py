@@ -285,3 +285,27 @@ async def test_stop_signals_cooperative_runner_and_prevents_late_publication():
     assert svc._worker_loop.await_count == 2
     await asyncio.wait_for(svc.stop(), timeout=1)
     assert not svc._tasks
+
+
+@pytest.mark.asyncio
+async def test_candidate_instrument_evidence_uses_latest_causal_record_not_list_order():
+    from ati_shared_sdk.common.screener_report_replay import CANDIDATE_ARCHIVE_VERSION
+    svc, row, archive = await service()
+    events = []
+    for i in range(3):
+        stamp = (OPEN+timedelta(minutes=i*5)).isoformat()
+        event = dict(eventId=i,cycleId=str(i),cycleAt=stamp,availableAt=stamp,instrumentId='conid:1',symbol='A',rank=1,summaryVisible=True,status='WATCHING',fields={},contract={'conId':1})
+        event['contentHash'] = payload_hash(event)
+        events.append(event)
+    good = {'source':'broker-contract-details','tickSize':0.01}
+    archive = dict(archive,archiveVersion=CANDIDATE_ARCHIVE_VERSION,events=events,instrumentSpecs=[
+        {'instrumentId':'conid:1','availableAt':(OPEN+timedelta(minutes=10)).isoformat(),'spec':good},
+        {'instrumentId':'conid:1','availableAt':OPEN.isoformat(),'spec':{'tickSize':0.05}},
+        {'instrumentId':'conid:1','availableAt':CLOSE.isoformat(),'spec':{'tickSize':0.10}},
+        {'instrumentId':'conid:2','availableAt':OPEN.isoformat(),'spec':{'tickSize':999}},
+    ])
+    svc._read_archive = AsyncMock(return_value=archive)
+    prepare = svc.engine.prepare_instance = AsyncMock(side_effect=svc.engine.prepare_instance)
+    result = await svc.prepare_day(row,SESSION)
+    assert len(result.instances)==1
+    assert prepare.await_args.kwargs['instrument_spec'] == good

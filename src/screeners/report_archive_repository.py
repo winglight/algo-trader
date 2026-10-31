@@ -121,7 +121,12 @@ class ReportScanArchiveRepositoryMixin:
                 event["sourceDefinitionHash"] = row["source_definition_hash"]
             event["contentHash"] = payload_hash(event)
             events.append(event)
-        specs = []
+        # Instrument terms already captured in primary candidate events are
+        # independent evidence too. A later enrichment timeout must not erase
+        # earlier real terms or make the optional whole-scan archive mandatory.
+        specs = [{"instrumentId": event["instrumentId"], "availableAt": event["availableAt"],
+                  "spec": event["fields"]["reportInstrumentSpec"]}
+                 for event in events if event["fields"].get("reportInstrumentSpec")]
         # Whole-scan archives supply instrument metadata only. Their completeness
         # must not veto the independently persisted primary candidate history.
         archived = await self.fetch_all(f"""
