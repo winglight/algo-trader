@@ -290,22 +290,19 @@ def order_request():
     }
 
 
-def test_execution_context_rejects_account_or_profile_switch_before_adapter_call(monkeypatch):
+def test_v2_business_request_cannot_select_a_native_route_or_require_account_headers(monkeypatch):
     adapter, client = app_client(monkeypatch)
+    payload = order_request()
+    payload.pop('executionTargetId')
+    payload['assetClass'] = 'CRYPTO_SPOT'
     with client:
-        service = SimpleNamespace(repository=SimpleNamespace(get_profile=AsyncMock(
-            return_value=SimpleNamespace(current_broker_account_id='account-A'))))
-        client.app.state.broker_account_profile_service = service
-        headers = {'X-Expected-Profile-Id': 'ccxt_crypto', 'X-Expected-Account-Id': 'account-B'}
-        assert client.post('/broker/v2/orders', json=order_request(), headers=headers).status_code == 409
-        assert adapter.order_payload is None
-        headers['X-Expected-Account-Id'] = 'account-A'
-        headers['X-Expected-Profile-Id'] = 'previous-profile'
-        assert client.post('/broker/v2/orders', json=order_request(), headers=headers).status_code == 409
-        assert adapter.order_payload is None
-        headers['X-Expected-Profile-Id'] = 'ccxt_crypto'
-        assert client.post('/broker/v2/orders', json=order_request(), headers=headers).status_code == 200
-        assert {key: value for key, value in adapter.order_payload.items() if value is not None} == order_request()
+        response = client.post('/broker/v2/orders', json=payload,
+            headers={'X-Expected-Profile-Id':'retired-profile','X-Expected-Account-Id':'retired-account'})
+        assert response.status_code == 200, response.text
+        assert adapter.order_payload['executionTargetId'] == 'okx-spot-demo-paper-1'
+        payload['executionTargetId'] = 'caller-cannot-route-to-another-account'
+        assert client.post('/broker/v2/orders',json=payload).status_code == 200
+        assert adapter.order_payload['executionTargetId'] == 'okx-spot-demo-paper-1'
 
 
 def test_stock_route_rejects_changed_profile_before_calling_adapter(monkeypatch):
@@ -392,3 +389,18 @@ def test_v2_order_contract_rejects_non_decimal_number(monkeypatch) -> None:
         response = client.post("/broker/v2/orders", json=payload)
     assert response.status_code == 422
     assert response.json()["detail"]["code"] == "broker_v2_contract_invalid"
+
+
+def test_business_execution_purpose_is_consumed_before_native_adapter_parameters(monkeypatch):
+    from algo_trader_broker_sdk import OrderResult
+    adapter,client=app_client(monkeypatch)
+    adapter.capabilities=lambda:BrokerCapabilities(adapter_name=adapter.adapter_id,environment='PAPER',
+        asset_classes={'STK'},order_types={'MKT'},time_in_force={'DAY'})
+    adapter.place_stock_order=AsyncMock(return_value=OrderResult(adapter_id=adapter.adapter_id,
+        adapter_order_id='native-1',status='Submitted',filled=0,remaining=1,avg_fill_price=None,contract={}))
+    with client:
+        response=client.post('/broker/orders/stock',json={'symbol':'AAPL','side':'BUY','quantity':1,
+            'order_type':'MKT','adapter_parameters':{'executionPurpose':'LEDGER_TRADING'}})
+        assert response.status_code==200,response.text
+    native=adapter.place_stock_order.await_args.args[0]
+    assert native.adapter_parameters=={}

@@ -244,25 +244,18 @@ def test_definition_schema_rejects_union_or_filter_or() -> None:
         ScreenerDefinition.model_validate(definition)
 
 
-def test_compiler_ignores_catalog_version_and_rejects_cross_adapter_binding() -> None:
-    compiler = ScreenersCompiler()
-    compiler.compile(
-        _definition(),
-        capability=_profile(),
-        catalog_items={},
-        active_catalog_version="ib:catalog:2",
-    )
-
+@pytest.mark.parametrize('binding', [None, {'bindingId':'old', 'adapterId':'retired',
+    'provider':'old-provider','environment':'LIVE','connectionProfileId':'old-profile'}])
+def test_compiler_accepts_account_free_and_legacy_definitions(binding):
     definition = _definition()
-    definition["adapterBinding"]["adapterId"] = "future_rest"
-    with pytest.raises(ScreenerCompileError) as cross_adapter:
-        compiler.compile(
-            definition,
-            capability=_profile(),
-            catalog_items=_catalog(),
-            active_catalog_version=CATALOG_VERSION,
-        )
-    assert cross_adapter.value.code == "screener_cross_adapter_reference"
+    if binding is None:
+        definition.pop('adapterBinding')
+    else:
+        definition['adapterBinding'] = binding
+    plan = ScreenersCompiler().compile(definition, capability=_profile(),
+        catalog_items=_catalog(), active_catalog_version='ib:catalog:2', for_start=True)
+    assert plan.tasks
+    assert all(task['adapter_binding_id']=='current' for task in plan.tasks)
 
 
 def test_compiler_uses_shared_formula_cycle_validation() -> None:

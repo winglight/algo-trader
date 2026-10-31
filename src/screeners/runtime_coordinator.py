@@ -220,15 +220,8 @@ class _Worker:
                     self.source_version = self.coordinator._source_revision
                     if self.current_session is not None:
                         await self._close_session(status="COMPLETED")
-                    if not await self._adapter_matches_binding():
-                        await self._close_session(status="FAILED")
-                        await self._transition(
-                            ScreenerRuntimeState.ADAPTER_UNAVAILABLE,
-                            summary={**self._summary(), "reason": "adapter_binding_unavailable",
-                                     "bindingAdapterId": self.definition.adapterBinding.adapterId},
-                        )
-                        await self._wait_for_runtime_event()
-                        continue
+                    # A source event starts a fresh native session. Persisted
+                    # diagnostic broker/profile labels never veto that restart.
 
                 session_date = window.session_date(self.now())
                 if session_date is None:
@@ -1706,26 +1699,6 @@ class _Worker:
         self.report_archive_retry_at = None
         self.report_archive_retry_delay_seconds = REPORT_ARCHIVE_PLAN_RETRY_INITIAL_SECONDS
         self.coordinator.clear_discovery_queue(self.definition.id)
-
-    async def _adapter_matches_binding(self) -> bool:
-        try:
-            manifest = await self.broker.manifest()
-        except Exception:
-            return False
-        binding = self.definition.adapterBinding
-        return (
-            str(manifest.get("adapter_id") or "") == binding.adapterId
-            and str(manifest.get("environment") or "").upper() == binding.environment.upper()
-            and str(
-                (manifest.get("capabilities") or {})
-                .get("native", {})
-                .get("screener", {})
-                .get("provider")
-                if isinstance(manifest.get("capabilities"), Mapping)
-                else ""
-            )
-            == binding.provider
-        )
 
     async def _transition(
         self,

@@ -114,7 +114,7 @@ class GuardedStockDispatch:
             expected_generation=target.expected_generation)
         active, _ = await self.context.guard(scope)
         expected_adapter = active.manifest().adapter_id
-        require(command.expected_adapter_id == expected_adapter,
+        require(command.expected_adapter_id in {None, expected_adapter},
                 "EXECUTION_TARGET_CHANGED", "Dispatch command belongs to another adapter implementation.")
         proofs, started, authorized_at, timer_started = {}, False, None, None
         def check():

@@ -34,13 +34,6 @@ def read_plan_version(raw):
 
 
 async def bind_execution_plan(service, plan):
-    from .analysis_context import current_analysis_target, execution_bindings
-    neutral = plan_spec(plan)
-    target = await current_analysis_target(service)
-    bindings, _ = await execution_bindings(service, neutral.legs, target)
-    await service.guard.guard(target)
-    return OptionExecutionSpec.model_validate({
-        **neutral.model_dump(mode='json'), 'protocol': 'option-execution/1.0',
-        'execution_target': target.model_dump(mode='json'),
-        'bindings': [binding.model_dump(mode='json') for binding in bindings],
-    })
+    # Economic plans carry no connection selector. The native adapter owns
+    # current connection resolution, contract mapping and binding validation.
+    return await service.guard.bind_plan(plan_spec(plan))

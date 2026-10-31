@@ -28,10 +28,11 @@ async def ordinary_entry(app, active, request=None):
 
 
 class RunnerAdmissionControl:
-    def __init__(self, context, *, sessions=None, position_limits=None, ordinary_context=None):
+    def __init__(self, context, *, sessions=None, position_limits=None, ordinary_context=None, trading_gate=None):
         self.context = context
         from .ordinary_context import OrdinaryAccountAuthority
         self.ordinary_context = ordinary_context or (OrdinaryAccountAuthority(context) if context is not None else None)
+        self.trading_gate = trading_gate
         self.position_limits = position_limits
         self.sessions = sessions if sessions is not None else context.repository.sessions
         # Drain ordinary in-flight writes before persisting enforcement. The
@@ -101,6 +102,10 @@ class RunnerAdmissionControl:
         target = await self.ordinary_context.current_target()
         require(id(active) == target.adapter_instance and request.account in {None, '', target.native_account, target.account_id},
                 'EXECUTION_TARGET_CHANGED', 'Order overrides the selected native account.')
+        if self.trading_gate is not None and getattr(request.position_effect, 'value', request.position_effect) not in {'CLOSE', 'REDUCE'}:
+            await self.trading_gate()
+        from .execution_purpose import verify_execution_purpose
+        verify_execution_purpose(active, request.adapter_parameters.get('executionPurpose'))
         quantity = amount(request.quantity)
         require(quantity > 0 and (type(request) is not FutureOrderRequest or quantity == quantity.to_integral_value()),
                 'INVALID_ORDER_QUANTITY', 'Native order quantity must be positive; futures require whole contracts.')

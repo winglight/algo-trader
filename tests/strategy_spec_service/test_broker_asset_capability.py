@@ -45,120 +45,22 @@ def test_collect_declared_asset_classes_reads_normalized_nested_contracts() -> N
 
 
 @pytest.mark.asyncio
-async def test_alpaca_rejects_future_spec_before_deployment_start(monkeypatch) -> None:
-    async def provider():
-        return "alpaca_paper", ALPACA_CAPABILITIES
-
-    service = StrategySpecService(broker_capability_provider=provider)
-    bundle = _bundle_with_primary_symbol("MNQ")
-
-    async def get_bundle(_version_id: int):
-        return bundle
-
-    monkeypatch.setattr(service, "_get_version_bundle_or_raise", get_bundle)
-
-    with pytest.raises(BrokerCapabilityError) as exc:
-        await service._validate_deployment_broker_capability(
-            {"version_id": 7, "runtime_override": {}, "subscription_bindings": []}
-        )
-
-    assert exc.value.code == "broker_asset_class_not_supported"
-
-
-@pytest.mark.asyncio
-async def test_alpaca_accepts_explicit_stock_spec(monkeypatch) -> None:
-    async def provider():
-        return "alpaca_paper", ALPACA_CAPABILITIES
-
-    service = StrategySpecService(broker_capability_provider=provider)
-
-    async def get_bundle(_version_id: int):
-        return _bundle_with_primary_symbol("MNQ")
-
-    monkeypatch.setattr(service, "_get_version_bundle_or_raise", get_bundle)
-
-    await service._validate_deployment_broker_capability(
-        {
-            "version_id": 8,
-            "symbol_override": "AAPL",
-            "runtime_override": {},
-            "subscription_bindings": [],
-        }
-    )
-
-
-@pytest.mark.asyncio
-async def test_adapter_infers_stock_from_deployment_symbol(monkeypatch) -> None:
-    async def provider():
-        return "alpaca_paper", ALPACA_CAPABILITIES
-
-    service = StrategySpecService(broker_capability_provider=provider)
-
-    async def get_bundle(_version_id: int):
-        return _bundle_with_primary_symbol("AAPL")
-
-    monkeypatch.setattr(service, "_get_version_bundle_or_raise", get_bundle)
-
-    await service._validate_deployment_broker_capability(
-        {"version_id": 9, "runtime_override": {}, "subscription_bindings": []}
-    )
-
-
-@pytest.mark.asyncio
-async def test_non_option_workflow_family_does_not_conflict_with_future_symbol(
-    monkeypatch,
-) -> None:
-    async def provider():
-        return "ibkr_paper", {
-            "environment": "PAPER",
-            "asset_classes": ["FUT", "STK"],
-        }
-
-    service = StrategySpecService(broker_capability_provider=provider)
-
-    async def get_bundle(_version_id: int):
-        return _bundle_with_primary_symbol("AAPL")
-
-    monkeypatch.setattr(service, "_get_version_bundle_or_raise", get_bundle)
-
-    await service._validate_deployment_broker_capability(
-        {
-            "version_id": 10,
-            "symbol_override": "MNQ",
-            "runtime_override": {
-                "workflowConfig": {"assetFamily": "NON_OPTION"},
-            },
-            "subscription_bindings": [
-                {
-                    "symbol": "MNQ",
-                    "metadata": {"assetClass": "NON_OPTION"},
-                }
-            ],
-        }
-    )
-
-
-@pytest.mark.asyncio
-async def test_future_only_adapter_rejects_stock_deployment_symbol(monkeypatch) -> None:
-    async def provider():
-        return "future_only", {
-            "environment": "PAPER",
-            "asset_classes": ["FUT"],
-        }
-
-    service = StrategySpecService(broker_capability_provider=provider)
-
-    async def get_bundle(_version_id: int):
-        return _bundle_with_primary_symbol("MNQ")
-
-    monkeypatch.setattr(service, "_get_version_bundle_or_raise", get_bundle)
-
-    with pytest.raises(BrokerCapabilityError) as exc:
-        await service._validate_deployment_broker_capability(
-            {"version_id": 11, "symbol_override": "AAPL"}
-        )
-
-    assert exc.value.details["requested_asset_class"] == "STK"
+@pytest.mark.parametrize('native_metadata', [None, {'environment':'LIVE'}, {'asset_classes':['STK']}])
+async def test_startup_does_not_gate_strategy_on_native_connection_metadata(monkeypatch,native_metadata):
+    from unittest.mock import AsyncMock
+    repository=SimpleNamespace(get_deployment=AsyncMock(return_value={'version_id':7,'status':'running'}))
+    provider=AsyncMock(side_effect=ConnectionError('Native metadata unavailable')) if native_metadata is None else AsyncMock(return_value=('native',native_metadata))
+    service=StrategySpecService(repository=repository,broker_capability_provider=provider)
+    service._require_trading_execution_capabilities=lambda *_:None
+    service._build_subscription_bindings=lambda *_:[]
+    for name in ('_get_version_bundle_or_raise','_require_agent_provider_ready','_validate_ml_runtime_readiness',
+        '_register_risk_spec_runtime','_notify_risk_spec_runtime_reload','_sync_history_cache_targets',
+        '_ensure_runtime_task','_wait_for_startup_history_ready','_run_deployment_once','_publish_runtime_update'):
+        monkeypatch.setattr(service,name,AsyncMock())
+    service._start_market_data_subscriptions=AsyncMock(return_value=repository.get_deployment.return_value)
+    await service._run_deployment_startup_bootstrap(1)
+    service._run_deployment_once.assert_awaited_once_with(1)
+    provider.assert_not_awaited()
 
 
 def test_simulated_adapter_keeps_unsupported_workflow_symbols_unchanged() -> None:

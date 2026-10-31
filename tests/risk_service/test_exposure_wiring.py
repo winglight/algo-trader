@@ -75,7 +75,7 @@ def test_account_client_discovery_is_lazy_and_lifetime_ownership_is_explicit(mon
                 assert service.terminal_orders is activation.orders
             else:
                 assert not clients and service.account is injected
-                assert len(bootstraps[0].clients) == (6 if mode == "injected" else 5)
+                assert len(bootstraps[0].clients) == (7 if mode == "injected" else 5)
                 assert "broker_calendar_client" in bootstraps[0].clients
                 assert isinstance(service.terminal_orders, OptionOrdersClient) if mode == "injected" else service.terminal_orders is None
         assert instance.state.exposure_service is None and instance.state.exposure_account_evidence is None

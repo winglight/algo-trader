@@ -87,27 +87,16 @@ async def test_stock_history_context_does_not_depend_on_option_qualification():
 
 
 @pytest.mark.asyncio
-async def test_execution_bindings_requalify_all_native_ids_and_ticks_for_new_context():
-    from contextlib import asynccontextmanager
-    from datetime import timedelta
+async def test_execution_bindings_delegate_native_mapping_to_runner(monkeypatch):
     from src.options_service.analysis_context import execution_bindings
-    from ati_shared_sdk.common.options.canonical import utc_string
-    service,basket,spec,old,fresh=setup_market()
-    legs=OptionExecutionSpec.model_validate(spec).legs
-    original_resolve=service.proposals.market.resolve.side_effect
-    async def resolve(target,request):
-        batch=await original_resolve(target,request)
-        for value in batch.results:
-            value.binding.adapter_id='new-plugin';value.binding.adapter_version='8';value.binding.qualified_at='2026-10-15T13:00:00Z'
-        return batch
-    now=datetime(2026,10,15,13,tzinfo=timezone.utc)
-    @asynccontextmanager
-    async def sessions():yield None
-    service.repository.sessions=sessions;service.repository.now=AsyncMock(return_value=now)
-    service.proposals.market.resolve.side_effect=resolve
-    cap=N(adapter_id='new-plugin',adapter_version='8',observed_at=utc_string(now),expires_at=utc_string(now+timedelta(seconds=30)),shapes=[N(structure='LONG_CALL',max_legs=1,native_combo=False,capability=N(status='IMPLEMENTED'),net_tick='0.05')])
-    service.proposals.market.capabilities=AsyncMock(return_value=cap)
-    bindings,_=await execution_bindings(service,legs,fresh)
-    assert all(value.broker==fresh.broker and value.profile_id==fresh.profile_id and value.min_tick=='0.05' for value in bindings)
-    assert [value.provider_contract_id for value in bindings]==['new-native-0','new-native-1']
-    assert basket['execution_target']==old.model_dump(mode='json')
+    from src.broker_runner.option_plan_binding import resolve_bindings
+    from tests.broker_runner.test_option_economic_binding import fixture
+    runtime,plan,fresh,_=fixture(monkeypatch)
+    app=N()
+    _,bindings,caps=await resolve_bindings(app,runtime,plan.legs)
+    from algo_trader_broker_sdk import dataclass_to_payload
+    service=N(guard=N(bind_contracts=AsyncMock(return_value={
+        'bindings':[b.model_dump(mode='json') for b in bindings], 'capabilities':dataclass_to_payload(caps)})))
+    result,_=await execution_bindings(service,plan.legs)
+    assert result==bindings
+    service.guard.bind_contracts.assert_awaited_once_with(plan.legs)

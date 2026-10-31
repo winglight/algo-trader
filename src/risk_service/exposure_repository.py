@@ -22,6 +22,7 @@ from ati_shared_sdk.common.options.guarded_dispatch import DispatchAuthorization
 from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.exposure import AccountExposureClaim
 from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
+from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.entry_authorization import option_reservation_id
 from ati_shared_sdk.common.options.delivery_close import DeliveryReductionEvidence, require_delivery_account
 
@@ -37,9 +38,8 @@ def retained_account_sequence(raw, expected_hash, target):
     require(isinstance(raw,dict) and digest(raw)==expected_hash,
         'ACCOUNT_BUDGET_EVIDENCE_MISMATCH','Retained Account proof changed.')
     old=ExecutionTarget.model_validate(raw['observation']['execution_target'])
-    require((old.broker,old.environment,old.account_id,old.profile_id)==(target.broker,target.environment,target.account_id,target.profile_id)
-        and old.expected_generation<=target.expected_generation,
-        'EXECUTION_TARGET_CHANGED','Previous checkpoint belongs to another account or newer connection.')
+    require(account_key(old)==account_key(target),
+        'ACCOUNT_BUDGET_EVIDENCE_MISMATCH','Previous checkpoint belongs to another financial ledger.')
     sequence=raw.get('account_sequence')
     require(type(sequence) is int and sequence>=1,'ACCOUNT_BUDGET_EVIDENCE_MISMATCH','Previous account sequence is invalid.')
     return sequence
@@ -247,9 +247,8 @@ class ExposureRepository:
             else:
                 require(evidence.complete, "ACCOUNT_RECONCILIATION_REQUIRED", "Account evidence has unresolved exposure or permissions.")
             observation = evidence.observation
-            require((budget["profile_id"], budget["generation"], budget["account_checkpoint"],
-                     budget.get("broker_snapshot_id") or budget["snapshot_id"]) ==
-                    (target.profile_id, target.expected_generation, evidence.checkpoint, observation.snapshot_id),
+            require((budget["account_checkpoint"], budget.get("broker_snapshot_id") or budget["snapshot_id"]) ==
+                    (evidence.checkpoint, observation.snapshot_id),
                     "ACCOUNT_CHECKPOINT_CHANGED", "Installed budget and independent Account proof differ.")
             require(observation.option_buying_power is not None and
                     Decimal(str(budget["free_bp_cash"])) == decimal_value(observation.option_buying_power) and
@@ -344,7 +343,6 @@ class ExposureRepository:
             as_of = snapshot.as_of.replace(tzinfo=None)
             require(as_of <= self._now(), "ACCOUNT_SNAPSHOT_INVALID", "Account snapshot is in the future.")
             require(current["as_of"] is None or as_of >= current["as_of"], "ACCOUNT_SNAPSHOT_STALE", "Account checkpoint cannot move backwards.")
-            require(current["generation"] <= snapshot.generation, "GENERATION_MISMATCH", "Account generation cannot move backwards.")
             if current["options_enabled"] and (not snapshot.options_enabled or snapshot.all_order_writers_admission_version < 1):
                 active = await self._row(session, """SELECT COUNT(*) AS total FROM account_exposure_claims
                     WHERE account_key=:key AND status IN ('HELD','COMMITTED','REFLECTED')""", {"key": key})
@@ -378,8 +376,6 @@ class ExposureRepository:
         proof_hash = digest(proof)
         async with self.sessions() as session:
             current = await self._lock(session, scope.key)
-            require((current["profile_id"], current["generation"]) == (target.profile_id, target.expected_generation),
-                    "EXECUTION_TARGET_CHANGED", "Account budget context changed while collecting evidence.")
             evidence.require_fresh(self.clock())
             if current.get("account_evidence") is not None:
                 previous_sequence = retained_account_sequence(strict_json_loads(current['account_evidence']),current['account_evidence_hash'],target)
@@ -572,8 +568,6 @@ class ExposureRepository:
             reducing = self._reduction(request.model_dump(mode="json"), reduction_evidence)
             self._ready(budget, now, reducing=reducing, delivery_evidence=reduction_evidence)
             await self._stock_close_capacity(session, budget, request.source_claim.model_dump(mode='json') if request.source_claim else None)
-            require(budget["profile_id"] == request.profile_id and budget["generation"] == request.expected_generation,
-                    "EXECUTION_TARGET_CHANGED", "Admission target changed.")
             require((budget.get("broker_snapshot_id") or budget["snapshot_id"]) == request.snapshot_id and budget["account_checkpoint"] == request.account_checkpoint,
                     "ACCOUNT_CHECKPOINT_CHANGED", "Re-evaluate against the current Account checkpoint.")
             # Only HELD, provably unclaimed rows can expire. COMMITTED/REFLECTED never do.
@@ -631,8 +625,8 @@ class ExposureRepository:
             require(timedelta(0) <= now - utc_datetime(claim.estimation_as_of).replace(tzinfo=None) <= timedelta(seconds=5)
                     and now < utc_datetime(claim.expires_at).replace(tzinfo=None), "EXPOSURE_ESTIMATE_EXPIRED", "Adjustment needs a fresh estimate.")
             self._ready(budget, now)
-            require((budget["profile_id"], budget["generation"], budget["account_checkpoint"], budget.get("broker_snapshot_id") or budget["snapshot_id"]) ==
-                    (request.profile_id, request.expected_generation, request.account_checkpoint, request.snapshot_id),
+            require((budget["account_checkpoint"], budget.get("broker_snapshot_id") or budget["snapshot_id"]) ==
+                    (request.account_checkpoint, request.snapshot_id),
                     "ACCOUNT_CHECKPOINT_CHANGED", "Adjustment differs from the current account context or checkpoint.")
             totals = await self._row(session, """SELECT COALESCE(SUM(remaining_bp_cash),0) AS bp,
                 COALESCE(SUM(remaining_cash),0) AS cash, COALESCE(SUM(held_risk_cash),0) AS risk FROM account_exposure_claims
@@ -670,8 +664,6 @@ class ExposureRepository:
                                   {"key": account.key, "id": reservation_id})
             require(row is not None, "RESERVATION_NOT_FOUND", "Reservation is not in this account.")
             require(row["order_payload_hash"] == order_payload_hash, "CONTENT_HASH_CONFLICT", "Order differs from risk-approved payload.")
-            require(row["profile_id"] == profile_id and row["generation"] == generation,
-                    "EXECUTION_TARGET_CHANGED", "Claim differs from the reserved execution target.")
             reducing = self._reduction(row, reduction_evidence)
             column = "bound_order_group_id" if row["owner_domain"] == "OPTIONS" else "bound_legacy_order_id"
             if row["status"] in ("COMMITTED", "REFLECTED"):
@@ -682,7 +674,6 @@ class ExposureRepository:
             self._ready(budget, self._now(), reducing=reducing, delivery_evidence=reduction_evidence)
             await self._stock_close_capacity(session, budget, self._read(row)['source_claim'])
             await self._check_pending_limits(session, budget, reducing=reducing)
-            require(budget["profile_id"] == profile_id and budget["generation"] == generation, "EXECUTION_TARGET_CHANGED", "Account changed before claim.")
             require(row["owner_domain"] == "OPTIONS" or budget["account_checkpoint"] == row["account_checkpoint"], "ACCOUNT_CHECKPOINT_CHANGED",
                     "Account changed after reservation; obtain a new admission decision.")
             require(row["owner_domain"] != "OPTIONS" or protection_ready is True,

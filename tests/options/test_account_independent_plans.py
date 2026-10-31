@@ -71,6 +71,14 @@ def environment():
     capabilities = N(adapter_id='native', adapter_version='2', observed_at=utc_string(NOW),
         expires_at=utc_string(NOW + timedelta(seconds=30)), shapes=[N(structure='LONG_CALL',
             max_legs=1, native_combo=False, capability=N(status='IMPLEMENTED'), net_tick='0.01')])
+    async def native_bind(spec):
+        active = guard.current.return_value
+        bindings = [binding.model_copy(update=dict(broker=active.broker, environment=active.environment,
+            profile_id=active.profile_id, generation=active.expected_generation,
+            provider_contract_id='current-native-'+str(i))) for i,binding in enumerate(original.bindings)]
+        return OptionExecutionSpec.model_validate({**spec.model_dump(mode='json'), 'protocol':'option-execution/1.0',
+            'execution_target':active.model_dump(mode='json'), 'bindings':[b.model_dump(mode='json') for b in bindings]})
+    guard.bind_plan = AsyncMock(side_effect=native_bind)
     market = N(resolve=AsyncMock(side_effect=resolve), capabilities=AsyncMock(return_value=capabilities),
         snapshot=AsyncMock(side_effect=AssertionError('Saving must not request live quotes')))
     service = N(repository=repo, guard=guard, new_entry_enabled=True)
@@ -126,7 +134,8 @@ async def test_binding_current_connections_changes_only_execution_and_not_plan_i
     assert plan_spec(first) == plan_spec(second) == neutral
     assert plan_hash(first) == plan_hash(second) == identity
     assert basket['plan'] == frozen
-    assert market.resolve.await_count == 2
+    assert service.guard.bind_plan.await_count == 2
+    market.resolve.assert_not_awaited()
 
 
 @pytest.mark.asyncio

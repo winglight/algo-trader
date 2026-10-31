@@ -1,4 +1,4 @@
-"""Resolve local execution preferences before an ordinary strategy order is persisted."""
+"""Resolve execution preferences inside Broker Runner using its current configuration."""
 from __future__ import annotations
 
 import asyncio
@@ -139,4 +139,6 @@ async def prepare_strategy_execution(repository: Any, client: Any, *,
                                      price_increments=details[0].get("priceIncrements"))
             result["limitPrice"] = str(price)
             result["quoteTimestamp"] = quote.get("quoteTimestamp", quote.get("timestamp"))
+        result.pop('profileId', None)
+        result['snapshot'].pop('accountId', None)
         return result

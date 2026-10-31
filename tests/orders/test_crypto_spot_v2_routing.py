@@ -49,7 +49,7 @@ class _Client:
         self.cancelled: list[dict[str, object]] = []
         self.legacy_calls = 0
 
-    async def place_order_v2(self, payload: dict[str, object]) -> dict[str, object]:
+    async def place_order_v2(self, payload: dict[str, object], *, execution_purpose=None) -> dict[str, object]:
         self.submitted.append(payload)
         return update_payload()
 

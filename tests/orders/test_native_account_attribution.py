@@ -20,21 +20,19 @@ async def test_legacy_accountless_orders_require_their_own_native_fill_account()
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('requested', [None,'DU1','U1'])
-async def test_pending_record_pins_selected_native_account_before_ownership_preview(requested):
+async def test_pending_record_does_not_query_or_require_native_account(requested):
     repo=AsyncMock();repo.add_change_listener=Mock()
-    repo.fetch_one.return_value={'broker_account_ref':'DU1'}
+    repo.fetch_one.side_effect=AssertionError('Orders must not read broker configuration')
     repo.create.side_effect=lambda r:r
     service=OrderExecutionService(repository=repo,settings=OrdersServiceSettings())
     service._broker_manifest_cache={'profile_id':'paper-profile'}
     submission=OrderSubmission(symbol='MNQ',side=OrderSide.BUY,quantity=1,order_type=OrderType.MARKET,
         account=requested,position_effect=PositionEffect.OPEN)
-    args=(submission,'entry','FUT','CME','DAY',datetime.now(timezone.utc),'ibkr_paper')
-    if requested=='U1':
-        with pytest.raises(OrderExecutionError,match='account_unconfirmed'):await service._create_pending_record(*args)
-        repo.create.assert_not_called()
-    else:
-        record=await service._create_pending_record(*args)
-        assert record.account==submission.account=='DU1'
+    record=await service._create_pending_record(submission,'entry','FUT','CME','DAY',datetime.now(timezone.utc),'ibkr_paper')
+    assert record.account is None
+    repo.create.assert_awaited_once()
+    repo.fetch_one.assert_not_awaited()
+
 
 def test_episode_filter_never_inherits_another_account_owner():
     service=OrderExecutionService(repository=AsyncMock(),settings=OrdersServiceSettings())

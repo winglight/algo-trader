@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from src.orders.execution_policy import limit_from_quote, prepare_strategy_execution
+from src.broker_runner.execution_policy import limit_from_quote, prepare_strategy_execution
 from src.orders.config import OrdersServiceSettings
 from src.orders.models import OrderRecord, OrderSide, OrderSource, OrderType, PositionEffect
 from src.orders.service import OrderExecutionService, OrderSubmission
@@ -53,7 +53,8 @@ async def test_saved_account_settings_price_an_order_and_freeze_provenance():
     assert plan['orderType'] == 'LMT'
     assert plan['limitPrice'] == '100.15'
     assert plan['timeInForce'] == 'GTC'
-    assert plan['snapshot']['accountId'] == 'account-A'
+    assert 'accountId' not in plan['snapshot']
+    assert 'profileId' not in plan
     assert plan['snapshot']['accountRevision'] == 4
     assert plan['snapshot']['sources']['limitOffsetTicks'] == 'asset:spy'
 
@@ -132,6 +133,8 @@ async def test_real_submit_path_applies_preferences_before_persistence_but_prese
         'preferences': {'entryOrderType': 'LMT'}, 'assetRules': [],
     }}})
     broker = client()
+    async def runner_prepare(**kwargs): return await prepare_strategy_execution(repo, broker, **kwargs)
+    broker.prepare_execution = AsyncMock(side_effect=runner_prepare)
     service = OrderExecutionService(repo, OrdersServiceSettings(), ib_client_factory=lambda: broker)
     broker.get_manifest.return_value['capabilities']['order_types'].append('STP')
     service._ensure_broker_switch_allows_submission = AsyncMock()
@@ -151,7 +154,7 @@ async def test_real_submit_path_applies_preferences_before_persistence_but_prese
     if source is OrderSource.STRATEGY and order_type is OrderType.MARKET:
         assert submission.limit_price == 100.05
         assert submission.pricing_trace_json['snapshot']['accountRevision'] == 1
-        assert submission.raw_payload['executionSettings']['snapshot']['accountId'] == 'account-A'
+        assert 'accountId' not in submission.raw_payload['executionSettings']['snapshot']
     else:
         broker.request_market_snapshot.assert_not_called()
 
@@ -166,14 +169,16 @@ async def test_unverified_profile_prepares_order_without_account_binding(account
     assert plan["orderType"] == "LMT"
     assert plan["limitPrice"] == "100.05"
     assert plan["timeInForce"] == "GTC"
-    assert plan["profileId"] == "profile-A"
-    assert plan["snapshot"]["accountId"] is None
+    assert 'profileId' not in plan
+    assert "accountId" not in plan["snapshot"]
     assert plan["snapshot"]["accountRevision"] == 3
 
 
 @pytest.mark.asyncio
 async def test_unverified_profile_reaches_actual_order_submission():
     broker = client()
+    async def runner_prepare(**kwargs): return await prepare_strategy_execution(Repository(account_id=None), broker, **kwargs)
+    broker.prepare_execution = AsyncMock(side_effect=runner_prepare)
     service = OrderExecutionService(Repository(account_id=None), OrdersServiceSettings(), ib_client_factory=lambda: broker)
     service._ensure_broker_switch_allows_submission = AsyncMock()
     service._enforce_global_risk_gate = AsyncMock()
@@ -186,7 +191,7 @@ async def test_unverified_profile_reaches_actual_order_submission():
                                  position_effect=PositionEffect.OPEN)
     await service.submit_order(submission)
     service._submit_to_ib.assert_awaited_once()
-    assert submission.pricing_trace_json["snapshot"]["accountId"] is None
+    assert "accountId" not in submission.pricing_trace_json["snapshot"]
 
 
 @pytest.mark.asyncio
@@ -199,21 +204,19 @@ async def test_unverified_profile_reports_actual_runtime_error():
 
 
 @pytest.mark.asyncio
-async def test_account_switch_between_risk_and_execution_does_not_redirect_old_request():
-    repo=Repository(account_id='account-A'); broker=client()
+async def test_orders_preparation_and_gate_never_query_or_transmit_connection_identity():
+    broker=client()
+    broker.check_trading_gate=AsyncMock(return_value={'permitted':True})
+    broker.prepare_execution=AsyncMock(return_value={'orderType':'MKT','timeInForce':'DAY','limitPrice':None,'snapshot':{}})
+    repo=SimpleNamespace(fetch_one=AsyncMock(side_effect=AssertionError('Orders must not query broker configuration')))
     service=OrderExecutionService(repo,OrdersServiceSettings(),ib_client_factory=lambda:broker)
-    service._ensure_broker_switch_allows_submission=AsyncMock()
-    async def after_risk(*args,**kwargs):
-        assert kwargs['resolved_account_id']=='account-A'
-        repo.account_id='account-B'
-    service._enforce_global_risk_gate=after_risk
-    service._create_pending_record=AsyncMock()
-    service._submit_to_ib=AsyncMock()
     submission=OrderSubmission(symbol='SPY',sec_type='STK',side=OrderSide.BUY,quantity=1,
         order_type=OrderType.MARKET,order_source=OrderSource.STRATEGY,position_effect=PositionEffect.OPEN)
-    from src.orders.service import OrderExecutionError
-    with pytest.raises(OrderExecutionError,match='broker_execution_target_changed'):
-        await service.submit_order(submission)
-    assert submission.resolved_execution_context=={'profileId':'profile-A','accountId':'account-A'}
-    service._create_pending_record.assert_not_awaited()
-    service._submit_to_ib.assert_not_awaited()
+    await service._enforce_global_risk_gate(submission)
+    await service._apply_execution_preferences(submission)
+    broker.check_trading_gate.assert_awaited_once_with()
+    args=broker.prepare_execution.call_args.kwargs
+    assert set(args)=={'contract','instrument_id','side','position_effect','preferences'}
+    assert 'accountId' not in str(submission.raw_payload)
+    assert 'profileId' not in str(submission.raw_payload)
+    repo.fetch_one.assert_not_awaited()

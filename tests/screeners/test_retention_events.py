@@ -103,12 +103,12 @@ async def test_deadline_query_excludes_preserved_run_headers_without_retained_de
     database.row_factory = sqlite3.Row
     database.executescript('''
         CREATE TABLE screeners_runs(run_id TEXT, finished_at TEXT, started_at TEXT, created_at TEXT);
-        CREATE TABLE screeners_run_stages(run_id TEXT);
+        CREATE TABLE screeners_run_stages(run_id TEXT, stage_key TEXT);
         CREATE TABLE screeners_candidates(last_seen_at TEXT);
         CREATE TABLE screeners_symbol_display_cache(fetched_at TEXT);
         INSERT INTO screeners_runs VALUES ('header-only',NULL,NULL,'2020-01-01');
         INSERT INTO screeners_runs VALUES ('with-detail','2026-10-12','2026-10-10','2026-10-09');
-        INSERT INTO screeners_run_stages VALUES ('with-detail');
+        INSERT INTO screeners_run_stages VALUES ('with-detail','DISCOVERY');
         INSERT INTO screeners_candidates VALUES ('2026-10-11');
         INSERT INTO screeners_symbol_display_cache VALUES ('2026-10-13');
     ''')

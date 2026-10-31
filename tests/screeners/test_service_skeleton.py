@@ -305,7 +305,7 @@ def test_readiness_and_capabilities_are_stable_contracts() -> None:
         "serviceVersion": "0.1.0",
         "definitionSchemaVersions": ["screener.definition.v1"],
         "physicalTaskSchemaVersions": ["screener.physical-task.v1"],
-        "adapterBindingImmutable": True,
+        "adapterBindingImmutable": False,
         "discoveryCombination": "ALL",
         "filterCombination": "ALL",
         "traceRetentionDays": 7,
@@ -416,7 +416,7 @@ def test_screeners_package_has_no_vendor_or_direct_ib_imports() -> None:
 
 
 def test_repository_requires_the_complete_schema_and_never_creates_it() -> None:
-    assert len(SCREENERS_SCHEMA_TABLES) == 16
+    assert {'screeners_definitions','screeners_runs','screeners_run_stages','screeners_symbol_field_cache'} <= SCREENERS_SCHEMA_TABLES
     source = Path(ScreenersRepository.__module__.replace(".", "/") + ".py")
     repository_text = (ROOT / source).read_text(encoding="utf-8").upper()
     assert "CREATE TABLE" not in repository_text

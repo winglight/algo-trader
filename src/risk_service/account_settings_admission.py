@@ -11,7 +11,7 @@ from typing import Literal
 from pydantic import Field, field_validator
 
 from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
-from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Hash, Identifier
+from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Hash, Identifier, account_key
 from ati_shared_sdk.common.options.admission_activation import AccountAdmissionReceipt, OrdersAdmissionEvidence, RunnerAdmissionFence
 from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value, digest, strict_json_loads, utc_datetime, utc_string
 from ati_shared_sdk.common.options.errors import require
@@ -100,14 +100,13 @@ def ready(budget, proof, now):
         RunnerAdmissionFence.model_validate(proof['runner']), original, authorized_at,
         enforced_before=RunnerAdmissionFence.model_validate(proof['runner_enforced_before']))
     require_flat_baseline(original, authorized_at)
-    require((target.broker,target.environment,target.account_id,target.profile_id,target.expected_generation) ==
-        (scope.broker,scope.environment,scope.account_id,budget['profile_id'],budget['generation']),
-        'EXECUTION_TARGET_CHANGED', 'Settings admission proof belongs to another connection.')
+    require(account_key(target)==scope.key,
+        'ADMISSION_EVIDENCE_INVALID', 'Settings admission proof belongs to another financial ledger.')
     wire = strict_json_loads(budget.get('account_evidence') or '{}')
     require(digest(wire) == budget.get('account_evidence_hash'), 'ACCOUNT_EVIDENCE_UNAVAILABLE',
         'Settings admission requires independent current Account evidence.')
     account = AccountEvidenceSnapshot.model_validate(wire)
-    require(account.observation.execution_target == target, 'EXECUTION_TARGET_CHANGED', 'Current Account evidence changed context.')
+    require(account_key(account.observation.execution_target)==scope.key, 'ACCOUNT_EVIDENCE_MISMATCH', 'Current financial evidence belongs to another ledger.')
     require_stock_baseline(account, now.replace(tzinfo=timezone.utc))
 
 

@@ -86,27 +86,26 @@ async def database(*, broker="ALPACA"):
             await engine.dispose()
 
 
-def test_recovered_observation_preserves_current_generation_and_each_scopes_latest_snapshot():
+def test_fresh_financial_observations_survive_connection_counter_resets():
     async def scenario():
         async with database() as (repo, original, now, sessions):
             await repo.record(*evidence(original, now[0]))
-            current = copy(original, expected_generation=2)
+            current = copy(original, expected_generation=92, profile_id='new-native-profile')
             now[0] += timedelta(seconds=1)
             live = await repo.record(*evidence(current, now[0]))
+            assert await repo.latest(original) == live
+            assert await repo.by_checkpoint(original, live['checkpoint']) == live
             now[0] += timedelta(seconds=1)
             observation, ownership, capabilities = evidence(original, now[0])
-            with pytest.raises(OptionDomainError, match='EXECUTION_TARGET_CHANGED'):
-                await repo.record(observation, ownership, capabilities)
-            restored = await repo.record(copy(observation, snapshot_id='recovered', recovery_context=current), ownership, capabilities)
-            assert restored['observation']['execution_target'] == original.model_dump(mode='json')
-            assert restored['observation']['recovery_context'] == current.model_dump(mode='json')
-            assert restored['account_sequence'] == live['account_sequence'] + 1
-            assert await repo.latest(original) == restored
-            assert await repo.latest(current) == live
-            async with sessions() as session:
-                cursor = await repo._row(session, 'SELECT * FROM option_account_cursor WHERE account_key=:key', {'key':account_key(current)})
-                assert cursor['generation'] == current.expected_generation
-                assert cursor['profile_id'] == current.profile_id
+            latest = await repo.record(copy(observation,snapshot_id='reset-session-observation'), ownership, capabilities)
+            assert latest['account_sequence'] == live['account_sequence']+1
+            assert latest['observation']['execution_target'] == original.model_dump(mode='json')
+            assert await repo.latest(current) == latest
+            assert await repo.latest(original) == latest
+            old = evidence(current, now[0]-timedelta(seconds=1))
+            # Exact retries remain immutable; changing old source evidence is stale.
+            with pytest.raises(OptionDomainError, match='ACCOUNT_SNAPSHOT_STALE'):
+                await repo.record(copy(old[0],snapshot_id='late-old-source'),old[1],old[2])
     asyncio.run(scenario())
 
 
@@ -242,8 +241,7 @@ def test_assignment_retained_on_empty_pages_and_profile_switch_then_explicitly_o
             assert second["account_sequence"] == 2
             assert second["unallocated_lifecycle"] == [event.revision_ref]
             assert second["observation"]["positions"][0]["signed_contracts"] == 2
-            with pytest.raises(OptionDomainError, match="EXECUTION_TARGET_CHANGED"):
-                await repo.latest(target)
+            assert await repo.latest(target) == second
             page = await repo.lifecycle_events(changed)
             assert len(page["events"]) == 1 and page["source_complete"]
             assert page["events"][0]["event"]["delivered_shares"] == -100
@@ -307,7 +305,8 @@ def test_unknown_permission_or_activity_support_never_looks_like_empty_success()
             obs, owned, caps = evidence(target, now[0])
             caps = copy(caps, approval_status="UNKNOWN", permitted_structures=[], lifecycle_support="UNSUPPORTED")
             result = await repo.record(obs, owned, caps)
-            assert "OPTIONS_APPROVAL_UNKNOWN" in result["blocking_reasons"]
+            assert result['capabilities']['approval_status']=='UNKNOWN'
+            assert result['complete'], 'Financial observations do not grant native option trading permissions'
             with pytest.raises(OptionDomainError, match="LIFECYCLE_CAPABILITY_UNAVAILABLE"):
                 await repo.lifecycle_events(target)
     asyncio.run(scenario())
@@ -470,4 +469,23 @@ def test_scope_change_during_collection_never_commits_foreign_evidence():
                 await service.snapshot(target, refresh=True)
             with pytest.raises(OptionDomainError, match="ACCOUNT_EVIDENCE_UNAVAILABLE"):
                 await repo.latest(target)
+    asyncio.run(scenario())
+
+
+def test_archived_lifecycle_and_ownership_survive_reconnect_without_relabelling_sources():
+    async def scenario():
+        async with database() as (repo, target, now, sessions):
+            obs, owned, caps = evidence(target, now[0])
+            event=activity(obs)
+            first=await repo.record(copy(obs,lifecycle_events=[event.model_dump(mode='json')]),owned,caps)
+            assert first['unallocated_lifecycle']==[event.revision_ref]
+            changed=copy(target,profile_id='new-profile',expected_generation=1)
+            now[0]+=timedelta(seconds=1)
+            observation,ownership,capabilities=evidence(changed,now[0])
+            second=await repo.record(copy(observation,snapshot_id='reconnected-source'),ownership,capabilities)
+            assert second['unallocated_lifecycle']==[event.revision_ref]
+            assert await repo.latest(target)==second
+            assert await repo.by_checkpoint(changed,first['checkpoint'])==first
+            page=await repo.lifecycle_events(changed)
+            assert page['events'][0]['event']['delivered_shares']==-100
     asyncio.run(scenario())

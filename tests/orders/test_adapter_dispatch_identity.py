@@ -41,3 +41,16 @@ def test_adapter_is_bound_into_authorization_hash_and_legacy_hash_is_unchanged()
     restored = StockDispatchCommand.model_validate(legacy)
     assert restored.model_dump(mode="json") == legacy
     assert restored.request_hash == digest(legacy)
+
+
+@pytest.mark.asyncio
+async def test_business_dispatch_does_not_require_a_caller_selected_adapter():
+    request=command(None)
+    assert 'expected_adapter_id' not in request.model_dump(mode='json')
+    def handle(http):
+        return httpx.Response(200,json=dict(request_hash=request.request_hash,adapter_id='runner-current-source',
+            adapter_order_id='native',adapter_order_ref=None,status='Submitted',filled='0',remaining='1',
+            avg_fill_price=None,contract={},adapter_metadata={'schemaVersion':1,'native':{},'diagnostics':{},'extensions':{}}))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle),base_url='http://runner') as http:
+        result=await RunnerDispatchClient('http://runner',service_token='trusted-service',client=http).submit(request)
+    assert result.adapter_id=='runner-current-source'

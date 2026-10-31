@@ -54,11 +54,10 @@ def test_hung_binding_is_cancelled_and_durable_plan_returns(monkeypatch):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('failure_stage', ['current', 'guard'])
-def test_current_binding_rejection_is_visible_without_changing_execution_guard(failure_stage):
+def test_current_binding_rejection_is_visible_without_changing_runner_resolution():
     async def run():
         service, retained, _ = fixture()
-        getattr(service.guard, failure_stage).side_effect = OptionDomainError(
+        service.guard.current.side_effect = OptionDomainError(
             'EXECUTION_TARGET_CHANGED', 'Binding changed.')
         result = await service.read('basket', 'owner')
         assert_unknown(result, retained, 'EXECUTION_TARGET_CHANGED')
@@ -120,3 +119,11 @@ def test_success_reports_verified_binding_and_preserves_frozen_plan():
         assert result['plan'] == retained['plan']
         assert result['execution_target'] == retained['execution_target']
     asyncio.run(run())
+
+
+@pytest.mark.asyncio
+async def test_analysis_does_not_add_a_second_execution_connection_gate():
+    service, _, target = fixture()
+    service.guard.guard.side_effect = AssertionError('Only Runner owns connection validation')
+    assert await current_analysis_target(service) == target
+    service.guard.guard.assert_not_awaited()

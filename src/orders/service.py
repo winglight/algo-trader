@@ -23,8 +23,6 @@ from algo_trader_broker_sdk.metadata import (
 )
 
 from ati_shared_sdk.common.runtime_control import invoke_runtime_action
-from ati_shared_sdk.common.account_risk_routing import resolve_account_risk_scope
-from ati_shared_sdk.common.broker_switch import BrokerSwitchGateReader
 from ati_shared_sdk.common.broker import (
     BrokerClientSupervisor,
     BrokerOrderError as IBOrderError,
@@ -35,23 +33,14 @@ from ati_shared_sdk.common.broker import (
     StockOrderRequest,
 )
 from ati_shared_sdk.common.broker.contracts import normalize_index_future_exchange
-from ati_shared_sdk.common.broker.asset_capability import require_broker_capability
-from ati_shared_sdk.common.broker.errors import BrokerCapabilityError
-from ati_shared_sdk.common.perpetual_risk import evaluate_perpetual_order_risk
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from ati_shared_sdk.common.market_data.pricing import PriceNormalizer
-from src.orders.execution_policy import prepare_strategy_execution
 from ati_shared_sdk.common.orders import OrderSide
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.guarded_dispatch import StockDispatchCommand, StockDispatchPayload
 from ati_shared_sdk.common.order_submission_validation import normalize_order_submission_payload
 from ati_shared_sdk.common.schemas import (
     BrokerOrderUpdateV2,
-    FundingLedgerEntryV1,
-    InstrumentRefV1,
-    MarketDataObjectEnvelopeV1,
-    PerpetualExecutionPolicyV1,
-    PerpetualPositionRiskV1,
 )
 from ati_shared_sdk.common.schemas import ExitSignal as RuntimeExitSignal
 from ati_shared_sdk.common.schemas import OrderIntent as RuntimeOrderIntent
@@ -243,7 +232,6 @@ class OrderSubmission:
     side: OrderSide
     quantity: float
     order_type: OrderType
-    resolved_execution_context: dict[str, str] | None = field(default=None, init=False)
     limit_price: float | None = None
     stop_price: float | None = None
     tif: str | None = None
@@ -379,7 +367,6 @@ class OrderExecutionService:
         flush_interval: float = 2.5,
         ib_client_supervisor: BrokerClientSupervisor | None = None,
         redis_manager: object | None = None,
-        broker_switch_gate_reader: BrokerSwitchGateReader | None = None,
         market_auto_cancel_delay: float = 1.0,
         exposure_admission=None,
         guarded_runner_client=None,
@@ -422,7 +409,6 @@ class OrderExecutionService:
         self._contextual_match_window = timedelta(minutes=20)
         self._contextual_match_window_cap = timedelta(hours=2)
         self._redis_manager = redis_manager  # type: ignore[assignment]
-        self._broker_switch_gate_reader = broker_switch_gate_reader
         self._unmatched_retry_tasks: dict[str, asyncio.Task] = {}
         self._unmatched_retry_delay = 5.0
         self._unmatched_retry_attempts = 10
@@ -1110,81 +1096,11 @@ class OrderExecutionService:
             )
         return effect in {PositionEffect.CLOSE, PositionEffect.REDUCE}
 
-    async def _resolve_current_execution_account(self) -> str | None:
-        profile_id = str((self._broker_manifest_cache or {}).get("profile_id") or "").strip()
-        if not profile_id:
-            return None
-        try:
-            profile = await self._repository.fetch_one(
-                "SELECT current_broker_account_id FROM broker_adapter_profiles "
-                "WHERE profile_id = ? AND deleted_at IS NULL", (profile_id,),
-            )
-        except Exception as exc:
-            raise OrderExecutionError("broker_execution_target_unavailable") from exc
-        return str((profile or {}).get("current_broker_account_id") or "").strip() or None
-
-    async def _enforce_global_risk_gate(
-        self, submission: OrderSubmission | None = None, *, resolved_account_id: str | None = None
-    ) -> None:
+    async def _enforce_global_risk_gate(self, submission: OrderSubmission | None = None) -> None:
         if self._is_reduce_only_submission(submission):
             return
-        perpetual_fail_closed = (
-            submission is not None
-            and str(submission.sec_type or "").strip().upper()
-            == "CRYPTO_PERPETUAL"
-        )
-        manager = getattr(self, "_redis_manager", None)
-        if manager is None:
-            if perpetual_fail_closed:
-                raise OrderExecutionError("risk_global_state_unavailable")
-            return
-        try:
-            client = await manager.get_client()  # type: ignore[attr-defined]
-        except Exception as exc:
-            if perpetual_fail_closed:
-                raise OrderExecutionError("risk_global_state_unavailable") from exc
-            return
-        account_id = None
-        try:
-            adapter_id, _environment = await self._active_adapter_identity()
-            account_id = resolved_account_id or await self._resolve_current_execution_account()
-            # Same canonical logical target as execution settings and Risk reset.
-            # Client account/raw_payload fields do not participate in resolution.
-            if account_id:
-                scope = await resolve_account_risk_scope(client, account_id)
-            else:
-                scope_raw = await client.get(
-                    f"risk:global:adapter_scope:{adapter_id.strip().lower()}"
-                )
-                scope = self._decode_redis_text(scope_raw)
-            if not scope:
-                raise OrderExecutionError("risk_global_scope_unavailable")
-            daily_raw = await client.get(f"risk:global:halt:daily_active:{scope}")
-            until_raw = await client.get(f"risk:global:halt:until:{scope}")
-        except OrderExecutionError:
-            raise
-        except Exception as exc:
-            if perpetual_fail_closed:
-                raise OrderExecutionError("risk_global_state_unavailable") from exc
-            daily_raw = None
-            until_raw = None
-        daily_halt = self._decode_redis_text(daily_raw) == "1"
-        is_global_halt = False
-        if until_raw:
-            try:
-                until_text = self._decode_redis_text(until_raw)
-                until = datetime.fromisoformat(until_text) if until_text else None
-                if until is None:
-                    raise ValueError("invalid halt until timestamp")
-                if until.tzinfo is None:
-                    until = until.replace(tzinfo=timezone.utc)
-                is_global_halt = datetime.now(timezone.utc) < until.astimezone(
-                    timezone.utc
-                )
-            except Exception:
-                is_global_halt = False
-        if daily_halt or is_global_halt:
-            raise OrderExecutionError("risk_global_halt")
+        client = await self._ensure_ib_client()
+        await client.check_trading_gate()
 
     @staticmethod
     def _decode_redis_text(value: Any) -> str:
@@ -1718,15 +1634,9 @@ class OrderExecutionService:
             except Exception:  # pragma: no cover - defensive cleanup
                 LOGGER.exception("Failed to disconnect IB client during shutdown")
 
-    async def _ensure_broker_switch_allows_submission(self) -> None:
-        reader = self._broker_switch_gate_reader
-        if reader is not None:
-            await reader.ensure_side_effect_allowed()
-
     async def submit_order_intent(self, intent: RuntimeOrderIntent) -> OrderRecord:
         """Submit a standardized OrderIntent through the normal order path."""
 
-        await self._ensure_broker_switch_allows_submission()
 
         metadata = dict(intent.metadata or {})
         metadata_exec_plan_id = self._metadata_text(
@@ -1940,7 +1850,6 @@ class OrderExecutionService:
     async def submit_exit_signal(self, signal: RuntimeExitSignal) -> OrderRecord:
         """Submit a standardized ExitSignal using the dedicated close/reduce path."""
 
-        await self._ensure_broker_switch_allows_submission()
         metadata = dict(signal.metadata or {})
         account = self._metadata_text(metadata, "account")
         existing = await self._repository.get_by_command_id(signal.exit_id)
@@ -2219,7 +2128,6 @@ class OrderExecutionService:
     async def _submit_order(self, submission: OrderSubmission, *, resume_delivery=None) -> OrderRecord:
         """Submit an order to the active broker and persist the initial record."""
 
-        await self._ensure_broker_switch_allows_submission()
 
         declared_sec_type = str(submission.sec_type or "").strip()
 
@@ -2281,37 +2189,12 @@ class OrderExecutionService:
                 if delivery_pending is None:
                     return existing
 
-        active_adapter_id, adapter_environment = await self._active_adapter_identity()
-        if spec_exit_key:
-            opening_adapter = submission.raw_payload["metadata"].get("spec_exit_entry_adapter_id")
-            if opening_adapter is not None and opening_adapter != active_adapter_id:
-                raise OrderExecutionError("spec_exit_entry_adapter_changed")
-        if adapter_environment == "SIMULATED":
-            raise OrderExecutionError(
-                "Sim broker adapter orders are not persisted to the live orders database; "
-                "switch broker_runner to a configured paper/live adapter before submitting orders."
-            )
-        manifest = self._broker_manifest_cache or {}
-        capabilities = manifest.get('capabilities')
-        if not isinstance(capabilities, Mapping):
-            raise OrderExecutionError('Broker capabilities are unavailable; order submission is blocked')
-        explicit_asset = capabilities.get('requires_explicit_asset_class')
-        if explicit_asset is not None and type(explicit_asset) is not bool:
-            raise OrderExecutionError('Broker asset class policy is invalid')
-        if explicit_asset and not declared_sec_type:
-            raise OrderExecutionError(
-                "asset class is required for this broker adapter"
-            )
+        # Connection metadata is optional ledger provenance, never admission.
+        active_adapter_id, _ = await self._active_adapter_identity()
 
-        # Global risk gate check from Redis
-        submission.resolved_execution_context = None
-        risk_account_id = await self._resolve_current_execution_account()
-        await self._enforce_global_risk_gate(submission, resolved_account_id=risk_account_id)
-        if risk_account_id:
-            submission.resolved_execution_context = {
-                "profileId": str((self._broker_manifest_cache or {}).get("profile_id") or ""),
-                "accountId": risk_account_id,
-            }
+        # Runner resolves the selected connection and applies its trading gate.
+        # Orders never discovers an account or constructs execution identity.
+        await self._enforce_global_risk_gate(submission)
 
         try:
             quantity = float(submission.quantity)
@@ -2423,12 +2306,6 @@ class OrderExecutionService:
         elif is_crypto_perpetual:
             self._validate_crypto_perpetual_submission(submission, order_type=order_type, tif=tif)
 
-        try:
-            require_broker_capability(capabilities, asset_class=normalized_sec_type,
-                order_type=order_type.value, time_in_force=tif)
-        except BrokerCapabilityError as exc:
-            raise OrderExecutionError(str(exc)) from exc
-
         if submission.reduce_only and not (is_crypto_spot or is_crypto_perpetual) and not submission.account:
             # Resolve the account before persisting the reservation. An empty-account
             # row would otherwise be invisible to another worker using the real account.
@@ -2438,8 +2315,6 @@ class OrderExecutionService:
                 local_symbol=submission.local_symbol,
             )
             submission.account = self._normalize_account(getattr(position, "account", None))
-            if not submission.account:
-                raise OrderExecutionError("close_account_unconfirmed")
 
         existing_spec_exit = None
         if spec_exit_key:
@@ -2633,6 +2508,8 @@ class OrderExecutionService:
                 perpetual=is_crypto_perpetual,
                 broker_order_id=final_order.adapter_order_id,
             )
+            native_update = result.adapter_metadata['extensions']['brokerOrderUpdateV2']
+            neutral_fields['execution_target_id'] = native_update['identity']['executionTargetId']
             refreshed = await self._repository.update_fields(final_order.id, neutral_fields)
             if refreshed is not None:
                 final_order = refreshed
@@ -2911,8 +2788,6 @@ class OrderExecutionService:
             pending.remaining_quantity = available
 
     async def _apply_execution_preferences(self, submission: OrderSubmission) -> None:
-        if submission.account:
-            raise OrderExecutionError("Strategy orders inherit the active broker profile; per-order account overrides are not supported")
         raw = dict(submission.raw_payload or {})
         metadata = raw.get("metadata") if isinstance(raw.get("metadata"), Mapping) else {}
         contract = {
@@ -2939,25 +2814,19 @@ class OrderExecutionService:
             )).rstrip(":")
         effect = submission.position_effect.value if isinstance(submission.position_effect, PositionEffect) else submission.position_effect
         try:
-            plan = await prepare_strategy_execution(
-                self._repository, await self._ensure_ib_client(), contract=contract,
+            plan = await (await self._ensure_ib_client()).prepare_execution(
+                contract=contract,
                 instrument_id=instrument_id, side=submission.side.value, position_effect=str(effect or ""),
                 preferences=metadata.get("executionPreferences"),
-                expected_adapter_id=(self._broker_manifest_cache or {}).get("adapter_id"),
-                expected_profile_id=(self._broker_manifest_cache or {}).get("profile_id"),
             )
         except Exception as exc:
             self._broker_manifest_cache = None
             raise OrderExecutionError(f"Execution settings could not prepare this order: {exc}") from exc
-        if (submission.resolved_execution_context is not None
-                and (str(plan.get("profileId") or "") != submission.resolved_execution_context["profileId"]
-                     or str(plan["snapshot"].get("accountId") or "") != submission.resolved_execution_context["accountId"])):
-            raise OrderExecutionError("broker_execution_target_changed")
         submission.order_type = OrderType(plan["orderType"])
         submission.tif = plan["timeInForce"]
         submission.limit_price = float(plan["limitPrice"]) if plan["limitPrice"] is not None else None
         submission.limit_price_decimal = plan["limitPrice"]
-        submission.pricing_policy = "account_execution_settings"
+        submission.pricing_policy = "runner_execution_settings"
         submission.pricing_trace_json = {**plan, "instrumentId": instrument_id}
         submission.raw_payload = {**raw, "executionSettings": submission.pricing_trace_json}
 
@@ -2976,10 +2845,8 @@ class OrderExecutionService:
         if admission_intent is not None:
             require(sec_type == "STK" and self._guarded_runner_client is not None and self._exposure_admission is not None,
                     "DISPATCH_AUTHORITY_UNAVAILABLE", "Admitted stock orders require the authenticated guarded Runner client.")
-        execution_context = self._execution_context(submission)
-        adapter_parameters = {"executionContext": execution_context} if execution_context else {}
-        if execution_context and isinstance(submission.pricing_trace_json, Mapping) and "requestTimeoutSeconds" in submission.pricing_trace_json:
-            adapter_parameters["executionRequestTimeoutSeconds"] = submission.pricing_trace_json["requestTimeoutSeconds"]
+        purpose = ((submission.raw_payload or {}).get('metadata') or {}).get('executionPurpose', 'LEDGER_TRADING')
+        adapter_parameters = {'executionPurpose': purpose} if purpose is not None else {}
         if sec_type == "FUT":
             contract_id = self._contract_id_from_submission(submission)
             effect = getattr(submission.position_effect, 'value', submission.position_effect)
@@ -3012,7 +2879,7 @@ class OrderExecutionService:
                 trading_class=submission.trading_class,
                 contract_id=contract_id,
                 tif=tif,
-                account=submission.account,
+                account=None,
                 client_order_id=submission.client_order_id,
                 position_effect=(submission.position_effect.value if isinstance(submission.position_effect, PositionEffect) else submission.position_effect),
                 adapter_order_id=adapter_order_id,
@@ -3037,7 +2904,7 @@ class OrderExecutionService:
                 local_symbol=submission.local_symbol,
                 trading_class=submission.trading_class,
                 tif=tif,
-                account=submission.account,
+                account=None,
                 client_order_id=submission.client_order_id,
                 outside_rth=submission.outside_rth,
                 position_effect=(submission.position_effect.value if isinstance(submission.position_effect, PositionEffect) else submission.position_effect),
@@ -3056,7 +2923,7 @@ class OrderExecutionService:
             currency=currency,
             primary_exchange=submission.primary_exchange,
             tif=tif,
-            account=submission.account,
+            account=None,
             client_order_id=submission.client_order_id,
             outside_rth=submission.outside_rth,
             position_effect=(submission.position_effect.value if isinstance(submission.position_effect, PositionEffect) else submission.position_effect),
@@ -3064,23 +2931,11 @@ class OrderExecutionService:
             adapter_parameters=adapter_parameters,
         )
         if admission_intent is not None:
-            retained_order = await self._repository.get_by_id(admission_intent.order_id)
-            require(retained_order is not None and bool(retained_order.adapter_id),
-                    "DISPATCH_RECEIPT_INVALID", "Dispatch requires the retained order adapter identity.")
-            command = StockDispatchCommand(intent=admission_intent, expected_adapter_id=retained_order.adapter_id,
+            command = StockDispatchCommand(intent=admission_intent,
                 stock=StockDispatchPayload.from_broker(request, admission_intent.context))
             await self._exposure_admission.repository.bind_native(command)
             return await self._guarded_runner_client.place_guarded_stock_order(command)
         return await client.place_stock_order(request)
-
-    @staticmethod
-    def _execution_context(submission: OrderSubmission) -> dict[str, str] | None:
-        if submission.resolved_execution_context is not None:
-            return dict(submission.resolved_execution_context)
-        plan = submission.pricing_trace_json
-        if submission.pricing_policy != "account_execution_settings" or not isinstance(plan, Mapping):
-            return None
-        return {"profileId": str(plan["profileId"]), "accountId": str(plan["snapshot"]["accountId"])}
 
     @staticmethod
     def _crypto_venue() -> str:
@@ -3215,23 +3070,6 @@ class OrderExecutionService:
                 "Perpetual risk-increasing orders require positionEffect=OPEN"
             )
 
-    @staticmethod
-    def _crypto_execution_target(
-        manifest: Mapping[str, Any] | None, *, asset_class: str
-    ) -> str:
-        capabilities = manifest.get("capabilities") if isinstance(manifest, Mapping) else None
-        native = capabilities.get("native") if isinstance(capabilities, Mapping) else None
-        targets = native.get("executionTargets") if isinstance(native, Mapping) else None
-        target = targets.get(asset_class) if isinstance(targets, Mapping) else None
-        if not target and asset_class == "CRYPTO_SPOT" and isinstance(native, Mapping):
-            target = native.get("executionTargetId")
-        value = str(target or "").strip()
-        if not value:
-            raise OrderExecutionError(
-                "CCXT Crypto execution target is unavailable from Broker manifest"
-            )
-        return value
-
     def _crypto_neutral_fields(
         self,
         submission: OrderSubmission,
@@ -3247,10 +3085,7 @@ class OrderExecutionService:
             ),
             "asset_class": "CRYPTO_PERPETUAL" if perpetual else "CRYPTO_SPOT",
             "venue": self._crypto_venue(),
-            "execution_target_id": self._crypto_execution_target(
-                self._broker_manifest_cache,
-                asset_class=("CRYPTO_PERPETUAL" if perpetual else "CRYPTO_SPOT"),
-            ),
+
             "quantity_decimal": canonical_decimal_string(str(submission.quantity)),
             "price_decimal": (
                 canonical_decimal_string(
@@ -3307,15 +3142,12 @@ class OrderExecutionService:
             raise OrderExecutionError(
                 "Broker Runner client does not support V2 Crypto orders"
             )
-        target = self._crypto_execution_target(
-            self._broker_manifest_cache, asset_class="CRYPTO_SPOT"
-        )
         order_type = self._normalise_order_type(submission.order_type)
         payload = {
             "schemaVersion": "broker-order-request.v2",
             "commandId": command_id,
             "clientOrderId": str(submission.client_order_id or command_id),
-            "executionTargetId": target,
+            "assetClass": "CRYPTO_SPOT",
             "instrumentId": self._crypto_instrument_id(submission.symbol),
             "side": self._normalise_side(submission.side).value,
             "orderType": "MARKET" if order_type is OrderType.MARKET else "LIMIT",
@@ -3334,13 +3166,10 @@ class OrderExecutionService:
             ),
             "legId": None,
         }
-        context = self._execution_context(submission)
-        update = BrokerOrderUpdateV2.model_validate(
-            await method(payload, execution_context=context, timeout=submission.pricing_trace_json["requestTimeoutSeconds"]) if context else await method(payload)
-        )
+        purpose = ((submission.raw_payload or {}).get('metadata') or {}).get('executionPurpose', 'LEDGER_TRADING')
+        update = BrokerOrderUpdateV2.model_validate(await method(payload, execution_purpose=purpose))
         if (
-            update.identity.execution_target_id != target
-            or update.instrument_id != payload["instrumentId"]
+            update.instrument_id != payload["instrumentId"]
             or update.command_id != command_id
             or update.client_order_id != payload["clientOrderId"]
         ):
@@ -3412,24 +3241,14 @@ class OrderExecutionService:
             raise OrderExecutionError(
                 "Broker Runner client does not support V2 perpetual orders"
             )
-        target = self._crypto_execution_target(
-            self._broker_manifest_cache, asset_class="CRYPTO_PERPETUAL"
-        )
         instrument_id = self._crypto_perpetual_instrument_id(submission.symbol)
         quantity_decimal = canonical_decimal_string(submission.quantity_decimal)
-        await self._enforce_perpetual_order_risk(
-            client=client,
-            submission=submission,
-            target=target,
-            instrument_id=instrument_id,
-            quantity_decimal=quantity_decimal,
-        )
         order_type = self._normalise_order_type(submission.order_type)
         payload = {
             "schemaVersion": "broker-order-request.v2",
             "commandId": command_id,
             "clientOrderId": str(submission.client_order_id or command_id),
-            "executionTargetId": target,
+            "assetClass": "CRYPTO_PERPETUAL",
             "instrumentId": instrument_id,
             "side": self._normalise_side(submission.side).value,
             "orderType": "MARKET" if order_type is OrderType.MARKET else "LIMIT",
@@ -3448,13 +3267,15 @@ class OrderExecutionService:
             ),
             "legId": None,
         }
-        context = self._execution_context(submission)
-        update = BrokerOrderUpdateV2.model_validate(
-            await method(payload, execution_context=context, timeout=submission.pricing_trace_json["requestTimeoutSeconds"]) if context else await method(payload)
-        )
+        # Persist native funding facts without selecting or validating a broker
+        # identity here. Runner repeats financial admission at the final writer.
+        prepared = await client.prepare_perpetual_order(payload)
+        for item in prepared.get('fundingEntries', []):
+            await self._repository.upsert_funding_entry(item)
+        purpose = ((submission.raw_payload or {}).get('metadata') or {}).get('executionPurpose', 'LEDGER_TRADING')
+        update = BrokerOrderUpdateV2.model_validate(await method(payload, execution_purpose=purpose))
         if (
-            update.identity.execution_target_id != target
-            or update.instrument_id != instrument_id
+            update.instrument_id != instrument_id
             or update.command_id != command_id
             or update.client_order_id != payload["clientOrderId"]
         ):
@@ -3500,174 +3321,6 @@ class OrderExecutionService:
             },
         )
 
-    async def _enforce_perpetual_order_risk(
-        self,
-        *,
-        client: Any,
-        submission: OrderSubmission,
-        target: str,
-        instrument_id: str,
-        quantity_decimal: str,
-    ) -> None:
-        required_methods = (
-            "market_metadata_v2",
-            "market_data_objects_v1",
-            "position_risk_v1",
-            "funding_ledger_v1",
-            "reconcile_v2",
-        )
-        if any(not callable(getattr(client, name, None)) for name in required_methods):
-            raise OrderExecutionError(
-                "Perpetual risk inputs are unavailable from Broker Runner"
-            )
-        try:
-            metadata_rows = await client.market_metadata_v2(target)
-            market_rows = await client.market_data_objects_v1(
-                "okx-perpetual-demo-market-1"
-            )
-            risk_rows = await client.position_risk_v1(target)
-            funding_rows = await client.funding_ledger_v1(target)
-            reconciliation = await client.reconcile_v2(target)
-            if str(reconciliation.get("executionTargetId") or "") != target:
-                raise ValueError("perpetual reconciliation target mismatch")
-            funding_entries = [
-                FundingLedgerEntryV1.model_validate(row) for row in funding_rows
-            ]
-            if any(
-                item.execution_target_id != target or item.source != "BROKER_ACTUAL"
-                for item in funding_entries
-            ):
-                raise ValueError("perpetual funding ledger target/source mismatch")
-            metadata_by_instrument = {
-                str(item.get("instrumentId") or ""): item for item in metadata_rows
-            }
-            metadata = next(
-                item
-                for item in metadata_rows
-                if str(item.get("instrumentId") or "") == instrument_id
-            )
-            aliases = {
-                field.alias or name
-                for name, field in InstrumentRefV1.model_fields.items()
-            }
-            instrument = InstrumentRefV1.model_validate(
-                {key: value for key, value in metadata.items() if key in aliases}
-            )
-            all_envelopes = [
-                MarketDataObjectEnvelopeV1.model_validate(item) for item in market_rows
-            ]
-            for item in all_envelopes:
-                item_metadata = metadata_by_instrument.get(item.instrument_id)
-                if (
-                    item.market_data_target_id != "okx-perpetual-demo-market-1"
-                    or item.source != "OKX"
-                    or not isinstance(item_metadata, Mapping)
-                    or item.metadata_hash != item_metadata.get("metadataHash")
-                ):
-                    raise ValueError("perpetual market-data provenance mismatch")
-            envelopes = [
-                item for item in all_envelopes if item.instrument_id == instrument_id
-            ]
-            if {item.object_type for item in envelopes} != {
-                "mark",
-                "index",
-                "funding",
-            }:
-                raise ValueError("perpetual market-data coverage is incomplete")
-            data_available_at = {
-                item.object_type: item.available_at for item in envelopes
-            }
-            parsed_risk_rows = [
-                PerpetualPositionRiskV1.model_validate(item) for item in risk_rows
-            ]
-            if any(item.execution_target_id != target for item in parsed_risk_rows):
-                raise ValueError("perpetual position-risk target mismatch")
-            for item in funding_entries:
-                await self._repository.upsert_funding_entry(
-                    item.model_dump(by_alias=True, mode="json")
-                )
-            position_risk = next(
-                (
-                    item
-                    for item in parsed_risk_rows
-                    if item.instrument_id == instrument_id
-                ),
-                None,
-            )
-            positions = reconciliation.get("positions")
-            current_contracts = "0"
-            if isinstance(positions, list):
-                current = next(
-                    (
-                        item
-                        for item in positions
-                        if isinstance(item, Mapping)
-                        and str(item.get("instrumentId") or "") == instrument_id
-                    ),
-                    None,
-                )
-                if current is not None:
-                    current_contracts = canonical_decimal_string(
-                        current.get("quantityDecimal") or "0"
-                    )
-            native = (
-                (self._broker_manifest_cache or {}).get("capabilities", {}).get(
-                    "native", {}
-                )
-            )
-            perpetual_policy = (
-                native.get("perpetualPolicy") if isinstance(native, Mapping) else None
-            )
-            mode_matches = (
-                isinstance(perpetual_policy, Mapping)
-                and perpetual_policy.get("positionMode") == "ONE_WAY"
-                and perpetual_policy.get("marginMode") == "ISOLATED"
-                and str(perpetual_policy.get("fixedLeverage")) == "2"
-                and native.get("paperOnly") is True
-            )
-            policy = PerpetualExecutionPolicyV1(
-                schemaVersion="perpetual-execution-policy.v1",
-                executionPolicyId="okx-demo-usdt-perpetual-isolated-2x-v1",
-                executionTargetId=target,
-                marketDataTargetId="okx-perpetual-demo-market-1",
-                riskDomainId="crypto_perpetual_24x7",
-                positionMode="ONE_WAY",
-                marginMode="ISOLATED",
-                leverageDecimal="2",
-                settlementCurrency="USDT",
-                allowedInstrumentIds=[
-                    "crypto-perpetual:BTC-USDT:USDT:OKX",
-                    "crypto-perpetual:ETH-USDT:USDT:OKX",
-                ],
-                orderTypes=["MARKET", "LIMIT"],
-                timeInForce=["GTC", "IOC"],
-                live=False,
-            )
-            decision = evaluate_perpetual_order_risk(
-                policy=policy,
-                instrument=instrument,
-                side=self._normalise_side(submission.side).value,
-                quantity_decimal=quantity_decimal,
-                reduce_only=bool(submission.reduce_only),
-                position_effect="CLOSE" if submission.reduce_only else "OPEN",
-                current_contracts_decimal=current_contracts,
-                data_available_at=data_available_at,
-                evaluated_at=datetime.now(timezone.utc),
-                mode_matches=mode_matches,
-                reconciliation_ready=(
-                    str(reconciliation.get("executionTargetId") or "") == target
-                ),
-                position_risk=position_risk,
-            )
-        except (StopIteration, TypeError, ValueError) as exc:
-            raise OrderExecutionError(
-                "Perpetual risk inputs are invalid or incomplete"
-            ) from exc
-        if decision.decision == "BLOCK":
-            raise OrderExecutionError(
-                "Perpetual risk gate blocked the order: "
-                + ", ".join(decision.reasons)
-            )
 
     async def modify_stop_order(
         self,
@@ -4712,21 +4365,7 @@ class OrderExecutionService:
         rule_id_value = _truncate_varchar(submission.rule_id)
         command_id_value = _truncate_varchar(command_id)
         client_order_id_value = _truncate_varchar(submission.client_order_id)
-        account_value = _truncate_varchar(submission.account)
-        profile_id = str((self._broker_manifest_cache or {}).get('profile_id') or '').strip()
-        if profile_id:
-            # Pin before preview/frozen ownership, not after the first fill.
-            # The Runner rechecks this same execution target under its lock.
-            binding = await self._repository.fetch_one(
-                'SELECT a.broker_account_ref FROM broker_adapter_profiles p '
-                'JOIN broker_accounts a ON a.id = p.current_broker_account_id '
-                'WHERE p.profile_id = ? AND p.deleted_at IS NULL AND a.deleted_at IS NULL',
-                (profile_id,))
-            native_account = self._normalise_identifier((binding or {}).get('broker_account_ref'))
-            if not native_account or (account_value and account_value != native_account):
-                raise OrderExecutionError('broker_execution_account_unconfirmed')
-            account_value = native_account
-            submission.account = native_account
+        account_value = _truncate_varchar(submission.account) if self._is_reduce_only_submission(submission) else None
         parent_order_id_value = _truncate_varchar(submission.parent_order_id)
         invoker_value = _truncate_varchar(submission.invoker)
         invoker_type_value = _truncate_varchar(submission.invoker_type)
@@ -9743,6 +9382,13 @@ class OrderExecutionService:
         # the true pre-callback state for change detection and fill deltas.
         previous_record = self._snapshot_order(order)
         updates: dict[str, Any] = {}
+        # Passive ledger attribution comes from the native lifecycle callback,
+        # never a pre-submission account lookup or a trading prerequisite.
+        if not order.account:
+            native_account = self._extract_trade_match_context(update).account
+            if native_account:
+                updates['account'] = native_account
+                order.account = native_account
         incoming_metadata = validate_adapter_metadata(update.adapter_metadata)
         incoming_extensions = incoming_metadata.get("extensions")
         if isinstance(incoming_extensions, Mapping) and incoming_extensions:
@@ -11052,7 +10698,7 @@ class OrderExecutionService:
                     )
                 execution_target_id = str(order.execution_target_id or "").strip()
                 instrument_id = str(order.instrument_id or "").strip()
-                if not execution_target_id or not instrument_id:
+                if not instrument_id:
                     raise OrderExecutionError(
                         "Crypto order is missing V2 execution identity"
                     )
@@ -11060,6 +10706,7 @@ class OrderExecutionService:
                     await method(
                         {
                             "commandId": str(uuid4()),
+                            "assetClass": order.asset_class,
                             "executionTargetId": execution_target_id,
                             "brokerOrderId": identifier,
                             "instrumentId": instrument_id,
@@ -11071,7 +10718,7 @@ class OrderExecutionService:
                         "Broker V2 cancel acknowledgement identity mismatch"
                     )
                 if (
-                    update.identity.execution_target_id != execution_target_id
+                    (execution_target_id and update.identity.execution_target_id != execution_target_id)
                     or update.instrument_id != instrument_id
                 ):
                     raise OrderExecutionError(
@@ -11161,25 +10808,11 @@ class OrderExecutionService:
         if manifest is None:
             try:
                 client = await self._ensure_ib_client()
-            except Exception as exc:
-                raise OrderExecutionError("broker manifest is unavailable") from exc
-            getter = getattr(client, "get_manifest", None)
-            if not callable(getter):
-                raise OrderExecutionError("broker client does not expose a manifest")
-            try:
-                manifest = await getter()
-            except Exception as exc:
-                raise OrderExecutionError("broker manifest is unavailable") from exc
-            self._broker_manifest_cache = manifest
-        adapter_id = str(manifest.get("adapter_id") or "").strip()
-        environment = str(manifest.get("environment") or "").strip().upper()
-        if not adapter_id or environment not in {"SIMULATED", "PAPER", "LIVE"}:
-            raise OrderExecutionError("broker manifest identity is invalid")
-        return adapter_id, environment
-
-    async def _broker_adapter_is_simulated(self) -> bool:
-        adapter_id, environment = await self._active_adapter_identity()
-        return environment == "SIMULATED"
+                manifest = await asyncio.wait_for(client.get_manifest(), timeout=2)
+                self._broker_manifest_cache = manifest
+            except Exception:
+                manifest = {}
+        return str(manifest.get("adapter_id") or "broker_runner"), str(manifest.get("environment") or "UNKNOWN")
 
     async def _warmup_ib_client(self) -> None:
         try:

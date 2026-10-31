@@ -44,6 +44,12 @@ class RunnerGuard:
             account=target.account_id, environment=target.environment.lower(),
             expected_generation=target.expected_generation))
 
+    async def bind_plan(self, plan):
+        return await self.client.bind_option_plan(plan)
+
+    async def bind_contracts(self, legs):
+        return await self.client.bind_option_contracts(legs)
+
     async def current(self):
         return await self.client.current_option_context()
 

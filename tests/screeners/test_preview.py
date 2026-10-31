@@ -78,6 +78,9 @@ class FakeRedis:
 
 
 class FakePreviewBroker:
+    async def manifest(self):
+        return {'capabilities': {'native': {'screener': {'provider': 'ib'}}}}
+
     def __init__(self) -> None:
         self.discovery_requests: list[Any] = []
 

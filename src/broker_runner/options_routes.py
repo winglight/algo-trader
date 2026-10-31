@@ -74,6 +74,10 @@ async def _parse(request, cls):
 async def _invoke(request, request_type, response_type, method, *, allowed=READERS):
     runtime = _authorize(request, allowed)
     parsed = await _parse(request, request_type)
+    return await read_native(request.app, runtime, parsed, response_type, method)
+
+
+async def read_native(app, runtime, parsed, response_type, method):
     scope = scope_of(parsed)
     try:
         active, verified = await runtime.current_account(scope)
@@ -86,8 +90,8 @@ async def _invoke(request, request_type, response_type, method, *, allowed=READE
         # This is an internal call with a registry-verified native reference;
         # caller JSON is never permitted to supply this binding object.
         active.bind_option_account(verified)
-        dispatch = getattr(request.app.state, "option_dispatch_service", None)
-        lifecycle = getattr(request.app.state, "option_lifecycle_archive", None)
+        dispatch = getattr(app.state, "option_dispatch_service", None)
+        lifecycle = getattr(app.state, "option_lifecycle_archive", None)
         normalizer = getattr(runtime, "normalizer", None)
         from src.broker_adapters.options import state_extension
         extension = state_extension(active)
@@ -432,3 +436,35 @@ async def activity_interpret(request: Request):
         raise OptionDomainError("BROKER_CONNECTION_UNAVAILABLE", "Broker activity source is unavailable.", status=503) from exc
     except BrokerContractError as exc:
         raise OptionDomainError("BROKER_OPTIONS_CONTRACT_INVALID", str(exc), status=502) from exc
+
+
+@router.post('/plans/bind')
+async def bind_economic_plan(request: Request):
+    from .option_plan_binding import bind_plan
+    runtime = _authorize(request, frozenset({'options'}))
+    try:
+        from ati_shared_sdk.common.options.models import OptionPlanSpec
+        plan = OptionPlanSpec.model_validate(strict_json_loads(await request.body()))
+    except (ValidationError, ValueError) as exc:
+        raise OptionDomainError('OPTIONS_CONTRACT_INVALID', 'An economic option plan without execution selectors is required.') from exc
+    return (await bind_plan(request.app, runtime, plan)).model_dump(mode='json')
+
+
+@router.post('/contracts/bind-economic')
+async def bind_economic_contracts(request: Request):
+    from .option_plan_binding import resolve_bindings
+    from ati_shared_sdk.common.options.models import EconomicLeg
+    from ati_shared_sdk.common.options.account_evidence import EvidenceModel
+    from pydantic import Field
+
+    class Query(EvidenceModel):
+        legs: list[EconomicLeg] = Field(min_length=1, max_length=8)
+
+    runtime = _authorize(request, frozenset({'options'}))
+    try:
+        query = Query.model_validate(strict_json_loads(await request.body()))
+    except (ValidationError, ValueError) as exc:
+        raise OptionDomainError('OPTIONS_CONTRACT_INVALID', 'Economic option legs without execution selectors are required.') from exc
+    _, bindings, caps = await resolve_bindings(request.app, runtime, query.legs)
+    return {'bindings': [binding.model_dump(mode='json') for binding in bindings],
+            'capabilities': dataclass_to_payload(caps)}

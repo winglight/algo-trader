@@ -1,31 +1,18 @@
-from __future__ import annotations
-
+"""Execution selection belongs to Runner; Orders propagates its business result."""
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 import pytest
-
-from ati_shared_sdk.common.broker_switch import BrokerSwitchGateError
+from ati_shared_sdk.common.broker.errors import BrokerError
 from src.orders.config import OrdersServiceSettings
 from src.orders.service import OrderExecutionService
 
-
-class _BlockingGate:
-    async def ensure_side_effect_allowed(self) -> None:
-        raise BrokerSwitchGateError(
-            "broker_adapter_switch_in_progress",
-            "Broker adapter switch is in progress",
-            operation_id="op-gate",
-            correlation_id="corr-gate",
-        )
-
-
 @pytest.mark.asyncio
-async def test_orders_submission_gate_blocks_before_broker_side_effect() -> None:
-    service = OrderExecutionService(
-        repository=object(),  # type: ignore[arg-type]
-        settings=OrdersServiceSettings(),
-        broker_switch_gate_reader=_BlockingGate(),  # type: ignore[arg-type]
-    )
-
-    with pytest.raises(BrokerSwitchGateError) as exc_info:
-        await service._ensure_broker_switch_allows_submission()  # noqa: SLF001
-
-    assert exc_info.value.operation_id == "op-gate"
+async def test_orders_preserves_runner_rejection_without_reading_connection_metadata():
+    broker=SimpleNamespace(check_trading_gate=AsyncMock(side_effect=BrokerError('Configured loss protection is active',code='risk_global_halt')))
+    repository=SimpleNamespace(fetch_one=AsyncMock(side_effect=AssertionError('No broker/account lookup in Orders')))
+    service=OrderExecutionService(repository,OrdersServiceSettings(),ib_client_factory=lambda:broker)
+    with pytest.raises(BrokerError,match='loss protection') as result:
+        await service._enforce_global_risk_gate()
+    assert result.value.code=='risk_global_halt'
+    broker.check_trading_gate.assert_awaited_once_with()
+    repository.fetch_one.assert_not_awaited()

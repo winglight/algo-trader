@@ -570,7 +570,7 @@ async def test_ml_runtime_bootstrap_rejects_missing_verification_projection(
 
 
 @pytest.mark.asyncio
-async def test_paper_candidate_runtime_bootstrap_rejects_live_broker() -> None:
+async def test_validation_runtime_bootstrap_does_not_select_execution_environment(monkeypatch) -> None:
     repository = _DeploymentRepository(
         _bundle(
             decision_contract="TARGET_POSITION",
@@ -589,8 +589,11 @@ async def test_paper_candidate_runtime_bootstrap_rejects_live_broker() -> None:
         broker_capability_provider=live_capability,
     )
 
-    with pytest.raises(ValueError, match="ml_paper_requires_paper_broker_environment"):
-        await service._validate_ml_runtime_readiness(repository.bundle, repository.row)
+    from unittest.mock import AsyncMock
+    service._broker_capability_provider = AsyncMock(side_effect=AssertionError('Runtime readiness is independent of broker selection'))
+    monkeypatch.setattr(service, '_require_compatible_ml_inference_runtime', AsyncMock(return_value={}))
+    await service._validate_ml_runtime_readiness(repository.bundle, repository.row)
+    service._broker_capability_provider.assert_not_awaited()
 
     assert repository.status_updates == []
 

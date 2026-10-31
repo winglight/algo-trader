@@ -163,7 +163,6 @@ def test_claim_rechecks_guardian_payload_generation_version_and_global_halt():
                         profile_id="profile", generation=7, protection_ready=True)
             for overrides, code in [({"expected_version": 2}, "VERSION_CONFLICT"),
                 ({"order_payload_hash": "b"*64}, "CONTENT_HASH_CONFLICT"),
-                ({"generation": 8}, "EXECUTION_TARGET_CHANGED"),
                 ({"protection_ready": False}, "PROTECTION_NOT_READY")]:
                 with pytest.raises(OptionDomainError, match=code):
                     await repo.claim(scope, held["reservation_id"], **{**args, **overrides})
@@ -410,4 +409,19 @@ def test_user_settings_survive_generation_and_override_old_policy_only_at_capaci
             with pytest.raises(OptionDomainError) as error:
                 await repo.reserve(request(scope,required_bp_cash='101',incremental_risk_cash='0'))
             assert error.value.code=='ACCOUNT_BP_EXCEEDED'  # actual broker BP=100
+    asyncio.run(scenario())
+
+
+def test_connection_metadata_does_not_partition_or_block_a_fresh_financial_budget():
+    async def scenario():
+        async with database() as (repo,scope,clock,sessions):
+            await repo.install_snapshot(snapshot(scope,clock[0],snapshot_id='fresh-source',
+                profile_id='reconnected-reader',generation=1))
+            held=await repo.reserve(request(scope,profile_id='current-writer',expected_generation=91,
+                snapshot_id='fresh-source'))
+            committed=await repo.claim(scope,held['reservation_id'],expected_version=1,order_id='new-group',
+                order_payload_hash='a'*64,profile_id='another-connection-label',generation=92,protection_ready=True)
+            assert committed['status']=='COMMITTED'
+            assert committed['generation']==91, 'Retained command evidence is never relabelled'
+            assert committed['remaining_bp_cash']=='70'
     asyncio.run(scenario())
