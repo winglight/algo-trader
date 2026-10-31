@@ -182,3 +182,15 @@ async def test_summary_query_executes_against_canonical_columns_and_frozen_plan(
         assert await load_basket_summaries(None, 'owner', []) == {}
     finally:
         db.close()
+
+
+@pytest.mark.parametrize('context',[None,{}])
+def test_pending_closed_round_with_null_context_keeps_cash_unknown(context):
+    known=projection('known');known['fees_status']='FINAL'
+    good=record('known',payload=wire(known),payload_hash=digest(known))
+    frozen={'entry_request':{'context':context}}
+    pending=record('pending',state='CLOSED',round_payload=wire(frozen),round_hash=digest(frozen))
+    summary=decorate_basket(item(),retained(),[good,pending],'2026-10-18T06:00:00Z')['performance_summary']
+    assert summary['pending_closed_rounds']==1
+    assert summary['summary_complete'] is False
+    assert summary['net_pnl'] is None and summary['fees_cash'] is None
