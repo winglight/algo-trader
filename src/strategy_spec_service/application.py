@@ -605,9 +605,21 @@ def create_app(
                 workflow_builder=app.state.strategy_spec_service._build_workflow_definition,
                 market_data_client_provider=lambda: getattr(app.state, "market_data_client", None),
             )
+            async def publish_combination_update(combo_id, kind):
+                # Push the committed snapshot, not an invalidation that makes every
+                # browser refetch all combinations for every historical day.
+                from .combination_reports import CombinationReports
+                from .combination_updates import publish_combination_snapshot
+                await publish_combination_snapshot(
+                    CombinationReports(repository, app.state.strategy_spec_service,
+                        screeners_client=app.state.screeners_client,
+                        refresh_service=report_refresh),
+                    app.state.strategy_spec_service.publish_report_update,
+                    combo_id, kind)
+
             report_refresh = CombinationRefreshService(
                 repository, screeners_client=app.state.screeners_client, engine=engine,
-                on_updated=app.state.strategy_spec_service.publish_report_update,
+                on_updated=publish_combination_update,
             )
             await report_refresh.jobs.ensure_schema()
             app.state.combination_refresh_service = report_refresh
@@ -797,3 +809,4 @@ def create_app(
 
 
 app = create_app()
+

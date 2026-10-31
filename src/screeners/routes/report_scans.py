@@ -75,11 +75,12 @@ async def get_report_scan_archive(
 async def get_report_candidate_days(
     screener_id: str, request: Request,
     definition_hash: str = Query(alias="definitionHash", pattern=r"^[a-f0-9]{64}$"),
+    include_all_revisions: bool = Query(False, alias="includeAllRevisions"),
     after: date | None = Query(None), limit: int = Query(200, ge=1, le=500),
 ):
     service = _service(request)
     await service.definition(screener_id)
-    return await service.repository.report_candidate_days(screener_id, definition_hash=definition_hash, after=after, limit=limit)
+    return await service.repository.report_candidate_days(screener_id, definition_hash=definition_hash, after=after, limit=limit, include_all_revisions=include_all_revisions)
 
 
 @router.get("/screeners/definitions/{screener_id}/report-candidates")
@@ -93,6 +94,9 @@ async def get_report_candidates(
     try:
         return await service.repository.report_candidate_history(screener_id, definition_hash=definition_hash, session_date=session_date)
     except ValueError as exc:
+        if str(exc) == "screener_report_definition_changed":
+            raise HTTPException(409, detail={"code": str(exc)}) from exc
         if str(exc) == "screener_report_scan_plan_missing":
             raise HTTPException(404, detail={"code": str(exc)}) from exc
         raise
+

@@ -51,7 +51,7 @@ class ArchiveRequestEvidence:
 
 # These are protocol codes, never arbitrary upstream error text or stacktraces.
 _ARCHIVE_ERROR_CODES = frozenset({
-    "screener_report_scan_plan_missing", "screeners_database_unavailable",
+    "screener_report_scan_plan_missing", "screener_report_definition_changed", "screeners_database_unavailable",
     "screeners_service_unavailable", "screeners_request_failed",
     "screeners_report_schema_unavailable", "screeners_report_archive_unavailable",
     "SCAN_PLAN_IMMUTABILITY_CONFLICT", "SCAN_IMMUTABILITY_CONFLICT",
@@ -289,7 +289,7 @@ class CombinationRefreshService:
         cursor = None
         days = set()
         while True:
-            params = {"definitionHash": snapshot["definitionHash"], "limit": 200}
+            params = {"definitionHash": snapshot["definitionHash"], "limit": 200, "includeAllRevisions": "true"}
             if cursor:
                 params["after"] = cursor
             try:
@@ -357,7 +357,8 @@ class CombinationRefreshService:
                 except (ReportInputsUnavailable, ScanEvidenceError) as exc:
                     # A service outage must not be mistaken for a missing data day.
                     if not (exc.code.startswith("SCAN_") or exc.code in {
-                        "REPORT_SCAN_ARCHIVE_UNAVAILABLE", "REPORT_SESSION_NOT_FINAL", "REPORT_BEFORE_FROZEN_ORIGIN"}):
+                        "REPORT_SCAN_ARCHIVE_UNAVAILABLE", "REPORT_SCREENER_REVISION_CHANGED",
+                        "REPORT_SESSION_NOT_FINAL", "REPORT_BEFORE_FROZEN_ORIGIN"}):
                         raise
                     return None, {"sessionDate": day.isoformat(), "reason": exc.code}
 
@@ -441,6 +442,8 @@ class CombinationRefreshService:
             code = "REPORT_SCREENERS_UNAVAILABLE"
             if response.status_code == 404 and upstream_code == "screener_report_scan_plan_missing":
                 code = "REPORT_SCAN_ARCHIVE_UNAVAILABLE"
+            elif response.status_code == 409 and upstream_code == "screener_report_definition_changed":
+                code = "REPORT_SCREENER_REVISION_CHANGED"
             elif response.status_code == 409:
                 code = upstream_code if upstream_code and upstream_code.startswith("SCAN_") else "REPORT_SCAN_ARCHIVE_CONFLICT"
             elif response.status_code in {400, 422}:
@@ -519,27 +522,8 @@ class CombinationRefreshService:
 
     @staticmethod
     def _scan_coverage(archive, session):
-        if archive.get("archiveVersion") == CANDIDATE_ARCHIVE_VERSION:
-            latest = {}
-            for event in archive["events"]:
-                if datetime.fromisoformat(event["availableAt"]) < session.session_close:
-                    latest[(event["cycleId"], event["instrumentId"])] = event
-            pending = sum(event["status"] in {"PENDING_FIELDS", "PENDING", "PARTIAL_DATA", "ERROR"} for event in latest.values())
-            return {"scope": CONFIRMED_SELECTION_VERSION, "archivedScans": len({e["cycleId"] for e in latest.values()}),
-                    "missingScans": 0, "partialScans": 0, "unknownRows": pending, "complete": not pending}
-        latest = {}
-        for scan in archive["scans"]:
-            if datetime.fromisoformat(scan["availableAt"]) >= session.session_close:
-                continue
-            key = scan["logicalScanId"]
-            if key not in latest or scan["revision"] > latest[key]["revision"]:
-                latest[key] = scan
-        missing = len(archive.get("coverage", {}).get("missingSlots", []))
-        partial = sum(scan["status"] not in {"COMPLETE", "COMPLETE_EMPTY"} for scan in latest.values())
-        unknown = sum(row["eligible"] is None for scan in latest.values() for row in scan["rows"])
-        return {"scope": CONFIRMED_SELECTION_VERSION, "archivedScans": len(latest),
-                "missingScans": missing, "partialScans": partial, "unknownRows": unknown,
-                "complete": not (missing or partial or unknown)}
+        from .combination_scan_coverage import scan_coverage
+        return scan_coverage(archive, session)
 
     @staticmethod
     def _history_anchor(row):
@@ -661,7 +645,8 @@ class CombinationRefreshService:
                     except Exception as exc:
                         if isinstance(exc, (ReportInputsUnavailable, ScanEvidenceError)):
                             self._log_input_failure(exc, combo_id=row["combo_id"], session_date=day)
-                            if exc.code.startswith("SCAN_") or exc.code == "REPORT_SCAN_ARCHIVE_UNAVAILABLE":
+                            if exc.code.startswith("SCAN_") or exc.code in {
+                                "REPORT_SCAN_ARCHIVE_UNAVAILABLE", "REPORT_SCREENER_REVISION_CHANGED"}:
                                 day += timedelta(days=1)
                                 continue
                         else:
@@ -745,7 +730,7 @@ class CombinationRefreshService:
                                     session_date=job["session_date"], job_id=job["job_id"])
             with suppress(LostReportLease):
                 await self.jobs.fail(job, reason=exc.code, retryable=not exc.code.startswith("SCAN_") and exc.code not in {
-                    "REPORT_SCAN_ARCHIVE_UNAVAILABLE",
+                    "REPORT_SCAN_ARCHIVE_UNAVAILABLE", "REPORT_SCREENER_REVISION_CHANGED",
                     "REPORT_SOURCE_UNAVAILABLE", "REPORT_REPLAY_UNSUPPORTED", "REPORT_CANCELLED"})
         except Exception:
             LOGGER.exception("Combination report job failed", extra={"job_id": job["job_id"]})
@@ -795,3 +780,4 @@ class CombinationRefreshService:
                 await asyncio.wait_for(changed.wait(), timeout=delay)
             except TimeoutError:
                 pass
+
