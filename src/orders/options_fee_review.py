@@ -1,20 +1,23 @@
 """Explicit user attribution of retained, unreferenced Account fees."""
 
+import asyncio
 from datetime import timezone
 
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
-from ati_shared_sdk.common.options.fee_allocation import FeeAllocationRequest, FeeAllocationReceipt, PendingFeeQuery, PendingFeePage
+from ati_shared_sdk.common.options.fee_allocation import FeeAllocationRequest, LegacyFeeAllocationRequest, FeeAllocationReceipt, PendingFeeQuery, PendingFeePage
 from ati_shared_sdk.common.options.models import Fill
 
 from .options_account_fees import checked_receipt
 from .options_ownership import payload, rows
 from .options_store import lock_account, row
+from .options_retained_authority import retained_command
 
 
 async def checked_review(session, item, fee, allocation):
-    request = FeeAllocationRequest.model_validate(allocation["review_request"])
+    wire = allocation["review_request"]
+    request = (LegacyFeeAllocationRequest if "context" in wire else FeeAllocationRequest).model_validate(wire)
     saved = await row(session, "SELECT * FROM option_account_fee_review WHERE account_key=:key AND command_id=:id",
         {"key": item["account_key"], "id": request.command_id})
     require(saved is not None, "ACCOUNT_FEE_CONFLICT", "Reviewed attribution lost its command receipt.")
@@ -29,7 +32,8 @@ def retained(saved):
     require(digest(wire) == saved["receipt_hash"], "ACCOUNT_FEE_CONFLICT", "Fee review receipt changed.")
     receipt = FeeAllocationReceipt.model_validate(wire)
     require(digest(receipt.request.model_dump(mode="json")) == saved["request_hash"]
-        and (account_key(receipt.request.context), receipt.request.command_id) == (saved["account_key"], saved["command_id"]),
+        and receipt.request.command_id == saved["command_id"]
+        and (not hasattr(receipt.request, "context") or account_key(receipt.request.context) == saved["account_key"]),
         "ACCOUNT_FEE_CONFLICT", "Fee review request changed account or content.")
     return receipt
 
@@ -37,43 +41,148 @@ def retained(saved):
 class OptionFeeReviewService:
     def __init__(self, collector):
         self.collector = collector
+        self._schema_ready = False
+        self._schema_lock = asyncio.Lock()
 
-    async def guard(self, target):
-        require(self.collector is not None and self.collector.guard is not None,
-                "ACCOUNT_FEE_UNAVAILABLE", "Fee review needs the current account guard.")
-        await self.collector.guard.guard(target)
+    async def _schema_state(self):
+        async with self.collector.sessions() as session:
+            return await row(session, """SELECT
+                EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE()
+                    AND table_name='option_account_fee_review') AS base_present,
+                EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE()
+                    AND table_name='option_fee_review_command') AS command_present,
+                EXISTS(SELECT 1 FROM information_schema.statistics WHERE table_schema=DATABASE()
+                    AND table_name='option_account_fee_review'
+                    AND index_name='idx_option_fee_review_command') AS index_present""", {})
+
+    async def ensure_schema(self):
+        """Singleflight, additive initialization of the authorized fee capability.
+
+        Never bootstrap all Options tables or block base Orders startup. Every
+        retry first reads actual schema, including after an unknown DDL outcome.
+        """
+        if self._schema_ready:
+            return
+        async with self._schema_lock:
+            if self._schema_ready:
+                return
+            try:
+                state = await self._schema_state()
+                if not state or not state["base_present"]:
+                    raise OptionDomainError("ACCOUNT_FEE_SCHEMA_UNAVAILABLE",
+                        "Install the canonical Options fee schema before reviewing fees.", status=503)
+                async with self.collector.sessions() as session:
+                    if not state["command_present"]:
+                        await session.execute("""CREATE TABLE IF NOT EXISTS option_fee_review_command (
+                            command_id VARCHAR(128) COLLATE utf8mb4_bin PRIMARY KEY,
+                            request_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL
+                        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""")
+                    if not state["index_present"]:
+                        await session.execute("""ALTER TABLE option_account_fee_review
+                            ADD INDEX IF NOT EXISTS idx_option_fee_review_command (command_id)""")
+                self._schema_ready = True
+            except OptionDomainError:
+                raise
+            except Exception as exc:
+                # DDL may have committed before a connection/response failure.
+                # Read back; never blindly repeat it or mistake failure for no fees.
+                try:
+                    state = await self._schema_state()
+                    self._schema_ready = bool(state and all(state.get(name) for name in
+                        ("base_present", "command_present", "index_present")))
+                except Exception:
+                    self._schema_ready = False
+                if not self._schema_ready:
+                    raise OptionDomainError("ACCOUNT_FEE_SCHEMA_UNAVAILABLE",
+                        "Fee review storage upgrade is unavailable; retry after the schema upgrade.", status=503) from exc
+
+    async def scope(self, session, basket_id, fill_id=None):
+        """Resolve an original financial ledger, never a live execution connection.
+
+        Options has authenticated the local operator and checked basket ownership.
+        A selected fill is economic attribution context, not an account selector.
+        The old no-fill API remains usable only for an unambiguous retained ledger.
+        """
+        records = await rows(session, """SELECT g.*, e.payload AS execution_payload, e.payload_hash AS execution_hash,
+                e.fill_id AS execution_fill_id, e.broker_execution_id AS execution_native_id,
+                e.contract_id AS execution_contract_id, e.order_fill_id AS execution_row_id
+            FROM option_order_group g
+            JOIN option_execution_identity e ON e.account_key=g.account_key
+                AND JSON_UNQUOTE(JSON_EXTRACT(e.payload,'$.order_group_id'))=g.group_id
+            WHERE g.basket_id=:basket AND (:fill IS NULL OR e.fill_id=:fill)
+                AND NOT EXISTS (SELECT 1 FROM option_execution_identity newer
+                    WHERE newer.account_key=e.account_key AND newer.fill_id=e.fill_id AND newer.revision>e.revision)
+            ORDER BY g.group_id LIMIT 1001""", {"basket": basket_id, "fill": fill_id})
+        require(len(records) <= 1000, "ACCOUNT_FEE_EVIDENCE_LIMIT", "Select a fill to bound retained fee evidence.")
+        if not records:
+            require(fill_id is None, "ACCOUNT_FEE_EXECUTION_PENDING", "Select an actual retained execution in this basket.")
+            return None
+        targets = {}
+        for record in records:
+            command = retained_command(payload(record["request"]))
+            group = command.order_group
+            target = group.execution_target
+            require(command.payload_hash == record["payload_hash"] and group.basket_id == basket_id
+                and group.order_group_id == record["group_id"] and account_key(target) == record["account_key"],
+                "ACCOUNT_FEE_CONFLICT", "Retained execution attribution changed.")
+            wire = payload(record["execution_payload"])
+            fill = Fill.model_validate(wire)
+            require(digest(wire) == record["execution_hash"] and fill.order_group_id == record["group_id"]
+                and (fill.fill_id, fill.broker_execution_id, fill.contract_id) ==
+                (record["execution_fill_id"], record["execution_native_id"], record["execution_contract_id"]),
+                "ACCOUNT_FEE_CONFLICT", "Retained financial execution changed.")
+            await self.collector.fills._view(session, record["account_key"], record["execution_row_id"])
+            targets[record["account_key"]] = target
+        require(len(targets) == 1, "ACCOUNT_FEE_FILL_REQUIRED",
+                "This basket has executions in more than one historical ledger. Select a fill to review its fees.")
+        return next(iter(targets.values()))
 
     async def query(self, query):
         query = PendingFeeQuery.model_validate(query.model_dump(mode="json"))
-        await self.guard(query.context)
+        await self.ensure_schema()
         async with self.collector.sessions() as session:
-            await lock_account(session, query.context)
+            target = await self.scope(session, query.basket_id, query.fill_id)
+            if target is None:
+                return PendingFeePage(query=query, fees=[], has_more=False, next_cursor=query.after_cursor)
+            await lock_account(session, target)
             records = await rows(session, """SELECT * FROM option_account_fee_receipt
                 WHERE account_key=:key AND state='PENDING' AND source_cursor>:after
                 ORDER BY source_cursor LIMIT :limit""",
-                {"key": account_key(query.context), "after": query.after_cursor, "limit": query.limit + 1})
+                {"key": account_key(target), "after": query.after_cursor, "limit": query.limit + 1})
             fees = [dict(cursor=item["source_cursor"], fee_key=item["fee_key"], fee_hash=item["fee_hash"],
                 fee=checked_receipt(item).model_dump(mode="json"), reason=item["reason"]) for item in records[:query.limit]]
-        await self.guard(query.context)
         return PendingFeePage(query=query, fees=fees, has_more=len(records) > query.limit,
             next_cursor=fees[-1]["cursor"] if fees else query.after_cursor)
 
-    async def command(self, session, request):
-        saved = await row(session, "SELECT * FROM option_account_fee_review WHERE account_key=:key AND command_id=:id",
-            {"key": account_key(request.context), "id": request.command_id})
-        if saved is None:
+    async def command(self, session, request, key):
+        # Serialize the economic command across historical ledgers. Account locks
+        # still come first; this guard is metadata, not an execution-account gate.
+        request_hash = digest(request.model_dump(mode="json"))
+        await session.execute("""INSERT INTO option_fee_review_command (command_id,request_hash)
+            VALUES (:id,:hash) ON DUPLICATE KEY UPDATE command_id=command_id""",
+            {"id": request.command_id, "hash": request_hash})
+        command = await row(session, "SELECT * FROM option_fee_review_command WHERE command_id=:id FOR UPDATE",
+            {"id": request.command_id})
+        require(command["request_hash"] == request_hash, "IDEMPOTENCY_CONFLICT", "Fee review command already has another request.")
+        saved = await rows(session, "SELECT * FROM option_account_fee_review WHERE command_id=:id FOR UPDATE",
+            {"id": request.command_id})
+        require(len(saved) <= 1, "IDEMPOTENCY_CONFLICT", "Fee review command has conflicting retained receipts.")
+        if not saved:
             return None
-        receipt = retained(saved)
-        require(receipt.request == request, "IDEMPOTENCY_CONFLICT", "Fee review command already has another request.")
+        receipt = retained(saved[0])
+        require(saved[0]["account_key"] == key
+            and FeeAllocationRequest.model_validate(receipt.request.model_dump(mode="json")) == request,
+            "IDEMPOTENCY_CONFLICT", "Fee review command already has another request.")
         return receipt
 
     async def allocate(self, request):
         request = FeeAllocationRequest.model_validate(request.model_dump(mode="json"))
-        await self.guard(request.context)
-        target, key = request.context, account_key(request.context)
+        await self.ensure_schema()
         async with self.collector.sessions() as session:
+            target = await self.scope(session, request.basket_id, request.fill_id)
+            key = account_key(target)
             account = await lock_account(session, target)
-            previous = await self.command(session, request)
+            previous = await self.command(session, request, key)
             if previous is not None:
                 return previous
             item = await row(session, "SELECT * FROM option_account_fee_receipt WHERE account_key=:key AND fee_key=:fee",
@@ -111,3 +220,4 @@ class OptionFeeReviewService:
                 {"key": key, "id": request.command_id, "request": digest(request.model_dump(mode="json")),
                  "receipt": canonical_bytes(wire).decode(), "hash": digest(wire)})
             return receipt
+

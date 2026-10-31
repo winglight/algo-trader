@@ -82,16 +82,16 @@ class LocalOptionsService:
                 reason,type(exc).__name__)
         return current
 
-    async def pending_fees(self, basket_id, subject, cursor, limit):
+    async def pending_fees(self, basket_id, subject, cursor, limit, fill_id=None):
         from ati_shared_sdk.common.options.fee_allocation import PendingFeeQuery
-        current = await self.repository.read(basket_id, subject)
-        query = PendingFeeQuery(context=current["execution_target"], basket_id=basket_id, after_cursor=cursor, limit=limit)
+        await self.repository.read(basket_id, subject)
+        query = PendingFeeQuery(basket_id=basket_id, fill_id=fill_id, after_cursor=cursor, limit=limit)
         return await self.orders.pending_fees(query)
 
     async def allocate_fee(self, basket_id, request, subject, command_id):
         from ati_shared_sdk.common.options.fee_allocation import FeeAllocationRequest
-        current = await self.repository.read(basket_id, subject)
-        command = FeeAllocationRequest(context=current["execution_target"], basket_id=basket_id,
+        await self.repository.read(basket_id, subject)
+        command = FeeAllocationRequest(basket_id=basket_id,
             command_id="fee_review_" + self.repository.operation_id(basket_id, subject, command_id),
             reviewed_by=subject, **request.model_dump(mode="json"))
         return await self.orders.allocate_fee(command)
@@ -679,3 +679,4 @@ class LocalOptionsService:
         current["local_observation"] = dict(last_attempt_at=observed_at, last_successful_at=observed_at, last_error=None)
         await self.repository.transition(round_id, expected, current)
         return await self.repository.round(round_id)
+
