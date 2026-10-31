@@ -129,3 +129,68 @@ def test_pending_open_or_other_environment_does_not_pollute_known_realized_cash(
     assert summary['pending_projection_rounds']==1 and summary['pending_closed_rounds']==0
     assert summary['summary_complete'] is True
 
+
+
+@pytest.mark.asyncio
+async def test_summary_query_executes_against_canonical_columns_and_frozen_plan():
+    """Execute real SQL, not a rows mock; SQLite checks canonical column names.
+
+    MariaDB-specific types/constraints are intentionally not exercised here.
+    Frozen plan version and owner scoping must survive current-plan changes.
+    """
+    import json
+    from pathlib import Path
+    import re
+    import sqlite3
+
+    schema = (Path(__file__).resolve().parents[2] / 'data/algo_trader.sql').read_text()
+    db = sqlite3.connect(':memory:')
+    db.row_factory = sqlite3.Row
+    try:
+        for table in ('option_local_basket', 'option_local_round', 'option_local_plan', 'option_local_performance'):
+            definition = re.search(r'CREATE TABLE IF NOT EXISTS ' + table + r'\s*\((.*?)\n\)', schema, re.S)
+            assert definition is not None
+            columns = []
+            for line in definition.group(1).splitlines():
+                column = re.match(r'\s*([a-z_]+)\s+([A-Z]+)', line)
+                if column:
+                    name, kind = column.groups()
+                    columns.append(name + (' INTEGER' if kind in ('BIGINT', 'INT', 'BOOLEAN') else ' TEXT'))
+            db.execute('CREATE TABLE ' + table + '(' + ','.join(columns) + ')')
+        assert 'plan_id' not in {row[1] for row in db.execute('PRAGMA table_info(option_local_round)')}
+        for basket, owner in [('owned', 'owner'), ('foreign', 'other')]:
+            db.execute('INSERT INTO option_local_basket(basket_id,subject,current_plan_id,status) VALUES (?,?,?,?)',
+                       (basket, owner, basket + '-new', 'ARCHIVED'))
+            for version in (1, 2):
+                db.execute('INSERT INTO option_local_plan(plan_id,basket_id,version) VALUES (?,?,?)',
+                           (basket + ('-old' if version == 1 else '-new'), basket, version))
+            for suffix, version in [('old', 1), ('new', 2), ('missing', 3)]:
+                payload = json.dumps({'entry_request': {'spec': {'plan_version': version}}})
+                db.execute('INSERT INTO option_local_round(round_id,basket_id,payload) VALUES (?,?,?)',
+                           (basket + '-' + suffix, basket, payload))
+
+        class Session:
+            async def execute(self, sql, params):
+                rows = [dict(row) for row in db.execute(sql, params)]
+                return N(mappings=lambda: N(all=lambda: rows))
+
+        result = await load_basket_summaries(Session(), 'owner', ['owned', 'foreign'])
+        assert result['foreign'] == []
+        assert {row['round_id']: row['plan_id'] for row in result['owned']} == {
+            'owned-old': 'owned-old', 'owned-new': 'owned-new', 'owned-missing': None}
+        assert await load_basket_summaries(Session(), 'owner', ['absent']) == {'absent': []}
+        assert await load_basket_summaries(None, 'owner', []) == {}
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize('context',[None,{}])
+def test_pending_closed_round_with_null_context_keeps_cash_unknown(context):
+    known=projection('known');known['fees_status']='FINAL'
+    good=record('known',payload=wire(known),payload_hash=digest(known))
+    frozen={'entry_request':{'context':context}}
+    pending=record('pending',state='CLOSED',round_payload=wire(frozen),round_hash=digest(frozen))
+    summary=decorate_basket(item(),retained(),[good,pending],'2026-10-18T06:00:00Z')['performance_summary']
+    assert summary['pending_closed_rounds']==1
+    assert summary['summary_complete'] is False
+    assert summary['net_pnl'] is None and summary['fees_cash'] is None

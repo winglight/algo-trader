@@ -12,8 +12,10 @@ async def load_basket_summaries(session, subject, basket_ids):
     params={'subject':subject,**{f'basket_{i}':identity for i,identity in enumerate(basket_ids)}}
     slots=','.join(':'+f'basket_{i}' for i in range(len(basket_ids)))
     records=(await session.execute("""SELECT r.basket_id,r.round_id,r.entry_counted,r.trade_date,
-        r.active_basket_id,r.state,r.resource_version,r.plan_id,r.created_at,r.payload AS round_payload,r.payload_hash AS round_hash,p.payload,p.payload_hash,p.last_error
+        r.active_basket_id,r.state,r.resource_version,plan.plan_id,r.created_at,r.payload AS round_payload,r.payload_hash AS round_hash,p.payload,p.payload_hash,p.last_error
         FROM option_local_round r JOIN option_local_basket b ON b.basket_id=r.basket_id
+        LEFT JOIN option_local_plan plan ON plan.basket_id=r.basket_id
+            AND plan.version=JSON_EXTRACT(r.payload,'$.entry_request.spec.plan_version')
         LEFT JOIN option_local_performance p ON p.round_id=r.round_id
         WHERE b.subject=:subject AND r.basket_id IN ("""+slots+") ORDER BY r.round_id",params)).mappings().all()
     grouped={identity:[] for identity in basket_ids}
@@ -66,7 +68,8 @@ def decorate_basket(item, retained, records, as_of):
         pending+=1
         if record['state']=='CLOSED':
             frozen=checked(record['round_payload'],record['round_hash']) if record.get('round_payload') is not None else {}
-            frozen_environment=frozen.get('entry_request',{}).get('context',{}).get('environment')
+            frozen_context=(frozen.get('entry_request') or {}).get('context') or {}
+            frozen_environment=frozen_context.get('environment')
             if frozen_environment is None or frozen_environment==environment:
                 pending_closed+=1
     for record in records:
