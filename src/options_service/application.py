@@ -648,8 +648,8 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
 
     @app.get("/options-api/v1/baskets/{basket_id}/fees/pending")
     async def pending_fees(basket_id: str, cursor: int = Query(default=0, ge=0),
-        limit: int = Query(default=100, ge=1, le=100), user=Depends(get_current_user)):
-        return await service.pending_fees(basket_id, user.username, cursor, limit)
+        limit: int = Query(default=100, ge=1, le=100), fill_id: Identifier | None = None, user=Depends(get_current_user)):
+        return await service.pending_fees(basket_id, user.username, cursor, limit, fill_id)
 
     @app.post("/options-api/v1/baskets/{basket_id}/fees/allocate")
     async def allocate_fee(basket_id: str, request: Request, user=Depends(get_current_user), key=Depends(command_id)):
@@ -910,5 +910,6 @@ def create_app(service, *, jwt_secret: str, worker_enabled=True, start_callbacks
     from .mcp_api import install_mcp
     install_mcp(app)
     return app
+
 
 

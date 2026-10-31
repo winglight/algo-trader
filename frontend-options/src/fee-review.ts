@@ -38,9 +38,10 @@ export function feeReview(host:HTMLElement,basketId:string,fill:Row,signal:Abort
   }
   async function load(cursor:number){
     if(loading||busy)return;loading=true;selected=null;render();
-    try{const result=await request<Row>(path+'/pending?cursor='+cursor+'&limit=50',controller.signal);if(!active())return;page=result;loading=false;render();}
+    try{const result=await request<Row>(path+'/pending?cursor='+cursor+'&limit=50&fill_id='+encodeURIComponent(String(fill.fill_id)),controller.signal);if(!active())return;page=result;loading=false;render();}
     catch(error){if(active()){loading=false;page=null;render(error instanceof Error?error.message:'费用读取失败。');}}
   }
   void load(0);
   return ()=>{controller.abort();host.hidden=true;};
 }
+
