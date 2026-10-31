@@ -35,7 +35,10 @@ def test_every_submission_source_and_asset_crosses_admission_after_legacy_risk_a
         service = OrderExecutionService(repository, OrdersServiceSettings(), exposure_admission=admission)
         async def risk(submission, **kwargs): events.append("risk")
         async def persist(*args): events.append("persist"); return pending
-        async def send(**kwargs): events.append("broker"); return "accepted"
+        async def send(**kwargs):
+            events.append("broker")
+            return SimpleNamespace(adapter_metadata={'extensions':{'brokerOrderUpdateV2':{
+                'identity':{'executionTargetId':'native-source-fact'}}}})
         service._broker_manifest_cache = {"capabilities": {"asset_classes": ["STK", "FUT", "CRYPTO_SPOT", "CRYPTO_PERPETUAL"], "order_types": ["MKT", "LMT", "STP", "STP LMT"], "time_in_force": ["DAY", "GTC"]}}
         service._active_adapter_identity = AsyncMock(return_value=(pending.adapter_id, "PAPER"))
         service._enforce_global_risk_gate = risk

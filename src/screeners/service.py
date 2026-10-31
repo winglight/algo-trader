@@ -16,6 +16,7 @@ from ati_shared_sdk.common.broker.errors import BrokerError
 
 from .repository import ScreenersRepository
 from .broker_runner_client import ScreenersBrokerRunnerClient
+from .data_source import cache_namespace
 from .capabilities import ScreenerCapabilityProfile, project_screener_capability
 from .catalog_sync import CatalogCoordinator, CatalogSyncResult
 from .compiler import (
@@ -337,8 +338,6 @@ class ScreenersService:
         exists = getattr(self.repository, "definition_exists", None)
         if callable(exists) and await exists(definition.id):
             raise RuntimeError("screener_definition_exists")
-        capability = await self.adapter_capability()
-        self.compiler._validate_binding(definition, capability)  # noqa: SLF001
         return await self.repository.create_definition(definition, actor=actor)
 
     async def create_small_cap_hod_preset(
@@ -394,16 +393,6 @@ class ScreenersService:
         current_payload = current.get("definition")
         if not isinstance(current_payload, dict):
             raise RuntimeError("screener_definition_invalid")
-        try:
-            current_binding = AdapterBinding.model_validate(
-                current_payload.get("adapterBinding")
-            )
-        except (TypeError, ValueError) as exc:
-            raise RuntimeError("screener_definition_invalid") from exc
-        if current_binding != definition.adapterBinding:
-            raise RuntimeError("screener_adapter_binding_immutable")
-        capability = await self.adapter_capability()
-        self.compiler._validate_binding(definition, capability)  # noqa: SLF001
         return await self.repository.update_definition(
             definition,
             expected_revision=expected_revision,
@@ -661,16 +650,16 @@ class ScreenersService:
             return page
         items = list(page["items"])
         symbol_keys = [str(item["symbol_key"]) for item in items]
-        adapter_id = definition.adapterBinding.adapterId
+        adapter_id = await cache_namespace(self.broker_runner_client)
         display_cache: dict[str, dict[str, Any]] = {}
         preview_cache: dict[str, dict[str, Any]] = {}
         display_loader = getattr(self.repository, "symbol_display_cache", None)
-        if callable(display_loader):
+        if adapter_id is not None and callable(display_loader):
             display_cache = await display_loader(
                 adapter_id=adapter_id, symbol_keys=symbol_keys
             )
         preview_loader = getattr(self.repository, "preview_field_cache", None)
-        if callable(preview_loader):
+        if adapter_id is not None and callable(preview_loader):
             preview_cache = await preview_loader(
                 adapter_id=adapter_id, symbol_keys=symbol_keys
             )
@@ -758,7 +747,7 @@ class ScreenersService:
     ) -> asyncio.Task[None] | None:
         if self.broker_runner_client is None:
             return None
-        key = (definition.adapterBinding.adapterId, str(candidate["symbol_key"]))
+        key = ("current", str(candidate["symbol_key"]))
         existing = self._display_enrichment_by_key.get(key)
         if existing is not None:
             return existing
@@ -810,9 +799,10 @@ class ScreenersService:
                 )
                 now = datetime.now(timezone.utc)
                 saver = getattr(self.repository, "upsert_symbol_display_cache", None)
-                if callable(saver):
+                source = await cache_namespace(self.broker_runner_client)
+                if source is not None and callable(saver):
                     await saver(
-                        adapter_id=definition.adapterBinding.adapterId,
+                        adapter_id=source,
                         symbol_key=symbol_key,
                         symbol=str(candidate.get("symbol") or ""),
                         fields=fields,

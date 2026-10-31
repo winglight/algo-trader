@@ -37,7 +37,6 @@ from ati_shared_sdk.common.workflow_storage_encryption import (
 from ati_shared_sdk.database.engine import AsyncEngine, create_async_engine
 from ati_shared_sdk.database.settings import DatabaseSettings
 from ati_shared_sdk.redis_client.manager import RedisClientManager, RedisDependencyError
-from ati_shared_sdk.common.broker_switch import BrokerSwitchGateReader
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from ati_shared_sdk.redis_client.service_registry import (
     ServiceRegistrar,
@@ -554,13 +553,6 @@ def create_app(
             ),
             broker_capability_provider=broker_capability_provider,
             broker_contract_qualifier=_broker_contract_qualifier,
-            broker_switch_gate_reader=BrokerSwitchGateReader(
-                redis_manager,
-                enabled=str(os.environ.get("BROKER_ADAPTER_SWITCH_GATE_ENABLED", "false"))
-                .strip()
-                .lower()
-                in {"1", "true", "yes", "on"},
-            ),
             agent_decision_executor=(
                 local_llm_service.run_agent_decision
                 if local_llm_service is not None

@@ -28,12 +28,12 @@ class ScreenerCompileError(ValueError):
 class AdapterBinding(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    bindingId: str = Field(min_length=1, max_length=191)
-    adapterId: str = Field(min_length=1, max_length=191)
-    provider: str = Field(min_length=1, max_length=64)
-    environment: str = Field(min_length=1, max_length=32)
-    connectionProfileId: str = Field(min_length=1, max_length=191)
-    createdWithCapabilityVersion: str = Field(min_length=1, max_length=191)
+    bindingId: str = Field(default="current", min_length=1, max_length=191)
+    adapterId: str | None = Field(default=None, min_length=1, max_length=191)
+    provider: str | None = Field(default=None, min_length=1, max_length=64)
+    environment: str | None = Field(default=None, min_length=1, max_length=32)
+    connectionProfileId: str | None = Field(default=None, min_length=1, max_length=191)
+    createdWithCapabilityVersion: str | None = Field(default=None, min_length=1, max_length=191)
 
 
 class DiscoverySource(BaseModel):
@@ -155,7 +155,7 @@ class ScreenerDefinition(BaseModel):
     id: str = Field(min_length=1, max_length=191)
     revision: int = Field(default=1, ge=1)
     name: str = Field(min_length=1, max_length=255)
-    adapterBinding: AdapterBinding
+    adapterBinding: AdapterBinding = Field(default_factory=AdapterBinding)
     # V1 has one ranked native scanner request. The scan code selects the
     # ranking and its native parameters are submitted as filter options in
     # that same request.
@@ -194,7 +194,7 @@ class CompiledScreenerPlan(BaseModel):
     definitionId: str
     definitionRevision: int
     definitionHash: str
-    adapterBinding: AdapterBinding
+    adapterBinding: AdapterBinding = Field(default_factory=AdapterBinding)
     discoveryCombination: Literal["ALL"] = "ALL"
     filterCombination: Literal["ALL"] = "ALL"
     tasks: list[dict[str, Any]]
@@ -239,7 +239,6 @@ class ScreenersCompiler:
             if isinstance(definition, ScreenerDefinition)
             else ScreenerDefinition.model_validate(definition)
         )
-        self._validate_binding(logical, capability)
         if for_start and not capability.v1StartAllowed:
             raise ScreenerCompileError(
                 "screener_capability_not_verified",
@@ -282,7 +281,7 @@ class ScreenersCompiler:
                         else "DISCOVERY_REST_REFRESH"
                     ),
                     logical_stage_key=f"discovery.source.{index}",
-                    adapter_binding_id=logical.adapterBinding.bindingId,
+                    adapter_binding_id="current",
                     input={
                         "sourceKey": source.catalogKey,
                         "instrument": source.instrument,
@@ -435,22 +434,6 @@ class ScreenersCompiler:
         )
 
     @staticmethod
-    def _validate_binding(
-        definition: ScreenerDefinition, capability: ScreenerCapabilityProfile
-    ) -> None:
-        binding = definition.adapterBinding
-        if (
-            binding.adapterId != capability.adapter.id
-            or binding.provider != capability.adapter.provider
-            or binding.environment != capability.adapter.environment
-        ):
-            raise ScreenerCompileError(
-                "screener_cross_adapter_reference",
-                "Definition adapter binding does not match the capability profile",
-                path="adapterBinding",
-            )
-
-    @staticmethod
     def _task(
         definition: ScreenerDefinition,
         *,
@@ -463,11 +446,11 @@ class ScreenersCompiler:
         return ScreenerPhysicalTask(
             task_type=task_type,
             logical_stage_key=stage,
-            adapter_binding_id=definition.adapterBinding.bindingId,
+            adapter_binding_id="current",
             input=input,
             schedule={"mode": schedule},
             budget={},
-            semantic_profile={"provider": definition.adapterBinding.provider},
+            semantic_profile={},
             output_contract=output,
         )
 

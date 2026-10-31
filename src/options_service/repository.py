@@ -141,12 +141,17 @@ class LocalOptionsRepository:
             await session.execute("""INSERT INTO option_local_basket
                 (basket_id,subject,account_key,context,context_hash) VALUES (:id,:subject,:key,:context,:hash)
                 ON DUPLICATE KEY UPDATE basket_id=basket_id""", {
-                "id": request.basket_id, "subject": subject, "key": account_key(request.execution_target),
-                "context": wire(body["execution_target"]), "hash": digest(body["execution_target"])})
+                "id": request.basket_id, "subject": subject, "key": digest(['economic-basket',subject,request.basket_id]),
+                "context": wire(None), "hash": digest(None)})
             basket = await self.basket(session, request.basket_id, subject, lock=True)
-            prior = await self.previous(session, request.basket_id, subject, command_id, "CREATE", body)
+            # Creation has one economic parameter: the owned basket ID.
+            # A legacy receipt can contain connection display metadata, which
+            # must not turn recovery of that same creation into another action.
+            prior=await row(session,'SELECT * FROM option_local_operation WHERE operation_id=:id',
+                {'id':self.operation_id(request.basket_id,subject,command_id)})
             if prior:
-                return prior
+                require(prior['kind']=='CREATE','IDEMPOTENCY_CONFLICT','Command already has another operation.')
+                return checked(prior['receipt'],prior['receipt_hash'])
             result = {"basket_id": request.basket_id, "status": basket["status"],
                       "resource_version": basket["resource_version"], "execution_target": checked(basket["context"],basket["context_hash"])}
             await self.receipt(session, request.basket_id, subject, command_id, "CREATE", body, result)

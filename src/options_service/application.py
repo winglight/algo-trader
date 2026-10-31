@@ -12,7 +12,7 @@ from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, Query, Request
 from fastapi.responses import StreamingResponse, Response
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from ati_shared_sdk.common.http_security import AuthenticatedUser, InvalidTokenError, get_current_user, parse_authorization_header, verify_token
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Hash, Identifier
@@ -55,7 +55,14 @@ from .notifications import NotificationQuery, ReadAllNotifications, notification
 
 class CreateBasket(EvidenceModel):
     basket_id: Identifier
-    execution_target: ExecutionTarget
+
+    @model_validator(mode='before')
+    @classmethod
+    def ignore_legacy_connection_metadata(cls, value):
+        if isinstance(value,dict):
+            value=dict(value)
+            value.pop('execution_target',None)
+        return value
 
 
 class ArchiveBasket(EvidenceModel):

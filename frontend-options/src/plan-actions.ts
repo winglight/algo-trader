@@ -274,7 +274,7 @@ export function bindPlanActions(item:Row,signal:AbortSignal,esc:(value:unknown)=
     }finally{if(button?.isConnected){button.removeAttribute('aria-busy');button.textContent=label??'开始本次交易';}}
 
   }));
-  document.querySelector('#stop-plan')?.addEventListener('click',()=>void run(async()=>{const start=row(item.start_request),current=await request<Row>('/execution-context',signal);await request(path+'/stop',signal,{execution_target:current.execution_target,expected_version:item.resource_version,trade_date:start.trade_date,reason:'用户停止计划交易日新开仓'});await after('计划交易日的新开仓已停止，已有持仓保护继续运行。');}));
+  document.querySelector('#stop-plan')?.addEventListener('click',()=>void run(async()=>{const start=row(item.start_request);await request(path+'/stop',signal,{expected_version:item.resource_version,trade_date:start.trade_date,reason:'用户停止计划交易日新开仓'});await after('计划交易日的新开仓已停止，已有持仓保护继续运行。');}));
   const pendingRecommendation=takePlanRecommendation(String(item.basket_id));if(pendingRecommendation)showWholeRecommendation(pendingRecommendation);
 }
 

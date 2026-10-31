@@ -35,7 +35,7 @@ class ServiceCapabilitiesResponse(BaseModel):
     physicalTaskSchemaVersions: list[str] = Field(
         default_factory=lambda: ["screener.physical-task.v1"]
     )
-    adapterBindingImmutable: bool = True
+    adapterBindingImmutable: bool = False
     discoveryCombination: Literal["ALL"] = "ALL"
     filterCombination: Literal["ALL"] = "ALL"
     traceRetentionDays: int = 7

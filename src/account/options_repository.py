@@ -42,8 +42,8 @@ class OptionAccountRepository:
     @staticmethod
     def _scope(row, target):
         require(row is not None, "ACCOUNT_EVIDENCE_UNAVAILABLE", "Account has no option evidence.")
-        require(row["profile_id"] == target.profile_id and row["generation"] == target.expected_generation,
-                "EXECUTION_TARGET_CHANGED", "Account evidence belongs to another connection generation.")
+        require(row["account_key"] == account_key(target),
+                "EXECUTION_TARGET_CHANGED", "Account evidence belongs to another financial ledger.")
 
     async def _event(self, session, key, checkpoint, payload):
         await session.execute("""INSERT INTO option_account_outbox
@@ -72,15 +72,6 @@ class OptionAccountRepository:
                 {"key": key, "broker": target.broker, "environment": target.environment, "account": target.account_id})
             current = await self._row(session, "SELECT * FROM option_account_cursor WHERE account_key=:key FOR UPDATE", {"key": key})
             recovery = observation.recovery_context
-            if recovery is not None:
-                require(current['generation'] <= recovery.expected_generation, 'EXECUTION_TARGET_CHANGED',
-                        'A recovery observation cannot move the physical account connection backwards.')
-                if current['generation'] == recovery.expected_generation and current['profile_id'] is not None:
-                    self._scope(current, recovery)
-            else:
-                require(current["generation"] <= target.expected_generation, "EXECUTION_TARGET_CHANGED", "Account generation cannot move backwards.")
-            if current["generation"] == target.expected_generation and current["profile_id"] is not None:
-                self._scope(current, target)
             # Pre-upgrade snapshots used the broker ID as the collection ID.
             # Exact replay remains readable; new ownership needs a fresh native
             # observation because old payloads may include merged lifecycle history.
@@ -191,17 +182,10 @@ class OptionAccountRepository:
         require(type(max_age_ms) is int and 0 < max_age_ms <= 5000, "ACCOUNT_FRESHNESS_INVALID", "Account entry evidence age is at most 5000ms.")
         key = account_key(target)
         async with self.sessions() as session:
-            row = await self._row(session, """SELECT s.*,c.profile_id AS current_profile,c.generation AS current_generation
-                FROM option_account_snapshot s JOIN option_account_cursor c ON c.account_key=s.account_key
-                WHERE s.account_key=:key AND s.profile_id=:profile AND s.generation=:generation
-                ORDER BY s.account_sequence DESC LIMIT 1""", {"key": key, "profile": target.profile_id, "generation": target.expected_generation})
+            row = await self._row(session, """SELECT * FROM option_account_snapshot
+                WHERE account_key=:key ORDER BY account_sequence DESC LIMIT 1""", {"key": key})
             self._scope(row, target)
             payload = self._payload(row["payload"])
-            if (row['current_profile'], row['current_generation']) != (target.profile_id, target.expected_generation):
-                recovery = payload['observation'].get('recovery_context') or {}
-                require((recovery.get('profile_id'), recovery.get('expected_generation')) ==
-                        (row['current_profile'], row['current_generation']), 'EXECUTION_TARGET_CHANGED',
-                        'Historical account reads require a current connection recovery observation.')
             now = self.clock()
             require(0 <= (now - utc_datetime(payload["observation"]["as_of"])).total_seconds() * 1000 <= max_age_ms,
                     "ACCOUNT_SNAPSHOT_STALE", "Stored account snapshot needs broker refresh.")
@@ -226,8 +210,8 @@ class OptionAccountRepository:
                 "CURSOR_INVALID", "Use a nonnegative activity cursor and a limit from 1 to 200.")
         async with self.sessions() as session:
             current = await self._row(session, """SELECT s.* FROM option_account_snapshot s
-                WHERE s.account_key=:key AND s.profile_id=:profile AND s.generation=:generation
-                ORDER BY s.account_sequence DESC LIMIT 1""", {"key": account_key(target), 'profile':target.profile_id, 'generation':target.expected_generation})
+                WHERE s.account_key=:key
+                ORDER BY s.account_sequence DESC LIMIT 1""", {"key": account_key(target)})
             self._scope(current, target)
             evidence = self._payload(current["payload"])
             capability = evidence["capabilities"]
@@ -248,7 +232,7 @@ class OptionAccountRepository:
                 "CURSOR_INVALID", "Use a nonnegative fee cursor and a limit from 1 to 200.")
         async with self.sessions() as session:
             current = await self._row(session, """SELECT s.* FROM option_account_snapshot s
-                WHERE s.account_key=:key AND s.profile_id=:profile AND s.generation=:generation
+                WHERE s.account_key=:key
                 ORDER BY s.account_sequence DESC LIMIT 1""", {"key": account_key(target),
                     "profile": target.profile_id, "generation": target.expected_generation})
             self._scope(current, target)

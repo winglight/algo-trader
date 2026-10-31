@@ -895,9 +895,6 @@ class ScreenersRepository(ReportScanArchiveRepositoryMixin, BaseRepository):
                 raise KeyError("screener_definition_not_found")
             if int(current["revision"]) != expected_revision:
                 raise RuntimeError("screener_revision_conflict")
-            current_binding = _json_value(current["adapter_binding_json"])
-            if current_binding != payload["adapterBinding"]:
-                raise RuntimeError("screener_adapter_binding_immutable")
             next_revision = expected_revision + 1
             payload["revision"] = next_revision
             definition_hash = _payload_hash(payload)

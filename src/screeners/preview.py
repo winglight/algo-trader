@@ -25,6 +25,7 @@ from ati_shared_sdk.common.workflow_runtime import (
     FormulaSessionContext,
     evaluate_formula_features,
 )
+from .data_source import cache_namespace
 from .broker_runner_client import ScreenersBrokerRunnerClient
 from .asset_fields import (
     normalize_asset_fields as _normalize_fields,
@@ -569,9 +570,12 @@ class PreviewCoordinator:
             cache_repository = self.field_cache_repository
             if not hasattr(cache_repository, "upsert_preview_field_cache"):
                 return
+            source = await cache_namespace(self.broker_runner)
+            if source is None:
+                return
             now = datetime.now(timezone.utc)
             await cache_repository.upsert_preview_field_cache(
-                adapter_id=definition.adapterBinding.adapterId,
+                adapter_id=source,
                 symbol_key=candidate.symbol_key,
                 symbol=candidate.symbol,
                 contract=candidate.contract,
@@ -843,9 +847,10 @@ class PreviewCoordinator:
             candidates.append(candidate)
         cache_repository = self.field_cache_repository
         cached: dict[str, dict[str, Any]] = {}
-        if hasattr(cache_repository, "preview_field_cache"):
+        cache_source = await cache_namespace(self.broker_runner)
+        if cache_source is not None and hasattr(cache_repository, "preview_field_cache"):
             cached = await cache_repository.preview_field_cache(
-                adapter_id=definition.adapterBinding.adapterId,
+                adapter_id=cache_source,
                 symbol_keys=[candidate.symbol_key for candidate in candidates],
             )
         symbols: list[dict[str, Any]] = []

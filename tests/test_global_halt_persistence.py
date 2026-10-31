@@ -108,48 +108,24 @@ async def test_order_service_risk_gate_allows_close_position_submission_when_hal
 
 
 @pytest.mark.asyncio
-async def test_order_service_reads_halt_only_for_active_adapter_scope() -> None:
-    client = _FakeRedisClient()
-    ib_scope = "ibkr_paper:account-a"
-    alpaca_scope = "alpaca_paper:account-b"
-    client.store["risk:global:adapter_scope:ibkr_paper"] = ib_scope
-    client.store["risk:global:adapter_scope:alpaca_paper"] = alpaca_scope
-    client.store[f"risk:global:halt:daily_active:{ib_scope}"] = "1"
-    service = OrderExecutionService(
-        repository=SimpleNamespace(),
-        settings=OrdersServiceSettings(),
-        redis_manager=_FakeRedisManager(client),
-    )
-    service._broker_manifest_cache = {  # noqa: SLF001
-        "adapter_id": "alpaca_paper",
-        "environment": "PAPER",
-    }
-
-    await service._enforce_global_risk_gate(None)
-
-    service._broker_manifest_cache = {  # noqa: SLF001
-        "adapter_id": "ibkr_paper",
-        "environment": "PAPER",
-    }
-    with pytest.raises(OrderExecutionError, match="risk_global_halt"):
-        await service._enforce_global_risk_gate(None)
+async def test_runner_reads_halt_only_for_its_selected_connection():
+    from src.broker_runner.trading_gate import check_trading_gate
+    from ati_shared_sdk.common.broker.errors import BrokerError
+    client=_FakeRedisClient()
+    client.store.update({'risk:global:adapter_scope:ibkr_paper':'ib-scope',
+        'risk:global:adapter_scope:alpaca_paper':'alpaca-scope',
+        'risk:global:halt:daily_active:ib-scope':'1'})
+    await check_trading_gate(_FakeRedisManager(client),None,profile_id='',adapter_id='alpaca_paper')
+    with pytest.raises(BrokerError,match='loss protection'):
+        await check_trading_gate(_FakeRedisManager(client),None,profile_id='',adapter_id='ibkr_paper')
 
 
 @pytest.mark.asyncio
-async def test_order_service_fails_closed_when_active_adapter_scope_is_missing() -> None:
-    client = _FakeRedisClient()
-    service = OrderExecutionService(
-        repository=SimpleNamespace(),
-        settings=OrdersServiceSettings(),
-        redis_manager=_FakeRedisManager(client),
-    )
-    service._broker_manifest_cache = {  # noqa: SLF001
-        "adapter_id": "alpaca_paper",
-        "environment": "PAPER",
-    }
-
-    with pytest.raises(OrderExecutionError, match="risk_global_scope_unavailable"):
-        await service._enforce_global_risk_gate(None)
+async def test_runner_retains_configured_risk_gate_when_evidence_is_unavailable():
+    from src.broker_runner.trading_gate import check_trading_gate
+    from ati_shared_sdk.common.broker.errors import BrokerError
+    with pytest.raises(BrokerError,match='protection state is unavailable'):
+        await check_trading_gate(_FakeRedisManager(_FakeRedisClient()),None,profile_id='',adapter_id='alpaca_paper')
 
 
 @pytest.mark.asyncio
@@ -985,3 +961,30 @@ def test_next_weekend_resume_tracks_cme_reopen(
     assert (boundary_local.hour, boundary_local.minute) == (18, 0)
 
 
+
+@pytest.mark.asyncio
+async def test_weekend_liquidation_never_writes_global_risk_halt_or_alert(monkeypatch):
+    from unittest.mock import AsyncMock
+    from dataclasses import replace
+    import src.risk_service.global_state as module
+    friday = datetime(2026, 10, 30, 19, 30, tzinfo=timezone.utc)
+    class Friday(datetime):
+        @classmethod
+        def now(cls, tz=None): return friday.astimezone(tz) if tz else friday.replace(tzinfo=None)
+    monkeypatch.setattr(module, 'datetime', Friday)
+    runtime = GlobalRiskRuntime(settings=RiskServiceSettings(), redis_manager=SimpleNamespace(), pubsub=SimpleNamespace(), orders_client=None)
+    runtime._cache = SimpleNamespace(active_scope=AsyncMock(return_value='scope'),
+        get_weekend_force_close_token=AsyncMock(return_value=None),set_weekend_force_close_token=AsyncMock(),
+        set_halt_until=AsyncMock())
+    runtime._load_account_settings=AsyncMock(return_value=replace(module.default_account_risk_settings(), weekend_force_close=True))
+    runtime._orders_client=SimpleNamespace(cancel_all=AsyncMock())
+    runtime._force_close_all_cached_positions=AsyncMock(return_value=0)
+    runtime._persist_halt_snapshot=AsyncMock()
+    runtime._publish_global_halt_notification=AsyncMock()
+    runtime._arm_weekend_close=AsyncMock()
+    await runtime._weekend_close('scope')
+    runtime._orders_client.cancel_all.assert_awaited_once_with(reason='weekend_force_close')
+    runtime._cache.set_weekend_force_close_token.assert_awaited_once_with('2026-10-30')
+    runtime._cache.set_halt_until.assert_not_awaited()
+    runtime._persist_halt_snapshot.assert_not_awaited()
+    runtime._publish_global_halt_notification.assert_not_awaited()

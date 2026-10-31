@@ -56,11 +56,7 @@ async def _resolve_order_account_equity(
         return float(payload.account_equity)
     runtime = getattr(request.app.state, "global_runtime", None)
     if runtime is not None:
-        diagnostics = (
-            await runtime.describe_halt_status(payload.adapter_id)
-            if payload.adapter_id
-            else await runtime.describe_halt_status()
-        )
+        diagnostics = await runtime.describe_halt_status()
         metrics = diagnostics.get("metrics")
         if isinstance(metrics, dict):
             latest_equity = metrics.get("latest_equity")
@@ -74,8 +70,6 @@ async def _resolve_order_account_equity(
     if manager is None:
         return None
     cache = GlobalRiskCache(manager)
-    if payload.adapter_id:
-        await cache.bind_adapter(payload.adapter_id)
     ledger = await cache.load_daily_equity_ledger()
     if not isinstance(ledger, dict):
         return None
@@ -237,11 +231,7 @@ async def _build_global_halt_decision(
     halt_until: str | None = None
     diagnostics: dict[str, object] = {}
     if runtime is not None:
-        diagnostics = (
-            await runtime.describe_halt_status(payload.adapter_id)
-            if payload.adapter_id
-            else await runtime.describe_halt_status()
-        )
+        diagnostics = await runtime.describe_halt_status()
         daily_halt = bool(diagnostics.get("daily_halt"))
         raw_halt_until = diagnostics.get("halt_until")
         halt_until = str(raw_halt_until).strip() or None if raw_halt_until is not None else None
@@ -250,8 +240,6 @@ async def _build_global_halt_decision(
         if manager is None:
             return None
         cache = GlobalRiskCache(manager)
-        if payload.adapter_id:
-            await cache.bind_adapter(payload.adapter_id)
         daily_halt = await cache.is_daily_halt()
         halt_until = await cache.get_halt_until()
         diagnostics = {
@@ -309,7 +297,7 @@ async def _build_global_halt_decision(
     side = payload.side if isinstance(payload.side, OrderSide) else None
     event_metrics = {
         "event": "GLOBAL_TRADING_HALTED",
-        "adapter_id": payload.adapter_id,
+
         "daily_halt": str(daily_halt).lower(),
         "halt_until": halt_until_text,
         "remaining_seconds": remaining_seconds,

@@ -33,7 +33,7 @@ const {JSDOM}=require(path.join(modules,'jsdom')),esbuild=require(path.join(modu
  const start=calls.find(call=>call.url.endsWith('/start'));assert.ok(start);
  assert.deepEqual(start.body,{expected_version:3,plan_hash:'a'.repeat(64),trade_date:'2099-12-01'});assert.equal(calls.some(call=>call.url.endsWith('/execution-context')),false,'Start resolves the account on the server');
  panel.querySelector('#stop-plan').click();for(let i=0;i<400&&!calls.some(call=>call.url.endsWith('/stop'));i++)await new Promise(r=>setTimeout(r,5));
- const stop=calls.find(call=>call.url.endsWith('/stop'));assert.ok(stop);assert.deepEqual(stop.body.execution_target,currentTarget,'Stop uses the currently observed account rather than old plan metadata');
+ const stop=calls.find(call=>call.url.endsWith('/stop'));assert.ok(stop);assert.equal('execution_target' in stop.body,false,'Stopping is an account-independent business action');assert.equal(calls.some(call=>call.url.endsWith('/execution-context')),false,'Stop must work while the execution connection is unavailable');
  assert.deepEqual(errors,[]);controller.abort();dom.window.close();fs.rmSync(output,{force:true});
- console.log('PASS account-independent plans: reconnect preserves start, start omits account, stop observes current account, round ownership and accountless archives remain valid.');
+ console.log('PASS account-independent plans: reconnect preserves start, start omits account, stop omits account and broker reads, round ownership and accountless archives remain valid.');
 })().catch(error=>{console.error(error);process.exitCode=1});

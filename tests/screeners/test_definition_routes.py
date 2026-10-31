@@ -217,7 +217,7 @@ def _app(repository: MemoryRepository, broker: FakeBroker):
     )
 
 
-def test_definition_revision_compile_and_immutable_binding_routes() -> None:
+def test_definition_revision_compile_and_legacy_binding_metadata_routes() -> None:
     repository = MemoryRepository()
     broker = FakeBroker()
     headers = {"X-Actor-ID": "platform-admin"}
@@ -264,8 +264,8 @@ def test_definition_revision_compile_and_immutable_binding_routes() -> None:
     }
     assert updated.status_code == 200
     assert updated.json()["definition"]["revision"] == 2
-    assert immutable.status_code == 409
-    assert immutable.json()["detail"]["code"] == "screener_adapter_binding_immutable"
+    assert immutable.status_code == 200
+    assert immutable.json()["definition"]["revision"] == 3
     assert broker.closed is True
 
 

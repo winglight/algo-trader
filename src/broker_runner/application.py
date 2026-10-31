@@ -214,6 +214,15 @@ def _execution_mode_from_manifest(manifest: Mapping[str, Any]) -> str | None:
     return normalized or None
 
 
+class ExecutionPreparation(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    contract: dict[str, Any]
+    instrument_id: str
+    side: str
+    position_effect: str
+    preferences: dict[str, Any] | None = None
+
+
 def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     env_map = dict(os.environ)
     settings = settings or BrokerRunnerSettings.from_env(env_map)
@@ -934,6 +943,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             from ati_shared_sdk.common.position_limits import PositionQuantityLimits
             app.state.admission_control = RunnerAdmissionControl(app.state.option_context,
                 sessions=create_session_factory(database_engine),
+                trading_gate=_check_trading_gate,
                 position_limits=PositionQuantityLimits.from_json(env_map.get('STRATEGY_POSITION_LIMITS_JSON')))
         adapter_start_task = asyncio.create_task(
             _start_adapter_with_recovery(active_adapter),
@@ -1641,7 +1651,54 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             raise HTTPException(status_code=409, detail="Broker profile switched during order preparation")
         return target_account
 
+    async def _check_trading_gate():
+        from .trading_gate import check_trading_gate
+        service = getattr(app.state, 'broker_account_profile_service', None)
+        return await check_trading_gate(redis_manager, service.repository if service else None,
+            profile_id=str(getattr(app.state, 'active_profile_id', '') or ''),
+            adapter_id=_active_adapter().adapter_id)
+
+    @app.get('/broker/execution/trading-gate')
+    async def trading_gate():
+        return await _check_trading_gate()
+
+    @app.post('/broker/execution/prepare')
+    async def prepare_execution(payload: ExecutionPreparation):
+        from .execution_policy import prepare_strategy_execution
+        active = _active_adapter()
+        service = getattr(app.state, 'broker_account_profile_service', None)
+        if service is None:
+            raise BrokerConnectionError('Execution settings storage is unavailable')
+        profile_id = str(getattr(app.state, 'active_profile_id', '') or '')
+        class NativeExecutionReader:
+            async def get_manifest(self):
+                return {**dataclass_to_payload(active.manifest()), 'profile_id': profile_id}
+            async def request_market_snapshot(self, contract, **kwargs):
+                return await active.request_market_snapshot(contract, **kwargs)
+            async def request_contract_details(self, contract):
+                return await active.request_contract_details(contract)
+        try:
+            result = await prepare_strategy_execution(service.repository, NativeExecutionReader(),
+                **payload.model_dump(), expected_profile_id=profile_id, expected_adapter_id=active.adapter_id)
+        except ValueError as exc:
+            raise BrokerError(str(exc), code='execution_preparation_invalid') from exc
+        except TimeoutError as exc:
+            raise BrokerError('Execution pricing request timed out; no fresh quote is available.',
+                code='execution_quote_unavailable', details={'recovery': 'WAIT_SOURCE'}) from exc
+        if _active_adapter() is not active or app.state.active_profile_id != profile_id:
+            raise BrokerConnectionError('Execution connection changed during preparation')
+        return result
+
     async def _guard_ordinary_request(request: Any, adapter: Any) -> None:
+        if getattr(request.position_effect, 'value', request.position_effect) not in {'CLOSE', 'REDUCE'}:
+            await _check_trading_gate()
+        from ati_shared_sdk.common.broker.asset_capability import require_broker_capability
+        from algo_trader_broker_sdk import FutureOrderRequest, OptionOrderRequest
+        asset = 'FUT' if isinstance(request, FutureOrderRequest) else 'OPT' if isinstance(request, OptionOrderRequest) else 'STK'
+        require_broker_capability(dataclass_to_payload(adapter.capabilities()), asset_class=asset,
+            order_type=getattr(request.order_type, 'value', request.order_type), time_in_force=request.tif)
+        from .execution_purpose import verify_execution_purpose
+        verify_execution_purpose(adapter, request.adapter_parameters.get('executionPurpose'))
         parameters = dict(request.adapter_parameters)
         parameters.pop("executionRequestTimeoutSeconds", None)
         account = await _guard_execution_context(parameters.pop("executionContext", None), adapter)
@@ -1653,26 +1710,68 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             request.account = account
         request.adapter_parameters = parameters
 
+    def _native_order_parameters(request, active):
+        from .execution_purpose import verify_execution_purpose
+        parameters = dict(request.adapter_parameters)
+        verify_execution_purpose(active, parameters.pop('executionPurpose', None))
+        request.adapter_parameters = parameters
+        return request
+
+    def _native_v2_request(payload):
+        # The instrument/asset class is a business parameter. Native execution
+        # targets are resolved here, never selected by the caller.
+        business = dict(payload)
+        asset = business.pop('assetClass', None)
+        instrument = str(business.get('instrumentId') or '')
+        inferred = ('CRYPTO_PERPETUAL' if instrument.startswith('crypto-perpetual:') else
+                    'CRYPTO_SPOT' if instrument.startswith('crypto-spot:') else None)
+        if asset is not None and asset != inferred:
+            raise BrokerError('Asset class does not match the instrument.', code='broker_v2_contract_invalid')
+        target = _execution_target_for_asset_class(inferred)
+        if not target:
+            target = _active_target_identity().get('executionTargetId')
+        if not target:
+            raise BrokerConnectionError('Native execution target is unavailable')
+        business['executionTargetId'] = target
+        return _parse_v2(BrokerOrderRequestV2, business), inferred
+
+    @app.post('/broker/execution/perpetual/prepare')
+    async def prepare_perpetual(payload: Mapping[str, Any]):
+        from .perpetual_admission import prepare_perpetual_order
+        request, asset = _native_v2_request(payload)
+        if asset != 'CRYPTO_PERPETUAL':
+            raise BrokerError('A perpetual instrument is required.', code='broker_v2_contract_invalid')
+        return await prepare_perpetual_order(_active_adapter(), request, request.execution_target_id)
+
     @app.post("/broker/v2/orders")
     async def v2_order(payload: Mapping[str, Any], http_request: Request) -> dict[str, Any]:
-        request = _parse_v2(BrokerOrderRequestV2, payload)
-        adapter = _active_adapter()
+        request, asset = _native_v2_request(payload)
+        active = _active_adapter()
         method = _v2_method("place_order_v2")
-        profile_id = http_request.headers.get("X-Expected-Profile-Id")
-        account_id = http_request.headers.get("X-Expected-Account-Id")
-        context = {"profileId": profile_id, "accountId": account_id} if profile_id is not None or account_id is not None else None
-        await _guard_execution_context(context, adapter)
-        async with ordinary_entry(app, adapter):
-            result = await method(
-                request.model_dump(by_alias=True, mode="json")
-            )
+        from .execution_purpose import verify_execution_purpose
+        verify_execution_purpose(active, http_request.headers.get('X-Execution-Purpose'))
+        if not request.reduce_only:
+            await _check_trading_gate()
+        await _guard_execution_context(None, active)
+        async with ordinary_entry(app, active):
+            verify_execution_purpose(active, http_request.headers.get('X-Execution-Purpose'))
+            if asset == 'CRYPTO_PERPETUAL':
+                from .perpetual_admission import prepare_perpetual_order
+                await prepare_perpetual_order(active, request, request.execution_target_id)
+            result = await method(request.model_dump(by_alias=True, mode="json"))
         return _v2_payload(_parse_v2(BrokerOrderUpdateV2, result))
 
     @app.post("/broker/v2/orders/cancel")
     async def v2_cancel(payload: Mapping[str, Any]) -> dict[str, Any]:
+        instrument = str(payload.get('instrumentId') or '')
+        asset = 'CRYPTO_PERPETUAL' if instrument.startswith('crypto-perpetual:') else 'CRYPTO_SPOT'
+        target = _execution_target_for_asset_class(asset) or _active_target_identity().get('executionTargetId')
+        origin = str(payload.get('executionTargetId') or '').strip()
+        if origin and origin != target:
+            raise BrokerError('The retained order belongs to another native execution target.', code='broker_order_origin_mismatch')
         required = {
             "commandId": str(payload.get("commandId") or "").strip(),
-            "executionTargetId": str(payload.get("executionTargetId") or "").strip(),
+            "executionTargetId": str(target or "").strip(),
             "brokerOrderId": str(payload.get("brokerOrderId") or "").strip(),
             "instrumentId": str(payload.get("instrumentId") or "").strip(),
         }
@@ -1751,7 +1850,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             if position_target is not None:
                 from .position_limits import place_guarded
                 return _validated_order_payload(await place_guarded(app.state.admission_control, adapter, request, position_target))
-            return _validated_order_payload(await adapter.place_stock_order(request))
+            return _validated_order_payload(await adapter.place_stock_order(_native_order_parameters(request, adapter)))
 
     @app.post("/broker/orders/future")
     async def future_order(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -1762,7 +1861,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             if position_target is not None:
                 from .position_limits import place_guarded
                 return _validated_order_payload(await place_guarded(app.state.admission_control, adapter, request, position_target))
-            return _validated_order_payload(await adapter.place_future_order(request))
+            return _validated_order_payload(await adapter.place_future_order(_native_order_parameters(request, adapter)))
 
     @app.post("/broker/orders/option")
     async def option_order(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -1770,7 +1869,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         adapter = _active_adapter()
         await _guard_ordinary_request(request, adapter)
         async with ordinary_entry(app, adapter, request):
-            return _validated_order_payload(await adapter.place_option_order(request))
+            return _validated_order_payload(await adapter.place_option_order(_native_order_parameters(request, adapter)))
 
     @app.post("/broker/orders/{order_id}/cancel")
     async def cancel_order(order_id: str) -> dict[str, Any]:

@@ -20,10 +20,10 @@ def fixture(symbol='AAPL', asset='STK', quantity=1):
         get_account_summary=AsyncMock(return_value=[N(account='DU_TEST')]),
         get_positions=AsyncMock(return_value=[]), request_open_orders=AsyncMock(return_value=[]))
     active.qualify_contract=AsyncMock(side_effect=lambda contract:contract)
-    profile = N(id='ibkr_paper', current_broker_account_id='logical', revision=1, enabled=True,
+    profile = N(id='profile-uuid', current_broker_account_id='logical', revision=1, enabled=True,
                 deleted_at=None, configuration_status='valid', adapter_type='ibkr_paper', environment='PAPER')
     repository = N(get_profile=AsyncMock(return_value=profile),
-        account_view=AsyncMock(return_value=dict(profile_id='ibkr_paper',broker_account_ref='DU_TEST')))
+        account_view=AsyncMock(return_value=dict(profile_id='profile-uuid',broker_account_ref='DU_TEST')))
     async def forbidden(*args, **kwargs):raise AssertionError('Unrelated option authority was queried')
     selection = N(profiles=N(repository=repository), active_profile=lambda:'ibkr_paper', active_adapter=lambda:active,
         selected_profile=AsyncMock(return_value='ibkr_paper'), switch_guard=AsyncMock(),
@@ -165,3 +165,28 @@ async def test_native_ordinary_cancellation_does_not_query_option_fence(asset):
     async with control.ordinary(active,FutureReductionCancellation('9')) as scope:
         assert scope.native_account=='DU_TEST'
     control._ordinary_account.assert_not_awaited()
+
+@pytest.mark.asyncio
+async def test_real_profile_uuid_is_required_instead_of_public_selection_name():
+    control,active,request,_,profile,sent=fixture('MNQ','FUT')
+    assert profile.id != control.context.active_profile()
+    async with control.ordinary(active,request) as target:
+        assert await place_guarded(control,active,request,target)=='accepted'
+    assert len(sent)==1
+    # Another profile's account must remain rejected, even if its FK happens
+    # to equal the selected profile's public name.
+    control.context.profiles.repository.account_view.return_value['profile_id']='ibkr_paper'
+    with pytest.raises(OptionDomainError,match='ACCOUNT_REGISTRY_UNAVAILABLE'):
+        async with control.ordinary(active,request):pytest.fail('foreign account must reject')
+    assert len(sent)==1
+
+@pytest.mark.asyncio
+async def test_native_send_rechecks_loss_protection_and_still_allows_reductions():
+    from ati_shared_sdk.common.broker.errors import BrokerError
+    control,active,request,_,_,sent=fixture('MNQ','FUT')
+    control.trading_gate=AsyncMock()
+    async with control.ordinary(active,request) as target:
+        control.trading_gate.side_effect=BrokerError('loss protection',code='risk_global_halt')
+        with pytest.raises(BrokerError,match='loss protection'):
+            await place_guarded(control,active,request,target)
+    assert not sent

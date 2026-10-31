@@ -28,7 +28,6 @@ from ati_shared_sdk.database.engine import AsyncEngine, create_async_engine
 from ati_shared_sdk.database.settings import DatabaseSettings
 from ati_shared_sdk.redis_client.manager import RedisDependencyError
 from ati_shared_sdk.redis_client.manager import RedisClientManager
-from ati_shared_sdk.common.broker_switch import BrokerSwitchGateReader
 from ati_shared_sdk.redis_client.settings import RedisSettings
 from ati_shared_sdk.redis_client.service_registry import (
     ServiceRegistrar,
@@ -612,13 +611,6 @@ def create_app(
             publisher=publisher_obj,
             ib_client_supervisor=resources.ib_client_supervisor,
             redis_manager=resources.redis_manager,
-            broker_switch_gate_reader=BrokerSwitchGateReader(
-                resources.redis_manager,
-                enabled=str(
-                    env_map.get("BROKER_ADAPTER_SWITCH_GATE_ENABLED", "false")
-                ).strip().lower()
-                in {"1", "true", "yes", "on"},
-            ),
             market_auto_cancel_delay=settings.market_auto_cancel_delay_seconds,
             exposure_admission=exposure_admission,
             guarded_runner_client=option_runner_client or getattr(resources.option_context_guard, "client", None),

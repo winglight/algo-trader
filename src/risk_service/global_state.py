@@ -1538,10 +1538,9 @@ class GlobalRiskRuntime:
         token = now.strftime('%Y-%m-%d')
         if (settings and settings.weekend_force_close and now.weekday() == 4 and (now.hour,now.minute) >= (15,30)
                 and await self._cache.get_weekend_force_close_token() != token):
-            until = self._next_weekend_resume_utc()
-            await self._cache.set_halt_until(until.isoformat())
-            await self._persist_halt_snapshot(scope='global', until=until, until_iso=until.isoformat(),
-                reason_override='周末强制平仓后暂停交易')
+            # Scheduled liquidation is independent of loss protection. Market
+            # calendars idle strategies while closed and resume them at open;
+            # a weekend must never create a global risk halt or risk alert.
             if self._orders_client:
                 await self._orders_client.cancel_all(reason='weekend_force_close')
                 await self._force_close_all_cached_positions('weekend_force_close')

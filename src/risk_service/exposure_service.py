@@ -4,10 +4,11 @@ from typing import Mapping, Protocol
 from datetime import timedelta
 
 from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
+from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.exposure import AccountExposureClaim, ExposureCommit, ExposureRelease, ExposureReserve, ExposureReflect
 from ati_shared_sdk.common.options.models import ExecutionTarget, Reservation
-from ati_shared_sdk.common.options.canonical import decimal_value, utc_datetime
+from ati_shared_sdk.common.options.canonical import decimal_value, utc_datetime, strict_json_loads
 from ati_shared_sdk.common.options.cash_reduction import CashReductionQuery, CashReductionEvidence
 from ati_shared_sdk.common.options.delivery_close import DeliveryReductionEvidence, require_delivery_account
 from ati_shared_sdk.common.options.stock_control import StockTerminalQuery, StockTerminalEvidence, StockReflectionEvidence
@@ -83,7 +84,7 @@ class ExposureService:
         require(self.account is not None, "ACCOUNT_EVIDENCE_UNAVAILABLE", "Risk needs independently authenticated Account evidence.")
         value = await self.account.snapshot(target, refresh=False)
         checked = AccountEvidenceSnapshot.model_validate(value.model_dump(mode="json"))
-        require(checked.observation.execution_target == target, "EXECUTION_TARGET_CHANGED", "Account returned another context.")
+        require(account_key(checked.observation.execution_target) == account_key(target), "ACCOUNT_EVIDENCE_MISMATCH", "Financial evidence belongs to another ledger.")
         checked.require_fresh(self.repository.clock())
         if isinstance(reduction, DeliveryReductionEvidence):
             require_delivery_account(checked, reduction, now=self.repository.clock())
@@ -93,13 +94,16 @@ class ExposureService:
 
     @staticmethod
     def wire(row, target):
-        require(row["profile_id"] == target.profile_id and row["generation"] == target.expected_generation,
-                "EXECUTION_TARGET_CHANGED", "Reservation belongs to a different execution context.")
         require(row.get("source_claim") is not None, "EXPOSURE_CLAIM_EVIDENCE_REQUIRED", "Legacy internal claim has no public source evidence.")
         keys = ("reservation_id", "owner_domain", "owner_id", "command_id", "claim_hash", "status", "held_bp_cash",
                 "held_risk_cash", "remaining_bp_cash", "bound_order_group_id", "bound_legacy_order_id",
                 "account_checkpoint", "created_at", "expires_at", "resource_version")
-        return Reservation.model_validate({**{key: row[key] for key in keys}, "execution_target": target.model_dump(mode="json")}).model_dump(mode="json")
+        source=AccountExposureClaim.model_validate(strict_json_loads(row['source_claim'])) if isinstance(row['source_claim'],str) else AccountExposureClaim.model_validate(row['source_claim'])
+        require(account_key(source.execution_target)==account_key(target), 'EXPOSURE_CLAIM_CONFLICT',
+                'Reservation evidence belongs to another financial ledger.')
+        # A retained reservation is a local financial fact. Return its original
+        # evidence identity; never hide or relabel it after a reconnect.
+        return Reservation.model_validate({**{key: row[key] for key in keys}, "execution_target": source.execution_target.model_dump(mode="json")}).model_dump(mode="json")
 
     async def get(self, reservation_id, target):
         row = await self.repository.get(self.scope(target), reservation_id)

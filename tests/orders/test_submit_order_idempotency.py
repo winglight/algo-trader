@@ -264,151 +264,25 @@ async def test_submit_order_allows_index_future_root_without_explicit_contract(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('adapter_id', ['alpaca_paper','ibkr_paper','fixture-v3'])
-@pytest.mark.parametrize('environment', ['PAPER','LIVE'])
-async def test_declared_capability_rejects_unsupported_asset_before_persistence(
-    monkeypatch: pytest.MonkeyPatch, adapter_id, environment,
-) -> None:
-    class _SubmitRepository:
-        async def get_by_command_id(self, _command_id: str) -> OrderRecord | None:
-            return None
-
-    service = OrderExecutionService(
-        repository=_SubmitRepository(),  # type: ignore[arg-type]
-        settings=OrdersServiceSettings(),
-    )
-    service._broker_manifest_cache = {
-        "adapter_id": adapter_id,
-        "environment": environment,
-        "capabilities": {
-            "asset_classes": ["STK", "ETF"],
-            "order_types": ["MKT", "LMT", "STP", "STP LMT"],
-            "time_in_force": ["DAY", "GTC"],
-        },
-    }
-
-    async def fake_risk(_submission: OrderSubmission) -> None:
-        return None
-
-    async def must_not_persist(*_args: object, **_kwargs: object) -> OrderRecord:
-        raise AssertionError("unsupported order must not be persisted")
-
-    monkeypatch.setattr(service, "_enforce_global_risk_gate", fake_risk)
-    monkeypatch.setattr(service, "_create_pending_record", must_not_persist)
-
-    with pytest.raises(OrderExecutionError, match="does not support asset class FUT"):
-        await service.submit_order(
-            OrderSubmission(
-                symbol="MNQ",
-                side=OrderSide.BUY,
-                quantity=1,
-                order_type=OrderType.MARKET,
-                sec_type="FUT",
-                exchange="CME",
-            )
-        )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('adapter_id', ['alpaca_paper','ibkr_paper','fixture-v3'])
-@pytest.mark.parametrize('environment', ['PAPER','LIVE'])
-async def test_declared_policy_rejects_missing_asset_class_before_persistence(
-    monkeypatch: pytest.MonkeyPatch, adapter_id, environment,
-) -> None:
-    class _SubmitRepository:
-        async def get_by_command_id(self, _command_id: str) -> OrderRecord | None:
-            return None
-
-    service = OrderExecutionService(
-        repository=_SubmitRepository(),  # type: ignore[arg-type]
-        settings=OrdersServiceSettings(),
-    )
-    service._broker_manifest_cache = {
-        "adapter_id": adapter_id,
-        "environment": environment,
-        "capabilities": {"asset_classes": ["STK", "ETF"],"requires_explicit_asset_class": True},
-    }
-
-    async def must_not_persist(*_args: object, **_kwargs: object) -> OrderRecord:
-        raise AssertionError("ambiguous order must not be persisted")
-
-    monkeypatch.setattr(service, "_create_pending_record", must_not_persist)
-
-    with pytest.raises(OrderExecutionError, match="asset class is required"):
-        await service.submit_order(
-            OrderSubmission(
-                symbol="AAPL",
-                side=OrderSide.BUY,
-                quantity=1,
-                order_type=OrderType.MARKET,
-            )
-        )
-
-
-@pytest.mark.asyncio
-async def test_alpaca_unknown_submit_outcome_keeps_persisted_order_pending_and_does_not_retry(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class _SubmitRepository:
-        async def get_by_command_id(self, _command_id: str) -> OrderRecord | None:
-            return None
-
-    service = OrderExecutionService(
-        repository=_SubmitRepository(),  # type: ignore[arg-type]
-        settings=OrdersServiceSettings(),
-    )
-    service._broker_manifest_cache = {
-        "adapter_id": "alpaca_paper",
-        "environment": "PAPER",
-        "capabilities": {
-            "asset_classes": ["STK", "ETF"],
-            "order_types": ["MKT", "LMT", "STP", "STP LMT"],
-            "time_in_force": ["DAY", "GTC"],
-        },
-    }
-    pending = OrderRecord(
-        adapter_id="alpaca_paper",
-        id=202,
-        symbol="AAPL",
-        side=OrderSide.BUY,
-        order_type=OrderType.MARKET,
-        status=OrderStatus.PENDING_SUBMIT,
-    )
-    submit_calls = 0
-
-    async def fake_risk(_submission: OrderSubmission) -> None:
-        return None
-
-    async def fake_create(
-        submission: OrderSubmission, *_args: object, **_kwargs: object
-    ) -> OrderRecord:
-        pending.client_order_id = submission.client_order_id
-        return pending
-
-    async def fake_submit(**_kwargs: object) -> OrderResult:
-        nonlocal submit_calls
-        submit_calls += 1
-        raise BrokerOrderError(
-            "outcome unknown",
-            code="broker_order_outcome_unknown",
-        )
-
-    monkeypatch.setattr(service, "_enforce_global_risk_gate", fake_risk)
-    monkeypatch.setattr(service, "_create_pending_record", fake_create)
-    monkeypatch.setattr(service, "_submit_to_ib", fake_submit)
-
-    result = await service.submit_order(
-        OrderSubmission(
-            symbol="AAPL",
-            side=OrderSide.BUY,
-            quantity=1,
-            order_type=OrderType.MARKET,
-            sec_type="STK",
-        )
-    )
-
+@pytest.mark.parametrize('metadata', [None, {}, {'environment':'LIVE'},
+    {'adapter_id':'retired','environment':'PAPER','capabilities':{'asset_classes':['STK'],'requires_explicit_asset_class':True}}])
+@pytest.mark.parametrize('asset,symbol',[('FUT','MNQ'),(None,'AAPL')])
+async def test_native_metadata_never_prevents_persistence_or_runner_dispatch(monkeypatch,metadata,asset,symbol):
+    from types import SimpleNamespace as N
+    from unittest.mock import AsyncMock
+    pending=OrderRecord(id=91,adapter_id='ledger-source',symbol=symbol,status=OrderStatus.SUBMITTED)
+    repo=N(get_by_command_id=AsyncMock(return_value=None))
+    client=N(get_manifest=AsyncMock(side_effect=ConnectionError('No native metadata')))
+    service=OrderExecutionService(repository=repo,settings=OrdersServiceSettings(),ib_client_factory=lambda:client)
+    service._broker_manifest_cache=metadata
+    monkeypatch.setattr(service,'_enforce_global_risk_gate',AsyncMock())
+    monkeypatch.setattr(service,'_create_pending_record',AsyncMock(return_value=pending))
+    monkeypatch.setattr(service,'_submit_to_ib',AsyncMock(return_value=OrderResult(adapter_id='native',adapter_order_id='1',status='Submitted',filled=0,remaining=1,avg_fill_price=None,contract={})))
+    monkeypatch.setattr(service,'_finalise_submission',AsyncMock(return_value=pending))
+    result=await service.submit_order(OrderSubmission(symbol=symbol,side=OrderSide.BUY,quantity=1,
+        order_type=OrderType.LIMIT,limit_price=100,sec_type=asset,command_id='business-command'))
     assert result is pending
-    assert pending.status is OrderStatus.PENDING_SUBMIT
-    assert pending.client_order_id
-    assert len(pending.client_order_id) == 36
-    assert submit_calls == 1
+    service._create_pending_record.assert_awaited_once()
+    service._submit_to_ib.assert_awaited_once()
+    service._cancel_market_timeout(pending.id)
+    await asyncio.sleep(0)

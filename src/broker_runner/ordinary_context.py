@@ -54,7 +54,7 @@ class OrdinaryAccountAuthority:
                 and profile.environment == active.manifest().environment,
                 'ACCOUNT_PROFILE_UNREADY', 'Ordinary orders require a current broker profile.')
         account = await selection.profiles.repository.account_view(profile.current_broker_account_id)
-        require(account is not None and account.get('deleted_at') is None and account['profile_id'] == profile_id,
+        require(account is not None and account.get('deleted_at') is None and account['profile_id'] == profile.id,
                 'ACCOUNT_REGISTRY_UNAVAILABLE', 'The selected broker account binding is unavailable.')
         state = active.connection_state_snapshot()
         require(state.connected and isinstance(state.connected_since, datetime)
@@ -105,6 +105,8 @@ class OrdinaryAccountAuthority:
         prepared = deepcopy(request)
         prepared.account = native
         parameters = dict(prepared.adapter_parameters)
+        from .execution_purpose import verify_execution_purpose
+        verify_execution_purpose(active, parameters.pop('executionPurpose', None))
         context = parameters.pop('executionContext', None)
         parameters.pop('executionRequestTimeoutSeconds', None)
         require(context is None or isinstance(context, dict)

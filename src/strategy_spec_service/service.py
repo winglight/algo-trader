@@ -121,7 +121,6 @@ from ati_shared_sdk.common.market_data.api import MarketDataSubscriptionStartReq
 from ati_shared_sdk.common.market_data.api import MarketDataSubscriptionStopRequest
 from ati_shared_sdk.common.market_data.history_cache import RedisHistoryBarCache
 from ati_shared_sdk.redis_client.manager import RedisClientManager
-from ati_shared_sdk.common.broker_switch import BrokerSwitchGateReader
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from ati_shared_sdk.common.orders_api import OrderServiceClient, OrderServiceError
 from ati_shared_sdk.common.notification_localization import build_global_halt_localized_content
@@ -305,7 +304,6 @@ class StrategySpecService:
         | None = None,
         broker_contract_qualifier: Callable[[Mapping[str, Any]], Awaitable[Mapping[str, Any]]]
         | None = None,
-        broker_switch_gate_reader: BrokerSwitchGateReader | None = None,
         agent_decision_executor: Callable[
             ...,
             Awaitable[Mapping[str, Any]],
@@ -374,7 +372,6 @@ class StrategySpecService:
         )
         self._broker_capability_provider = broker_capability_provider
         self._broker_contract_qualifier = broker_contract_qualifier
-        self._broker_switch_gate_reader = broker_switch_gate_reader
         self._deployment_tasks: dict[int, asyncio.Task[None]] = {}
         self._deployment_startup_tasks: dict[int, asyncio.Task[None]] = {}
         self._deployment_bar_wakeup_tasks: dict[int, asyncio.Task[None]] = {}
@@ -3311,12 +3308,8 @@ class StrategySpecService:
         if ml_runtime.package_stage == "PAPER_CANDIDATE":
             if ml_runtime.decision_contract != "TARGET_POSITION":
                 raise ValueError("ml_paper_candidate_target_position_required")
-            provider = self._broker_capability_provider
-            if provider is None:
-                raise RuntimeError("ml_paper_broker_capability_unavailable")
-            _adapter_id, capabilities = await provider()
-            if str(capabilities.get("environment") or "").strip().upper() != "PAPER":
-                raise ValueError("ml_paper_requires_paper_broker_environment")
+            # Execution-purpose authorization is enforced at Runner's native
+            # writer. Preparing/starting inference never selects a connection.
         # Runtime identity is an execution prerequisite, not a state-transition
         # prerequisite. A mismatch is surfaced as runtime degradation.
         await self._require_compatible_ml_inference_runtime(ml_runtime)
@@ -3326,13 +3319,10 @@ class StrategySpecService:
             deployment = await self.repository.get_deployment(deployment_id)
             if deployment is None or str(deployment.get("status") or "") != "running":
                 return
-            if self._broker_switch_gate_reader is not None:
-                await self._broker_switch_gate_reader.ensure_side_effect_allowed()
             bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
             self._require_trading_execution_capabilities(bundle)
             await self._require_agent_provider_ready(bundle, deployment)
             await self._validate_ml_runtime_readiness(bundle, deployment)
-            await self._validate_deployment_broker_capability(deployment)
             await self._register_risk_spec_runtime(deployment=deployment, bundle=bundle)
             await self._notify_risk_spec_runtime_reload(deployment=deployment, bundle=bundle)
             subscription_bindings = self._build_subscription_bindings(bundle, deployment)
@@ -9345,6 +9335,9 @@ class StrategySpecService:
                     } if signal_intent_type != 'EXIT' else None,
                     "eeRuleId": risk_rule_id,
                     "executionPreferences": dict(deployment.get("runtime_override") or {}).get("executionPreferences", {}),
+                    "executionPurpose": ("ML_VALIDATION" if ml_target_position_paper else
+                        "VALIDATION" if deployment.get("deployment_type") == "SCREENER_ONE_SHOT"
+                        or dict(dict(deployment.get("runtime_override") or {}).get("_screenerSource") or {}).get("paperOnly") is True else "LEDGER_TRADING"),
                     "metricsOwnerId": f"spec-deployment:{deployment['deployment_id']}",
                     "strategyName": package_display_name,
                     **(
@@ -10581,15 +10574,6 @@ class StrategySpecService:
                 raise ValueError("one_shot_package_not_published")
             if str(version.get("state") or "").lower() != "published":
                 raise ValueError("one_shot_version_not_published")
-            provider = self._broker_capability_provider
-            if provider is None:
-                raise RuntimeError("one_shot_broker_capability_unavailable")
-            _adapter_id, capabilities = await provider()
-            if str(capabilities.get("environment") or "").strip().upper() not in {
-                "PAPER",
-                "SIMULATED",
-            }:
-                raise ValueError("one_shot_live_environment_blocked")
         manual_screener_deployment = self._is_manual_screener_deployment(
             request.runtime_override
         )
@@ -10919,14 +10903,6 @@ class StrategySpecService:
         if str(version.get("state") or "").lower() != "published":
             raise ValueError("screener_deployment_version_not_published")
 
-        provider = self._broker_capability_provider
-        if provider is None:
-            raise RuntimeError("screener_deployment_broker_capability_unavailable")
-        _adapter_id, capabilities = await provider()
-        environment = str(capabilities.get("environment") or "").strip().upper()
-        if environment not in {"PAPER", "SIMULATED"}:
-            raise ValueError("screener_deployment_live_environment_blocked")
-
         async with self._screener_deployment_lock:
             existing = await self.repository.find_screener_event_deployment(
                 event_id=request.event_id,
@@ -10963,12 +10939,6 @@ class StrategySpecService:
                 ):
                     raise ValueError("screener_deployment_symbol_cooldown_active")
 
-            await self._validate_deployment_broker_capability(
-                {
-                    "version_id": request.version_id,
-                    "symbol_override": request.symbol,
-                }
-            )
             source = {
                 "source": "screener",
                 "eventId": request.event_id,
@@ -13357,28 +13327,6 @@ class StrategySpecService:
                 for subscription in spec.data_subscription_spec.subscriptions
             ),
         )
-
-    async def _validate_deployment_broker_capability(
-        self, deployment: Mapping[str, Any]
-    ) -> None:
-        provider = self._broker_capability_provider
-        if provider is None:
-            return
-        _adapter_id, capabilities = await provider()
-        if str(capabilities.get("environment") or "").strip().upper() == "SIMULATED":
-            return
-        version_id = int(deployment.get("version_id") or 0)
-        if version_id <= 0:
-            raise ValueError("deployment version is required for broker capability validation")
-        bundle = await self._get_version_bundle_or_raise(version_id)
-        symbol = self._resolve_deployment_symbol(
-            bundle,
-            self._string_or_none(deployment.get("symbol_override")),
-        )
-        if not symbol:
-            return
-        asset_class = infer_security_type(symbol, None, {})
-        require_broker_capability(capabilities, asset_class=asset_class)
 
     async def stop_deployment(self, deployment_id: int) -> StrategySpecDeploymentSummary:
         await self._cancel_startup_bootstrap_task(deployment_id)

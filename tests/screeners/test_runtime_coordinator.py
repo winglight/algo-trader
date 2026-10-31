@@ -969,7 +969,7 @@ async def test_runtime_reconnects_discovery_gap_and_process_restart() -> None:
 
 
 @pytest.mark.asyncio
-async def test_runtime_blocks_active_adapter_change_without_mutating_binding() -> None:
+async def test_runtime_uses_current_data_source_without_mutating_legacy_binding() -> None:
     repository = MemoryRuntimeRepository()
     broker = FakeRuntimeBroker()
     broker.adapter_id = "ccxt_crypto"
@@ -984,10 +984,10 @@ async def test_runtime_blocks_active_adapter_change_without_mutating_binding() -
 
     await coordinator.start(definition=definition, plan=_plan(definition))
     for _ in range(100):
-        if repository.state == "ADAPTER_UNAVAILABLE":
+        if repository.state == "RUNNING":
             break
         await asyncio.sleep(0.01)
-    assert repository.state == "ADAPTER_UNAVAILABLE"
+    assert repository.state == "RUNNING"
     assert definition.adapterBinding.adapterId == "ibkr_paper"
     await coordinator.stop(definition.id)
     await coordinator.close()

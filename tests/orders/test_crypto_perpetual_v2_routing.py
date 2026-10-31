@@ -58,6 +58,16 @@ class _Client:
         self.stale = stale
         self.timeout = timeout
 
+    def manifest(self):
+        return MANIFEST
+
+    async def prepare_perpetual_order(self, payload):
+        from types import SimpleNamespace
+        from src.broker_runner.perpetual_admission import prepare_perpetual_order
+        request = SimpleNamespace(instrument_id=payload['instrumentId'], quantity_decimal=payload['quantityDecimal'],
+            side=payload['side'], reduce_only=payload['reduceOnly'])
+        return await prepare_perpetual_order(self, request, TARGET_ID)
+
     async def market_metadata_v2(self, execution_target_id=None):
         assert execution_target_id == TARGET_ID
         if self.timeout:
@@ -153,7 +163,7 @@ class _Client:
             "balances": [],
         }
 
-    async def place_order_v2(self, payload):
+    async def place_order_v2(self, payload, *, execution_purpose=None):
         self.submitted.append(dict(payload))
         return {
             "schemaVersion": "broker-order-update.v2",
@@ -266,7 +276,7 @@ async def test_zombie_monitor_does_not_race_an_inflight_perpetual_submit(
             self.entered = asyncio.Event()
             self.release = asyncio.Event()
 
-        async def place_order_v2(self, payload):
+        async def place_order_v2(self, payload, *, execution_purpose=None):
             self.entered.set()
             await self.release.wait()
             return await super().place_order_v2(payload)
@@ -408,7 +418,10 @@ async def test_perpetual_redis_unavailable_blocks_before_persistence_or_broker()
     )
     service._broker_manifest_cache = MANIFEST
 
-    with pytest.raises(OrderExecutionError, match="risk_global_state_unavailable"):
+    from unittest.mock import AsyncMock
+    from ati_shared_sdk.common.broker.errors import BrokerOrderError
+    client.check_trading_gate = AsyncMock(side_effect=BrokerOrderError('Configured global risk state unavailable', code='risk_global_state_unavailable'))
+    with pytest.raises(BrokerOrderError, match="Configured global risk state unavailable"):
         await service.submit_order(_submission())
 
     assert repository.record is None

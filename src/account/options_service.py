@@ -87,7 +87,6 @@ class OptionAccountEvidenceService:
         require(not self._closed, 'ACCOUNT_EVIDENCE_UNAVAILABLE', 'Account evidence service is closing.')
         require(type(max_age_ms) is int and 0 < max_age_ms <= 5000,
             'ACCOUNT_FRESHNESS_INVALID', 'Account evidence age is at most 5000ms.')
-        await self.guard(target)
         require(not self._closed, 'ACCOUNT_EVIDENCE_UNAVAILABLE', 'Account evidence service is closing.')
         if refresh:
             key = self.collection_key(target)
@@ -107,7 +106,6 @@ class OptionAccountEvidenceService:
         # Cached reads never queue behind a slow native activity collection.
         # Every caller still checks its own age limit against original evidence.
         payload = await self.repository.latest(target, max_age_ms=max_age_ms)
-        await self.guard(target)
         return payload
 
     async def _collect(self, target):

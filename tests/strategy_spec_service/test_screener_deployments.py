@@ -109,7 +109,7 @@ async def test_screener_deployment_is_paper_draft_and_audited() -> None:
 
 
 @pytest.mark.asyncio
-async def test_screener_deployment_blocks_live_and_deduplicates_event() -> None:
+async def test_screener_deployment_deduplicates_without_native_account_admission() -> None:
     repository = Repository()
 
     async def live_capability():
@@ -119,21 +119,14 @@ async def test_screener_deployment_blocks_live_and_deduplicates_event() -> None:
         repository=repository,  # type: ignore[arg-type]
         broker_capability_provider=live_capability,
     )
-    with pytest.raises(ValueError, match="live_environment_blocked"):
-        await service.create_deployment_from_screener_event(
-            request(), idempotency_key="event-1:CREATE_DEPLOYMENT"
-        )
-
-    async def paper_capability():
-        return "ibkr-paper", {"environment": "PAPER"}
-
-    service._broker_capability_provider = paper_capability
+    service._broker_capability_provider = AsyncMock(side_effect=AssertionError('Draft creation must not query native execution'))
     existing = deployment().model_dump(by_alias=False)
     repository.find_screener_event_deployment = AsyncMock(return_value=existing)
     result = await service.create_deployment_from_screener_event(
         request(), idempotency_key="event-1:CREATE_DEPLOYMENT"
     )
     assert result.deduplicated is True
+    service._broker_capability_provider.assert_not_awaited()
     assert result.deployment.deployment_id == 42
 
 
