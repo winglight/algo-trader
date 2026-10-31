@@ -15,11 +15,13 @@ from datetime import date, datetime, time as datetime_time, timezone
 from decimal import Decimal
 from typing import Any, Awaitable, Callable, Iterable, Mapping, MutableMapping, Sequence, TYPE_CHECKING
 
-from fastapi import status
+from fastapi import HTTPException, status
 from fastapi.websockets import WebSocket
+from starlette.requests import HTTPConnection
 from starlette.websockets import WebSocketState, WebSocketDisconnect
 
 from .browser_sessions import guard_browser_websocket
+from .license import require_runtime_entitlement, require_service_license
 
 from .market_subscriptions import MARKET_SYMBOL_TOPICS, parse_market_topic
 
@@ -42,6 +44,20 @@ __all__ = [
     "RedisForwarderStatus",
     "MARKET_DATA_BACKFILL_TOPIC_PREFIX",
 ]
+
+
+def _contains_combination_snapshot(message: Mapping[str, Any]) -> bool:
+    payload = message.get("payload")
+    return (message.get("event") == "strategy_spec.reports"
+            and isinstance(payload, Mapping) and "combination" in payload)
+
+
+def _require_combination_snapshot_access(websocket: WebSocket) -> None:
+    # Match the reports GET gateway, without retaining its request-scoped license
+    # snapshot for the lifetime of a socket. Every send must see revocation.
+    connection = HTTPConnection({**websocket.scope, "state": {}})
+    require_service_license(connection, "strategy_spec")
+    require_runtime_entitlement(connection, "local_trading.reports.enabled")
 
 
 class WebSocketHub:
@@ -456,6 +472,15 @@ class WebSocketHub:
         if not await guard_browser_websocket(websocket):
             await self.unregister_client(client_id)
             return
+        if _contains_combination_snapshot(message):
+            try:
+                # License reads/lease refresh use synchronous I/O, as for GET.
+                await asyncio.to_thread(_require_combination_snapshot_access, websocket)
+            except HTTPException:
+                return
+            except Exception:
+                LOGGER.warning("Unable to authorize report snapshot for client %s", client_id)
+                return
         try:
             await websocket.send_json(_json_safe(message))
         except RuntimeError as exc:
@@ -1335,3 +1360,4 @@ def _filter_unsubscribed_market_targets(
 
 if TYPE_CHECKING:  # pragma: no cover - used only for type checking
     from ati_shared_sdk.redis_client.manager import RedisClientManager
+
