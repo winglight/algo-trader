@@ -8,6 +8,8 @@ from dataclasses import asdict
 from decimal import Decimal
 from uuid import uuid4
 
+from .combination_scan_coverage import normalize_candidate_coverage
+
 from ati_shared_sdk.common.execution_templates import RUN_TEMPLATE_DEFAULT
 from fastapi import HTTPException
 from ati_shared_sdk.common.screeners_api import ScreenersServiceResponseError, ScreenersServiceUnavailable
@@ -208,7 +210,8 @@ class CombinationReports:
             """, (identity,))).mappings().all()]
         for day in days:
             coverage = day.get("scan_coverage_json")
-            day["scan_coverage"] = json.loads(coverage) if isinstance(coverage, str) else coverage
+            day["scan_coverage"] = normalize_candidate_coverage(
+                json.loads(coverage) if isinstance(coverage, str) else coverage)
         valid = [
             d
             for d in days
@@ -216,7 +219,7 @@ class CombinationReports:
         ]
         values = [d["net_pnl"] for d in valid]
         eligible = [d for d in days if not str(d.get("reason") or "").startswith("SCAN_")
-                    and d.get("reason") != "REPORT_SCAN_ARCHIVE_UNAVAILABLE"]
+                    and d.get("reason") not in {"REPORT_SCAN_ARCHIVE_UNAVAILABLE", "REPORT_SCREENER_REVISION_CHANGED"}]
         priced_days = [day for day in valid if day["state"] != "COMPLETE_NO_SELECTION"]
         def total_fact(name):
             if not valid or any(day.get(name) is None for day in valid):
@@ -297,3 +300,4 @@ class CombinationReports:
             if enabled and self._refresh_service is not None:
                 self._refresh_service.wake()
         return await self.get(identity)
+

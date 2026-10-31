@@ -26,16 +26,18 @@ class ReportScanArchiveRepositoryMixin:
     An entire revision, including every row, is one atomic JSON insert.
     """
 
-    async def report_candidate_days(self, screener_id, *, definition_hash, after=None, limit=200):
+    async def report_candidate_days(self, screener_id, *, definition_hash, after=None, limit=200, include_all_revisions=False):
+        # Discovery may expose dates from later revisions without permitting
+        # their membership to be substituted into a frozen-definition replay.
         rows = await self.fetch_all("""
             SELECT DISTINCT run.session_date FROM screeners_runs run
             JOIN screeners_definitions definition ON definition.id=run.definition_id
             JOIN screeners_definition_revisions revision ON revision.id=run.revision_id
             JOIN screeners_run_stages stage ON stage.run_id=run.run_id AND stage.stage_key='RESULTS'
             JOIN screeners_stage_symbol_results result ON result.stage_id=stage.id
-            WHERE definition.screener_id=? AND revision.definition_hash=? AND run.mode='SESSION'
+            WHERE definition.screener_id=? AND (? OR revision.definition_hash=?) AND run.mode='SESSION'
                 AND run.session_date>? ORDER BY run.session_date LIMIT ?
-        """, (screener_id, definition_hash, after or date(1970, 1, 1), limit+1))
+        """, (screener_id, include_all_revisions, definition_hash, after or date(1970, 1, 1), limit+1))
         days = [str(row["session_date"]) for row in rows[:limit]]
         return {"screenerId": screener_id, "definitionHash": definition_hash,
                 "sessionDates": days, "nextCursor": days[-1] if len(rows)>limit else None}
@@ -46,7 +48,8 @@ class ReportScanArchiveRepositoryMixin:
         # These are append-only records, not runtime_candidates' latest projection.
         # Keep every status revision so no later enrichment leaks into earlier checks.
         rows = await self.fetch_all("""
-            SELECT result.id,result.symbol_key,result.status,result.input_json,result.output_json,result.created_at
+            SELECT result.id,result.symbol_key,result.status,result.input_json,result.output_json,result.created_at,
+                   revision.id AS source_revision_id,revision.definition_hash AS source_definition_hash
             FROM screeners_stage_symbol_results result
             JOIN screeners_run_stages stage ON stage.id=result.stage_id AND stage.stage_key='RESULTS'
             JOIN screeners_runs run ON run.run_id=stage.run_id
@@ -56,6 +59,17 @@ class ReportScanArchiveRepositoryMixin:
                 AND run.session_date=? ORDER BY result.created_at,result.id
         """, (screener_id, definition_hash, session_date))
         if not rows:
+            # Distinguish a changed definition from genuinely missing history.
+            # Never substitute another revision's membership into frozen PnL.
+            other = await self.fetch_all("""
+                SELECT result.id FROM screeners_stage_symbol_results result
+                JOIN screeners_run_stages stage ON stage.id=result.stage_id AND stage.stage_key='RESULTS'
+                JOIN screeners_runs run ON run.run_id=stage.run_id
+                JOIN screeners_definitions definition ON definition.id=run.definition_id
+                WHERE definition.screener_id=? AND run.mode='SESSION' AND run.session_date=? LIMIT 1
+            """, (screener_id, session_date))
+            if other:
+                raise ValueError("screener_report_definition_changed")
             raise ValueError("screener_report_scan_plan_missing")
         events = []
         for row in rows:
@@ -73,7 +87,9 @@ class ReportScanArchiveRepositoryMixin:
                 "availableAt": max(stamp.astimezone(timezone.utc), parse_timestamp(inp["cycleAt"])).isoformat(), "instrumentId": row["symbol_key"],
                 "symbol": out.get("symbol") or row["symbol_key"], "rank": int(inp["rank"]),
                 "summaryVisible": inp.get("summaryVisible", True), "status": row["status"],
-                "fields": out.get("fields") or {}, "contract": out.get("contract") or {}}
+                "fields": out.get("fields") or {}, "contract": out.get("contract") or {},
+                "sourceRevisionId": row["source_revision_id"],
+                "sourceDefinitionHash": row["source_definition_hash"]}
             event["contentHash"] = payload_hash(event)
             events.append(event)
         specs = []
@@ -106,6 +122,7 @@ class ReportScanArchiveRepositoryMixin:
                         seen.add(key)
         return {"archiveVersion": CANDIDATE_ARCHIVE_VERSION, "screenerId": screener_id,
                 "definitionHash": definition_hash, "sessionDate": session_date.isoformat(),
+                "definitionScope": "frozen",
                 "planHash": payload_hash([CANDIDATE_ARCHIVE_VERSION, screener_id, definition_hash, str(session_date)]),
                 "events": events, "instrumentSpecs": specs}
 
@@ -212,3 +229,4 @@ class ReportScanArchiveRepositoryMixin:
                 raise ScanEvidenceError("SCAN_IMMUTABILITY_CONFLICT")
             scans.append(scan)
         return archive_response(plan, scans)
+
