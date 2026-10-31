@@ -1,10 +1,10 @@
 import json, sqlite3
 from datetime import date
 import pytest
-from src.screeners.repository import ScreenersRepository
+from src.screeners.report_archive_repository import ReportScanArchiveRepositoryMixin
 from ati_shared_sdk.common.screener_report_replay import payload_hash
 
-class Store(ScreenersRepository):
+class Store(ReportScanArchiveRepositoryMixin):
     def __init__(self):
         self.db=sqlite3.connect(':memory:'); self.db.row_factory=sqlite3.Row
         self.db.executescript('''
@@ -40,5 +40,75 @@ async def test_candidate_history_keeps_as_of_statuses_and_does_not_require_compl
 
 @pytest.mark.asyncio
 async def test_candidate_history_never_substitutes_another_definition_revision():
-    with pytest.raises(ValueError,match='missing'):
+    with pytest.raises(ValueError,match='definition_changed'):
         await Store().report_candidate_history('s',definition_hash='changed',session_date=date(2026,10,23))
+
+
+@pytest.mark.asyncio
+async def test_discovery_exposes_changed_revision_but_execution_never_mixes_it():
+    store = Store()
+    days = await store.report_candidate_days('s', definition_hash='frozen', include_all_revisions=True)
+    assert days['sessionDates'] == ['2026-10-22', '2026-10-23']
+    with pytest.raises(ValueError, match='definition_changed'):
+        await store.report_candidate_history('s', definition_hash='frozen', session_date=date(2026, 10, 22))
+    archive = await store.report_candidate_history('s', definition_hash='changed', session_date=date(2026, 10, 22))
+    assert archive['definitionScope'] == 'frozen'
+    assert archive['definitionHash'] == 'changed'
+    assert 'sourceRevisionId' not in archive['events'][0]  # Keep existing economic content hashes.
+    for event in archive['events']:
+        assert event['contentHash'] == payload_hash({k:v for k,v in event.items() if k != 'contentHash'})
+
+@pytest.mark.asyncio
+async def test_all_revision_discovery_keeps_screener_scope_and_pagination():
+    store = Store()
+    assert (await store.report_candidate_days('other-screener', definition_hash='frozen',
+        include_all_revisions=True))['sessionDates'] == []
+    first = await store.report_candidate_days('s', definition_hash='frozen',
+        include_all_revisions=True, limit=1)
+    assert first['sessionDates'] == ['2026-10-22']
+    assert first['nextCursor'] == '2026-10-22'
+    second = await store.report_candidate_days('s', definition_hash='frozen',
+        include_all_revisions=True, after=date.fromisoformat(first['nextCursor']), limit=1)
+    assert second['sessionDates'] == ['2026-10-23']
+    assert second['nextCursor'] is None
+
+@pytest.mark.asyncio
+async def test_recent_revision_pending_enrichment_still_selects_primary_candidate():
+    from datetime import datetime, timezone
+    from ati_shared_sdk.common.screener_report_replay import select_candidate_events
+    store = Store()
+    for i, minute in enumerate([30, 35, 40], 10):
+        stamp = f'2026-10-22T13:{minute}:00'
+        inp = dict(cycleId=f'cycle-{i}', cycleAt=stamp+'+00:00', rank=1, summaryVisible=True)
+        store.db.execute('INSERT INTO screeners_stage_symbol_results VALUES(?,?,?,?,?,?,?)',
+            (i, 2, 'conid:1', 'PENDING_FIELDS', json.dumps(inp),
+             json.dumps(dict(symbol='A', fields={}, contract={'conId': 1})), stamp))
+    archive = await store.report_candidate_history('s', definition_hash='changed',
+        session_date=date(2026, 10, 22))
+    result = select_candidate_events(events=archive['events'],
+        session_open=datetime(2026, 10, 22, 13, 30, tzinfo=timezone.utc),
+        session_close=datetime(2026, 10, 22, 20, tzinfo=timezone.utc))
+    assert [item.symbol for item in result.selections] == ['A']
+    assert result.selections[0].selected_at == datetime(2026, 10, 22, 13, 50, tzinfo=timezone.utc)
+
+@pytest.mark.asyncio
+async def test_missing_history_is_not_a_revision_change_or_zero_result():
+    with pytest.raises(ValueError, match='scan_plan_missing'):
+        await Store().report_candidate_history('s', definition_hash='frozen', session_date=date(2026, 10, 30))
+
+def test_late_candidate_records_cannot_leak_into_earlier_checkpoints():
+    from datetime import datetime, timezone
+    from ati_shared_sdk.common.screener_report_replay import select_candidate_events
+    events = []
+    for i, minute in enumerate([30, 35, 40], 1):
+        event = {'eventId': i, 'cycleId': str(i), 'cycleAt': f'2026-10-22T13:{minute}:00+00:00',
+                 'availableAt': '2026-10-22T14:20:00+00:00', 'instrumentId': 'conid:1',
+                 'symbol': 'A', 'rank': 1, 'summaryVisible': True, 'status': 'PENDING_FIELDS',
+                 'fields': {}, 'contract': {'conId': 1}, 'sourceRevisionId': 2,
+                 'sourceDefinitionHash': 'changed'}
+        event['contentHash'] = payload_hash(event)
+        events.append(event)
+    result = select_candidate_events(events=events,
+        session_open=datetime(2026, 10, 22, 13, 30, tzinfo=timezone.utc),
+        session_close=datetime(2026, 10, 22, 20, tzinfo=timezone.utc))
+    assert result.selections[0].selected_at == datetime(2026, 10, 22, 14, 30, tzinfo=timezone.utc)

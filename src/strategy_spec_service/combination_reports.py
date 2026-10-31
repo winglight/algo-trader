@@ -8,6 +8,8 @@ from dataclasses import asdict
 from decimal import Decimal
 from uuid import uuid4
 
+from .combination_scan_coverage import normalize_candidate_coverage
+
 from ati_shared_sdk.common.execution_templates import RUN_TEMPLATE_DEFAULT
 from fastapi import HTTPException
 from ati_shared_sdk.common.screeners_api import ScreenersServiceResponseError, ScreenersServiceUnavailable
@@ -198,6 +200,10 @@ class CombinationReports:
             days = [dict(day) for day in (await session.execute("""
                 SELECT d.*,r.gross_pnl,r.fees,r.price_view,h.desired_job_id AS job_id,
                     JSON_EXTRACT(result_job.input_json,'$.scanCoverage') AS scan_coverage_json,
+                    JSON_EXTRACT(result_job.input_json,'$.scanPlanHash') AS scan_plan_hash,
+                    JSON_EXTRACT(result_job.input_json,'$.snapshotHash') AS result_snapshot_hash,
+                    JSON_EXTRACT(result_job.input_json,'$.sessionDate') AS result_session_date,
+                    JSON_EXTRACT(result_job.input_json,'$.selectionPolicy') AS selection_policy,
                     JSON_LENGTH(JSON_EXTRACT(result_job.input_json,'$.selection')) AS selection_count
                 FROM report_combination_days d
                 LEFT JOIN report_combination_job_heads h ON h.combo_id=d.combo_id AND h.session_date=d.session_date
@@ -206,9 +212,21 @@ class CombinationReports:
                 LEFT JOIN report_combination_jobs result_job ON result_job.job_id=r.job_id
                 WHERE d.combo_id=? ORDER BY d.session_date
             """, (identity,))).mappings().all()]
+        snapshot = json.loads(row["snapshot_json"])
         for day in days:
+            def scalar(key):
+                value = day.pop(key, None)
+                # MySQL JSON_EXTRACT returns quoted strings; SQLite fixtures
+                # return scalars. Neither representation changes the identity.
+                return json.loads(value) if isinstance(value, str) and value.startswith('"') else value
+            manifest = dict(scanPlanHash=scalar("scan_plan_hash"), snapshotHash=scalar("result_snapshot_hash"),
+                            sessionDate=scalar("result_session_date"), selectionPolicy=scalar("selection_policy"))
             coverage = day.get("scan_coverage_json")
-            day["scan_coverage"] = json.loads(coverage) if isinstance(coverage, str) else coverage
+            day["scan_coverage"] = normalize_candidate_coverage(
+                json.loads(coverage) if isinstance(coverage, str) else coverage,
+                manifest=manifest, snapshot_hash=row["snapshot_hash"],
+                screener_id=row["screener_id"], definition_hash=snapshot.get("definitionHash"),
+                session_date=day["session_date"])
         valid = [
             d
             for d in days
@@ -216,7 +234,7 @@ class CombinationReports:
         ]
         values = [d["net_pnl"] for d in valid]
         eligible = [d for d in days if not str(d.get("reason") or "").startswith("SCAN_")
-                    and d.get("reason") != "REPORT_SCAN_ARCHIVE_UNAVAILABLE"]
+                    and d.get("reason") not in {"REPORT_SCAN_ARCHIVE_UNAVAILABLE", "REPORT_SCREENER_REVISION_CHANGED"}]
         priced_days = [day for day in valid if day["state"] != "COMPLETE_NO_SELECTION"]
         def total_fact(name):
             if not valid or any(day.get(name) is None for day in valid):
@@ -297,3 +315,4 @@ class CombinationReports:
             if enabled and self._refresh_service is not None:
                 self._refresh_service.wake()
         return await self.get(identity)
+

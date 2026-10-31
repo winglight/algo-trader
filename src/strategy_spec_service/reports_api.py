@@ -122,8 +122,9 @@ async def combination_calculate(combo_id: str, payload: ReplanDayRequest, reques
     if refresh is None:
         raise HTTPException(409, detail="REPORT_HISTORICAL_ENGINE_UNAVAILABLE")
     try:
-        return await refresh.request_calculation(
-            combo_id, expected_revision=payload.expectedRevision, request_id=payload.requestId)
+        from .combination_updates import calculate_with_snapshot
+        return await calculate_with_snapshot(refresh, combinations(request), combo_id,
+            expected_revision=payload.expectedRevision, request_id=payload.requestId)
     except KeyError as exc:
         raise HTTPException(404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -254,3 +255,4 @@ async def account_report(
         **({"reportingScope": snapshot["reportingScope"]} if "reportingScope" in snapshot else {}),
     }
     return result
+

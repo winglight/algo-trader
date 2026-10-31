@@ -64,6 +64,8 @@ class Database:
         self.queries = []
         self.fail_result_insert = False
         self.now = datetime(2026, 10, 16, 21, tzinfo=timezone.utc)
+        self.conn.create_function("JSON_LENGTH", 1, lambda value:
+                                  len(json.loads(value)) if value is not None else None)
         self.conn.create_function("utc_now", 0, lambda: self.clock())
         self.conn.create_function("timestampadd", 2, lambda seconds, stamp:
                                   (datetime.fromisoformat(stamp) + timedelta(seconds=seconds)).isoformat(sep=" "))
@@ -468,3 +470,4 @@ async def test_transaction_rollback_emits_no_completion_notification():
     assert db.repo.on_updated.await_count == prior
     assert db.one('report_combination_jobs')['state'] == 'RUNNING'
     assert db.one('report_combination_days')['active_revision'] == 0
+
