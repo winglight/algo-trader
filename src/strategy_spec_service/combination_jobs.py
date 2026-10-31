@@ -366,13 +366,20 @@ class CombinationJobRepository(BaseRepository):
                     WHERE combo_id=? AND session_date=?
                 """, (combo_id, day))
                 jobs.append({"jobId": identity, "sessionDate": day, "state": "QUEUED", "reason": None})
-            # No eligible input never freezes an origin or manufactures a zero day.
-            if manifests:
+            # Expose unavailable dates without replacing any existing result or
+            # manufacturing a zero-PnL day. Discovery is not replay eligibility.
+            for exclusion in skipped:
+                await session.execute("""
+                    INSERT INTO report_combination_days(combo_id,session_date,state,reason)
+                    VALUES (?,?,'WAITING_DATA',?) ON DUPLICATE KEY UPDATE combo_id=combo_id
+                """, (combo_id, exclusion["sessionDate"], exclusion["reason"]))
+            # No eligible input never freezes an origin.
+            if manifests or skipped:
                 await session.execute("""
                     UPDATE report_combinations SET history_start=COALESCE(history_start,?),
                         revision=revision+1,updated_at=UTC_TIMESTAMP(6)
                     WHERE combo_id=? AND local_scope='local'
-                """, (history_anchor, combo_id))
+                """, (history_anchor if manifests else None, combo_id))
             result = {"comboId": combo_id, "reused": False, "jobs": jobs,
                       "eligibleDays": len(manifests), "skipped": skipped,
                       "historyStart": history_anchor if manifests else
@@ -664,3 +671,4 @@ class CombinationJobRepository(BaseRepository):
             """, (job["combo_id"],))
         await self._notify(job["combo_id"])
         return True
+

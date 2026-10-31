@@ -704,12 +704,13 @@ class StrategySpecService:
                 await self.deliver_one_shot_candidate(StrategySpecOneShotCandidateEvent.model_validate(payload))
         await consume_events(channel, "screeners:one-shot:candidates", handle, logger=LOGGER)
 
-    async def publish_report_update(self, report_id: str, report_type: str) -> None:
+    async def publish_report_update(self, report_id: str, report_type: str, *, combination=None) -> None:
         if self._event_publisher is None:
             return
         try:
             await self._event_publisher.publish("strategy_spec.reports", {
                 "reportId": report_id, "reportType": report_type,
+                **({"combination": combination} if combination is not None else {}),
             })
         except Exception:
             LOGGER.exception("Failed to publish SPEC report update for %s", report_id)
@@ -16468,3 +16469,4 @@ class StrategySpecService:
         if not isinstance(payload, dict):
             raise RuntimeError(f"{error_prefix}: payload must be a JSON object")
         return payload
+

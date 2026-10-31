@@ -83,8 +83,11 @@ async def test_no_complete_archive_creates_no_zero_results_or_frozen_origin():
     assert result["eligibleDays"] == 0 and not result["jobs"]
     assert result["skipped"][0]["reason"] == "SCAN_PARTIAL"
     assert db.one("report_combinations")["history_start"] is None
-    assert db.one("report_combinations")["revision"] == 1
-    assert db.conn.execute("SELECT COUNT(*) FROM report_combination_days").fetchone()[0] == 0
+    assert db.one("report_combinations")["revision"] == 2
+    day = db.one("report_combination_days")
+    assert day["state"] == "WAITING_DATA" and day["reason"] == "SCAN_PARTIAL"
+    assert day["net_pnl"] is None and day["active_revision"] == 0
+    assert db.conn.execute("SELECT COUNT(*) FROM report_combination_day_results").fetchone()[0] == 0
 
 
 def service():
@@ -132,3 +135,33 @@ async def test_service_outage_does_not_publish_misleading_empty_success():
     with pytest.raises(ReportInputsUnavailable, match="ACCESS_DENIED"):
         await value.request_calculation("c", expected_revision=1, request_id=REQUEST)
     value.jobs.enqueue_calculation.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_changed_definition_day_is_visible_but_not_added_to_economic_samples():
+    db = db_with_receipts()
+    exclusion = {"sessionDate": "2026-10-30", "reason": "REPORT_SCREENER_REVISION_CHANGED"}
+    result = await submit(db, manifests=[], skipped=[exclusion], history_anchor=None)
+    assert not result['jobs'] and result['eligibleDays'] == 0
+    day = db.one('report_combination_days')
+    assert day['session_date'] == '2026-10-30'
+    assert day['reason'] == exclusion['reason'] and day['net_pnl'] is None
+    assert db.one('report_combinations')['history_start'] is None
+
+@pytest.mark.asyncio
+async def test_discovery_exclusion_preserves_existing_completed_economics():
+    db = db_with_receipts()
+    db.conn.execute("INSERT INTO report_combination_days VALUES('c','2026-10-30','COMPLETE',NULL,'12.5',1,7)")
+    await submit(db, manifests=[], skipped=[{'sessionDate':'2026-10-30',
+        'reason':'REPORT_SCREENER_REVISION_CHANGED'}], history_anchor=None)
+    day = db.one('report_combination_days')
+    assert day['state'] == 'COMPLETE' and day['net_pnl'] == '12.5' and day['active_revision'] == 7
+
+@pytest.mark.asyncio
+async def test_changed_definition_is_a_visible_exclusion_not_a_replay_manifest():
+    value = service()
+    value._read_archive.side_effect = [ReportInputsUnavailable('REPORT_SCREENER_REVISION_CHANGED'), {'planHash':'p'}]
+    await value.request_calculation('c', expected_revision=1, request_id=REQUEST)
+    args = value.jobs.enqueue_calculation.call_args.kwargs
+    assert [m['sessionDate'] for m in args['manifests']] == [END.isoformat()]
+    assert args['skipped'] == [{'sessionDate': START.isoformat(), 'reason':'REPORT_SCREENER_REVISION_CHANGED'}]
