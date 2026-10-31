@@ -10,13 +10,13 @@ class Store(ReportScanArchiveRepositoryMixin):
         self.db.executescript('''
         CREATE TABLE screeners_runs(run_id TEXT, definition_id INTEGER, revision_id INTEGER, mode TEXT,session_date TEXT);
         CREATE TABLE screeners_definitions(id INTEGER,screener_id TEXT);
-        CREATE TABLE screeners_definition_revisions(id INTEGER,definition_hash TEXT);
+        CREATE TABLE screeners_definition_revisions(id INTEGER,definition_hash TEXT,definition_id INTEGER,definition_json TEXT);
         CREATE TABLE screeners_run_stages(id INTEGER,run_id TEXT,stage_key TEXT);
         CREATE TABLE screeners_stage_symbol_results(id INTEGER,stage_id INTEGER,symbol_key TEXT,status TEXT,input_json TEXT,output_json TEXT,created_at TEXT);
         CREATE TABLE screeners_report_scan_days(day_key TEXT,screener_id TEXT,definition_hash TEXT,session_date TEXT);
         CREATE TABLE screeners_report_scan_revisions(day_key TEXT,scan_json TEXT,available_at TEXT);
         INSERT INTO screeners_definitions VALUES(1,'s');
-        INSERT INTO screeners_definition_revisions VALUES(1,'frozen'),(2,'changed');
+        INSERT INTO screeners_definition_revisions VALUES(1,'frozen',1,'{"id":"s","filters":[1]}'),(2,'changed',1,'{"id":"s","filters":[2]}');
         INSERT INTO screeners_runs VALUES('run',1,1,'SESSION','2026-10-23'),('other',1,2,'SESSION','2026-10-22');
         INSERT INTO screeners_run_stages VALUES(1,'run','RESULTS'),(2,'other','RESULTS');
         ''')
@@ -112,3 +112,43 @@ def test_late_candidate_records_cannot_leak_into_earlier_checkpoints():
         session_open=datetime(2026, 10, 22, 13, 30, tzinfo=timezone.utc),
         session_close=datetime(2026, 10, 22, 20, tzinfo=timezone.utc))
     assert result.selections[0].selected_at == datetime(2026, 10, 22, 14, 30, tzinfo=timezone.utc)
+
+@pytest.mark.asyncio
+async def test_routing_only_revision_reuses_own_history_with_provenance():
+    store = Store()
+    stored = dict(id='s', revision=1, name='before', adapterBinding={'provider': 'a', 'environment': 'PAPER'}, filters=[1])
+    changed = dict(stored, revision=2, name='after', adapterBinding={'provider': 'b', 'environment': 'LIVE', 'connectionProfileId': 'new'})
+    store.db.execute('UPDATE screeners_definition_revisions SET definition_json=? WHERE id=1', (json.dumps(stored),))
+    store.db.execute('UPDATE screeners_definition_revisions SET definition_json=? WHERE id=2', (json.dumps(changed),))
+    archive = await store.report_candidate_history('s', definition_hash='frozen', session_date=date(2026,10,22))
+    assert archive['compatibleDefinitionHashes'] == ['frozen', 'changed']
+    assert archive['events'][0]['sourceDefinitionHash'] == 'changed'
+    assert archive['events'][0]['sourceRevisionId'] == 2
+    assert archive['definitionHash'] == 'frozen'
+    event = archive['events'][0]
+    assert event['contentHash'] == payload_hash({k:v for k,v in event.items() if k!='contentHash'})
+
+@pytest.mark.asyncio
+async def test_routing_equivalence_does_not_cross_screener_owner_scope():
+    store = Store()
+    store.db.execute("INSERT INTO screeners_definitions VALUES(2,'other-owner')")
+    store.db.execute("INSERT INTO screeners_definition_revisions VALUES(3,'foreign',2,?)", (json.dumps(dict(id='s',filters=[1])),))
+    assert await store._report_compatible_revisions('s','frozen') == ('frozen',)
+
+@pytest.mark.parametrize('field,value', [('filters',[2]), ('runtime',{'timezone':'UTC'}), ('discoverySources',[{'instrument':'FUT'}]), ('actions',{'strategyVersionId':999})])
+def test_report_identity_preserves_economic_fields(field,value):
+    from src.screeners.report_archive_repository import report_definition_identity
+    before = dict(id='s', filters=[1], runtime={'timezone':'America/New_York'}, discoverySources=[{'instrument':'STK'}], actions={'strategyVersionId':1})
+    assert report_definition_identity(before) != report_definition_identity(dict(before, **{field:value}))
+
+@pytest.mark.asyncio
+async def test_primary_instrument_terms_survive_later_optional_enrichment_failure():
+    store = Store()
+    out = json.loads(store.db.execute('SELECT output_json FROM screeners_stage_symbol_results WHERE id=1').fetchone()[0])
+    spec = {'instrumentId':'conid:1','conId':1,'symbol':'A','secType':'STK','currency':'USD',
+            'tickSize':0.01,'pointValue':1,'source':'broker-contract-details','observedAt':'2026-10-23T13:30:00+00:00'}
+    out['fields']['reportInstrumentSpec'] = spec
+    store.db.execute('UPDATE screeners_stage_symbol_results SET output_json=? WHERE id=1', (json.dumps(out),))
+    archive = await store.report_candidate_history('s',definition_hash='frozen',session_date=date(2026,10,23))
+    assert not archive['events'][1]['fields'].get('reportInstrumentSpec')
+    assert archive['instrumentSpecs'] == [{'instrumentId':'conid:1','availableAt':'2026-10-23T13:30:00+00:00','spec':spec}]

@@ -18,6 +18,18 @@ def _document(value: Any) -> dict[str, Any]:
     return json.loads(value) if isinstance(value, (str, bytes)) else dict(value)
 
 
+def report_definition_identity(value: Any) -> dict[str, Any]:
+    """Report semantics exclude transport routing and display/revision metadata.
+
+    Keep every other field, including contracts, discovery/ranking, filters,
+    trading sessions and execution actions. This is not an all-revisions replay.
+    Stored revisions and their hashes remain immutable for provenance.
+    """
+    payload = _document(value)
+    return {key: child for key, child in payload.items()
+            if key not in {"adapterBinding", "revision", "name"}}
+
+
 class ReportScanArchiveRepositoryMixin:
     """No UPDATE or DELETE path exists for archived evidence.
 
@@ -42,21 +54,38 @@ class ReportScanArchiveRepositoryMixin:
         return {"screenerId": screener_id, "definitionHash": definition_hash,
                 "sessionDates": days, "nextCursor": days[-1] if len(rows)>limit else None}
 
+    async def _report_compatible_revisions(self, screener_id, definition_hash):
+        rows = await self.fetch_all("""
+            SELECT revision.id,revision.definition_hash,revision.definition_json
+            FROM screeners_definition_revisions revision
+            JOIN screeners_definitions definition ON definition.id=revision.definition_id
+            WHERE definition.screener_id=? ORDER BY revision.id
+        """, (screener_id,))
+        original = next((row for row in rows if row["definition_hash"] == definition_hash), None)
+        if original is None:
+            return (definition_hash,)
+        expected = report_definition_identity(original["definition_json"])
+        return tuple(dict.fromkeys(row["definition_hash"] for row in rows
+                     if report_definition_identity(row["definition_json"]) == expected))
+
     async def report_candidate_history(self, screener_id, *, definition_hash, session_date):
         from datetime import timezone
         from ati_shared_sdk.common.screener_report_replay import CANDIDATE_ARCHIVE_VERSION, payload_hash, parse_timestamp
         # These are append-only records, not runtime_candidates' latest projection.
         # Keep every status revision so no later enrichment leaks into earlier checks.
-        rows = await self.fetch_all("""
-            SELECT result.id,result.symbol_key,result.status,result.input_json,result.output_json,result.created_at
+        compatible = await self._report_compatible_revisions(screener_id, definition_hash)
+        placeholders = ",".join("?" for _ in compatible)
+        rows = await self.fetch_all(f"""
+            SELECT result.id,result.symbol_key,result.status,result.input_json,result.output_json,result.created_at,
+                   revision.id AS source_revision_id,revision.definition_hash AS source_definition_hash
             FROM screeners_stage_symbol_results result
             JOIN screeners_run_stages stage ON stage.id=result.stage_id AND stage.stage_key='RESULTS'
             JOIN screeners_runs run ON run.run_id=stage.run_id
             JOIN screeners_definitions definition ON definition.id=run.definition_id
             JOIN screeners_definition_revisions revision ON revision.id=run.revision_id
-            WHERE definition.screener_id=? AND revision.definition_hash=? AND run.mode='SESSION'
+            WHERE definition.screener_id=? AND revision.definition_hash IN ({placeholders}) AND run.mode='SESSION'
                 AND run.session_date=? ORDER BY result.created_at,result.id
-        """, (screener_id, definition_hash, session_date))
+        """, (screener_id, *compatible, session_date))
         if not rows:
             # Distinguish a changed definition from genuinely missing history.
             # Never substitute another revision's membership into frozen PnL.
@@ -87,17 +116,25 @@ class ReportScanArchiveRepositoryMixin:
                 "symbol": out.get("symbol") or row["symbol_key"], "rank": int(inp["rank"]),
                 "summaryVisible": inp.get("summaryVisible", True), "status": row["status"],
                 "fields": out.get("fields") or {}, "contract": out.get("contract") or {}}
+            if row["source_definition_hash"] != definition_hash:
+                event["sourceRevisionId"] = row["source_revision_id"]
+                event["sourceDefinitionHash"] = row["source_definition_hash"]
             event["contentHash"] = payload_hash(event)
             events.append(event)
-        specs = []
+        # Instrument terms already captured in primary candidate events are
+        # independent evidence too. A later enrichment timeout must not erase
+        # earlier real terms or make the optional whole-scan archive mandatory.
+        specs = [{"instrumentId": event["instrumentId"], "availableAt": event["availableAt"],
+                  "spec": event["fields"]["reportInstrumentSpec"]}
+                 for event in events if event["fields"].get("reportInstrumentSpec")]
         # Whole-scan archives supply instrument metadata only. Their completeness
         # must not veto the independently persisted primary candidate history.
-        archived = await self.fetch_all("""
+        archived = await self.fetch_all(f"""
             SELECT scan.scan_json FROM screeners_report_scan_days day
             JOIN screeners_report_scan_revisions scan USING(day_key)
-            WHERE day.screener_id=? AND day.definition_hash=? AND day.session_date=?
+            WHERE day.screener_id=? AND day.definition_hash IN ({placeholders}) AND day.session_date=?
             ORDER BY scan.available_at
-        """, (screener_id, definition_hash, session_date))
+        """, (screener_id, *compatible, session_date))
         seen = set()
         for record in archived:
             scan = _document(record["scan_json"])
@@ -120,7 +157,8 @@ class ReportScanArchiveRepositoryMixin:
         return {"archiveVersion": CANDIDATE_ARCHIVE_VERSION, "screenerId": screener_id,
                 "definitionHash": definition_hash, "sessionDate": session_date.isoformat(),
                 "definitionScope": "frozen",
-                "planHash": payload_hash([CANDIDATE_ARCHIVE_VERSION, screener_id, definition_hash, str(session_date)]),
+                "compatibleDefinitionHashes": list(compatible),
+                "planHash": payload_hash([CANDIDATE_ARCHIVE_VERSION, screener_id, definition_hash, str(session_date), list(compatible)]),
                 "events": events, "instrumentSpecs": specs}
 
     async def report_scan_days(self, screener_id: str, *, definition_hash: str,
