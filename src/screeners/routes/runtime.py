@@ -149,6 +149,15 @@ async def get_runtime(screener_id: str, request: Request) -> dict[str, object]:
         _raise_domain_error(exc)
 
 
+@router.get("/screeners/definitions/{screener_id}/runtime/dashboard")
+async def get_dashboard_snapshot(screener_id: str, request: Request) -> dict[str, object]:
+    """One-screener recovery for incomplete/missed dashboard pushes."""
+    try:
+        return await _service(request).dashboard_snapshot(screener_id)
+    except Exception as exc:  # noqa: BLE001 - stable domain envelope
+        _raise_domain_error(exc)
+
+
 @router.get("/screeners/definitions/{screener_id}/runtime/candidates")
 async def get_runtime_candidates(
     screener_id: str,
