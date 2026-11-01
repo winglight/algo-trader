@@ -22,6 +22,7 @@ from ati_shared_sdk.common.account_api import (
     AccountSummaryResponse,
 )
 from src.server.discovery import ServiceDiscovery, ServiceDiscoveryError, ServiceInstance
+from src.server.watchlist_stream import stream_for_app
 from src.server.license import require_service_license
 from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
 
@@ -54,12 +55,18 @@ async def _account_watchlist_request(
     method: str,
     path: str,
     body: dict[str, object] | None = None,
+    *, username: str,
 ) -> dict[str, object]:
     client, warning = await _get_account_client(request)
     if client is None:
         raise HTTPException(status_code=503, detail=warning or "Account service unavailable")
     try:
-        return await client.request_watchlist(method, path, body=body)
+        return await stream_for_app(request.app).execute(
+            lambda: client.request_watchlist(method, path, body=body),
+            username=username,
+            hub=getattr(request.app.state, "websocket_hub", None),
+            publish=method != "GET",
+        )
     except AccountServiceUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except AccountServiceResponseError as exc:
@@ -68,47 +75,47 @@ async def _account_watchlist_request(
 
 @router.get("/account/watchlist")
 async def list_account_watchlist(request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
-    return await _account_watchlist_request(request, "GET", "/account/watchlist")
+    return await _account_watchlist_request(request, "GET", "/account/watchlist", username=user.username)
 
 
 @router.post("/account/watchlist/groups", status_code=201)
 async def create_account_watchlist_group(payload: WatchlistNamePayload, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
-    return await _account_watchlist_request(request, "POST", "/account/watchlist/groups", payload.model_dump())
+    return await _account_watchlist_request(request, "POST", "/account/watchlist/groups", payload.model_dump(), username=user.username)
 
 
 @router.patch("/account/watchlist/groups/{group_id:int}")
 async def update_account_watchlist_group(group_id: int, payload: WatchlistNamePayload, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
-    return await _account_watchlist_request(request, "PATCH", f"/account/watchlist/groups/{group_id}", payload.model_dump())
+    return await _account_watchlist_request(request, "PATCH", f"/account/watchlist/groups/{group_id}", payload.model_dump(), username=user.username)
 
 
 @router.delete("/account/watchlist/groups/{group_id:int}")
 async def delete_account_watchlist_group(group_id: int, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
-    return await _account_watchlist_request(request, "DELETE", f"/account/watchlist/groups/{group_id}")
+    return await _account_watchlist_request(request, "DELETE", f"/account/watchlist/groups/{group_id}", username=user.username)
 
 
 @router.post("/account/watchlist/groups/reorder")
 async def reorder_account_watchlist_groups(payload: WatchlistReorderPayload, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
-    return await _account_watchlist_request(request, "POST", "/account/watchlist/groups/reorder", payload.model_dump())
+    return await _account_watchlist_request(request, "POST", "/account/watchlist/groups/reorder", payload.model_dump(), username=user.username)
 
 
 @router.post("/account/watchlist/groups/{group_id:int}/items", status_code=201)
 async def create_account_watchlist_item(group_id: int, payload: WatchlistSymbolPayload, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
-    return await _account_watchlist_request(request, "POST", f"/account/watchlist/groups/{group_id}/items", payload.model_dump())
+    return await _account_watchlist_request(request, "POST", f"/account/watchlist/groups/{group_id}/items", payload.model_dump(), username=user.username)
 
 
 @router.patch("/account/watchlist/items/{item_id:int}")
 async def update_account_watchlist_item(item_id: int, payload: WatchlistSymbolPayload, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
-    return await _account_watchlist_request(request, "PATCH", f"/account/watchlist/items/{item_id}", payload.model_dump())
+    return await _account_watchlist_request(request, "PATCH", f"/account/watchlist/items/{item_id}", payload.model_dump(), username=user.username)
 
 
 @router.delete("/account/watchlist/items/{item_id:int}")
 async def delete_account_watchlist_item(item_id: int, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
-    return await _account_watchlist_request(request, "DELETE", f"/account/watchlist/items/{item_id}")
+    return await _account_watchlist_request(request, "DELETE", f"/account/watchlist/items/{item_id}", username=user.username)
 
 
 @router.post("/account/watchlist/items/move")
 async def move_account_watchlist_item(payload: WatchlistMovePayload, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
-    return await _account_watchlist_request(request, "POST", "/account/watchlist/items/move", payload.model_dump())
+    return await _account_watchlist_request(request, "POST", "/account/watchlist/items/move", payload.model_dump(), username=user.username)
 
 
 def _record_account_service_warning(

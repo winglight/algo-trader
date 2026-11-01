@@ -19,6 +19,7 @@ from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, st
 from starlette.websockets import WebSocketState
 from pydantic import BaseModel
 
+from src.server.watchlist_stream import TOPIC as WATCHLIST_TOPIC, push_watchlist_snapshot
 from src.server.websocket import WebSocketHub
 from src.server.market_subscriptions import (
     MarketSubscriptionCoordinator,
@@ -663,6 +664,10 @@ async def websocket_events(websocket: WebSocket) -> None:
             await _send_json_safe(websocket, response)
             if action == "subscribe" and response.get("type") == "ack":
                 topics = response.get("topics") or []
+                if WATCHLIST_TOPIC in topics:
+                    await push_watchlist_snapshot(
+                        app, hub, client_id, username=str(metadata.get("username") or "")
+                    )
                 if "auth.current" in topics:
                     payload = build_current_user_payload(
                         username=str(metadata.get("username") or ""),
