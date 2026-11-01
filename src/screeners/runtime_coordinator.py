@@ -1807,6 +1807,9 @@ class _Worker:
             return
         self.last_summary_hash = digest
         await self._publish("screener.runtime.summary", summary, summary_channel=True)
+        dashboard = self.coordinator.dashboard_snapshots
+        if dashboard is not None:
+            dashboard.notify(self.definition.id)
 
     async def _notify_cycle_failure(self, cycle_id: str, error: dict[str, Any]) -> None:
         redis = self.coordinator.redis
@@ -1919,6 +1922,8 @@ class RuntimeCoordinator:
         self._source_revision = 0
         self._source_changed = asyncio.Event()
         self._source_task = None
+        # Configured by ScreenersService with the canonical persisted loader.
+        self.dashboard_snapshots = None
 
 
     def notify_source_change(self) -> None:
@@ -2037,6 +2042,9 @@ class RuntimeCoordinator:
                             "error": _error_payload(exc),
                         },
                     )
+            # Failed recovery has no live worker to publish a runtime summary.
+            if self.dashboard_snapshots is not None:
+                self.dashboard_snapshots.notify(screener_id)
         return {"recovered": recovered, "failed": failed}
 
     async def pause(self, screener_id: str) -> RuntimeControlResult:
