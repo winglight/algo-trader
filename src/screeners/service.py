@@ -40,6 +40,7 @@ from .runtime_coordinator import RuntimeCoordinator
 from .actions import ScreenerActionCoordinator
 from .asset_fields import merge_missing_reference_fields
 from .classification import normalize_ib_classification
+from .dashboard_snapshot import DashboardSnapshotPublisher, latest_candidate_page
 
 
 LOGGER = logging.getLogger(__name__)
@@ -123,6 +124,12 @@ class ScreenersService:
         self._display_enrichment_semaphore = asyncio.Semaphore(
             settings.preview_symbol_concurrency
         )
+        runtime_redis = getattr(runtime_coordinator, "redis", None)
+        self.dashboard_snapshots = DashboardSnapshotPublisher(
+            self._dashboard_snapshot_item, getattr(runtime_redis, "publish", None)
+        )
+        if runtime_coordinator is not None:
+            runtime_coordinator.dashboard_snapshots = self.dashboard_snapshots
 
     def start_background_tasks(self) -> None:
         self.start_retention()
@@ -150,6 +157,7 @@ class ScreenersService:
                 pass
         if self.runtime_coordinator is not None:
             await self.runtime_coordinator.close()
+        await self.dashboard_snapshots.close()
         if self.action_coordinator is not None:
             await self.action_coordinator.close()
         if self.catalog_coordinator is not None:
@@ -338,7 +346,9 @@ class ScreenersService:
         exists = getattr(self.repository, "definition_exists", None)
         if callable(exists) and await exists(definition.id):
             raise RuntimeError("screener_definition_exists")
-        return await self.repository.create_definition(definition, actor=actor)
+        result = await self.repository.create_definition(definition, actor=actor)
+        self.dashboard_snapshots.notify(definition.id)
+        return result
 
     async def create_small_cap_hod_preset(
         self,
@@ -376,7 +386,9 @@ class ScreenersService:
             revision=definition.revision,
             plan=plan,
         )
-        return await self.repository.get_definition(definition.id)
+        result = await self.repository.get_definition(definition.id)
+        self.dashboard_snapshots.notify(definition.id)
+        return result
 
     async def update_definition(
         self,
@@ -393,11 +405,13 @@ class ScreenersService:
         current_payload = current.get("definition")
         if not isinstance(current_payload, dict):
             raise RuntimeError("screener_definition_invalid")
-        return await self.repository.update_definition(
+        result = await self.repository.update_definition(
             definition,
             expected_revision=expected_revision,
             actor=actor,
         )
+        self.dashboard_snapshots.notify(definition.id)
+        return result
 
     async def definition(self, screener_id: str) -> dict[str, Any]:
         if self.repository is None:
@@ -562,27 +576,37 @@ class ScreenersService:
         record = await self.repository.get_definition(screener_id)
         definition = _stored_definition(record)
         plan = await self.compile_definition(screener_id, for_start=True)
-        return asdict(
+        result = asdict(
             await self.runtime_coordinator.start(
                 definition=definition,
                 plan=plan,
             )
         )
+        self.dashboard_snapshots.notify(screener_id)
+        return result
 
     async def pause_runtime(self, screener_id: str) -> dict[str, Any]:
         if self.runtime_coordinator is None:
             raise RuntimeError("screener_runtime_unavailable")
-        return asdict(await self.runtime_coordinator.pause(screener_id))
+        result = asdict(await self.runtime_coordinator.pause(screener_id))
+        self.dashboard_snapshots.notify(screener_id)
+        return result
 
     async def resume_runtime(self, screener_id: str) -> dict[str, Any]:
         if self.runtime_coordinator is None:
             raise RuntimeError("screener_runtime_unavailable")
-        return asdict(await self.runtime_coordinator.resume(screener_id))
+        result = asdict(await self.runtime_coordinator.resume(screener_id))
+        self.dashboard_snapshots.notify(screener_id)
+        return result
 
     async def stop_runtime(self, screener_id: str) -> dict[str, Any]:
         if self.runtime_coordinator is None:
             raise RuntimeError("screener_runtime_unavailable")
-        return asdict(await self.runtime_coordinator.stop(screener_id))
+        result = asdict(await self.runtime_coordinator.stop(screener_id))
+        # A persisted/stale runtime may be stopped without a live _Worker to
+        # emit a summary. Other viewers still need the canonical replacement.
+        self.dashboard_snapshots.notify(screener_id)
+        return result
 
     async def runtime_state(self, screener_id: str) -> dict[str, Any]:
         if self.repository is None:
@@ -614,6 +638,7 @@ class ScreenersService:
         cycle_id: str | None,
         offset: int,
         limit: int,
+        enrich_display: bool = True,
     ) -> dict[str, Any]:
         if self.repository is None:
             raise RuntimeError("screeners_database_unavailable")
@@ -680,7 +705,7 @@ class ScreenersService:
             candidate["fields"] = fields
             # Only issuer metadata is lazily filled. Dynamic values remain the
             # immutable quote snapshot captured when the candidate was created.
-            if display_item is None or not bool(display_item.get("fresh")):
+            if enrich_display and (display_item is None or not bool(display_item.get("fresh"))):
                 task = self._queue_display_enrichment(definition, candidate)
                 if task is not None:
                     pending_enrichment.append(task)
@@ -706,6 +731,33 @@ class ScreenersService:
             if not bool((display_cache.get(symbol_key) or {}).get("fresh"))
         )
         return page
+
+    async def _dashboard_snapshot_item(self, screener_id: str) -> dict[str, Any]:
+        record = await self.definition(screener_id)
+        definition = dict(record["definition"])
+        try:
+            runtime = await self.runtime_state(screener_id)
+        except KeyError as exc:
+            if exc.args != ("screener_runtime_not_found",):
+                raise
+            runtime = None
+        page = await self.runtime_candidates(
+            screener_id, lifecycle="CANDIDATE", session_date=None,
+            cycle_id=None, offset=0, limit=100, enrich_display=False,
+        )
+        return {
+            "definition": {
+                **definition,
+                **{key: record[key] for key in ("status", "enabled", "updated_at") if key in record},
+                "timezone": definition.get("runtime", {}).get("timezone"),
+            },
+            "candidateDefinition": definition,
+            "runtime": runtime,
+            "recentCandidates": latest_candidate_page(page),
+        }
+
+    async def dashboard_snapshot(self, screener_id: str) -> dict[str, Any]:
+        return await self.dashboard_snapshots.snapshot(screener_id)
 
     async def runtime_candidate_calendar(
         self,
@@ -810,6 +862,7 @@ class ScreenersService:
                         # Company classification is slow-moving UI metadata.
                         expires_at=now + timedelta(days=7),
                     )
+                    self.dashboard_snapshots.notify(definition.id)
             except asyncio.CancelledError:
                 raise
             except Exception:
