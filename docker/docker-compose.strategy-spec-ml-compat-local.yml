@@ -1,0 +1,11 @@
+# Optional FINAL OVERLAY for the local trading Runtime, not ML Research.
+# Use with docker-compose.yml or docker-compose.ghcr.yml; never start alone.
+services:
+  strategy-spec-service:
+    image: ati-strategy-spec-ml-core:local
+    pull_policy: build
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.strategy-spec-ml-compat-local
+      args:
+        BASE_IMAGE: ${ML_CORE_SPEC_BASE_IMAGE:-ghcr.io/${GHCR_USERNAME:-winglight}/algo-trader/strategy-spec-service:latest}

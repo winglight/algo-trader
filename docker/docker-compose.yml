@@ -1,0 +1,366 @@
+x-ati-shared-sdk-build-contexts: &ati-shared-sdk-build-contexts
+  ati_shared_sdk: ../../ati-shared-sdk
+
+x-ati-shared-sdk-volume: &ati-shared-sdk-volume ../../ati-shared-sdk:/app/packages/ati-shared-sdk:ro
+
+services:
+  # Main backend service
+  backend:
+    labels:
+      ati.service.name: api
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      additional_contexts: *ati-shared-sdk-build-contexts
+    container_name: algo-trader-backend
+    ports:
+      - "8000:8000"
+    volumes:
+      - ../:/app
+      - *ati-shared-sdk-volume
+    env_file:
+      - path: ../.env.example
+      - path: ../.env
+        required: false
+      # The Gateway and Screeners service must share the same preview flag and
+      # gateway secret. Keep this after the base env so the service-specific
+      # values win when both files define them.
+      - path: ../config/screeners_service.env.example
+      - path: ../config/screeners_service.env
+        required: false
+    environment:
+      # backend.sh reloads the base .env before launching Uvicorn. Load the
+      # shared Screeners config afterwards so an empty base secret cannot
+      # overwrite the Gateway secret supplied to the Screeners service.
+      BACKEND_API_ENV: /app/config/screeners_service.env
+    command: ["/bin/sh", "-lc", "./docker/replace_localhost.sh /app && ./scripts/run/backend.sh --no-reload api"]
+    restart: unless-stopped
+
+  # Broker Runner service
+  broker-runner-service:
+    labels:
+      ati.service.name: broker-runner
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.broker_runner
+      additional_contexts: *ati-shared-sdk-build-contexts
+    container_name: algo-trader-broker-runner
+    ports:
+      - "8115:8115"
+    volumes:
+      - ../:/app
+      - *ati-shared-sdk-volume
+    env_file:
+      - path: ../config/broker_runner_service.env.example
+      - path: ../config/broker_runner_service.env
+        required: false
+    environment:
+      BROKER_RUNNER_SERVICE_REGISTRY_HOST: broker-runner-service
+      BROKER_RUNNER_IB_QUALIFICATION_TIMEOUT: "8"
+      # Local source mount wins over the adapter wheel baked into the image.
+      PYTHONPATH: /app:/app/adapters/packages/alpaca-paper/src:/app/adapters/packages/ibkr-paper/src:/app/adapters/packages/ccxt-crypto/src:/app/adapters/packages/ccxt-crypto-perpetual/src:/app/packages/ati-shared-sdk/src:/app/packages/broker-sdk/src:/app/src
+    command: ["./scripts/run/backend.sh", "--no-reload", "broker_runner"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8115/healthz', timeout=3).read()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
+  # Account service
+  account-service:
+    labels:
+      ati.service.name: account
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.account
+      additional_contexts: *ati-shared-sdk-build-contexts
+    container_name: algo-trader-account
+    ports:
+      - "8100:8100"
+    volumes:
+      - ../:/app
+      - *ati-shared-sdk-volume
+    env_file:
+      - path: ../config/account_service.env.example
+      - path: ../config/account_service.env
+        required: false
+    command: ["./scripts/run/backend.sh", "--no-reload", "account"]
+    depends_on:
+      broker-runner-service:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Orders service
+  orders-service:
+    labels:
+      ati.service.name: orders
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.orders
+      additional_contexts: *ati-shared-sdk-build-contexts
+    container_name: algo-trader-orders
+    ports:
+      - "127.0.0.1:8101:8101"
+    volumes:
+      - ../:/app
+      - *ati-shared-sdk-volume
+    env_file:
+      - path: ../config/orders_service.env.example
+      - path: ../config/orders_service.env
+        required: false
+    command: ["./scripts/run/backend.sh", "--no-reload", "orders"]
+    depends_on:
+      broker-runner-service:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Market data service
+  market-data-service:
+    labels:
+      ati.service.name: market-data
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.market_data
+      additional_contexts: *ati-shared-sdk-build-contexts
+    container_name: algo-trader-market-data
+    ports:
+      - "8102:8102"
+    volumes:
+      - ../:/app
+      - *ati-shared-sdk-volume
+    env_file:
+      - path: ../config/market_data_service.env.example
+      - path: ../config/market_data_service.env
+        required: false
+    command: ["./scripts/run/backend.sh", "--no-reload", "market-data"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8102/healthz', timeout=3).read()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    depends_on:
+      broker-runner-service:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Risk service
+  risk-service:
+    labels:
+      ati.service.name: risk
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.risk
+      additional_contexts: *ati-shared-sdk-build-contexts
+    container_name: algo-trader-risk
+    ports:
+      - "8103:8103"
+    volumes:
+      - ../:/app
+      - *ati-shared-sdk-volume
+    env_file:
+      - path: ../config/risk_service.env.example
+      - path: ../config/risk_service.env
+        required: false
+    command: ["./scripts/run/backend.sh", "--no-reload", "risk"]
+    restart: unless-stopped
+
+  # Audit service
+  audit-service:
+    labels:
+      ati.service.name: audit
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.audit-service
+      additional_contexts: *ati-shared-sdk-build-contexts
+    container_name: algo-trader-audit
+    ports:
+      - "8109:8109"
+    volumes:
+      - ../:/app
+      - *ati-shared-sdk-volume
+    env_file:
+      - path: ../config/audit_service.env.example
+      - path: ../config/audit_service.env
+        required: false
+    command: ["./docker/start_audit_service.sh"]
+    restart: unless-stopped
+
+  # Strategy Spec service
+  strategy-spec-service:
+    labels:
+      ati.service.name: strategy-spec
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.strategy-spec-service
+      additional_contexts: *ati-shared-sdk-build-contexts
+    container_name: algo-trader-strategy-spec
+    ports:
+      - "8114:8114"
+    volumes:
+      - ../:/app
+      - *ati-shared-sdk-volume
+    env_file:
+      - path: ../config/strategy_spec_service.env.example
+      - path: ../config/strategy_spec_service.env
+        required: false
+    environment:
+      # A stale host-local env file must not advertise loopback to containers.
+      STRATEGY_SPEC_SERVICE_REGISTRY_HOST: strategy-spec-service
+    command: ["/bin/bash", "./docker/start_strategy_spec_service.sh"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8114/healthz', timeout=3).read()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
+  # Local-only inference sidecar. Application source and shared contracts are
+  # read-only bind mounts, so source edits do not require rebuilding an image.
+  # No host port, Broker/Order/Risk credentials, Redis, or database access.
+  ml-inference-runtime:
+    image: ${ALGO_TRADER_ML_RUNTIME_IMAGE:-ati-ml-inference-runtime:local}
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.ml-inference-runtime
+    container_name: algo-trader-ml-inference-runtime
+    working_dir: /workspace/algo-trader
+    volumes:
+      - ../:/workspace/algo-trader:ro
+      - ../../ati-shared-sdk:/workspace/ati-shared-sdk:ro
+    env_file:
+      - path: ../config/ml_inference_runtime.env.example
+      - path: ../config/ml_inference_runtime.env
+        required: false
+    environment:
+      PYTHONPATH: /workspace/ati-shared-sdk/src:/workspace/algo-trader/src
+    command: ["python", "-m", "uvicorn", "ml_inference_runtime.application:app", "--host", "0.0.0.0", "--port", "8120"]
+    expose:
+      - "8120"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,urllib.request; p=json.load(urllib.request.urlopen('http://127.0.0.1:8120/healthz', timeout=3)); assert p['status']=='ready'"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    restart: unless-stopped
+
+  # Local Screeners service. This service is intentionally absent from the
+  # public/ghcr compose topology until its public release gate is approved.
+  screeners-service:
+    labels:
+      ati.service.name: screeners
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.screeners
+      additional_contexts: *ati-shared-sdk-build-contexts
+    container_name: algo-trader-screeners
+    ports:
+      - "8116:8116"
+    volumes:
+      - ../:/app
+      - *ati-shared-sdk-volume
+    env_file:
+      - path: ../config/screeners_service.env.example
+      - path: ../config/screeners_service.env
+        required: false
+    command: ["/bin/bash", "./docker/start_screeners_service.sh"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8116/healthz', timeout=3).read()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    depends_on:
+      broker-runner-service:
+        condition: service_healthy
+      market-data-service:
+        condition: service_healthy
+      strategy-spec-service:
+        condition: service_healthy
+    restart: unless-stopped
+
+  frontend:
+    image: algo-trader-frontend:local
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.frontend
+      args:
+        VITE_OPTIONS_UI_ENABLED: "true"
+        VITE_BROKER_ADAPTER_SWITCH_UI_ENABLED: "true"
+    container_name: algo-trader-frontend
+    ports:
+      - "5173:80"
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_started
+
+  options-service:
+    profiles: ["options"]
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.options-service
+      additional_contexts: *ati-shared-sdk-build-contexts
+    env_file:
+      - path: ../config/options_service.env
+    environment:
+      LOG_DIRECTORY: /app/logs
+      LOG_MODULE_NAME: options_service
+    # Keep Local's shared contract and Options code in sync with Risk/Orders.
+    volumes:
+      - ../logs/options_service:/app/logs/options_service
+      - ../src/options_service:/app/src/options_service:ro
+      - ../../ati-shared-sdk:/app/packages/ati-shared-sdk:ro
+      - ../packages/broker-sdk:/app/packages/broker-sdk:ro
+    expose: ["8118"]
+    ports:
+      - "127.0.0.1:8118:8118"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8118/health', timeout=3).read()"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    restart: unless-stopped
+
+  frontend-options:
+    profiles: ["options"]
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.frontend-options
+    expose: ["80"]
+    ports:
+      - "127.0.0.1:5175:80"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    restart: unless-stopped
+
+  # Unified service health watchdog
+networks:
+  default:
+    name: stack
+    external: true
+    ipam:
+      driver: default
+      config:
+        - subnet: 172.21.0.0/16
+
+volumes:
+  redis-data:
+  frontend-node-modules:
+
+
+

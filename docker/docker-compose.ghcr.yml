@@ -1,0 +1,178 @@
+services:
+  backend:
+    labels:
+      ati.service.name: api
+    image: ghcr.io/${GHCR_USERNAME}/algo-trader/backend:latest
+    container_name: algo-trader-backend
+    ports:
+      - "8000:8000"
+    volumes:
+      - ../data:/app/data
+      - ../logs:/app/logs
+      - ../config:/app/config
+      - ../.env:/app/.env:ro
+    env_file:
+      - path: ../.env.example
+      - path: ../.env
+        required: false
+    restart: unless-stopped
+    networks:
+      default:
+        ipv4_address: 172.21.0.40
+
+  account-service:
+    labels:
+      ati.service.name: account
+    image: ghcr.io/${GHCR_USERNAME}/algo-trader/account-service:latest
+    container_name: algo-trader-account
+    ports:
+      - "8100:8100"
+    volumes:
+      - ../data:/app/data
+      - ../logs:/app/logs
+      - ../config:/app/config
+      - ../.env:/app/.env:ro
+    env_file:
+      - path: ../config/account_service.env.example
+      - path: ../config/account_service.env
+        required: false
+    restart: unless-stopped
+    networks:
+      default:
+        ipv4_address: 172.21.0.41
+
+  orders-service:
+    labels:
+      ati.service.name: orders
+    image: ghcr.io/${GHCR_USERNAME}/algo-trader/orders-service:latest
+    container_name: algo-trader-orders
+    ports:
+      - "127.0.0.1:8101:8101"
+    volumes:
+      - ../data:/app/data
+      - ../logs:/app/logs
+      - ../config:/app/config
+      - ../.env:/app/.env:ro
+    env_file:
+      - path: ../config/orders_service.env.example
+      - path: ../config/orders_service.env
+        required: false
+    restart: unless-stopped
+    networks:
+      default:
+        ipv4_address: 172.21.0.42
+
+  market-data-service:
+    labels:
+      ati.service.name: market-data
+    image: ghcr.io/${GHCR_USERNAME}/algo-trader/market-data-service:latest
+    container_name: algo-trader-market-data
+    ports:
+      - "8102:8102"
+    volumes:
+      - ../data:/app/data
+      - ../logs:/app/logs
+      - ../config:/app/config
+      - ../.env:/app/.env:ro
+    env_file:
+      - path: ../config/market_data_service.env.example
+      - path: ../config/market_data_service.env
+        required: false
+    restart: unless-stopped
+    networks:
+      default:
+        ipv4_address: 172.21.0.43
+
+  risk-service:
+    labels:
+      ati.service.name: risk
+    image: ghcr.io/${GHCR_USERNAME}/algo-trader/risk-service:latest
+    container_name: algo-trader-risk
+    ports:
+      - "8103:8103"
+    volumes:
+      - ../data:/app/data
+      - ../logs:/app/logs
+      - ../config:/app/config
+      - ../.env:/app/.env:ro
+    env_file:
+      - path: ../config/risk_service.env.example
+      - path: ../config/risk_service.env
+        required: false
+    restart: unless-stopped
+    networks:
+      default:
+        ipv4_address: 172.21.0.44
+
+  audit-service:
+    labels:
+      ati.service.name: audit
+    image: ghcr.io/${GHCR_USERNAME}/algo-trader/audit-service:latest
+    container_name: algo-trader-audit
+    ports:
+      - "8109:8109"
+    volumes:
+      - ../data:/app/data
+      - ../logs:/app/logs
+      - ../config:/app/config
+      - ../.env:/app/.env:ro
+    env_file:
+      - path: ../config/audit_service.env.example
+      - path: ../config/audit_service.env
+        required: false
+    command: ["./docker/start_audit_service.sh"]
+    restart: unless-stopped
+    networks:
+      default:
+        ipv4_address: 172.21.0.46
+
+  strategy-spec-service:
+    labels:
+      ati.service.name: strategy-spec
+    image: ghcr.io/${GHCR_USERNAME}/algo-trader/strategy-spec-service:latest
+    container_name: algo-trader-strategy-spec
+    ports:
+      - "8114:8114"
+    volumes:
+      - ../data:/app/data
+      - ../logs:/app/logs
+      - ../config:/app/config
+      - ../.env:/app/.env:ro
+    env_file:
+      - path: ../config/strategy_spec_service.env.example
+      - path: ../config/strategy_spec_service.env
+        required: false
+    environment:
+      STRATEGY_SPEC_SERVICE_REGISTRY_HOST: strategy-spec-service
+    command: ["/bin/bash", "./docker/start_strategy_spec_service.sh"]
+    restart: unless-stopped
+    networks:
+      default:
+        ipv4_address: 172.21.0.50
+
+  frontend:
+    image: ghcr.io/${GHCR_USERNAME}/algo-trader/frontend:latest
+    container_name: algo-trader-frontend
+    ports:
+      - "5173:80"
+    env_file:
+      - path: ../config/frontend.env.example
+      - path: ../config/frontend.env
+        required: false
+    depends_on:
+      backend:
+        condition: service_started
+    restart: unless-stopped
+    networks:
+      default:
+        ipv4_address: 172.21.0.51
+
+networks:
+  default:
+    name: stack
+    external: true
+    ipam:
+      driver: default
+      config:
+        - subnet: 172.21.0.0/16
+
