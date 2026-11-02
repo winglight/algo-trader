@@ -19,7 +19,10 @@ def test_notifications_keep_owner_scope_exact_read_state_and_new_event_after_rea
             async with sessions() as session:
                 for statement in sql.split(';'):
                     if statement.strip():await session.execute(statement)
-                await session.execute((Path(__file__).resolve().parents[2]/'data/migrations/20261018_option_notification_read.sql').read_text())
+                from scripts.env.install_options_schema import schema_statements
+                for statement in schema_statements(source):
+                    if statement.startswith('CREATE TABLE IF NOT EXISTS option_local_notification_read '):
+                        await session.execute(statement)
             repo=LocalOptionsRepository(sessions);owner=scope.account_id;other=owner+'-other'
             async def append(subject):
                 async with sessions() as session:

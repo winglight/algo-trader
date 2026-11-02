@@ -13,7 +13,7 @@ from src.server.routes import broker_accounts
 
 
 spec = importlib.util.spec_from_file_location('stream_broker_mcp_test',
-    Path(__file__).parents[2] / 'scripts/mcp/broker_tools.py')
+    Path(__file__).parents[2] / 'scripts/run/mcp/broker_tools.py')
 broker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(broker)
 

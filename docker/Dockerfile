@@ -41,15 +41,15 @@ RUN chmod +x /entrypoint.sh
 
 # Copy backend runner script used by compose command
 COPY scripts/run/backend.sh ./scripts/run/backend.sh
-COPY scripts/mcp/options_stdio.py ./scripts/mcp/options_stdio.py
+COPY scripts/run/mcp ./scripts/run/mcp
 RUN chmod +x ./scripts/run/backend.sh
 
 # Copy shared env helpers used by config modules
 COPY scripts/env/_env_shared.py ./scripts/env/_env_shared.py
 COPY tools/ib_account_mode.py ./tools/ib_account_mode.py
 COPY tools/service_scheduler.py ./tools/service_scheduler.py
-COPY scripts/maintenance/cleanup_old_logs.sh ./scripts/maintenance/cleanup_old_logs.sh
-RUN chmod +x ./scripts/maintenance/cleanup_old_logs.sh
+COPY scripts/run/cleanup_old_logs.sh ./scripts/run/cleanup_old_logs.sh
+RUN chmod +x ./scripts/run/cleanup_old_logs.sh
 
 # Set environment variables
 ARG APP_VERSION="0.1.0"

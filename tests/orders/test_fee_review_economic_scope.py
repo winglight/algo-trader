@@ -444,7 +444,7 @@ def test_changed_execution_evidence_is_not_used_as_fee_scope():
 
 def test_lazy_and_canonical_installer_register_idempotent_command_schema():
     import re
-    from scripts.maintenance.install_options_schema import schema_statements
+    from scripts.env.install_options_schema import schema_statements
 
     root = Path(__file__).resolve().parents[2]
     statements = list(schema_statements((root / "data/algo_trader.sql").read_text()))
@@ -460,9 +460,6 @@ def test_lazy_and_canonical_installer_register_idempotent_command_schema():
         )
         for x in statements
     )
-    migration = (root / "data/migrations/20261031_option_fee_review_command.sql").read_text()
-    assert "CREATE TABLE IF NOT EXISTS option_fee_review_command" in migration
-    assert "ADD INDEX IF NOT EXISTS idx_option_fee_review_command" in migration
 
     async def run():
         db, service, _ = setup()

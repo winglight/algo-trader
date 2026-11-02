@@ -19,7 +19,7 @@ def test_retests_are_owned_persistent_and_never_infer_fills_from_terminal_state(
     async def scenario():
         async with database() as (_,_,_,sessions):
             # Use the installer parser for the two canonical blocks, no production DB.
-            from scripts.maintenance.install_options_schema import schema_statements
+            from scripts.env.install_options_schema import schema_statements
             source=(Path(__file__).resolve().parents[2]/'data/algo_trader.sql').read_text()
             async with sessions() as s:
                 for statement in schema_statements(source):

@@ -121,7 +121,7 @@ async def test_run_due_jobs_records_command_success(monkeypatch) -> None:
             "type": "command",
             "cron": "0 2 * * *",
             "timezone": "UTC",
-            "command": "scripts/maintenance/cleanup_old_logs.sh",
+            "command": "scripts/run/cleanup_old_logs.sh",
             "timeoutSeconds": 60
           }
         ]
@@ -131,7 +131,7 @@ async def test_run_due_jobs_records_command_success(monkeypatch) -> None:
 
     await run_due_jobs(jobs, states, now=datetime(2026, 6, 11, 2, 0, tzinfo=timezone.utc))
 
-    assert calls == ["scripts/maintenance/cleanup_old_logs.sh"]
+    assert calls == ["scripts/run/cleanup_old_logs.sh"]
     assert states["cleanup"].last_status == "succeeded"
     assert states["cleanup"].success_count == 1
 

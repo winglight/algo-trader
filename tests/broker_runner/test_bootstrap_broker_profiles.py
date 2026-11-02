@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from scripts.maintenance import bootstrap_broker_profiles
+from scripts.adapters import bootstrap_broker_profiles
 from src.broker_runner import database_registry
 from src.broker_runner.account_models import ManagementMode
 

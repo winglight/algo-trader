@@ -25,7 +25,7 @@ import pytest
 def test_stdio_only_retries_prior_to_dispatch_401(
     tmp_path, scenario, expected_commands, expected_logins
 ):
-    bridge = Path(__file__).resolve().parents[1] / "scripts/mcp/options_stdio.py"
+    bridge = Path(__file__).resolve().parents[1] / "scripts/run/mcp/options_stdio.py"
     bootstrap = tmp_path / "bootstrap.py"
     record = tmp_path / "counts.json"
     bootstrap.write_text("""

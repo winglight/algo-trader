@@ -13,7 +13,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SDK = (ROOT / "packages/ati-shared-sdk").resolve()
-_spec = importlib.util.spec_from_file_location("service_import_check", ROOT / "scripts/deploy/check_service_imports.py")
+_spec = importlib.util.spec_from_file_location("service_import_check", ROOT / "scripts/run/check_service_imports.py")
 _check = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_check)
 

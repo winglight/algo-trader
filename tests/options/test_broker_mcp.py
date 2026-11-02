@@ -4,7 +4,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-spec = importlib.util.spec_from_file_location('broker_mcp_test', Path(__file__).parents[2]/'scripts/mcp/broker_tools.py')
+spec = importlib.util.spec_from_file_location('broker_mcp_test', Path(__file__).parents[2]/'scripts/run/mcp/broker_tools.py')
 broker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(broker)
 
