@@ -104,6 +104,37 @@ def test_disabled_gateway_still_blocks_manual_container_completion(monkeypatch):
     assert result['succeeded'] is False and result['blocked'] is True
 
 
+@pytest.mark.parametrize(('override', 'base'), [
+    (None, 'http://broker-runner-service:8115'),
+    ('  ', 'http://broker-runner-service:8115'),
+    (' http://custom-runner:9115/ ', 'http://custom-runner:9115'),
+])
+@pytest.mark.parametrize('connected', [True, False])
+def test_gateway_readiness_probes_runner_service_and_requires_connection(monkeypatch, override, base, connected):
+    monkeypatch.delenv('REDIS_URL', raising=False)
+    if override is None:
+        monkeypatch.delenv('BROKER_RUNNER_URL', raising=False)
+    else:
+        monkeypatch.setenv('BROKER_RUNNER_URL', override)
+    requests = []
+
+    def respond(request):
+        requests.append(str(request.url))
+        return httpx.Response(200 if connected else 503, json={
+            'status': 'ready' if connected else 'not_ready',
+            'connection': {'connected': connected},
+        })
+
+    client_class = httpx.AsyncClient
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kwargs: client_class(
+        **kwargs, transport=httpx.MockTransport(respond)))
+    config = SimpleNamespace(readiness_probe_timeout_seconds=1, readiness_timeout_seconds=1)
+    result = asyncio.run(watchdog._wait_for_ib_gateway_ready(config, None))
+    assert result['ready'] is connected
+    assert result['attempts'] == 1
+    assert requests == [base + '/readyz']
+
+
 def test_real_watchdog_http_route_forwards_completion_and_rejects_invalid_modes(tmp_path, monkeypatch):
     controller = Controller()
     async def notify(**_): pass
