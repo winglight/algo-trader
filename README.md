@@ -2,7 +2,7 @@
 
 **Research a strategy with evidence. Observe its execution in your own environment.**
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [Website](https://ati.broyustudio.com/) · [Open Studio](https://ati-studio.broyustudio.com/) · [Installation](https://ati.broyustudio.com/local-runtime) · [Videos](https://ati.broyustudio.com/resources)
+[English](README.md) · [简体中文](README.zh-CN.md) · [Website](https://ati.broyustudio.com/) · [Open Studio](https://ati-studio.broyustudio.com/) · [One-line install](https://github.com/winglight/algo-trader-ib) · [Videos](https://ati.broyustudio.com/resources)
 
 ATI Local Runtime is the execution component of **Algo Trader Intelligence**: strategy packages, accounts, orders, market data, risk controls, exit rules, performance reports, and a browser console. It shares execution semantics with ATI's research tools through the Shared SDK.
 
@@ -75,7 +75,13 @@ See [Strategy Audit](https://ati.broyustudio.com/strategy-audit), [Studio](https
 
 ## Installation
 
-Start with the [official installation page](https://ati.broyustudio.com/local-runtime) and [installer repository](https://github.com/winglight/algo-trader-ib). The published installer covers macOS, Linux, and Windows through WSL; Docker availability, supported adapters and required credentials are documented there.
+Install the ATI trading system with the one-line installer from [winglight/algo-trader-ib](https://github.com/winglight/algo-trader-ib):
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/winglight/algo-trader-ib/main/scripts/install.sh)"
+```
+
+Run it in a macOS or Linux terminal, or a WSL Linux terminal on Windows. Docker setup, supported adapters and configuration requirements are documented in the installer repository.
 
 For an inspectable installer checkout:
 

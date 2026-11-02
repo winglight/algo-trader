@@ -2,7 +2,7 @@
 
 **用证据研究策略，在自己的环境中观察策略如何执行。**
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [产品网站](https://ati.broyustudio.com/) · [进入 Studio](https://ati-studio.broyustudio.com/) · [安装说明](https://ati.broyustudio.com/local-runtime) · [视频资源](https://ati.broyustudio.com/resources)
+[English](README.md) · [简体中文](README.zh-CN.md) · [产品网站](https://ati.broyustudio.com/) · [进入 Studio](https://ati-studio.broyustudio.com/) · [一键安装](https://github.com/winglight/algo-trader-ib) · [视频资源](https://ati.broyustudio.com/resources)
 
 ATI Local Runtime 是 **Algo Trader Intelligence** 的本地执行部分，提供策略包运行、账户、订单、行情、风控、退出规则、绩效报告和浏览器控制台。它通过 Shared SDK 与研究工具共用策略执行语义。
 
@@ -75,7 +75,13 @@ Broker Runner 负责实际连接和执行路由。研究、策略导入和 Agent
 
 ## 安装
 
-从[官方安装页](https://ati.broyustudio.com/local-runtime)和[安装器仓库](https://github.com/winglight/algo-trader-ib)开始。已发布安装器覆盖 macOS、Linux 和通过 WSL 使用的 Windows，Docker、适配器和凭据要求以该仓库说明为准。
+ATI 交易系统的一键安装入口是 [winglight/algo-trader-ib](https://github.com/winglight/algo-trader-ib)，在终端执行：
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/winglight/algo-trader-ib/main/scripts/install.sh)"
+```
+
+macOS、Linux 用户在系统终端执行；Windows 用户在 WSL 的 Linux 终端执行。Docker、适配器与配置要求见安装器仓库说明。
 
 需要先检查安装脚本时，可以克隆安装器：
 
