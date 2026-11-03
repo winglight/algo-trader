@@ -558,8 +558,11 @@ def test_native_identity_policy_changes_reject(client, app, change):
     if change == "password":
         app.state.settings = replace(app.state.settings, admin_password="changed")
     manager.save_state(state)
-    assert rpc(client, tokens["access_token"]).status_code in (401, 403)
-    assert not app.state.seen
+    if change == "entitlement":
+        assert rpc(client, tokens["access_token"]).status_code == 200
+    else:
+        assert rpc(client, tokens["access_token"]).status_code in (401, 403)
+        assert not app.state.seen
 
 
 @pytest.mark.parametrize("change", ["owner", "password"])
@@ -1625,12 +1628,13 @@ def test_offer_is_not_authority_after_policy_changes(client, app, change):
         headers={"Origin": ORIGIN},
         follow_redirects=False,
     )
-    assert result.status_code == 400
+    assert result.status_code == (303 if change == "native-entitlement" else 400)
     saved = app.state.local_mcp_store.transaction(lambda state, db: state, write=False)
-    assert not saved["codes"] and not saved["tokens"]
+    assert bool(saved["codes"]) == (change == "native-entitlement")
+    assert not saved["tokens"]
 
 
-def test_monitoring_only_offer_hides_unavailable_native_capabilities(client, app):
+def test_cloud_entitlements_do_not_limit_local_consent_offer(client, app):
     cid = registered(client)
     login(client)
     state = app.state.license_manager.load_state()
@@ -1641,7 +1645,7 @@ def test_monitoring_only_offer_hides_unavailable_native_capabilities(client, app
     )
     assert shown.status_code == 200
     boxes = [x for x in ConsentHTMLParser(shown.text).inputs if x.get("type") == "checkbox"]
-    assert {x["name"] for x in boxes} == {"scope_" + scope for scope in DEFAULT_SCOPES}
+    assert {x["name"] for x in boxes} == {"scope_" + scope for scope in SCOPES}
 
 
 def test_cancel_with_checked_permissions_and_duplicate_submission_issues_nothing(client, app):
@@ -1719,3 +1723,14 @@ def test_gex_price_prepare_scope_http_regression(client, app):
     _, prepare = access(client, ('local-options:connect', 'local-options:prepare'))
     assert rpc(client, prepare['access_token'], name='local_options_gex_price_advice').status_code == 200
     assert len(app.state.seen) == 1
+
+
+def test_unbound_local_mcp_login_consent_and_revocation(client, app):
+    manager = app.state.license_manager
+    state = manager.load_state()
+    state.update(environment_id=None, runtime_lease=None, cloud_authorization={"enabled": False})
+    manager.save_state(state)
+    cid, tokens = access(client, DEFAULT_SCOPES)
+    assert rpc(client, tokens["access_token"]).status_code == 200
+    client.post(OAUTH_PATH + "/revoke", data={"token": tokens["access_token"], "client_id": cid})
+    assert rpc(client, tokens["access_token"]).status_code == 401

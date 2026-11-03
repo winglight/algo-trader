@@ -9917,10 +9917,10 @@ class StrategySpecService:
         self,
         request: StrategySpecCreateFromSpecRequest,
     ) -> StrategySpecBundleSaveResponse:
-        bundle = self._build_bundle_from_spec(request)
+        bundle = self._build_bundle_from_spec(request, local_user=True)
         import_request = StrategySpecImportRequest(
             bundle=bundle,
-            source="inline_json",
+            source="local_user",
             overwriteExisting=request.overwrite_existing,
         )
         import_result = await self.import_bundle(import_request)
@@ -9942,7 +9942,17 @@ class StrategySpecService:
         remote_package_key: str | None = None,
         remote_version_label: str | None = None,
     ) -> StrategySpecImportResponse:
-        bundle = request.bundle
+        bundle = request.bundle.model_copy(deep=True)
+        local_user = request.source == "local_user"
+        if local_user and any((installed_from_release_uri, remote_workflow_id,
+                               remote_package_key, remote_version_label)):
+            raise ValueError("local_user_package_cannot_claim_cloud_release")
+        if local_user:
+            # User supplied metrics/baselines are not platform-verified evidence.
+            bundle.runtime_baseline = None
+            bundle.manifest.metrics_spec = {}
+            bundle.manifest.metadata["origin"] = "LOCAL_USER"
+            bundle.manifest.metadata["platformCertified"] = False
         issues: list[StrategySpecImportIssue] = []
         try:
             self._require_trading_execution_capabilities(bundle)
@@ -10061,10 +10071,24 @@ class StrategySpecService:
                 )
             )
 
-        if bundle.release_metadata.signature is None:
+        if local_user:
+            try:
+                if not bundle.normalized_spec.stage_graph_spec.nodes:
+                    raise ValueError("local_user_package_requires_executable_nodes")
+                self._validate_deployment_workflow(bundle, {})
+            except ValueError as exc:
+                issues.append(StrategySpecImportIssue(severity="error",
+                    path="bundle.normalizedSpec.stageGraphSpec", message=str(exc)))
+            if package_type == "ML_STRATEGY_PACKAGE":
+                issues.append(StrategySpecImportIssue(severity="error",
+                    path="bundle.manifest.packageType",
+                    message="local_user import currently supports rule and Agent packages; ML requires its verified release path"))
+            issues.append(StrategySpecImportIssue(severity="warning",
+                path="source", message="LOCAL_USER: user-created package, not a verified Studio release"))
+        elif bundle.release_metadata.signature is None:
             issues.append(
                 StrategySpecImportIssue(
-                    severity="error" if self._require_bundle_signature else "warning",
+                    severity="error" if (self._require_bundle_signature or request.source in {"manual_upload", "cloud_release"}) else "warning",
                     path="bundle.releaseMetadata.signature",
                     message="bundle release signature is missing",
                 )
@@ -16090,6 +16114,7 @@ class StrategySpecService:
     def _build_bundle_from_spec(
         self,
         request: StrategySpecCreateFromSpecRequest,
+        *, local_user: bool = False,
     ) -> StrategyPackageBundle:
         self._require_trading_execution_capabilities(request.normalized_spec)
         spec = request.normalized_spec.model_copy(deep=True)
@@ -16107,11 +16132,12 @@ class StrategySpecService:
             exportedBy="strategy-spec-service",
             releaseNotes=request.release_notes,
         )
-        release_metadata.signature = sign_release_metadata(
-            release_metadata,
-            key_id=self._bundle_signature_key_id,
-            secret=self._bundle_signature_secret,
-        )
+        if not local_user:
+            release_metadata.signature = sign_release_metadata(
+                release_metadata,
+                key_id=self._bundle_signature_key_id,
+                secret=self._bundle_signature_secret,
+            )
         runtime_baseline = (
             dict(request.runtime_baseline)
             if isinstance(request.runtime_baseline, Mapping)

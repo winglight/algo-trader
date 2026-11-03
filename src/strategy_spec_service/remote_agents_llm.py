@@ -10,7 +10,6 @@ from ati_shared_sdk.common.llm_types import LlmRunResult
 from ati_shared_sdk.common.license_state import (
     default_cloud_gateway_url,
     default_cloud_session_cookie_name,
-    default_cloud_session_token,
 )
 
 _CLOUD_SESSION_TOKEN: ContextVar[str | None] = ContextVar("strategy_spec_cloud_session_token", default=None)
@@ -46,7 +45,9 @@ class RemoteAgentsLlmService:
         self._timeout_seconds = max(float(timeout_seconds), 1.0)
 
     def can_run_without_request_context(self) -> bool:
-        return bool(default_cloud_session_token())
+        # A process-wide token must not authorize paid calls after an unbind.
+        # Background cloud research uses its own delegated task identity.
+        return False
 
     async def run(
         self,
@@ -60,7 +61,7 @@ class RemoteAgentsLlmService:
     ) -> LlmRunResult:
         gateway_url = self._gateway_url
         authorization = _CLOUD_AUTHORIZATION.get()
-        session_token = _CLOUD_SESSION_TOKEN.get() or default_cloud_session_token()
+        session_token = _CLOUD_SESSION_TOKEN.get()
         cookie_name = _CLOUD_SESSION_COOKIE_NAME.get() or default_cloud_session_cookie_name()
         if not gateway_url:
             return self._failed(module=module, error="Cloud gateway URL is not configured")

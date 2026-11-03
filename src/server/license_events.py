@@ -47,7 +47,7 @@ class LicenseMonitor:
     async def capture(self, *, initial=False):
         await asyncio.to_thread(self.manager.invalidate_state_cache)
         self.state = await asyncio.to_thread(self.manager.snapshot)
-        if initial and self.enabled():
+        if initial and self.enabled() and (self.state.get("cloud_authorization") or {}).get("enabled"):
             # A failed startup request does not create a timed retry.
             self.handled.update(key for at, kind, key in self.deadlines()
                                 if kind == 'renew' and at <= self.clock())

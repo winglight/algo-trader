@@ -50,8 +50,6 @@ from .middleware import (
     AuthMiddleware,
     CredentialedWildcardCORSMiddleware,
     DemoModeMiddleware,
-    LocalFeatureEntitlementMiddleware,
-    MembershipAccessMiddleware,
     RequestIdMiddleware,
 )
 try:  # pragma: no cover - optional database dependency
@@ -887,43 +885,8 @@ def create_app(
                 app.state.redis_client = await resources.redis_manager.get_client()
             redis_ready_task = asyncio.create_task(_await_redis_ready())
 
-        async def _bootstrap_local_install_anchor() -> None:
-            license_manager = getattr(app.state, "license_manager", None)
-            if not isinstance(license_manager, LocalLicenseManager):
-                return
-            if not cloud_license_sync_enabled():
-                license_manager.clear_boot_install_anchor()
-                return
-            state = await asyncio.to_thread(license_manager.load_state)
-            if isinstance(state.get("runtime_lease"), Mapping):
-                license_manager.clear_boot_install_anchor()
-                return
-            try:
-                await asyncio.to_thread(license_manager.sync_install_anchor_with_cloud)
-            except Exception:
-                LOGGER.exception("Failed to synchronize local installation anchor from cloud")
-                license_manager.clear_boot_install_anchor()
-                return
-
-            redis_client = getattr(app.state, "redis_client", None)
-            if redis_client is None and redis_ready_task is not None:
-                try:
-                    await asyncio.wait_for(asyncio.shield(redis_ready_task), timeout=15)
-                except Exception:
-                    LOGGER.warning("Redis did not become ready while caching local installation anchor")
-                redis_client = getattr(app.state, "redis_client", None)
-            if redis_client is None:
-                return
-            try:
-                await license_manager.cache_boot_install_anchor(
-                    redis_client,
-                    boot_id=str(getattr(app.state, "license_boot_id", "")),
-                    boot_started_at=getattr(app.state, "started_at", None),
-                )
-            except Exception:
-                LOGGER.warning("Failed to cache local installation anchor in Redis", exc_info=True)
-
-        await _bootstrap_local_install_anchor()
+        # Installation identity is local. Pair with Studio only on an explicit
+        # user request; startup must not register an installation remotely.
 
         app.state.queues = dict(queue_map)
 
@@ -2095,8 +2058,6 @@ def create_app(
 
     app.add_middleware(RequestIdMiddleware)
     app.add_middleware(DemoModeMiddleware)
-    app.add_middleware(MembershipAccessMiddleware)
-    app.add_middleware(LocalFeatureEntitlementMiddleware)
     install_audit_http_middleware(app, service="api", reporter=audit_reporter)
     if not settings.allow_anonymous_access:
         app.add_middleware(

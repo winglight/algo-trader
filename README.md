@@ -6,7 +6,16 @@
 
 ATI Local Runtime is the execution component of **Algo Trader Intelligence**: strategy packages, accounts, orders, market data, risk controls, exit rules, performance reports, and a browser console. It shares execution semantics with ATI's research tools through the Shared SDK.
 
-**Publication preparation:** the source distribution and licensing transition are in progress. Current installers can still require account binding and membership capabilities. Fully independent personal use, self-authored package import, and removal of commercial runtime gates are release goals, not completed changes announced by this README.
+**Source status:** P1 implements independent local use, explicit user-created package import, and optional Studio pairing. These changes require a new reviewed runtime image; older installers/images may still enforce membership. Source publication, licensing and clean-machine release acceptance remain in preparation.
+
+## Independent local use (P1 source)
+
+Local login, user permissions and trading controls remain required. Studio expiry, disconnection or unbinding does not disable local services. The console offers an optional **14-day free Studio membership trial**, once for an eligible account; existing membership/trial dates are preserved. No credits are included. Platform AI and cloud compute remain separately metered; local replay does not consume ATI credits.
+
+In SPEC Runtime, choose **User-created strategy** to import a locally authored rule or Agent package. Structural, content-hash and execution-capability checks remain enforced; the package is marked `LOCAL_USER`, and import never deploys or starts trading. Signed releases retain signature verification. Independent ML import is outside this initial path. Designer / Canvas remains in Studio.
+
+Historical backtest and simulation use the same shared replay kernel. In the installer repository, use `bash scripts/run_local_backtest.sh ...` or `bash scripts/run_local_simulation.sh ...` with the [explicit offline replay contract](https://github.com/winglight/algo-trader-ib/blob/main/docs/local-user-replay.md). Simulation here means historical bar replay, with the same supported single-asset/timeframe limitations; it is not live paper trading or a Studio-certified research result.
+
 
 ## Contents
 
@@ -322,7 +331,7 @@ For licensing and deployment-service inquiries, use [official support](https://a
 The following are development directions, not shipped features or delivery-date commitments:
 
 - [ ] Finish public-component separation, definitive licensing and clean-source installation validation.
-- [ ] Remove commercial membership gates from independent personal local use while preserving local authentication and optional Studio connectivity.
+- [x] Remove local membership gates while retaining local authentication and optional Studio connectivity (P1 source; image rollout pending).
 - [ ] Complete basic self-authored strategy generation, validation, packaging and import without a local Designer / Canvas.
 - [ ] Broaden independent replay / simulation coverage and ML inference compatibility.
 - [ ] Complete options end-to-end validation across supported data and broker profiles before expanding delivery claims.

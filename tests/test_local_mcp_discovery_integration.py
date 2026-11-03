@@ -17,8 +17,6 @@ from ati_shared_sdk.common.audit_middleware import AuditHTTPMiddleware
 from src.server.middleware import (
     RequestIdMiddleware,
     DemoModeMiddleware,
-    MembershipAccessMiddleware,
-    LocalFeatureEntitlementMiddleware,
 )
 
 
@@ -30,8 +28,6 @@ def app(base_app):
     base_app.user_middleware.extend(
         [
             Middleware(AuditHTTPMiddleware, service="api", reporter=base_app.state.audit_fixture),
-            Middleware(LocalFeatureEntitlementMiddleware),
-            Middleware(MembershipAccessMiddleware),
             Middleware(DemoModeMiddleware),
             Middleware(RequestIdMiddleware),
         ]

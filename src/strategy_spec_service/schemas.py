@@ -47,7 +47,7 @@ class StrategySpecImportRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     bundle: StrategyPackageBundle
-    source: Literal["manual_upload", "cloud_release", "inline_json"] = "inline_json"
+    source: Literal["manual_upload", "cloud_release", "inline_json", "local_user"] = "inline_json"
     overwrite_existing: bool = Field(default=False, alias="overwriteExisting")
 
 

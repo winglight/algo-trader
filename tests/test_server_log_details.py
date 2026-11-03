@@ -15,7 +15,7 @@ from ati_shared_sdk.app_logging import LoggingConfig
 from ati_shared_sdk.common.http_security import create_access_token
 from ati_shared_sdk.common.log_reader import LogReader
 from src.server import log_details as details
-from src.server.middleware import AuthMiddleware, LocalFeatureEntitlementMiddleware
+from src.server.middleware import AuthMiddleware
 
 # Load the real system router without importing every unrelated trading route.
 _spec = importlib.util.spec_from_file_location(
@@ -312,13 +312,11 @@ def test_cookie_and_jwt_in_summary_are_also_redacted(env):
     assert payload["stacktrace"] == "[REDACTED]"
 
 
-def test_local_membership_entitlement_still_applies(env):
+def test_logs_remain_accessible_without_cloud_membership(env):
     # Same actual middleware and route prefix as the production application.
     env.app.state.license_manager = SimpleNamespace(snapshot=lambda: {"runtime_lease": {"entitlements": {"local_trading.logs.enabled": False}}})
-    env.app.add_middleware(LocalFeatureEntitlementMiddleware)
     response = env.client.get("/system/logs/details/unknown", headers=headers())
-    assert response.status_code == 403
-    assert response.json()["detail"]["code"] == "cloud_subscription_upgrade_required"
+    assert response.status_code == 404  # Authenticated request reached the local log owner.
 
 
 @pytest.mark.asyncio

@@ -10,6 +10,7 @@ from time import perf_counter
 from fastapi import HTTPException, Request, status
 
 from ati_shared_sdk.common.license_state import LocalLicenseManager
+from ati_shared_sdk.common.local_access import local_capability_available
 
 __all__ = [
     "get_license_manager",
@@ -96,18 +97,8 @@ def refresh_cloud_license(manager: LocalLicenseManager) -> dict[str, Any]:
 
 
 def is_service_licensed(request: Request, service_name: str) -> bool:
-    manager = get_license_manager(request)
-    if manager.is_service_allowed(service_name):
-        return True
-    snapshot = manager.snapshot()
-    cloud_authorization = snapshot.get("cloud_authorization")
-    if not isinstance(cloud_authorization, dict) or not cloud_authorization.get("enabled"):
-        return False
-    try:
-        manager.heartbeat_runtime_lease()
-    except Exception:
-        return False
-    return manager.is_service_allowed(service_name)
+    # Compatibility entry point for local routes; no Cloud read or heartbeat.
+    return LocalLicenseManager.is_service_allowed(service_name)
 
 
 def require_service_license(request: Request, service_name: str, *, label: str | None = None) -> None:
@@ -125,24 +116,9 @@ def require_service_license(request: Request, service_name: str, *, label: str |
 
 
 def require_runtime_entitlement(request: Request, entitlement: str, *, label: str | None = None) -> None:
-    """Enforce a local capability from the cloud-issued runtime lease."""
-    snapshot = get_license_snapshot(request)
-    lease = snapshot.get("runtime_lease")
-    if isinstance(lease, dict) and (
-        lease.get("is_admin") is True
-        or (lease.get("user_id") == "user_admin" and lease.get("tenant_id") == "tenant_admin")
-    ):
-        return
-    entitlements = lease.get("entitlements") if isinstance(lease, dict) else None
-    if isinstance(entitlements, dict) and entitlements.get(entitlement) is True:
-        return
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail=subscription_upgrade_detail(
-            feature=label or entitlement,
-            entitlement=entitlement,
-        ),
-    )
+    """Check local availability; authentication and role checks stay in routes."""
+    if not local_capability_available(entitlement):
+        raise HTTPException(status_code=404, detail="Unknown local capability")
 
 
 def screeners_access_allowed(app: Any) -> bool:
@@ -151,41 +127,9 @@ def screeners_access_allowed(app: Any) -> bool:
     settings = getattr(app.state, "settings", None)
     if getattr(settings, "screeners_admin_preview_enabled", False) is not True:
         return False
-    manager = getattr(app.state, "license_manager", None)
-    if not isinstance(manager, LocalLicenseManager):
-        return False
-    snapshot = manager.snapshot()
-    lease = snapshot.get("runtime_lease")
-    if not isinstance(lease, dict):
-        return False
-    entitlements = lease.get("entitlements")
-    return (
-        manager.is_service_allowed("screeners")
-        and isinstance(entitlements, dict)
-        and entitlements.get("local_trading.screeners.enabled") is True
-    )
+    return True
 
 
 def require_screeners_access(request: Request) -> None:
-    """Enforce deployment availability and the active cloud-issued membership grant."""
-
-    settings = getattr(request.app.state, "settings", None)
-    if getattr(settings, "screeners_admin_preview_enabled", False) is not True:
+    if not screeners_access_allowed(request.app):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
-    manager = get_license_manager(request)
-    snapshot = manager.snapshot()
-    lease = snapshot.get("runtime_lease")
-    if not isinstance(lease, dict):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={"code": "screeners_runtime_lease_required"},
-        )
-    require_service_license(request, "screeners", label="Screeners")
-    entitlements = lease.get("entitlements")
-    if not isinstance(entitlements, dict) or entitlements.get(
-        "local_trading.screeners.enabled"
-    ) is not True:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={"code": "screeners_entitlement_required"},
-        )

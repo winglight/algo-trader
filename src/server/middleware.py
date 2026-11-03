@@ -6,7 +6,7 @@ import asyncio
 import logging
 from datetime import datetime, timezone
 import os
-from typing import Mapping, Sequence
+from typing import Sequence
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse, Response
@@ -15,7 +15,6 @@ from ati_shared_sdk.common.request_id_middleware import RequestIdMiddleware
 
 from .browser_sessions import AUTH_CACHE_HEADERS, SessionUnavailable, browser_eula_accepted, verify_trading_access
 
-from .license import load_request_license_snapshot, subscription_upgrade_detail
 from .security import (
     AuthenticatedUser,
     InvalidTokenError,
@@ -28,8 +27,6 @@ __all__ = [
     "AuthMiddleware",
     "CredentialedWildcardCORSMiddleware",
     "DemoModeMiddleware",
-    "LocalFeatureEntitlementMiddleware",
-    "MembershipAccessMiddleware",
 ]
 
 LOGGER = logging.getLogger(__name__)
@@ -143,140 +140,6 @@ class DemoModeMiddleware(BaseHTTPMiddleware):
             content={
                 "detail": DEMO_MODE_BLOCKED_DETAIL,
                 "code": "demo_mode_read_only",
-            },
-        )
-
-
-class MembershipAccessMiddleware(BaseHTTPMiddleware):
-    """Apply one local membership gate to every business API request."""
-
-    _recovery_prefixes = (
-        "/auth",
-        "/license",
-        "/app/subscription",
-        "/admin/license",
-        "/admin/plans",
-        "/admin/stripe",
-        "/admin/waiting-list",
-        "/docs",
-        "/redoc",
-    )
-    _recovery_paths = frozenset({
-        "/",
-        "/healthz",
-        "/login",
-        "/logout",
-        "/openapi.json",
-        "/.well-known/oauth-protected-resource",
-        "/.well-known/oauth-protected-resource/options-api/v1/mcp",
-        "/.well-known/oauth-authorization-server",
-    })
-
-    @classmethod
-    def _is_recovery_request(cls, path: str, method: str) -> bool:
-        if method.upper() in {"HEAD", "OPTIONS"}:
-            return True
-        if path in cls._recovery_paths:
-            return True
-        return _starts_with_any(path, cls._recovery_prefixes)
-
-    async def dispatch(self, request, call_next):  # type: ignore[override]
-        path = _normalize_request_path(request.url.path)
-        if self._is_recovery_request(path, request.method):
-            return await call_next(request)
-
-        manager = getattr(request.app.state, "license_manager", None)
-        if manager is None or not callable(getattr(manager, "snapshot", None)):
-            return await call_next(request)
-        snapshot = await load_request_license_snapshot(request, manager)
-        if not bool(snapshot.get("activation_required")):
-            return await call_next(request)
-
-        onboarding_reason = str(snapshot.get("onboarding_reason") or "")
-        cloud_authorization = snapshot.get("cloud_authorization")
-        cloud_authorization_payload = (
-            cloud_authorization if isinstance(cloud_authorization, Mapping) else {}
-        )
-        has_cloud_binding = bool(
-            snapshot.get("environment_id")
-            or isinstance(snapshot.get("runtime_lease"), Mapping)
-            or cloud_authorization_payload.get("enabled")
-            or cloud_authorization_payload.get("environment_id")
-        )
-        error_code = (
-            "cloud_membership_expired"
-            if has_cloud_binding
-            else "cloud_binding_required"
-        )
-        message = (
-            "This local environment must be bound to a Cloud account before membership validity can be checked."
-            if error_code == "cloud_binding_required"
-            else "The Cloud membership bound to this local environment has expired or is invalid."
-        )
-        detail = {
-            "code": error_code,
-            "message": message,
-            "onboardingReason": onboarding_reason or None,
-        }
-        return JSONResponse(
-            status_code=403,
-            content={"detail": detail, "code": error_code},
-        )
-
-
-class LocalFeatureEntitlementMiddleware(BaseHTTPMiddleware):
-    """Enforce local feature-page entitlements on their backing APIs."""
-
-    _feature_by_prefix = (
-        ("/risk/exit", "local_trading.exit_rules.enabled", "Exit Engine"),
-        ("/system/logs", "local_trading.logs.enabled", "Logs"),
-        ("/spec/runtime/reports", "local_trading.reports.enabled", "Strategy reports"),
-        ("/spec/runtime/evaluation/reports", "local_trading.reports.enabled", "Strategy reports"),
-        ("/spec/runtime/evaluation/settings", "local_trading.reports.enabled", "Strategy reports"),
-        ("/spec/runtime/report-catalog", "local_trading.reports.enabled", "Strategy reports"),
-        ("/specs/runtime/reports", "local_trading.reports.enabled", "Strategy reports"),
-        ("/specs/runtime/evaluation/reports", "local_trading.reports.enabled", "Strategy reports"),
-        ("/specs/runtime/evaluation/settings", "local_trading.reports.enabled", "Strategy reports"),
-        ("/specs/runtime/report-catalog", "local_trading.reports.enabled", "Strategy reports"),
-        ("/spec", "local_trading.spec_runtime.enabled", "SPEC Runtime"),
-        ("/specs", "local_trading.spec_runtime.enabled", "SPEC Runtime"),
-    )
-
-    async def dispatch(self, request, call_next):  # type: ignore[override]
-        if request.method.upper() in {"HEAD", "OPTIONS"}:
-            return await call_next(request)
-        path = _normalize_request_path(request.url.path)
-        required = next(
-            (
-                (entitlement, label)
-                for prefix, entitlement, label in self._feature_by_prefix
-                if path == prefix or path.startswith(f"{prefix}/")
-            ),
-            None,
-        )
-        if required is None:
-            return await call_next(request)
-        manager = getattr(request.app.state, "license_manager", None)
-        if manager is None or not callable(getattr(manager, "snapshot", None)):
-            return await call_next(request)
-        snapshot = await load_request_license_snapshot(request, manager)
-        lease = snapshot.get("runtime_lease")
-        if isinstance(lease, dict) and (
-            lease.get("is_admin") is True
-            or (lease.get("user_id") == "user_admin" and lease.get("tenant_id") == "tenant_admin")
-        ):
-            return await call_next(request)
-        entitlements = lease.get("entitlements") if isinstance(lease, dict) else None
-        entitlement, label = required
-        if isinstance(entitlements, dict) and entitlements.get(entitlement) is True:
-            return await call_next(request)
-        return JSONResponse(
-            status_code=403,
-            content={
-                "detail": subscription_upgrade_detail(
-                    feature=label,
-                    entitlement=entitlement,
-                )
             },
         )
 

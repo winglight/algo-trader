@@ -17,7 +17,6 @@ from src.server.routes import orders as orders_routes
 from src.server.routes import risk as risk_routes
 from src.server.routes import strategy_spec as strategy_spec_routes
 from src.server.license import is_service_licensed
-from src.server.middleware import LocalFeatureEntitlementMiddleware, MembershipAccessMiddleware
 from src.server.security import AuthenticatedUser
 
 
@@ -132,159 +131,21 @@ def _manager_without_cloud_binding(tmp_path) -> LocalLicenseManager:
     return manager
 
 
-def test_membership_middleware_returns_one_expired_code_for_business_routes(tmp_path) -> None:
-    app = FastAPI()
-    app.state.license_manager = _manager_with_expired_membership(tmp_path)
-    app.add_middleware(MembershipAccessMiddleware)
-
-    @app.get("/orders")
-    async def protected_route() -> dict[str, bool]:
-        return {"ok": True}
-
-    with TestClient(app) as client:
-        response = client.get("/orders")
-
-    assert response.status_code == 403
-    assert response.json()["code"] == "cloud_membership_expired"
-    assert response.json()["detail"]["code"] == "cloud_membership_expired"
-    assert response.json()["detail"]["onboardingReason"] == "membership_expired"
-
-
-def test_membership_middleware_returns_binding_code_before_membership_purchase(tmp_path) -> None:
-    app = FastAPI()
-    app.state.license_manager = _manager_without_cloud_binding(tmp_path)
-    app.add_middleware(MembershipAccessMiddleware)
-
-    @app.get("/orders")
-    async def protected_route() -> dict[str, bool]:
-        return {"ok": True}
-
-    with TestClient(app) as client:
-        response = client.get("/orders")
-
-    assert response.status_code == 403
-    assert response.json()["code"] == "cloud_binding_required"
-    assert response.json()["detail"]["code"] == "cloud_binding_required"
-    assert response.json()["detail"]["onboardingReason"] == "cloud_membership_unbound"
-
-
-def test_membership_middleware_keeps_onboarding_and_binding_routes_available(tmp_path) -> None:
-    app = FastAPI()
-    app.state.license_manager = _manager_with_expired_membership(tmp_path)
-    app.add_middleware(MembershipAccessMiddleware)
-
-    @app.post("/api/license/cloud/bind-request")
-    async def recovery_route() -> dict[str, bool]:
-        return {"ok": True}
-
-    with TestClient(app) as client:
-        response = client.post("/api/license/cloud/bind-request")
-
-    assert response.status_code == 200
-    assert response.json() == {"ok": True}
-
-
-@pytest.mark.parametrize(
-    ("path", "entitlement"),
-    [
-        ("/api/risk/exit/evaluate", "local_trading.exit_rules.enabled"),
-        ("/api/system/logs", "local_trading.logs.enabled"),
-        ("/api/specs/packages", "local_trading.spec_runtime.enabled"),
-        ("/api/spec/runtime/evaluation/reports/generate", "local_trading.reports.enabled"),
-        ("/api/spec/runtime/evaluation/settings", "local_trading.reports.enabled"),
-        ("/api/spec/runtime/report-catalog", "local_trading.reports.enabled"),
-    ],
-)
-def test_local_feature_middleware_enforces_backing_api_entitlements(
-    path: str,
-    entitlement: str,
-) -> None:
-    app = FastAPI()
-    runtime_lease = {
-        "tenant_id": "tenant_member",
-        "user_id": "user_member",
-        "entitlements": {},
-    }
-    app.state.license_manager = SimpleNamespace(snapshot=lambda: {"runtime_lease": runtime_lease})
-    app.add_middleware(LocalFeatureEntitlementMiddleware)
-
-    @app.get("/{route:path}")
-    async def protected_route(route: str) -> dict[str, str]:
-        return {"route": route}
-
-    with TestClient(app) as client:
-        denied = client.get(path)
-        runtime_lease["entitlements"][entitlement] = True
-        allowed = client.get(path)
-
-    assert denied.status_code == 403
-    assert denied.json()["detail"]["code"] == "cloud_subscription_upgrade_required"
-    assert denied.json()["detail"]["entitlement"] == entitlement
-    assert allowed.status_code == 200
-
-
-def test_local_feature_middleware_keeps_cloud_admin_access() -> None:
-    app = FastAPI()
-    app.state.license_manager = SimpleNamespace(
-        snapshot=lambda: {
-            "runtime_lease": {
-                "is_admin": True,
-                "entitlements": {},
-            }
-        }
-    )
-    app.add_middleware(LocalFeatureEntitlementMiddleware)
-
-    @app.get("/system/logs")
-    async def logs_route() -> dict[str, bool]:
-        return {"ok": True}
-
-    with TestClient(app) as client:
-        response = client.get("/system/logs")
-
-    assert response.status_code == 200
-
-
-def test_license_gate_refreshes_cloud_runtime_lease_before_denying(tmp_path, monkeypatch) -> None:
-    manager = _manager_without_services(tmp_path)
-    state = manager.load_state()
-    state["cloud_authorization"] = {
-        "enabled": True,
-        "gateway_url": "https://ati-gateway.broyustudio.com",
-        "environment_id": "env_cloud",
-        "runtime_lease_id": "lease_cloud",
-        "runtime_access_token": "runtime-token",
-    }
-    manager.save_state(state)
+@pytest.mark.parametrize("factory", [_manager_without_cloud_binding, _manager_with_expired_membership, _manager_without_services])
+def test_local_services_do_not_read_or_renew_cloud_membership(tmp_path, monkeypatch, factory):
+    manager = factory(tmp_path)
     request = _request_with_license_manager(manager)
-
-    def _heartbeat_runtime_lease(self: LocalLicenseManager) -> dict[str, object]:
-        refreshed = self.load_state()
-        refreshed["allowed_services"] = ["strategy_spec"]
-        return self.save_state(refreshed)
-
-    monkeypatch.setattr(LocalLicenseManager, "heartbeat_runtime_lease", _heartbeat_runtime_lease)
-
-    assert is_service_licensed(request, "strategy_spec") is True
+    monkeypatch.setattr(LocalLicenseManager, "heartbeat_runtime_lease", lambda *_: pytest.fail("local route called Cloud"))
+    monkeypatch.setattr(LocalLicenseManager, "load_state", lambda *_: pytest.fail("local availability read license state"))
+    from src.server.license import require_runtime_entitlement, require_service_license
+    for service in ("account", "orders", "risk", "market_data", "strategy_spec", "audit"):
+        require_service_license(request, service)
+    for entitlement in ("local_trading.reports.enabled", "local_trading.enabled", "local_trading.logs.enabled"):
+        require_runtime_entitlement(request, entitlement)
 
 
-def _test_user() -> AuthenticatedUser:
-    now = datetime.now(timezone.utc)
-    return AuthenticatedUser(
-        username="tester",
-        roles=(),
-        issued_at=now,
-        expires_at=now + timedelta(minutes=5),
-    )
-
-
-@pytest.mark.asyncio
-async def test_account_routes_require_local_license(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
-    request = _request_with_license_manager(_manager_without_services(tmp_path))
-
-    with pytest.raises(HTTPException) as exc_info:
-        await account_routes._get_account_client(request)
-
-    assert exc_info.value.status_code == 403
-    assert exc_info.value.detail["code"] == "cloud_subscription_upgrade_required"
-    assert exc_info.value.detail["requiredPlan"] == "research"
+def test_unknown_cloud_capability_is_never_granted_as_local():
+    from src.server.license import require_runtime_entitlement
+    with pytest.raises(HTTPException) as exc:
+        require_runtime_entitlement(SimpleNamespace(), "studio.strategy_research_mcp.enabled")
+    assert exc.value.status_code == 404

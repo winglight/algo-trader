@@ -156,10 +156,10 @@ def test_expired_license_keeps_login_shell_and_projects_membership_reason(
 
     snapshot = manager.snapshot()
 
-    assert snapshot["onboarding_reason"] == "membership_expired"
+    assert snapshot["onboarding_reason"] is None
     assert manager.is_service_allowed("api") is True
     assert manager.is_service_allowed("frontend") is True
-    assert manager.is_service_allowed("orders") is False
+    assert manager.is_service_allowed("orders") is True
 
 
 def test_expired_unbound_trial_projects_trial_ended_reason(
@@ -192,7 +192,7 @@ def test_expired_unbound_trial_projects_trial_ended_reason(
         }
     )
 
-    assert manager.snapshot()["onboarding_reason"] == "trial_ended"
+    assert manager.snapshot()["onboarding_reason"] is None
 
 
 def test_unbound_membership_projects_cloud_membership_unbound_reason(
@@ -225,7 +225,7 @@ def test_unbound_membership_projects_cloud_membership_unbound_reason(
         }
     )
 
-    assert manager.snapshot()["onboarding_reason"] == "cloud_membership_unbound"
+    assert manager.snapshot()["onboarding_reason"] is None
 
 
 def test_local_license_syncs_environment_and_runtime_lease_from_cloud(
@@ -301,7 +301,7 @@ def test_local_license_syncs_environment_and_runtime_lease_from_cloud(
     assert state["environment_id"] == "env_cloud"
     assert state["runtime_lease"]["cloud_lease_id"] == "lease_cloud"
     assert "api" in state["allowed_services"]
-    assert "agents" in state["allowed_services"]
+    assert "strategy_studio" not in state["allowed_services"]  # No local grant of Cloud Studio.
     assert "screeners" in state["allowed_services"]
     assert state["cloud_authorization"]["gateway_url"] == license_state.default_cloud_gateway_url()
     assert state["cloud_authorization"]["session_token"] is None
@@ -570,7 +570,7 @@ def test_cloud_monitor_recovers_locally_expired_lease(monkeypatch) -> None:
         },
         "cloud_authorization": {"enabled": True, "session_token": "test-session"},
     })
-    assert manager.snapshot()["activation_required"] is True
+    assert manager.snapshot()["activation_required"] is False
     calls = []
 
     def cloud_request(self, method, path, **kwargs):
@@ -601,7 +601,7 @@ def test_cloud_monitor_does_not_renew_unbound_environment(monkeypatch) -> None:
     state["cloud_unbound_at"] = datetime.now(timezone.utc).isoformat()
     manager.save_state(state)
     monkeypatch.setattr(LocalLicenseManager, "renew_runtime_lease", lambda self: pytest.fail("unbound lease must not renew"))
-    assert refresh_cloud_license(manager)["activation_required"] is True
+    assert refresh_cloud_license(manager)["activation_required"] is False
 
 
 def test_local_install_anchor_comes_from_cloud_and_is_not_persisted_to_file(
@@ -648,7 +648,7 @@ def test_local_install_anchor_comes_from_cloud_and_is_not_persisted_to_file(
     assert anchor["binding_grace_expires_at"] == "2026-06-02T00:00:00+00:00"
     assert snapshot["installed_at"] == "2026-06-01T00:00:00+00:00"
     assert snapshot["binding_grace_expires_at"] == "2026-06-02T00:00:00+00:00"
-    assert snapshot["activation_required"] is True
+    assert snapshot["activation_required"] is False
     assert persisted.get("installed_at") is None
     assert persisted.get("binding_grace_expires_at") is None
     assert persisted["subscription"]["trial_ends_at"] is None
@@ -821,13 +821,8 @@ def test_license_cloud_sync_route_binds_environment_and_fetches_lease(
     assert "market_data" in payload["allowed_services"]
     assert payload["cloud_authorization"]["session_token"] is None
     assert payload["cloud_authorization"]["session_token_present"] is True
-    assert payload["runtime_recovery"]["service"] == "local-runtime"
-    assert payload["runtime_recovery"]["status"] == "scheduled"
-    assert payload["runtime_recovery"]["succeeded"] is None
-    assert payload["runtime_recovery"]["operation_id"] == "recovery_route_test"
-    assert len(scheduled_recoveries) == 1
-    assert scheduled_recoveries[0]["operation_id"] == "recovery_route_test"
-    assert scheduled_recoveries[0]["snapshot"]["environment_id"] == "env_route"
+    assert "runtime_recovery" not in payload
+    assert scheduled_recoveries == [], "Pairing must not restart local processes"
     assert isinstance(config_repository.saved, dict)
     assert config_repository.saved["credits"] == 10
 
@@ -1351,11 +1346,11 @@ def test_cloud_heartbeat_detects_explicit_unbind_and_requires_onboarding_immedia
     snapshot = manager.heartbeat_runtime_lease()
 
     assert snapshot["license_state"] == "unbound"
-    assert snapshot["activation_required"] is True
-    assert snapshot["onboarding_reason"] == "cloud_membership_unbound"
+    assert snapshot["activation_required"] is False
+    assert snapshot["onboarding_reason"] is None
     assert snapshot["environment_id"] is None
     assert snapshot["runtime_lease"] is None
-    assert snapshot["allowed_services"] == []
+    assert snapshot["allowed_services"] == license_state.BASE_ALLOWED_SERVICES
     assert snapshot["cloud_authorization"]["enabled"] is False
     assert snapshot["cloud_authorization"]["last_error"] == "cloud_environment_unbound"
 
@@ -1420,8 +1415,8 @@ def test_cloud_revalidation_detects_revoked_environment_without_offline_grace(
     snapshot = manager.revalidate_cloud_binding()
 
     assert snapshot["license_state"] == "unbound"
-    assert snapshot["activation_required"] is True
-    assert snapshot["onboarding_reason"] == "cloud_membership_unbound"
+    assert snapshot["activation_required"] is False
+    assert snapshot["onboarding_reason"] is None
     assert snapshot["cloud_unbound_at"]
     assert snapshot["environment_id"] is None
     assert snapshot["runtime_lease"] is None
@@ -1464,7 +1459,7 @@ def test_service_registration_remains_available_for_discovery_when_binding_is_re
     revoked = manager.load_state()
     revoked["license_state"] = "revoked"
     manager.save_state(revoked)
-    assert manager.is_service_allowed("orders", purpose="registration") is False
+    assert manager.is_service_allowed("orders", purpose="registration") is True
 
 
 def test_strategy_spec_license_expands_required_local_dependencies(
@@ -1604,8 +1599,8 @@ def test_legacy_license_state_without_install_timestamps_expires_from_persisted_
     assert state["installed_at"] == legacy_updated_at
     assert state["binding_grace_expires_at"] == "2026-05-09T03:25:59.458941+00:00"
     assert state["updated_at"] == legacy_updated_at
-    assert state["activation_required"] is True
-    assert manager.is_service_allowed("orders") is False
+    assert state["activation_required"] is False
+    assert manager.is_service_allowed("orders") is True
     assert manager.is_service_allowed("api") is True
 
 def test_default_license_manager_never_creates_or_reads_license_files(
@@ -1715,7 +1710,7 @@ def test_runtime_lease_cache_refreshes_redis_ttl_after_cloud_update(tmp_path: Pa
     assert 0 < ttl <= 3600
     payload = json.loads(raw_payload)
     assert payload["environment_id"] == "env_redis"
-    assert payload["allowed_services"] == ["risk", "market_data", "broker_runner"]
+    assert payload["allowed_services"] == license_state.BASE_ALLOWED_SERVICES
     assert payload["entitlements"] == {"local_trading.audit.enabled": True}
     assert "runtime_access_token" not in raw_payload
 

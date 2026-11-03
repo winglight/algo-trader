@@ -6,7 +6,6 @@ from ati_shared_sdk.common.license_state import (
     ATI_LOCAL_RUNTIME_USER_AGENT,
     default_cloud_gateway_url,
     default_cloud_session_cookie_name,
-    default_cloud_session_token,
 )
 from src.server.license import get_license_manager
 
@@ -24,7 +23,7 @@ def cloud_session_token_from_request(request: Request) -> str:
     manager = get_license_manager(request)
     context = manager.cloud_authorization_context()
     session_token = str(context.get("session_token") or "").strip()
-    return session_token or default_cloud_session_token()
+    return session_token
 
 
 def cloud_session_headers_from_request(request: Request) -> dict[str, str]:
@@ -53,7 +52,7 @@ def cloud_context_headers_from_request(request: Request) -> dict[str, str]:
         headers["x-ati-cloud-authorization"] = authorization
         return headers
 
-    token = str(context.get("session_token") or default_cloud_session_token()).strip()
+    token = str(context.get("session_token") or "").strip()
     if token:
         headers["x-ati-cloud-session-token"] = token
         headers["x-ati-cloud-session-cookie-name"] = default_cloud_session_cookie_name()

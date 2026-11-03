@@ -10,7 +10,7 @@ from fastapi.responses import StreamingResponse
 
 from ati_shared_sdk.common.http_security import create_access_token, get_current_user
 from ati_shared_sdk.shared.service_config import ServiceConfigResolver
-from src.server.license import get_license_manager, load_request_license_snapshot, require_runtime_entitlement
+from src.server.license import get_license_manager, require_runtime_entitlement
 from .cloud_gateway import cloud_context_headers_from_request, cloud_gateway_url_from_request
 
 LOGGER = logging.getLogger(__name__)
@@ -32,7 +32,6 @@ router = APIRouter(tags=["options"])
 @router.api_route("/options-api/v1/{path:path}", methods=["GET", "POST", "DELETE"])
 async def proxy_options(path: str, request: Request, user=Depends(get_current_user)):
     started = time.perf_counter()
-    await load_request_license_snapshot(request)
     read_only = request.method == 'GET'
     if path == 'mcp':
         from ati_shared_sdk.common.options.local_mcp import mcp_write_required

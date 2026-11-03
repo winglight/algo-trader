@@ -89,3 +89,15 @@ async def test_remote_agents_llm_reports_missing_authorization(monkeypatch) -> N
 
     assert result.ok is False
     assert result.error == "Cloud authorization is not configured"
+
+
+@pytest.mark.asyncio
+async def test_process_environment_cannot_implicitly_authorize_paid_cloud_ai(monkeypatch):
+    monkeypatch.setenv('ATI_CLOUD_SESSION_TOKEN', 'synthetic-obsolete-environment-token')
+    _FakeAsyncClient.calls = []
+    monkeypatch.setattr('src.strategy_spec_service.remote_agents_llm.httpx.AsyncClient', _FakeAsyncClient)
+    service = RemoteAgentsLlmService()
+    assert service.can_run_without_request_context() is False
+    result = await service.run(module='strategy_spec_runtime_daily_report', variables={})
+    assert not result.ok and result.error == 'Cloud authorization is not configured'
+    assert not _FakeAsyncClient.calls

@@ -561,6 +561,7 @@ class StrategySpecRepository(BaseRepository):
         remote_version_label: str | None = None,
         import_diagnostics: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        source_type = "local_user" if source == "local_user" else "import"
         package_key = bundle.release_metadata.package_key
         version_label = bundle.release_metadata.version_label
         package = await self.fetch_one(
@@ -578,7 +579,7 @@ class StrategySpecRepository(BaseRepository):
                 INSERT INTO strategy_packages (
                     package_key, name, description, schema_version, package_type,
                     lifecycle_status, source_type, metadata_json
-                ) VALUES (?, ?, ?, ?, ?, 'published', 'import', ?)
+                ) VALUES (?, ?, ?, ?, ?, 'published', ?, ?)
                 """,
                 (
                     package_key,
@@ -586,6 +587,7 @@ class StrategySpecRepository(BaseRepository):
                     description,
                     bundle.release_metadata.schema_version,
                     bundle.manifest.package_type,
+                    source_type,
                     metadata_json,
                 ),
             )
@@ -595,10 +597,10 @@ class StrategySpecRepository(BaseRepository):
             await self.execute(
                 """
                 UPDATE strategy_packages
-                SET name = ?, description = ?, metadata_json = ?, updated_at = CURRENT_TIMESTAMP
+                SET name = ?, description = ?, metadata_json = ?, source_type = ?, updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
                 """,
-                (name, description, metadata_json, package_id),
+                (name, description, metadata_json, source_type, package_id),
             )
 
         existing = await self.fetch_one(

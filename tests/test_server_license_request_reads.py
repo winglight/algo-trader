@@ -8,10 +8,9 @@ import httpx
 from fastapi import FastAPI, Request
 
 from src.server.license import get_license_snapshot, load_request_license_snapshot, require_runtime_entitlement
-from src.server.middleware import MembershipAccessMiddleware, LocalFeatureEntitlementMiddleware
 
 
-def test_one_current_snapshot_per_request_and_revocation_on_next_request():
+def test_cloud_snapshot_is_request_scoped_without_becoming_local_permission():
     async def scenario():
         state={'activation_required':False,'runtime_lease':{'entitlements':{'local_trading.monitoring.enabled':True,'local_trading.spec_runtime.enabled':True}}}
         calls=[]
@@ -19,10 +18,9 @@ def test_one_current_snapshot_per_request_and_revocation_on_next_request():
             calls.append(get_ident())
             return deepcopy(state)
         app=FastAPI();app.state.license_manager=SimpleNamespace(snapshot=snapshot)
-        app.add_middleware(MembershipAccessMiddleware);app.add_middleware(LocalFeatureEntitlementMiddleware)
         @app.get('/spec/read')
         async def read(request:Request):
-            await load_request_license_snapshot(request)
+            await load_request_license_snapshot(request, request.app.state.license_manager)
             require_runtime_entitlement(request,'local_trading.monitoring.enabled')
             value=get_license_snapshot(request);value['runtime_lease']['entitlements'].clear()
             assert get_license_snapshot(request)['runtime_lease']['entitlements']
@@ -32,7 +30,7 @@ def test_one_current_snapshot_per_request_and_revocation_on_next_request():
             assert (await client.get('/spec/read')).status_code==200
             assert len(calls)==1 and calls[0]!=main_thread
             state['runtime_lease']['entitlements']['local_trading.spec_runtime.enabled']=False
-            assert (await client.get('/spec/read')).status_code==403
+            assert (await client.get('/spec/read')).status_code==200
             assert len(calls)==2,'No authorization snapshot survives into another request'
     asyncio.run(scenario())
 
@@ -45,9 +43,10 @@ def test_blocked_snapshot_does_not_block_the_event_loop():
             assert release.wait(3)
             return {'activation_required':False}
         app=FastAPI();app.state.license_manager=SimpleNamespace(snapshot=snapshot)
-        app.add_middleware(MembershipAccessMiddleware)
         @app.get('/protected')
-        async def protected():return {'ok':True}
+        async def protected(request:Request):
+            await load_request_license_snapshot(request, request.app.state.license_manager)
+            return {'ok':True}
         @app.get('/healthz')
         async def health():return {'ok':True}
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app),base_url='http://local') as client:
@@ -62,13 +61,9 @@ def test_blocked_snapshot_does_not_block_the_event_loop():
     asyncio.run(scenario())
 
 
-def test_snapshot_failure_cannot_bypass_membership_gate():
-    async def scenario():
-        def unavailable():raise RuntimeError('license unavailable')
-        app=FastAPI();app.state.license_manager=SimpleNamespace(snapshot=unavailable)
-        app.add_middleware(MembershipAccessMiddleware)
-        @app.get('/protected')
-        async def protected():return {'ok':True}
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app,raise_app_exceptions=False),base_url='http://local') as client:
-            assert (await client.get('/protected')).status_code==500
-    asyncio.run(scenario())
+def test_local_availability_does_not_query_an_unavailable_cloud_snapshot():
+    from src.server.license import require_service_license
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        license_manager=SimpleNamespace(snapshot=lambda: (_ for _ in ()).throw(RuntimeError('offline'))))))
+    require_service_license(request, 'orders')
+    require_runtime_entitlement(request, 'local_trading.enabled')

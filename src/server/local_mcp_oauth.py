@@ -27,7 +27,7 @@ from .browser_sessions import (
     browser_eula_accepted,
     get_session_store,
 )
-from .license import get_license_manager, load_request_license_snapshot, require_runtime_entitlement
+from .license import get_license_manager
 from .local_mcp_store import LocalMCPStore, RefreshScopeInvalid, hashed
 
 MCP_PATH = "/options-api/v1/mcp"
@@ -169,41 +169,19 @@ async def binding(request):
         request.state.local_mcp_capture = capture
         request.state.request_license_snapshot = capture["snapshot"]
     snapshot = capture["snapshot"]
+    # OAuth consent is bound to this installation and the local login. Studio
+    # pairing is a separate credential, captured above only for Cloud tools.
+    install_id = str(snapshot.get("install_id") or "")
+    if not install_id:
+        raise SessionUnavailable("Local installation identity unavailable")
     lease = snapshot.get("runtime_lease") or {}
-    value = {
-        key: str(value or "")
-        for key, value in {
-            "install_id": snapshot.get("install_id"),
-            "environment_id": snapshot.get("environment_id"),
-            "user_id": lease.get("user_id"),
-            "tenant_id": lease.get("tenant_id"),
-        }.items()
-    }
-    if (
-        not all(value.values())
-        or snapshot.get("activation_required")
-        or snapshot.get("license_state") in {"revoked", "expired_hard"}
-    ):
-        raise HTTPException(
-            403, detail={"code": "local_mcp_binding_required"}, headers=SECURITY_HEADERS
-        )
-    value["is_admin"] = lease.get("is_admin") is True
-    value["entitlements"] = {
-        key: (lease.get("entitlements") or {}).get(key) is True
-        for key in ("local_trading.monitoring.enabled", "local_trading.enabled")
-    }
-    return value
+    return {"install_id": install_id,
+        "environment_id": snapshot.get("environment_id"),
+        "user_id": lease.get("user_id"), "tenant_id": lease.get("tenant_id")}
+
 
 
 async def native_admission(request, scopes, username):
-    await load_request_license_snapshot(request)
-    require_runtime_entitlement(
-        request,
-        "local_trading.enabled"
-        if set(scopes) - set(DEFAULT_SCOPES)
-        else "local_trading.monitoring.enabled",
-        label="Local Options MCP",
-    )
     if not await asyncio.to_thread(browser_eula_accepted, request.app, username):
         raise HTTPException(
             403, detail={"code": "eula_acceptance_required"}, headers=SECURITY_HEADERS
@@ -213,10 +191,6 @@ async def native_admission(request, scopes, username):
 async def allowed_capabilities(request, username):
     """Native policy snapshot before an atomic credential write, never after it."""
     await native_admission(request, DEFAULT_SCOPES, username)
-    try:
-        require_runtime_entitlement(request, "local_trading.enabled", label="Local Options MCP")
-    except HTTPException:
-        return frozenset(DEFAULT_SCOPES)
     return frozenset(SCOPES)
 
 
