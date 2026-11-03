@@ -471,3 +471,23 @@ async def test_transaction_rollback_emits_no_completion_notification():
     assert db.one('report_combination_jobs')['state'] == 'RUNNING'
     assert db.one('report_combination_days')['active_revision'] == 0
 
+
+
+
+@pytest.mark.asyncio
+async def test_transient_input_failure_retries_durable_job_at_backoff_without_source_event():
+    db = Database()
+    await enqueue(db)
+    first = await db.repo.claim()
+    await db.repo.fail(first, reason='REPORT_HISTORY_UNAVAILABLE', retry_on_timer=True)
+    assert db.one('report_combination_jobs')['state'] == 'QUEUED'
+    assert await db.repo.claim() is None
+    assert await db.repo.next_lease_deadline() == db.now + timedelta(seconds=300)
+    db.now += timedelta(seconds=301)
+    a, b = await asyncio.gather(db.repo.claim(), db.repo.claim())
+    second = a or b
+    assert (a is None) != (b is None)
+    assert second['job_id'] == first['job_id'] and second['attempt'] == 2
+    await db.repo.fail(second, reason='REPORT_HISTORY_UNAVAILABLE', retry_on_timer=True)
+    assert await db.repo.next_lease_deadline() == db.now + timedelta(seconds=600)
+    assert db.conn.execute('SELECT COUNT(*) FROM report_combination_jobs').fetchone()[0] == 1

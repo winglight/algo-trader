@@ -20,6 +20,8 @@ from src.strategy_spec_service.combination_calendar import CashSession
 from src.strategy_spec_service.combination_jobs import input_digest
 from src.strategy_spec_service.combination_refresh import CombinationRefreshService, ReportInputsUnavailable, ReportReplayCapability
 
+from tests.strategy_spec_service.test_combination_input_queue import InputQueueDatabase
+
 UTC = timezone.utc
 DAY = date(2026, 10, 16)
 OPEN = datetime(2026, 10, 16, 13, 30, tzinfo=UTC)
@@ -101,7 +103,8 @@ async def service(*, selected=False, encrypted=False, engine=True):
     client = SimpleNamespace(request=AsyncMock(return_value=httpx.Response(200, json=archive)))
     calendar = SimpleNamespace(session=AsyncMock(return_value=SESSION))
     result = CombinationRefreshService(repo, screeners_client=client, engine=Engine() if engine else None,
-                                       calendar=calendar, clock=lambda: CLOSE+timedelta(minutes=5))
+                                       calendar=calendar, clock=lambda: CLOSE+timedelta(minutes=5),
+                                       input_queue=InputQueueDatabase().queue())
     result._archived_dates = AsyncMock(return_value=[DAY])
     result.jobs = SimpleNamespace(enqueue=AsyncMock(), complete=AsyncMock(), fail=AsyncMock(), heartbeat=AsyncMock(), current_inputs=AsyncMock(return_value={}), request_result=AsyncMock(return_value=None))
     return result, row, archive
@@ -309,3 +312,4 @@ async def test_candidate_instrument_evidence_uses_latest_causal_record_not_list_
     result = await svc.prepare_day(row,SESSION)
     assert len(result.instances)==1
     assert prepare.await_args.kwargs['instrument_spec'] == good
+
