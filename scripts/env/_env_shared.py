@@ -712,8 +712,10 @@ def apply_root_env_overrides(target: dict[str, str]) -> None:
             candidate = resolve_ib_gateway_host(candidate)
         if candidate is not None and candidate != "":
             quote = _infer_quote_style(target.get(key))
+            # Root file values are already serialized. Carry their value, not
+            # their outer quotes, into the target's existing quote style.
             target[key] = (
-                format_env_value(candidate, quote=quote)
+                format_env_value(_strip_surrounding_quotes(candidate), quote=quote)
                 if quote
                 else candidate
             )
