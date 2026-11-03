@@ -78,7 +78,7 @@ class MarketDeadlines:
                 paused, pause_seconds = service._live_market_data_paused(
                     symbol=handle.config.symbol, exchange=handle.config.exchange,
                     sec_type=handle.config.sec_type,
-                    extended_hours=(stream == 'bars' and not handle.config.resolved_bar_use_rth(service.settings)),
+                    extended_hours=(stream in {'bars', 'latest_price'} and not handle.config.resolved_bar_use_rth(service.settings)),
                 )
                 bootstrap = service._bootstrap_tasks.get(identity)
                 if stream == 'bars' and bootstrap is not None and not bootstrap.done():

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Literal
 
 import logging
 
@@ -461,6 +461,7 @@ def _build_order_from_position(
 )
 async def list_orders(
     request: Request,
+    scope: Literal["all", "active", "pnl"] = Query("all", description="Order panel scope before pagination"),
     user: AuthenticatedUser = Depends(get_current_user),
     symbol: str | None = Query(None, description="Filter by symbol"),
     decision_trace_id: str
@@ -498,6 +499,8 @@ async def list_orders(
         "page_size": page_size,
         "include_deleted": include_deleted,
     }
+    if scope != "all":
+        params["scope"] = scope
     if symbol:
         params["symbol"] = symbol
     if decision_trace_id:

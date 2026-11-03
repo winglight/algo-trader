@@ -2217,6 +2217,8 @@ class _SubscriptionHandle:
                         symbol=self.config.symbol,
                         exchange=self.config.exchange,
                         sec_type=self.config.sec_type,
+                        extended_hours=(self.config.enable_latest_price
+                                        and not self.config.resolved_bar_use_rth(self.service.settings)),
                     )
                     if paused:
                         await self.service._publish_closed_market_price_snapshot(self)
@@ -4529,7 +4531,7 @@ class MarketDataService:
                     symbol=getattr(handle.config, "symbol", None),
                     exchange=getattr(handle.config, "exchange", None),
                     sec_type=getattr(handle.config, "sec_type", None),
-                    extended_hours=(stream == "bars" and not handle.config.resolved_bar_use_rth(self.settings)),
+                    extended_hours=(stream in {"bars", "latest_price"} and not handle.config.resolved_bar_use_rth(self.settings)),
                 )
                 if paused:
                     continue
@@ -6835,6 +6837,8 @@ class MarketDataService:
             symbol=snapshot_config.symbol,
             exchange=snapshot_config.exchange,
             sec_type=snapshot_config.sec_type,
+            extended_hours=(snapshot_config.enable_latest_price
+                            and not snapshot_config.resolved_bar_use_rth(self.settings)),
         )
         if paused:
             placeholder = await self._closed_market_price_snapshot(snapshot_config)
@@ -8551,7 +8555,7 @@ class MarketDataService:
                     symbol=getattr(handle.config, "symbol", None),
                     exchange=getattr(handle.config, "exchange", None),
                     sec_type=getattr(handle.config, "sec_type", None),
-                    extended_hours=(stream == "bars" and not handle.config.resolved_bar_use_rth(self.settings)),
+                    extended_hours=(stream in {"bars", "latest_price"} and not handle.config.resolved_bar_use_rth(self.settings)),
                 )
                 if paused:
                     continue
@@ -9797,7 +9801,7 @@ class MarketDataService:
             symbol=getattr(handle.config, "symbol", None),
             exchange=getattr(handle.config, "exchange", None),
             sec_type=getattr(handle.config, "sec_type", None),
-            extended_hours=(stream == "bars" and not handle.config.resolved_bar_use_rth(self.settings)),
+            extended_hours=(stream in {"bars", "latest_price"} and not handle.config.resolved_bar_use_rth(self.settings)),
         )
         if paused:
             if self._should_log_stream_event(

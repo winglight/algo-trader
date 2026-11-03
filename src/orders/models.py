@@ -578,6 +578,7 @@ class OrderQuery:
     created_to: datetime | None = None
     include_deleted: bool = False
     include_child_orders: bool = False
+    active_only: bool = False
     limit: int = 100
     offset: int = 0
     # Internal only: set after Broker Runner binding verification, never from

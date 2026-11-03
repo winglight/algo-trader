@@ -781,7 +781,7 @@ class OrderRepository(BaseRepository):
         rows = await self.fetch_all(sql, params)
         return [OrderRecord.from_row(row) for row in rows]
 
-    async def list_for_api(self, query: OrderQuery) -> List[OrderRecord]:
+    async def list_for_api(self, query: OrderQuery, *, paginate: bool = True) -> List[OrderRecord]:
         available = await self._get_available_columns()
         selected_columns = [column for column in self._LIST_COLUMNS if column in available]
         if not selected_columns:
@@ -790,9 +790,11 @@ class OrderRepository(BaseRepository):
         sql = f"SELECT {', '.join(selected_columns)} FROM orders"
         if where_sql:
             sql += f" WHERE {where_sql}"
-        sql += f" {self._DEFAULT_SORT} LIMIT ? OFFSET ?"
-        params.append(query.normalized_limit())
-        params.append(max(query.offset, 0))
+        sql += f" {self._DEFAULT_SORT}"
+        if paginate:
+            sql += " LIMIT ? OFFSET ?"
+            params.append(query.normalized_limit())
+            params.append(max(query.offset, 0))
         rows = await self.fetch_all(sql, params)
         return [OrderRecord.from_row(row) for row in rows]
 
@@ -1427,6 +1429,8 @@ class OrderRepository(BaseRepository):
             placeholders = ", ".join(["?"] * len(query.statuses))
             conditions.append(f"status IN ({placeholders})")
             params.extend([status.value for status in query.statuses])
+        if query.active_only and "status" in available:
+            conditions.append("status NOT IN ('Cancelled', 'ApiCancelled', 'Inactive', 'Rejected')")
         identifier_conditions: List[str] = []
         identifier_params: List[Any] = []
         if query.strategy and "strategy" in available:

@@ -1,7 +1,7 @@
 """Order management API routes for the Orders service."""
 
 
-from typing import Annotated, Any, List, Mapping
+from typing import Annotated, Any, List, Literal, Mapping
 
 from datetime import date, datetime, timezone, timedelta
 import asyncio
@@ -984,6 +984,7 @@ async def _account_history_scope(
 @router.get("/orders", summary="List orders with optional filters")
 async def list_orders(
     request: Request,
+    scope: Literal["all", "active", "pnl"] = Query("all", description="Apply the order panel scope before pagination"),
     include_spec_exit_capability: bool = Query(False, description="Include durable spec exit admission capability"),
     command_id: str | None = Query(None, description="Filter by command id"),
     symbol: str | None = Query(None, description="Filter by symbol"),
@@ -1068,20 +1069,32 @@ async def list_orders(
         created_to=end,
         include_deleted=include_deleted,
         include_child_orders=include_child_orders,
+        active_only=scope == "active",
         limit=page_size,
         offset=(page - 1) * page_size,
     )
     list_for_api = getattr(repository, "list_for_api", None)
-    records = await list_for_api(query) if callable(list_for_api) else await repository.list(query)
-    total = await repository.count(query)
+    if scope == "pnl":
+        # Canonical PnL is a ledger projection, not the legacy broker pnl
+        # column. Determine membership once before slicing the requested page.
+        records = await list_for_api(query, paginate=False)
+        payloads = [_record_list_payload(record) for record in records]
+        await enrich_order_payloads(repository, records, payloads)
+        payloads = [payload for payload in payloads if payload.get("pnl") is not None]
+        total = len(payloads)
+        payloads = payloads[query.offset:query.offset + page_size]
+    else:
+        records = await list_for_api(query) if callable(list_for_api) else await repository.list(query)
+        total = await repository.count(query)
+        payloads = [_record_list_payload(record) for record in records]
+        await enrich_order_payloads(repository, records, payloads)
     response = {
-        "items": [_record_list_payload(record) for record in records],
+        "items": payloads,
         "total": total,
         "page": page,
         "page_size": page_size,
         "has_next": page * page_size < total,
     }
-    await enrich_order_payloads(repository, records, response["items"])
     if account_scope is not None:
         response["account_scope"] = account_scope
     if include_spec_exit_capability:

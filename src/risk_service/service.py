@@ -706,10 +706,10 @@ class RiskService:
         streams: Collection[str],
     ) -> Mapping[str, Any]:
         factory = self._market_data_metadata_factory
-        if factory is None:
-            return {}
+        payload = {}
         try:
-            payload = factory(symbol, timeframe, frozenset(rule_ids))
+            if factory is not None:
+                payload = factory(symbol, timeframe, frozenset(rule_ids))
         except Exception:
             LOGGER.exception(
                 "Market data metadata factory raised an exception",
@@ -720,10 +720,11 @@ class RiskService:
                     "rule_count": len(rule_ids),
                 },
             )
-            return {}
-        if isinstance(payload, Mapping):
-            return {str(key): value for key, value in payload.items() if value is not None}
-        return {}
+        metadata = ({str(key): value for key, value in payload.items() if value is not None}
+                    if isinstance(payload, Mapping) else {})
+        if self._has_extended_hours_exit(symbol) and set(streams) & {"latest_price", "bar", "bars"}:
+            metadata["bar_use_rth"] = False
+        return metadata
 
     @staticmethod
     def _coerce_bar_payloads(items: object) -> list[Mapping[str, object]]:
@@ -4548,6 +4549,12 @@ class RiskService:
         for status in statuses:
             if not self._subscription_status_matches_key(status, key):
                 continue
+            if stream == "latest_price" and self._has_extended_hours_exit(key[0]):
+                metadata = getattr(status, "metadata", None)
+                if not isinstance(metadata, Mapping) or metadata.get("bar_use_rth") is not False:
+                    # An owner alone does not prove its old RTH-only stream
+                    # implements the currently selected ETH protection policy.
+                    continue
             if self._subscription_status_has_stream_owner(status, owner_id, stream):
                 return True
         return False

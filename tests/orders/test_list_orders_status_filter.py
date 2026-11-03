@@ -115,7 +115,8 @@ def test_shared_order_status_enum_remains_strict_outside_read_query():
         OrderStatus("FILLED")
 
 
-def test_gateway_and_real_service_client_accept_uppercase_filter(orders_app, monkeypatch):
+@pytest.mark.parametrize('scope', ['all', 'active'])
+def test_gateway_and_real_service_client_accept_uppercase_filter(orders_app, monkeypatch, scope):
     downstream, repository = orders_app
     gateway = FastAPI()
     gateway.include_router(proxy_routes.router)
@@ -134,11 +135,15 @@ def test_gateway_and_real_service_client_accept_uppercase_filter(orders_app, mon
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=gateway), base_url="http://gateway-test"
             ) as client:
-                return await client.get("/orders", params={"status": "FILLED"})
+                return await client.get("/orders", params={"status": "FILLED", "scope": scope,
+                                                          "symbol": "QQQ", "strategy": "strategy43"})
         finally:
             await service_client.aclose()
 
     response = asyncio.run(scenario())
     assert response.status_code == 200, response.text
     assert repository.queries[0].statuses == [OrderStatus.FILLED]
+    assert repository.queries[0].active_only is (scope == 'active')
+    assert repository.queries[0].symbol == 'QQQ'
+    assert repository.queries[0].strategy == 'strategy43'
     assert response.json()["items"][0]["status"] == "Filled"
