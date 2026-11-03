@@ -62,6 +62,167 @@ Broker Runner 负责实际连接和执行路由。研究、策略导入和 Agent
 
 源码公开不会自动开启实盘。选择市场和券商前，请查看[适配器兼容矩阵](https://github.com/winglight/algo-trader-broker-adapters)。期权、ML 和多腿交易需分别完成能力检查与端到端验收。
 
+## 运行时容器与模块职责
+
+下面以本仓库的[源码 Compose](docker/docker-compose.yml)为准，端口写作“宿主端口 → 容器端口”。普通用户安装的拓扑以[安装器 Compose](https://github.com/winglight/algo-trader-ib/blob/main/docker-compose.yml)为准；源码、发行镜像和旧版 [GHCR Compose](docker/docker-compose.ghcr.yml)的服务集合并不完全相同。
+
+| Compose 服务 | 端口 | 功能与协作关系 |
+| --- | --- | --- |
+| `frontend` | `5173 → 80` | Nginx 托管 React 控制台，代理 API 和 WebSocket；启用期权时代理 `/options/` |
+| `backend` | `8000 → 8000` | 浏览器 API 网关，负责登录、授权、配置、服务发现和跨服务接口聚合，将业务请求转给对应服务 |
+| `broker-runner-service` | `8115 → 8115` | 管理 broker profile、适配器和券商连接，统一处理行情订阅及订单执行路由；Sim 也由此接入 |
+| `account-service` | `8100 → 8100` | 提供账户余额、资产、持仓和自选列表，读取当前账户的 broker 数据 |
+| `orders-service` | `127.0.0.1:8101 → 8101` | 管理订单、成交、交易记录、费用和 PnL 账本，经 Broker Runner 执行订单 |
+| `market-data-service` | `8102 → 8102` | 提供报价、K 线、盘口及历史数据，管理行情订阅、Redis 热缓存和本地 Parquet 持久化 |
+| `risk-service` | `8103 → 8103` | 评估账户与策略风险、入场约束和退出条件，提供风险状态与控制接口 |
+| `audit-service` | `8109 → 8109` | 汇总运行事件，分析交易链路漏斗、问题和诊断结果；对应本地 Audit 页面 |
+| `strategy-spec-service` | `8114 → 8114` | 导入和校验策略包，管理版本与部署，执行策略，记录绩效，提供组合报告和优化任务接口 |
+| `screeners-service` | `8116 → 8116` | 管理扫描配置、调度、候选结果及运行日志；按配置衔接自选列表和策略部署 |
+| `ml-inference-runtime` | 仅容器网络 `8120` | 隔离执行 ML 推理，只读挂载策略与共享代码；不持有券商、订单、Redis 或数据库凭据，当前接受 SHADOW / PAPER |
+| `options-service` | `127.0.0.1:8118 → 8118` | 可选 `options` profile：期权链、定价、组合准备及期权业务接口 |
+| `frontend-options` | `127.0.0.1:5175 → 80` | 可选 `options` profile：独立期权界面，通过主控制台 `/options/` 集成 |
+
+以下是外围依赖及按需组件，不是上述源码 Compose 默认定义的业务服务：
+
+| 容器／组件 | 来源与启用方式 | 功能 |
+| --- | --- | --- |
+| `redis` | 安装器 [`middle/docker-compose.yml`](https://github.com/winglight/algo-trader-ib/blob/main/middle/docker-compose.yml)，容器端口 `6379` | 行情热缓存、事件发布订阅、服务注册及部分运行协调状态 |
+| `mariadb` | 同一 middleware Compose，容器端口 `3306` | 业务持久化，包括账户配置、订单成交、策略部署及报告记录 |
+| `ib-gateway` | middleware Compose 的 `ib` profile | IBKR Paper 登录和 API 接入；使用 Sim 或其他券商时不需要 |
+| `service-watchdog` | 安装器主 Compose，容器端口 `8110` | 健康检查与受控重启；源码 Compose 没有独立声明该服务 |
+| `trading-connector` / `research-worker` | 安装器的 [Trading connector](https://github.com/winglight/algo-trader-ib/blob/main/docker-compose.trading-connector.yml) / [Research Compose](https://github.com/winglight/algo-trader-ib/blob/main/docker-compose.research.yml) | 本地环境与 Studio 的连接、能力上报及已支持研究任务的执行；身份与组件交接由安装器管理 |
+| `local-tools` | 安装器的 [Local tools Compose](https://github.com/winglight/algo-trader-ib/blob/main/docker-compose.local-tools.yml) | 按命令临时运行的离线数据／回测工具，不是常驻交易服务 |
+
+源码 Compose 使用外部 `stack` 网络，Redis、MariaDB 需另行准备并配置连接。`screeners-service` 已在源码和当前安装器配置中出现，但未列入本仓库旧版 GHCR Compose；ML 侧车、期权 profile 也不应视为所有发行安装都默认提供。以所选版本的镜像、配置和健康检查结果为准。
+
+查看容器而不启动服务：在本仓库运行 `docker compose -f docker/docker-compose.yml ps -a`；在安装器目录运行 `docker compose -f docker-compose.yml ps -a` 和 `docker compose -f middle/docker-compose.yml ps -a`。不同 Compose 项目中的 connector／研究组件需使用各自的 Compose 文件和环境配置查看。
+
+## 按页面与弹窗了解功能
+
+默认控制台入口为 `http://localhost:5173`。下表路由来自[前端路由表](https://github.com/winglight/ati-frontend/blob/main/src/router/index.tsx)；可见功能受当前版本、账户、适配器能力和授权控制。
+
+| 页面／路径 | 主要功能与操作入口 |
+| --- | --- |
+| 主页面 `/` | 日常交易监控：账户与持仓、订单、自选及行情图表、市场监控、SPEC 策略、Screener 和退出引擎概览；从卡片打开下单、详情、绩效或配置弹窗 |
+| PnL Calendar `/pnl-calendar` | 按日期查看盈亏日历、统计和曲线；按策略、标的等条件筛选，展开当天交易及日志，生成分享视图；无匹配成交与数据不可用分别显示 |
+| Reports `/reports` | 三个标签：**账户报告**按日／周／月／年汇总实际绩效与策略归因；**组合报告**研究 Screener × 策略版本的历史配合；**策略优化**基于冻结成交与配置证据管理评估、研究计划和后续决策 |
+| SPEC Runtime `/spec-runtime` | 管理本地策略包、版本、云端 workflow 导入及部署，查看运行状态、诊断和绩效；通过弹窗创建、导入和修改，部署启停是明确操作 |
+| Orders `/orders` | 检索订单及执行状态，查看订单详情和成交信息，执行当前状态允许的订单操作 |
+| Risk Rules `/risk-rules` | 查看和管理风险规则，通过规则详情／编辑弹窗检查条件、阈值及适用范围 |
+| Exit Engine `/exit-engine` | 查看退出规则、策略绑定和退出运行状态，配置支持的止损、止盈等退出行为 |
+| Audit `/audit` | 本地运行诊断：事件、问题、链路漏斗、解释和工具箱；用于排查行情 → 策略 → 风控 → 订单链路，与 Studio 的策略研究 Audit 分工不同 |
+| Logs `/logs` | 按模块、级别等条件检索运行日志，展开结构化事件详情，定位服务和交易链路问题 |
+| Settings `/settings` | 查看系统信息和服务状态；具有管理员权限时显示相应管理内容。日常配置还可从顶栏配置弹窗进入 |
+| Docs `/docs` | 查看接口文档和使用说明，使用 API 操作浏览器与 WebSocket 调试工具 |
+| Mobile `/mobile` | 窄屏监控入口，集中展示账户、交易与策略／扫描状态及相关操作 |
+| Login `/login`、Onboarding `/onboarding` | 登录、条款确认、环境绑定与当前版本要求的激活引导 |
+| Options `/options/` | 启用期权服务和界面后，进入期权研究、组合及执行工作区；完整交易流程仍属实验范围 |
+
+### 关键弹窗与侧栏
+
+| 入口 | 内容与作用 |
+| --- | --- |
+| 主页面 SPEC 策略卡片 → 绩效 | 按策略包汇总所选日／周／月／年的净 PnL、已实现盈亏、佣金、交易数、成交订单数、胜率、最大回撤和 Sharpe，并支持排序；与账户总览、单次 deployment 详情的统计范围不同 |
+| 主页面策略 → 详情 | 查看策略版本、部署、参数和运行证据；ML 策略使用相应模型／运行详情弹窗 |
+| 主页面 Screener → 新增／详情 | 创建向导配置基础信息、扫描字段和可选动作；详情含概览、候选结果、日志、配置、动作标签，可查看历史日期、加入自选或为候选准备策略部署；扫描与交易动作分别控制 |
+| 账户／顶栏 → 券商账户与风险设置 | 管理可用 broker profile、账户模式、订单偏好及账户风险配置；切换前显示相应检查与确认 |
+| SPEC 策略卡片 → AI Provider | 配置本地 Agent 策略使用的模型服务和连接信息，查看配置状态；对应策略启动仍需通过自身预检 |
+| 下单／订单详情 | 输入订单参数、预览摘要并提交，或查看订单、成交及执行状态 |
+| 风控与退出设置 | 查看／编辑风险规则、全局风险及部署支持的 Risk / EE 阈值，影响后续风险检查与退出行为 |
+| 顶栏 → 行情数据 | 查看订阅、缓存和可用的历史补数入口；**本地 K 线**标签只读展示文件覆盖并提供下载脚本和说明，不收数据商密钥、不启动本地文件下载任务 |
+| 顶栏 → 配置、通知、日志 | 配置全局执行设置，查看运行时／IB Gateway 状态及允许的控制操作；管理通知偏好、查看通知和日志详情 |
+| Reports → 创建组合／查看报告 | 选择实际存在的 Screener 与策略版本，查看历史范围、已完成／目标天数、排除日期、净收益和交易数；历史计算与自动更新取决于该组合的回放能力及数据 |
+| Reports → 评估策略／查看优化任务 | 预览并冻结证据，设置研究目标、优化方向、净经济性容忍值、复评月份、候选上限与停止条件，查看时间线和决策；保存计划不会自动启动研究，后续执行／应用有单独操作 |
+| PnL → 筛选、交易日志、分享 | 设置统计范围，沿单日成交查看详情和相关日志，预览分享内容 |
+
+### Screener、绩效、PnL 与 Reports 如何配合
+
+Screener 负责“哪些标的值得关注”，策略运行负责“何时产生信号并执行”；候选结果可以进入自选或已配置的策略动作。绩效弹窗用于快速比较策略包，PnL Calendar 用于按交易日追溯实际成交，Reports 用于账户归因、Screener × 策略的历史组合分析及有证据的优化。**组合回测、合成模拟和实际成交账本是不同来源，不能把它们的收益直接混加。**
+
+## 跨模块功能与本地数据
+
+### 统一日志、事件与诊断
+
+常规业务服务将容器 `/app/logs` 映射到宿主 `./logs`，共享日志组件按 `logs/<module>/<module>.log` 分目录，例如 `logs/broker_runner/broker_runner.log`、`logs/strategy_spec_service/strategy_spec_service.log`。使用 `LOG_DIRECTORY`（兼容 `LOG_DIR`）、`LOG_MODULE_NAME`、`LOG_LEVEL`、`LOG_JSON`、`LOG_ROTATION` 和 `LOG_RETENTION_DAYS` 配置；默认 JSON、午夜轮转、保留 7 份备份，在默认每日轮转下约为 7 天。请求上下文带有 request ID，便于关联同一操作的日志。
+
+从 Logs 页面／日志弹窗查看应用事件，从 Audit 查看链路诊断，从 `docker compose -f docker/docker-compose.yml logs --tail=100 <service>` 查看容器输出与启动错误；将 `<service>` 替换为上表中的真实服务名。Nginx、Redis、MariaDB 和临时工具的日志以各自容器输出／配置为准。日志不是交易账本。仓库的 `scripts/run/cleanup_old_logs.sh` 会删除非当天的日期后缀日志，属于主动清理，不等于默认 7 份轮转策略。
+
+### Redis 缓存与 MariaDB 账本
+
+`REDIS_URL` 指向共享 Redis，承担报价／K 线／盘口热缓存、事件 Pub/Sub、服务注册发现及部分运行协调状态。缓存容量、窗口和 TTL 由 Market Data 配置控制；前端通过网关的 WebSocket 接收事件。Redis **并非全部都是可随意清除的行情缓存**，清空会同时影响服务发现和运行状态。安装器 Redis 使用命名卷，并启用 AOF 和快照持久化。
+
+`MARIADB_URL` 指向 MariaDB，保存订单、成交、业务配置、策略部署与报告等持久记录。安装器分别使用 `redis-data`、`mariadb-data` 卷挂载到 `/data`、`/var/lib/mysql`，实际卷名可配置；它们不在宿主 `./data` 目录内。备份／迁移应同时考虑数据库卷、文件目录和安装环境配置。
+
+### 数据目录与配置边界
+
+以下 `./` 指所选源码／安装器运行目录；自定义挂载、环境变量和发行版本可改变实际位置。
+
+| 位置 | 保存内容与用途 |
+| --- | --- |
+| `./data/market-data` → `/app/data/market-data` | 历史 K 线及已启用的行情持久化数据；本地回测读取实际文件 |
+| `./data/broker-plugins` | 安装器下载并校验的券商插件，供 Broker Runner 加载 |
+| `./data/broker-profile-state` | broker profile 的本地状态，具体行为由适配器决定 |
+| `./config`、根 `.env` | 服务配置、连接地址与执行开关；真实凭据保留在本机配置中 |
+| `./logs` | 分模块运行日志及诊断文件 |
+| `ATI_ENVIRONMENT_DIR` | 安装器环境身份与 connector 状态，默认 `~/.local/share/ati/environment`；与普通行情／日志目录分开 |
+| 回测命令的 `--output` | 用户指定的本地结果 JSON，不会自动写入正式账户账本或云端认证报告 |
+
+本地下载的 K 线格式为 `bar_<timeframe>/<symbol>/YYYYMM_<symbol>_<timeframe>.parquet`，包含 UTC 时间戳与 OHLCV，例如 `data/market-data/bar_5m/QQQ/202501_QQQ_5m.parquet`。起止时间只表示观测边界，不证明交易日连续覆盖；不同提供商、feed 或合约的数据应使用独立数据目录。行情数据、数据库账本和策略包分别管理，复制 K 线文件不会同时复制部署或账户历史。
+
+### 获取历史数据并运行本地回测
+
+以下命令在 **`algo-trader-ib` 安装器目录**运行，不在本仓库执行；需要 Docker Compose v2 和宿主 Python 3。安装器提供 `research`、`trading`、`all` 组件选择；只需离线工具时，可单独安装，不必启动交易或绑定 Studio：
+
+```bash
+bash scripts/install_local_tools.sh install
+bash scripts/download_market_data.sh --status
+
+# 先预览下载计划；示例日期与标的需按自己的研究范围选择。
+bash scripts/download_market_data.sh --provider alpaca \
+  --symbols QQQ --timeframes 5m --feed iex \
+  --start 2024-12-01T00:00:00Z --end 2025-02-01T00:00:00Z
+```
+
+在本机终端环境配置自己的 `APCA_API_KEY_ID`、`APCA_API_SECRET_KEY`；确认计划后，对同一命令加 `--execute` 才会下载。也支持已有权限的 IB Gateway 和 Databento：IB 需精确合约及历史行情权限；Databento 需本地 `DATABENTO_API_KEY`、明确 dataset／原始合约，并按脚本报价流程确认费用。安装不会自动下载行情。见[行情下载中文说明](https://github.com/winglight/algo-trader-ib/blob/main/docs/local-data-download.zh-CN.md)。
+
+准备自己的 `workflow.json`、`execution.json` 和 `instrument.json`，确认数据及暖身范围足够，在安装器目录执行：
+
+```bash
+mkdir -p output
+bash scripts/run_local_backtest.sh \
+  --workflow ./workflow.json --execution ./execution.json \
+  --instrument ./instrument.json --symbol QQQ --timeframe 5m \
+  --start 2025-01-02T14:30:00Z --end 2025-01-02T21:00:00Z \
+  --context-start 2024-12-31T20:50:00Z \
+  --data-root ./data/market-data --output ./output/local-result.json
+```
+
+这三个 JSON 必须符合[离线回放合同与示例](https://github.com/winglight/algo-trader-ib/blob/main/docs/local-user-replay.md)：明确初始资金、整数数量、真实费用 profile、滑点、成交模型、资产乘数、Risk / EE 和期末平仓；不提供空成本默认收益。时间须带时区，开始含、结束不含，`context-start` 是固定因果起点。输入和行情只读挂载，回测禁用网络，仅输出目录可写；输出文件必须尚不存在。
+
+当前 CLI 支持有限的单资产／单周期、向量化原生 workflow，不支持的 ML、有状态、多资产等输入会明确拒绝。输出包含成交、费用、源文件哈希和执行身份，标记为 `LOCAL_USER`，不自动成为 Studio Audit 认证证据。Studio 派发的任务使用自身校验过的冻结数据块；选择本地 worker 不会自动改用这里的 Parquet。接入 Studio 研究环境见[本地研究运行说明](https://github.com/winglight/algo-trader-ib/blob/main/docs/local-research-runtime.md)。
+
+### 如何获得本地模拟
+
+| 方式 | 操作方法 | 数据与结果含义 |
+| --- | --- | --- |
+| 离线合成回放 | 在已安装 Shared SDK 及离线依赖的 Python 环境运行下方示例 | 自动生成测试 K 线及完整输入，不需要数据商或 broker；仅验证回放链路 |
+| Sim 运行时 | 完成交易组件安装，在安装器中选择 `sim` profile，或通过控制台券商选择器切换到已配置的 Sim；从 SPEC Runtime 明确部署／启动策略 | 本地合成行情与成交，经账户、订单、风控等实际服务链路运行；不是历史行情回测，也不是券商 Paper |
+| 券商 Paper／Demo | 在安装器配置已支持的 IBKR Paper、Alpaca Paper 或 OKX Demo profile，满足相应连接与数据权限后使用 | 使用对应券商的模拟账户和行情能力；支持范围见上方交付矩阵 |
+
+可在 **SDK Python 环境**执行的合成示例（不在任意未安装依赖的 Python 中直接运行）：
+
+```bash
+python -m ati_shared_sdk.common.historical_runtime.local_example --directory ./replay-example
+python -m ati_shared_sdk.common.historical_runtime.local_cli \
+  --workflow ./replay-example/workflow.json --execution ./replay-example/execution.json \
+  --instrument ./replay-example/instrument.json --symbol QQQ --timeframe 5m \
+  --start 2025-01-02T14:30:00Z --end 2025-01-02T21:00:00Z \
+  --context-start 2024-12-31T20:50:00Z \
+  --data-root ./replay-example/data --output ./replay-example/result.json
+```
+
+使用尚不存在的示例目录；生成的是合成数据，示例收益不能用作真实市场绩效证据。Sim 的初始资金、佣金、滑点及随机种子由 `BROKER_RUNNER_SIM_*` 配置控制，修改前检查当前安装配置，研究计划与交易启动分别操作。
+
 ## 为什么使用 ATI Studio？
 
 [产品网站](https://ati.broyustudio.com/)强调：**先判断策略是否值得继续研究，再决定是否值得投入资金。** Studio 将规则、Pine Script 或支持的策略输入组织成可复查的过程：明确策略定义、检查假设、验证信号和基准系统、研究受控修改，并评估稳健性与局限。
