@@ -17,6 +17,13 @@ In SPEC Runtime, choose **User-created strategy** to import a locally authored r
 Historical backtest and simulation use the same shared replay kernel. In the installer repository, use `bash scripts/run_local_backtest.sh ...` or `bash scripts/run_local_simulation.sh ...` with the [explicit offline replay contract](https://github.com/winglight/algo-trader-ib/blob/main/docs/local-user-replay.md). Simulation here means historical bar replay, with the same supported single-asset/timeframe limitations; it is not live paper trading or a Studio-certified research result.
 
 
+## Unified AI / MCP (P2 source)
+
+Open **AI / MCP** in the top bar for local AI configuration, tool capabilities, client grants and activity. The new `/automation/mcp` endpoint uses local-account OAuth / PKCE; the legacy Options endpoint remains compatible. Research consent cannot start trading, change execution connections or invoke Options trading permissions. Grants can be revoked and never expand automatically. stdio now requires an explicitly authorized private credential file and never reads administrator passwords. Native strategy import, start/stop and replay retain idempotent receipts; unknown outcomes are not automatically replayed.
+
+See the [local AI / MCP guide](https://github.com/winglight/algo-trader-ib/blob/main/docs/local-ai-mcp.md) for setup. Bounded native rule backtests/simulations produce `LOCAL_USER` evidence; full ML research keeps its existing research executor. P2 still needs delivery through a reviewed image; this is not an announcement of a new published version.
+
+
 ## Contents
 
 - [The ATI ecosystem](#the-ati-ecosystem)
@@ -335,7 +342,7 @@ The following are development directions, not shipped features or delivery-date 
 - [ ] Complete basic self-authored strategy generation, validation, packaging and import without a local Designer / Canvas.
 - [ ] Broaden independent replay / simulation coverage and ML inference compatibility.
 - [ ] Complete options end-to-end validation across supported data and broker profiles before expanding delivery claims.
-- [ ] Unify AI / MCP entrypoints, permissions and durable task recovery.
+- [x] Unify local AI / MCP entrypoints, delegated scopes and durable command recovery (P2 source; image delivery pending).
 - [ ] Productize recurring strategy revalidation and research-to-runtime feedback in Studio; validate team workflows before expanding them.
 - [ ] Record English and Chinese installation / upgrade videos.
 

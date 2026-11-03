@@ -64,9 +64,9 @@ def test_modern_probe_is_local_protocol_error_not_reauthorization(
         ("unknown_rpc", 403, "unrecognized_request"),
         ("unknown_tool", 403, "unrecognized_request"),
         ("missing_trade", 403, "insufficient_scope"),
-        ("binding", 403, "local_mcp_binding_required"),
+        ("binding", 401, "invalid_token"),
         ("eula", 403, "eula_acceptance_required"),
-        ("membership", 401, "invalid_token"),
+        ("membership", 400, "protocol_not_supported"),
     ],
 )
 def test_gateway_refusal_reasons_remain_closed(client, app, caplog, case, expected_status, reason):

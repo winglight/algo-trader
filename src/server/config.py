@@ -112,6 +112,7 @@ class AppSettings:
     browser_auth_allowed_origins: Tuple[str, ...] = field(default_factory=tuple)
     browser_cookie_secure: bool = True
     options_mcp_public_origin: str = ''
+    local_automation_data_root: str = ''
     docs_request_timeout: float = 5.0
     service_docs: Tuple[ServiceDocConfig, ...] = field(default_factory=tuple)
     service_docs_auth_header_name: str | None = None
@@ -838,7 +839,8 @@ def load_app_settings(
         browser_session_db_path=env.get("BROWSER_SESSION_DB_PATH", ""),
         browser_auth_allowed_origins=_split_env_list(env.get("BROWSER_AUTH_ALLOWED_ORIGINS")),
         browser_cookie_secure=_coerce_bool(env.get("BROWSER_COOKIE_SECURE"), True),
-        options_mcp_public_origin=str(env.get('OPTIONS_MCP_PUBLIC_ORIGIN', '')).strip(),
+        options_mcp_public_origin=str(env.get('LOCAL_MCP_PUBLIC_ORIGIN') or env.get('OPTIONS_MCP_PUBLIC_ORIGIN', '')).strip(),
+        local_automation_data_root=str(env.get('LOCAL_AUTOMATION_DATA_ROOT', '')).strip(),
         docs_request_timeout=docs_request_timeout,
         service_docs=service_docs,
         service_docs_auth_header_name=service_docs_auth_header_name,

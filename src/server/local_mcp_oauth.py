@@ -20,6 +20,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from ati_shared_sdk.common.http_security import AuthenticatedUser, parse_authorization_header
 from ati_shared_sdk.common.oauth_security import CHALLENGE, configured_origin, valid_redirect_uri
 from ati_shared_sdk.common.options.oauth_scopes import DEFAULT_SCOPES, SCOPES, required_scopes
+from .local_mcp_policy import (ALL_SCOPES, RUNTIME_SCOPES, AUTOMATION_PATH, resource_policy, required_scopes as automation_scopes)
 from .browser_sessions import (
     COOKIE_NAME,
     RefreshInvalid,
@@ -107,9 +108,12 @@ def fail(code, *, status=400, description=None):
 def challenge(request, scopes=INITIAL_REQUEST_SCOPES, *, status=401, code="invalid_token", diagnostic_reason=None):
     request.state.local_mcp_diagnostic_reason = diagnostic_reason or code
     issuer = origin(request)
+    metadata_path = "/.well-known/oauth-protected-resource" + AUTOMATION_PATH if request.url.path == AUTOMATION_PATH else PRM_PATH
+    if request.url.path == AUTOMATION_PATH and scopes is INITIAL_REQUEST_SCOPES:
+        scopes = RUNTIME_SCOPES[:3]
     headers = {
         **SECURITY_HEADERS,
-        "WWW-Authenticate": f'Bearer error="{code}", resource_metadata="{issuer}{PRM_PATH}", scope="{" ".join(sorted(scopes))}"',
+        "WWW-Authenticate": f'Bearer error="{code}", resource_metadata="{issuer}{metadata_path}", scope="{" ".join(sorted(scopes))}"',
     }
     return JSONResponse({"error": code}, status_code=status, headers=headers)
 
@@ -191,7 +195,7 @@ async def native_admission(request, scopes, username):
 async def allowed_capabilities(request, username):
     """Native policy snapshot before an atomic credential write, never after it."""
     await native_admission(request, DEFAULT_SCOPES, username)
-    return frozenset(SCOPES)
+    return frozenset(ALL_SCOPES)
 
 
 async def browser_subject(request):
@@ -270,15 +274,16 @@ def page(title, content, *, script="", callback_source=None):
     return HTMLResponse(body, headers=headers)
 
 
+@router.get("/.well-known/oauth-protected-resource" + AUTOMATION_PATH)
 @router.get(PRM_PATH)
 @router.get("/.well-known/oauth-protected-resource")
 async def protected_resource(request: Request):
     issuer = origin(request)
     return JSONResponse(
         dict(
-            resource=issuer + MCP_PATH,
+            resource=issuer + (AUTOMATION_PATH if request.url.path.endswith(AUTOMATION_PATH) else MCP_PATH),
             authorization_servers=[issuer],
-            scopes_supported=list(INITIAL_REQUEST_SCOPES),
+            scopes_supported=list(ALL_SCOPES if request.url.path.endswith(AUTOMATION_PATH) else INITIAL_REQUEST_SCOPES),
             bearer_methods_supported=["header"],
         ),
         headers=SECURITY_HEADERS,
@@ -295,7 +300,7 @@ async def authorization_metadata(request: Request):
             token_endpoint=issuer + OAUTH_PATH + "/token",
             registration_endpoint=issuer + OAUTH_PATH + "/register",
             revocation_endpoint=issuer + OAUTH_PATH + "/revoke",
-            scopes_supported=list(SCOPES),
+            scopes_supported=list(ALL_SCOPES),
             response_types_supported=["code"],
             grant_types_supported=["authorization_code", "refresh_token"],
             token_endpoint_auth_methods_supported=["none"],
@@ -357,11 +362,11 @@ async def register(request: Request):
             for x in uris
         ):
             raise ValueError()
-        client_scopes = data.get("scope", " ".join(SCOPES))
+        client_scopes = data.get("scope", " ".join(ALL_SCOPES))
         if not isinstance(client_scopes, str):
             raise ValueError()
         client_scopes = list(dict.fromkeys(client_scopes.split()))
-        if "local-options:connect" not in client_scopes or set(client_scopes) - set(SCOPES):
+        if not {"local-options:connect", "local-runtime:connect"}.intersection(client_scopes) or set(client_scopes) - set(ALL_SCOPES):
             raise ValueError()
         metadata = dict(
             client_name=data.get("client_name") or "MCP client",
@@ -428,19 +433,22 @@ async def authorize(request: Request):
     except ValueError:
         return fail("invalid_request", description="Registered callback origin is unsupported.")
     client_allowed = set(client.get("scope", " ".join(SCOPES)).split())
-    initial = [scope for scope in INITIAL_REQUEST_SCOPES if scope in client_allowed]
+    resource_scopes, connect_scope = resource_policy(values.get("resource"), issuer)
+    if not resource_scopes:
+        return fail("invalid_request", description="resource must match the canonical MCP resource.")
+    initial = [scope for scope in resource_scopes if scope in client_allowed]
     scopes = list(dict.fromkeys(values.get("scope", " ".join(initial)).split()))
     if (
         not scopes
-        or set(scopes) - set(SCOPES)
+        or set(scopes) - set(resource_scopes)
         or set(scopes) - client_allowed
-        or "local-options:connect" not in scopes
+        or connect_scope not in scopes
     ):
         return fail(
             "invalid_request",
-            description="Requested scope is unsupported or missing local-options:connect.",
+            description="Requested scope is unsupported or missing " + connect_scope + ".",
         )
-    if values.get("resource") != issuer + MCP_PATH:
+    if not resource_policy(values.get("resource"), issuer)[0]:
         return fail(
             "invalid_request",
             description="resource must match the canonical MCP resource.",
@@ -471,7 +479,7 @@ document.getElementById('login').addEventListener('submit',async e=>{e.preventDe
     # RFC 6749 section 3.3: explicit resource-owner selection may differ
     # from the initial request, within this resource and client policy ceiling.
     # The exact selection is returned in the token response's scope field.
-    offered = [scope for scope in SCOPES if scope in allowed and scope in client_allowed]
+    offered = [scope for scope in resource_scopes if scope in allowed and scope in client_allowed]
     values.update(issuer=issuer, scopes=scopes, offeredScopes=offered)
     csrf = await asyncio.to_thread(
         store(request).consent,
@@ -486,6 +494,9 @@ document.getElementById('login').addEventListener('submit',async e=>{e.preventDe
         "read": "Read account mode and owned observations",
         "prepare": "Import research and prepare non-executing drafts",
         "trade": "Create, start, change or stop native trading plans and orders",
+        "research": "Run local historical backtests and simulations; no orders or Studio credits",
+        "execute": "Start or stop native deployments within existing Risk controls",
+        "admin": "Change the native broker connection configuration",
         "account-admin": "Activate server-configured account policy and manage native limits and privileged Risk controls",
     }
     body = (
@@ -501,14 +512,14 @@ document.getElementById('login').addEventListener('submit',async e=>{e.preventDe
         + '"><fieldset><legend>Available permissions</legend>'
     )
     for scope in offered:
-        required = scope == "local-options:connect"
+        required = scope == connect_scope
         body += (
             '<label style="display:block;margin:1em 0"><input type="checkbox" name="scope_'
             + html.escape(scope)
             + '" value="1"'
             + (" checked disabled" if required else "")
             + "> "
-            + html.escape(labels[scope.split(":")[1]])
+            + html.escape(scope.split(":")[0] + ": " + labels[scope.split(":")[1]])
             + (" (Required to connect)" if required else " (Optional)")
             + (
                 " — requested by client"
@@ -520,13 +531,13 @@ document.getElementById('login').addEventListener('submit',async e=>{e.preventDe
             + "</small></label>"
         )
         if required:
-            body += '<input type="hidden" name="scope_local-options:connect" value="1">'
+            body += '<input type="hidden" name="scope_' + html.escape(connect_scope) + '" value="1">'
     body += (
         "</fieldset><p><code>"
-        + html.escape(issuer + MCP_PATH)
+        + html.escape(values["resource"])
         + "</code></p><p>Only selected permissions are granted. Existing native permissions, account identity and risk protections remain in force. This adds no per-order confirmation workflow.</p>"
     )
-    if set(offered) & {"local-options:trade", "local-options:account-admin"}:
+    if set(offered) & {"local-options:trade", "local-options:account-admin", "local-runtime:execute", "local-runtime:admin"}:
         body += (
             "<p><strong>Trading and account-policy permissions requested.</strong> "
             "These capabilities can submit, change or cancel orders and activate account policy "
@@ -540,7 +551,7 @@ document.getElementById('login').addEventListener('submit',async e=>{e.preventDe
     )
     # Chromium also applies form-action to the 303 callback navigation. Allow
     # only this validated client's origin, never all registered clients/URLs.
-    return page("Authorize Local Options MCP", body, callback_source=callback_source)
+    return page("Authorize ATI Local MCP" if values["resource"].endswith(AUTOMATION_PATH) else "Authorize Local Options MCP", body, callback_source=callback_source)
 
 
 @router.post(OAUTH_PATH + "/authorize")
@@ -548,7 +559,7 @@ async def decide(request: Request):
     exact_origin(request)
     try:
         values = await form(request)
-        scope_fields = {"scope_" + scope for scope in SCOPES}
+        scope_fields = {"scope_" + scope for scope in ALL_SCOPES}
         if (
             not {"csrf", "decision"}.issubset(values)
             or set(values) - {"csrf", "decision"} - scope_fields
@@ -572,7 +583,7 @@ async def decide(request: Request):
             values["decision"] == "approve",
             request.cookies.get(COOKIE_NAME),
             allowed,
-            [scope for scope in SCOPES if "scope_" + scope in values],
+            [scope for scope in ALL_SCOPES if "scope_" + scope in values],
         )
         if result is None:
             return fail("invalid_request")
@@ -613,7 +624,7 @@ async def token(request: Request):
         }
         if parsed.get("grant_type") == "refresh_token" and parsed.get("scope"):
             values["scope"] = parsed["scope"]
-        if not values.get("client_id") or values.get("resource") != issuer + MCP_PATH:
+        if not values.get("client_id") or not resource_policy(values.get("resource"), issuer)[0]:
             return fail("invalid_target")
         if values.get("grant_type") not in {"authorization_code", "refresh_token"}:
             return fail("unsupported_grant_type")
@@ -645,13 +656,16 @@ async def revoke(request: Request):
 
 
 @router.get("/api/auth/mcp/grants")
-async def grants(request: Request):
+async def grants(request: Request, offset: int = 0, limit: int = 100):
     origin(request)
     session = await browser_subject(request)
     if session is None:
         return fail("login_required", status=401)
+    if offset < 0 or not 1 <= limit <= 100:
+        return fail("invalid_request")
+    items = await asyncio.to_thread(store(request).grants, session.username, offset, limit + 1)
     return JSONResponse(
-        {"items": await asyncio.to_thread(store(request).grants, session.username)},
+        {"items": items[:limit], "nextOffset": offset + limit if len(items) > limit else None},
         headers=SECURITY_HEADERS,
     )
 
@@ -678,11 +692,12 @@ async def authenticate(request, token):
         return challenge(request)
     bound = await binding(request)
     grant = await asyncio.to_thread(
-        store(request).verify, token, bound, request.app.state.settings, issuer, issuer + MCP_PATH
+        store(request).verify, token, bound, request.app.state.settings, issuer, issuer + request.url.path
     )
     if grant is None:
         return challenge(request)
     unsupported_discovery = False
+    payload = None
     if request.method == "POST":
         raw = await request.body()
         if len(raw) > 1024 * 1024:
@@ -695,7 +710,7 @@ async def authenticate(request, token):
                 method if isinstance(method, str) and method in _MCP_DIAGNOSTIC_METHODS
                 else "unknown" if isinstance(method, str) else "invalid"
             )
-            needed = required_scopes(payload)
+            needed = automation_scopes(payload) if request.url.path == AUTOMATION_PATH else required_scopes(payload)
             unsupported_discovery = (
                 isinstance(payload, dict) and payload.get("jsonrpc") == "2.0"
                 and method == "server/discover" and type(payload.get("id")) in (str, int)
@@ -705,15 +720,22 @@ async def authenticate(request, token):
                 # Legacy-only endpoint: a known discovery probe is not an
                 # authorization-scope request. Authenticate/admit connect first,
                 # then reject locally; never forward an unknown business method.
-                needed = frozenset({"local-options:connect"})
+                needed = frozenset({"local-runtime:connect" if request.url.path == AUTOMATION_PATH else "local-options:connect"})
         except (ValueError, UnicodeError):
             request.state.local_mcp_diagnostic_method = "invalid"
             needed = None
     else:
-        needed = frozenset({"local-options:connect"})
+        needed = frozenset({"local-runtime:connect" if request.url.path == AUTOMATION_PATH else "local-options:connect"})
     if needed is None or not needed.issubset(grant["scopes"]):
+        if request.url.path == AUTOMATION_PATH:
+            from .local_automation import TOOL_SCOPES
+            from ati_shared_sdk.common.options.oauth_scopes import TOOL_SCOPES as option_tools
+            from .local_automation_state import audit
+            name = payload.get("params", {}).get("name") if isinstance(payload, dict) and isinstance(payload.get("params"), dict) else None
+            safe_name = name if isinstance(name, str) and (name in TOOL_SCOPES or name in option_tools) else "unrecognized_request"
+            await asyncio.to_thread(audit, request.app, grant["username"], safe_name, "insufficient_scope", getattr(request.state, "local_mcp_request_id", uuid4().hex))
         return challenge(
-            request, needed or {"local-options:connect"}, status=403, code="insufficient_scope",
+            request, needed or {"local-runtime:connect" if request.url.path == AUTOMATION_PATH else "local-options:connect"}, status=403, code="insufficient_scope",
             diagnostic_reason="unrecognized_request" if needed is None else "insufficient_scope",
         )
     await native_admission(request, needed, grant["username"])
@@ -737,11 +759,12 @@ async def authenticate(request, token):
 
 class LocalMCPAuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
-        if request.url.path != MCP_PATH:
+        if request.url.path not in {MCP_PATH, AUTOMATION_PATH}:
             return await self._dispatch(request, call_next)
         # Always server-generated, never a token/client identifier supplied in
         # headers. The outer layer observes refusals before inner audit runs.
         request_id = uuid4().hex
+        request.state.local_mcp_request_id = request_id
         bearer = parse_authorization_header(request.headers.get("authorization"))
         auth_class = "local_oauth" if bearer and bearer.startswith("lmcp_") else "other" if bearer else "none"
         status = 500
@@ -762,7 +785,7 @@ class LocalMCPAuthMiddleware(BaseHTTPMiddleware):
             # identity, credentials, grants or response bodies.
             LOGGER.info(
                 "local_mcp.request path=%s http_method=%s rpc_method=%s http_status=%s reason=%s auth_class=%s request_id=%s",
-                MCP_PATH, http_method, method, status, reason, auth_class, request_id,
+                request.url.path, http_method, method, status, reason, auth_class, request_id,
             )
 
     async def _dispatch(self, request, call_next):
@@ -770,21 +793,23 @@ class LocalMCPAuthMiddleware(BaseHTTPMiddleware):
         path = request.url.path
         oauth_path = path.startswith(("/api/auth/mcp/", "/auth/mcp/", "/.well-known/oauth-"))
         try:
+            if path == AUTOMATION_PATH and request.method != "OPTIONS" and (not token or not token.startswith("lmcp_")):
+                return challenge(request)
             if request.method != "OPTIONS" and token and token.startswith("lmcp_"):
-                if path != MCP_PATH:
+                if path not in {MCP_PATH, AUTOMATION_PATH}:
                     return fail("invalid_token", status=401)
                 denied = await authenticate(request, token)
                 if denied is not None:
                     return denied
             elif (
-                path == MCP_PATH
+                path in {MCP_PATH, AUTOMATION_PATH}
                 and request.method != "OPTIONS"
                 and not token
                 and not request.cookies.get("access_token")
             ):
                 return challenge(request)
             response = await call_next(request)
-            if path == MCP_PATH and response.status_code == 401:
+            if path in {MCP_PATH, AUTOMATION_PATH} and response.status_code == 401:
                 return challenge(request, diagnostic_reason="downstream_unauthorized")
             if oauth_path:
                 for key, value in SECURITY_HEADERS.items():

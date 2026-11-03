@@ -1,6 +1,6 @@
 [submodule "frontend"]
 	path = frontend
-	url = git@github.com:winglight/ati-frontend.git
+	url = https://github.com/winglight/ati-frontend.git
 [submodule "adapters"]
 	path = adapters
-	url = git@github.com:winglight/algo-trader-broker-adapters
+	url = https://github.com/winglight/algo-trader-broker-adapters

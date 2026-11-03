@@ -17,6 +17,13 @@ ATI Local Runtime 是 **Algo Trader Intelligence** 的本地执行部分，提�
 历史回测与模拟共用原生回放核心。在安装器仓库使用 `bash scripts/run_local_backtest.sh ...` 或 `bash scripts/run_local_simulation.sh ...`，参数见[离线回放合同](https://github.com/winglight/algo-trader-ib/blob/main/docs/local-user-replay.md)。此处模拟指历史 K 线回放，仍受单资产／单周期等支持范围限制，不代表实时 Paper 交易或 Studio 认证研究结论。
 
 
+## 统一 AI / MCP（P2 源码）
+
+顶部 **AI / MCP** 统一管理本地 AI 配置、工具权限、客户端授权和调用摘要。新入口为 `/automation/mcp`，使用本地账户 OAuth / PKCE；旧期权入口继续兼容。研究授权不能启动交易、切换执行连接或调用期权交易权限；客户端可随时撤销，已有授权不会自动扩大。stdio 已移除自动读取管理员密码的行为，需显式授权的私有凭据文件。普通策略导入、启停、回放保留幂等回执，不自动重放未知结果。
+
+配置与授权见[本地 AI / MCP 指南](https://github.com/winglight/algo-trader-ib/blob/main/docs/local-ai-mcp.md)。MCP 回放复用有界原生规则回测／模拟，仅输出 `LOCAL_USER` 结果；完整 ML 研究继续使用现有研究执行器。P2 仍需后续已审查镜像交付，本文不声明新版本已发布。
+
+
 ## 目录
 
 - [关联仓库与产品](#关联仓库与产品)

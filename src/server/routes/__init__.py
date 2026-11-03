@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 from ..local_mcp_oauth import router as local_mcp_oauth_router
+from ..local_automation import router as local_automation_router
 
 from . import (
     account,
@@ -39,6 +40,7 @@ def include_routes(app: FastAPI) -> None:
 
     app.include_router(health.router)
     app.include_router(local_mcp_oauth_router)
+    app.include_router(local_automation_router)
     app.include_router(indicators.router)
     app.include_router(indicators.compat_router)
     app.include_router(system.router)

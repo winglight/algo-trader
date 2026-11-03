@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from ati_shared_sdk.common.oauth_security import consume_code, family_active, refresh_transition
 from ati_shared_sdk.common.options.oauth_scopes import SCOPES
+from .local_mcp_policy import resource_policy
 from .browser_sessions import credential_version, RefreshInvalid, SessionUnavailable
 
 
@@ -172,7 +173,7 @@ class LocalMCPStore:
                 return values, None
             offered = values.get("offeredScopes", values["scopes"])
             if (
-                "local-options:connect" not in selected
+                resource_policy(values["resource"], values["issuer"])[1] not in selected
                 or len(selected) != len(set(selected))
                 or not set(selected).issubset(offered)
                 or not set(selected).issubset(allowed)
@@ -215,8 +216,8 @@ class LocalMCPStore:
             record.get("username") == settings.admin_username
             and record.get("roles") == ["admin"]
             and isinstance(record.get("scopes"), list)
-            and "local-options:connect" in record["scopes"]
-            and set(record["scopes"]).issubset(SCOPES)
+            and resource_policy(record.get("resource"), issuer)[1] in record["scopes"]
+            and set(record["scopes"]).issubset(resource_policy(record.get("resource"), issuer)[0])
             and record.get("credentialVersion") == credential_version(settings)
             and record.get("binding") == binding
             and record.get("issuer") == issuer
@@ -400,7 +401,7 @@ class LocalMCPStore:
 
         self.transaction(op)
 
-    def grants(self, username):
+    def grants(self, username, offset=0, limit=100):
         def op(state, db):
             rows = {}
             for item in state["tokens"]:
@@ -413,7 +414,7 @@ class LocalMCPStore:
                         active=family_active(state["tokens"], item["familyId"])
                         and item["refreshExpires"] > time.time(),
                     )
-            return list(rows.values())[-100:]
+            return list(reversed(list(rows.values())))[offset:offset+limit]
 
         return self.transaction(op, write=False)
 
