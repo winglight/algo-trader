@@ -11,6 +11,9 @@
 !**/*.env.example
 logs
 **/logs
+# The frontend log viewer is source code, not runtime log output.
+!frontend/src/components/logs/
+!frontend/src/components/logs/**
 **/.pytest_cache
 **/.ruff_cache
 **/dist
