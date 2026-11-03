@@ -8,6 +8,29 @@ ATI Local Runtime is the execution component of **Algo Trader Intelligence**: st
 
 **Publication preparation:** the source distribution and licensing transition are in progress. Current installers can still require account binding and membership capabilities. Fully independent personal use, self-authored package import, and removal of commercial runtime gates are release goals, not completed changes announced by this README.
 
+## Contents
+
+- [The ATI ecosystem](#the-ati-ecosystem)
+- [Architecture](#architecture)
+- [Capabilities and current scope](#capabilities-and-current-scope)
+  - [Broker delivery matrix](#broker-delivery-matrix)
+- [Runtime containers and module responsibilities](#runtime-containers-and-module-responsibilities)
+- [Pages, dialogs, and daily workflows](#pages-dialogs-and-daily-workflows)
+  - [Main dialogs and side panels](#main-dialogs-and-side-panels)
+  - [How Screeners, performance, PnL, and Reports connect](#how-screeners-performance-pnl-and-reports-connect)
+- [Cross-cutting services and local data](#cross-cutting-services-and-local-data)
+  - [Unified logs, events, and diagnostics](#unified-logs-events-and-diagnostics)
+  - [Redis caches and the MariaDB ledger](#redis-caches-and-the-mariadb-ledger)
+  - [Data directories and configuration](#data-directories-and-configuration)
+  - [Download data and run a local backtest](#download-data-and-run-a-local-backtest)
+  - [Local simulation options](#local-simulation-options)
+- [Why use ATI Studio?](#why-use-ati-studio)
+- [Installation](#installation)
+  - [Developer checkout](#developer-checkout)
+- [Watch and learn](#watch-and-learn)
+- [Source scope and commercial authorization](#source-scope-and-commercial-authorization)
+- [Roadmap](#roadmap)
+
 ## The ATI ecosystem
 
 | Repository / product | Role |
