@@ -33,7 +33,7 @@ async def test_bar_recovery_deadline_uses_the_subscribed_session_during_premarke
     service._stream_push_marks[identity] = {'bars': now-timedelta(minutes=45)}
     service._deadlines.origins[('stream', identity, 'bars')] = (id(handle), now-timedelta(hours=1))
     try:
-        with patch.object(deadlines_module, 'datetime', Clock):
+        with patch.object(deadlines_module, 'datetime', Clock), patch('src.market_data.service.datetime', Clock):
             await service._deadlines.sync()
         at = service._deadlines.timers[('stream', identity, 'bars')][0]
         if use_rth:

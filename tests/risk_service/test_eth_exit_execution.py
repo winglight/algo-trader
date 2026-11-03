@@ -199,6 +199,24 @@ def test_eth_protection_keeps_price_subscription_active_before_rth(clock):
     assert risk._market_data_subscription_open('QQQ', PREMARKET) == (True, None)
 
 
+def test_eth_protection_propagates_calendar_and_replaces_old_rth_owner(clock):
+    from ati_shared_sdk.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
+    risk = RiskService()
+    risk._spec_runtime_registry = SimpleNamespace(records_for_symbol=lambda symbol: [SimpleNamespace(
+        metadata={'exitMarketSessions': {'QQQ': 'ETH'}})])
+    metadata = risk._build_subscription_metadata('QQQ', None, {'position'}, {'latest_price'})
+    request = MarketDataSubscriptionBootstrapper._build_start_request(owner_id='risk-service',
+        source='risk-service', symbol='QQQ', streams=frozenset({'latest_price'}), metadata=metadata)
+    assert request.bar_use_rth is False
+    status = SimpleNamespace(symbol='QQQ', subscription_id='QQQ',
+        latest_price_subscribers=[{'owner_id': 'risk-service'}], metadata={})
+    assert not risk._downstream_subscription_has_owner([status], ('QQQ', None),
+        owner_id='risk-service', stream='latest_price')
+    status.metadata = metadata
+    assert risk._downstream_subscription_has_owner([status], ('QQQ', None),
+        owner_id='risk-service', stream='latest_price')
+
+
 @pytest.mark.asyncio
 async def test_late_eth_snapshot_wakes_price_restoration_without_atr():
     risk = RiskService()
