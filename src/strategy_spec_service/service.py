@@ -11790,7 +11790,7 @@ class StrategySpecService:
     def _risk_runtime_session_metadata(
         spec: StrategySpecDocument, *, deployment: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Select the configured clock or broker calendar sources.
+        """Resolve the no-overnight close independently of indicator sessions.
 
         Authored/subscription windows are not proof of exchange hours. Live
         Risk resolves these identities against the active broker before entry.
@@ -11809,6 +11809,11 @@ class StrategySpecService:
         calendar_session = (deployment.get('runtime_override') or {}).get('noOvernightMarketSession')
         if calendar_session is not None and calendar_session not in {'RTH', 'ETH'}:
             raise ValueError('noOvernightMarketSession must be RTH or ETH')
+        # A RTH bar feed is an indicator/data preference, not permission to
+        # exclude premarket or the overnight part of a futures trading day.
+        # Use the qualified contract's complete native trading hours by
+        # default. Only an explicit risk-calendar override may select RTH.
+        calendar_session = calendar_session or 'ETH'
         bindings = [row for row in deployment.get("subscription_bindings") or [] if isinstance(row, Mapping)]
         sources: list[dict[str, Any]] = []
         for subscription in spec.data_subscription_spec.subscriptions:
@@ -11831,20 +11836,15 @@ class StrategySpecService:
                 binding_metadata = binding.get("metadata")
                 metadata = {**subscription.metadata,
                             **(dict(binding_metadata) if isinstance(binding_metadata, Mapping) else {})}
-                selected_session = calendar_session or metadata.get("session")
-                use_rth = binding.get("barUseRth", metadata.get("barUseRth"))
-                if selected_session not in {"RTH", "ETH"} and isinstance(use_rth, bool):
-                    selected_session = "RTH" if use_rth else "ETH"
                 identity = binding.get("contractIdentity") or metadata.get("contractIdentity")
-                if selected_session not in {"RTH", "ETH"} or not isinstance(identity, Mapping):
+                if not isinstance(identity, Mapping):
                     continue
                 identity_symbols = {str(identity.get(key) or "").strip().upper() for key in ("symbol", "localSymbol")}
                 identity_symbols.discard("")
                 if identity_symbols and symbol not in identity_symbols:
                     continue
                 sources.append({"subscriptionId": binding.get("subscriptionId") or subscription.subscription_id,
-                                "symbol": symbol, "session": selected_session,
-                                **({"sessionProfile": metadata["sessionProfile"]} if metadata.get("sessionProfile") else {}),
+                                "symbol": symbol, "session": calendar_session,
                                 "contractIdentity": dict(identity)})
         return {"sessionCalendarStatus": "broker_required" if sources else "missing",
                 "sessionCalendarSources": sources}
@@ -12207,7 +12207,7 @@ class StrategySpecService:
         symbol_position = cls._runtime_rule_params(current, "position", "max_symbol_position")
         risk_per_trade = cls._runtime_rule_params(current, "order", "max_risk_per_trade")
         daily_loss = cls._runtime_rule_params(current, "account", "daily_max_loss")
-        return [
+        lines = [
             f"schema {current.get('schemaVersion') or 'legacy'}",
             f"mode {current.get('mode') or 'unspecified'}",
             f"max order qty {cls._runtime_rule_value(order_quantity.get('maxQuantity'))}",
@@ -12216,6 +12216,18 @@ class StrategySpecService:
             f"max risk/trade {cls._runtime_rule_value(risk_per_trade.get('maxRiskPerTrade'))}",
             f"daily max loss {cls._runtime_rule_value(daily_loss.get('maxDailyLoss'))}",
         ]
+        from ati_shared_sdk.common.session_risk import no_overnight_rule_params
+        no_overnight = no_overnight_rule_params(current)
+        if no_overnight is not None:
+            clock = no_overnight.get('fixedSession')
+            basis = (f"fixed window {clock['open']}–{clock['close']} {clock['timezone']}"
+                     if clock else "contract trading close (including ETH by default)")
+            lines.append(
+                f"no overnight · {basis} · stop entries "
+                f"{no_overnight['noEntryBeforeCloseMinutes']:g} min before close · flatten "
+                f"{no_overnight['forceCloseBeforeCloseMinutes']:g} min before close"
+            )
+        return lines
 
     @classmethod
     def _summarize_ee_spec(cls, spec: Mapping[str, Any] | None) -> list[str]:
