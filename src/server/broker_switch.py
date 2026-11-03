@@ -322,7 +322,39 @@ class HttpBrokerSwitchControl:
                 blockers.append(_blocker("broker_switch_preflight_unavailable", "service", "Required service preflight is unavailable"))
             else:
                 blockers.extend(result)
+        # Probe the same HTTP listener used for restart, immediately before
+        # returning the preflight. This is reachability, not a guarantee of
+        # Docker access, configured restart targets, or a successful restart.
+        blockers.extend(await self._watchdog_blockers())
         return blockers
+
+    async def _watchdog_blockers(self) -> list[BrokerSwitchBlocker]:
+        try:
+            # Bound the complete probe as well as each HTTP transport phase.
+            async with asyncio.timeout(self.timeout):
+                payload = await self._get(
+                    f"{self.watchdog_url}/watchdog/collect/healthz",
+                    follow_redirects=False,
+                )
+            if (
+                isinstance(payload, Mapping)
+                and payload.get("status") == "ok"
+                and payload.get("collector_enabled") is True
+            ):
+                return []
+        except Exception:
+            # Never persist the URL, response body, or transport exception:
+            # they may contain private endpoints or credentials. Client setup
+            # errors must also block without entering the restart rollback.
+            # Task cancellation (BaseException) still propagates normally.
+            pass
+        return [
+            _blocker(
+                "broker_switch_preflight_unavailable",
+                "service-watchdog",
+                "Watchdog control HTTP listener is unavailable or returned an incompatible health response",
+            )
+        ]
 
     async def _orders_blockers(self) -> list[BrokerSwitchBlocker]:
         base = self.service_urls["orders"]
@@ -942,26 +974,6 @@ class BrokerAdapterSwitchOrchestrator:
                 idempotency_key, target, operation.operation_id
             )
             raise BrokerSwitchConflict("broker_switch_in_progress", "Another broker adapter switch is in progress")
-        if persisted_previous is None:
-            try:
-                profiles = await self.control.profiles()
-                active_profile_id = str(profiles.get("active_profile_id") or "")
-                if not previous or active_profile_id != previous:
-                    raise BrokerSwitchConflict(
-                        "broker_switch_selection_changed",
-                        "Active adapter identity changed while initializing selection",
-                    )
-                if not await self.store.compare_and_set_selection(None, previous):
-                    raise BrokerSwitchConflict(
-                        "broker_switch_selection_changed",
-                        "Active adapter selection was initialized concurrently",
-                    )
-            except Exception:
-                await self.store.release_lock(token)
-                await self.store.release_idempotency(
-                    idempotency_key, target, operation.operation_id
-                )
-                raise
         gate = {
             "operation_id": operation.operation_id,
             "previous_adapter_id": previous,
@@ -978,11 +990,17 @@ class BrokerAdapterSwitchOrchestrator:
         await self.store.save_operation(operation)
         await self._emit(operation, "broker.adapter.switch.started")
         self._tasks[operation.operation_id] = asyncio.create_task(
-            self._run(operation, token), name=f"broker-switch:{operation.operation_id}"
+            self._run(operation, token, persisted_previous),
+            name=f"broker-switch:{operation.operation_id}",
         )
         return operation, True
 
-    async def _run(self, operation: BrokerSwitchOperation, token: str) -> None:
+    async def _run(
+        self,
+        operation: BrokerSwitchOperation,
+        token: str,
+        persisted_previous: str | None,
+    ) -> None:
         keep_gate = False
         lease_lost = asyncio.Event()
         renewal_task = asyncio.create_task(
@@ -999,17 +1017,32 @@ class BrokerAdapterSwitchOrchestrator:
                 operation.previous_adapter_id
             )
             blockers.extend(_without_position_blockers(current_blockers))
-            if await self.store.read_selection() != operation.previous_adapter_id:
+            if (
+                await self.store.read_selection() != persisted_previous
+                or persisted_previous is not None
+                and persisted_previous != operation.previous_adapter_id
+            ):
                 blockers.append(_blocker("broker_switch_selection_changed", "selection", "Active adapter selection changed during preflight"))
+            if persisted_previous is None and (
+                not operation.previous_adapter_id
+                or str(profiles.get("active_profile_id") or "") != operation.previous_adapter_id
+            ):
+                blockers.append(_blocker("broker_switch_selection_changed", "selection", "Active adapter identity changed while initializing selection"))
+            if lease_lost.is_set():
+                blockers.append(_blocker("broker_switch_in_progress", "selection", "Broker switch lock lease was lost during preflight"))
+            # A missing persisted selection must remain missing when any
+            # preflight fails. Initialize only after all read-only checks pass,
+            # and never turn an initialization race into a restart/rollback.
+            if not blockers and persisted_previous is None:
+                if not await self.store.compare_and_set_selection(
+                    None, operation.previous_adapter_id
+                ):
+                    blockers.append(_blocker("broker_switch_selection_changed", "selection", "Active adapter selection was initialized concurrently"))
             if blockers:
                 operation.transition(BrokerSwitchStatus.BLOCKED, blockers=blockers, error_code=blockers[0].code)
                 await self.store.save_operation(operation)
                 await self._emit(operation, "broker.adapter.switch.blocked")
                 return
-            if lease_lost.is_set():
-                raise BrokerSwitchConflict(
-                    "broker_switch_in_progress", "Broker switch lock lease was lost"
-                )
             # The current account's equity baseline and halt flags must be
             # cleared before changing the selected adapter. Otherwise the first
             # snapshot from a differently funded account can look like a real
@@ -1162,4 +1195,5 @@ def _number(item: Any, *keys: str) -> float:
         except (TypeError, ValueError):
             pass
     return 0.0
+
 
