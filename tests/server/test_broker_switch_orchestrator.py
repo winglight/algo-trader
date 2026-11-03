@@ -669,6 +669,7 @@ async def test_preflight_blocker_never_writes_selection_or_restarts() -> None:
     assert store.selection == "sim"
     assert store.gate is None
     assert control.restarts == []
+    assert control.risk_resets == 0
 
 
 @pytest.mark.asyncio
@@ -800,6 +801,8 @@ async def test_current_preflight_allows_switching_away_from_disconnected_provide
     )
 
     async def fake_get(url: str, **_kwargs):
+        if url.endswith("/watchdog/collect/healthz"):
+            return {"status": "ok", "collector_enabled": True}
         if url.endswith("/broker/manifest"):
             return {"adapter_id": "ibkr_paper"}
         if url.endswith("/broker/connection"):
@@ -834,6 +837,8 @@ async def test_current_preflight_blocks_unavailable_order_check_when_connected()
     )
 
     async def fake_get(url: str, **_kwargs):
+        if url.endswith("/watchdog/collect/healthz"):
+            return {"status": "ok", "collector_enabled": True}
         if url.endswith("/broker/manifest"):
             return {"adapter_id": "ibkr_paper"}
         if url.endswith("/broker/connection"):
@@ -873,6 +878,8 @@ async def test_current_preflight_rejects_active_screener_streams() -> None:
     )
 
     async def fake_get(url: str, **_kwargs):
+        if url.endswith("/watchdog/collect/healthz"):
+            return {"status": "ok", "collector_enabled": True}
         if url.endswith("/readyz"):
             return {"status": "ready"}
         if url.endswith("/broker/manifest"):
@@ -962,7 +969,7 @@ async def test_dependent_refresh_failure_rolls_back_to_previous_adapter() -> Non
 
 
 @pytest.mark.asyncio
-async def test_lost_lock_lease_fails_closed_and_rolls_back() -> None:
+async def test_lost_lock_lease_during_preflight_blocks_without_side_effects() -> None:
     class _YieldingControl(_Control):
         async def profiles(self):
             await asyncio.sleep(0)
@@ -984,10 +991,12 @@ async def test_lost_lock_lease_fails_closed_and_rolls_back() -> None:
 
     terminal = await _wait_terminal(store, operation.operation_id, orchestrator)
 
-    assert terminal.status is BrokerSwitchStatus.FAILED_ROLLED_BACK
+    assert terminal.status is BrokerSwitchStatus.BLOCKED
     assert terminal.error_code == "broker_switch_in_progress"
     assert store.selection == "sim"
     assert store.gate is None
+    assert control.risk_resets == 0
+    assert control.restarts == []
 
 
 @pytest.mark.asyncio
@@ -1121,3 +1130,4 @@ async def test_perpetual_summary_http_queries_only_adapter_declared_targets():
 
 def test_account_validation_probe_has_been_removed_from_switch_control():
     assert not hasattr(HttpBrokerSwitchControl, "validate_target")
+
