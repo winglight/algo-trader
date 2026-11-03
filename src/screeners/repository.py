@@ -1776,6 +1776,13 @@ class ScreenersRepository(ReportScanArchiveRepositoryMixin, BaseRepository):
                     int(stage["id"]),
                 ),
             )
+            # Candidate history is a report input even when the optional
+            # whole-scan archive is unavailable. Wake its consumers only after
+            # these RESULTS rows commit; notification failures must not turn a
+            # successful append into a retry of the same trace.
+            signals = getattr(self, "report_signals", None)
+            if stage_key == "RESULTS" and signals is not None:
+                session.after_commit(lambda: signals.notify("screeners.report.archive", "*"))
 
     async def runtime_candidates(
         self,

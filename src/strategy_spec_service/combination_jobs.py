@@ -146,6 +146,15 @@ class CombinationJobRepository(BaseRepository):
 
     async def ensure_schema(self):
         await self.execute("""
+            CREATE TABLE IF NOT EXISTS report_combination_input_queue (
+                queue_id INT PRIMARY KEY
+            )
+        """)
+        # A duplicate INSERT takes a record lock in InnoDB. Avoid blocking a
+        # replica's startup behind an already-running (potentially slow) fetch.
+        if await self.fetch_one("SELECT queue_id FROM report_combination_input_queue WHERE queue_id=1") is None:
+            await self.execute("INSERT IGNORE INTO report_combination_input_queue(queue_id) VALUES (1)")
+        await self.execute("""
             CREATE TABLE IF NOT EXISTS report_combination_calculations (
                 combo_id VARCHAR(64) NOT NULL, request_id VARCHAR(64) NOT NULL,
                 result_json LONGTEXT NOT NULL,
@@ -503,7 +512,7 @@ class CombinationJobRepository(BaseRepository):
             WHERE (state='QUEUED' AND
                    (next_retry_at IS NULL OR next_retry_at<=UTC_TIMESTAMP(6)))
                OR (state='RUNNING' AND lease_until<=UTC_TIMESTAMP(6))
-            ORDER BY created_at,job_id LIMIT 20
+            ORDER BY created_at,session_date,job_id LIMIT 20
         """)
         for candidate in candidates:
             token = uuid4().hex
@@ -553,9 +562,12 @@ class CombinationJobRepository(BaseRepository):
         placeholders = ','.join('?' for _ in exclude)
         predicate = ' AND j.job_id NOT IN ('+placeholders+')' if exclude else ''
         row = await self.fetch_one("""
-            SELECT MIN(j.lease_until) AS deadline FROM report_combination_jobs j
+            SELECT MIN(CASE WHEN j.state='RUNNING' THEN j.lease_until
+                            ELSE j.next_retry_at END) AS deadline
+            FROM report_combination_jobs j
             JOIN report_combination_job_heads h ON h.desired_job_id=j.job_id
-            WHERE j.state='RUNNING'"""+predicate, tuple(exclude))
+            WHERE (j.state='RUNNING' OR (j.state='QUEUED' AND j.next_retry_at IS NOT NULL))
+            """+predicate, tuple(exclude))
         value = row.get('deadline') if row else None
         if isinstance(value, str):
             value = datetime.fromisoformat(value)
@@ -610,12 +622,13 @@ class CombinationJobRepository(BaseRepository):
             """, (job["combo_id"],))
         await self._notify(job["combo_id"])
 
-    async def fail(self, job: Mapping[str, Any], *, reason: str, retryable: bool = True) -> None:
+    async def fail(self, job: Mapping[str, Any], *, reason: str, retryable: bool = True,
+                   retry_on_timer: bool = False) -> None:
         # Store bounded machine codes, never raw broker errors or credentials.
         if not reason or len(reason) > 191 or any(not (c.isalnum() or c == '_') for c in reason):
             reason = "REPORT_EXECUTION_FAILED"
         delay = min(3600, 300 * 2 ** min(4, max(0, int(job.get("attempt", 1)) - 1)))
-        state = "WAITING_DATA" if retryable else "FAILED"
+        state = ("QUEUED" if retry_on_timer else "WAITING_DATA") if retryable else "FAILED"
         async with self.session_factory() as session:
             await session.execute(
                 "SELECT combo_id FROM report_combinations WHERE combo_id=? FOR UPDATE",
@@ -671,4 +684,5 @@ class CombinationJobRepository(BaseRepository):
             """, (job["combo_id"],))
         await self._notify(job["combo_id"])
         return True
+
 

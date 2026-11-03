@@ -365,12 +365,13 @@ async def test_get_reads_revision_and_active_result_join_in_one_offline_transact
     await reports.get(identity)
     assert len(repo.read_transactions) == 1
     statements = repo.read_transactions[0]
-    assert len(statements) == 2
+    assert len(statements) == 3
     assert "report_combinations" in statements[0][0]
     assert "FOR UPDATE" in statements[0][0]
     assert "LEFT JOIN report_combination_day_results" in statements[1][0]
     assert "active_revision" in statements[1][0]
-    assert statements[0][1] == statements[1][1] == (identity,)
+    assert statements[0][1] == statements[1][1] == statements[2][1] == (identity,)
+    assert "DESC LIMIT 10" in statements[2][0]
 
 
 @pytest.mark.asyncio
@@ -553,3 +554,4 @@ async def test_replan_api_without_refresh_service_fails_closed():
     assert response.status_code == 409
     assert response.json()["detail"] == "REPORT_HISTORICAL_ENGINE_UNAVAILABLE"
     assert repo.writes == repo.read_transactions == []
+

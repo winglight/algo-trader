@@ -186,19 +186,8 @@ class CombinationReports:
             self._refresh_service.wake()
         return await self.get(row["combo_id"]), row["combo_id"] == identity
 
-    async def get(self, identity):
-        # Keep identity/revision and active immutable facts in one short DB
-        # snapshot. Never hold this lock while decoding or compiling a bundle.
-        async with self.repo.session_factory() as session:
-            row = (await session.execute(
-                "SELECT * FROM report_combinations WHERE combo_id = ? AND local_scope = 'local' FOR UPDATE",
-                (identity,),
-            )).mappings().first()
-            if row is None:
-                raise KeyError("Combination not found")
-            row = dict(row)
-            days = [dict(day) for day in (await session.execute("""
-                SELECT d.*,r.gross_pnl,r.fees,r.price_view,h.desired_job_id AS job_id,
+    _DAY_QUERY = """
+SELECT d.*,r.gross_pnl,r.fees,r.price_view,h.desired_job_id AS job_id,
                     JSON_EXTRACT(result_job.input_json,'$.scanCoverage') AS scan_coverage_json,
                     JSON_EXTRACT(result_job.input_json,'$.scanPlanHash') AS scan_plan_hash,
                     JSON_EXTRACT(result_job.input_json,'$.snapshotHash') AS result_snapshot_hash,
@@ -211,7 +200,10 @@ class CombinationReports:
                     AND r.session_date=d.session_date AND r.revision=d.active_revision
                 LEFT JOIN report_combination_jobs result_job ON result_job.job_id=r.job_id
                 WHERE d.combo_id=? ORDER BY d.session_date
-            """, (identity,))).mappings().all()]
+    """
+
+    @staticmethod
+    def _normalize_days(row, days):
         snapshot = json.loads(row["snapshot_json"])
         for day in days:
             def scalar(key):
@@ -227,6 +219,63 @@ class CombinationReports:
                 manifest=manifest, snapshot_hash=row["snapshot_hash"],
                 screener_id=row["screener_id"], definition_hash=snapshot.get("definitionHash"),
                 session_date=day["session_date"])
+
+    @staticmethod
+    def _public_days(days):
+        return [
+            {"date": str(d["session_date"]), "state": d["state"], "reason": d["reason"],
+             "jobId": d.get("job_id"), "selectedCount": d.get("selection_count"),
+             "tradeCount": d.get("trade_count"),
+             "netRealizedPnl": str(d["net_pnl"]) if d.get("net_pnl") is not None else None,
+             "scanCoverage": d.get("scan_coverage")}
+            for d in days
+        ]
+
+    async def list_days(self, identity, *, page=1, page_size=10):
+        if type(page) is not int or page < 1 or page_size != 10:
+            raise ValueError("REPORT_PAGE_INVALID")
+        # Same combo lock as result writers: count and page are one snapshot.
+        # (combo_id, session_date) is unique, making date DESC a total order.
+        async with self.repo.session_factory() as session:
+            row = (await session.execute(
+                "SELECT * FROM report_combinations WHERE combo_id=? AND local_scope='local' FOR UPDATE",
+                (identity,),
+            )).mappings().first()
+            if row is None:
+                raise KeyError("Combination not found")
+            count = (await session.execute(
+                "SELECT COUNT(*) AS total FROM report_combination_days WHERE combo_id=?",
+                (identity,),
+            )).mappings().first()
+            days = [dict(day) for day in (await session.execute(
+                self._DAY_QUERY + " DESC LIMIT ? OFFSET ?",
+                (identity, page_size, (page - 1) * page_size),
+            )).mappings().all()]
+        self._normalize_days(row, days)
+        return {"items": self._public_days(days), "page": page, "pageSize": page_size,
+                "total": int(count["total"])}
+
+    async def get(self, identity):
+        # Keep identity/revision and active immutable facts in one short DB
+        # snapshot. Never hold this lock while decoding or compiling a bundle.
+        async with self.repo.session_factory() as session:
+            row = (await session.execute(
+                "SELECT * FROM report_combinations WHERE combo_id = ? AND local_scope = 'local' FOR UPDATE",
+                (identity,),
+            )).mappings().first()
+            if row is None:
+                raise KeyError("Combination not found")
+            row = dict(row)
+            # Summary facts cover the full history. Display rows are independently
+            # paged in SQL, never sliced from this aggregate input in the browser.
+            days = [dict(day) for day in (await session.execute(
+                self._DAY_QUERY, (identity,),
+            )).mappings().all()]
+            display_days = [dict(day) for day in (await session.execute(
+                self._DAY_QUERY + " DESC LIMIT 10", (identity,),
+            )).mappings().all()]
+        self._normalize_days(row, days)
+        self._normalize_days(row, display_days)
         valid = [
             d
             for d in days
@@ -277,13 +326,8 @@ class CombinationReports:
             "targetDate": str(eligible[-1]["session_date"]) if eligible else None,
             "updatedAt": str(row["updated_at"]),
             "snapshot": json.loads(row["snapshot_json"]),
-            "days": [
-                {"date": str(d["session_date"]), "state": d["state"], "reason": d["reason"],
-                 "jobId": d.get("job_id"), "selectedCount": d.get("selection_count"),
-                 "tradeCount": d.get("trade_count"), "netRealizedPnl": str(d["net_pnl"]) if d.get("net_pnl") is not None else None,
-                 "scanCoverage": d.get("scan_coverage")}
-                for d in days
-            ],
+            "days": self._public_days(display_days),
+            "daysPagination": {"page": 1, "pageSize": 10, "total": len(days)},
         }
 
     async def list(self):
@@ -315,4 +359,5 @@ class CombinationReports:
             if enabled and self._refresh_service is not None:
                 self._refresh_service.wake()
         return await self.get(identity)
+
 
