@@ -45,7 +45,13 @@ async def _register_native_protection_locked(service, parent, result):
     now = getattr(result, 'event_time', None) or datetime.now(timezone.utc)
     links = [{'order_id': str(parent.id), 'quantity': 1, 'strategy_id': parent.metrics_owner_id}]
     raw = dict(parent.raw_payload or {})
-    raw['metadata'] = {**(raw.get('metadata') or {}), 'positionEffect': 'CLOSE', 'reduceOnly': True, 'ibOpenClose': 'C',
+    # The child inherits attribution, never the parent's ENTRY/OPEN intent.
+    # Readers inspect top-level aliases before nested metadata.
+    raw.update(position_effect='CLOSE', positionEffect='CLOSE', intent_type='EXIT', intentType='EXIT',
+               reduce_only=True, reduceOnly=True, execution_kind='exit')
+    raw['metadata'] = {**(raw.get('metadata') or {}), 'position_effect': 'CLOSE', 'positionEffect': 'CLOSE',
+                       'intent_type': 'EXIT', 'intentType': 'EXIT', 'execution_kind': 'exit',
+                       'reduce_only': True, 'reduceOnly': True, 'close_position': True, 'ibOpenClose': 'C',
                        'performanceEntryLinks': links, 'nativeFutureParentId': parent.adapter_order_id}
     if proof.get('nativeEvidence'):
         raw['nativeProtectionEvidence'] = proof['nativeEvidence']
@@ -59,6 +65,7 @@ async def _register_native_protection_locked(service, parent, result):
         local_symbol=parent.local_symbol, contract_fingerprint=parent.contract_fingerprint,
         instrument_id=parent.instrument_id, asset_class=parent.asset_class,
         package_id=parent.package_id, package_version_id=parent.package_version_id,
+        workflow_id=parent.workflow_id, spec_hash=parent.spec_hash,
         deployment_id=parent.deployment_id, position_group_id=parent.position_group_id,
         metrics_owner_id=parent.metrics_owner_id, position_effect=PositionEffect.CLOSE,
         reduce_only=True, entry_order_links=links, source='native_future_protection', raw_payload=raw)

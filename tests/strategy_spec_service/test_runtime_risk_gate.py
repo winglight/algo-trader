@@ -2131,11 +2131,13 @@ async def test_load_cached_history_snapshot_reads_summary_for_day_lookback() -> 
         {"symbol": "NVDA", "timeframe": "1m", "historyLookback": "10d"}
     )
 
-    assert summary == {
+    assert {key: summary[key] for key in ('count', 'firstBarAt', 'lastBarAt')} == {
         "count": 2,
         "firstBarAt": "2026-09-29T19:59:00+00:00",
         "lastBarAt": "2026-09-29T20:00:00+00:00",
     }
+    assert summary['lastBar']['timestamp'] == '2026-09-29T20:00:00+00:00'
+    assert 'end' not in summary['lastBar']
 
 
 @pytest.mark.asyncio

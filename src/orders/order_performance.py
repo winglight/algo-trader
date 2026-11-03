@@ -34,10 +34,26 @@ def project_order_pnl(
         "pnl_ledger_revision": snapshot.get("ledgerRevision"),
         "pnl_calculation_version": snapshot.get("calculationVersion"),
     }
-    # Match the report's quality gate; a missing opening/fee cannot become zero.
-    if snapshot["quality"]["status"] == "INCOMPLETE" or not events:
+    if not events:
+        return result
+    # An account-wide issue must not hide unrelated, fully matched orders.
+    # Keep errors on this execution and its opening execution authoritative,
+    # including an invalid remainder when another portion matched successfully.
+    dependencies = {str(e["id"]) for e in events} | {
+        str(e["entryId"]) for e in events if e.get("entryId")
+    }
+    if any(
+        issue.get("orderId") in (None, '', 'None')
+        or not issue.get("fillId")
+        or not issue.get("instrument")
+        or str(issue.get("orderId")) in order_ids
+        or str(issue.get("fillId")) in dependencies
+        for issue in snapshot["quality"].get("issues", [])
+    ):
         return result
     if any(e.get("net") is None for e in events):
+        return result
+    if len({e.get("currency") for e in events}) > 1:
         return result
     # Snapshot already applies the active reporting policy's fee allocation.
     # Strict books entry expense on entry; paper matched-only allocates entry
@@ -103,6 +119,7 @@ async def enrich_order_payloads(
                 str(child["id"])
                 for child in children
                 if str(child.get("parent_order_id")) == str(record.id)
+                and child.get("source") == "child_fill"
                 and str(child.get("adapter_id") or "") == adapter
             }
             for record, _ in items

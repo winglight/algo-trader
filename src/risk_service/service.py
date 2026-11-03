@@ -7079,7 +7079,7 @@ class RiskService:
             'include_deleted': False, 'page': 1, 'page_size': 100})
         items = payload.get('items') if isinstance(payload, Mapping) else None
         if not isinstance(items, list) or len(items) >= 100:
-            return None
+            raise RuntimeError('native_protection_snapshot_incomplete')
         candidates = []
         owner = self._spec_runtime_owner_id(record)
         side = OrderSide.SELL if context.quantity > 0 else OrderSide.BUY
@@ -7087,14 +7087,31 @@ class RiskService:
             value = item.model_dump(mode='json') if callable(getattr(item, 'model_dump', None)) else item
             if not isinstance(value, Mapping):
                 continue
+            # The list API deliberately omits account, contract and owner proof.
+            # Read the existing verified detail API before deciding no native
+            # child exists; comparing absent compact-list fields always failed.
+            verified = callable(getattr(client, 'get_order_for_spec_exit', None))
+            if verified:
+                if value.get('order_type') != 'STP' or value.get('side') != side.value:
+                    continue
+                from .spec_exit_scope import verified_detail
+                value = await verified_detail(self, record, context, value)
+                if value is None:
+                    continue
             if (value.get('source') != 'native_future_protection' or value.get('sec_type') != 'FUT'
                     or value.get('account') != context.account or value.get('metrics_owner_id') != owner
-                    or value.get('order_type') != 'STP' or value.get('reduce_only') is not True
+                    or value.get('order_type') != 'STP'
+                    or not (value.get('reduce_only') is True or value.get('position_effect') == 'CLOSE')
                     or value.get('contract_fingerprint') != f'conid:{context.contract_id}'
                     or value.get('side') != side.value or value.get('quantity') != abs(context.quantity)
                     or not value.get('adapter_order_id') or not value.get('parent_order_id')):
                 continue
-            parent = await client.get_order(int(value['parent_order_id']))
+            # Older stores have no reduce_only column. The verified child CLOSE
+            # intent remains valid evidence when the optional flag is absent.
+            if verified:
+                parent = await verified_detail(self, record, context, {'id': value['parent_order_id']})
+            else:
+                parent = await client.get_order(int(value['parent_order_id']))
             parent = parent.model_dump(mode='json') if callable(getattr(parent, 'model_dump', None)) else parent
             if not isinstance(parent, Mapping):
                 continue
@@ -7111,7 +7128,31 @@ class RiskService:
             self._append_exit_log(symbol=context.symbol, event='exit.stop.native_child_adopted',
                 details={'order_id': candidates[0].order_id, 'stop_price': candidates[0].stop_price})
             return candidates[0]
+        if candidates:
+            raise RuntimeError('native_protection_snapshot_ambiguous')
         return None
+
+    async def _protective_position_is_current(self, context: PositionRiskContext) -> bool:
+        """Recheck Account before creating protection from an older quote event."""
+        if getattr(self, '_account_client', None) is None:
+            return True  # Standalone runtimes have only their supplied state store.
+        positions = await self.refresh_positions_from_account(reason='protective_order_admission')
+        if positions is None:
+            return False
+        matching = [position for position in positions
+                    if self._normalize_symbol(position.symbol) == self._normalize_symbol(context.symbol)
+                    and self._normalize_account(position.account) == self._normalize_account(context.account)
+                    and (context.contract_id is None or position.contract_id == context.contract_id)
+                    and (context.contract_id is not None or not context.local_symbol
+                         or position.local_symbol == context.local_symbol)]
+        epsilon = self._exit_position_epsilon
+        if (len(matching) == 1 and math.isfinite(matching[0].quantity)
+                and abs(matching[0].quantity) > epsilon
+                and abs(matching[0].quantity - context.quantity) <= epsilon):
+            return True
+        self._append_exit_log(symbol=context.symbol, event='exit.protective_order.blocked', level='WARN',
+                              details={'reason': 'position_changed_before_protection'})
+        return False
 
     async def _handle_spec_stop_decision(
         self,
@@ -7154,7 +7195,11 @@ class RiskService:
         if context is None:
             return
         if existing is None and self._is_futures_position(position_state):
-            existing = await self._adopt_native_future_stop(record, context, now)
+            try:
+                existing = await self._adopt_native_future_stop(record, context, now)
+            except (OrdersClientError, RuntimeError):
+                LOGGER.warning('Native stop discovery unavailable; retaining existing broker protection', exc_info=True)
+                return
             if existing is not None:
                 self._protective_stops[key] = existing
         if existing is not None:
@@ -7216,6 +7261,8 @@ class RiskService:
                     "status": status,
                 },
             )
+            return
+        if not await self._protective_position_is_current(context):
             return
         submission = self._build_spec_stop_submission(
             record=record,
@@ -7418,6 +7465,8 @@ class RiskService:
             if position_state is None or position_state.quantity * context.quantity <= 0:
                 return
             context = replace(context, quantity=position_state.quantity)
+        if not await self._protective_position_is_current(context):
+            return
         submission = self._build_spec_take_profit_submission(
             record=record,
             context=context,

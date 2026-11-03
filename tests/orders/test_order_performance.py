@@ -62,6 +62,24 @@ def test_broker_pnl_is_not_the_order_total_and_snapshot_is_immutable():
     assert s == before
 
 
+@pytest.mark.parametrize('policy', ['strict', 'paper_matched_only'])
+def test_unrelated_invalid_native_child_does_not_blank_matched_close(policy):
+    rows = [fill(533, 'BUY', 'OPEN', 40, 698.06),
+            fill(535, 'SELL', 'CLOSE', 40, 696.08, minute=1, links=[(533, 40)]),
+            fill(536, 'SELL', 'OPEN', 1, 28793.75, minute=2, links=[(534, 1)])]
+    s = snapshot(rows, policy)
+    assert s['quality']['status'] == 'INCOMPLETE'
+    assert project_order_pnl(s, {'535'})['pnl'] == pytest.approx(-81.2 if policy == 'paper_matched_only' else -80.2)
+    assert project_order_pnl(s, {'536'})['pnl'] is None
+
+
+def test_opening_execution_conflict_still_blocks_its_matched_close():
+    entry = fill(1, 'BUY', 'OPEN', 1, 100)
+    conflict = {**entry, 'price': 101}
+    s = snapshot([entry, conflict, fill(2, 'SELL', 'CLOSE', 1, 104, minute=1, links=[(1, 1)])])
+    assert project_order_pnl(s, {'2'})['pnl'] is None
+
+
 def test_split_fills_of_one_close_and_duplicate_delivery_are_counted_once():
     rows = [fill(1, "BUY", "OPEN", 100, 100)]
     for i, qty in enumerate([40, 40, 20], 1):
@@ -180,12 +198,14 @@ def test_adapter_groups_and_child_scope_are_explicit(monkeypatch):
                 {
                     "id": 12,
                     "parent_order_id": 2,
+                    "source": "child_fill",
                     "adapter_id": "test",
                     "account": "TEST",
                 },
                 {
                     "id": 1,
                     "parent_order_id": 2,
+                    "source": "child_fill",
                     "adapter_id": "other",
                     "account": "TEST",
                 },

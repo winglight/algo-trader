@@ -45,7 +45,7 @@ class SQLiteRepository(OrderRepository):
         self.connection.execute("""CREATE TABLE orders (
             id INTEGER PRIMARY KEY, account TEXT COLLATE NOCASE,
             adapter_id TEXT COLLATE NOCASE, symbol TEXT, status TEXT,
-            created_at TEXT, parent_order_id TEXT, is_deleted INTEGER, adapter_metadata TEXT)
+            created_at TEXT, parent_order_id TEXT, is_deleted INTEGER, adapter_metadata TEXT, source TEXT)
         """)
         self.columns = {row[1] for row in self.connection.execute("PRAGMA table_info(orders)")}
         self.queries = []
@@ -64,8 +64,8 @@ class SQLiteRepository(OrderRepository):
             (9, ACCOUNT, ADAPTER, "Filled", "parent", 0),
             (10, ACCOUNT, ADAPTER, "Filled", None, 1),
         ):
-            self.connection.execute("INSERT INTO orders VALUES (?, ?, ?, 'TEST', ?, '2026-10-19 00:00:00', ?, ?, ?)",
-                (identifier, account, adapter, state, parent, deleted, metadata))
+            self.connection.execute("INSERT INTO orders VALUES (?, ?, ?, 'TEST', ?, '2026-10-19 00:00:00', ?, ?, ?, ?)",
+                (identifier, account, adapter, state, parent, deleted, metadata, "child_fill" if parent else None))
 
     async def _get_available_columns(self):
         return self.columns

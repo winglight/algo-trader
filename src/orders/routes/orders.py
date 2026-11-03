@@ -299,6 +299,7 @@ def _record_list_payload(record: OrderRecord) -> dict[str, Any]:
             "executed_at",
             "order_source",
             "source",
+            "parent_order_id",
             "strategy",
             "strategy_name",
             "rule_id",
@@ -1027,7 +1028,7 @@ async def list_orders(
     include_deleted: bool = Query(False, description="Include soft-deleted orders"),
     include_child_orders: bool = Query(
         False,
-        description="Include child fill records linked through parent_order_id",
+        description="Include synthetic per-fill copies; independent protective orders are always listed",
     ),
 ) -> dict[str, Any]:
     repository = _get_repository(request)

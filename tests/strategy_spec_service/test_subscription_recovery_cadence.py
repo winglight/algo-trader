@@ -457,6 +457,57 @@ def test_cme_daily_snapshot_stops_being_open_at_session_close() -> None:
     )
 
 
+@pytest.mark.parametrize('processed', [
+    '2026-10-30T21:00:00+00:00',  # Actual previous CME session close.
+    '2026-10-31T00:00:00+00:00',  # Retained legacy runtime boundary.
+])
+@pytest.mark.parametrize('snapshot_has_bars', [False, True])
+def test_open_monday_daily_bar_after_dst_weekend_does_not_create_processing_lag(
+    monkeypatch: pytest.MonkeyPatch, processed: str, snapshot_has_bars: bool,
+) -> None:
+    now = datetime(2026, 11, 2, 14, 44, tzinfo=timezone.utc)
+    _freeze_service_datetime(monkeypatch, now)
+    service = StrategySpecService(market_data_client=object())
+    binding = {'subscriptionId': 'MNQ|bar_1d', 'symbol': 'MNQ', 'stream': 'bars', 'timeframe': '1d'}
+    deployment = {'deployment_id': 6, 'runtime_state': {
+        'lastProcessedBarTimestamps': {'MNQ|bar_1d': processed},
+    }, 'subscription_bindings': [binding]}
+    snapshot = {'bar_subscribers': [{'owner_id': 'spec-deployment:6',
+        'subscribed_at': '2026-11-02T13:35:03+00:00',
+        'pushed_at': '2026-11-02T13:35:04+00:00'}]}
+    if snapshot_has_bars:
+        snapshot['historical_bars'] = [{'timestamp': '2026-11-02T05:00:00+00:00'}]
+    snapshots = {'MNQ|bar_1d': snapshot}
+    history = {'MNQ|bar_1d': {'count': 300, 'lastBarAt': '2026-11-02T05:00:00+00:00'}}
+    payload = service._build_live_subscription_summaries(
+        deployment, snapshots=snapshots, history_snapshots=history,
+    )[0]['payload']
+    assert payload['status'] == 'active'
+    assert payload['processedUpdateDue'] is False
+    assert payload['openNewerBarPending'] is True
+    assert payload['processingLagSeconds'] == 0
+    assert payload['reasonCode'] is None
+    assert service._deployment_market_data_subscriptions_current(
+        deployment, snapshots=snapshots, history_snapshots=history,
+    )
+
+
+@pytest.mark.parametrize('processed,now', [
+    # An older missed closed session must still be recovered, even though
+    # today's daily bar is open and follows a weekend.
+    ('2026-10-29T21:00:00+00:00', '2026-11-02T14:44:00+00:00'),
+    # Monday's daily bar becomes due at the actual 17:00 EST close.
+    ('2026-10-30T21:00:00+00:00', '2026-11-02T22:01:00+00:00'),
+])
+def test_open_daily_label_does_not_hide_a_completed_missing_session(processed: str, now: str) -> None:
+    binding = {'symbol': 'MNQ', 'stream': 'bars', 'timeframe': '1d'}
+    assert not StrategySpecService._snapshot_has_only_open_newer_bar(
+        binding, None, processed_at=datetime.fromisoformat(processed),
+        now=datetime.fromisoformat(now),
+        history_snapshot={'count': 300, 'lastBarAt': '2026-11-02T05:00:00+00:00'},
+    )
+
+
 def test_recoverable_cme_daily_binding_is_selected_after_session_close(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -814,6 +865,57 @@ def test_recent_push_with_stale_history_snapshot_reports_stale(
     assert "历史缓存最新 bar" in summaries[0]["payload"]["reason"]
 
 
+@pytest.mark.parametrize('timeframe,start,processed', [
+    ('5m', '2026-11-02T14:50:00+00:00', '2026-11-02T14:55:00+00:00'),
+    ('1h', '2026-11-02T13:00:00+00:00', '2026-11-02T14:00:00+00:00'),
+    ('1d', '2026-11-02T05:00:00+00:00', '2026-10-31T00:00:00+00:00'),
+])
+@pytest.mark.parametrize('explicit_end', [False, True])
+def test_raw_cache_open_labels_and_explicit_bar_ends_have_identical_health(
+    monkeypatch: pytest.MonkeyPatch, timeframe: str, start: str, processed: str, explicit_end: bool,
+) -> None:
+    now = datetime(2026, 11, 2, 14, 57, tzinfo=timezone.utc)
+    _freeze_service_datetime(monkeypatch, now)
+    service = StrategySpecService(market_data_client=object())
+    identity = f'MNQ|bar_{timeframe}'
+    binding = {'subscriptionId': identity, 'symbol': 'MNQ', 'stream': 'bars', 'timeframe': timeframe}
+    bar = {'symbol': 'MNQ', 'timestamp': start}
+    if explicit_end:
+        bar['end'] = (datetime.fromisoformat(start) + service._timeframe_interval_delta(timeframe)).isoformat()
+    history = {'count': 300, 'lastBarAt': bar.get('end', start), 'lastBar': bar}
+    deployment = {'deployment_id': 6, 'runtime_state': {
+        'lastProcessedBarTimestamps': {identity: processed},
+    }, 'subscription_bindings': [binding]}
+    snapshot = {'bar_subscribers': [{'owner_id': 'spec-deployment:6',
+        'pushed_at': ('2026-11-02T13:35:04+00:00' if timeframe == '1d' else processed)}]}
+    if timeframe != '1d':
+        snapshot['bar_subscribers'][0]['pushed_at'] = (datetime.fromisoformat(processed) + timedelta(seconds=1)).isoformat()
+    for full_snapshot in [False, True]:
+        if full_snapshot:
+            snapshot['historical_bars'] = [bar]
+        payload = service._build_live_subscription_summaries(
+            deployment, snapshots={identity: snapshot}, history_snapshots={identity: history},
+        )[0]['payload']
+        assert payload['status'] == 'active'
+        assert payload['lastProcessedBarAt'] == processed
+        assert payload['processingLagSeconds'] == 0
+        assert payload['processedUpdateDue'] is False
+        assert payload['historyUpdateDue'] is False
+        assert payload['reasonCode'] is None
+    assert service._deployment_market_data_subscriptions_current(
+        deployment, snapshots={identity: snapshot}, history_snapshots={identity: history},
+    )
+
+
+def test_an_open_bar_cannot_hide_exactly_one_missing_closed_interval() -> None:
+    binding = {'symbol': 'MNQ', 'stream': 'bars', 'timeframe': '1h'}
+    assert not StrategySpecService._snapshot_has_only_open_newer_bar(
+        binding, {'historical_bars': [{'timestamp': '2026-11-02T14:00:00+00:00'}]},
+        processed_at=datetime(2026, 11, 2, 13, 0, tzinfo=timezone.utc),
+        now=datetime(2026, 11, 2, 14, 57, tzinfo=timezone.utc),
+    )
+
+
 def test_processed_bar_newer_than_live_push_keeps_subscription_active(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1068,7 +1170,7 @@ def test_open_newer_hour_bar_does_not_make_processed_subscription_stale(
     now = datetime(2026, 7, 10, 15, 20, tzinfo=timezone.utc)
     _freeze_service_datetime(monkeypatch, now)
     open_bar_at = now.replace(minute=0, second=0)
-    processed_at = open_bar_at - timedelta(hours=1)
+    processed_at = open_bar_at
     deployment = {
         "deployment_id": 8,
         "runtime_state": {
@@ -1090,7 +1192,7 @@ def test_open_newer_hour_bar_does_not_make_processed_subscription_stale(
             "symbol": "MNQ",
                 "timeframe": "bar_1h",
                 "historical_bars": [
-                    {"timestamp": processed_at.isoformat()},
+                    {"timestamp": (processed_at - timedelta(hours=1)).isoformat()},
                     {"timestamp": open_bar_at.isoformat()},
                 ],
                 "bar_subscribers": [

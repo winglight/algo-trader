@@ -72,11 +72,14 @@ class MarketDeadlines:
             states = service._subscription_owners.get(identity, {})
             if not states:
                 continue
-            paused, pause_seconds = service._live_market_data_paused(symbol=handle.config.symbol,
-                exchange=handle.config.exchange, sec_type=handle.config.sec_type)
             for stream, enabled in service._active_streams_for_handle(handle, states).items():
                 if not enabled:
                     continue
+                paused, pause_seconds = service._live_market_data_paused(
+                    symbol=handle.config.symbol, exchange=handle.config.exchange,
+                    sec_type=handle.config.sec_type,
+                    extended_hours=(stream == 'bars' and not handle.config.resolved_bar_use_rth(service.settings)),
+                )
                 bootstrap = service._bootstrap_tasks.get(identity)
                 if stream == 'bars' and bootstrap is not None and not bootstrap.done():
                     continue
@@ -94,6 +97,16 @@ class MarketDeadlines:
                         origin = self.origins[key] = (id(handle), next_open)
                 native_at = marks.get(identity, {}).get(stream)
                 base = max(origin[1], native_at) if native_at is not None else origin[1]
+                restarted_at = (
+                    service._stream_restart_marks.get(identity, {}).get(stream)
+                    if stream == 'bars' else None
+                )
+                if restarted_at is not None:
+                    # Each actual recovery attempt gets its own native-data
+                    # deadline, even when it reuses the same handle and no
+                    # new push arrives. Do not consume the only deadline on
+                    # the first failed attempt or immediately restart again.
+                    base = max(base, restarted_at)
                 payload = service._native_latest_price.get(identity) if stream == 'latest_price' else None
                 timeout = service._stream_watchdog_timeout_seconds(handle, stream,
                     float(getattr(service.settings, 'stream_watchdog_timeout', 30) or 30), latest_price_payload=payload)
@@ -104,7 +117,7 @@ class MarketDeadlines:
                 at = base+timedelta(seconds=timeout)
                 if age is not None and native_at is not None and native_at >= origin[1] and not paused and origin[1] <= now:
                     at = min(at, now+timedelta(seconds=timeout-age))
-                token = (id(handle), native_at, origin[1])
+                token = (id(handle), native_at, origin[1], restarted_at)
                 self.schedule(key, at, token, wanted)
         for key, (_, _, timer) in list(self.timers.items()):
             if key not in wanted:

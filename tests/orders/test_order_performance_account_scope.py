@@ -56,7 +56,7 @@ class Repository:
         if "FROM orders WHERE parent_order_id" in sql:
             return [c for c in self.children if c["parent_order_id"] in params]
         assert "performanceVersion" in sql
-        children = {c["id"]: c for c in self.children}
+        children = {c["id"]: {"source": "child_fill", **c} for c in self.children}
         rows = [{**r, **children.get(r["id"], {})} for r in self.rows]
         if "f.order_id IN" in sql:
             return [r for r in rows if str(r["order_id"]) in params[:-2]]

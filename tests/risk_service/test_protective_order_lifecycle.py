@@ -167,3 +167,67 @@ async def test_attached_native_future_stop_is_adopted_without_sending_a_second_s
     service._orders_client.modify_stop_order.assert_not_awaited()
     parent['executed_at'] = (OPENED - timedelta(days=1)).isoformat()
     assert await service._adopt_native_future_stop(record, context, datetime.now(timezone.utc)) is None
+
+
+@pytest.mark.asyncio
+async def test_native_stop_discovery_reads_verified_detail_from_compact_list():
+    from unittest.mock import AsyncMock, Mock
+    from ati_shared_sdk.common.risk.engine import PositionRiskContext
+    service, _ = service_and_context()
+    service._append_exit_log = Mock()
+    context = PositionRiskContext(symbol='MNQ', account='DU1', quantity=1, avg_cost=29465,
+        position_opened_at=OPENED, contract_id=123, local_symbol='MNQZ6')
+    record = SimpleNamespace(metadata={'deploymentId':44}, strategy_id='strategy44', workflow_id='wf', spec_hash='hash')
+    child = {'id':901, 'source':'native_future_protection', 'sec_type':'FUT',
+        'metrics_owner_id':'spec-deployment:44', 'contract_fingerprint':'conid:123', 'side':'SELL',
+        'quantity':1, 'adapter_order_id':'native-child', 'parent_order_id':'900',
+        'stop_price':29425.25, 'order_type':'STP', 'reduce_only':False, 'position_effect':'CLOSE',
+        'scopeVerified':'spec-exit.v1'}
+    parent = {'id':900, 'metrics_owner_id':'spec-deployment:44', 'executed_at':OPENED.isoformat(),
+              'scopeVerified':'spec-exit.v1'}
+    client = SimpleNamespace(list_orders=AsyncMock(return_value={'items':[
+        {'id':901, 'order_type':'STP', 'side':'SELL', 'status':'Submitted'}]}),
+        get_order=AsyncMock(side_effect=AssertionError('Unscoped detail has no account proof')),
+        get_order_for_spec_exit=AsyncMock(side_effect=[child, parent]))
+    service._orders_client = client
+    state = await service._adopt_native_future_stop(record, context, datetime.now(timezone.utc))
+    assert state.order_id == 901
+    assert client.get_order_for_spec_exit.await_count == 2
+    for call in client.get_order_for_spec_exit.call_args_list:
+        assert call.args[1]['expected_account'] == 'DU1'
+        assert call.args[1]['expected_contract_id'] == 123
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('current_quantity', [0, -1, 2, None])
+async def test_post_fill_quotes_do_not_recreate_protection_from_stale_position(current_quantity):
+    from unittest.mock import AsyncMock, Mock
+    from ati_shared_sdk.common.risk.engine import PositionRiskContext
+    from src.risk_service.state import PositionState
+    service, _ = service_and_context()
+    context = PositionRiskContext(symbol='MNQ', account='DU1', quantity=1, avg_cost=29465,
+        position_opened_at=OPENED, contract_id=123, local_symbol='MNQZ6')
+    record = SimpleNamespace(metadata={'deploymentId':44}, strategy_id='strategy44', workflow_id='wf', spec_hash='hash')
+    stale = PositionState(symbol='MNQ', account='DU1', quantity=1, avg_cost=29465,
+                          sec_type='FUT', contract_id=123, local_symbol='MNQZ6')
+    service._exit_position_epsilon = 1e-9
+    service._protective_stops = {}
+    service._append_exit_log = Mock()
+    service._account_client = object()
+    service._state_store = SimpleNamespace(get_position=AsyncMock(return_value=stale))
+    service._orders_client = SimpleNamespace(submit_order=AsyncMock())
+    snapshot = None if current_quantity is None else (() if current_quantity == 0 else (
+        PositionState(symbol='MNQ', account='DU1', quantity=current_quantity, avg_cost=29465,
+                      sec_type='FUT', contract_id=123, local_symbol='MNQZ6'),))
+    service.refresh_positions_from_account = AsyncMock(return_value=snapshot)
+    for _ in range(3):
+        await service._handle_spec_stop_decision(record=record, context=context,
+            decision={'action':{'type':'PLACE_STOP','targetPrice':29425.25}}, decision_trace_id='post-fill')
+    service._orders_client.submit_order.assert_not_awaited()
+    assert not service._protective_stops
+    # Fresh, nonzero Account evidence enables protection for a new opening.
+    service.refresh_positions_from_account.return_value = (stale,)
+    service._orders_client.submit_order.return_value = {'id':902, 'status':'Submitted', 'quantity':1}
+    await service._handle_spec_stop_decision(record=record, context=context,
+        decision={'action':{'type':'PLACE_STOP','targetPrice':29425.25}}, decision_trace_id='new-opening')
+    service._orders_client.submit_order.assert_awaited_once()

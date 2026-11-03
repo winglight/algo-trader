@@ -1018,21 +1018,38 @@ class StrategySpecService:
         return latest_processed_at
 
     @classmethod
+    def _subscription_bar_end(
+        cls, binding: Mapping[str, Any], bar: Mapping[str, Any],
+    ) -> datetime | None:
+        explicit_end = cls._parse_datetime(bar.get("end"))
+        start = cls._parse_datetime(bar.get("start") or bar.get("timestamp") or bar.get("time"))
+        interval = cls._timeframe_interval_delta(str(binding.get("timeframe") or ""))
+        if start is None or interval is None:
+            return explicit_end
+        if interval == timedelta(days=1):
+            session_close = cls._cme_daily_provider_bar_close(binding, start)
+            if session_close is not None and (
+                explicit_end is None or explicit_end == start + interval
+            ):
+                return session_close
+        return explicit_end or start + interval
+
+    @classmethod
     def _latest_bar_timestamp_from_subscription_state(
         cls,
         *,
+        binding: Mapping[str, Any],
         historical_bars: Sequence[Any],
         cached_history: Mapping[str, Any] | None,
     ) -> datetime | None:
         if historical_bars:
             latest = historical_bars[-1]
             if isinstance(latest, Mapping):
-                return cls._parse_datetime(
-                    latest.get("end")
-                    or latest.get("timestamp")
-                    or latest.get("time")
-                )
+                return cls._subscription_bar_end(binding, latest)
         if isinstance(cached_history, Mapping):
+            last_bar = cached_history.get("lastBar")
+            if isinstance(last_bar, Mapping):
+                return cls._subscription_bar_end(binding, last_bar)
             return cls._parse_datetime(
                 cached_history.get("lastBarAt")
                 or cached_history.get("last_bar_at")
@@ -1089,20 +1106,30 @@ class StrategySpecService:
                 if latest_at is None or candidate > latest_at:
                     latest_at = candidate
         if latest_at is None and isinstance(history_snapshot, Mapping):
+            last_bar = history_snapshot.get("lastBar")
             latest_at = cls._parse_datetime(
+                last_bar.get("timestamp") or last_bar.get("time")
+            ) if isinstance(last_bar, Mapping) else cls._parse_datetime(
                 history_snapshot.get("lastBarAt") or history_snapshot.get("last_bar_at")
             )
-        if latest_at is None or latest_at <= processed_at:
+        if latest_at is None:
             return False
-        # Ignore exactly one newer bar only while that bar is still open.  If
-        # the gap is larger than one interval, at least one closed bar between
-        # processed_at and latest_at is pending and the runtime must catch up.
+        # Processed timestamps are closed-bar ends. The current open bar
+        # starts at that boundary; a later start proves a closed bar is missing.
         closes_at = latest_at + interval
+        if closes_at <= processed_at:
+            return False
         if interval == timedelta(days=1):
             cme_session_close = cls._cme_daily_provider_bar_close(binding, latest_at)
             if cme_session_close is not None:
-                closes_at = cme_session_close
-        return latest_at - processed_at <= interval and closes_at > now
+                # A Monday/holiday-session daily label can be several natural
+                # days after the last processed Friday close. Only completed
+                # trading sessions can establish a missing closed daily bar;
+                # the calendar gap alone must not turn an open bar into lag.
+                return cme_session_close > now and not cls._bar_binding_update_due(
+                    binding, reference_at=processed_at, now=now
+                )
+        return latest_at <= processed_at and closes_at > now
 
     @classmethod
     def _history_snapshot_update_due(
@@ -1119,6 +1146,9 @@ class StrategySpecService:
         latest_at = cls._parse_datetime(
             history_snapshot.get("lastBarAt") or history_snapshot.get("last_bar_at")
         )
+        last_bar = history_snapshot.get("lastBar")
+        if isinstance(last_bar, Mapping):
+            latest_at = cls._subscription_bar_end(binding, last_bar)
         if latest_at is None:
             return False
         return cls._bar_binding_update_due(binding, reference_at=latest_at, now=now)
@@ -13878,6 +13908,7 @@ class StrategySpecService:
             if historical_count <= 0 and isinstance(cached_history, Mapping):
                 historical_count = int(cached_history.get("count") or 0)
             latest_bar_at = self._latest_bar_timestamp_from_subscription_state(
+                binding=binding,
                 historical_bars=historical_bars,
                 cached_history=cached_history if isinstance(cached_history, Mapping) else None,
             )

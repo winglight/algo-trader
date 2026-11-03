@@ -11,6 +11,73 @@ from src.market_data import service as module
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('use_rth', [False, True])
+async def test_bar_recovery_deadline_uses_the_subscribed_session_during_premarket(use_rth):
+    # 08:00 New York: QQQ ETH bars are live, RTH bars are still paused.
+    from src.market_data import deadlines as deadlines_module
+    from unittest.mock import patch
+    now = datetime(2026, 11, 2, 13, 0, tzinfo=timezone.utc)
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(symbol='QQQ', sec_type='STK', exchange='SMART',
+        enable_bars=True, enable_dom=False, enable_ticker=False, bar_timeframe='bar_5m', bar_use_rth=use_rth)
+    identity = config.subscription_id
+    handle = _SubscriptionHandle(service, config, object())
+    owner = SubscriptionFeatureState()
+    owner.add_reference('spec-deployment:43', config)
+    service._subscriptions[identity] = handle
+    service._subscription_owners[identity] = {'spec-deployment:43': owner}
+    service._stream_push_marks[identity] = {'bars': now-timedelta(minutes=45)}
+    service._deadlines.origins[('stream', identity, 'bars')] = (id(handle), now-timedelta(hours=1))
+    try:
+        with patch.object(deadlines_module, 'datetime', Clock):
+            await service._deadlines.sync()
+        at = service._deadlines.timers[('stream', identity, 'bars')][0]
+        if use_rth:
+            assert at > now+timedelta(hours=1)
+        else:
+            assert at < now
+    finally:
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_another_failed_stream_restart_rearms_its_native_data_deadline():
+    service = MarketDataService(MarketDataServiceSettings())
+    service._live_market_data_paused = lambda **kwargs: (False, 0)
+    config = MarketDataSubscription(symbol='QQQ', enable_bars=True, enable_dom=False,
+        enable_ticker=False, bar_timeframe='bar_5m', bar_use_rth=False)
+    identity = config.subscription_id
+    handle = _SubscriptionHandle(service, config, object())
+    owner = SubscriptionFeatureState()
+    owner.add_reference('spec-deployment:43', config)
+    service._subscriptions[identity] = handle
+    service._subscription_owners[identity] = {'spec-deployment:43': owner}
+    old = datetime.now(timezone.utc)-timedelta(hours=1)
+    key = ('stream', identity, 'bars')
+    service._stream_push_marks[identity] = {'bars': old}
+    service._deadlines.origins[key] = (id(handle), old)
+    try:
+        await service._deadlines.sync()
+        _, token, timer = service._deadlines.timers.pop(key)
+        timer.cancel()
+        service._deadlines.fired[key] = token
+        restarted = datetime.now(timezone.utc)
+        service._stream_restart_marks[identity] = {'bars': restarted}
+        await service._deadlines.sync()
+        at, new_token, _ = service._deadlines.timers[key]
+        assert new_token != token
+        assert at >= restarted+timedelta(minutes=5)
+        # Recovery must never re-stamp retained data as a new PUSH.
+        assert service._stream_push_marks[identity]['bars'] == old
+    finally:
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_market_stays_idle_and_checks_only_the_stream_whose_native_source_expired():
     service = MarketDataService(MarketDataServiceSettings())
     service._deadlines.sync = AsyncMock()

@@ -979,12 +979,14 @@ class OrderRepository(BaseRepository):
         Do not use the performance/report query: it excludes non-FILLED orders.
         Account and adapter isolation are mandatory for execution admission.
         """
+        available = await self._get_available_columns()
+        # A native stop is an independent closing order even though it has an
+        # entry parent. Only synthetic per-fill copies duplicate an order.
+        distinct_orders = " AND COALESCE(source, '') <> 'child_fill'" if "source" in available else ""
         rows = await self.fetch_all(
             "SELECT * FROM orders WHERE is_deleted = 0 AND symbol = ? "
             "AND adapter_id = ? AND UPPER(TRIM(COALESCE(account, ''))) = ? "
-            "AND (parent_order_id IS NULL OR parent_order_id = '' "
-            "OR COALESCE(filled_quantity, 0) = 0 "
-            "OR status NOT IN ('Filled', 'Cancelled', 'ApiCancelled', 'Inactive', 'Rejected'))",
+            + distinct_orders,
             [symbol, adapter_id, str(account or "").strip().upper()],
         )
         return [OrderRecord.from_row(row) for row in rows]
@@ -1048,10 +1050,8 @@ class OrderRepository(BaseRepository):
                 )
         if identifier_clauses:
             conditions.append("(" + " OR ".join(identifier_clauses) + ")")
-        if "parent_order_id" in available:
-            conditions.append(
-                "(parent_order_id IS NULL OR parent_order_id = '')"
-            )
+        if "source" in available:
+            conditions.append("COALESCE(source, '') <> 'child_fill'")
         if metric_clauses:
             conditions.append("(" + " OR ".join(metric_clauses) + ")")
         if lookback_hours > 0:
@@ -1408,8 +1408,8 @@ class OrderRepository(BaseRepository):
 
         if not query.include_deleted and "is_deleted" in available:
             conditions.append("is_deleted = 0")
-        if not query.include_child_orders and "parent_order_id" in available:
-            conditions.append("(parent_order_id IS NULL OR parent_order_id = '')")
+        if not query.include_child_orders and "source" in available:
+            conditions.append("COALESCE(source, '') <> 'child_fill'")
         if query.command_id and "command_id" in available:
             conditions.append("command_id = ?")
             params.append(query.command_id)
@@ -2074,8 +2074,8 @@ class OrderRepository(BaseRepository):
 
         if "is_deleted" in available:
             conditions.append("is_deleted = 0")
-        if "parent_order_id" in available:
-            conditions.append("(parent_order_id IS NULL OR parent_order_id = '')")
+        if "source" in available:
+            conditions.append("COALESCE(source, '') <> 'child_fill'")
         if symbol and "symbol" in available:
             conditions.append("symbol = ?")
             params.append(symbol)
