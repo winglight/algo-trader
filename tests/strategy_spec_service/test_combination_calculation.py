@@ -20,6 +20,7 @@ from tests.strategy_spec_service.test_combination_initial_history import (
     REQUEST,
 )
 from tests.strategy_spec_service.test_combination_refresh import SESSION, CLOSE
+from tests.strategy_spec_service.test_combination_input_queue import InputQueueDatabase
 
 
 def db_with_receipts():
@@ -98,6 +99,7 @@ def service():
         engine=object(),
         calendar=SimpleNamespace(session=AsyncMock(return_value=SESSION)),
         clock=lambda: CLOSE + timedelta(days=3),
+        input_queue=InputQueueDatabase().queue(),
     )
     value.capability_for_combination = AsyncMock(
         return_value=ReportReplayCapability(True, engine_digest="engine")
@@ -165,4 +167,5 @@ async def test_changed_definition_is_a_visible_exclusion_not_a_replay_manifest()
     args = value.jobs.enqueue_calculation.call_args.kwargs
     assert [m['sessionDate'] for m in args['manifests']] == [END.isoformat()]
     assert args['skipped'] == [{'sessionDate': START.isoformat(), 'reason':'REPORT_SCREENER_REVISION_CHANGED'}]
+
 

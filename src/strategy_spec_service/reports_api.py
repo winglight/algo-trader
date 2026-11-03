@@ -101,6 +101,18 @@ async def combination_detail(combo_id: str, request: Request):
         raise HTTPException(404, detail=str(exc)) from exc
 
 
+@router.get("/combinations/{combo_id}/days")
+async def combination_days(
+    combo_id: str, request: Request,
+    page: int = Query(1, ge=1, le=2147483647),
+    page_size: int = Query(10, ge=10, le=10),
+):
+    try:
+        return await combinations(request).list_days(combo_id, page=page, page_size=page_size)
+    except KeyError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+
+
 class AutoUpdateRequest(BaseModel):
     autoUpdate: bool
     expectedRevision: int = Field(gt=0)
@@ -255,4 +267,5 @@ async def account_report(
         **({"reportingScope": snapshot["reportingScope"]} if "reportingScope" in snapshot else {}),
     }
     return result
+
 
