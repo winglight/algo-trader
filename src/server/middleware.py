@@ -119,11 +119,11 @@ class DemoModeMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request, call_next):  # type: ignore[override]
         if not _is_demo_mode_enabled():
-            return await call_next(request)
+            return await _call_next_allowing_client_disconnect(request, call_next)
 
         method = request.method.upper()
         if method in self._safe_methods:
-            return await call_next(request)
+            return await _call_next_allowing_client_disconnect(request, call_next)
 
         path = _normalize_request_path(request.url.path)
         should_block = (
@@ -133,7 +133,7 @@ class DemoModeMiddleware(BaseHTTPMiddleware):
             or any(token in path for token in self._write_block_contains)
         )
         if not should_block:
-            return await call_next(request)
+            return await _call_next_allowing_client_disconnect(request, call_next)
 
         return JSONResponse(
             status_code=403,

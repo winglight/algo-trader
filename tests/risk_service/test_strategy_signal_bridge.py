@@ -249,6 +249,23 @@ async def test_same_direction_and_wrong_side_exit_do_not_close(monkeypatch, quan
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('quantity,action', [(4, 'EXIT_SHORT'), (-40, 'EXIT_LONG'), (4, 'CLOSE_SHORT'), (-4, 'CLOSE_LONG')])
+async def test_wrong_side_close_has_explicit_result_without_reading_opening_route(monkeypatch, quantity, action):
+    from unittest.mock import AsyncMock
+    from src.risk_service import strategy_signal_bridge as bridge
+    f = await _fixture(monkeypatch, quantity=quantity)
+    f.payload['signals'][0]['action'] = action
+    read = AsyncMock(side_effect=ConnectionError('orders unavailable'))
+    monkeypatch.setattr(bridge, '_opening_route', read)
+    response = await f.service.evaluate_strategy_signals(f.payload)
+    assert _only_result(response)['disposition'] == 'consumed'
+    assert _only_result(response)['reason'] == 'exit_side_does_not_match_position'
+    read.assert_not_awaited()
+    assert response['events'] == []
+    assert f.orders.submissions == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("scope,route,expected", [("entry_route_only", "other-route", False),
                                                  ("entry_route_only", "entry-route", True),
                                                  ("any_route", "other-route", True)])

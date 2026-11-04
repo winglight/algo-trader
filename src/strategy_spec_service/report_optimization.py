@@ -15,8 +15,20 @@ from pydantic import BaseModel, ConfigDict, Field
 from fastapi.encoders import jsonable_encoder
 from ati_shared_sdk.common.accounting.performance import period_bounds
 from .combination_jobs import input_digest
+from ati_shared_sdk.common.accounting.performance import count_realized_trades
 from .performance import load_performance_ledger
 from .report_studio_client import ReportStudioClient
+
+
+def optimization_trade_counts(task):
+    """Read-only projection from frozen canonical facts; never rewrite evidence."""
+    ledger = task['evidence']['ledger']
+    metrics = ledger['metrics']
+    events = ledger.get('events')
+    return {
+        'realized': count_realized_trades(events) if isinstance(events, list) else metrics.get('realizedTradeCount'),
+        'completed': metrics.get('completedTradeCount', metrics.get('tradeCount')),
+    }
 
 
 class Strict(BaseModel):
@@ -236,7 +248,7 @@ class ReportOptimizationService:
                 ),
             }
         task["allowedActions"]=self.loop.allowed_actions(task)
-        return task
+        return {**task, 'tradeCounts': optimization_trade_counts(task)}
 
     async def wait(self, identity, after_revision, max_wait_seconds=25):
         deadline = asyncio.get_running_loop().time() + min(max_wait_seconds, 25)

@@ -17,7 +17,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ati_shared_sdk.common.llm_types import LlmRunResult
 from ati_shared_sdk.database import BaseRepository
@@ -26,10 +26,10 @@ from ati_shared_sdk.database import BaseRepository
 class LocalLlmProviderWrite(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    provider_type: str = Field(default="web_ai", alias="providerType")
-    name: str = "Web-to-AI"
+    provider_type: str = Field(default="local_agent", alias="providerType")
+    name: str = "Local Agent"
     base_url: str = Field(default="", alias="baseUrl")
-    model: str = "gpt-4o-mini"
+    model: str = "codex"
     api_key: str | None = Field(default=None, alias="apiKey")
     enabled: bool = True
     timeout_seconds: int = Field(default=120, ge=1, le=300, alias="timeoutSeconds")
@@ -38,14 +38,20 @@ class LocalLlmProviderWrite(BaseModel):
     @classmethod
     def _provider_type(cls, value: str) -> str:
         normalized = value.strip().lower().replace("-", "_")
-        if normalized not in {"web_ai", "openai", "openai_compatible"}:
-            raise ValueError("providerType must be web_ai, openai, or openai_compatible")
+        if normalized not in {"local_agent", "openai", "openai_compatible"}:
+            raise ValueError("providerType must be local_agent, openai, or openai_compatible")
         return normalized
 
     @field_validator("name", "base_url", "model")
     @classmethod
     def _strip(cls, value: str) -> str:
         return value.strip()
+
+    @model_validator(mode="after")
+    def _local_agent(self):
+        if self.provider_type == 'local_agent' and self.model not in {'codex', 'claude'}:
+            raise ValueError('Local Agent must be codex or claude')
+        return self
 
 
 class LocalLlmProviderStatus(BaseModel):
@@ -96,7 +102,7 @@ class LocalLlmProviderConfig:
             "enabled": self.enabled,
             "timeoutSeconds": self.timeout_seconds,
             "apiKeyConfigured": bool(self.api_key),
-            "configured": bool(self.enabled and self.base_url and self.model),
+            "configured": bool(self.enabled and self.base_url and self.model and self.provider_type != "web_ai" and (self.provider_type != "local_agent" or bool(self.api_key))),
         }
 
 
@@ -116,7 +122,7 @@ class LocalLlmProviderStore(BaseRepository):
             "SELECT config_value FROM config WHERE config_key = ?", (self.CONFIG_KEY,)
         )
         if row is None or not row.get("config_value"):
-            return LocalLlmProviderConfig("web_ai", "Web-to-AI", "", "gpt-4o-mini", "", True, 120)
+            return LocalLlmProviderConfig("local_agent", "Local Agent", "", "codex", "", True, 120)
         raw = row["config_value"]
         if isinstance(raw, (bytes, bytearray)):
             raw = raw.decode("utf-8")
@@ -158,10 +164,11 @@ class LocalLlmProviderStore(BaseRepository):
 
     async def resolve(self, value: LocalLlmProviderWrite) -> LocalLlmProviderConfig:
         current = await self.get()
-        api_key = current.api_key if value.api_key is None else value.api_key.strip()
+        same_provider = current.provider_type == value.provider_type and current.base_url == value.base_url.rstrip("/")
+        api_key = (current.api_key if same_provider else "") if value.api_key is None else value.api_key.strip()
         return LocalLlmProviderConfig(
             provider_type=value.provider_type,
-            name=value.name or ("Web-to-AI" if value.provider_type == "web_ai" else "OpenAI Compatible"),
+            name=value.name or ("Local Agent" if value.provider_type == "local_agent" else "OpenAI Compatible"),
             base_url=value.base_url.rstrip("/"),
             model=value.model,
             api_key=api_key,
@@ -325,6 +332,8 @@ class LocalLlmService:
     async def _chat(
         self, config: LocalLlmProviderConfig, *, messages: list[dict[str, str]]
     ) -> tuple[str, str | None]:
+        if config.provider_type == "web_ai":
+            raise RuntimeError("Web-to-AI is no longer supported. Select Local Agent, OpenAI, or OpenAI compatible and save the configuration.")
         if not config.enabled:
             raise RuntimeError("Local LLM provider is disabled")
         if not config.base_url:
@@ -351,7 +360,7 @@ def _chat_url(base_url: str, provider_type: str) -> str:
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise RuntimeError("Local LLM provider URL must use http or https")
     path = parsed.path.rstrip("/")
-    if provider_type in {"openai", "openai_compatible"}:
+    if provider_type in {"local_agent", "openai", "openai_compatible"}:
         if path.endswith("/chat/completions"):
             resolved = path
         elif not path:
@@ -375,6 +384,14 @@ def _provider_test_error(exc: Exception, config: LocalLlmProviderConfig) -> str:
             "running and reachable from the trading system, then try again."
         )
     if isinstance(exc, httpx.HTTPStatusError):
+        if config.provider_type == 'local_agent':
+            try:
+                detail = exc.response.json().get('detail', '')
+            except (ValueError, AttributeError):
+                detail = ''
+            known = ('LOCAL_AGENT_NOT_INSTALLED', 'LOCAL_AGENT_REQUEST_FAILED', 'LOCAL_AGENT_EXIT_FAILED', 'LOCAL_AGENT_EMPTY_RESPONSE', 'LOCAL_AGENT_TIMEOUT', 'LOCAL_AGENT_BRIDGE_UNAUTHORIZED', 'LOCAL_AGENT_INVALID_RESPONSE', 'LOCAL_AGENT_INPUT_TOO_LARGE', 'LOCAL_AGENT_OUTPUT_TOO_LARGE')
+            if isinstance(detail, str) and detail.split(':', 1)[0] in known:
+                return detail.split(':', 1)[0] + ': ' + config.model
         return (
             f"The AI provider returned HTTP {exc.response.status_code}. "
             "Check the provider URL, credentials, and service logs, then try again."

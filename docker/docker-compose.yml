@@ -197,6 +197,8 @@ services:
       dockerfile: docker/Dockerfile.strategy-spec-service
       additional_contexts: *ati-shared-sdk-build-contexts
     container_name: algo-trader-strategy-spec
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "8114:8114"
     volumes:

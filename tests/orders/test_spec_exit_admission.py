@@ -510,14 +510,17 @@ async def test_actual_position_at_or_below_saved_target_does_not_close_more(tmp_
 
 
 @pytest.mark.asyncio
-async def test_optional_original_adapter_is_checked_before_insert(tmp_path):
+async def test_optional_legacy_adapter_metadata_cannot_replace_entry_lifecycle_proof(tmp_path):
     repo = repository(make_database(tmp_path))
     order = submission()
     order.raw_payload["metadata"]["spec_exit_entry_adapter_id"] = "other-broker"
     worker = service(repo)
-    with pytest.raises(OrderExecutionError, match="entry_adapter_changed"):
-        await worker.submit_order(order)
-    assert not await repo.fetch_all("SELECT * FROM orders")
+    result = await worker.submit_order(order)
+    # Runner owns current execution admission. A legacy adapter metadata field
+    # is not authority, and absent opening evidence still prevents dispatch.
+    assert result.status is OrderStatus.REJECTED
+    assert result.spec_exit_dispatch_state == "PREPARED"
+    worker._submit_to_ib.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -661,6 +664,20 @@ def orders_app(repo, *, reporter=None):
 
 
 @pytest.mark.asyncio
+async def test_scoped_read_uses_real_service_without_submission_or_connection_bootstrap(tmp_path):
+    import json
+    import httpx
+    repo = repository(make_database(tmp_path))
+    entry = await add_entry(repo)
+    app = orders_app(repo)
+    app.state.order_service = OrderExecutionService(repo, OrdersServiceSettings())
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://orders") as client:
+        response = await client.get(f"/orders/{entry.id}", headers={"X-Spec-Exit-Scope": json.dumps(expected_scope())})
+        assert response.status_code == 200
+        assert response.json()["scopeVerified"] == "spec-exit.v1"
+
+
+@pytest.mark.asyncio
 async def test_existing_detail_scoped_receipt_redacts_account_and_audit_header(tmp_path):
     import json
     import httpx
@@ -775,8 +792,8 @@ async def test_later_fill_requires_explicit_lifecycle_but_legacy_owner_fields_ma
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("active_adapter, expected_status", [("other_adapter", 404), (None, 503)])
-async def test_scoped_detail_requires_current_active_adapter_before_identity_proof(tmp_path, active_adapter, expected_status):
+@pytest.mark.parametrize("active_adapter", ["other_adapter", None])
+async def test_scoped_historical_detail_does_not_require_a_live_adapter(tmp_path, active_adapter):
     import json
     import httpx
     repo = repository(make_database(tmp_path))
@@ -788,18 +805,23 @@ async def test_scoped_detail_requires_current_active_adapter_before_identity_pro
     else:
         resolver.return_value = (active_adapter, "PAPER")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://orders") as client:
-        # A caller copying adapter_id from the original row cannot assert active ownership.
+        # This verifies stored identity only; action admission still checks the
+        # current adapter independently. Historical reads survive broker loss.
         response = await client.get(f"/orders/{entry.id}", headers={"X-Spec-Exit-Scope": json.dumps(expected_scope())})
-        assert response.status_code == expected_status
-        assert "scopeVerified" not in response.json()
-        assert "DU123" not in response.text
+        assert response.status_code == 200
+        assert response.json()["scopeVerified"] == "spec-exit.v1"
+        wrong_scope = {**expected_scope(), "expected_adapter_id": "wrong_adapter"}
+        mismatch = await client.get(f"/orders/{entry.id}", headers={"X-Spec-Exit-Scope": json.dumps(wrong_scope)})
+        assert mismatch.status_code == 404
+        assert "scopeVerified" not in mismatch.json()
+        assert "DU123" not in mismatch.text
         unscoped = await client.get(f"/orders/{entry.id}")
         assert unscoped.status_code == 200
-        resolver.assert_awaited_once()
+        resolver.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_scoped_detail_cannot_use_cached_identity_while_broker_switch_is_blocked(tmp_path):
+async def test_broker_switch_blocks_actions_without_blocking_stored_scope_reads(tmp_path):
     import json
     import httpx
     repo = repository(make_database(tmp_path))
@@ -808,8 +830,8 @@ async def test_scoped_detail_cannot_use_cached_identity_while_broker_switch_is_b
     app.state.order_service._ensure_broker_switch_allows_submission.side_effect = OrderExecutionError("broker switch blocked")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://orders") as client:
         response = await client.get(f"/orders/{entry.id}", headers={"X-Spec-Exit-Scope": json.dumps(expected_scope())})
-        assert response.status_code == 503
-        assert response.json() == {"detail": "order scope unavailable"}
+        assert response.status_code == 200
+        assert response.json()["scopeVerified"] == "spec-exit.v1"
         app.state.order_service._active_adapter_identity.assert_not_awaited()
         assert (await client.get(f"/orders/{entry.id}")).status_code == 200
-        app.state.order_service._ensure_broker_switch_allows_submission.assert_awaited_once()
+        app.state.order_service._ensure_broker_switch_allows_submission.assert_not_awaited()

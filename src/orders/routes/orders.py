@@ -1197,16 +1197,10 @@ async def get_order(order_id: int, request: Request) -> dict[str, Any]:
                 raise ValueError
         except (TypeError, ValueError):
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="invalid spec exit scope") from None
-        try:
-            service = _get_service(request)
-            await service._ensure_broker_switch_allows_submission()
-            active_adapter_id, _ = await service._active_adapter_identity()
-            if not active_adapter_id:
-                raise ValueError("active adapter unavailable")
-        except Exception:
-            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="order scope unavailable") from None
-        if (record.adapter_id != active_adapter_id
-                or not OrderExecutionService.spec_exit_record_matches_scope(record, scope)):
+        # This is a proof about the persisted order, not admission to submit a
+        # new order. A disconnected/switched broker must not erase historical
+        # attribution. Submission/cancellation retain their own live gates.
+        if not OrderExecutionService.spec_exit_record_matches_scope(record, scope):
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"order {order_id} not found")
     response = {"order": _record_payload(record)}
     await enrich_order_payloads(repository, [record], [response["order"]])

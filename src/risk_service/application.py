@@ -10,8 +10,6 @@ from dataclasses import replace
 from urllib.parse import parse_qs, urlparse
 from typing import Callable, Mapping
 
-import httpx
-
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -79,7 +77,8 @@ from .options_entry_service import OptionEntryPolicies, OptionEntryService
 from .routes import include_routes
 from .service import RiskService
 from .session_calendar import BrokerSessionCalendar
-from .spec_runtime import SpecEEStateStore, SpecRiskRuntimeRegistry, build_spec_runtime_record
+from .spec_runtime import SpecEEStateStore, SpecRiskRuntimeRegistry
+from .spec_runtime_client import SpecRuntimeClient
 from .state import RiskStateStore
 from .global_state import GlobalRiskRuntime
 from ati_shared_sdk.common.orders_api import OrderServiceClient
@@ -720,6 +719,13 @@ def create_app(
             discovery=resources.service_discovery,
             specs=(
                 DiscoveredServiceClientSpec(
+                    service_name="strategy-spec",
+                    state_attr="spec_runtime_client",
+                    factory=lambda resolver: SpecRuntimeClient(resolver, spec_runtime_registry),
+                    explicit_base_url=os.getenv("STRATEGY_SPEC_SERVICE_URL"),
+                    metadata_keys=("strategy_spec_base_url", "rest_base_url", "api_url", "url"),
+                ),
+                DiscoveredServiceClientSpec(
                     service_name="broker-runner",
                     state_attr="broker_calendar_client",
                     factory=lambda resolver: BrokerRunnerClient(resolver, timeout=5.0),
@@ -765,6 +771,14 @@ def create_app(
             logger=LOGGER,
         )
         await client_bootstrap.ensure_once()
+        if getattr(app.state, "spec_runtime_client", None) is None:
+            app.state.spec_runtime_client = SpecRuntimeClient(
+                ServiceConfigResolver(
+                    "strategy-spec", discovery=resources.service_discovery,
+                    explicit_base_url=os.getenv("STRATEGY_SPEC_SERVICE_URL"),
+                    metadata_keys=("strategy_spec_base_url", "rest_base_url", "api_url", "url"),
+                ), spec_runtime_registry,
+            )
         if resources.redis_manager is not None or resources.service_discovery is not None:
             client_bootstrap_task = asyncio.create_task(
                 client_bootstrap.run_forever(),
@@ -911,28 +925,7 @@ def create_app(
 
         risk_service.set_orders_client(orders_client)
         async def _load_spec_runtime_for_symbol(symbol: str) -> bool:
-            base_url = os.environ.get(
-                "STRATEGY_SPEC_SERVICE_URL", "http://strategy-spec-service:8114"
-            ).rstrip("/")
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                response = await client.get(
-                    f"{base_url}/internal/runtime/risk-ee-spec",
-                    params={"symbol": symbol},
-                )
-            response.raise_for_status()
-            payload = response.json()
-            records_payload = payload.get("records") if isinstance(payload, Mapping) else None
-            if not isinstance(records_payload, list):
-                raise ValueError("Strategy SPEC Risk/EE snapshot is missing records")
-            records = [
-                build_spec_runtime_record(item)
-                for item in records_payload
-                if isinstance(item, Mapping)
-            ]
-            if len(records) != len(records_payload):
-                raise ValueError("Strategy SPEC Risk/EE snapshot contains an invalid record")
-            spec_runtime_registry.replace_for_symbol(symbol, records)
-            return bool(records)
+            return await app.state.spec_runtime_client.load(symbol)
 
         risk_service.set_spec_runtime_loader(_load_spec_runtime_for_symbol)
         risk_service.set_account_client(account_client)
@@ -945,12 +938,7 @@ def create_app(
 
         async def _reload_spec_runtime_after_start(_subjects=None) -> None:
             """Replay once per process/dependency recovery, never on an interval."""
-            base_url = os.environ.get(
-                "STRATEGY_SPEC_SERVICE_URL", "http://strategy-spec-service:8114"
-            ).rstrip("/")
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                response = await client.post(f"{base_url}/internal/runtime/risk-spec/reload")
-            response.raise_for_status()
+            await app.state.spec_runtime_client.reload()
             LOGGER.info("Reloaded running Strategy SPEC risk registrations from dependency source")
 
         from .spec_replay import run_spec_replay

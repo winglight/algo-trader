@@ -6,7 +6,7 @@ from datetime import date
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.responses import JSONResponse
-from .report_optimization import AssessmentPreview, MODELS, READ_NATIVE, WORKSPACE_NATIVE
+from .report_optimization import AssessmentPreview, MODELS, READ_NATIVE, WORKSPACE_NATIVE, optimization_trade_counts
 
 from .report_optimization_loop import LOOP_MODELS
 MODELS.update(LOOP_MODELS)
@@ -53,6 +53,7 @@ async def list_optimizations(request: Request):
         # per-session trades are fetched only when a detail is opened.
         value={k:task[k] for k in ("id","kind","name","packageId","revision","state","evidenceHash","createdAt","plan","studyId") if k in task}
         evidence=task['evidence']
+        value['tradeCounts']=optimization_trade_counts(task)
         value['evidence']={k:evidence.get(k) for k in ('scope','latestVersionId','specHash','configurations')}
         value['evidence']['ledger']={k:evidence['ledger'].get(k) for k in ('metrics','quality','ledgerRevision')}
         return value
@@ -126,7 +127,7 @@ async def optimization_command(identity: str, command: str, payload: dict, reque
     try:
         model = MODELS[command].model_validate(payload)
         value=await service(request).command(identity, command, model, request_headers=headers(request))
-        return {**value,"allowedActions":service(request).loop.allowed_actions(value)}
+        return {**value,"allowedActions":service(request).loop.allowed_actions(value),"tradeCounts":optimization_trade_counts(value)}
     except (KeyError, ValueError, HTTPException) as exc:
         failure(exc)
 

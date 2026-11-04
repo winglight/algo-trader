@@ -155,6 +155,14 @@ async def evaluate_strategy_signals(service: Any, payload: Mapping[str, Any]) ->
     if stamp is None or stamp <= opened_at:
         return response("signal_timestamp_pre_entry_or_missing")
     bar_start = stamp - timedelta(seconds=interval_seconds)
+    position_side = "long" if position.quantity > 0 else "short"
+    if all(str(signal.get("action") or "").upper() in {"EXIT_LONG", "EXIT_SHORT", "CLOSE_LONG", "CLOSE_SHORT"}
+           and ee_signal_context_from_action(signal.get("action"))[1] == position_side
+           for signal in signals):
+        # A close for the opposite position side cannot act on this position.
+        # Do not hide that deterministic result behind an unrelated history
+        # transport failure, and never convert EXIT_LONG into closing a short.
+        return response("exit_side_does_not_match_position", "consumed")
     try:
         route = await _opening_route(service, position, opened_at, record)
     except Exception:
@@ -168,7 +176,6 @@ async def evaluate_strategy_signals(service: Any, payload: Mapping[str, Any]) ->
         return response("entry_route_ownership_unavailable")
     result = response("same_direction", "allow_entry")
     eligible = []
-    position_side = "long" if position.quantity > 0 else "short"
     for signal, item in zip(signals, result["results"]):
         action, side = ee_signal_context_from_action(signal.get("action"))
         is_exit = str(signal.get("action") or "").upper().startswith(("EXIT_", "CLOSE_"))

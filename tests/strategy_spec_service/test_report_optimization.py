@@ -393,3 +393,18 @@ async def test_owned_handoff_uses_existing_user_login_and_same_native_controller
     denied=ReportStudioClient(spec,{},transport=httpx.MockTransport(lambda _:httpx.Response(403,json={'private':'not returned'})))
     with pytest.raises(StudioMCPError,match='USER_AUTHORIZATION_REQUIRED'):
         await denied.call('research_study_export_candidate',{'studyId':'other','configurationHash':'c'*64})
+
+
+def test_frozen_partial_realizations_have_counts_without_changing_evidence():
+    from copy import deepcopy
+    from src.strategy_spec_service.report_optimization import optimization_trade_counts
+    task = {'evidence': {'ledger': {'metrics': {'tradeCount': 0}, 'events': [
+        {'roundId':'cycle-1','entryId':'entry-1','gross':'0.25'},
+        {'roundId':'cycle-1','entryId':'entry-2','gross':'0.5'},
+        {'roundId':None,'entryId':None,'gross':'0'},
+    ]}}}
+    original = deepcopy(task)
+    assert optimization_trade_counts(task) == {'realized':1,'completed':0}
+    assert task == original
+    task['evidence']['ledger']['events'].append({'roundId':'cycle-2','entryId':'entry-3','gross':'-0.1'})
+    assert optimization_trade_counts(task)['realized'] == 2
