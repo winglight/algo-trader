@@ -1074,7 +1074,7 @@ def test_current_subscription_rejects_empty_history_snapshot(
     )
 
 
-def test_recoverable_subscription_ignores_stale_history_when_subscriber_is_current(
+def test_recoverable_subscription_repairs_stale_history_despite_recent_push(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service = StrategySpecService(market_data_client=object())
@@ -1115,7 +1115,7 @@ def test_recoverable_subscription_ignores_stale_history_when_subscriber_is_curre
         },
     )
 
-    assert recoverable == []
+    assert recoverable == deployment["subscription_bindings"]
 
 
 def test_new_hour_subscription_with_stale_history_gets_one_interval_to_push(
@@ -1565,7 +1565,7 @@ async def test_background_subscription_sync_wakes_unprocessed_live_push(
 
     assert await service.synchronize_running_market_data_subscriptions() is True
 
-    assert calls == [("wake_unprocessed", 8)]
+    assert calls == [("wake_unprocessed", 8), ("queue_recovery", 8)]
 
 
 @pytest.mark.asyncio
@@ -1634,6 +1634,9 @@ async def test_periodic_sync_clears_persisted_in_progress_recovery_and_publishes
     service._build_live_subscription_summaries = lambda *_args, **_kwargs: []  # type: ignore[method-assign]
     service._deployment_market_data_subscriptions_current = (  # type: ignore[method-assign]
         lambda *_args, **_kwargs: True
+    )
+    service._recoverable_market_data_subscription_bindings = (  # type: ignore[method-assign]
+        lambda *_args, **_kwargs: []
     )
     service._wake_deployment_runtime_for_pending_cached_bars = _wake  # type: ignore[method-assign]
     service._publish_runtime_update = _publish  # type: ignore[method-assign]
@@ -2054,3 +2057,199 @@ async def test_history_warm_recheck_wakes_when_cached_bar_arrives(
     signals.queue.put_nowait([('market.history', 'MNQ:bar_5m')])
     assert await asyncio.wait_for(task, 1)
     assert len(attempts) == 3
+
+
+@pytest.mark.parametrize("stale_timeframe", ["5m", "1h"])
+@pytest.mark.parametrize("recent_push", [False, True])
+@pytest.mark.asyncio
+async def test_periodic_sync_automatically_recovers_only_stale_existing_binding(
+    monkeypatch,
+    stale_timeframe,
+    recent_push,
+):
+    now = datetime(2026, 11, 4, 13, 35, tzinfo=timezone.utc)
+    _freeze_service_datetime(monkeypatch, now)
+    bindings = [
+        {"subscriptionId": f"MNQ|bar_{tf}", "symbol": "MNQ", "stream": "bars", "timeframe": tf}
+        for tf in ["5m", "1h", "1d"]
+    ]
+    processed = {"5m": now, "1h": now.replace(minute=0), "1d": now.replace(hour=0, minute=0)}
+    snapshots = {}
+    history = {}
+    for binding in bindings:
+        tf = binding["timeframe"]
+        sid = binding["subscriptionId"]
+        stale_at = now - timedelta(hours=3)
+        pushed = now if recent_push or tf != stale_timeframe else stale_at
+        snapshots[sid] = {
+            "bar_subscribers": [
+                {
+                    "owner_id": "spec-deployment:8",
+                    "subscribed_at": (now - timedelta(hours=5)).isoformat(),
+                    "pushed_at": pushed.isoformat(),
+                }
+            ]
+        }
+        history[sid] = {
+            "count": 300,
+            "lastBarAt": (stale_at if tf == stale_timeframe else processed[tf]).isoformat(),
+        }
+    deployment = {
+        "deployment_id": 8,
+        "package_id": 7,
+        "version_id": 14,
+        "status": "running",
+        "subscription_bindings": bindings,
+        "runtime_state": {
+            "lastProcessedBarTimestamps": {
+                b["subscriptionId"]: processed[b["timeframe"]].isoformat() for b in bindings
+            }
+        },
+    }
+    repository = _RecoveryRepository()
+    repository.deployments = [deployment]
+    service = StrategySpecService(repository=repository, market_data_client=object())
+
+    async def projection(current, **kwargs):
+        return current
+
+    async def load_snapshots():
+        return snapshots
+
+    async def load_history(*args, **kwargs):
+        return history
+
+    async def wake(*args, **kwargs):
+        return False
+
+    queued = []
+
+    def queue(current, **kwargs):
+        queued.append(kwargs)
+        return "queued"
+
+    monkeypatch.setattr(service, "_ensure_runtime_projection", projection)
+    monkeypatch.setattr(service, "_load_market_data_subscription_snapshots", load_snapshots)
+    monkeypatch.setattr(service, "_load_cached_history_snapshots", load_history)
+    monkeypatch.setattr(service, "_wake_runtime_for_unprocessed_live_pushes", wake)
+    monkeypatch.setattr(service, "_queue_market_data_subscription_recovery", queue)
+
+    assert await service.synchronize_running_market_data_subscriptions()
+    assert queued == [
+        {
+            "bypass_cooldown": False,
+            "force_existing": True,
+            "subscription_ids": [f"MNQ|bar_{stale_timeframe}"],
+        }
+    ]
+
+    # Only fresh closed-bar evidence may clear the retained recovery status.
+    sid = f"MNQ|bar_{stale_timeframe}"
+    history[sid]["lastBarAt"] = processed[stale_timeframe].isoformat()
+    snapshots[sid]["bar_subscribers"][0]["pushed_at"] = now.isoformat()
+    deployment["runtime_state"]["subscriptionRecovery"] = {"status": "in_progress"}
+    monkeypatch.setattr(service, "_wake_deployment_runtime_for_pending_cached_bars", wake)
+    monkeypatch.setattr(service, "_publish_runtime_update", wake)
+    assert await service.synchronize_running_market_data_subscriptions()
+    assert len(queued) == 1
+    assert repository.runtime_state["subscriptionRecovery"]["status"] == "recovered"
+    summaries = service._build_live_subscription_summaries(
+        deployment, snapshots=snapshots, history_snapshots=history
+    )
+    assert all(row["payload"]["status"] == "active" for row in summaries)
+
+
+def test_history_recovery_allows_normal_bar_close_processing_grace(monkeypatch):
+    now = datetime(2026, 11, 4, 13, 0, 10, tzinfo=timezone.utc)
+    _freeze_service_datetime(monkeypatch, now)
+    service = StrategySpecService(market_data_client=object())
+    binding = {"subscriptionId": "MNQ|bar_1h", "symbol": "MNQ", "stream": "bars", "timeframe": "1h"}
+    deployment = {"deployment_id": 8, "status": "running", "subscription_bindings": [binding]}
+    snapshots = {
+        "MNQ|bar_1h": {
+            "bar_subscribers": [
+                {
+                    "owner_id": "spec-deployment:8",
+                    "subscribed_at": "2026-11-04T10:00:00+00:00",
+                    "pushed_at": now.isoformat(),
+                }
+            ]
+        }
+    }
+    history = {"MNQ|bar_1h": {"count": 300, "lastBarAt": "2026-11-04T12:00:00+00:00"}}
+    assert (
+        service._trigger_missing_market_data_subscription_recovery(
+            deployment, snapshots=snapshots, history_snapshots=history
+        )
+        == "none"
+    )
+
+
+@pytest.mark.asyncio
+async def test_background_recovery_reaches_native_subscription_api_without_service_restart(
+    monkeypatch,
+):
+    now = datetime(2026, 11, 4, 13, 35, tzinfo=timezone.utc)
+    _freeze_service_datetime(monkeypatch, now)
+    sid = "MNQ|bar_5m"
+    binding = {"subscriptionId": sid, "symbol": "MNQ", "stream": "bars", "timeframe": "5m"}
+    deployment = {
+        "deployment_id": 8,
+        "package_id": 7,
+        "version_id": 14,
+        "status": "running",
+        "subscription_bindings": [binding],
+        "runtime_state": {"lastProcessedBarTimestamps": {sid: now.isoformat()}},
+    }
+    repository = _RecoveryRepository()
+    repository.deployments = [deployment]
+    client = _RecoveryMarketDataClient()
+    service = StrategySpecService(repository=repository, market_data_client=client)
+    snapshots = {
+        sid: {
+            "bar_subscribers": [
+                {
+                    "owner_id": "spec-deployment:8",
+                    "subscribed_at": (now - timedelta(hours=5)).isoformat(),
+                    "pushed_at": (now - timedelta(hours=3)).isoformat(),
+                }
+            ]
+        }
+    }
+    history = {sid: {"count": 300, "lastBarAt": (now - timedelta(hours=3)).isoformat()}}
+
+    async def projection(current, **kwargs):
+        return current
+
+    async def load_snapshots(*args, **kwargs):
+        return snapshots
+
+    async def load_history(*args, **kwargs):
+        return history
+
+    async def bundle(*args, **kwargs):
+        return {}
+
+    async def no_op(*args, **kwargs):
+        return False
+
+    monkeypatch.setattr(service, "_ensure_runtime_projection", projection)
+    monkeypatch.setattr(service, "_load_market_data_subscription_snapshots", load_snapshots)
+    monkeypatch.setattr(
+        service, "_load_market_data_subscription_snapshots_for_bindings", load_snapshots
+    )
+    monkeypatch.setattr(service, "_load_cached_history_snapshots", load_history)
+    monkeypatch.setattr(service, "_get_version_bundle_or_raise", bundle)
+    monkeypatch.setattr(service, "_sync_history_cache_targets", no_op)
+    monkeypatch.setattr(service, "_wake_runtime_for_unprocessed_live_pushes", no_op)
+    monkeypatch.setattr(service, "_wait_and_wake_deployment_runtime_for_pending_cached_bars", no_op)
+
+    assert await service.synchronize_running_market_data_subscriptions()
+    task = service._subscription_recovery_tasks[8]
+    await task
+    assert len(client.requests) == 1
+    request = client.requests[0]
+    assert request.subscription_id == sid
+    assert request.owner_id == "spec-deployment:8"
+    assert request.force_restart is True
+    assert repository.runtime_state["subscriptionRecovery"]["status"] == "in_progress"

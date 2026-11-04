@@ -6,6 +6,7 @@ import asyncio
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 import unittest
 from ati_shared_sdk.common import history_requirements as planner
 from ati_shared_sdk.common.workflow_runtime import StrategyStudioWorkflowEngine, StrategyStudioWorkflowDefinition
@@ -22,7 +23,11 @@ assert REQ.calendar_windows[0].minimum_comparable_sessions == 14
 NOW = datetime.now(timezone.utc).replace(hour=15, minute=30, second=0, microsecond=0) - timedelta(days=1)
 
 def bars(days):
-    return [{'timestamp': (NOW - timedelta(days=d, minutes=5)).isoformat(), 'end': (NOW - timedelta(days=d)).isoformat()} for d in reversed(range(days))]
+    # Comparable-session buckets use exchange wall time, including DST changes.
+    local_now = NOW.astimezone(ZoneInfo('America/New_York'))
+    return [{'timestamp': (local_now - timedelta(days=d, minutes=5)).astimezone(timezone.utc).isoformat(),
+             'end': (local_now - timedelta(days=d)).astimezone(timezone.utc).isoformat()}
+            for d in reversed(range(days))]
 
 class Harness:
 
@@ -127,6 +132,9 @@ class Harness:
 
     def _deployment_market_data_subscriptions_current(self, *a, **k):
         return True
+
+    def _recoverable_market_data_subscription_bindings(self, *a, **k):
+        return []
 
     async def _mark_market_data_subscriptions_ensured(self, d, **k):
         return d

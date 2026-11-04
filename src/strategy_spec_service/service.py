@@ -1270,7 +1270,7 @@ class StrategySpecService:
             history_update_due = self._history_snapshot_update_due(
                 binding,
                 history_snapshot if isinstance(history_snapshot, Mapping) else None,
-                now=now,
+                now=now - timedelta(seconds=_LIVE_PUSH_PROCESSING_GRACE_SECONDS),
             )
             if (
                 pushed_at is None
@@ -1279,6 +1279,11 @@ class StrategySpecService:
             ) or (
                 pushed_at is not None
                 and source_update_due
+            ) or (
+                # A transport heartbeat/open-bar push is not proof that the
+                # required closed bars reached the cache. Recover this binding
+                # too, after allowing the normal close/processing grace.
+                pushed_at is not None and history_update_due
             ):
                 recoverable.append(dict(binding))
         return recoverable
@@ -1443,7 +1448,20 @@ class StrategySpecService:
                         projected,
                         live_subscription_rows,
                     )
-                    if self._deployment_market_data_subscriptions_current(
+                    # Presence and a recent processed timestamp do not prove
+                    # the live transport is still advancing. Repair stale
+                    # bindings before the current-data fast path can skip them.
+                    self._trigger_missing_market_data_subscription_recovery(
+                        projected,
+                        snapshots=snapshots,
+                        history_snapshots=history_snapshots,
+                    )
+                    if not self._recoverable_market_data_subscription_bindings(
+                        projected,
+                        subscription_bindings=list(projected.get("subscription_bindings") or []),
+                        snapshots=snapshots,
+                        history_snapshots=history_snapshots,
+                    ) and self._deployment_market_data_subscriptions_current(
                         projected,
                         snapshots=snapshots,
                         history_snapshots=history_snapshots,
@@ -1506,10 +1524,6 @@ class StrategySpecService:
                             )
                         continue
                 if snapshots_available:
-                    self._trigger_missing_market_data_subscription_recovery(
-                        projected,
-                        snapshots=snapshots,
-                    )
                     continue
                 # Snapshot availability is an observability signal, not proof
                 # that a persisted subscription is missing.  Force-restarting
@@ -14448,15 +14462,11 @@ class StrategySpecService:
         deployment: dict[str, Any],
         *,
         snapshots: Mapping[str, Mapping[str, Any]],
+        history_snapshots: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> str:
         if self._market_data_client is None:
             return _SUBSCRIPTION_RECOVERY_NONE
         if str(deployment.get("status") or "").strip().lower() != "running":
-            return _SUBSCRIPTION_RECOVERY_NONE
-        if self._deployment_market_data_subscriptions_present(
-            deployment,
-            snapshots=snapshots,
-        ):
             return _SUBSCRIPTION_RECOVERY_NONE
         now = datetime.now(timezone.utc)
         bindings = [
@@ -14474,30 +14484,35 @@ class StrategySpecService:
             for binding in bar_bindings
         ):
             return _SUBSCRIPTION_RECOVERY_NONE
-        if bindings and all(
-            str(binding.get("stream") or "").strip().lower() == "bars"
-            and self._binding_has_current_processed_bar(
-                deployment,
-                binding,
-                now=now,
-            )
-            for binding in bindings
-        ):
-            return _SUBSCRIPTION_RECOVERY_NONE
         deployment_id = int(deployment.get("deployment_id") or 0)
         if deployment_id <= 0:
             return _SUBSCRIPTION_RECOVERY_NONE
+        recoverable = self._recoverable_market_data_subscription_bindings(
+            deployment,
+            subscription_bindings=[dict(binding) for binding in bindings],
+            snapshots=snapshots,
+            history_snapshots=history_snapshots,
+        )
+        if not recoverable:
+            return _SUBSCRIPTION_RECOVERY_NONE
+        missing_ids = {
+            self._canonical_market_data_subscription_id(binding)
+            for binding in self._missing_market_data_subscription_bindings(
+                deployment,
+                subscription_bindings=recoverable,
+                snapshots=snapshots,
+            )
+        }
         return self._queue_market_data_subscription_recovery(
             deployment,
             bypass_cooldown=False,
-            force_existing=False,
+            force_existing=any(
+                self._canonical_market_data_subscription_id(binding) not in missing_ids
+                for binding in recoverable
+            ),
             subscription_ids=[
                 subscription_id
-                for binding in self._missing_market_data_subscription_bindings(
-                    deployment,
-                    subscription_bindings=[dict(binding) for binding in bindings],
-                    snapshots=snapshots,
-                )
+                for binding in recoverable
                 for subscription_id in [
                     self._canonical_market_data_subscription_id(binding)
                 ]
@@ -14811,7 +14826,14 @@ class StrategySpecService:
                 **deployment,
                 "subscription_bindings": subscription_bindings,
             }
-            if self._deployment_market_data_subscriptions_current(
+            if not (
+                force_existing and self._recoverable_market_data_subscription_bindings(
+                    targeted_deployment,
+                    subscription_bindings=subscription_bindings,
+                    snapshots=snapshots,
+                    history_snapshots=history_snapshots,
+                )
+            ) and self._deployment_market_data_subscriptions_current(
                 targeted_deployment,
                 snapshots=snapshots,
                 history_snapshots=history_snapshots,

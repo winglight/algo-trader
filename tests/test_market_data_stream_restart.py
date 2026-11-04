@@ -869,6 +869,7 @@ async def test_stream_watchdog_skips_restarts_while_ib_is_disconnected() -> None
     service._subscription_owners["MES"] = {"owner": SimpleNamespace(dom=1, ticker=0, bars=0)}
     service._subscriptions["MES"] = SimpleNamespace(
         config=SimpleNamespace(
+            resolved_bar_use_rth=lambda _settings: False,
             subscription_id="MES",
             enable_dom=True,
             enable_ticker=False,
@@ -893,6 +894,7 @@ async def test_stream_watchdog_uses_per_stream_start_time_before_restarting() ->
     service._subscription_owners["MES"] = {"owner": SimpleNamespace(dom=1, ticker=0, bars=0)}
     service._subscriptions["MES"] = SimpleNamespace(
         config=SimpleNamespace(
+            resolved_bar_use_rth=lambda _settings: False,
             subscription_id="MES",
             enable_dom=True,
             enable_ticker=False,
@@ -918,6 +920,7 @@ async def test_stream_watchdog_skips_paused_equity_ticker_streams() -> None:
     service._subscription_owners["SPY"] = {"owner": SimpleNamespace(dom=0, ticker=1, bars=0)}
     service._subscriptions["SPY"] = SimpleNamespace(
         config=SimpleNamespace(
+            resolved_bar_use_rth=lambda _settings: False,
             subscription_id="SPY",
             symbol="SPY",
             exchange="SMART",
@@ -949,6 +952,7 @@ async def test_stream_watchdog_skips_paused_futures_streams(monkeypatch) -> None
     }
     service._subscriptions["MNQ"] = SimpleNamespace(
         config=SimpleNamespace(
+            resolved_bar_use_rth=lambda _settings: False,
             subscription_id="MNQ",
             symbol="MNQ",
             exchange="CME",
@@ -984,6 +988,7 @@ async def test_health_snapshot_ignores_stale_streams_when_market_closed(monkeypa
     }
     service._subscriptions["MNQ"] = SimpleNamespace(
         config=SimpleNamespace(
+            resolved_bar_use_rth=lambda _settings: False,
             subscription_id="MNQ",
             symbol="MNQ",
             exchange="CME",
@@ -1019,6 +1024,7 @@ async def test_stream_watchdog_restarts_latest_price_only_streams(monkeypatch) -
     }
     service._subscriptions["MNQ"] = SimpleNamespace(
         config=SimpleNamespace(
+            resolved_bar_use_rth=lambda _settings: False,
             subscription_id="MNQ",
             symbol="MNQ",
             exchange="CME",
@@ -1066,6 +1072,7 @@ async def test_stream_watchdog_staggers_stale_latest_price_restarts() -> None:
         }
         service._subscriptions[symbol] = SimpleNamespace(
             config=SimpleNamespace(
+                resolved_bar_use_rth=lambda _settings: False,
                 subscription_id=symbol,
                 symbol=symbol,
                 exchange="CME",
@@ -1140,6 +1147,7 @@ async def test_stream_watchdog_allows_normal_five_second_bar_jitter() -> None:
     }
     service._subscriptions["MNQ"] = SimpleNamespace(
         config=SimpleNamespace(
+            resolved_bar_use_rth=lambda _settings: False,
             subscription_id="MNQ",
             symbol="MNQ",
             exchange="CME",
@@ -1200,6 +1208,7 @@ async def test_stream_watchdog_keeps_latest_price_when_last_received_time_is_fre
     }
     service._subscriptions["MNQ"] = SimpleNamespace(
         config=SimpleNamespace(
+            resolved_bar_use_rth=lambda _settings: False,
             subscription_id="MNQ",
             symbol="MNQ",
             exchange="CME",
@@ -1288,7 +1297,7 @@ async def test_stream_watchdog_does_not_restart_bar_stream_within_bar_interval()
 
 
 @pytest.mark.asyncio
-async def test_quiet_bar_stream_does_not_restart_on_an_interval() -> None:
+async def test_silent_bar_stream_automatically_restarts_after_bar_grace() -> None:
     service = MarketDataService(MarketDataServiceSettings())
     service._ib_client = SimpleNamespace(
         connection_state_snapshot=lambda: {"connected": True}
@@ -1313,7 +1322,7 @@ async def test_quiet_bar_stream_does_not_restart_on_an_interval() -> None:
 
     await service._check_stream_activity(timeout_seconds=30.0)
 
-    restart_stream.assert_not_awaited()
+    restart_stream.assert_awaited_once_with(service._subscriptions["MNQ"], "bars", force=True)
 
 
 @pytest.mark.asyncio
@@ -1998,6 +2007,7 @@ async def test_health_snapshot_reports_stale_latest_price_stream(monkeypatch) ->
     }
     service._subscriptions["MNQ"] = SimpleNamespace(
         config=SimpleNamespace(
+            resolved_bar_use_rth=lambda _settings: False,
             subscription_id="MNQ",
             symbol="MNQ",
             enable_dom=False,
@@ -2031,6 +2041,7 @@ async def test_health_snapshot_uses_last_received_time_not_source_timestamp(monk
     }
     service._subscriptions["MNQ"] = SimpleNamespace(
         config=SimpleNamespace(
+            resolved_bar_use_rth=lambda _settings: False,
             subscription_id="MNQ",
             symbol="MNQ",
             enable_dom=False,
@@ -3853,3 +3864,44 @@ async def test_invoke_ib_restart_clears_pending_service_restart_escalation(
     assert payload["service_restart_pending_escalation"] is False
     assert payload["last_ib_restart_reason"] == "ib_market_data_recovery"
     assert payload["last_ib_restart_requested_at"]
+
+
+@pytest.mark.asyncio
+async def test_automatic_recovery_waits_for_slow_broker_restart(monkeypatch, tmp_path):
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            ib_restart_url="http://watchdog/ib-gateway/restart",
+            broker_runner_restart_url="http://watchdog/broker-runner/restart",
+            ib_restart_timeout_seconds=10.0,
+        )
+    )
+    service._recovery_state_path = tmp_path / "recovery.json"
+    steps = []
+
+    async def gateway(*args, **kwargs):
+        steps.append("gateway")
+        return {"succeeded": True, "status_code": 200}
+
+    async def invoke(url, *, timeout, payload):
+        # Reproduce the observed 10.35s synchronous watchdog restart without
+        # sleeping or touching a running service. The old 10s budget aborts
+        # the chain before subscriptions can be restored.
+        if timeout <= 10.35:
+            raise httpx.ReadTimeout("broker restart still in progress")
+        steps.append("broker")
+        return {"succeeded": True, "status_code": 200}
+
+    async def market_data(*args, **kwargs):
+        steps.append("market-data")
+        return True
+
+    monkeypatch.setattr(service, "_invoke_ib_restart", gateway)
+    monkeypatch.setattr("src.market_data.service.invoke_runtime_action", invoke)
+    monkeypatch.setattr(service, "_request_service_restart", market_data)
+    monkeypatch.setattr("src.market_data.service.asyncio.sleep", AsyncMock())
+    assert await service._restart_ib_gateway_locked(
+        reason="persistent_bar_stream_stale",
+        details={"subscription_id": "MNQ|bar_1h"},
+        reconnect_client=True,
+    )
+    assert steps == ["gateway", "broker", "market-data"]
