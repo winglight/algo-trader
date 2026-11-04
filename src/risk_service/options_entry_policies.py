@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import Field, field_validator, model_validator, model_serializer
 
+from ati_shared_sdk.common.options.symbols import UnderlyingSymbol
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Identifier, account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value, digest, strict_json_loads, utc_datetime
 from ati_shared_sdk.common.options.contract import content_hash
@@ -23,7 +24,7 @@ class OptionEntryPolicyRule(EvidenceModel):
     revision: int = Field(ge=1, le=2**53 - 1)
     source_ref: Identifier
     certification: Literal["PAPER_CERTIFIED", "LIVE_CERTIFIED"] | None = None
-    underlying: Literal["SPY", "QQQ"]
+    underlying: UnderlyingSymbol
     structure: str
     expiry_from: str
     expiry_through: str

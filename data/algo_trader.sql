@@ -3242,3 +3242,46 @@ CREATE TABLE IF NOT EXISTS option_local_notification_read (
 -- ATI_OPTIONS_V9_NOTIFICATION_READ_END
 
 
+
+-- Independent Local Options UI preferences. Watch records never create orders.
+CREATE TABLE IF NOT EXISTS option_local_terminal_state (
+    subject VARCHAR(191) NOT NULL PRIMARY KEY,
+    payload LONGTEXT NOT NULL,
+    payload_hash CHAR(64) NOT NULL,
+    updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS option_local_terminal_command (
+    operation_id CHAR(64) NOT NULL PRIMARY KEY,
+    subject VARCHAR(191) NOT NULL,
+    request_hash CHAR(64) NOT NULL,
+    receipt LONGTEXT NOT NULL,
+    receipt_hash CHAR(64) NOT NULL,
+    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    INDEX ix_option_terminal_command_owner (subject,created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Direct orders exist only after an explicit order confirmation, with no LocalBasket FK.
+CREATE TABLE IF NOT EXISTS option_local_direct_order (
+    order_id VARCHAR(128) NOT NULL PRIMARY KEY,
+    subject VARCHAR(191) NOT NULL,
+    phase VARCHAR(32) NOT NULL,
+    request_hash CHAR(64) NOT NULL,
+    resource_version BIGINT NOT NULL DEFAULT 1,
+    payload LONGTEXT NOT NULL,
+    payload_hash CHAR(64) NOT NULL,
+    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    INDEX ix_option_direct_order_owner (subject,created_at),
+    INDEX ix_option_direct_order_phase (phase,created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS option_local_direct_control (
+    control_id VARCHAR(128) NOT NULL PRIMARY KEY,
+    order_id VARCHAR(128) NOT NULL,
+    phase VARCHAR(32) NOT NULL,
+    request_hash CHAR(64) NOT NULL,
+    payload LONGTEXT NOT NULL,
+    payload_hash CHAR(64) NOT NULL,
+    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    INDEX ix_option_direct_control_phase (phase,created_at),
+    INDEX ix_option_direct_control_order (order_id,created_at),
+    FOREIGN KEY (order_id) REFERENCES option_local_direct_order(order_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 from pydantic import Field, field_validator, model_validator
 
 from algo_trader_broker_sdk.options_calendar import OptionCalendarSource, calendar_date
+from ati_shared_sdk.common.options.symbols import UnderlyingSymbol
 from ati_shared_sdk.common.options.account_evidence import EvidenceModel, Identifier
 from ati_shared_sdk.common.options.canonical import digest, strict_json_loads, utc_datetime, utc_string
 from ati_shared_sdk.common.options.errors import require
@@ -20,7 +21,7 @@ class BrokerCalendarRule(EvidenceModel):
     environment: Literal["PAPER", "LIVE"]
     account_id: str = Field(min_length=1, max_length=128)
     adapter_version: str = Field(min_length=1, max_length=128)
-    underlying: Literal["SPY", "QQQ"]
+    underlying: UnderlyingSymbol
     on_expiry: bool
     date_from: str
     date_until: str

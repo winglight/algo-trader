@@ -549,6 +549,11 @@ class OptionQuote(OptionDTO):
     oi_date: str | None
     native_greeks: NativeGreekObservation | None = field(default=None, metadata={"omit_if_none": True})
     reference_pricing_allowed: bool | None = field(default=None, metadata={"omit_if_none": True})
+    volume: int | None = field(default=None, metadata={"omit_if_none": True})
+    volume_as_of: str | None = field(default=None, metadata={"omit_if_none": True})
+    volume_date: str | None = field(default=None, metadata={"omit_if_none": True})
+    last_trade_price: str | None = field(default=None, metadata={"omit_if_none": True})
+    last_trade_at: str | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
@@ -576,6 +581,17 @@ class OptionQuote(OptionDTO):
                 check(self.greeks_source == "PROVIDER_MODEL"
                       and timestamp(self.greeks_as_of) == timestamp(self.native_greeks.observed_at),
                       "Provider Greek freshness must use the actual observation time")
+        check(self.volume is None or type(self.volume) is int and self.volume >= 0, "Volume must be a nonnegative integer")
+        check((self.volume is None) == (self.volume_as_of is None), "Volume needs its own observation clock")
+        check((self.last_trade_price is None) == (self.last_trade_at is None), "Last trade needs its own source clock")
+        if self.volume_as_of is not None:
+            check(timestamp(self.volume_as_of) <= timestamp(self.received_at), "Volume is newer than receipt")
+        if self.volume_date is not None:
+            check(self.volume is not None, "Volume date requires observed volume")
+            date.fromisoformat(self.volume_date)
+        if self.last_trade_price is not None:
+            decimal_wire(self.last_trade_price, nonnegative=True)
+            check(timestamp(self.last_trade_at) <= timestamp(self.received_at), "Last trade is newer than receipt")
         if self.oi_date is not None:
             try:
                 date.fromisoformat(self.oi_date)
