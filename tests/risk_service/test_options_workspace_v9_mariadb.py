@@ -91,10 +91,10 @@ def test_active_rule_amendments_retain_checkpoints_and_one_night_approval(mode):
 
 def test_daily_grants_roll_over_without_reconfirming_and_late_days_are_skipped():
  from types import SimpleNamespace
- from src.options_service.repository import LocalOptionsRepository,wire
- from src.options_service.grants import DailyGrantRepository
+ from ati_options.repository import LocalOptionsRepository,wire
+ from ati_options.grants import DailyGrantRepository
  from ati_shared_sdk.common.options.models import PlanVersion
- from src.options_service.application import CreateBasket as CreateLocalBasket
+ from ati_options.application import CreateBasket as CreateLocalBasket
  async def scenario():
   async with database() as (exposure,scope,clock,sessions):
    source=(ROOT/'data/algo_trader.sql').read_text()
@@ -151,7 +151,7 @@ def test_daily_grants_roll_over_without_reconfirming_and_late_days_are_skipped()
     # Explicit manual monitoring may begin before open; its 45 minutes start
     # at 09:30, and no Risk preparation or order is requested at 09:25.
     from ati_shared_sdk.common.options.models import StartBasket
-    from src.options_service.service import LocalOptionsService
+    from ati_options.service import LocalOptionsService
     from unittest.mock import AsyncMock,patch
     clock[0]=datetime(2026,10,8,13,25,tzinfo=timezone.utc)
     async with sessions() as session:
@@ -162,7 +162,7 @@ def test_daily_grants_roll_over_without_reconfirming_and_late_days_are_skipped()
     assert pending['entry_request']['entry_expires_at']=='2026-10-08T14:15:00Z'
     risk=SimpleNamespace(prepare_outcome=AsyncMock())
     local=LocalOptionsService(repo,risk=risk,orders=None,guard=SimpleNamespace(guard=AsyncMock()))
-    with patch('src.options_service.service.datetime') as wall:
+    with patch('ati_options.service.datetime') as wall:
      wall.now.return_value=clock[0]
      waiting=await local.advance(started['round_id'])
     assert waiting['state']=='PREPARING' and waiting['reasons']==['WAITING_ENTRY_WINDOW'] and not waiting['entry_counted']

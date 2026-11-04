@@ -14,7 +14,7 @@ from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.entry_client import OptionEntryClient, OptionEntryOutcome
 from ati_shared_sdk.common.options.entry_risk import OptionEntryPolicyEvidence, OptionEntryRequest
 from ati_shared_sdk.common.options.errors import OptionDomainError
-from src.options_service.service import LocalOptionsService
+from ati_options.service import LocalOptionsService
 from src.risk_service.account_evidence_errors import AccountEvidenceIncomplete, OMITTED_CODE, refusal_reasons
 from src.risk_service.exposure_activation import AccountAdmissionActivation
 from src.risk_service.options_entry_service import OptionEntryService

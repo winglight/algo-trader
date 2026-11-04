@@ -20,9 +20,9 @@ from ati_shared_sdk.common.options.round_cashflows import project_round_cashflow
 from src.orders.options_lifecycle_allocation import OptionLifecycleAllocationService
 from src.orders.routes.options_lifecycle import router as lifecycle_router
 from src.orders.routes.options_protection import router as protection_router
-from src.options_service.application import CreateBasket, create_app
-from src.options_service.repository import LocalOptionsRepository, wire
-from src.options_service.service import LocalOptionsService
+from ati_options.application import CreateBasket, create_app
+from ati_options.repository import LocalOptionsRepository, wire
+from ati_options.service import LocalOptionsService
 from tests.account.test_options_repository_mariadb import copy
 from tests.orders.test_options_groups_mariadb import database, inputs, prepare, record
 from tests.orders.test_options_ownership_mariadb import make_service
@@ -177,7 +177,7 @@ async def delivery_exit_main_flow(fixture):
                 execution = financial.delivery_exits[0].executions[0]
                 assert execution.fee_cash == '0.123456789012' and execution.fee_status == 'PROVISIONAL'
                 assert project_round_cashflows(financial).delivery_exit_cashflow == direction * 2000
-                from src.options_service.research_lifecycle import research_lifecycle
+                from ati_options.research_lifecycle import research_lifecycle
                 actions = {item.order_group.order_group_id:item.order_group.action for item in financial.protection.groups}
                 public_cash, public = research_lifecycle(financial, scope='isolated-research', include_fees=True, actions=actions)
                 assert public_cash.delivery_exit_cashflow == direction * 2000

@@ -357,9 +357,9 @@ async def start_and_advance(service, spec, moment):
         StartBasket,
         CommandAccepted,
     )
-    from src.options_service.repository import LocalOptionsRepository
-    from src.options_service.service import LocalOptionsService
-    from src.options_service.plan_binding import plan_spec, plan_hash
+    from ati_options.repository import LocalOptionsRepository
+    from ati_options.service import LocalOptionsService
+    from ati_options.plan_binding import plan_spec, plan_hash
 
     class LocalDB(LocalOptionsRepository):
         def __init__(self):

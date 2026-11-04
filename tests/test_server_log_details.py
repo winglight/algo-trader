@@ -350,7 +350,7 @@ async def test_sse_summary_no_detail_resolver_and_cursor_preserved(env, monkeypa
 def test_options_runtime_logger_is_discovered_with_real_source_and_permissions(env):
     """Bootstrap → structured file → real router → lazy detail, no live services."""
     import logging
-    from src.options_service.bootstrap import create_runtime
+    from ati_options.bootstrap import create_runtime
     from ati_shared_sdk.common.options.errors import OptionDomainError
 
     root = logging.getLogger()
@@ -358,9 +358,9 @@ def test_options_runtime_logger_is_discovered_with_real_source_and_permissions(e
     try:
         # Stop before discovery/database creation, after actual logging bootstrap.
         with pytest.raises(OptionDomainError):
-            create_runtime({"LOG_DIRECTORY": str(env.root), "LOG_STREAM": "false",
+            create_runtime({"ATI_OPTIONS_DEPLOYMENT": "local", "LOG_DIRECTORY": str(env.root), "LOG_STREAM": "false",
                             "ATI_OPTIONS_NEW_ENTRY_ENABLED": "invalid"})
-        logging.getLogger("src.options_service.application").warning(
+        logging.getLogger("ati_options.application").warning(
             "Options MCP request finished", extra={"event": "options.mcp.request",
                 "path": "/options-api/v1/mcp", "http_status": 200,
                 "request_id": "synthetic-safe-request", "token": "synthetic-not-a-real-token"})
@@ -368,7 +368,7 @@ def test_options_runtime_logger_is_discovered_with_real_source_and_permissions(e
         assert "options_service" in result["available_modules"]
         assert result["entries"]
         assert all(item["module"] == "options_service" for item in result["entries"])
-        entry = next(item for item in result["entries"] if item["logger"] == "src.options_service.application")
+        entry = next(item for item in result["entries"] if item["logger"] == "ati_options.application")
         payload = detail(env, entry["log_id"]).json()
         assert payload["context"]["path"] == "/options-api/v1/mcp"
         assert payload["context"]["http_status"] == 200
@@ -380,7 +380,7 @@ def test_options_runtime_logger_is_discovered_with_real_source_and_permissions(e
                               headers=headers(roles=("viewer",))).status_code == 403
         # Exercise actual Options middleware and shared RequestIdFilter, not
         # merely a manually-created log record or caplog-only handler.
-        from src.options_service.application import create_app
+        from ati_options.application import create_app
         options = TestClient(create_app(SimpleNamespace(), jwt_secret="synthetic-secret", worker_enabled=False))
         response = options.post("/options-api/v1/mcp?state=do-not-log-state", json={
             "jsonrpc": "2.0", "id": "do-not-log-id", "method": "tools/list"})

@@ -8,7 +8,6 @@ from pathlib import Path
 import shlex
 
 SERVICE_OWNERS = {
-    "options_service": "options",
     "server": "backend", "indicator_library": "backend",
     "account": "account", "orders": "orders", "market_data": "market-data",
     "risk_service": "risk", "strategy_spec_service": "strategy-spec",

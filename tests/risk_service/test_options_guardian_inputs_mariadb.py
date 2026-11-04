@@ -45,10 +45,10 @@ from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 from src.account.options_projection import RunnerAccountEvidence
 from src.account.options_repository import OptionAccountRepository
 from src.account.options_service import OptionAccountEvidenceService
-from src.options_service.application import create_app as local_options_app
-from src.options_service.repository import LocalOptionsRepository
-from src.options_service.service import LocalOptionsService
-from src.options_service.imports import LocalImportService
+from ati_options.application import create_app as local_options_app
+from ati_options.repository import LocalOptionsRepository
+from ati_options.service import LocalOptionsService
+from ati_options.imports import LocalImportService
 from ati_shared_sdk.common.options.exchange import ExchangeAudience, SelectionDeliveryReader, SelectionDelivery
 from ati_shared_sdk.common.options.market import OptionMarketClient
 from ati_shared_sdk.common.options.models import OptionSelection, SelectionBundlePayload
@@ -461,8 +461,8 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 bundle_wire["payload_hash"] = content_hash("SelectionBundlePayload", bundle_wire)
                                 delivery = SelectionDelivery(payload=SelectionBundlePayload.model_validate(bundle_wire), request_id="fixture-import")
                                 from ati_shared_sdk.common.options.exchange_client import OptionExchangeClient
-                                from src.options_service.exchange_pull import LocalInboxPuller
-                                from src.options_service.events import LocalReceiptDelivery
+                                from ati_options.exchange_pull import LocalInboxPuller
+                                from ati_options.events import LocalReceiptDelivery
                                 delivered_receipts, downloads, research_consents, research_batches = [], [], [], []
                                 if os.environ.get('ATI_OPTIONS_CLOUD_LOCAL_PEER_TEST', '').lower() == 'true':
                                     from tests.options_cloud_peer_fixture import CloudFlowPeer
@@ -665,7 +665,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 assert json.loads(exported_rules[0]['report_filters'])==filtered_rules.json()['filters']
                                 async with sessions() as session:
                                     proof=(await session.execute('SELECT source_envelope,source_envelope_hash FROM option_local_template WHERE subject=:subject AND template_id=:id',dict(subject=subject,id=package.template_id))).mappings().one()
-                                    from src.options_service.repository import checked as checked_template_proof
+                                    from ati_options.repository import checked as checked_template_proof
                                 assert checked_template_proof(proof['source_envelope'],proof['source_envelope_hash'])==template_body['delivery']
                                 if os.getenv('ATI_OPTIONS_TEMPLATE_INSTALL_FLOW_ONLY') == 'true':
                                     assert not market.native.submitted
@@ -785,7 +785,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                                 # built server-side from scoped native quotes.
                                 from tempfile import TemporaryDirectory
                                 from hashlib import sha256
-                                from src.options_service.model_inputs import LocalModelSource
+                                from ati_options.model_inputs import LocalModelSource
                                 from src.market_data.model_inputs import ModelReferenceSource
                                 from ati_shared_sdk.common.options.account_evidence import account_key
                                 from ati_shared_sdk.common.options.canonical import canonical_bytes
@@ -1782,7 +1782,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert flat_workspace["stage"] == "archive"
                             assert flat_workspace["archive"]["checked_at"] == closed.terminal_receipt.checked_at
                             assert flat_workspace["archive"]["plan_version"] == spec.plan_version
-                            from src.options_service.workspace_views import load_workspace, workspace_view
+                            from ati_options.workspace_views import load_workspace, workspace_view
                             next_spec = copy(spec, plan_version=spec.plan_version + 1)
                             next_source = await load_workspace(local, spec.basket_id, subject, confirmed.json()["plan_id"], next_spec)
                             next_view = workspace_view(next_source, (), now=datetime.now(timezone.utc), feed="provider_native")
@@ -2299,7 +2299,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             assert (await exposure.get(scope, emergency_open.order_group.reservation_id))["status"] == "RELEASED"
                             await local.run_once()
                             assert (await local.repository.round(round_id))["state"] == "CLOSED"
-                            from src.options_service.research import LocalResearchService
+                            from ati_options.research import LocalResearchService
                             from ati_shared_sdk.common.options.models import FeeRevision
                             from ati_shared_sdk.common.options.research_exchange import sample_projection
                             peer_http = httpx.AsyncClient(transport=cloud_peer.transport(paired_exchange) if cloud_peer else httpx.MockTransport(paired_exchange))

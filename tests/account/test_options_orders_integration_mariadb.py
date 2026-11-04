@@ -21,7 +21,7 @@ from ati_shared_sdk.common.options.broker_journal import JournalPage
 from ati_shared_sdk.common.options.lifecycle_allocation import LifecycleAllocationRequest, LifecycleAllocationQuery
 from ati_shared_sdk.common.options.delivery_lots import DeliveryLotQuery,project_delivery_lots
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
-from src.options_service.reconciliation_views import owned_lifecycle_receipt
+from ati_options.reconciliation_views import owned_lifecycle_receipt
 from src.account.options_repository import OptionAccountRepository
 from src.account.options_service import OptionAccountEvidenceService
 from src.account.routes.options import router
@@ -49,9 +49,9 @@ async def local_lifecycle_flow(sessions, orders, guard, spec, opening, allocatio
     from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
     from ati_shared_sdk.common.options.lifecycle_allocation import LifecycleAllocationReceipt
     from ati_shared_sdk.common.http_security import create_access_token
-    from src.options_service.application import CreateBasket, create_app
-    from src.options_service.repository import LocalOptionsRepository, wire
-    from src.options_service.service import LocalOptionsService
+    from ati_options.application import CreateBasket, create_app
+    from ati_options.repository import LocalOptionsRepository, wire
+    from ati_options.service import LocalOptionsService
     sql=(Path(__file__).resolve().parents[2]/'data/algo_trader.sql').read_text()
     async with sessions() as session:
         for suffix in ('LOCAL_ORCHESTRATION','LOCAL_IMPORTS'):
@@ -105,8 +105,8 @@ async def local_lifecycle_flow(sessions, orders, guard, spec, opening, allocatio
             # without creating another financial scenario or approval fixture.
             import csv
             import io
-            from src.options_service.round_queries import RoundEvidenceQuery, frozen_round_metadata, round_item_matches
-            from src.options_service.round_exports import round_csv
+            from ati_options.round_queries import RoundEvidenceQuery, frozen_round_metadata, round_item_matches
+            from ati_options.round_exports import round_csv
             archive=await orders.lifecycle_allocations(LifecycleAllocationQuery(context=entry.context,after_sequence=0,limit=100))
             metadata=await frozen_round_metadata(repository,anchor,entry)
             summaries=[owned_lifecycle_receipt(item,spec.basket_id,group.round_id,
@@ -152,8 +152,8 @@ async def review_fee_flow(orders_application, orders_http, collector, target, ba
     """Continue the existing unlinked fee through the Local user API."""
     from ati_shared_sdk.common.options.canonical import digest
     from ati_shared_sdk.common.http_security import create_access_token
-    from src.options_service.application import create_app
-    from src.options_service.service import LocalOptionsService
+    from ati_options.application import create_app
+    from ati_options.service import LocalOptionsService
 
     orders_application.state.option_fee_review_service = OptionFeeReviewService(collector)
     orders = OptionOrdersClient("http://orders", service_token="s" * 32, client=orders_http)
@@ -202,8 +202,8 @@ async def review_ib_fee_flow(orders_application, orders_http, collector, target,
     from ati_shared_sdk.common.options.canonical import digest
     from ati_shared_sdk.common.http_security import create_access_token
     from ati_shared_sdk.common.options.models import FeeRevision
-    from src.options_service.application import create_app
-    from src.options_service.service import LocalOptionsService
+    from ati_options.application import create_app
+    from ati_options.service import LocalOptionsService
 
     base = FeeRevision(fill_id=fill.fill_id, revision=1, fee_cash="0.6", currency="USD",
         status="FINAL", effective_at=fill.effective_at)

@@ -11,7 +11,7 @@ from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from src.broker_runner.option_plan_binding import bind_plan
 from src.broker_runner.options_context import RunnerOptionContext
-from src.options_service.plan_binding import plan_spec
+from ati_options.plan_binding import plan_spec
 from tests.options.test_account_independent_plans import execution_spec
 
 

@@ -10,7 +10,7 @@ from jsonschema import Draft202012Validator
 import pytest
 
 from ati_shared_sdk.common.options.local_mcp import TOOLS
-from src.options_service.application import create_app as options_app
+from ati_options.application import create_app as options_app
 from tests.test_local_mcp_oauth import app as base_app, client, access, MCP_PATH, SCOPES
 from starlette.middleware import Middleware
 from ati_shared_sdk.common.audit_middleware import AuditHTTPMiddleware
