@@ -9359,11 +9359,6 @@ class StrategySpecService:
                     "intentType": signal_intent_type,
                     "positionEffect": signal_position_effect,
                     "ibOpenClose": "C" if signal_intent_type == "EXIT" else "O",
-                    "entryProtection": {
-                        "distancePoints": self._resolve_pretrade_risk_distance(signal, effective_spec, risk_workflow_atr),
-                        "atr": risk_workflow_atr,
-                        "observedAt": datetime.now(timezone.utc).isoformat(),
-                    } if signal_intent_type != 'EXIT' else None,
                     "eeRuleId": risk_rule_id,
                     "executionPreferences": dict(deployment.get("runtime_override") or {}).get("executionPreferences", {}),
                     "executionPurpose": ("ML_VALIDATION" if ml_target_position_paper else

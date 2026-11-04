@@ -1,4 +1,4 @@
-"""Register the already-submitted native child; never send a second stop."""
+"""Ingest historical attached-stop receipts; this module never submits orders."""
 from datetime import datetime, timezone
 from hashlib import sha256
 from decimal import Decimal, InvalidOperation

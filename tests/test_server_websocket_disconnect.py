@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from starlette.websockets import WebSocketState
@@ -126,6 +127,33 @@ class _DisconnectedReceiveWebSocket:
 
     async def send_json(self, payload) -> None:  # noqa: ANN001
         self.sent.append(payload)
+
+
+@pytest.mark.asyncio
+async def test_order_subscription_delivers_selected_query_without_browser_rest():
+    from src.server.orders_stream import OrdersSnapshotBroadcaster
+
+    hub = _FakeHub()
+    query = {'scope': 'active', 'symbol': 'MNQ', 'page': 2, 'page_size': 40, 'query_id': 'query-2'}
+    class Socket(_DisconnectedReceiveWebSocket):
+        async def receive_json(self):
+            if not getattr(self, 'received', False):
+                self.received = True
+                return {'action': 'subscribe', 'topics': ['orders.snapshot'], 'orders_query': query}
+            raise RuntimeError('WebSocket is not connected. Need to call "accept" first.')
+    socket = Socket(hub)
+    client = SimpleNamespace(list_orders=AsyncMock(return_value=SimpleNamespace(
+        items=[], total=0, page=2, page_size=40, has_next=False)))
+    socket.app.state.orders_snapshot_broadcaster = OrdersSnapshotBroadcaster(object(), hub, client)
+    await websocket_events(socket)
+    assert socket.accepted
+    assert client.list_orders.call_args.args[0]['scope'] == 'active'
+    assert client.list_orders.call_args.args[0]['page'] == 2
+    assert client.list_orders.call_args.args[0]['page_size'] == 40
+    event = hub.direct[0][1]
+    assert event['event'] == 'orders.snapshot'
+    assert event['payload']['metadata']['client_query'] == 'query-2'
+    assert event['payload']['orders'] == []
 
 
 class _SubscribeNotificationsWebSocket(_DisconnectedReceiveWebSocket):

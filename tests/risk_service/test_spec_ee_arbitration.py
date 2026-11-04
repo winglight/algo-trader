@@ -2680,7 +2680,7 @@ async def test_protective_ack_respects_rejection_and_admitted_quantity(kind, sta
     if status == "Rejected":
         assert not states
         await handler(record=record, context=context, decision=decision, decision_trace_id="trace2")
-        assert len(orders.submissions) == 2
+        assert len(orders.submissions) == (1 if kind == 'stop' else 2)
     else:
         assert next(iter(states.values())).quantity == 20
 

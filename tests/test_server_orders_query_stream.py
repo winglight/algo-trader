@@ -1,0 +1,92 @@
+import asyncio
+from types import SimpleNamespace as N
+from unittest.mock import AsyncMock
+
+import pytest
+from pydantic import ValidationError
+
+from src.server.orders_stream import OrdersSnapshotBroadcaster
+
+
+def setup():
+    async def read(params):
+        row = {'id': f"{params.get('scope', 'all')}-{params['page']}", 'pnl': 0,
+               'pnl_source': 'canonical_ledger', 'pnl_quality': 'AVAILABLE', 'commission': 0}
+        return N(items=[N(model_dump=lambda **kwargs: row)], total=120,
+                 page=params['page'], page_size=params['page_size'], has_next=True)
+    client = N(list_orders=AsyncMock(side_effect=read))
+    hub = N(has_subscribers=lambda topic: True, broadcast=AsyncMock(), send_direct=AsyncMock(),
+            add_disconnect_listener=lambda callback: None)
+    broadcaster = OrdersSnapshotBroadcaster(object(), hub, client, min_refresh_interval=0)
+    return broadcaster, client, hub
+
+
+@pytest.mark.asyncio
+async def test_selected_page_filters_and_zero_ledger_are_pushed_on_source_change():
+    broadcaster, client, hub = setup()
+    broadcaster.set_client_query('one', {'scope': 'active', 'symbol': 'MNQ',
+        'strategy': 'spec-deployment:6', 'page': 2, 'page_size': 40, 'query_id': 'selected'})
+    await broadcaster.publish_snapshot_to_client('one')
+    query = client.list_orders.call_args.args[0]
+    assert query['scope'] == 'active' and query['page'] == 2 and query['page_size'] == 40
+    assert query['symbol'] == 'MNQ' and query['strategy'] == 'spec-deployment:6'
+    target, event = hub.send_direct.call_args.args
+    assert target == 'one' and event['payload']['orders'][0]['id'] == 'active-2'
+    assert event['payload']['orders'][0]['commission'] == 0
+    assert event['payload']['metadata']['client_query'] == 'selected'
+    await broadcaster._publish_snapshot({})
+    assert hub.send_direct.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_quiet_page_does_not_query_or_refresh_itself():
+    broadcaster, client, hub = setup()
+    broadcaster.set_client_query('one', {'query_id': 'page'})
+    task = asyncio.create_task(broadcaster._refresh_loop())
+    await asyncio.sleep(0.02)
+    client.list_orders.assert_not_awaited()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.asyncio
+async def test_equivalent_client_queries_share_one_read_per_source_event_and_disconnect_cleans_up():
+    broadcaster, client, hub = setup()
+    for name in ('one', 'two'):
+        broadcaster.set_client_query(name, {'scope': 'active', 'query_id': name})
+    await broadcaster._publish_snapshot({})
+    assert client.list_orders.await_count == 2  # default legacy page plus one selected query
+    assert hub.send_direct.await_count == 2
+    broadcaster.remove_client_query('one')
+    hub.send_direct.reset_mock()
+    await broadcaster._publish_snapshot({})
+    assert hub.send_direct.call_args.args[0] == 'two'
+    assert hub.send_direct.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_inflight_old_query_is_discarded_after_page_changes():
+    broadcaster, client, hub = setup()
+    started, finish = asyncio.Event(), asyncio.Event()
+    async def read(params):
+        started.set()
+        await finish.wait()
+        return N(items=[], total=0, page=1, page_size=50, has_next=False)
+    client.list_orders.side_effect = read
+    broadcaster.set_client_query('one', {'scope': 'active', 'query_id': 'old'})
+    task = asyncio.create_task(broadcaster.publish_snapshot_to_client('one'))
+    await started.wait()
+    broadcaster.set_client_query('one', {'scope': 'pnl', 'query_id': 'new'})
+    finish.set()
+    await task
+    hub.send_direct.assert_not_awaited()
+
+
+@pytest.mark.parametrize('query', [{'page_size': 501}, {'page': 0}, {'scope': 'invalid'},
+    {'account': 'not-a-business-parameter'}, {'status': ['NotAStatus']}])
+def test_query_contract_rejects_unsupported_fields_and_invalid_filters(query):
+    broadcaster, _, _ = setup()
+    with pytest.raises(ValidationError):
+        broadcaster.set_client_query('one', query)
+    assert 'one' not in broadcaster._client_queries

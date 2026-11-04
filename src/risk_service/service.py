@@ -7077,7 +7077,10 @@ class RiskService:
     async def _adopt_native_future_stop(self, record, context, now):
         """Recover the attached stop only for this account, contract and filled entry."""
         client = self._orders_client
-        if not callable(getattr(client, 'list_orders', None)) or not callable(getattr(client, 'get_order', None)):
+        if not callable(getattr(client, 'list_orders', None)) or not any(
+            callable(getattr(client, name, None))
+            for name in ('get_order_for_spec_exit', 'get_order')
+        ):
             return None
         if context.contract_id is None or context.position_opened_at is None:
             return None
@@ -7169,6 +7172,25 @@ class RiskService:
         decision: Mapping[str, Any],
         decision_trace_id: str,
     ) -> None:
+        from .protective_stop_recovery import stop_lock
+
+        if self._spec_runtime_owner_id(record) is None:
+            return
+        key = self._protective_stop_key(record=record, context=context)
+        async with stop_lock(self, key):
+            await self._handle_spec_stop_decision_locked(
+                record=record, context=context, decision=decision,
+                decision_trace_id=decision_trace_id,
+            )
+
+    async def _handle_spec_stop_decision_locked(
+        self,
+        *,
+        record: Any,
+        context: PositionRiskContext,
+        decision: Mapping[str, Any],
+        decision_trace_id: str,
+    ) -> None:
         action = decision.get("action") if isinstance(decision.get("action"), Mapping) else None
         if not isinstance(action, Mapping):
             return
@@ -7201,14 +7223,49 @@ class RiskService:
         context = self._bind_protective_order_position_context(context)
         if context is None:
             return
+        from .protective_stop_recovery import recovery_state, reconcile_stop, defer_stop
+
+        recovery = recovery_state(self, key, context)
+        if recovery.retry_after is not None and now < recovery.retry_after:
+            return
+        if existing is not None and (existing.order_id is not None or existing.client_order_id is not None):
+            if not await reconcile_stop(self, record, context, key, recovery, now):
+                return
+            existing = self._protective_stops.get(key)
         if existing is None and self._is_futures_position(position_state):
             try:
                 existing = await self._adopt_native_future_stop(record, context, now)
             except (OrdersClientError, RuntimeError):
+                defer_stop(recovery, now)
                 LOGGER.warning('Native stop discovery unavailable; retaining existing broker protection', exc_info=True)
                 return
             if existing is not None:
                 self._protective_stops[key] = existing
+        if self._is_futures_position(position_state) and (
+            existing is None or (existing.order_id is None and existing.client_order_id is None)
+        ):
+            # Futures stops are evaluated locally by the shared EE runtime.
+            # Only a triggered exit sends an order; tracking a line never does.
+            if existing is not None:
+                if abs(float(target_price) - existing.stop_price) < min_delta:
+                    self._sync_spec_ee_stop_state(record=record, context=context, stop_price=existing.stop_price)
+                    return
+                if (now - existing.updated_at).total_seconds() < min_interval_seconds:
+                    return
+            if not await self._protective_position_is_current(context):
+                return
+            self._protective_stops[key] = _ProtectiveStopState(
+                symbol=context.symbol, account=context.account,
+                side=OrderSide.SELL if context.quantity > 0 else OrderSide.BUY,
+                quantity=abs(float(context.quantity)), stop_price=float(target_price),
+                client_order_id=None, order_id=None,
+                submitted_at=existing.submitted_at if existing else now, updated_at=now,
+            )
+            self._sync_spec_ee_stop_state(record=record, context=context, stop_price=float(target_price))
+            self._append_exit_log(symbol=context.symbol, event='exit.stop.tracked',
+                details={'action': action_type, 'stop_price': target_price,
+                         'execution_mode': 'virtual_market_trigger', 'sec_type': position_state.sec_type})
+            return
         if existing is not None:
             if abs(float(target_price) - existing.stop_price) < min_delta:
                 self._sync_spec_ee_stop_state(record=record, context=context, stop_price=existing.stop_price)
@@ -7237,16 +7294,28 @@ class RiskService:
                     reason="spec_ee_move_stop",
                 )
             except OrdersClientError:
+                # A modify error can be a late rejection of the original
+                # submission. Read its persisted state before the next quote.
+                await reconcile_stop(self, record, context, key, recovery, now, force=True)
+                if key in self._protective_stops:
+                    defer_stop(recovery, now)
                 LOGGER.exception(
                     "Failed to modify protective stop | symbol=%s order_id=%s target=%s",
                     context.symbol,
                     existing.order_id,
                     target_price,
                 )
-                self._sync_spec_ee_stop_state(record=record, context=context, stop_price=existing.stop_price)
+                if key in self._protective_stops:
+                    self._sync_spec_ee_stop_state(record=record, context=context, stop_price=existing.stop_price)
                 return
             order_id = self._to_int(response.get("id")) if isinstance(response, Mapping) else existing.order_id
             status = self._to_text(response.get("status")) if isinstance(response, Mapping) else None
+            if isinstance(response, Mapping) and str(response.get('status')) in {
+                'Filled', 'Cancelled', 'ApiCancelled', 'Inactive', 'Rejected',
+            }:
+                from .protective_stop_recovery import retire_stop
+                retire_stop(self, key, recovery, now, response)
+                return
             self._protective_stops[key] = _ProtectiveStopState(
                 symbol=existing.symbol,
                 account=existing.account,
@@ -7279,6 +7348,8 @@ class RiskService:
             target_price=target_price,
             position_state=position_state,
         )
+        recovery.command_id = submission.command_id
+        recovery.checked_at = None
         # Reserve the stable client identity before the transport await. A lost
         # response must not create a new protective order on the next quote.
         self._protective_stops[key] = _ProtectiveStopState(
@@ -7292,6 +7363,7 @@ class RiskService:
         except OrdersClientError as exc:
             if isinstance(exc, OrdersClientResponseError) and 400 <= exc.status_code < 500 and exc.status_code not in {408, 409, 429}:
                 self._protective_stops.pop(key, None)
+            defer_stop(recovery, now)
             LOGGER.exception(
                 "Failed to submit protective stop | symbol=%s rule_id=%s target=%s",
                 context.symbol,
@@ -7303,10 +7375,11 @@ class RiskService:
             return
         order_id = self._to_int(response.get("id")) if isinstance(response, Mapping) else None
         status = self._to_text(response.get("status")) if isinstance(response, Mapping) else None
-        if isinstance(response, Mapping) and self._is_unfilled_terminal_exit_order(response):
-            self._protective_stops.pop(key, None)
-            self._append_exit_log(symbol=context.symbol, event="exit.protection.rejected",
-                                  level="ERROR", details={"order_id": order_id, "status": status})
+        if isinstance(response, Mapping) and str(response.get('status')) in {
+            'Filled', 'Cancelled', 'ApiCancelled', 'Inactive', 'Rejected',
+        }:
+            from .protective_stop_recovery import retire_stop
+            retire_stop(self, key, recovery, now, response)
             return
         accepted_quantity = self._to_float(response.get("quantity")) if isinstance(response, Mapping) else None
         if accepted_quantity is None or not math.isfinite(accepted_quantity) or accepted_quantity <= 0:
@@ -7355,15 +7428,27 @@ class RiskService:
         if stop is None or not math.isfinite(stop):
             return
         key = self._protective_stop_key(record=record, context=context)
-        tracked = self._protective_stops.get(key)
-        if tracked is not None and tracked.order_id is None and tracked.client_order_id is None:
-            # A legacy virtual line has no broker identity to preserve.
-            self._protective_stops.pop(key, None)
-        await self._handle_spec_stop_decision(
-            record=record, context=context, decision_trace_id='native-stop-recovery',
-            decision={'source': {'ruleId': 'hard_stop.recovered'},
-                      'action': {'type': 'MOVE_STOP' if tracked else 'PLACE_STOP',
-                                 'targetPrice': stop, 'reason': 'native_protection_recovery'}})
+        existing = self._protective_stops.get(key)
+        now = datetime.now(timezone.utc)
+        if existing is not None:
+            # Historical broker orders keep their identity until a native
+            # terminal receipt; a local line cannot replace that evidence.
+            if existing.order_id is not None or existing.client_order_id is not None:
+                return
+            if abs(stop - existing.stop_price) < 0.25:
+                return
+            tighter = stop > existing.stop_price if context.quantity > 0 else stop < existing.stop_price
+            if not tighter or (now - existing.updated_at).total_seconds() < 15:
+                return
+        self._protective_stops[key] = _ProtectiveStopState(
+            symbol=context.symbol, account=context.account,
+            side=OrderSide.SELL if context.quantity > 0 else OrderSide.BUY,
+            quantity=abs(float(context.quantity)), stop_price=stop,
+            client_order_id=None, order_id=None,
+            submitted_at=existing.submitted_at if existing else now, updated_at=now,
+        )
+        self._append_exit_log(symbol=context.symbol, event='exit.stop.tracked.sync',
+            details={'source': 'spec_ee_state', 'stop_price': stop})
 
     async def _handle_spec_take_profit_decision(
         self,

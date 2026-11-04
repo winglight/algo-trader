@@ -5,9 +5,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import json
 from datetime import datetime, timezone
 import time
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Literal, Mapping, Sequence
+
+from pydantic import BaseModel, ConfigDict, Field
+from ati_shared_sdk.common.orders import OrderStatus
 
 from .orders import OrderServiceClient, OrderListResponse
 from .websocket import WebSocketHub
@@ -20,6 +24,19 @@ except Exception:  # pragma: no cover - fallback when executed as part of the sr
     from ati_shared_sdk.redis_client.pubsub import PubSubChannel  # type: ignore
 
 LOGGER = logging.getLogger(__name__)
+
+
+class OrderStreamQuery(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    page: int = Field(1, ge=1)
+    page_size: int = Field(50, ge=1, le=500)
+    scope: Literal['all', 'active', 'pnl'] = 'all'
+    status: list[OrderStatus] = Field(default_factory=list, max_length=16)
+    symbol: str | None = Field(None, max_length=100)
+    source: str | None = Field(None, max_length=100)
+    strategy: str | None = Field(None, max_length=200)
+    include_deleted: bool = False
+    query_id: str = Field('', max_length=4096)
 
 
 class OrdersSnapshotBroadcaster:
@@ -60,12 +77,23 @@ class OrdersSnapshotBroadcaster:
         self._snapshot_lock = asyncio.Lock()
         self._snapshot_cache: Mapping[str, Any] | None = None
         self._snapshot_cached_at = 0.0
+        self._client_queries: dict[str, OrderStreamQuery] = {}
+        if callable(getattr(hub, 'add_disconnect_listener', None)):
+            hub.add_disconnect_listener(self.remove_client_query)
+
+    def set_client_query(self, client_id: str, value: Mapping[str, Any]) -> None:
+        self._client_queries[client_id] = OrderStreamQuery.model_validate(value)
+
+    def remove_client_query(self, client_id: str) -> None:
+        self._client_queries.pop(client_id, None)
 
     async def start(self) -> None:
         """Start listening to Redis and scheduling snapshot refreshes."""
 
         if self._listener_task is not None or self._refresh_task is not None:
             return
+        if callable(getattr(self._hub, 'add_disconnect_listener', None)):
+            self._hub.add_disconnect_listener(self.remove_client_query)
         self._stop_event.clear()
         self._listener_task = asyncio.create_task(
             self._listen_for_events(), name="orders-snapshot-listener"
@@ -87,6 +115,9 @@ class OrdersSnapshotBroadcaster:
                 await task
         self._listener_task = None
         self._refresh_task = None
+        self._client_queries.clear()
+        if callable(getattr(self._hub, 'remove_disconnect_listener', None)):
+            self._hub.remove_disconnect_listener(self.remove_client_query)
 
     async def _listen_for_events(self) -> None:
         if not self._channels:
@@ -223,10 +254,37 @@ class OrdersSnapshotBroadcaster:
             "Broadcasting orders snapshot with %d entries", len(payload["orders"]) 
         )
         await self._hub.broadcast("orders.snapshot", payload)
+        # A selected page is a server-side query, including membership and
+        # totals. Push it directly; the browser never follows a push with GET.
+        snapshots: dict[str, Mapping[str, Any]] = {}
+        for client_id, query in tuple(self._client_queries.items()):
+            try:
+                await self._publish_client_query(client_id, query, snapshots)
+            except Exception:
+                LOGGER.warning('Failed to push selected orders page to %s', client_id, exc_info=True)
+
+    async def _publish_client_query(self, client_id, query, snapshots=None):
+        params = query.model_dump(mode='json', exclude={'query_id'}, exclude_none=True)
+        key = json.dumps(params, sort_keys=True)
+        snapshots = snapshots if snapshots is not None else {}
+        if key not in snapshots:
+            timestamp = datetime.now(timezone.utc).isoformat()
+            response = await self._order_client.list_orders(params)
+            filters = {k: v for k, v in params.items() if k not in {'page', 'page_size'}}
+            snapshots[key] = self._snapshot_payload(response, filters, timestamp)
+        if self._client_queries.get(client_id) is not query:
+            return
+        snapshot = snapshots[key]
+        payload = {**snapshot, 'metadata': {**snapshot['metadata'], 'client_query': query.query_id}}
+        await self._hub.send_direct(client_id, {'type': 'event', 'event': 'orders.snapshot',
+            'payload': payload, 'timestamp': datetime.now(timezone.utc).isoformat()})
 
     async def publish_snapshot_to_client(self, client_id: str) -> None:
         """Send the current order snapshot to one WebSocket client on subscribe."""
 
+        if client_id in self._client_queries:
+            await self._publish_client_query(client_id, self._client_queries[client_id])
+            return
         filters = {
             key: value
             for key, value in self._default_params.items()

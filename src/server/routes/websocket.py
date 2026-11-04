@@ -524,10 +524,19 @@ async def websocket_events(websocket: WebSocket) -> None:
                     )
                 continue
 
+            broadcaster = getattr(app.state, 'orders_snapshot_broadcaster', None)
             response = await hub.route_message(client_id, payload)
             if response is None:
                 LOGGER.debug("No response generated for payload from %s", client_id)
                 continue
+
+            if action == 'subscribe' and 'orders_query' in payload and broadcaster is not None and 'orders.snapshot' in (response.get('topics') or []):
+                try:
+                    broadcaster.set_client_query(client_id, payload['orders_query'])
+                except (ValueError, TypeError):
+                    await _send_json_safe(websocket, {'type': 'error', 'action': 'subscribe',
+                        'message': 'Invalid orders query'})
+                    continue
 
             if coordinator and action == "ping":
                 try:
@@ -637,6 +646,8 @@ async def websocket_events(websocket: WebSocket) -> None:
                     ]
                 elif isinstance(raw_topics, str):
                     unsubscribed_topics = [raw_topics]
+                if 'orders.snapshot' in unsubscribed_topics and broadcaster is not None:
+                    broadcaster.remove_client_query(client_id)
                 if account_updates_subscribed and ACCOUNT_UPDATE_TOPICS.intersection(
                     unsubscribed_topics
                 ):

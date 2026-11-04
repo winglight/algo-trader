@@ -117,7 +117,7 @@ def test_cached_episode_is_frozen_before_cancellation_await():
 
 
 @pytest.mark.asyncio
-async def test_future_stop_is_submitted_natively_and_recovered_without_losing_identity():
+async def test_future_stop_line_is_recovered_locally_without_submitting_orders():
     from unittest.mock import AsyncMock, Mock
     from ati_shared_sdk.common.risk.engine import PositionRiskContext
     service,_=service_and_context()
@@ -131,12 +131,12 @@ async def test_future_stop_is_submitted_natively_and_recovered_without_losing_id
     service._orders_client=SimpleNamespace(submit_order=AsyncMock(return_value={'id':55,'status':'Submitted','quantity':1}),modify_stop_order=AsyncMock())
     service._spec_ee_state_store=SimpleNamespace(get_or_create=lambda **kw:SimpleNamespace(risk=SimpleNamespace(current_stop_price=29425.25)))
     await service._sync_tracked_virtual_stop_from_ee_state(record=record,context=context)
-    service._orders_client.submit_order.assert_awaited_once()
+    service._orders_client.submit_order.assert_not_awaited()
     key=service._protective_stop_key(record=record,context=context)
-    assert service._protective_stops[key].order_id==55
+    assert service._protective_stops[key].order_id is None
     await service._sync_tracked_virtual_stop_from_ee_state(record=record,context=context)
-    service._orders_client.submit_order.assert_awaited_once()
-    assert service._protective_stops[key].order_id==55
+    service._orders_client.submit_order.assert_not_awaited()
+    assert service._protective_stops[key].order_id is None
 
 
 @pytest.mark.asyncio
@@ -160,7 +160,8 @@ async def test_attached_native_future_stop_is_adopted_without_sending_a_second_s
         get_order=AsyncMock(return_value=parent), submit_order=AsyncMock(), modify_stop_order=AsyncMock())
     service._spec_ee_state_store = SimpleNamespace(get_or_create=lambda **kw:SimpleNamespace(
         risk=SimpleNamespace(current_stop_price=29425.25)))
-    await service._sync_tracked_virtual_stop_from_ee_state(record=record, context=context)
+    await service._handle_spec_stop_decision(record=record, context=context,
+        decision={'action': {'type': 'PLACE_STOP', 'targetPrice': 29425.25}}, decision_trace_id='legacy')
     key = service._protective_stop_key(record=record, context=context)
     assert service._protective_stops[key].order_id == 901
     service._orders_client.submit_order.assert_not_awaited()
@@ -187,7 +188,6 @@ async def test_native_stop_discovery_reads_verified_detail_from_compact_list():
               'scopeVerified':'spec-exit.v1'}
     client = SimpleNamespace(list_orders=AsyncMock(return_value={'items':[
         {'id':901, 'order_type':'STP', 'side':'SELL', 'status':'Submitted'}]}),
-        get_order=AsyncMock(side_effect=AssertionError('Unscoped detail has no account proof')),
         get_order_for_spec_exit=AsyncMock(side_effect=[child, parent]))
     service._orders_client = client
     state = await service._adopt_native_future_stop(record, context, datetime.now(timezone.utc))
@@ -214,6 +214,7 @@ async def test_post_fill_quotes_do_not_recreate_protection_from_stale_position(c
     service._protective_stops = {}
     service._append_exit_log = Mock()
     service._account_client = object()
+    service._spec_ee_state_store = None
     service._state_store = SimpleNamespace(get_position=AsyncMock(return_value=stale))
     service._orders_client = SimpleNamespace(submit_order=AsyncMock())
     snapshot = None if current_quantity is None else (() if current_quantity == 0 else (
@@ -230,4 +231,5 @@ async def test_post_fill_quotes_do_not_recreate_protection_from_stale_position(c
     service._orders_client.submit_order.return_value = {'id':902, 'status':'Submitted', 'quantity':1}
     await service._handle_spec_stop_decision(record=record, context=context,
         decision={'action':{'type':'PLACE_STOP','targetPrice':29425.25}}, decision_trace_id='new-opening')
-    service._orders_client.submit_order.assert_awaited_once()
+    service._orders_client.submit_order.assert_not_awaited()
+    assert next(iter(service._protective_stops.values())).order_id is None

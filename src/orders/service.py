@@ -2849,21 +2849,6 @@ class OrderExecutionService:
         adapter_parameters = {'executionPurpose': purpose} if purpose is not None else {}
         if sec_type == "FUT":
             contract_id = self._contract_id_from_submission(submission)
-            effect = getattr(submission.position_effect, 'value', submission.position_effect)
-            protection = ((submission.raw_payload or {}).get('metadata') or {}).get('entryProtection') or {}
-            if submission.symbol == 'MNQ' and effect == 'OPEN' and str(submission.metrics_owner_id or '').startswith('spec-deployment:'):
-                require(protection.get('distancePoints') is not None, 'FUTURE_STOP_REQUIRED', 'Strategy futures entries require their effective native protection.')
-            if submission.symbol == 'MNQ' and effect == 'OPEN' and protection.get('distancePoints') is not None:
-                from decimal import ROUND_CEILING
-                distance = Decimal(str(protection['distancePoints']))
-                require(distance.is_finite() and distance > 0, 'FUTURE_STOP_REQUIRED', 'Effective futures protection is unavailable.')
-                distance = (distance / Decimal('.25')).to_integral_value(rounding=ROUND_CEILING) * Decimal('.25')
-                reference = submission.limit_price or (submission.pricing_trace_json or {}).get('referencePrice')
-                require(reference is not None and Decimal(str(reference)) > 0,
-                        'FUTURE_STOP_REFERENCE_REQUIRED', 'Native quote reference is required for attached protection.')
-                reference = Decimal(str(reference))
-                stop = reference + (-distance if submission.side is OrderSide.BUY else distance)
-                adapter_parameters.update(protectiveStopPrice=str(stop), protectiveReferencePrice=str(reference))
             request = FutureOrderRequest(
                 symbol=submission.symbol,
                 side=submission.side.value,
