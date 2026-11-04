@@ -702,6 +702,8 @@ class RiskStateStore:
         source_timeframe: str = "1d",
         target_timeframe: str | None = None,
         lookback: int = 14,
+        contract_id: int | None = None,
+        local_symbol: str | None = None,
     ) -> float | None:
         """Update cached ATR from bar payloads for *symbol* and return the latest value."""
 
@@ -749,7 +751,8 @@ class RiskStateStore:
             return None
         sample_ratio = max(1, target_seconds // source_seconds)
         history_limit = max(2, int(lookback) * sample_ratio + sample_ratio + 2)
-        history_key = (normalized_symbol, source_token)
+        identity = f"CONID:{contract_id}" if contract_id is not None else f"LOCAL:{local_symbol.upper()}" if local_symbol else ""
+        history_key = (normalized_symbol + ("|" + identity if identity else ""), source_token)
         async with self._lock:
             history = list(self._bar_history.get(history_key, ()))
             for bar in clean_bars:
@@ -768,6 +771,11 @@ class RiskStateStore:
             history.sort(
                 key=lambda item: _timestamp_sort_key(item.get("timestamp"))
             )
+            # A shorter-period consumer must not discard bars required by a
+            # longer-period strategy sharing this same source subscription.
+            limits = getattr(self, "_atr_history_limits", {})
+            history_limit = limits[history_key] = max(history_limit, limits.get(history_key, 0))
+            self._atr_history_limits = limits
             if len(history) > history_limit:
                 history = history[-history_limit:]
             self._bar_history[history_key] = history
@@ -797,22 +805,25 @@ class RiskStateStore:
                 symbol_aliases.add(root_symbol)
             for alias in symbol_aliases:
                 atr_bucket = dict(self._atr_values.get(alias, {}))
-                atr_bucket[target_token] = atr_value
+                token = target_token if lookback == 14 else f"{target_token}:{lookback}"
+                atr_bucket[token + ("|" + identity if identity else "")] = atr_value
                 self._atr_values[alias] = atr_bucket
-            if target_token == "1d":
+            if target_token == "1d" and lookback == 14:
+                def matches(item: PositionState | PriceState) -> bool:
+                    if contract_id is not None:
+                        return item.contract_id == contract_id
+                    if local_symbol:
+                        return str(item.local_symbol or "").upper() == local_symbol.upper()
+                    return True
+
                 for alias in symbol_aliases:
                     for key in self._price_symbol_index.get(alias, set()):
                         price = self._prices.get(key)
-                        if price is not None:
+                        if price is not None and matches(price):
                             price.daily_atr = atr_value
                     for position in self._iter_positions_by_symbol_locked(alias):
-                        position.daily_atr = atr_value
-                for key in self._price_symbol_index.get(normalized_symbol, set()):
-                    price = self._prices.get(key)
-                    if price is not None:
-                        price.daily_atr = atr_value
-                for position in self._iter_positions_by_symbol_locked(normalized_symbol):
-                    position.daily_atr = atr_value
+                        if matches(position):
+                            position.daily_atr = atr_value
             return atr_value
 
     async def update_daily_atr_from_bars(
@@ -904,19 +915,24 @@ class RiskStateStore:
         async with self._lock:
             return tuple(self._prices.values())
 
-    async def get_atr(self, symbol: str, timeframe: str) -> float | None:
+    async def get_atr(self, symbol: str, timeframe: str, *, lookback: int = 14,
+                      contract_id: int | None = None, local_symbol: str | None = None) -> float | None:
         normalized_symbol = _coerce_str(symbol)
         target_token = _normalize_interval_token(timeframe)
         if normalized_symbol is None or target_token is None:
             return None
+        cache_token = target_token if lookback == 14 else f"{target_token}:{lookback}"
+        identity = f"CONID:{contract_id}" if contract_id is not None else f"LOCAL:{local_symbol.upper()}" if local_symbol else ""
+        if identity:
+            cache_token += "|" + identity
         async with self._lock:
             bucket = self._atr_values.get(normalized_symbol, {})
-            value = bucket.get(target_token)
+            value = bucket.get(cache_token)
             if value is not None:
                 return value
             root_symbol = extract_root_symbol(normalized_symbol)
             if root_symbol and root_symbol != normalized_symbol:
-                return self._atr_values.get(root_symbol, {}).get(target_token)
+                return self._atr_values.get(root_symbol, {}).get(cache_token)
             return None
 
     async def clear(self) -> None:
@@ -927,6 +943,7 @@ class RiskStateStore:
             self._price_local_symbol_index.clear()
             self._price_contract_index.clear()
             self._bar_history.clear()
+            self._atr_history_limits = {}
             self._atr_values.clear()
 
     def _resolve_normalization_context(

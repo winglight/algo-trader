@@ -314,7 +314,7 @@ async def test_ml_or_unproven_runtime_never_uses_non_ml_signal_bridge(monkeypatc
 @pytest.mark.asyncio
 @pytest.mark.parametrize("field,value,reason", [
     ("specHash", "wrong", "runtime_identity_unavailable"),
-    ("deploymentId", 39, "deployment_identity_mismatch"),
+    ("deploymentId", 39, "runtime_identity_unavailable"),
     ("contractId", 988, "contract_identity_mismatch"),
     ("contractId", None, "qualified_request_identity_required"),
     ("isBarClose", False, "completed_bar_required"),
@@ -1257,7 +1257,7 @@ async def test_two_risk_instances_reach_real_sqlite_orders_unique_admission(tmp_
     spec = importlib.util.spec_from_file_location("bridge_sqlite_orders_fixture", helper_path)
     helper = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(helper)
-    path = helper.make_database(tmp_path)
+    path = helper.make_database(tmp_path, native_fills=True)
     repo = helper.repository(path)
     f = await _fixture(monkeypatch, policy="reduce_only")
     if quote_read_failure:
@@ -1275,7 +1275,23 @@ async def test_two_risk_instances_reach_real_sqlite_orders_unique_admission(tmp_
         contract_fingerprint="conid:987", local_symbol="MNQZ6", position_effect=PositionEffect.OPEN,
         executed_at=f.opened_at, raw_payload={"contract_id": 987, "metadata": {
             "routeKey": "entry-route", "routeEpisodeId": "entry-episode"}}))
+    async def native_fill(order_id, quantity, identifier):
+        import json
+        async with repo.session_factory() as session:
+            await session.execute("""INSERT INTO order_fills
+                (order_id,adapter_execution_id,fill_time,adapter_id,quantity,price,commission,
+                 currency,commission_currency,pnl_currency,price_multiplier,adapter_metadata)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", (order_id, identifier, f.opened_at.strftime("%Y-%m-%d %H:%M:%S"),
+                "ibkr_paper", quantity, 100, 0, "USD", "USD", "USD", 2,
+                json.dumps({"extensions":{"accounting":{"performanceVersion":"fill-lot-performance.v2"}}})))
+    await native_fill(1, 4, "native-opening")
     services = [helper.service(helper.repository(path)) for _ in range(2)]
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    async def broker_positions():
+        return [SimpleNamespace(**row) for row in f.account.positions]
+    for worker in services:
+        worker._ensure_ib_client = AsyncMock(return_value=SimpleNamespace(get_positions=broker_positions))
     import httpx
     from fastapi import FastAPI
     from ati_shared_sdk.common.strategy_orders_api import AsyncOrdersClient
@@ -1298,6 +1314,8 @@ async def test_two_risk_instances_reach_real_sqlite_orders_unique_admission(tmp_
             return {"status": "ok"}
         transports.append(AsyncOrdersClient("http://orders", transport=httpx.ASGITransport(app), max_retries=0))
     f.orders = transports[0]
+    native_positions = await f.orders.strategy_positions("MNQ")
+    assert float(native_positions["positions"][0]["quantity"]) == 4
     f.service._orders_client = f.orders
     other = await _restart_bridge(f, monkeypatch)
     other._orders_client = transports[1]
@@ -1322,6 +1340,7 @@ async def test_two_risk_instances_reach_real_sqlite_orders_unique_admission(tmp_
         assert all(response["results"][0]["disposition"] == "consumed" for response in responses)
     assert rows[0]["spec_exit_dispatch_state"] == "ORDER_KNOWN"
     f.account.positions[0]["position"] = 2
+    await native_fill(rows[0]["id"], 2, "native-partial-close")
     # A totally empty Redis store/process cannot forget the original Orders
     # identity; scoped detail supplies its bounded receipt without account echo.
     f.service._redis_manager = _MemoryRedis()

@@ -29,6 +29,7 @@ class SQLiteSession:
     def __init__(self, path):
         self.connection = sqlite3.connect(path, timeout=10, check_same_thread=False)
         self.connection.row_factory = sqlite3.Row
+        self.connection.create_function("JSON_UNQUOTE", 1, lambda value: value)
         self.finalized = False
         self.callbacks = []
 
@@ -59,7 +60,7 @@ class SQLiteSession:
             self.connection.close()
 
 
-def make_database(tmp_path, *, columns=True, index="unique"):
+def make_database(tmp_path, *, columns=True, index="unique", native_fills=False):
     path = tmp_path / "orders.sqlite"
     integers = {"id", "deployment_id", "package_id", "package_version_id", "position_group_id",
                 "reduce_only", "is_deleted"}
@@ -75,6 +76,12 @@ def make_database(tmp_path, *, columns=True, index="unique"):
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute("CREATE TABLE orders (" + ", ".join(
             f"{name} {kind}" for name, kind in fields.items()) + ")")
+        if native_fills:
+            connection.execute("""CREATE TABLE order_fills (
+                id INTEGER PRIMARY KEY, order_id INTEGER, adapter_execution_id TEXT,
+                fill_time TEXT, adapter_id TEXT, quantity REAL, price REAL, commission REAL,
+                realized_pnl REAL, currency TEXT, commission_currency TEXT, pnl_currency TEXT,
+                price_multiplier REAL, adapter_metadata TEXT)""")
         if columns and index:
             if index == "compound":
                 connection.execute("CREATE UNIQUE INDEX uq_orders_spec_exit_key ON orders(spec_exit_key, command_id)")

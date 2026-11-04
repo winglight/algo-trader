@@ -353,7 +353,7 @@ def test_collect_open_position_strategy_identities_rebuilds_open_lots() -> None:
     assert opened_at == new_opened_at
 
 
-def test_collect_current_position_uses_first_open_order_owner_for_all_add_on_fills() -> None:
+def test_legacy_collector_preserves_multiple_owners_without_selecting_one_for_the_net_position() -> None:
     service = RiskService(RiskServiceSettings())
     first_opened_at = datetime(2026, 8, 24, 3, 20, 11, tzinfo=timezone.utc)
 
@@ -390,7 +390,7 @@ def test_collect_current_position_uses_first_open_order_owner_for_all_add_on_fil
     )
 
     assert accumulated == 3
-    assert identities == {"spec-deployment:6"}
+    assert identities == {"spec-deployment:6", "spec-deployment:8"}
     assert opened_at == first_opened_at
 
 
@@ -1755,7 +1755,7 @@ async def test_spec_position_attribution_keeps_confirmed_owner_during_transient_
 
 
 @pytest.mark.asyncio
-async def test_spec_position_attribution_retains_first_owner_after_same_side_add_on() -> None:
+async def test_changed_position_cannot_retain_previous_owner_without_new_attribution() -> None:
     orders = _OrdersClient([])
     service = RiskService(
         RiskServiceSettings(),
@@ -1786,7 +1786,7 @@ async def test_spec_position_attribution_retains_first_owner_after_same_side_add
     await service.refresh_spec_position_management(changed)
 
     cache_entry = service._spec_position_cache[("MNQ", "DU123")]
-    assert cache_entry.identities == ("spec-deployment:8",)
+    assert cache_entry.identities == ()
     assert cache_entry.position_signature == service._spec_position_signature(changed)
 
 

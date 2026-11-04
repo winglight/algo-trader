@@ -129,7 +129,7 @@ class NoOvernightPositionSupervisor:
             if record.strategy_id in identities or service._spec_runtime_owner_id(record) in identities:
                 return None
             return False
-        if owner.key != record.key:
+        if owner.deployment_key != record.deployment_key:
             return False
         if contract_id is None and local_symbol is None:
             contract_id, local_symbol = self._entry_contract(record, symbol)
@@ -150,7 +150,7 @@ class NoOvernightPositionSupervisor:
         if owner is None:
             identities = set(service._order_strategy_identity_candidates(item))
             return None if record.strategy_id in identities or service._spec_runtime_owner_id(record) in identities else False
-        if owner.key != record.key:
+        if owner.deployment_key != record.deployment_key:
             return False
         return self._contract_matches(item, contract_id, local_symbol)
 
@@ -168,7 +168,7 @@ class NoOvernightPositionSupervisor:
 
     async def _reconcile_cancellations(self, record: Any, symbol: str) -> bool:
         tracked = [(key, value) for key, value in self._cancel_requested.items()
-                   if value["record_key"] == record.key and value["symbol"] == symbol.upper()]
+                   if value["record_key"] == record.deployment_key and value["symbol"] == symbol.upper()]
         if not tracked:
             return True
         history = await self._active_orders(symbol, history=True)
@@ -188,7 +188,7 @@ class NoOvernightPositionSupervisor:
                 self.service._append_exit_log(symbol=symbol, event="risk.no_overnight.cancel_pending",
                     level="WARN", details={"order_id": value["order"].get("id"),
                         "reason": "awaiting_terminal_order_state", "status": status or "unavailable"})
-        return not any(value["record_key"] == record.key and value["symbol"] == symbol.upper()
+        return not any(value["record_key"] == record.deployment_key and value["symbol"] == symbol.upper()
                        for value in self._cancel_requested.values())
 
     async def _position_owner(self, position: Any, active_orders: list[Mapping[str, Any]]):
@@ -242,7 +242,7 @@ class NoOvernightPositionSupervisor:
             needed -= min(needed, quantity)
             identities = service._order_strategy_identity_candidates(item)
             candidate = self._resolve_order_owner(item, position.symbol)
-            contributing_owners.add(candidate.key if candidate is not None else ("unmanaged", *sorted(identities)))
+            contributing_owners.add(candidate.deployment_key if candidate is not None else ("unmanaged", *sorted(identities)))
             if len(contributing_owners) > 1:
                 service._append_exit_log(symbol=position.symbol, event="risk.no_overnight.ownership_ambiguous",
                     level="ERROR", details={"reason": "multiple_strategy_owners_share_net_position",
@@ -290,7 +290,7 @@ class NoOvernightPositionSupervisor:
                 service._append_exit_log(symbol=symbol, event="risk.no_overnight.cancel_pending",
                     level="WARN", details={"order_id": order_id, "reason": "awaiting_terminal_order_state"})
                 continue
-            self._cancel_requested[identity] = {"record_key": record.key, "symbol": symbol.upper(),
+            self._cancel_requested[identity] = {"record_key": record.deployment_key, "symbol": symbol.upper(),
                 "order": dict(order), "requested_at": datetime.now(timezone.utc)}
             try:
                 response = await service._orders_client.cancel_order(
@@ -394,7 +394,7 @@ class NoOvernightPositionSupervisor:
                 state = no_overnight_state(record, symbol=symbol, timestamp=now)
                 if state is not None and state[1].get("entryBlocked"):
                     if not await self.cancel_entries(record, symbol=symbol, orders=orders):
-                        blocked.add((*record.key, symbol.upper()))
+                        blocked.add((*record.deployment_key, symbol.upper()))
         # Refresh after cancellations and before flattening.  A failed fetch
         # must not turn a stale quantity into an accidental reversing order.
         positions = await service.refresh_positions_from_account(reason="no_overnight_positions")
@@ -405,58 +405,72 @@ class NoOvernightPositionSupervisor:
         for position in positions:
             if abs(position.quantity) <= service._exit_position_epsilon:
                 continue
-            record, opened_at = await self._position_owner(position, orders)
-            context = PositionRiskContext(symbol=position.symbol, quantity=position.quantity,
+            from .strategy_positions import contexts, projection_supported
+            base = PositionRiskContext(symbol=position.symbol, quantity=position.quantity,
                 avg_cost=position.avg_cost, account=position.account,
-                local_symbol=position.local_symbol, contract_id=position.contract_id,
-                position_opened_at=opened_at)
-            if record is None:
-                if any(no_overnight_rules(candidate) for candidate in registry.records_for_symbol(position.symbol)):
+                local_symbol=position.local_symbol, contract_id=position.contract_id)
+            if projection_supported(service):
+                try:
+                    candidates = [(service._resolve_spec_exit_record_for_position(context, require_attribution=True), context)
+                                  for context in await contexts(service, base, refresh=True)]
+                except Exception as exc:
                     service._append_exit_log(symbol=position.symbol, event="risk.no_overnight.attribution_unavailable",
-                        level="ERROR", details={"account": position.account})
-                continue
-            if (*record.key, position.symbol.upper()) in blocked:
-                continue
-            decision = no_overnight_exit_decision(record, symbol=position.symbol,
-                quantity=position.quantity, timestamp=now,
-                position_entry=service._spec_position_opened_at(context))
-            if decision is None:
-                continue
-            price = await store.get_price(position.symbol, local_symbol=position.local_symbol,
-                                          contract_id=position.contract_id)
-            # A clock boundary requires no new tick.  Use a price only if known;
-            # the existing execution planner owns its own quote/rejection gate.
-            context.market_price = price.best_price() if price is not None else None
-            tracked_orders, protections_ready = await self._tracked_protection_orders(record, context)
-            if not protections_ready:
-                continue
-            if not await self.cancel_entries(record, symbol=position.symbol,
-                    account=position.account, orders=[*orders, *tracked_orders], include_protective=True,
-                    contract_id=position.contract_id, local_symbol=position.local_symbol):
-                continue
-            # Unknown/submitted close orders survive process restarts.  Wait
-            # for broker reconciliation; never duplicate an uncertain exit.
-            active_close = [item for item in orders
-                if str(item.get("symbol") or "").upper() == position.symbol.upper()
-                and service._normalize_account(service._order_mapping_value(item, "account")) == service._normalize_account(position.account)
-                and (service._to_int(service._order_mapping_value(item, "contract_id", "contractId", "con_id", "conId")) == position.contract_id
-                     if position.contract_id else str(service._order_mapping_value(item, "local_symbol", "localSymbol") or "").upper() == str(position.local_symbol or "").upper())
-                and str(item.get("order_source") or "") == OrderSource.RISK.value
-                and (str(service._order_mapping_value(item, "position_effect", "positionEffect") or "").upper() in {"CLOSE", "REDUCE"}
-                     or service._order_mapping_value(item, "close_position", "reduce_only"))]
-            if active_close:
-                service._append_exit_log(symbol=position.symbol, event="risk.no_overnight.exit_pending",
-                    level="WARN", details={"reason": "awaiting_confirmed_exit_state", "order_id": active_close[0].get("id")})
-                continue
-            current_session = no_overnight_state(record, symbol=position.symbol, timestamp=now)
-            if current_session is not None:
-                current_metrics = current_session[1].get("metrics") or {}
-                decision["metrics"].update({"executionSessionOpen": current_metrics.get("sessionOpen"),
-                                            "executionSessionClose": current_metrics.get("sessionClose")})
-            event = service._spec_exit_event_from_decision(record=record, context=context,
-                decision=decision, decision_trace_id=f"no-overnight:{uuid4().hex}")
-            if event is not None:
-                service._append_exit_log(symbol=position.symbol, event="risk.no_overnight.flatten_required",
-                    level="ERROR", details={"reason": decision.get("reason"), "position": position.quantity,
-                                            "state": "awaiting_confirmed_flat_position"})
-                await service._handle_events((event,))
+                        level="ERROR", details={"reason": str(exc)})
+                    continue
+            else:
+                record, opened_at = await self._position_owner(position, orders)
+                base.position_opened_at = opened_at
+                candidates = [(record, base)]
+            for record, context in candidates:
+                if record is None:
+                    if any(no_overnight_rules(candidate) for candidate in registry.records_for_symbol(position.symbol)):
+                        service._append_exit_log(symbol=position.symbol, event="risk.no_overnight.attribution_unavailable",
+                            level="ERROR", details={"account": position.account})
+                    continue
+                if (*record.deployment_key, position.symbol.upper()) in blocked:
+                    continue
+                decision = no_overnight_exit_decision(record, symbol=position.symbol,
+                    quantity=context.quantity, timestamp=now,
+                    position_entry=service._spec_position_opened_at(context))
+                if decision is None:
+                    continue
+                price = await store.get_price(position.symbol, local_symbol=position.local_symbol,
+                                              contract_id=position.contract_id)
+                # A clock boundary requires no new tick.  Use a price only if known;
+                # the existing execution planner owns its own quote/rejection gate.
+                context.market_price = price.best_price() if price is not None else None
+                tracked_orders, protections_ready = await self._tracked_protection_orders(record, context)
+                if not protections_ready:
+                    continue
+                if not await self.cancel_entries(record, symbol=position.symbol,
+                        account=position.account, orders=[*orders, *tracked_orders], include_protective=True,
+                        contract_id=position.contract_id, local_symbol=position.local_symbol):
+                    continue
+                # Unknown/submitted close orders survive process restarts.  Wait
+                # for broker reconciliation; never duplicate an uncertain exit.
+                active_close = [item for item in orders
+                    if str(item.get("symbol") or "").upper() == position.symbol.upper()
+                    and service._normalize_account(service._order_mapping_value(item, "account")) == service._normalize_account(position.account)
+                    and (service._to_int(service._order_mapping_value(item, "contract_id", "contractId", "con_id", "conId")) == position.contract_id
+                         if position.contract_id else str(service._order_mapping_value(item, "local_symbol", "localSymbol") or "").upper() == str(position.local_symbol or "").upper())
+                    and str(item.get("order_source") or "") == OrderSource.RISK.value
+                    and (not context.position_owner_id or self._resolve_order_owner(item, position.symbol) is None
+                         or self._resolve_order_owner(item, position.symbol).deployment_key == record.deployment_key)
+                    and (str(service._order_mapping_value(item, "position_effect", "positionEffect") or "").upper() in {"CLOSE", "REDUCE"}
+                         or service._order_mapping_value(item, "close_position", "reduce_only"))]
+                if active_close:
+                    service._append_exit_log(symbol=position.symbol, event="risk.no_overnight.exit_pending",
+                        level="WARN", details={"reason": "awaiting_confirmed_exit_state", "order_id": active_close[0].get("id")})
+                    continue
+                current_session = no_overnight_state(record, symbol=position.symbol, timestamp=now)
+                if current_session is not None:
+                    current_metrics = current_session[1].get("metrics") or {}
+                    decision["metrics"].update({"executionSessionOpen": current_metrics.get("sessionOpen"),
+                                                "executionSessionClose": current_metrics.get("sessionClose")})
+                event = service._spec_exit_event_from_decision(record=record, context=context,
+                    decision=decision, decision_trace_id=f"no-overnight:{uuid4().hex}")
+                if event is not None:
+                    service._append_exit_log(symbol=position.symbol, event="risk.no_overnight.flatten_required",
+                        level="ERROR", details={"reason": decision.get("reason"), "position": position.quantity,
+                                                "state": "awaiting_confirmed_flat_position"})
+                    await service._handle_events((event,))

@@ -1227,6 +1227,32 @@ async def get_performance_ledger(
     return ledger.to_read_model()
 
 
+@router.get("/orders/strategy-positions", summary="Read surviving strategy lots from native executions")
+async def get_strategy_positions(request: Request, symbol: str) -> dict[str, Any]:
+    from src.orders.performance_service import PerformanceService, PerformanceScopeError
+    try:
+        ledger = await PerformanceService(_get_repository(request)).current_account_ledger()
+        client = await _get_service(request)._ensure_ib_client()
+        positions = await client.get_positions()
+        owned = []
+        for position in positions:
+            if (str(getattr(position, "symbol", "")).upper() != symbol.upper()
+                    or position.account != ledger.account_scope["accountId"]):
+                continue
+            instrument = (f"conid:{position.contract_id}" if getattr(position, "contract_id", None)
+                          else getattr(position, "local_symbol", None))
+            if not instrument:
+                raise ValueError("strategy_position_contract_identity_required")
+            owned.extend(ledger.active_strategy_positions(account=position.account, instrument=instrument,
+                                                          quantity=position.position))
+    except PerformanceScopeError as exc:
+        raise HTTPException(503, detail=exc.detail) from None
+    except (OrderExecutionError, ValueError) as exc:
+        raise HTTPException(503, detail=str(exc)) from None
+    return {"schemaVersion": "strategy-positions.v1", "ledgerRevision": ledger.revision,
+            "positions": owned}
+
+
 @router.get("/orders/performance/v2/snapshot")
 async def get_performance_snapshot(
     request: Request, grain: str = Query("month", pattern="^(day|week|month|year)$"),

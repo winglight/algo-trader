@@ -362,6 +362,8 @@ class RiskDataMonitor:
 
         symbol = str(payload.get("symbol") or "").strip().upper()
         effect = str(payload.get("position_effect") or "").strip().upper()
+        from .strategy_positions import invalidate
+        invalidate(self._service, symbol)
         reduce_only = _coerce_bool(payload.get("reduce_only"))
         expects_open_position = (
             effect in {"OPEN", "REVERSE"}
@@ -802,11 +804,13 @@ class RiskDataMonitor:
             return None
         updated = False
         for target_timeframe in target_timeframes:
-            atr = await self._state.update_atr_from_bars(
+            atr = await self._service.update_strategy_atr_bars(
                 symbol,
                 bars,
                 source_timeframe=interval,
                 target_timeframe=target_timeframe,
+                contract_id=self._service._to_int(payload.get("contract_id") or payload.get("contractId") or payload.get("con_id")),
+                local_symbol=str(payload.get("local_symbol") or payload.get("localSymbol") or "") or None,
             )
             if atr is None:
                 atr = await self._service.seed_atr(symbol=symbol, timeframe=target_timeframe)

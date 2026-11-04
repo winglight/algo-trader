@@ -537,6 +537,7 @@ async def evaluate_exit_engine_v2(payload: dict[str, object], request: Request) 
         workflow_id=str(payload.get("workflowId") or "").strip() or None,
         strategy_id=str(payload.get("strategyId") or "").strip() or None,
         spec_hash=str(payload.get("specHash") or "").strip() or None,
+        deployment_id=payload.get("deploymentId"),
     )
     if record is None:
         if isinstance(payload.get("exitEngineSpec"), dict):

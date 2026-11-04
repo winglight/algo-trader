@@ -129,6 +129,7 @@ class Publisher(Protocol):  # pragma: no cover - typing protocol
 
 
 class OrdersClient(Protocol):  # pragma: no cover - typing protocol
+    async def strategy_positions(self, symbol: str) -> Mapping[str, Any]: ...
     async def list_orders(self, params: Mapping[str, Any]) -> Mapping[str, object]:  # noqa: D401
         """List orders from the downstream orders service."""
 
@@ -863,13 +864,56 @@ class RiskService:
                     params if isinstance(params, Mapping) else None,
                 )
                 if getattr(rule, "enabled", False) and (
-                    semantic in {"hard_stop.atr_multiple", "trailing_stop.atr"}
+                    semantic in {"hard_stop.atr_multiple", "trailing_stop.atr", "take_profit.atr_multiple"}
+                    or (semantic == "protection.staged" and any(
+                        (stage.get("reference") or {}).get("mode") == "atr"
+                        for stage in (params or {}).get("stages", []) if isinstance(stage, Mapping)))
                 ):
                     runtime = getattr(strategy_ee, "runtime", None)
                     return self._normalize_atr_timeframe(
                         getattr(runtime, "timeframe", None)
                     )
         return None
+
+    async def _spec_atr_value(self, record: Any, symbol: str, context=None) -> float | None:
+        from ati_shared_sdk.common.ee_engine import extract_ee_atr_period
+        timeframe = self._spec_ee_atr_timeframe(record)
+        if timeframe is None or self._state_store is None:
+            return None
+        period = extract_ee_atr_period(record.exit_engine_spec)
+        if context is not None and context.position_owner_id is not None:
+            return await self._state_store.get_atr(symbol, timeframe, lookback=period,
+                contract_id=context.contract_id, local_symbol=context.local_symbol if context.contract_id is None else None)
+        return (await self._state_store.get_atr(symbol, timeframe) if period == 14 else
+                await self._state_store.get_atr(symbol, timeframe, lookback=period))
+
+    async def update_strategy_atr_bars(self, symbol, bars, *, source_timeframe, target_timeframe,
+                                      contract_id=None, local_symbol=None):
+        from ati_shared_sdk.common.ee_engine import extract_ee_atr_period
+        periods = {14}
+        if self._spec_runtime_registry is not None:
+            periods.update(extract_ee_atr_period(record.exit_engine_spec)
+                           for record in self._spec_runtime_registry.records_for_symbol(symbol)
+                           if self._spec_ee_atr_timeframe(record) == target_timeframe)
+        result = None
+        for period in sorted(periods, reverse=True):
+            value = await self._state_store.update_atr_from_bars(symbol, bars,
+                source_timeframe=source_timeframe, target_timeframe=target_timeframe, lookback=period)
+            if contract_id is not None or local_symbol:
+                await self._state_store.update_atr_from_bars(symbol, bars,
+                    source_timeframe=source_timeframe, target_timeframe=target_timeframe, lookback=period,
+                    contract_id=contract_id, local_symbol=local_symbol)
+            if period == 14:
+                result = value
+        return result
+
+    def _atr_source_identity(self, value) -> dict[str, Any]:
+        if hasattr(value, "model_dump"):
+            value = value.model_dump()
+        if not isinstance(value, Mapping):
+            return {}
+        return {"contract_id": self._to_int(value.get("contract_id") or value.get("contractId") or value.get("con_id")),
+                "local_symbol": self._to_text(value.get("local_symbol") or value.get("localSymbol"))}
 
     def active_atr_timeframe_for_symbol(self, symbol: str) -> str | None:
         if not symbol:
@@ -913,7 +957,11 @@ class RiskService:
         seconds = self._interval_seconds(target_timeframe)
         if seconds is None:
             return timedelta(days=1)
-        bars_needed = 24
+        from ati_shared_sdk.common.ee_engine import extract_ee_atr_period
+        periods = [extract_ee_atr_period(record.exit_engine_spec)
+                   for record in self._spec_runtime_registry.records()
+                   if record.exit_engine_spec is not None] if self._spec_runtime_registry is not None else []
+        bars_needed = max([24, *(period + 2 for period in periods)])
         total_seconds = max(seconds * bars_needed, 3600)
         if total_seconds <= 86400:
             return timedelta(days=1)
@@ -970,11 +1018,12 @@ class RiskService:
             bars = self._coerce_bar_payloads(getattr(subscription, "historical_bars", None))
             if not bars:
                 continue
-            atr = await store.update_atr_from_bars(
+            atr = await self.update_strategy_atr_bars(
                 normalized_symbol,
                 bars,
                 source_timeframe=source_timeframe,
                 target_timeframe=target_timeframe,
+                **self._atr_source_identity(getattr(subscription, "symbol_state", None)),
             )
             if atr is not None:
                 return atr
@@ -1030,7 +1079,7 @@ class RiskService:
         bars = self._coerce_bar_payloads(getattr(response, "items", None))
         if not bars:
             return None
-        return await store.update_atr_from_bars(
+        return await self.update_strategy_atr_bars(
             normalized_symbol,
             bars,
             source_timeframe=source_timeframe,
@@ -2356,6 +2405,9 @@ class RiskService:
                             "template_id": settings.get("template_id"),
                         },
                         "runtime": {
+                            "strategy_positions": runtime.get("strategy_positions"),
+                            "ownership_status": runtime.get("ownership_status"),
+                            "ownership_reason": runtime.get("ownership_reason"),
                             "position_qty": runtime.get("position_qty"),
                             "aggregated_target_position": runtime.get("aggregated_target_position"),
                             "target_gap": runtime.get("target_gap"),
@@ -2946,6 +2998,27 @@ class RiskService:
                 }
             )
 
+        from .strategy_positions import projection_supported, summary as strategy_summary
+        if projection_supported(self) and store is not None and self._spec_ee_state_store is not None:
+            for item in items:
+                try:
+                    owned = await strategy_summary(self, item["symbol"])
+                    item["runtime"]["ownership_status"] = "verified"
+                except Exception as exc:
+                    owned = []
+                    item["runtime"]["ownership_status"] = "unavailable"
+                    item["runtime"]["ownership_reason"] = str(exc)
+                item["runtime"]["strategy_positions"] = owned
+                for field in ("stop_loss_price", "take_profit_price", "atr_value", "atr_timeframe"):
+                    item["runtime"][field] = owned[0][field] if len(owned) == 1 else None
+                item["settings"] = {"active_rule_id": None, "enabled": bool(owned),
+                                    "rule_type": "strategy_positions", "rules": []}
+                if len(owned) == 1:
+                    record = self._spec_runtime_registry.resolve_by_strategy_identity(
+                        symbol=item["symbol"], identities=[owned[0]["owner_id"]])
+                    item["settings"].update(self._summary_exit_config_from_spec_record(record))
+                    item["settings"]["active_rule_id"] = f"spec-ee:{record.strategy_id}:strategy_ee"
+
         recent_logs: list[Mapping[str, Any]] = []
         recent_orders: list[Mapping[str, Any]] = []
         recent_intents: list[Any] = []
@@ -2969,6 +3042,7 @@ class RiskService:
                 "template_id",
             )
             compact_runtime = (
+                "strategy_positions", "ownership_status", "ownership_reason",
                 "local_symbol",
                 "contract_id",
                 "stop_loss_price",
@@ -3491,6 +3565,10 @@ class RiskService:
         self,
         pending: "_PendingOrder",
     ) -> tuple[bool, str | None]:
+        if (pending.event.metrics or {}).get("strategy_position_scope"):
+            from .strategy_positions import prepare
+            allowed, reason, _account = await prepare(self, pending)
+            return allowed, reason
         store = self._state_store
         symbol = pending.submission.symbol
         if store is None:
@@ -3794,6 +3872,9 @@ class RiskService:
         self,
         pending: "_PendingOrder",
     ) -> tuple[bool, str | None, str | None]:
+        if (pending.event.metrics or {}).get("strategy_position_scope"):
+            from .strategy_positions import prepare
+            return await prepare(self, pending)
         if (pending.event.metrics or {}).get("risk_rule_type") == "no_overnight_positions":
             return await self._prepare_session_close_order(pending)
         store = self._state_store
@@ -4968,11 +5049,12 @@ class RiskService:
                         seed_bars = self._coerce_bar_payloads(getattr(result, "historical_bars", None))
                         seeded = None
                         if seed_bars and self._state_store is not None:
-                            seeded = await self._state_store.update_atr_from_bars(
+                            seeded = await self.update_strategy_atr_bars(
                                 symbol,
                                 seed_bars,
                                 source_timeframe=source_token,
                                 target_timeframe=target_token,
+                                **self._atr_source_identity(getattr(result, "symbol_state", None)),
                             )
                         if seeded is None and seed_atr_history:
                             existing_atr = (
@@ -5460,6 +5542,9 @@ class RiskService:
             if registry is not None
             else tuple()
         )
+        from .strategy_positions import projection_supported
+        if projection_supported(self):
+            return  # Native surviving lots own attribution in the live runtime.
         has_strategy_exit_rule = any(
             (rule.rule_type or "").strip().lower() == "strategy_exit"
             for rule in self.engine.iter_rules_for_symbol(normalized_symbol)
@@ -5605,8 +5690,8 @@ class RiskService:
         needed = abs(float(remaining))
         expected_side = side.strip().upper()
         close_side = "SELL" if expected_side == "BUY" else "BUY"
-        # The first still-open order owns the whole Account position lifecycle.
-        # Later same-side fills are add-ons; they must not switch EE ownership.
+        # Legacy read-only fallback: preserve every contributing owner. A mixed
+        # position has no single owner; live execution uses the native lot view.
         first_open_identities: set[str] = set()
         collected = 0.0
         opened_at: datetime | None = None
@@ -5643,7 +5728,7 @@ class RiskService:
                 used = min(needed, quantity)
                 if used <= self._exit_position_epsilon:
                     continue
-                first_open_identities = set(
+                first_open_identities.update(
                     self._order_strategy_identity_candidates(item)
                 )
                 collected += used
@@ -5830,12 +5915,10 @@ class RiskService:
         previous: tuple[str, float, float, str | None, int | None],
         current: tuple[str, float, float, str | None, int | None],
     ) -> bool:
-        """Treat same-side size/average changes as one position lifecycle."""
+        """An unchanged fallback snapshot can retain proof; a changed one must reload it."""
 
         return (
-            previous[0] == current[0]
-            and previous[3] == current[3]
-            and previous[4] == current[4]
+            previous == current
         )
 
     @staticmethod
@@ -5878,6 +5961,12 @@ class RiskService:
         records = registry.records_for_symbol(normalized_symbol)
         if not records:
             return None
+        if context.position_owner_id is not None:
+            record = registry.resolve_by_strategy_identity(symbol=normalized_symbol, identities=[context.position_owner_id])
+            if record is not None and (record.workflow_id != context.position_workflow_id
+                                       or record.spec_hash != context.position_spec_hash):
+                return None
+            return record
         cache_key = self._spec_position_cache_key(context.symbol, context.account)
         cache_entry = self._spec_position_cache.get(cache_key)
         if (
@@ -6495,6 +6584,8 @@ class RiskService:
                 str(getattr(record, "strategy_id", "")),
                 str(getattr(record, "spec_hash", "")),
                 identity,
+                self._spec_runtime_owner_id(record) or "legacy",
+                context.position_lifecycle_id or "",
             )
         )
 
@@ -6528,7 +6619,7 @@ class RiskService:
                     snapshot=payload,
                     position_opened_at=self._spec_position_opened_at(context),
                     local_symbol=context.local_symbol,
-                    contract_id=context.contract_id,
+                    position_lifecycle_id=context.position_lifecycle_id, contract_id=context.contract_id,
                 )
         except Exception as exc:
             LOGGER.exception("Failed to restore durable Strategy EE state | symbol=%s", context.symbol)
@@ -6550,7 +6641,7 @@ class RiskService:
                 avg_cost=context.avg_cost,
                 side="long" if context.quantity > 0 else "short",
                 local_symbol=context.local_symbol,
-                contract_id=context.contract_id,
+                position_lifecycle_id=context.position_lifecycle_id, position_opened_at=self._spec_position_opened_at(context), contract_id=context.contract_id,
             )
             client = await manager.get_client()
             acknowledged = await client.set(
@@ -6619,9 +6710,9 @@ class RiskService:
         # covers direct/API evaluations whose caller did not prefill ATR.
         atr_timeframe = self._spec_ee_atr_timeframe(record)
         if atr_timeframe is not None and self._state_store is not None:
-            spec_atr = await self._state_store.get_atr(context.symbol, atr_timeframe)
-            if spec_atr is not None:
-                context.atr_value = spec_atr
+            owned_atr = await self._spec_atr_value(record, context.symbol, context)
+            if context.position_owner_id is not None or owned_atr is not None:
+                context.atr_value = owned_atr
         side = "long" if context.quantity > 0 else "short"
         decision_trace_id = f"spec-ee:{record.strategy_id}:{uuid4().hex[:12]}"
         opened_at = self._spec_position_opened_at(context)
@@ -6718,7 +6809,7 @@ class RiskService:
             before_signal_evaluation = self._spec_ee_state_store.get_or_create(
                 record=record, symbol=context.symbol, quantity=context.quantity,
                 avg_cost=context.avg_cost, side=side, position_opened_at=opened_at,
-                local_symbol=context.local_symbol, contract_id=context.contract_id,
+                local_symbol=context.local_symbol, position_lifecycle_id=context.position_lifecycle_id, contract_id=context.contract_id,
             ).model_dump(by_alias=True, mode="json")
 
         async def admit_signal_close(decision: Mapping[str, Any]) -> Mapping[str, Any] | None:
@@ -6732,7 +6823,7 @@ class RiskService:
                 self._spec_ee_state_store.restore(
                     record=record, symbol=context.symbol, quantity=context.quantity,
                     avg_cost=context.avg_cost, side=side, position_opened_at=opened_at,
-                    local_symbol=context.local_symbol, contract_id=context.contract_id,
+                    local_symbol=context.local_symbol, position_lifecycle_id=context.position_lifecycle_id, contract_id=context.contract_id,
                     snapshot=before_signal_evaluation,
                 )
                 raise
@@ -6742,7 +6833,7 @@ class RiskService:
             ee_context = self._spec_ee_state_store.get_or_create(
                 record=record, symbol=context.symbol, quantity=context.quantity,
                 avg_cost=context.avg_cost, side=side, position_opened_at=opened_at,
-                local_symbol=context.local_symbol, contract_id=context.contract_id,
+                local_symbol=context.local_symbol, position_lifecycle_id=context.position_lifecycle_id, contract_id=context.contract_id,
             )
             receipts = list(ee_context.orders.get("strategySignalReceipts") or [])
             if context.signal_batch_id not in receipts:
@@ -6818,7 +6909,7 @@ class RiskService:
                 owner_route_key=context.owner_route_key,
                 entry_route_episode_id=context.entry_route_episode_id,
                 local_symbol=context.local_symbol,
-                contract_id=context.contract_id,
+                position_lifecycle_id=context.position_lifecycle_id, contract_id=context.contract_id,
             )
             if context.signal_batch_id is None:
                 await self._persist_spec_ee_state(record=record, context=context)
@@ -6941,6 +7032,11 @@ class RiskService:
             **detail_metrics,
             **(dict(decision.get("metrics") or {}) if source.get("ruleType") == "no_overnight_positions" else {}),
         }
+        if getattr(context, "position_lifecycle_id", None):
+            from .strategy_positions import scope
+            metrics["strategy_position_scope"] = scope(context)
+            metrics["expected_position_opened_at"] = context.position_opened_at.isoformat()
+            metrics["expected_position_side"] = "LONG" if context.quantity > 0 else "SHORT"
         if source.get("ruleType") == "no_overnight_positions":
             metrics["runtime_exit_trigger_type"] = "risk"
             metrics["runtime_exit_trigger_id"] = ee_rule_id
@@ -7013,7 +7109,7 @@ class RiskService:
             side=side,
             position_opened_at=context.position_opened_at,
             local_symbol=context.local_symbol,
-            contract_id=context.contract_id,
+            position_lifecycle_id=context.position_lifecycle_id, contract_id=context.contract_id,
         )
         target_price = self._to_float(ee_context.risk.current_take_profit_price)
         market_price = self._to_float(context.market_price)
@@ -7060,6 +7156,8 @@ class RiskService:
                 self._normalize_account(context.account) or "-",
                 self._normalize_symbol(context.symbol) or "",
                 identity,
+                *([str(context.contract_id or context.local_symbol or ""), context.position_lifecycle_id]
+                  if context.position_lifecycle_id else []),
             ]
         )
 
@@ -7159,6 +7257,18 @@ class RiskService:
                     and (context.contract_id is not None or not context.local_symbol
                          or position.local_symbol == context.local_symbol)]
         epsilon = self._exit_position_epsilon
+        if len(matching) == 1 and context.position_lifecycle_id:
+            from .strategy_positions import contexts
+            position = matching[0]
+            try:
+                owned = await contexts(self, replace(context, quantity=position.quantity,
+                    avg_cost=position.avg_cost, position_owner_id=None, position_lifecycle_id=None), refresh=True)
+            except Exception:
+                return False
+            return any(row.position_lifecycle_id == context.position_lifecycle_id
+                       and row.position_owner_id == context.position_owner_id
+                       and abs(row.quantity - context.quantity) <= epsilon
+                       and row.position_entry_links == context.position_entry_links for row in owned)
         if (len(matching) == 1 and math.isfinite(matching[0].quantity)
                 and abs(matching[0].quantity) > epsilon
                 and abs(matching[0].quantity - context.quantity) <= epsilon):
@@ -7217,7 +7327,8 @@ class RiskService:
         now = datetime.now(timezone.utc)
         min_delta = 0.25
         min_interval_seconds = 15.0
-        position_state = await self._state_store.get_position(context.symbol)
+        position_state = await self._state_store.get_position(
+            context.symbol, local_symbol=context.local_symbol, contract_id=context.contract_id)
         client = self._orders_client
         if client is None:
             return
@@ -7420,13 +7531,14 @@ class RiskService:
             return
         if self._spec_runtime_owner_id(record) is None:
             return
-        position = await self._state_store.get_position(context.symbol)
+        position = await self._state_store.get_position(
+            context.symbol, local_symbol=context.local_symbol, contract_id=context.contract_id)
         if not self._is_futures_position(position) or not context.quantity:
             return
         state = self._spec_ee_state_store.get_or_create(
             record=record, symbol=context.symbol, quantity=context.quantity,
             avg_cost=context.avg_cost, side='long' if context.quantity > 0 else 'short',
-            local_symbol=context.local_symbol, contract_id=context.contract_id)
+            local_symbol=context.local_symbol, position_lifecycle_id=context.position_lifecycle_id, position_opened_at=self._spec_position_opened_at(context), contract_id=context.contract_id)
         stop = self._to_float(state.risk.current_stop_price)
         if stop is None or not math.isfinite(stop):
             return
@@ -7485,7 +7597,8 @@ class RiskService:
         min_delta = self._spec_take_profit_order_min_delta
         min_interval_seconds = self._spec_take_profit_order_min_interval_seconds
         existing_cancelled = False
-        position_state = await self._state_store.get_position(context.symbol)
+        position_state = await self._state_store.get_position(
+            context.symbol, local_symbol=context.local_symbol, contract_id=context.contract_id)
         if self._is_futures_position(position_state):
             if existing is not None:
                 if abs(float(target_price) - existing.target_price) < min_delta:
@@ -7713,6 +7826,16 @@ class RiskService:
         if len(matching) > 1:
             return False
         quantity = float(matching[0].quantity) if matching else 0.0
+        if context.position_owner_id is not None and matching:
+            from .strategy_positions import contexts
+            net = replace(context, quantity=quantity, avg_cost=matching[0].avg_cost,
+                          position_owner_id=None, position_lifecycle_id=None)
+            try:
+                owned = await contexts(self, net, refresh=True)
+            except Exception:
+                return False
+            quantity = next((row.quantity for row in owned
+                             if row.position_lifecycle_id == context.position_lifecycle_id), 0.0)
         epsilon = self._exit_position_epsilon
         if abs(quantity) <= epsilon or quantity * context.quantity <= 0:
             states.pop(key, None)
@@ -7759,15 +7882,19 @@ class RiskService:
 
     def _protective_order_position_metadata(
         self, context: PositionRiskContext
-    ) -> dict[str, str]:
+    ) -> dict[str, Any]:
         """Bind protective orders to the evaluated position, never legacy FIFO."""
         opened_at = self._spec_position_opened_at(context)
         if opened_at is None or not math.isfinite(context.quantity) or context.quantity == 0:
             raise ValueError("protective_order_position_lifecycle_unavailable")
-        return {
+        metadata = {
             "expected_position_opened_at": opened_at.isoformat(),
             "expected_position_side": "LONG" if context.quantity > 0 else "SHORT",
         }
+        if getattr(context, "position_lifecycle_id", None):
+            from .strategy_positions import scope
+            metadata["strategy_position_scope"] = scope(context)
+        return metadata
 
     def _build_spec_stop_submission(
         self,
@@ -8067,6 +8194,27 @@ class RiskService:
                 await self.deactivate_rules_for_symbols([context.symbol])
             return ()
         await self._ensure_spec_position_management_for_context(context)
+        from .strategy_positions import contexts, projection_supported
+        if context.position_owner_id is None and projection_supported(self):
+            try:
+                owned = await contexts(self, context)
+            except Exception as exc:
+                self._append_exit_log(symbol=context.symbol, event="exit.ownership.unavailable", level="ERROR",
+                                      details={"reason": str(exc)})
+                return ()
+            events = []
+            async with self._lock:
+                net_events = tuple(self.engine.evaluate_position(context, excluded_rule_ids=tuple(
+                    rule.id for rule in self.engine.iter_rules_for_symbol(context.symbol)
+                    if (rule.rule_type or "").lower() == "strategy_exit")))
+            if net_events:
+                await self._handle_events(net_events)
+                events.extend(net_events)
+                if any(self._has_close_action(event) for event in net_events):
+                    return tuple(events)
+            for owned_context in owned:
+                events.extend(await self.evaluate_position(owned_context))
+            return tuple(events)
         matched_rules: Sequence[str] = ()
         events: Sequence[RiskEvent] = ()
         async with self._lock:
@@ -8108,7 +8256,7 @@ class RiskService:
                 else None
             )
             shadowed_rule_ids = self._shadowed_strategy_exit_rule_ids(context)
-            legacy_events = tuple(
+            legacy_events = () if context.position_owner_id else tuple(
                 self.engine.evaluate_position(
                     context,
                     excluded_rule_ids=shadowed_rule_ids,
@@ -8277,6 +8425,7 @@ class RiskService:
                 self._to_text(metrics.get("ee_reason")) or "",
                 self._to_text(metrics.get("origin_metrics_owner_id")) or "",
                 self._to_text(metrics.get("deployment_id")) or "",
+                str((metrics.get("strategy_position_scope") or {}).get("positionId") or ""),
             ]
             return ":".join(stable_parts)
         return f"{event.rule_id}:{event.symbol}:{event.level.value}:{event.message}:{actions_key}"
@@ -8957,7 +9106,7 @@ class RiskService:
             avg_cost=context.avg_cost,
             side=side,
             local_symbol=context.local_symbol,
-            contract_id=context.contract_id,
+            position_lifecycle_id=context.position_lifecycle_id, position_opened_at=self._spec_position_opened_at(context), contract_id=context.contract_id,
         )
         ee_context.risk.current_stop_price = float(stop_price)
 
@@ -8978,7 +9127,7 @@ class RiskService:
             avg_cost=context.avg_cost,
             side=side,
             local_symbol=context.local_symbol,
-            contract_id=context.contract_id,
+            position_lifecycle_id=context.position_lifecycle_id, position_opened_at=self._spec_position_opened_at(context), contract_id=context.contract_id,
         )
         ee_context.risk.current_take_profit_price = float(target_price)
 
@@ -9193,6 +9342,8 @@ class RiskService:
                 extra_kwargs["currency"] = currency_value
 
         metadata: dict[str, Any] = {}
+        if (event.metrics or {}).get("strategy_position_scope"):
+            metadata["strategy_position_scope"] = event.metrics["strategy_position_scope"]
         if action.action in {RiskActionType.CLOSE_POSITION, RiskActionType.REDUCE_POSITION}:
             metadata["close_position"] = True
             metadata["reduce_only"] = True

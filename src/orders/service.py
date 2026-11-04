@@ -9,7 +9,7 @@ from decimal import Decimal, ROUND_HALF_UP
 import re
 from sqlalchemy.exc import IntegrityError
 from collections import OrderedDict
-from dataclasses import dataclass, field, fields, replace
+from dataclasses import dataclass, fields, replace
 import hashlib
 import time
 from datetime import datetime, timedelta, timezone
@@ -2118,8 +2118,9 @@ class OrderExecutionService:
             # mutate the caller's original intent if it retries the same object.
             submission = replace(submission)
         submission.reduce_only = self._is_reduce_only_submission(submission)
-        if submission.reduce_only:
-            if self._normalise_position_effect(submission.position_effect) is PositionEffect.REVERSE:
+        strategy_owned = str(self._resolve_submission_metrics_owner(submission) or "").startswith("spec-deployment:")
+        if submission.reduce_only or strategy_owned:
+            if submission.reduce_only and self._normalise_position_effect(submission.position_effect) is PositionEffect.REVERSE:
                 raise OrderExecutionError("reduce_only_conflicts_with_reverse")
             async with self._close_submission_lock:
                 return await self._submit_order(submission, resume_delivery=resume_delivery)
@@ -2129,7 +2130,6 @@ class OrderExecutionService:
         """Submit an order to the active broker and persist the initial record."""
 
 
-        declared_sec_type = str(submission.sec_type or "").strip()
 
         try:
             normalized_payload = normalize_order_submission_payload(
@@ -2414,6 +2414,12 @@ class OrderExecutionService:
         try:
             if submission.reduce_only:
                 await self._admit_close_submission(submission, pending_record, active_adapter_id)
+            else:
+                from .strategy_positions import admit_strategy_entry, StrategyPositionError
+                try:
+                    await admit_strategy_entry(self, pending_record)
+                except StrategyPositionError as exc:
+                    raise OrderExecutionError(str(exc)) from exc
             if spec_exit_key:
                 spec_claim_attempted = True
                 if not await self._repository.claim_spec_exit_dispatch(pending_record):
@@ -2706,7 +2712,17 @@ class OrderExecutionService:
             target = replace(pending, entry_order_links=metadata["performanceEntryLinks"],
                              raw_payload={"metadata": metadata})
         expected_opened = self._parse_datetime_hint(metadata.get("expected_position_opened_at"))
-        if expected_opened is not None:
+        owned_scope = metadata.get("strategy_position_scope")
+        if owned_scope is not None:
+            from .strategy_positions import owned_close_scope, StrategyPositionError
+            try:
+                owned = await owned_close_scope(self, pending, owned_scope, quantity=position_qty)
+            except StrategyPositionError as exc:
+                raise OrderExecutionError(str(exc)) from exc
+            if self._parse_datetime_hint(owned["openedAt"]) != expected_opened:
+                raise OrderExecutionError("strategy_position_lifecycle_changed")
+            available = min(available, owned["quantity"])
+        if expected_opened is not None and owned_scope is None:
             remaining_opened: list[datetime] = []
             for identifier in linked_quantities(target):
                 entry = next((record for record in records if str(record.id) == identifier), None)
@@ -2741,6 +2757,10 @@ class OrderExecutionService:
                 "expected_local_symbol": submission.local_symbol,
                 "expected_opened_at": metadata["expected_position_opened_at"],
             }
+            if owned_scope is not None:
+                # Native cycle validation above proves scale-ins belong to this
+                # lifecycle even though individual fills have different times.
+                original_scope.pop("expected_opened_at")
             if len(originals) != len(entry_ids) or any(
                 not self.spec_exit_record_matches_scope(record, original_scope)
                 or record.side == submission.side or number(record.filled_quantity) <= 0
@@ -2759,6 +2779,8 @@ class OrderExecutionService:
                             max(min(original_remaining, abs(position_qty))
                                 - float(metadata["spec_exit_target_remaining"]), 0.0))
         reserved = 0.0
+        owned_reserved = 0.0
+        target_ids = set(linked_quantities(target))
         for record in records:
             unresolved_zombie = _is_auto_inactive_zombie_reason(record.rejection_reason)
             if record.id == pending.id or (record.status in terminal and not unresolved_zombie) or record.status is OrderStatus.REJECTED:
@@ -2766,8 +2788,13 @@ class OrderExecutionService:
             if record.side != submission.side or not (record.reduce_only or self._order_is_exit_submission(record)):
                 continue
             # PENDING_SUBMIT and unknown/cancel-in-flight states still reserve.
-            reserved += max(number(record.quantity) - number(record.filled_quantity), 0.0)
-        available = max(available - reserved, 0.0)
+            remainder = max(number(record.quantity) - number(record.filled_quantity), 0.0)
+            reserved += remainder
+            links = linked_quantities(record)
+            if not links or target_ids.intersection(links):
+                owned_reserved += remainder
+        available = (max(min(available - owned_reserved, abs(position_qty) - reserved), 0.0)
+                     if owned_scope is not None else max(available - reserved, 0.0))
         if available <= 1e-9:
             raise OrderExecutionError("close_quantity_already_filled_or_reserved")
         if submission.quantity > available + 1e-9:
@@ -4446,7 +4473,18 @@ class OrderExecutionService:
             else None,
             metrics_owner_id=metrics_owner_value,
         )
-        preview_attribution = await self._preview_exit_trade_attribution(record)
+        owned_scope = (record.raw_payload or {}).get("metadata", {}).get("strategy_position_scope")
+        if owned_scope is not None:
+            from .strategy_positions import owned_close_scope, StrategyPositionError
+            try:
+                owned = await owned_close_scope(self, record, owned_scope)
+            except StrategyPositionError as exc:
+                raise OrderExecutionError(str(exc)) from exc
+            record.entry_order_links = owned["entryLinks"]
+            record.position_opened_at = self._parse_datetime_hint(owned["openedAt"])
+            record.entry_strategy_ids = [record.metrics_owner_id]
+            record.entry_strategy_names = [record.strategy_name] if record.strategy_name else []
+        preview_attribution = None if owned_scope is not None else await self._preview_exit_trade_attribution(record)
         if preview_attribution is not None:
             self._apply_trade_attribution_owner(record, preview_attribution)
             record.position_side = preview_attribution.position_side
@@ -6558,6 +6596,7 @@ class OrderExecutionService:
                        or ("MANUAL" if order.order_source is OrderSource.MANUAL else "UNATTRIBUTED"),
             "packageId": order.package_id, "versionId": order.package_version_id,
             "deploymentId": order.deployment_id, "positionGroupId": order.position_group_id,
+            "workflowId": order.workflow_id, "specHash": order.spec_hash,
             "entryLinks": list(intent.get("performanceEntryLinks", order.entry_order_links or [])),
         }
         extensions["accounting"] = accounting
@@ -7208,6 +7247,8 @@ class OrderExecutionService:
     ) -> bool:
         if order.id is None:
             return False
+        if ((order.raw_payload or {}).get("metadata") or {}).get("strategy_position_scope"):
+            return False  # The verified native lot links/owner cannot be replaced by legacy FIFO annotations.
         declared_effect = self._declared_position_effect_from_order_payload(order)
         current_effect = self._normalise_position_effect(order.position_effect)
         authoritative_effect = declared_effect or current_effect

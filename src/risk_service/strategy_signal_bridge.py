@@ -29,7 +29,9 @@ def reverse_rules(record: Any) -> list[Any]:
 async def _opening_route(service: Any, position: Any, opened_at: datetime, record: Any) -> tuple[str | None, str | None, tuple[int, ...], tuple[str, ...]] | None:
     """Read confirmed opening-order metadata, never trust caller-supplied ownership."""
     from .spec_exit_scope import scoped_orders
-    items = await scoped_orders(service, record, position, opened_at=opened_at)
+    owned = bool(getattr(position, "position_owner_id", None))
+    items = await scoped_orders(service, record, position, opened_at=None if owned else opened_at)
+    wanted = {str(link["order_id"]) for link in getattr(position, "position_entry_links", ())}
     candidates = set()
     opening_ids = set()
     opening_adapters = set()
@@ -56,11 +58,11 @@ async def _opening_route(service: Any, position: Any, opened_at: datetime, recor
             or pick(item, "executed_at", "executedAt")
             or pick(item, "order_timestamp", "orderTimestamp")
             or pick(item, "created_at", "createdAt"))
-        if stamp != opened_at:
+        if (owned and str(item.get("id")) not in wanted) or (not owned and stamp != opened_at):
             continue
         opening_owner = service._spec_runtime_registry.resolve_by_strategy_identity(
             symbol=position.symbol, identities=service._order_strategy_identity_candidates(item))
-        if opening_owner is None or opening_owner.key != record.key:
+        if opening_owner is None or opening_owner.deployment_key != record.deployment_key:
             continue
         order_id = service._to_int(pick(item, "id"))
         if order_id is not None:
@@ -75,7 +77,7 @@ async def _opening_route(service: Any, position: Any, opened_at: datetime, recor
     return (*route, tuple(sorted(opening_ids)), tuple(sorted(opening_adapters))) if opening_ids else None
 
 
-async def evaluate_strategy_signals(service: Any, payload: Mapping[str, Any]) -> dict[str, Any]:
+async def evaluate_strategy_signals(service: Any, payload: Mapping[str, Any], *, _position_id=None) -> dict[str, Any]:
     signals = payload.get("signals")
     if not isinstance(signals, list) or not 1 <= len(signals) <= 100:
         raise ValueError("signals must contain between 1 and 100 items")
@@ -92,7 +94,8 @@ async def evaluate_strategy_signals(service: Any, payload: Mapping[str, Any]) ->
     registry = service._spec_runtime_registry
     record = registry.resolve(workflow_id=str(payload.get("workflowId") or ""),
                               strategy_id=str(payload.get("strategyId") or ""),
-                              spec_hash=str(payload.get("specHash") or "")) if registry else None
+                              spec_hash=str(payload.get("specHash") or ""),
+                              deployment_id=payload.get("deploymentId")) if registry else None
     if record is None or record.status != "running" or record not in registry.records_for_symbol(symbol):
         return response("runtime_identity_unavailable")
     if str(record.metadata.get("deploymentId")) != str(payload.get("deploymentId")):
@@ -135,8 +138,29 @@ async def evaluate_strategy_signals(service: Any, payload: Mapping[str, Any]) ->
                                   account=position.account, contract_id=position.contract_id,
                                   local_symbol=position.local_symbol)
     await service._ensure_spec_position_management_for_context(context)
+    from .strategy_positions import contexts, projection_supported
+    if projection_supported(service):
+        try:
+            owned = [row for row in await contexts(service, context, refresh=True)
+                     if row.position_owner_id == service._spec_runtime_owner_id(record)
+                     and (_position_id is None or row.position_lifecycle_id == _position_id)]
+        except Exception:
+            return response("signal_attribution_read_unavailable")
+        if not owned:
+            result = response("strategy_position_flat", "allow_entry")
+            for signal, item in zip(signals, result["results"]):
+                if str(signal.get("action") or "").upper().startswith(("EXIT_", "CLOSE_")):
+                    item["disposition"] = "consumed"
+            return result
+        if len(owned) > 1:
+            batches = [await evaluate_strategy_signals(service, payload, _position_id=row.position_lifecycle_id)
+                       for row in owned]
+            return {"results": [item for batch in batches for item in batch["results"]],
+                    "events": [item for batch in batches for item in batch["events"]]}
+        context = owned[0]
+        position = context
     owner = service._resolve_spec_exit_record_for_position(context, require_attribution=True)
-    if owner is None or owner.key != record.key:
+    if owner is None or owner.deployment_key != record.deployment_key:
         return response("position_owner_mismatch")
     opened_at = service._spec_position_opened_at(context)
     if opened_at is None:
@@ -280,6 +304,9 @@ async def evaluate_strategy_signals(service: Any, payload: Mapping[str, Any]) ->
     context.signal_batch_id = hashlib.sha256(json.dumps(
         [record.key, position.account, position.contract_id, position.local_symbol,
          opened_at.isoformat(), stamp.isoformat()], sort_keys=True).encode()).hexdigest()
+    if context.position_lifecycle_id:
+        from .spec_exit_receipts import boundary_id
+        context.signal_batch_id = boundary_id(record, context, opened_at)
     try:
         events = await service.evaluate_position(context)
     except RuntimeError as exc:

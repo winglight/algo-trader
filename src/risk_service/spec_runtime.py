@@ -33,12 +33,16 @@ class SpecRuntimeRecord:
     def key(self) -> tuple[str, str, str]:
         return (self.workflow_id, self.strategy_id, self.spec_hash)
 
+    @property
+    def deployment_key(self) -> tuple[str, ...]:
+        return (*self.key, str(self.metadata.get("deploymentId") or self.metadata.get("deployment_id") or ""))
+
 
 class SpecRiskRuntimeRegistry:
     """In-memory Strategy Spec runtime registry owned by the Risk service."""
 
     def __init__(self) -> None:
-        self._records: dict[tuple[str, str, str], SpecRuntimeRecord] = {}
+        self._records: dict[tuple[str, ...], SpecRuntimeRecord] = {}
 
     def register(self, record: SpecRuntimeRecord) -> None:
         deployment_id = _normalize_token(
@@ -53,11 +57,11 @@ class SpecRiskRuntimeRegistry:
                     or existing.metadata.get("deployment_id")
                 )
                 == deployment_id
-                and key != record.key
+                and key != record.deployment_key
             ]
             for key in stale_keys:
                 self._records.pop(key, None)
-        self._records[record.key] = record
+        self._records[record.deployment_key] = record
 
     def unregister(
         self,
@@ -66,7 +70,9 @@ class SpecRiskRuntimeRegistry:
         strategy_id: str,
         spec_hash: str,
     ) -> SpecRuntimeRecord | None:
-        return self._records.pop((workflow_id, strategy_id, spec_hash), None)
+        matches = [key for key, record in self._records.items()
+                   if record.key == (workflow_id, strategy_id, spec_hash)]
+        return self._records.pop(matches[0]) if len(matches) == 1 else None
 
     def resolve(
         self,
@@ -74,10 +80,15 @@ class SpecRiskRuntimeRegistry:
         workflow_id: str | None,
         strategy_id: str | None,
         spec_hash: str | None,
+        deployment_id: Any = None,
     ) -> SpecRuntimeRecord | None:
         if not workflow_id or not strategy_id or not spec_hash:
             return None
-        return self._records.get((workflow_id, strategy_id, spec_hash))
+        matches = [record for record in self._records.values()
+                   if record.key == (workflow_id, strategy_id, spec_hash)
+                   and (deployment_id is None or str(record.metadata.get("deploymentId")
+                        or record.metadata.get("deployment_id")) == str(deployment_id))]
+        return matches[0] if len(matches) == 1 else None
 
     def unregister_deployment(self, *, deployment_id: str, workflow_id: str, strategy_id: str) -> int:
         """Remove the registered identity without rebuilding a stopped strategy."""
@@ -134,6 +145,13 @@ class SpecRiskRuntimeRegistry:
         }
         if not normalized_symbol or not identity_set:
             return None
+        deployments = {value.split(":", 1)[1] for value in identity_set if value.startswith("spec-deployment:")}
+        if deployments:
+            if len(deployments) != 1:
+                return None
+            matches = [record for record in self.records_for_symbol(normalized_symbol)
+                       if str(record.metadata.get("deploymentId") or record.metadata.get("deployment_id")) in deployments]
+            return matches[0] if len(matches) == 1 else None
         matches: list[SpecRuntimeRecord] = []
         for record in self.records_for_symbol(normalized_symbol):
             candidates = {
@@ -150,7 +168,7 @@ class SpecRiskRuntimeRegistry:
                 matches.append(record)
         if not matches:
             return None
-        return max(matches, key=_record_activated_at_sort_key)
+        return matches[0] if len(matches) == 1 else None
 
 
 def _normalize_token(value: Any) -> str:
@@ -277,7 +295,7 @@ class SpecEEStateStore:
     """In-memory EE state store scoped to a local Risk service runtime."""
 
     def __init__(self) -> None:
-        self._states: dict[tuple[str, str, str, str], EEContext] = {}
+        self._states: dict[tuple[str, ...], EEContext] = {}
 
     @staticmethod
     def _position_side(quantity: float, side: str | None) -> str:
@@ -427,16 +445,16 @@ class SpecEEStateStore:
         symbol: str,
         local_symbol: str | None,
         contract_id: int | None,
-    ) -> tuple[str, str, str, str]:
+        position_lifecycle_id: str | None = None,
+    ) -> tuple[str, ...]:
         return (
-            record.workflow_id,
-            record.strategy_id,
-            record.spec_hash,
+            *record.deployment_key,
             self._position_identity_key(
                 symbol=symbol,
                 local_symbol=local_symbol,
                 contract_id=contract_id,
             ),
+            position_lifecycle_id or "",
         )
 
     def get_or_create(
@@ -450,12 +468,14 @@ class SpecEEStateStore:
         position_opened_at: str | datetime | None = None,
         local_symbol: str | None = None,
         contract_id: int | None = None,
+        position_lifecycle_id: str | None = None,
     ) -> EEContext:
         key = self._state_key(
             record=record,
             symbol=symbol,
             local_symbol=local_symbol,
             contract_id=contract_id,
+            position_lifecycle_id=position_lifecycle_id,
         )
         position_side = self._position_side(quantity, side)
         existing = self._states.get(key)
@@ -505,6 +525,7 @@ class SpecEEStateStore:
         position_opened_at: str | datetime | None = None,
         local_symbol: str | None = None,
         contract_id: int | None = None,
+        position_lifecycle_id: str | None = None,
     ) -> bool:
         """Restore a durable EE context only when it is the same position."""
 
@@ -532,6 +553,7 @@ class SpecEEStateStore:
             symbol=symbol,
             local_symbol=local_symbol,
             contract_id=contract_id,
+            position_lifecycle_id=position_lifecycle_id,
         )
         if not same_position:
             context = self._rebase_context(
@@ -566,6 +588,7 @@ class SpecEEStateStore:
         position_opened_at: str | datetime | None = None,
         local_symbol: str | None = None,
         contract_id: int | None = None,
+        position_lifecycle_id: str | None = None,
     ) -> EEContext:
         position_side = self._position_side(quantity, side)
         context = self._build_context(
@@ -581,6 +604,7 @@ class SpecEEStateStore:
                 symbol=symbol,
                 local_symbol=local_symbol,
                 contract_id=contract_id,
+                position_lifecycle_id=position_lifecycle_id,
             )
         ] = context
         return context
@@ -698,7 +722,6 @@ def evaluate_order_v2(
             if not isinstance(rule, Mapping) or rule.get("enabled") is False:
                 continue
             rule_type = str(rule.get("type") or rule.get("ruleType") or "").strip()
-            params = dict(rule.get("params") or rule.get("config") or {}) if isinstance(rule.get("params") or rule.get("config"), Mapping) else {}
             rule_id = str(rule.get("ruleId") or rule.get("rule_id") or "").strip()
             if rule_type in {"max_position_age", "max_unrealized_loss", "no_overnight_positions"}:
                 continue
@@ -906,6 +929,7 @@ def evaluate_exit_v2(
     confirmed_timeframes: Sequence[str] = (),
     local_symbol: str | None = None,
     contract_id: int | None = None,
+    position_lifecycle_id: str | None = None,
 ) -> dict[str, Any]:
     ee_spec = record.exit_engine_spec
     if ee_spec is None or not ee_spec.enabled:
@@ -927,6 +951,7 @@ def evaluate_exit_v2(
             position_opened_at=position_opened_at,
             local_symbol=local_symbol,
             contract_id=contract_id,
+            position_lifecycle_id=position_lifecycle_id,
         )
         if state_store is not None
         else EEContext(

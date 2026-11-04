@@ -28,6 +28,10 @@ def close_fraction(action: Mapping[str, Any]) -> float:
 
 def boundary_id(record: Any, context: Any, opened_at: Any) -> str:
     end = context.market_bar_end or context.market_timestamp
+    if context.position_lifecycle_id:
+        return hashlib.sha256(json.dumps(
+            [record.deployment_key, context.position_lifecycle_id,
+             opened_at.isoformat(), end.isoformat()], sort_keys=True).encode()).hexdigest()
     return hashlib.sha256(json.dumps(
         [record.key, context.account, context.contract_id, context.local_symbol,
          opened_at.isoformat(), end.isoformat()], sort_keys=True).encode()).hexdigest()
