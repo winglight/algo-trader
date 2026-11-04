@@ -67,7 +67,10 @@ async def test_fallback_requires_saved_policy_and_ready_job_reuses_frozen_refere
     resolver.resolve.assert_not_awaited()
     assert all(call.kwargs['instrument_spec'] is None for call in prepare.await_args_list)
     row['instrument_spec_policy'] = CURRENT_REFERENCE
-    prepared = await refresh.prepare_day(row, SESSION, frozen_inputs={'instrumentReferenceRequest': 'intent'})
+    await refresh.prepare_day(row, SESSION, frozen_inputs={'phase': 'REPLAN_REQUEST'})
+    resolver.resolve.assert_not_awaited()  # Old queued work keeps its original strict policy.
+    prepared = await refresh.prepare_day(row, SESSION, frozen_inputs={
+        'instrumentSpecPolicy': CURRENT_REFERENCE, 'instrumentReferenceRequest': 'intent'})
     assert resolver.resolve.await_count == 3
     repeated = await refresh.prepare_day(row, SESSION, frozen_inputs=json.loads(json.dumps(prepared.manifest)))
     assert repeated.manifest == prepared.manifest and resolver.resolve.await_count == 3

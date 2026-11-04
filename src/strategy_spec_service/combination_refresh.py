@@ -234,6 +234,8 @@ class CombinationRefreshService:
         if session.closed or self.clock().astimezone(timezone.utc) < session.session_close + timedelta(minutes=5):
             raise ReportInputsUnavailable("REPORT_SESSION_NOT_FINAL")
         manifest = {"schemaVersion": "report-day-input.v1", "phase": "REPLAN_REQUEST",
+                    "instrumentSpecPolicy": instrument_policy(row),
+                    **({"instrumentReferenceRequest": request_id} if instrument_policy(row) == CURRENT_REFERENCE else {}),
                     "comboId": combo_id, "sessionDate": session_date.isoformat(),
                     "snapshotHash": row["snapshot_hash"], "engineDigest": capability.engine_digest,
                     "requestId": request_id}
@@ -270,6 +272,8 @@ class CombinationRefreshService:
                 if now < session.session_close + timedelta(minutes=5):
                     raise ReportInputsUnavailable("REPORT_SESSION_NOT_FINAL")
                 manifests.append({"schemaVersion": "report-day-input.v1", "comboId": combo_id,
+                                  "instrumentSpecPolicy": instrument_policy(row),
+                                  **({"instrumentReferenceRequest": request_id} if instrument_policy(row) == CURRENT_REFERENCE else {}),
                                   "sessionDate": day.isoformat(), "snapshotHash": row["snapshot_hash"],
                                   "engineDigest": capability.engine_digest, "calendar": session.payload()})
                 sessions.append(session)
@@ -574,7 +578,7 @@ class CombinationRefreshService:
                 row["combo_id"], session.session_date, row["snapshot_hash"], capability.engine_digest)
         instances = []
         frozen_inputs = frozen_inputs or {}
-        policy = frozen_inputs.get("instrumentSpecPolicy", instrument_policy(row))
+        policy = frozen_inputs.get("instrumentSpecPolicy", HISTORICAL_ONLY if frozen_inputs else instrument_policy(row))
         if policy not in {HISTORICAL_ONLY, CURRENT_REFERENCE}:
             raise ReportInputsUnavailable("REPORT_INSTRUMENT_POLICY_INVALID")
         reference_request = frozen_inputs.get("instrumentReferenceRequest") or frozen_inputs.get("requestId") or f"{row['snapshot_hash']}:{session.session_date}"
@@ -665,6 +669,7 @@ class CombinationRefreshService:
                 previous = current.get(day.isoformat())
                 if (previous and previous["state"] != "CANCELLED"
                         and json.loads(previous["input_json"]).get("engineDigest") == capability.engine_digest
+                        and json.loads(previous["input_json"]).get("instrumentSpecPolicy", HISTORICAL_ONLY) == instrument_policy(row)
                         and json.loads(previous["input_json"]).get("selectionPolicy") == CONFIRMED_SELECTION_VERSION):
                     # Workers own pending retries. Completed immutable inputs do
                     # not trigger full historical downloads every scheduler tick.
@@ -682,6 +687,7 @@ class CombinationRefreshService:
                         archive = await self._read_archive(row, day)
                         _, consumed = await asyncio.to_thread(self._selection, row, session, archive)
                         manifest = {"schemaVersion": "report-day-input.v1", "phase": "SCHEDULED",
+                                    "instrumentSpecPolicy": instrument_policy(row),
                                     "comboId": row["combo_id"], "snapshotHash": row["snapshot_hash"],
                                     "engineDigest": capability.engine_digest,
                                     "sessionDate": day.isoformat(), "calendar": session.payload(),
@@ -697,6 +703,7 @@ class CombinationRefreshService:
                         else:
                             LOGGER.exception("Combination input preparation failed", extra={"combo_id": row["combo_id"]})
                         manifest = {"schemaVersion": "report-day-input.v1", "phase": "WAITING_INPUT",
+                                    "instrumentSpecPolicy": instrument_policy(row),
                                     "comboId": row["combo_id"], "snapshotHash": row["snapshot_hash"],
                                     "engineDigest": capability.engine_digest,
                                     "sessionDate": day.isoformat(), "calendar": session.payload(),
