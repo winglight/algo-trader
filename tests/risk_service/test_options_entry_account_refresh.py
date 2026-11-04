@@ -121,12 +121,14 @@ async def test_quote_entry_overlaps_native_account_and_market_and_joins_failures
 
 
 @pytest.mark.asyncio
-async def test_quote_entry_reacquires_an_expired_quote_after_slow_funds_read():
+@pytest.mark.parametrize('old_funds',[False,True])
+async def test_quote_entry_reacquires_an_expired_quote_after_slow_funds_read(old_funds):
     expired = SimpleNamespace(expires_at=utc_string(datetime.now(timezone.utc)-timedelta(seconds=1)))
     fresh = SimpleNamespace(expires_at=utc_string(datetime.now(timezone.utc)+timedelta(minutes=1)))
     calendar = SimpleNamespace(expires_at=fresh.expires_at)
-    guardian = SimpleNamespace(account=SimpleNamespace(snapshot=AsyncMock(return_value=SimpleNamespace(
-        observation=SimpleNamespace(as_of=utc_string(datetime.now(timezone.utc)))))),
+    fresh_account=SimpleNamespace(observation=SimpleNamespace(as_of=utc_string(datetime.now(timezone.utc))))
+    old_account=SimpleNamespace(observation=SimpleNamespace(as_of=utc_string(datetime.now(timezone.utc)-timedelta(seconds=4))))
+    guardian = SimpleNamespace(account=SimpleNamespace(snapshot=AsyncMock(side_effect=[old_account if old_funds else fresh_account,fresh_account])),
         market=SimpleNamespace(calendar=AsyncMock(return_value=calendar), snapshot=AsyncMock(side_effect=[expired, fresh])),
         require_new_entry=lambda: None)
     service = OptionEntryService(guardian, policies=SimpleNamespace(
@@ -143,7 +145,8 @@ async def test_quote_entry_reacquires_an_expired_quote_after_slow_funds_read():
         assert guardian.market.snapshot.await_count == 2
         assert assess.call_args.args[2] is fresh
         assert expired.expires_at != fresh.expires_at
-        guardian.account.snapshot.assert_awaited_once()
+        assert guardian.account.snapshot.await_count == (2 if old_funds else 1)
+        assert assess.call_args.args[1] is fresh_account
 
 
 @pytest.mark.asyncio

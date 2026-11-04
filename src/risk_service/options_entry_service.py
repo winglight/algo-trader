@@ -129,7 +129,7 @@ class OptionEntryService:
                 # Finish any quote reacquisition before the final funds read;
                 # otherwise that slow quote can consume the renewed funds TTL.
                 market = await self.guardian.market.snapshot(query)
-            if not fixed_quote_entry(request) and (datetime.now(timezone.utc)-utc_datetime(account.observation.as_of)).total_seconds() > 2:
+            if (datetime.now(timezone.utc)-utc_datetime(account.observation.as_of)).total_seconds() > 2:
                 # Native quotes/qualification can finish after the concurrent
                 # funds read. Recollect funds once instead of freezing an
                 # opening with less than three seconds left for handoff.
