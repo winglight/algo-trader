@@ -86,7 +86,7 @@ function pendingPage(){
 }
 function skeleton(){
   // Keep the navigation's scroll/focus owners mounted; only the right pane changes.
-  if(!root.querySelector('.layout'))root.innerHTML=`<div class="layout"><aside class="sidebar" id="options-sidebar"><button type="button" class="sidebar-toggle" data-sidebar-toggle aria-controls="options-sidebar" aria-expanded="true" aria-label="收起菜单侧栏">‹</button><a class="brand" href="/">ATI <span>LOCAL<br>EXECUTION DESK</span></a><nav aria-label="本地期权导航">${navigation()}</nav><div class="sidebarfoot"><span class="badge">LOCAL</span><p>交易状态来自本地服务。关闭页面后，已有保护继续运行。</p><a href="/">返回主界面 ↗</a></div></aside><div class="shell"></div></div>${workspaceGuide()}`;
+  if(!root.querySelector('.layout'))root.innerHTML=`<div class="layout"><aside class="sidebar" id="options-sidebar"><button type="button" class="sidebar-toggle" data-sidebar-toggle aria-controls="options-sidebar" aria-expanded="true" aria-label="收起菜单侧栏">‹</button><a class="brand" href="/" aria-label="ATI交易系统" title="ATI交易系统"><b>ATI</b><span class="brand-name">交易系统</span></a><nav aria-label="本地期权导航">${navigation()}</nav><div class="sidebarfoot"><span class="badge">LOCAL</span><p>交易状态来自本地服务。关闭页面后，已有保护继续运行。</p><a href="/">返回主界面 ↗</a></div></aside><div class="shell"></div></div>${workspaceGuide()}`;
   bindSidebar(root);
   root.querySelectorAll<HTMLAnchorElement>('.sidebar nav > a[data-nav], .sidebar a.sideworkspace').forEach(link=>{
     const active=link.classList.contains('sideworkspace')

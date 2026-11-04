@@ -149,7 +149,7 @@ def _model_formats() -> dict[str, bool]:
 
 def create_app() -> FastAPI:
     app = FastAPI(
-        title="ATI ML Inference Runtime",
+        title="ATI Algotrading System · ML Inference Runtime",
         version="0.1.0",
         docs_url=None,
         redoc_url=None,

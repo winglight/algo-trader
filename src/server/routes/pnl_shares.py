@@ -190,7 +190,7 @@ async def share_source(
         "existingShare": cloud_state.get("share"),
         "generatedAt": datetime.now(_MARKET_TZ).isoformat(),
         "timezone": str(_MARKET_TZ),
-        "branding": {"name": "Algo Trader Intelligence", "website": "ati.broyustudio.com"},
+        "branding": {"name": "ATI Algotrading System", "website": "ati.broyustudio.com"},
     }
 
 

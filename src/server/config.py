@@ -81,7 +81,7 @@ class WebSocketChannelMapping:
 class AppSettings:
     """Runtime configuration for the FastAPI application."""
 
-    app_name: str = "Algo Trader Backend"
+    app_name: str = "ATI Algotrading System · Local API"
     version: str = "0.1.0"
     debug: bool = False
     docs_url: str | None = "/docs"
@@ -597,6 +597,12 @@ def load_app_settings(
     defaults = AppSettings()
 
     app_name = env.get("APP_NAME", defaults.app_name)
+    # Existing installations may retain the former product name in APP_NAME.
+    if app_name.strip().casefold() in {
+        "algo trader", "algo trader backend", "algo trader intelligence",
+        "algo trading intelligence", "algo trading platform",
+    }:
+        app_name = defaults.app_name
     version = env.get("APP_VERSION", defaults.version)
     debug = env.get("APP_DEBUG", str(defaults.debug)).lower() in {"1", "true", "yes"}
 

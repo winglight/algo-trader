@@ -1,10 +1,10 @@
-# ATI Local Runtime · 本地交易运行系统
+# ATI交易系统 · 本地运行端
 
 **用证据研究策略，在自己的环境中观察策略如何执行。**
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [产品网站](https://ati.broyustudio.com/) · [进入 Studio](https://ati-studio.broyustudio.com/) · [一键安装](https://github.com/winglight/algo-trader-ib) · [视频资源](https://ati.broyustudio.com/resources)
 
-ATI Local Runtime 是 **Algo Trader Intelligence** 的本地执行部分，提供策略包运行、账户、订单、行情、风控、退出规则、绩效报告和浏览器控制台。它通过 Shared SDK 与研究工具共用策略执行语义。
+ATI Local Runtime 是 **ATI交易系统** 的本地执行部分，提供策略包运行、账户、订单、行情、风控、退出规则、绩效报告和浏览器控制台。它通过 Shared SDK 与研究工具共用策略执行语义。
 
 **源码状态：** P1 已实现本地独立使用、自建策略包导入及可选 Studio 连接。这些改动需通过新镜像交付；旧镜像仍可能要求绑定及会员。仓库公开、许可及全新机器安装验收仍在准备中。
 

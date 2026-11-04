@@ -1,10 +1,12 @@
-# ATI Local Runtime
+# ATI Algotrading System · Local Runtime
+
+Product names: **ATI Algotrading System** (English) / **ATI交易系统** (Chinese). Studio, Cloud, Local Runtime and SDK identify features or components of this system.
 
 **Research a strategy with evidence. Observe its execution in your own environment.**
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [Website](https://ati.broyustudio.com/) · [Open Studio](https://ati-studio.broyustudio.com/) · [One-line install](https://github.com/winglight/algo-trader-ib) · [Videos](https://ati.broyustudio.com/resources)
 
-ATI Local Runtime is the execution component of **Algo Trader Intelligence**: strategy packages, accounts, orders, market data, risk controls, exit rules, performance reports, and a browser console. It shares execution semantics with ATI's research tools through the Shared SDK.
+ATI Local Runtime is the execution component of **ATI Algotrading System**: strategy packages, accounts, orders, market data, risk controls, exit rules, performance reports, and a browser console. It shares execution semantics with ATI's research tools through the Shared SDK.
 
 **Source status:** P1 implements independent local use, explicit user-created package import, and optional Studio pairing. These changes require a new reviewed runtime image; older installers/images may still enforce membership. Source publication, licensing and clean-machine release acceptance remain in preparation.
 

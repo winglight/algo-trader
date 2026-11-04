@@ -1,4 +1,4 @@
-"""Algo Trader package initialisation."""
+"""ATI Algotrading System package initialisation."""
 
 from __future__ import annotations
 
