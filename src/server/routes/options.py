@@ -2,6 +2,7 @@
 
 from contextlib import asynccontextmanager
 import logging
+import os
 import time
 
 import httpx
@@ -29,8 +30,14 @@ async def options_proxy_lifespan(app):
 router = APIRouter(tags=["options"])
 
 
+def options_enabled():
+    return os.environ.get('ATI_OPTIONS_ENABLED', 'true').strip().lower() == 'true'
+
+
 @router.api_route("/options-api/v1/{path:path}", methods=["GET", "POST", "DELETE"])
 async def proxy_options(path: str, request: Request, user=Depends(get_current_user)):
+    if not options_enabled():
+        raise HTTPException(410, detail={'code': 'OPTIONS_DISABLED', 'message': 'Options are disabled in this deployment.'})
     started = time.perf_counter()
     read_only = request.method == 'GET'
     if path == 'mcp':

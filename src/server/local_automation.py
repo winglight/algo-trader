@@ -188,7 +188,8 @@ def catalog(scopes):
         for item in BY_NAME.values()
         if {"local-runtime:connect", *TOOL_SCOPES[item["name"]]} <= granted
     ]
-    for item in OPTION_TOOLS:
+    from .routes.options import options_enabled
+    for item in OPTION_TOOLS if options_enabled() else ():
         if {"local-runtime:connect", *OPTION_TOOL_SCOPES[item.name]} <= granted:
             tools.append(
                 {
