@@ -491,3 +491,31 @@ async def test_transient_input_failure_retries_durable_job_at_backoff_without_so
     await db.repo.fail(second, reason='REPORT_HISTORY_UNAVAILABLE', retry_on_timer=True)
     assert await db.repo.next_lease_deadline() == db.now + timedelta(seconds=600)
     assert db.conn.execute('SELECT COUNT(*) FROM report_combination_jobs').fetchone()[0] == 1
+
+
+@pytest.mark.asyncio
+async def test_source_recovery_releases_long_outage_backoff_without_new_generation():
+    db = Database()
+    await enqueue(db)
+    db.conn.execute("UPDATE report_combination_jobs SET attempt=178")
+    job = await db.repo.claim()
+    await db.repo.fail(job, reason='REPORT_SCREENERS_UNAVAILABLE', retry_on_timer=True)
+    assert await db.repo.next_lease_deadline() == db.now + timedelta(hours=1)
+    assert await db.repo.claim() is None
+    await db.repo.resume_waiting_inputs()
+    resumed = await db.repo.claim()
+    assert resumed['job_id'] == job['job_id'] and resumed['attempt'] == 180
+    assert resumed['reason'] is None
+    assert db.one('report_combination_days')['reason'] is None
+    assert db.conn.execute('SELECT COUNT(*) FROM report_combination_jobs').fetchone()[0] == 1
+
+
+@pytest.mark.asyncio
+async def test_source_recovery_preserves_unrelated_execution_backoff():
+    db = Database()
+    await enqueue(db)
+    job = await db.repo.claim()
+    await db.repo.fail(job, reason='REPORT_EXECUTION_FAILED', retry_on_timer=True)
+    await db.repo.resume_waiting_inputs()
+    assert await db.repo.claim() is None
+    assert await db.repo.next_lease_deadline() == db.now + timedelta(seconds=300)

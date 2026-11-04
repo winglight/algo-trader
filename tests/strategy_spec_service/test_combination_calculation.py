@@ -78,6 +78,25 @@ async def test_failed_day_retries_but_completed_day_is_reused_and_conflict_is_at
 
 
 @pytest.mark.asyncio
+async def test_new_calculation_releases_verified_queued_outage_backoff_but_receipt_retry_does_not():
+    db = db_with_receipts()
+    initial = await submit(db)
+    job = await db.repo.claim()
+    await db.repo.fail(job, reason='REPORT_SCREENERS_UNAVAILABLE', retry_on_timer=True)
+    repeated = await submit(db)
+    assert repeated['reused']
+    pending = db.conn.execute('SELECT next_retry_at FROM report_combination_jobs WHERE job_id=?',
+                              (job['job_id'],)).fetchone()
+    assert pending['next_retry_at'] is not None
+    fresh = await submit(db, expected_revision=4, request_id='recovered-calculation-001')
+    assert [j['jobId'] for j in fresh['jobs']] == [j['jobId'] for j in initial['jobs']]
+    assert fresh['jobs'][0]['reason'] is None
+    resumed = await db.repo.claim()
+    assert resumed['job_id'] == job['job_id']
+    assert db.conn.execute('SELECT COUNT(*) FROM report_combination_jobs').fetchone()[0] == 2
+
+
+@pytest.mark.asyncio
 async def test_no_complete_archive_creates_no_zero_results_or_frozen_origin():
     db = db_with_receipts()
     result = await submit(db, manifests=[], history_anchor=None)

@@ -28,14 +28,11 @@ from ati_shared_sdk.common.screener_report_replay import (
 )
 from .combination_calendar import CashEquityCalendar, CashSession
 from .combination_input_queue import CombinationInputQueue
-from .combination_jobs import CombinationJobRepository, LostReportLease, ReportDayResult, input_digest
+from .combination_jobs import CombinationJobRepository, LostReportLease, ReportDayResult, input_digest, TRANSIENT_INPUT_ERRORS
 
 LOGGER = logging.getLogger(__name__)
 MARKET_TZ = ZoneInfo("America/New_York")
-_TRANSIENT_INPUT_ERRORS = frozenset({
-    "REPORT_SCREENERS_UNAVAILABLE", "REPORT_SCAN_DISCOVERY_UNAVAILABLE",
-    "REPORT_HISTORY_UNAVAILABLE", "REPORT_INPUT_PREPARATION_FAILED",
-})
+_TRANSIENT_INPUT_ERRORS = TRANSIENT_INPUT_ERRORS
 
 
 @dataclass(frozen=True)

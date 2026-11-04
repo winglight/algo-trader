@@ -20,6 +20,10 @@ from ati_shared_sdk.database import BaseRepository
 _UNSET_HEAD = object()
 
 COMPLETE_STATES = frozenset({"COMPLETE", "COMPLETE_NO_SELECTION", "COMPLETE_NO_TRADES"})
+TRANSIENT_INPUT_ERRORS = frozenset({
+    "REPORT_SCREENERS_UNAVAILABLE", "REPORT_SCAN_DISCOVERY_UNAVAILABLE",
+    "REPORT_HISTORY_UNAVAILABLE", "REPORT_INPUT_PREPARATION_FAILED",
+})
 
 
 def canonical(value: Any) -> str:
@@ -344,6 +348,18 @@ class CombinationJobRepository(BaseRepository):
                     keys = ("engineDigest", "scanPlanHash", "consumedScanHashes", "selectionPolicy")
                     if (existing["state"] not in {"FAILED", "CANCELLED", "WAITING_DATA", "SUPERSEDED"}
                             and all(old.get(k) == manifest.get(k) for k in keys)):
+                        # This new intent has just verified the archive. Reuse
+                        # the job, but release an obsolete outage backoff.
+                        if existing["state"] == "QUEUED" and existing["reason"] in TRANSIENT_INPUT_ERRORS:
+                            await session.execute("""
+                                UPDATE report_combination_jobs SET next_retry_at=NULL,reason=NULL,
+                                    updated_at=UTC_TIMESTAMP(6) WHERE job_id=? AND state='QUEUED'
+                            """, (existing["job_id"],))
+                            await session.execute("""
+                                UPDATE report_combination_days SET reason=NULL
+                                WHERE combo_id=? AND session_date=? AND state='QUEUED'
+                            """, (combo_id, day))
+                            existing = {**existing, "reason": None, "next_retry_at": None}
                         jobs.append(self._public_job(existing))
                         continue
                 generation = int(existing["generation"]) + 1 if existing else 1
@@ -550,13 +566,17 @@ class CombinationJobRepository(BaseRepository):
         return None
 
     async def resume_waiting_inputs(self):
-        """A committed input change, never a retry clock, makes waiting work eligible."""
+        """Source recovery releases waiting inputs and obsolete outage backoffs."""
+        codes = tuple(sorted(TRANSIENT_INPUT_ERRORS))
+        placeholders = ','.join('?' for _ in codes)
         await self.execute("""
             UPDATE report_combination_jobs
             SET state='QUEUED',next_retry_at=NULL,updated_at=UTC_TIMESTAMP(6)
-            WHERE state='WAITING_DATA' AND job_id IN
+            WHERE (state='WAITING_DATA' OR
+                   (state='QUEUED' AND next_retry_at IS NOT NULL AND reason IN (
+            """ + placeholders + """))) AND job_id IN
                 (SELECT desired_job_id FROM report_combination_job_heads)
-        """)
+        """, codes)
 
     async def next_lease_deadline(self, *, exclude=()):
         placeholders = ','.join('?' for _ in exclude)
