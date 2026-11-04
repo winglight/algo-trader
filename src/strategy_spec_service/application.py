@@ -621,6 +621,8 @@ def create_app(
                 repository, screeners_client=app.state.screeners_client, engine=engine,
                 on_updated=publish_combination_update,
             )
+            from .combination_instruments import ReplayInstrumentReferences
+            report_refresh.instrument_references = ReplayInstrumentReferences(broker_capability_client)
             await report_refresh.jobs.ensure_schema()
             app.state.combination_refresh_service = report_refresh
             report_refresh.start()

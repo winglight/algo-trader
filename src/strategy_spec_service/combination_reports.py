@@ -35,12 +35,16 @@ class CombinationReports:
                 strategy_name VARCHAR(191) NOT NULL, version_label VARCHAR(191) NOT NULL,
                 snapshot_hash VARCHAR(64) NOT NULL, snapshot_json LONGTEXT NOT NULL,
                 bundle_storage_json LONGTEXT NOT NULL, auto_update BOOLEAN NOT NULL DEFAULT 0,
+                instrument_spec_policy VARCHAR(40) NOT NULL DEFAULT 'historical-only',
                 history_start DATE NULL, revision BIGINT NOT NULL DEFAULT 1,
                 created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
                 updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
                 UNIQUE KEY uq_report_pair (local_scope, screener_id, package_id)
             )
         """)
+        await self.repo._ensure_table_columns("report_combinations", {
+            "instrument_spec_policy": "VARCHAR(40) NOT NULL DEFAULT 'historical-only'",
+        })
         await self.repo.execute("""
             CREATE TABLE IF NOT EXISTS report_combination_days (
                 combo_id VARCHAR(64) NOT NULL, session_date DATE NOT NULL,
@@ -194,6 +198,7 @@ SELECT d.*,r.gross_pnl,r.fees,r.price_view,h.desired_job_id AS job_id,
                     JSON_EXTRACT(result_job.input_json,'$.sessionDate') AS result_session_date,
                     JSON_EXTRACT(result_job.input_json,'$.selectionPolicy') AS selection_policy,
                     JSON_LENGTH(JSON_EXTRACT(result_job.input_json,'$.selection')) AS selection_count
+                    ,JSON_EXTRACT(result_job.input_json,'$.instrumentReferences') AS instrument_references_json
                 FROM report_combination_days d
                 LEFT JOIN report_combination_job_heads h ON h.combo_id=d.combo_id AND h.session_date=d.session_date
                 LEFT JOIN report_combination_day_results r ON r.combo_id=d.combo_id
@@ -227,9 +232,35 @@ SELECT d.*,r.gross_pnl,r.fees,r.price_view,h.desired_job_id AS job_id,
              "jobId": d.get("job_id"), "selectedCount": d.get("selection_count"),
              "tradeCount": d.get("trade_count"),
              "netRealizedPnl": str(d["net_pnl"]) if d.get("net_pnl") is not None else None,
-             "scanCoverage": d.get("scan_coverage")}
+             "scanCoverage": d.get("scan_coverage"),
+             "instrumentReferences": [
+                 {key: spec.get(key) for key in ("instrumentId", "symbol", "tickSize", "observedAt", "source", "historicalValidity")}
+                 for spec in (json.loads(d["instrument_references_json"]) if isinstance(d.get("instrument_references_json"), str)
+                              else d.get("instrument_references_json") or {}).values()
+                 if spec.get("usagePolicy") == "verified-current-fallback"
+             ]}
             for d in days
         ]
+
+    async def set_instrument_policy(self, identity, policy, expected_revision):
+        from .combination_instruments import CURRENT_REFERENCE, HISTORICAL_ONLY
+        if policy not in {HISTORICAL_ONLY, CURRENT_REFERENCE}:
+            raise ValueError("REPORT_INSTRUMENT_POLICY_INVALID")
+        async with self.repo.session_factory() as session:
+            row = (await session.execute(
+                "SELECT * FROM report_combinations WHERE combo_id=? AND local_scope='local' FOR UPDATE",
+                (identity,))).mappings().first()
+            if row is None:
+                raise KeyError("Combination not found")
+            if row.get("instrument_spec_policy", HISTORICAL_ONLY) != policy:
+                if row["revision"] != expected_revision:
+                    raise ValueError("OPERATION_CONFLICT")
+                await session.execute("""
+                    UPDATE report_combinations SET instrument_spec_policy=?,revision=revision+1,
+                        updated_at=UTC_TIMESTAMP(6) WHERE combo_id=? AND local_scope='local'
+                """, (policy, identity))
+        # Saving policy does not start calculation or change frozen evidence.
+        return await self.get(identity)
 
     async def list_days(self, identity, *, page=1, page_size=10):
         if type(page) is not int or page < 1 or page_size != 10:
@@ -297,6 +328,7 @@ SELECT d.*,r.gross_pnl,r.fees,r.price_view,h.desired_job_id AS job_id,
             "strategyName": row["strategy_name"],
             "versionLabel": row["version_label"],
             "autoUpdate": bool(row["auto_update"]),
+            "instrumentSpecPolicy": row.get("instrument_spec_policy", "historical-only"),
             **await self._availability(row=row),
             "revision": row["revision"],
             "dataState": "NEW"

@@ -126,7 +126,12 @@ class LocalCombinationReplayEngine:
         if isinstance(tick, bool) or not isinstance(tick, (float, int)) or not math.isfinite(tick) or tick <= 0:
             raise ReportInputsUnavailable('REPORT_TICK_SIZE_EVIDENCE_MISSING')
         observed = datetime.fromisoformat(str(metadata.get('observedAt', '')).replace('Z', '+00:00'))
-        if observed.tzinfo is None or observed.astimezone(timezone.utc) > selected_at:
+        from .combination_instruments import CURRENT_REFERENCE
+        reference = metadata.get('usagePolicy') == CURRENT_REFERENCE
+        if reference and (not metadata.get('referenceRequest') or metadata.get('historicalValidity') != 'not-attested'):
+            raise ReportInputsUnavailable('REPORT_INSTRUMENT_REFERENCE_INVALID')
+        cutoff = (self.clock() if self.clock else datetime.now(timezone.utc)) if reference else selected_at
+        if observed.tzinfo is None or observed.astimezone(timezone.utc) > cutoff:
             raise ReportInputsUnavailable('REPORT_INSTRUMENT_EVIDENCE_NOT_CAUSAL')
         normalized_instrument = {'instrumentId': instrument_id, 'symbol': symbol,
             'assetClass': 'equity', 'currency': 'USD', 'pointValue': 1, 'tickSize': tick,

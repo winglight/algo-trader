@@ -23,6 +23,7 @@ COMPLETE_STATES = frozenset({"COMPLETE", "COMPLETE_NO_SELECTION", "COMPLETE_NO_T
 TRANSIENT_INPUT_ERRORS = frozenset({
     "REPORT_SCREENERS_UNAVAILABLE", "REPORT_SCAN_DISCOVERY_UNAVAILABLE",
     "REPORT_HISTORY_UNAVAILABLE", "REPORT_INPUT_PREPARATION_FAILED",
+    "REPORT_INSTRUMENT_REFERENCE_UNAVAILABLE",
 })
 
 
@@ -345,7 +346,8 @@ class CombinationJobRepository(BaseRepository):
                 """, (combo_id, day))).mappings().first()
                 if existing:
                     old = json.loads(existing["input_json"])
-                    keys = ("engineDigest", "scanPlanHash", "consumedScanHashes", "selectionPolicy")
+                    keys = ("engineDigest", "scanPlanHash", "consumedScanHashes", "selectionPolicy",
+                            "instrumentSpecPolicy", "instrumentReferenceRequest")
                     if (existing["state"] not in {"FAILED", "CANCELLED", "WAITING_DATA", "SUPERSEDED"}
                             and all(old.get(k) == manifest.get(k) for k in keys)):
                         # This new intent has just verified the archive. Reuse

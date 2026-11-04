@@ -28,6 +28,7 @@ from ati_shared_sdk.common.screener_report_replay import (
 )
 from .combination_calendar import CashEquityCalendar, CashSession
 from .combination_input_queue import CombinationInputQueue
+from .combination_instruments import CURRENT_REFERENCE, HISTORICAL_ONLY, instrument_policy
 from .combination_jobs import CombinationJobRepository, LostReportLease, ReportDayResult, input_digest, TRANSIENT_INPUT_ERRORS
 
 LOGGER = logging.getLogger(__name__)
@@ -116,6 +117,7 @@ class CombinationRefreshService:
         self._running: dict[str, tuple[str, threading.Event]] = {}
         self._input_generation = self._resumed_input_generation = 0
         self._input_resume_lock = asyncio.Lock()
+        self.instrument_references = None
 
     async def capability(self, bundle, execution=None) -> ReportReplayCapability:
         if self.engine is None:
@@ -363,6 +365,8 @@ class CombinationRefreshService:
                 archive = await self._read_archive(row, day)
                 _, consumed = await asyncio.to_thread(self._selection, row, session, archive)
                 return {"schemaVersion": "report-day-input.v1", "comboId": combo_id,
+                        "instrumentSpecPolicy": instrument_policy(row),
+                        **({"instrumentReferenceRequest": request_id} if instrument_policy(row) == CURRENT_REFERENCE else {}),
                         "snapshotHash": row["snapshot_hash"], "sessionDate": day.isoformat(),
                         "calendar": session.payload(), "engineDigest": capability.engine_digest,
                         "scanPlanHash": archive["planHash"], "consumedScanHashes": consumed,
@@ -405,7 +409,7 @@ class CombinationRefreshService:
             self._tasks.extend([
                 asyncio.create_task(run_change_worker(self.signals, self._inputs_changed,
                     topics={'market.history','screeners.report.archive','reports.combination.command'},
-                    registry_services={'screeners','market-data'},logger=LOGGER)),
+                    registry_services={'screeners','market-data','broker-runner'},logger=LOGGER)),
                 asyncio.create_task(run_change_worker(self.signals, self._job_changes,
                     topics={'reports.combination.jobs'},logger=LOGGER))])
         else:
@@ -553,7 +557,7 @@ class CombinationRefreshService:
             start = date.fromisoformat(start)
         return datetime.combine(start, datetime.min.time(), MARKET_TZ).astimezone(UTC)
 
-    async def prepare_day(self, row, session: CashSession) -> PreparedReportDay:
+    async def prepare_day(self, row, session: CashSession, *, frozen_inputs=None) -> PreparedReportDay:
         if session.closed or self.clock().astimezone(timezone.utc) < session.session_close + timedelta(minutes=5):
             raise ReportInputsUnavailable("REPORT_SESSION_NOT_FINAL")
         bundle = await self.frozen_bundle(row)
@@ -569,6 +573,12 @@ class CombinationRefreshService:
             feature_checkpoints = await self.jobs.latest_feature_checkpoints(
                 row["combo_id"], session.session_date, row["snapshot_hash"], capability.engine_digest)
         instances = []
+        frozen_inputs = frozen_inputs or {}
+        policy = frozen_inputs.get("instrumentSpecPolicy", instrument_policy(row))
+        if policy not in {HISTORICAL_ONLY, CURRENT_REFERENCE}:
+            raise ReportInputsUnavailable("REPORT_INSTRUMENT_POLICY_INVALID")
+        reference_request = frozen_inputs.get("instrumentReferenceRequest") or frozen_inputs.get("requestId") or f"{row['snapshot_hash']}:{session.session_date}"
+        references = {}
         for item in selection.selections:
             if archive.get("archiveVersion") == CANDIDATE_ARCHIVE_VERSION:
                 event = next(event for event in archive["events"] if event["contentHash"] == item.scan_hash)
@@ -581,11 +591,21 @@ class CombinationRefreshService:
             else:
                 selected_scan = next(scan for scan in archive["scans"] if scan["contentHash"] == item.scan_hash)
                 selected_row = next(row for row in selected_scan["rows"] if row["instrumentId"] == item.instrument_id)
+            instrument_spec = selected_row["fields"].get("reportInstrumentSpec")
+            if instrument_spec is None and policy == CURRENT_REFERENCE:
+                instrument_spec = frozen_inputs.get("instrumentReferences", {}).get(item.instrument_id)
+                if instrument_spec is None:
+                    if self.instrument_references is None:
+                        raise ReportInputsUnavailable("REPORT_INSTRUMENT_REFERENCE_UNAVAILABLE")
+                    instrument_spec = await self.input_queue.run(self.instrument_references.resolve,
+                        contract=json.loads(item.contract_json), instrument_id=item.instrument_id,
+                        reference_request=reference_request)
+                references[item.instrument_id] = instrument_spec
             prepared = await self.input_queue.run(self.engine.prepare_instance,
                 bundle=bundle, execution=snapshot["execution"],
                 instrument=json.loads(item.contract_json), symbol=item.symbol,
                 instrument_id=item.instrument_id,
-                instrument_spec=selected_row["fields"].get("reportInstrumentSpec"),
+                instrument_spec=instrument_spec,
                 selected_at=item.selected_at, calendar=session.payload(),
                 history_anchor=self._history_anchor(row),
                 **({"feature_checkpoint": feature_checkpoints.get(item.instrument_id)} if use_feature_checkpoints else {}),
@@ -597,6 +617,9 @@ class CombinationRefreshService:
             "sessionDate": session.session_date.isoformat(), "calendar": session.payload(),
             "scanPlanHash": archive["planHash"], "consumedScanHashes": consumed,
             "selectionPolicy": CONFIRMED_SELECTION_VERSION,
+            "instrumentSpecPolicy": policy,
+            **({"instrumentReferenceRequest": reference_request, "instrumentReferences": references}
+               if policy == CURRENT_REFERENCE else {}),
             "scanCoverage": self._scan_coverage(archive, session),
             "selection": [{**asdict(item), "selected_at": item.selected_at.isoformat()}
                           for item in selection.selections],
@@ -740,7 +763,7 @@ class CombinationRefreshService:
             if isinstance(day, str):
                 day = date.fromisoformat(day)
             session = await self.calendar.session(day)
-            prepared = await self.prepare_day(row, session)
+            prepared = await self.prepare_day(row, session, frozen_inputs=json.loads(job.get("input_json", "{}")))
             if input_digest(prepared.manifest) != job["input_hash"]:
                 await self.jobs.enqueue(combo_id=row["combo_id"], session_date=day,
                                         snapshot_hash=row["snapshot_hash"], manifest=prepared.manifest, continuation_job=job)

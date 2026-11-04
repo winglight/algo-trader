@@ -281,7 +281,7 @@ async def test_lease_failure_cancels_input_and_never_continues_stale_job(monkeyp
         finally:
             released.set()
 
-    async def prepare(*args):
+    async def prepare(*args, **kwargs):
         pulse_ready.set()
         return await value.input_queue.run(read)
 

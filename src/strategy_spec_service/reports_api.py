@@ -6,6 +6,7 @@ import asyncio
 
 from datetime import date, datetime
 from typing import Any
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -116,6 +117,22 @@ async def combination_days(
 class AutoUpdateRequest(BaseModel):
     autoUpdate: bool
     expectedRevision: int = Field(gt=0)
+
+
+class InstrumentPolicyRequest(BaseModel):
+    instrumentSpecPolicy: Literal["historical-only", "verified-current-fallback"]
+    expectedRevision: int = Field(gt=0)
+
+
+@router.patch("/combinations/{combo_id}/instrument-policy")
+async def combination_instrument_policy(combo_id: str, payload: InstrumentPolicyRequest, request: Request):
+    try:
+        return await combinations(request).set_instrument_policy(
+            combo_id, payload.instrumentSpecPolicy, payload.expectedRevision)
+    except KeyError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
 
 
 class ReplanDayRequest(BaseModel):
