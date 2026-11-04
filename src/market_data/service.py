@@ -9506,7 +9506,11 @@ class MarketDataService:
                 try:
                     result = await invoke_runtime_action(
                         restart_url,
-                        timeout=10.0,
+                        # Watchdog executes the restart synchronously (up to
+                        # 90s). A Docker stop alone can take more than 10s;
+                        # timing out early aborts the remaining recovery chain
+                        # even though Broker Runner subsequently comes back.
+                        timeout=max(120.0, float(self.settings.ib_restart_timeout_seconds)),
                         payload={
                             "reason": reason,
                             "source": "market-data:auto-recovery",
