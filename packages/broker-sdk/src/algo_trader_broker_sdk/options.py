@@ -455,12 +455,16 @@ class ContractPage(OptionDTO):
     next_cursor: str | None
     complete: bool
     observed_at: str
+    bindings: tuple[BrokerOptionBinding, ...] | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
         check(not self.complete or self.next_cursor is None, "Complete page cannot contain a next cursor")
         check(len({contract.canonical_id for contract in self.contracts}) == len(self.contracts), "Duplicate contract identity")
         timestamp(self.observed_at)
+        if self.bindings is not None:
+            check(len(self.bindings)==len(self.contracts) and {b.canonical_id for b in self.bindings}=={c.canonical_id for c in self.contracts}, "Catalog bindings must cover exactly the native page")
+            check(all(timestamp(b.qualified_at)<=timestamp(self.observed_at) for b in self.bindings), "Catalog binding time exceeds its native observation")
 
 
 @dataclass(frozen=True, slots=True)
