@@ -1693,7 +1693,7 @@ class RiskService:
             elif not uses_atr_for_take and take_mode == "rr" and stop_price is not None:
                 risk_unit = abs(base_price - stop_price)
                 take_price = base_price + direction * risk_unit * (take_distance or 2.0)
-            elif not uses_atr_for_take and take_distance is not None:
+            elif take_mode == "offset" and take_distance is not None:
                 take_price = base_price + direction * take_distance
 
         if (
@@ -2666,6 +2666,7 @@ class RiskService:
                         quantity=position.quantity,
                         avg_cost=position.avg_cost,
                         side=side,
+                        position_opened_at=self._spec_position_opened_at(spec_context),
                         local_symbol=position.local_symbol,
                         contract_id=position.contract_id,
                     )
@@ -5521,9 +5522,11 @@ class RiskService:
     ) -> tuple[set[str], datetime | None]:
         registry = self._spec_runtime_registry
         if registry is not None and callable(getattr(self._orders_client, "get_order_for_spec_exit", None)):
-            from .strategy_signal_bridge import reverse_rules
-            records = [record for record in registry.records_for_symbol(position.symbol)
-                       if record.metadata.get("runtimeKind") == "non_ml" and reverse_rules(record)]
+            # Attribution precedes rule selection. Restricting this ledger to
+            # reverse-signal deployments hides the actual opening fill when its
+            # owner uses only price exits (or ML), and revives an older owner's
+            # lifecycle, SL and TP for the same symbol.
+            records = registry.records_for_symbol(position.symbol)
             if records:
                 from .spec_exit_scope import scoped_orders
                 try:
