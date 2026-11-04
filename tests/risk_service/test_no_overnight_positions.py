@@ -280,10 +280,12 @@ async def test_broker_failure_invalidates_previous_session_evidence():
 
 
 @pytest.mark.asyncio
-async def test_entry_http_route_uses_registered_calendar_and_actual_clock(monkeypatch):
+@pytest.mark.parametrize("duplicate_workflow", [False, True])
+async def test_entry_http_route_uses_registered_calendar_and_actual_clock(monkeypatch, duplicate_workflow):
     from types import SimpleNamespace
     from src.risk_service.routes import evaluation
     from src.risk_service.schemas import OrderEvaluationPayload
+    from ati_shared_sdk.common.risk_api import OrderEvaluationRequest
     class Clock(datetime):
         @classmethod
         def now(cls, tz=None):
@@ -291,13 +293,19 @@ async def test_entry_http_route_uses_registered_calendar_and_actual_clock(monkey
     monkeypatch.setattr(evaluation, "datetime", Clock)
     risk, _, _ = await service()
     rec = risk._spec_runtime_registry.records()[0]
-    payload = OrderEvaluationPayload.model_validate({
+    if duplicate_workflow:
+        from copy import deepcopy
+        other = deepcopy(rec)
+        other.metadata["deploymentId"] = 20
+        risk._spec_runtime_registry.register(other)
+    payload = OrderEvaluationPayload.model_validate(OrderEvaluationRequest.model_validate({
         "symbol": "MNQ", "side": "BUY", "quantity": 1,
         "workflowId": rec.workflow_id, "strategyId": rec.strategy_id, "specHash": rec.spec_hash,
+        "deploymentId": rec.metadata["deploymentId"],
         "timestamp": "2026-11-27T16:00:00Z",  # An old allowed signal cannot bypass the cutoff.
         "riskManagementSpec": rec.risk_management_spec.model_dump(by_alias=True),
         "metadata": {"sessionWindows": [{"sessionOpen": "2026-11-27T00:00:00Z", "sessionClose": "2026-12-01T00:00:00Z"}]},
-    })
+    }).model_dump(by_alias=True))
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
         risk_service=risk, spec_runtime_registry=risk._spec_runtime_registry)))
     result = await evaluation.evaluate_order(payload, request)

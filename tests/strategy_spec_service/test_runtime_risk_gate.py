@@ -3579,6 +3579,7 @@ async def test_runtime_order_propagates_future_contract_identity() -> None:
     assert len(risk_client.requests) == 1
     assert risk_client.requests[0].local_symbol == "MNQU6"
     assert risk_client.requests[0].contract_id == 793356225
+    assert risk_client.requests[0].deployment_id == 8
     assert risk_client.requests[0].metadata == {
         "setupSequence": 88,
         "setupState": "ENTRY_READY",
