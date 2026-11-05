@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 from ati_shared_sdk.common.options.canonical import digest, utc_datetime, utc_string
 from ati_shared_sdk.common.options.errors import require
-from ati_shared_sdk.common.options.underlying_market import UnderlyingHistoryQuery, UnderlyingHistoryPage
+from ati_shared_sdk.common.options.underlying_market import UnderlyingHistoryQuery, UnderlyingHistoryPage, validate_history
 from ati_shared_sdk.common.options.valuation import OptionValuationRequest
 
 
@@ -30,20 +30,27 @@ async def historical_calibration(service, target, request, quote):
     query = UnderlyingHistoryQuery(context=target,underlying=request.contract.underlying,
         time_from=utc_string(end-timedelta(minutes=3)),time_to=utc_string(end),timeframe='1Min')
 
-    async def load():
-        wire = await service.underlying_history(query)
-        return UnderlyingHistoryPage.model_validate(wire)
+    async def load(sip):
+        wire = (await service.runner._options_http('/underlying/chain-reference-history',query.model_dump(mode='json'))
+            if sip else await service.underlying_history(query))
+        return validate_history(query,UnderlyingHistoryPage.model_validate(wire))
 
     cache = getattr(service,'read_cache',None)
-    history = await (cache.read(('chain-iv-bar',digest(query.model_dump(mode='json'))),load,ttl=60,
-        valid=lambda value:bool(value.bars)) if cache is not None else load())
-    bar = next((bar for bar in reversed(history.bars)
-        if timedelta(0)<=at-(utc_datetime(bar.time)+timedelta(minutes=1))<=timedelta(seconds=90)
-        and Decimal(bar.close)>0),None)
+    async def sample(sip):
+        history=await (cache.read(('chain-iv-bar',sip,digest(query.model_dump(mode='json'))),lambda:load(sip),ttl=60,
+            valid=lambda _:True) if cache is not None else load(sip))
+        return history,next((bar for bar in reversed(history.bars)
+            if timedelta(0)<=at-(utc_datetime(bar.time)+timedelta(minutes=1))<=timedelta(seconds=90)
+            and Decimal(bar.close)>0),None)
+
+    history,bar=await sample(False)
+    sip=bar is None and target.broker=='ALPACA' and now-end>=timedelta(minutes=16)
+    if sip:history,bar=await sample(True)
     require(bar is not None,'MODEL_IV_MISSING','No completed native stock bar is close to the original option quote.')
     calibration = OptionValuationRequest.model_validate({**request.model_dump(mode='json'),
         'underlying_price':bar.close,'valuation_at':quote.as_of,'target_at':quote.as_of,
         'dividend_coverage_from':utc_string(min(covered_from,at)),'compute_greeks':False})
     return calibration,dict(basis='COMPLETED_NATIVE_STOCK_BAR',bar=bar.model_dump(mode='json'),
         underlying_at=utc_string(utc_datetime(bar.time)+timedelta(minutes=1)),option_quote_at=quote.as_of,
-        source=history.source,observed_at=history.observed_at,overnight_bridge=covered_from>at)
+        source=history.source,underlying_feed='SIP_HISTORICAL' if sip else 'BROKER_NATIVE_HISTORY',
+        observed_at=history.observed_at,overnight_bridge=covered_from>at)

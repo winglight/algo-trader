@@ -10,6 +10,7 @@ from algo_trader_broker_sdk import BrokerContractError
 from ati_shared_sdk.common.options.canonical import strict_json_loads, utc_datetime, utc_string, decimal_string
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.market_reads import market_scope
+from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.underlying_market import (UnderlyingHistoryQuery, UnderlyingHistoryPage,
     UnderlyingSubscription, UnderlyingLease, UnderlyingControl, UnderlyingQuote, UnderlyingScope, UnderlyingSnapshot)
 
@@ -106,6 +107,40 @@ async def history(request: Request):
     return UnderlyingHistoryPage(**query.model_dump(), bars=sorted(values.values(), key=lambda bar:utc_datetime(bar['time'])),
         source=query.context.broker+':native_stock_market', observed_at=utc_string(datetime.now(timezone.utc)),
         coverage='PARTIAL' if values else 'UNAVAILABLE').model_dump(mode='json')
+
+
+@router.post('/chain-reference-history')
+async def chain_reference_history(request: Request):
+    """Old Alpaca SIP bars for research calibration, without live-feed changes."""
+    runtime=_authorize(request,MARKET)
+    query=await parse(request,UnderlyingHistoryQuery)
+    active,_=await runtime.guard(market_scope(query.context))
+    nonce=runtime._nonce
+    start,end=utc_datetime(query.time_from),utc_datetime(query.time_to)
+    require(query.context.broker=='ALPACA' and active.manifest().provider_id=='ALPACA'
+        and query.timeframe=='1Min' and end-start<=timedelta(minutes=3)
+        and datetime.now(timezone.utc)-end>=timedelta(minutes=16),
+        'UNDERLYING_WINDOW_INVALID','Historical SIP research requires an older bounded Alpaca window.')
+    configured=getattr(request.app.state,'option_reference_collector',None)
+    require(configured is not None,'REFERENCE_SOURCE_UNCONFIGURED','Native reference transport is unavailable.')
+    collector=configured.for_adapter(active)
+    async with collector.client_factory(timeout=8,follow_redirects=False,trust_env=False) as client:
+        source=await collector._cached(client,[query.context.profile_id,account_key(query.context)],
+            'CHAIN_STOCK_BARS','https://data.alpaca.markets/v2/stocks/'+query.underlying+'/bars',
+            dict(start=query.time_from,end=query.time_to,timeframe='1Min',feed='sip',adjustment='raw',limit=100,sort='asc'),3600)
+    await checked(runtime,query,active,nonce)
+    body=source['payload'][0]
+    require(isinstance(body,dict) and body.get('symbol',query.underlying)==query.underlying
+        and isinstance(body.get('bars'),list),'UNDERLYING_DATA_INVALID','Invalid native SIP bar response.')
+    bars=[]
+    for bar in body['bars']:
+        at=utc_datetime(bar['t'])
+        if start<=at<end:
+            bars.append(dict(time=utc_string(at),**{field:price(bar[k]) for field,k in
+                zip(('open','high','low','close','volume'),'ohlcv',strict=True)}))
+    return UnderlyingHistoryPage(**query.model_dump(),bars=bars,
+        source=query.context.broker+':native_stock_market',observed_at=source['received_at'],
+        coverage='PARTIAL' if bars else 'UNAVAILABLE').model_dump(mode='json')
 
 
 @router.post('/subscriptions', status_code=201)
