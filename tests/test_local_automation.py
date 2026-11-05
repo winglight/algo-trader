@@ -395,8 +395,13 @@ def test_unconfigured_hub_catalog_still_lists_tools_and_requires_local_login(cli
         headers={"Authorization": "Bearer " + login(client)["access_token"]},
     )
     assert response.status_code == 200, response.text
-    assert response.json()["endpoint"] is None and response.json()["configured"] is False
+    assert response.json()["endpoint"] == ORIGIN + AUTOMATION_PATH
+    assert response.json()["configured"] is True
     assert response.json()["tools"]
+    grants = client.get('/api/auth/mcp/grants?limit=50&offset=0',
+        headers={'Authorization':'Bearer '+login(client)['access_token']})
+    assert grants.status_code == 200, grants.text
+    assert grants.json() == {'items': [], 'nextOffset': None}
 
 
 def test_expired_unified_token_cannot_dispatch(client, hub):

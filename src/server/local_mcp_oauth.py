@@ -81,9 +81,17 @@ def protect_access_logs():
 
 def origin(request):
     try:
-        return configured_origin(
-            getattr(request.app.state.settings, "options_mcp_public_origin", "")
-        )
+        settings = request.app.state.settings
+        explicit = getattr(settings, "options_mcp_public_origin", "")
+        if explicit:
+            return configured_origin(explicit)
+        # Local installations need no second URL setting. Keep the external
+        # port, and never use arbitrary Origin/Forwarded headers as an issuer.
+        current = configured_origin(str(request.url.replace(path="", query="", fragment="")).rstrip("/"))
+        allowed = set(getattr(settings, "browser_auth_allowed_origins", ()) or ())
+        if urlsplit(current).hostname not in {"localhost", "127.0.0.1", "::1"} and current not in allowed:
+            raise ValueError("untrusted_mcp_origin")
+        return current
     except ValueError:
         raise HTTPException(
             503, detail={"code": "local_mcp_oauth_unconfigured"}, headers=SECURITY_HEADERS

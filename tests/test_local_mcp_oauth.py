@@ -220,7 +220,27 @@ def test_discovery_and_trusted_canonical_origin(client, app):
     meta = client.get("/.well-known/oauth-authorization-server").json()
     assert meta["issuer"] == ORIGIN and meta["code_challenge_methods_supported"] == ["S256"]
     app.state.settings = replace(app.state.settings, options_mcp_public_origin="")
-    assert client.get(PRM_PATH).status_code == 503
+    assert client.get(PRM_PATH).json()['resource'] == ORIGIN + MCP_PATH
+
+
+@pytest.mark.parametrize('local',['http://127.0.0.1:5173','http://localhost:5173','http://[::1]:5173'])
+def test_local_origin_discovery_needs_no_separate_config(app,local):
+    app.state.settings=replace(app.state.settings,options_mcp_public_origin='',browser_auth_allowed_origins=())
+    # This Starlette version splits an IPv6 base_url incorrectly; the Host
+    # header still exercises the exact ASGI IPv6 URL seen by the application.
+    with TestClient(app,base_url='http://127.0.0.1:5173',headers={'Host':urlsplit(local).netloc}) as browser:
+        resource=browser.get('/.well-known/oauth-protected-resource/automation/mcp')
+        assert resource.status_code==200
+        assert resource.json()['resource']==local+'/automation/mcp'
+        assert browser.get('/.well-known/oauth-authorization-server').json()['issuer']==local
+        rejected=browser.get(PRM_PATH,headers={'Host':'attacker.invalid','X-Forwarded-Host':'127.0.0.1:5173'})
+        assert rejected.status_code==503
+
+
+def test_invalid_explicit_origin_does_not_fall_back_to_request(app):
+    app.state.settings=replace(app.state.settings,options_mcp_public_origin='https://invalid.example/path')
+    with TestClient(app,base_url='http://127.0.0.1:5173') as browser:
+        assert browser.get(PRM_PATH).status_code==503
 
 
 def test_happy_path_exchange_and_legacy_compatibility(client, app):
