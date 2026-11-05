@@ -479,6 +479,8 @@ class RiskService:
         self._market_subscription_runtime = None
         self._position_subscription_targets: set[tuple[str, str | None]] | None = None
         self._subscription_sync_lock = asyncio.Lock()
+        self._missing_price_recovery_in_progress = False
+        self._missing_price_recovery_after = float("-inf")
         self._exit_position_epsilon = max(
             0.0, float(getattr(self.settings, "exit_position_epsilon", 0.0) or 0.0)
         )
@@ -8708,10 +8710,20 @@ class RiskService:
                 )
             return None
 
-        self.request_market_data_refresh_for_positions([position])
-        refreshed_subscriptions = await self.recover_market_data_subscriptions(
-            reason=f"{reason}:live_price_unavailable"
-        )
+        # Reconciliation covers all positions. Repeated monitor/bar callbacks
+        # must not start parallel reconciliations or replace the full target set
+        # with the one position whose price is missing.
+        loop = asyncio.get_running_loop()
+        if (not self._missing_price_recovery_in_progress
+                and loop.time() >= self._missing_price_recovery_after):
+            self._missing_price_recovery_in_progress = True
+            try:
+                await self.recover_market_data_subscriptions(reason=f"{reason}:live_price_unavailable")
+            finally:
+                self._missing_price_recovery_in_progress = False
+                # Source/registry and subscription-loss events still bypass this
+                # rate limit via MarketSubscriptionRuntime.
+                self._missing_price_recovery_after = loop.time() + 30
 
         price = await store.get_price(
             position.symbol,
@@ -8736,17 +8748,6 @@ class RiskService:
                 )
                 return price
 
-        if not refreshed_subscriptions:
-            LOGGER.error(
-                "Risk live-price recovery failed after bounded subscription retries | symbol=%s reason=%s",
-                position.symbol,
-                reason,
-                extra={
-                    "event": "risk.position.live_price_recovery_exhausted",
-                    "symbol": position.symbol,
-                    "reason": reason,
-                },
-            )
         return price
 
     async def _request_risk_service_restart(

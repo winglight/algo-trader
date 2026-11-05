@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import asyncio
+import json
+import tempfile
 from types import SimpleNamespace
 from typing import Any
 
@@ -10,6 +13,7 @@ from src.strategy_spec_service.local_llm import (
     LocalLlmProviderConfig,
     LocalLlmProviderWrite,
     LocalLlmService,
+    INSTALLED_AGENT,
     _chat_payload,
     _chat_url,
 )
@@ -50,6 +54,33 @@ class _MemoryStore:
         self.config = LocalLlmProviderConfig(
             "web_ai", "Web-to-AI", "", "gpt-4o-mini", "", True, 120
         )
+
+
+@pytest.mark.asyncio
+async def test_installed_agent_uses_only_the_private_socket_and_reports_missing_device(monkeypatch):
+    store = _MemoryStore()
+    store.config = LocalLlmProviderConfig("local_agent", "Local Agent", INSTALLED_AGENT, "codex", "", True, 3)
+    service = LocalLlmService(store)
+    received = []
+
+    async def respond(reader, writer):
+        received.append(json.loads(await reader.readline()))
+        writer.write(b'{"text":"{\\"status\\":\\"ok\\"}"}\n')
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    with tempfile.TemporaryDirectory(prefix="ati-test-", dir="/tmp") as work:
+        socket = f"{work}/agent.sock"
+        monkeypatch.setenv("ATI_LOCAL_AGENT_SOCKET", socket)
+        assert not (await service.provider())["configured"]
+        assert (await service.test_provider())["error"] == "LOCAL_AGENT_SOCKET_UNAVAILABLE"
+        async with await asyncio.start_unix_server(respond, socket):
+            assert (await service.provider())["configured"]
+            assert (await service.test_provider())["ok"]
+    assert len(received) == 1
+    assert set(received[0]) == {"model", "messages", "timeout"}
+    assert received[0]["model"] == "codex"
 
 
 @pytest.mark.asyncio

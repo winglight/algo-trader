@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from algo_trader_broker_sdk.errors import BrokerError
 
 from src.orders.config import OrdersServiceSettings
 from src.orders.models import OrderRecord, OrderSide, OrderStatus, OrderType, PositionEffect
@@ -327,6 +328,41 @@ def test_post_dispatch_timeout_retains_pending_close_reservation():
         service._submit_to_ib.assert_awaited_once()
         service._mark_submission_failed.assert_not_awaited()
         assert pending.status is OrderStatus.PENDING_SUBMIT
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("code,rejected", [
+    ("FUTURE_REDUCTION_UNCONFIRMED", True),
+    ("UNCLASSIFIED_BROKER_ERROR", False),
+])
+def test_futures_close_only_releases_reservation_for_proven_pre_send_rejection(code, rejected):
+    async def scenario():
+        service, submission, pending = setup([entry()])
+        submission.sec_type = pending.sec_type = "FUT"
+        submission.symbol = pending.symbol = "MNQ"
+        submission.local_symbol = pending.local_symbol = "MNQZ6"
+        submission.last_trade_date = "202612"
+        service._admit_close_submission = AsyncMock()
+        service._ensure_broker_switch_allows_submission = AsyncMock()
+        service._active_adapter_identity = AsyncMock(return_value=("ibkr_paper", "PAPER"))
+        service._create_pending_record = AsyncMock(return_value=pending)
+        service._submit_to_ib = AsyncMock(side_effect=BrokerError("Broker guard response", code=code))
+        service._handle_ib_gateway_failure = AsyncMock()
+        rejected_order = replace(pending, status=OrderStatus.REJECTED)
+        service._repository.get_by_id = AsyncMock(return_value=rejected_order)
+        service._maybe_publish_status = AsyncMock()
+        service._repository.update_fields.return_value = rejected_order
+
+        result = await service.submit_order(submission)
+
+        assert result.status is (OrderStatus.REJECTED if rejected else OrderStatus.PENDING_SUBMIT)
+        assert service._repository.update_fields.await_count == int(rejected)
+        if rejected:
+            order_id, fields = service._repository.update_fields.await_args.args
+            assert order_id == pending.id
+            assert fields["status"] is OrderStatus.REJECTED
+            assert fields["rejection_reason"] == "Broker guard response"
+
     asyncio.run(scenario())
 
 

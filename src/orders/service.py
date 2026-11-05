@@ -33,6 +33,7 @@ from ati_shared_sdk.common.broker import (
     StockOrderRequest,
 )
 from ati_shared_sdk.common.broker.contracts import normalize_index_future_exchange
+from ati_shared_sdk.common.broker.errors import BrokerError
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from ati_shared_sdk.common.market_data.pricing import PriceNormalizer
 from ati_shared_sdk.common.orders import OrderSide
@@ -2443,13 +2444,13 @@ class OrderExecutionService:
                     self._inflight_submission_ids.discard(pending_record.id)
                     await self._mark_submission_failed(pending_record, exc, reason=str(exc))
             raise OrderExecutionError(str(exc)) from exc
-        except IBOrderError as exc:
+        except Exception as exc:
             if spec_exit_key and not dispatch_started:
                 if not spec_claim_attempted and isinstance(exc, OrderExecutionError):
                     await self._repository.reject_prepared_spec_exit(pending_record, str(exc))
                 self._inflight_submission_ids.discard(pending_record.id)
                 return await self._read_spec_exit_record(pending_record)
-            if getattr(exc, "code", None) == "broker_order_outcome_unknown":
+            if isinstance(exc, IBOrderError) and exc.code == "broker_order_outcome_unknown":
                 LOGGER.error(
                     "Broker order submission outcome is unknown; automatic retry is blocked",
                     extra={
@@ -2462,26 +2463,13 @@ class OrderExecutionService:
                 )
                 return pending_record
             await self._handle_ib_gateway_failure(exc, context="submit_order")
-            await self._mark_submission_failed(
-                pending_record,
-                exc,
-                reason=str(exc) or None,
+            # Runner issues this code from its native position/order check,
+            # before handing the futures close to the adapter for submission.
+            definite_rejection = isinstance(exc, IBOrderError) or (
+                sec_type == "FUT" and isinstance(exc, BrokerError)
+                and exc.code == "FUTURE_REDUCTION_UNCONFIRMED"
             )
-            if pending_record.id is not None:
-                updated = await self._repository.get_by_id(pending_record.id)
-                if updated is not None:
-                    if spec_exit_key:
-                        return await self._repository.mark_spec_exit_order_known(updated)
-                    return updated
-            return pending_record
-        except Exception as exc:
-            await self._handle_ib_gateway_failure(exc, context="submit_order")
-            if spec_exit_key and not dispatch_started:
-                if not spec_claim_attempted and isinstance(exc, OrderExecutionError):
-                    await self._repository.reject_prepared_spec_exit(pending_record, str(exc))
-                self._inflight_submission_ids.discard(pending_record.id)
-                return await self._read_spec_exit_record(pending_record)
-            if dispatch_started and submission.reduce_only:
+            if dispatch_started and submission.reduce_only and not definite_rejection:
                 # A transport timeout can occur after broker acceptance. Keep the
                 # durable reservation until broker reconciliation proves an outcome;
                 # marking it rejected would allow a second close to cross flat.
@@ -2496,6 +2484,8 @@ class OrderExecutionService:
             if pending_record.id is not None:
                 updated = await self._repository.get_by_id(pending_record.id)
                 if updated is not None:
+                    if spec_exit_key and definite_rejection:
+                        return await self._repository.mark_spec_exit_order_known(updated)
                     return updated
             return pending_record
 

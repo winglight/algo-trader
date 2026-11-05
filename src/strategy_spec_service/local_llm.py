@@ -7,11 +7,14 @@ Credentials stay encrypted in the local database and never appear in API respons
 from __future__ import annotations
 
 import base64
+import asyncio
 import hashlib
 import json
+import os
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit, urlunsplit
 
@@ -21,6 +24,14 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from ati_shared_sdk.common.llm_types import LlmRunResult
 from ati_shared_sdk.database import BaseRepository
+
+INSTALLED_AGENT = "local-agent://installed"
+_AGENT_MESSAGE_LIMIT = 256_000
+_AGENT_RESPONSE_LIMIT = 1_000_000
+
+
+def _agent_socket() -> str:
+    return os.environ.get("ATI_LOCAL_AGENT_SOCKET", "")
 
 
 class LocalLlmProviderWrite(BaseModel):
@@ -94,6 +105,9 @@ class LocalLlmProviderConfig:
     timeout_seconds: int
 
     def public(self) -> dict[str, Any]:
+        managed = self.provider_type == "local_agent" and self.base_url == INSTALLED_AGENT
+        configured = (bool(_agent_socket() and Path(_agent_socket()).is_socket()) if managed else
+                      self.provider_type != "local_agent" or bool(self.api_key))
         return {
             "providerType": self.provider_type,
             "name": self.name,
@@ -102,7 +116,7 @@ class LocalLlmProviderConfig:
             "enabled": self.enabled,
             "timeoutSeconds": self.timeout_seconds,
             "apiKeyConfigured": bool(self.api_key),
-            "configured": bool(self.enabled and self.base_url and self.model and self.provider_type != "web_ai" and (self.provider_type != "local_agent" or bool(self.api_key))),
+            "configured": bool(self.enabled and self.base_url and self.model and self.provider_type != "web_ai" and configured),
         }
 
 
@@ -166,6 +180,8 @@ class LocalLlmProviderStore(BaseRepository):
         current = await self.get()
         same_provider = current.provider_type == value.provider_type and current.base_url == value.base_url.rstrip("/")
         api_key = (current.api_key if same_provider else "") if value.api_key is None else value.api_key.strip()
+        if value.provider_type == "local_agent" and value.base_url.rstrip("/") == INSTALLED_AGENT:
+            api_key = ""
         return LocalLlmProviderConfig(
             provider_type=value.provider_type,
             name=value.name or ("Local Agent" if value.provider_type == "local_agent" else "OpenAI Compatible"),
@@ -336,6 +352,8 @@ class LocalLlmService:
             raise RuntimeError("Web-to-AI is no longer supported. Select Local Agent, OpenAI, or OpenAI compatible and save the configuration.")
         if not config.enabled:
             raise RuntimeError("Local LLM provider is disabled")
+        if config.provider_type == "local_agent" and config.base_url == INSTALLED_AGENT:
+            return await _chat_installed_agent(config, messages), config.model
         if not config.base_url:
             raise RuntimeError("Local LLM provider URL is not configured")
         url = _chat_url(config.base_url, config.provider_type)
@@ -353,6 +371,43 @@ class LocalLlmService:
         if not content:
             raise RuntimeError("Local LLM provider returned no content")
         return content, str(data.get("model") or "").strip() or None
+
+
+async def _chat_installed_agent(config: LocalLlmProviderConfig, messages: list[dict[str, str]]) -> str:
+    path = _agent_socket()
+    if not path:
+        raise RuntimeError("LOCAL_AGENT_SOCKET_UNAVAILABLE")
+    request = json.dumps({"model": config.model, "messages": messages, "timeout": config.timeout_seconds},
+                         ensure_ascii=False, separators=(",", ":")).encode()
+    if len(request) >= _AGENT_MESSAGE_LIMIT:
+        raise RuntimeError("LOCAL_AGENT_INPUT_TOO_LARGE")
+    try:
+        async with asyncio.timeout(config.timeout_seconds):
+            reader, writer = await asyncio.open_unix_connection(path, limit=_AGENT_RESPONSE_LIMIT)
+            try:
+                writer.write(request + b"\n")
+                await writer.drain()
+                response = json.loads(await reader.readline())
+            finally:
+                writer.close()
+                await writer.wait_closed()
+    except TimeoutError as exc:
+        raise RuntimeError("LOCAL_AGENT_TIMEOUT") from exc
+    except OSError as exc:
+        raise RuntimeError("LOCAL_AGENT_SOCKET_UNAVAILABLE") from exc
+    except ValueError as exc:
+        raise RuntimeError("LOCAL_AGENT_INVALID_RESPONSE") from exc
+    if not isinstance(response, Mapping):
+        raise RuntimeError("LOCAL_AGENT_INVALID_RESPONSE")
+    error = response.get("error")
+    if isinstance(error, str) and error in {"LOCAL_AGENT_BUSY", "LOCAL_AGENT_MODEL_MISMATCH", "LOCAL_AGENT_TIMEOUT",
+                                 "LOCAL_AGENT_REQUEST_FAILED", "LOCAL_AGENT_INVALID_RESPONSE",
+                                 "LOCAL_AGENT_INPUT_TOO_LARGE", "LOCAL_AGENT_OUTPUT_TOO_LARGE"}:
+        raise RuntimeError(error)
+    content = response.get("text")
+    if not isinstance(content, str) or not content.strip():
+        raise RuntimeError("LOCAL_AGENT_EMPTY_RESPONSE")
+    return content.strip()
 
 
 def _chat_url(base_url: str, provider_type: str) -> str:

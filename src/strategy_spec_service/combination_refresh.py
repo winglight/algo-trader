@@ -713,6 +713,13 @@ class CombinationRefreshService:
                         await self.jobs.enqueue(combo_id=row["combo_id"], session_date=day,
                                                 snapshot_hash=row["snapshot_hash"], manifest=manifest,
                                                 expected_head_job_id=previous["job_id"] if previous else None)
+                    except LostReportLease as exc:
+                        if str(exc) != "REPORT_PLAN_CHANGED":
+                            raise
+                        # A competing planner or the worker already published
+                        # a newer head. Leave that generation in charge.
+                        LOGGER.info("Combination report plan advanced concurrently",
+                                    extra={"combo_id": row["combo_id"], "session_date": day.isoformat()})
                     except Exception:
                         infrastructure_failed = True
                         LOGGER.exception("Combination job enqueue failed", extra={"combo_id": row["combo_id"]})
@@ -838,7 +845,8 @@ class CombinationRefreshService:
                 LOGGER.exception("Combination report planning inputs unavailable")
             except Exception:
                 LOGGER.exception("Combination report planning failed")
-                deadline = min(deadline, self.clock() + timedelta(minutes=1))
+                retry_at = self.clock() + timedelta(minutes=1)
+                deadline = retry_at if deadline is None else min(deadline, retry_at)
             try:
                 delay = None if deadline is None else max(0, (deadline-self.clock()).total_seconds())
                 await asyncio.wait_for(self._wake.wait(), timeout=delay)

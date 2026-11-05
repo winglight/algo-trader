@@ -1613,7 +1613,11 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
 
     @app.get("/broker/account/positions")
     async def positions() -> list[dict[str, Any]]:
-        return dataclass_to_payload(await _active_adapter().get_positions())
+        try:
+            async with asyncio.timeout(2.0):
+                return dataclass_to_payload(await _active_adapter().get_positions())
+        except TimeoutError as exc:
+            raise BrokerConnectionError("Native positions read timed out") from exc
 
     async def _guard_execution_context(context: Any, adapter: Any) -> str | None:
         if context is None:

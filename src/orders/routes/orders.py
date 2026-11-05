@@ -10,6 +10,7 @@ import json
 import re
 from zoneinfo import ZoneInfo
 
+import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
@@ -18,6 +19,7 @@ from ati_shared_sdk.common.schemas import OrderExecutionResult as RuntimeOrderEx
 from ati_shared_sdk.common.schemas import OrderIntent as RuntimeOrderIntent
 from ati_shared_sdk.common.orders import OrderSide
 from ati_shared_sdk.common.broker_switch import BrokerSwitchGateError
+from ati_shared_sdk.common.broker.errors import BrokerError
 from src.orders.models import OrderQuery, OrderSource, OrderStatus, OrderType, OrderRecord, PositionEffect
 from src.orders.display_semantics import (
     resolve_executed_position_effect,
@@ -1232,8 +1234,15 @@ async def get_strategy_positions(request: Request, symbol: str) -> dict[str, Any
     from src.orders.performance_service import PerformanceService, PerformanceScopeError
     try:
         ledger = await PerformanceService(_get_repository(request)).current_account_ledger()
-        client = await _get_service(request)._ensure_ib_client()
-        positions = await client.get_positions()
+        try:
+            async with asyncio.timeout(ACCOUNT_IDENTITY_READ_TIMEOUT_SECONDS):
+                client = await _get_service(request)._ensure_ib_client()
+                positions = await client.get_positions()
+        except (TimeoutError, httpx.TransportError, BrokerError) as exc:
+            reason = "timeout" if isinstance(exc, (TimeoutError, httpx.TimeoutException)) else "unavailable"
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail={
+                "code": "STRATEGY_POSITIONS_BROKER_UNAVAILABLE", "reason": reason,
+            }) from None
         owned = []
         for position in positions:
             if (str(getattr(position, "symbol", "")).upper() != symbol.upper()

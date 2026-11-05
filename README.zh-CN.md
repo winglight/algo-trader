@@ -350,14 +350,6 @@ ATI 自有代码已确认的发布政策：
 
 ### 本地 AI Provider：Codex / Claude
 
-AI Provider 可选择 `Local Agent`，由宿主机桥接调用已安装并登录的 `codex` 或 `claude` CLI。ATI 容器不用挂载 CLI 的登录凭证。桥接只提供单次推理，不带交易工具；模型、CLI 订阅费用由对应服务结算。
+运行[一键安装器](https://ati.broyustudio.com/local-runtime#local-agent-setup)，在同一套安装中选择交易端与本地 Agent（Codex 或 Claude Code）。按提示登录并等待 Agent 上线。在 ATI交易系统的 AI Provider 弹窗选中 `Local Agent` 和安装时选定的模型，测试连接后保存。交易端通过安装器配置的私有 Unix socket 请求单次推理，不需要填写桥接地址或令牌，Agent 容器也不开放额外端口。
 
-Codex 桥接会隔离用户的工具配置，同时显式保留系统代理支持。使用系统代理的机器不需要把代理地址或登录凭证复制进 ATI 容器。
-
-在 CLI 所在机器的 ATI Python 环境中设置至少 24 字符的 `ATI_LOCAL_AGENT_BRIDGE_TOKEN`，然后运行：
-
-```bash
-PYTHONPATH=src python -m strategy_spec_service.local_agent_bridge --host 0.0.0.0 --port 9010
-```
-
-将桥接限制在本机或容器可访问的可信网络。在 ATI 的 AI Provider 弹窗选择 `Local Agent` 和 Codex / Claude，填写桥接地址（本地 Docker 通常为 `http://host.docker.internal:9010`）及相同的访问令牌，再点“测试连接”。`/healthz` 仅检查 CLI 是否安装，测试连接才会实际调用选中的 CLI。CLI 未安装、未登录、调用超时会分别报错；保存配置本身不调用 Agent，也不启动研究或交易。旧 Web-to-AI 配置不再可用于调用，请重新选择支持的 Provider。
+同一个 Agent 也可以在 ATI策略研究中代替平台 AI：打开「执行设置」，选择「本地 AI」及已上线的 Agent 设备。模型和 CLI 费用由相应服务商结算。保存 Provider 设置不会启动研究或交易。

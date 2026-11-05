@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.strategy_spec_service.combination_calendar import CashEquityCalendar
+from src.strategy_spec_service.combination_jobs import LostReportLease
 from tests.strategy_spec_service.test_combination_refresh import service, DAY, CLOSE
 from tests.strategy_spec_service.test_combination_source_events import service as loop_service, until
 from tests.strategy_spec_service.test_combination_input_queue import InputQueueDatabase
@@ -79,7 +80,17 @@ async def test_scheduler_retains_elapsed_cutoff_when_planning_crosses_it():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["calendar", "database"])
+async def test_auto_planner_does_not_overwrite_a_concurrently_advanced_head():
+    value, _, _ = await service(selected=True)
+    value.clock = lambda: CLOSE + timedelta(hours=2)
+    value.jobs.enqueue.side_effect = LostReportLease("REPORT_PLAN_CHANGED")
+    await value.schedule_once()
+    value.jobs.enqueue.assert_awaited_once()
+    assert value.jobs.enqueue.call_args.kwargs["expected_head_job_id"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["calendar", "database", "database_without_boundary"])
 async def test_infrastructure_failure_keeps_finite_recovery_deadline(monkeypatch, failure):
     value = loop_service()
     now = CLOSE + timedelta(hours=1)
@@ -87,7 +98,7 @@ async def test_infrastructure_failure_keeps_finite_recovery_deadline(monkeypatch
     if failure == "calendar":
         value._next_session_boundary.side_effect = RuntimeError("calendar unavailable")
     else:
-        value._next_session_boundary.return_value = now + timedelta(hours=23)
+        value._next_session_boundary.return_value = None if failure == "database_without_boundary" else now + timedelta(hours=23)
         value.schedule_once.side_effect = RuntimeError("database unavailable")
     delays = []
 

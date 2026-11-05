@@ -2,6 +2,7 @@
 
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -11,6 +12,34 @@ from ati_shared_sdk.common.broker import BrokerRunnerClient
 from src.orders.performance_service import persisted_account_scope_provider
 from src.strategy_spec_service.service import StrategySpecService
 from tests.orders.performance_fixtures import FactsRepository, performance_client, shared_close
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error,expected,reason", [
+    (None, 200, None),
+    (httpx.ReadTimeout("broker-private detail"), 503, "timeout"),
+    (httpx.ConnectError("broker-private detail"), 503, "unavailable"),
+    (TimeoutError(), 503, "timeout"),
+])
+async def test_strategy_positions_does_not_turn_unavailable_evidence_into_empty_book(monkeypatch, error, expected, reason):
+    from fastapi import FastAPI
+    from src.orders.routes.orders import router
+    from src.orders.performance_service import PerformanceService
+
+    monkeypatch.setattr(PerformanceService, "current_account_ledger", AsyncMock(
+        return_value=SimpleNamespace(revision="fixture", account_scope={"accountId": "account"})))
+    broker = SimpleNamespace(get_positions=AsyncMock(return_value=[], side_effect=error))
+    app = FastAPI()
+    app.state.order_repository = SimpleNamespace()
+    app.state.order_service = SimpleNamespace(_ensure_ib_client=AsyncMock(return_value=broker))
+    app.include_router(router)
+    async with httpx.AsyncClient(base_url="http://orders", transport=httpx.ASGITransport(app=app)) as client:
+        response = await client.get("/orders/strategy-positions", params={"symbol": "MNQ"})
+    assert response.status_code == expected
+    if reason:
+        assert response.json() == {"detail": {"code": "STRATEGY_POSITIONS_BROKER_UNAVAILABLE", "reason": reason}}
+    else:
+        assert response.json()["positions"] == []
 
 
 def wire_summary(account="CURRENT_TEST_ACCOUNT", verified="true"):

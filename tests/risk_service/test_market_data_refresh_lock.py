@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -13,6 +14,33 @@ from src.risk_service.service import RiskService
 from src.risk_service.state import RiskStateStore
 from src.server.account import AccountPositionsResponse
 from ati_shared_sdk.common.market_data.api import MarketDataServiceResponseError
+
+
+@pytest.mark.asyncio
+async def test_missing_prices_coalesce_global_recovery_without_replacing_position_targets():
+    service = RiskService(RiskServiceSettings())
+    fresh_price = SimpleNamespace(best_live_price=lambda **_: 100)
+    store = SimpleNamespace(get_price=AsyncMock(side_effect=[None, fresh_price, None]))
+    service.set_state_store(store)
+    service._position_subscription_targets = {("MNQ", None), ("MES", None)}
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def recover(**_):
+        started.set()
+        await release.wait()
+        return False
+
+    service.recover_market_data_subscriptions = AsyncMock(side_effect=recover)
+    mnq = SimpleNamespace(symbol="MNQ", local_symbol="MNQZ6", contract_id=42, quantity=1)
+    mes = SimpleNamespace(symbol="MES", local_symbol="MESZ6", contract_id=43, quantity=1)
+    task = asyncio.create_task(service.recover_missing_live_market_price(mnq, reason="monitor_missing_live_price"))
+    await started.wait()
+    assert await service.recover_missing_live_market_price(mes, reason="bar_trigger_no_price") is None
+    release.set()
+    assert await task is fresh_price
+    assert await service.recover_missing_live_market_price(mnq, reason="monitor_missing_live_price") is None
+    service.recover_market_data_subscriptions.assert_awaited_once()
+    assert service._position_subscription_targets == {("MNQ", None), ("MES", None)}
 
 
 def test_downstream_subscription_owner_matches_canonical_bar_id_for_short_timeframe() -> None:
