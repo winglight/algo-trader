@@ -190,3 +190,26 @@ async def test_native_send_rechecks_loss_protection_and_still_allows_reductions(
         with pytest.raises(BrokerError,match='loss protection'):
             await place_guarded(control,active,request,target)
     assert not sent
+
+
+@pytest.mark.asyncio
+async def test_future_boundary_runs_at_native_gate_consume_and_can_prevent_send():
+    control, active, request, _, _, sent = fixture("MNQ", "FUT")
+    reached = []
+
+    async def native(prepared, gate):
+        await gate.prepare()
+        assert not reached
+        gate.consume()
+        sent.append(prepared)
+
+    def expire():
+        reached.append("consume")
+        raise TimeoutError("preparation deadline expired")
+
+    active.place_future_order_guarded.side_effect = native
+    async with control.ordinary(active, request) as target:
+        with pytest.raises(TimeoutError, match="deadline"):
+            await place_guarded(control, active, request, target, before_native_send=expire)
+    assert reached == ["consume"]
+    assert sent == []

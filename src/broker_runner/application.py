@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime
+from time import time
 from typing import Any, Awaitable, Callable, Mapping
 
+from algo_trader_broker_sdk.submission_gate import FUTURE_PRE_SEND_SECONDS, FUTURE_SEND_DEADLINE_PARAM
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
@@ -72,6 +75,7 @@ from ati_shared_sdk.common.broker.errors import (
     BrokerCapabilityError,
     BrokerConnectionError,
     BrokerError,
+    BrokerOrderError,
     IBError,
     BrokerContractError,
 )
@@ -1855,13 +1859,60 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     @app.post("/broker/orders/future")
     async def future_order(payload: Mapping[str, Any]) -> dict[str, Any]:
         request = dataclass_from_payload(FutureOrderRequest, payload)
-        adapter = _active_adapter()
-        await _guard_ordinary_request(request, adapter)
-        async with ordinary_entry(app, adapter, request) as position_target:
-            if position_target is not None:
-                from .position_limits import place_guarded
-                return _validated_order_payload(await place_guarded(app.state.admission_control, adapter, request, position_target))
-            return _validated_order_payload(await adapter.place_future_order(_native_order_parameters(request, adapter)))
+        requested_deadline = request.adapter_parameters.pop(FUTURE_SEND_DEADLINE_PARAM, None)
+        remaining = FUTURE_PRE_SEND_SECONDS
+        if requested_deadline is not None:
+            if type(requested_deadline) not in (int, float) or not math.isfinite(requested_deadline):
+                raise BrokerOrderError("Invalid futures submission deadline", code="future_order_deadline_invalid")
+            remaining = min(remaining, requested_deadline - time())
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + remaining
+        budget = asyncio.timeout_at(deadline)
+        stage = "runner_checks"
+
+        def release_pre_send_budget(event: str) -> None:
+            if loop.time() >= deadline:
+                raise TimeoutError("Futures submission deadline passed before native handoff")
+            budget.reschedule(None)
+            LOGGER.info("Futures order reached %s", event, extra={
+                "event": event, "orders.client_order_id": request.client_order_id,
+            })
+
+        try:
+            if remaining <= 0:
+                raise TimeoutError("Futures request arrived after its submission deadline")
+            async with budget:
+                adapter = _active_adapter()
+                await _guard_ordinary_request(request, adapter)
+                stage = "writer_admission"
+                async with ordinary_entry(app, adapter, request) as position_target:
+                    if position_target is not None:
+                        from .position_limits import place_guarded
+                        stage = "native_preparation"
+                        result = await place_guarded(
+                            app.state.admission_control, adapter, request, position_target,
+                            before_native_send=lambda: release_pre_send_budget("future_order_native_send"),
+                        )
+                    else:
+                        # Other adapters own their submission boundary once handed the request.
+                        parameters = _native_order_parameters(request, adapter)
+                        release_pre_send_budget("future_order_adapter_handoff")
+                        result = await adapter.place_future_order(parameters)
+                    return _validated_order_payload(result)
+        except TimeoutError as exc:
+            if budget.when() is None:
+                raise BrokerOrderError(
+                    "Futures order acknowledgement timed out; reconcile the original request",
+                    code="broker_order_outcome_unknown",
+                ) from exc
+            LOGGER.warning("Futures order stopped before native send", extra={
+                "event": "future_order_pre_send_timeout", "stage": stage,
+                "orders.client_order_id": request.client_order_id,
+            })
+            raise BrokerOrderError(
+                "Futures order was not sent before its preparation deadline",
+                code="future_order_pre_send_timeout", details={"stage": stage},
+            ) from exc
 
     @app.post("/broker/orders/option")
     async def option_order(payload: Mapping[str, Any]) -> dict[str, Any]:

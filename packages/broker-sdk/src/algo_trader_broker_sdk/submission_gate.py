@@ -14,6 +14,10 @@ from .dto import OrderResult, StockOrderRequest
 from .errors import BrokerOrderError
 from .serialization import dataclass_to_payload
 
+# Leave time inside the default 20-second HTTP read timeout for native acknowledgement.
+FUTURE_PRE_SEND_SECONDS = 15.0
+FUTURE_SEND_DEADLINE_PARAM = "futureSendDeadlineEpochSeconds"
+
 
 def order_fingerprint(request) -> str:
     return sha256(json.dumps(dataclass_to_payload(request), sort_keys=True, separators=(",", ":"),

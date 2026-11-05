@@ -15,6 +15,7 @@ from tests.orders.test_options_journal_push import until
 @pytest.mark.asyncio
 async def test_orphan_work_runs_on_creation_and_exact_deadline_then_stays_idle():
     order = _build_record()
+    order.sec_type = "STK"  # Legacy cash orphans still use this event deadline.
     order.created_at = datetime.now(timezone.utc)
     repo = N(list_open_orders=AsyncMock(return_value=[order]),deactivate_unidentified=AsyncMock(return_value=order))
     service = OrderExecutionService(repo,OrdersServiceSettings())
@@ -79,3 +80,24 @@ async def test_unmatched_update_waits_for_a_record_change_instead_of_timed_retry
     finally:
         task.cancel()
         await asyncio.gather(task,return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_future_missing_native_receipt_remains_open_across_orphan_recovery_and_cancel():
+    from src.orders.service import OrderExecutionError
+
+    order = _build_record()
+    order.sec_type = "FUT"
+    order.status = OrderStatus.SUBMITTED
+    order.created_at = datetime.now(timezone.utc) - timedelta(hours=1)
+    repo = N(list_open_orders=AsyncMock(return_value=[order]), deactivate_unidentified=AsyncMock(),
+             get_by_id=AsyncMock(return_value=order), update_fields=AsyncMock())
+    broker = N(request_open_orders=AsyncMock(return_value=[]), cancel_order=AsyncMock())
+    service = OrderExecutionService(repo, OrdersServiceSettings(), ib_client_factory=lambda: broker)
+
+    await service._lifecycle_events.process()
+    repo.deactivate_unidentified.assert_not_awaited()
+    with pytest.raises(OrderExecutionError, match="future_order_outcome_unconfirmed"):
+        await service._cancel_record(order, wait_for_identifier=False)
+    broker.cancel_order.assert_not_awaited()
+    repo.update_fields.assert_not_awaited()

@@ -79,7 +79,7 @@ async def verify_quantity(control, active, request):
     return target
 
 
-async def place_guarded(control, active, request, target):
+async def place_guarded(control, active, request, target, *, before_native_send=None):
     runtime=control.ordinary_context
     prepared=deepcopy(request)
     prepared.account=target.account_id
@@ -87,5 +87,7 @@ async def place_guarded(control, active, request, target):
         checked=await control.verify_ordinary(active,request)
         require(checked==target, 'EXECUTION_TARGET_CHANGED', 'Position scope changed during native preparation.')
     if type(request) is FutureOrderRequest:
-        return await runtime.guarded_future_order(runtime.scope(target),prepared,authorize=authorize)
+        return await runtime.guarded_future_order(
+            runtime.scope(target), prepared, authorize=authorize, before_native_send=before_native_send,
+        )
     return await runtime.guarded_stock_order(runtime.scope(target),prepared,authorize=authorize)

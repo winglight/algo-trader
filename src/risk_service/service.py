@@ -7176,7 +7176,7 @@ class RiskService:
         return (position_state.sec_type or "").strip().upper() == "FUT"
 
     async def _adopt_native_future_stop(self, record, context, now):
-        """Recover the attached stop only for this account, contract and filled entry."""
+        """Recover an attached or post-fill stop only for this position episode."""
         client = self._orders_client
         if not callable(getattr(client, 'list_orders', None)) or not any(
             callable(getattr(client, name, None))
@@ -7186,7 +7186,8 @@ class RiskService:
         if context.contract_id is None or context.position_opened_at is None:
             return None
         payload = await client.list_orders({'symbol': context.symbol, 'status': [
-            OrderStatus.SUBMITTED.value, OrderStatus.PRESUBMITTED.value, OrderStatus.PENDING_SUBMIT.value],
+            OrderStatus.SUBMITTED.value, OrderStatus.PRESUBMITTED.value,
+            OrderStatus.PENDING_SUBMIT.value, OrderStatus.UNKNOWN.value],
             'include_deleted': False, 'page': 1, 'page_size': 100})
         items = payload.get('items') if isinstance(payload, Mapping) else None
         if not isinstance(items, list) or len(items) >= 100:
@@ -7209,34 +7210,47 @@ class RiskService:
                 value = await verified_detail(self, record, context, value)
                 if value is None:
                     continue
-            if (value.get('source') != 'native_future_protection' or value.get('sec_type') != 'FUT'
-                    or value.get('account') != context.account or value.get('metrics_owner_id') != owner
-                    or value.get('order_type') != 'STP'
-                    or not (value.get('reduce_only') is True or value.get('position_effect') == 'CLOSE')
+            if (value.get('sec_type') != 'FUT' or value.get('account') != context.account
+                    or value.get('metrics_owner_id') != owner or value.get('order_type') != 'STP'
+                    or not (value.get('reduce_only') in (True, 1) or value.get('position_effect') == 'CLOSE')
                     or value.get('contract_fingerprint') != f'conid:{context.contract_id}'
-                    or value.get('side') != side.value or value.get('quantity') != abs(context.quantity)
-                    or not value.get('adapter_order_id') or not value.get('parent_order_id')):
+                    or value.get('side') != side.value):
                 continue
-            # Older stores have no reduce_only column. The verified child CLOSE
-            # intent remains valid evidence when the optional flag is absent.
-            if verified:
-                parent = await verified_detail(self, record, context, {'id': value['parent_order_id']})
+            if value.get('source') == 'native_future_protection':
+                if not value.get('adapter_order_id') or not value.get('parent_order_id'):
+                    continue
+                if verified:
+                    parent = await verified_detail(self, record, context, {'id': value['parent_order_id']})
+                else:
+                    parent = await client.get_order(int(value['parent_order_id']))
+                parent = parent.model_dump(mode='json') if callable(getattr(parent, 'model_dump', None)) else parent
+                if not isinstance(parent, Mapping):
+                    continue
+                if (parent.get('account') != context.account or parent.get('metrics_owner_id') != owner
+                        or self._parse_datetime_value(parent.get('executed_at')) != context.position_opened_at):
+                    continue
             else:
-                parent = await client.get_order(int(value['parent_order_id']))
-            parent = parent.model_dump(mode='json') if callable(getattr(parent, 'model_dump', None)) else parent
-            if not isinstance(parent, Mapping):
-                continue
-            opened = self._parse_datetime_value(parent.get('executed_at'))
-            if (parent.get('account') != context.account or parent.get('metrics_owner_id') != owner
-                    or opened is None or opened != context.position_opened_at):
+                raw = value.get('raw_payload')
+                metadata = raw.get('metadata') if isinstance(raw, Mapping) else None
+                if (value.get('order_source') != OrderSource.RISK.value or not isinstance(metadata, Mapping)
+                        or metadata.get('protective_stop') is not True
+                        or self._parse_datetime_value(metadata.get('expected_position_opened_at'))
+                        != context.position_opened_at):
+                    continue
+                if context.position_lifecycle_id:
+                    scope = metadata.get('strategy_position_scope')
+                    if not isinstance(scope, Mapping) or scope.get('positionId') != context.position_lifecycle_id:
+                        continue
+            quantity = self._to_float(value.get('quantity'))
+            if quantity is None or not math.isfinite(quantity) or quantity <= 0:
                 continue
             stop = self._to_float(value.get('stop_price'))
             if stop is None or not math.isfinite(stop) or stop <= 0:
                 continue
-            candidates.append(_ProtectiveStopState(context.symbol, context.account, side, abs(context.quantity),
+            candidates.append(_ProtectiveStopState(context.symbol, context.account, side, quantity,
                 stop, value.get('client_order_id'), int(value['id']), now, now))
         if len(candidates) == 1:
-            self._append_exit_log(symbol=context.symbol, event='exit.stop.native_child_adopted',
+            self._append_exit_log(symbol=context.symbol, event='exit.stop.native_adopted',
                 details={'order_id': candidates[0].order_id, 'stop_price': candidates[0].stop_price})
             return candidates[0]
         if candidates:
@@ -7311,7 +7325,7 @@ class RiskService:
         if action_type not in {"PLACE_STOP", "MOVE_STOP"}:
             return
         target_price = self._to_float(action.get("targetPrice") or action.get("target_price"))
-        if target_price is None or not math.isfinite(target_price):
+        if target_price is None or not math.isfinite(target_price) or target_price <= 0:
             return
         if abs(context.quantity) <= self._exit_position_epsilon:
             return
@@ -7355,34 +7369,17 @@ class RiskService:
                 return
             if existing is not None:
                 self._protective_stops[key] = existing
-        if self._is_futures_position(position_state) and (
-            existing is None or (existing.order_id is None and existing.client_order_id is None)
-        ):
-            # Futures stops are evaluated locally by the shared EE runtime.
-            # Only a triggered exit sends an order; tracking a line never does.
-            if existing is not None:
-                if abs(float(target_price) - existing.stop_price) < min_delta:
-                    self._sync_spec_ee_stop_state(record=record, context=context, stop_price=existing.stop_price)
-                    return
-                if (now - existing.updated_at).total_seconds() < min_interval_seconds:
-                    return
-            if not await self._protective_position_is_current(context):
-                return
-            self._protective_stops[key] = _ProtectiveStopState(
-                symbol=context.symbol, account=context.account,
-                side=OrderSide.SELL if context.quantity > 0 else OrderSide.BUY,
-                quantity=abs(float(context.quantity)), stop_price=float(target_price),
-                client_order_id=None, order_id=None,
-                submitted_at=existing.submitted_at if existing else now, updated_at=now,
-            )
-            self._sync_spec_ee_stop_state(record=record, context=context, stop_price=float(target_price))
-            self._append_exit_log(symbol=context.symbol, event='exit.stop.tracked',
-                details={'action': action_type, 'stop_price': target_price,
-                         'execution_mode': 'virtual_market_trigger', 'sec_type': position_state.sec_type})
-            return
         if existing is not None:
-            if abs(float(target_price) - existing.stop_price) < min_delta:
-                self._sync_spec_ee_stop_state(record=record, context=context, stop_price=existing.stop_price)
+            is_future = self._is_futures_position(position_state)
+
+            def sync_existing_stop() -> None:
+                self._sync_spec_ee_stop_state(record=record, context=context,
+                                              stop_price=existing.stop_price, keep_tighter=is_future)
+
+            tighter = target_price > existing.stop_price if context.quantity > 0 else target_price < existing.stop_price
+            if (abs(target_price - existing.stop_price) < min_delta
+                    or (is_future and not tighter)):
+                sync_existing_stop()
                 return
             if (now - existing.updated_at).total_seconds() < min_interval_seconds:
                 LOGGER.debug(
@@ -7391,7 +7388,7 @@ class RiskService:
                     existing.stop_price,
                     target_price,
                 )
-                self._sync_spec_ee_stop_state(record=record, context=context, stop_price=existing.stop_price)
+                sync_existing_stop()
                 return
             modify_stop_order = getattr(client, "modify_stop_order", None)
             if not callable(modify_stop_order):
@@ -7399,7 +7396,7 @@ class RiskService:
                     "Orders client does not support protective stop modification | key=%s",
                     key,
                 )
-                self._sync_spec_ee_stop_state(record=record, context=context, stop_price=existing.stop_price)
+                sync_existing_stop()
                 return
             try:
                 response = await modify_stop_order(
@@ -7420,7 +7417,7 @@ class RiskService:
                     target_price,
                 )
                 if key in self._protective_stops:
-                    self._sync_spec_ee_stop_state(record=record, context=context, stop_price=existing.stop_price)
+                    sync_existing_stop()
                 return
             order_id = self._to_int(response.get("id")) if isinstance(response, Mapping) else existing.order_id
             status = self._to_text(response.get("status")) if isinstance(response, Mapping) else None
@@ -7521,12 +7518,14 @@ class RiskService:
             },
         )
 
-    async def _sync_tracked_virtual_stop_from_ee_state(
+    async def _recover_native_future_stop_from_ee_state(
         self,
         *,
         record: Any,
         context: PositionRiskContext,
     ) -> None:
+        # The evaluator can retain an initialized stop without emitting another
+        # PLACE_STOP. Re-enter the same guarded path to adopt or submit it.
         if self._spec_ee_state_store is None or self._state_store is None:
             return
         if self._spec_runtime_owner_id(record) is None:
@@ -7538,32 +7537,18 @@ class RiskService:
         state = self._spec_ee_state_store.get_or_create(
             record=record, symbol=context.symbol, quantity=context.quantity,
             avg_cost=context.avg_cost, side='long' if context.quantity > 0 else 'short',
-            local_symbol=context.local_symbol, position_lifecycle_id=context.position_lifecycle_id, position_opened_at=self._spec_position_opened_at(context), contract_id=context.contract_id)
+            local_symbol=context.local_symbol, position_lifecycle_id=context.position_lifecycle_id,
+            position_opened_at=self._spec_position_opened_at(context), contract_id=context.contract_id)
         stop = self._to_float(state.risk.current_stop_price)
-        if stop is None or not math.isfinite(stop):
+        if stop is None or not math.isfinite(stop) or stop <= 0:
             return
-        key = self._protective_stop_key(record=record, context=context)
-        existing = self._protective_stops.get(key)
-        now = datetime.now(timezone.utc)
-        if existing is not None:
-            # Historical broker orders keep their identity until a native
-            # terminal receipt; a local line cannot replace that evidence.
-            if existing.order_id is not None or existing.client_order_id is not None:
-                return
-            if abs(stop - existing.stop_price) < 0.25:
-                return
-            tighter = stop > existing.stop_price if context.quantity > 0 else stop < existing.stop_price
-            if not tighter or (now - existing.updated_at).total_seconds() < 15:
-                return
-        self._protective_stops[key] = _ProtectiveStopState(
-            symbol=context.symbol, account=context.account,
-            side=OrderSide.SELL if context.quantity > 0 else OrderSide.BUY,
-            quantity=abs(float(context.quantity)), stop_price=stop,
-            client_order_id=None, order_id=None,
-            submitted_at=existing.submitted_at if existing else now, updated_at=now,
+        tracked = self._protective_stops.get(self._protective_stop_key(record=record, context=context))
+        await self._handle_spec_stop_decision(
+            record=record, context=context, decision_trace_id='native-stop-recovery',
+            decision={'source': {'ruleId': 'hard_stop.recovered'},
+                      'action': {'type': 'MOVE_STOP' if tracked else 'PLACE_STOP', 'targetPrice': stop,
+                                 'reason': 'native_protection_recovery'}},
         )
-        self._append_exit_log(symbol=context.symbol, event='exit.stop.tracked.sync',
-            details={'source': 'spec_ee_state', 'stop_price': stop})
 
     async def _handle_spec_take_profit_decision(
         self,
@@ -7849,11 +7834,27 @@ class RiskService:
     async def _cancel_tracked_protective_stop(
         self, *, record: Any, context: PositionRiskContext, reason: str,
     ) -> bool:
-        return await self._cancel_tracked_exit_order(
-            states=self._protective_stops,
-            key=self._protective_stop_key(record=record, context=context),
-            context=context, reason=reason,
-        )
+        from .protective_stop_recovery import stop_lock
+
+        key = self._protective_stop_key(record=record, context=context)
+        async with stop_lock(self, key):
+            if key not in self._protective_stops and getattr(self, '_state_store', None) is not None:
+                position = await self._state_store.get_position(
+                    context.symbol, local_symbol=context.local_symbol, contract_id=context.contract_id)
+                if self._is_futures_position(position):
+                    bound = self._bind_protective_order_position_context(context)
+                    if bound is None:
+                        return False
+                    try:
+                        existing = await self._adopt_native_future_stop(record, bound, datetime.now(timezone.utc))
+                    except (OrdersClientError, RuntimeError):
+                        LOGGER.warning('Native stop discovery unavailable before market exit', exc_info=True)
+                        return False
+                    if existing is not None:
+                        self._protective_stops[key] = existing
+            return await self._cancel_tracked_exit_order(
+                states=self._protective_stops, key=key, context=context, reason=reason,
+            )
 
     async def _cancel_tracked_take_profit_target(
         self, *, record: Any, context: PositionRiskContext, reason: str,
@@ -8367,10 +8368,12 @@ class RiskService:
                 decision=spec_decision,
                 decision_trace_id=spec_decision_trace_id or "",
             )
-            await self._sync_tracked_virtual_stop_from_ee_state(
-                record=spec_record,
-                context=context,
-            )
+            action = spec_decision.get("action")
+            if not isinstance(action, Mapping) or str(action.get("type")).upper() not in {"PLACE_STOP", "MOVE_STOP"}:
+                await self._recover_native_future_stop_from_ee_state(
+                    record=spec_record,
+                    context=context,
+                )
 
         return events
 
@@ -9095,6 +9098,7 @@ class RiskService:
         record: Any,
         context: PositionRiskContext,
         stop_price: float,
+        keep_tighter: bool = False,
     ) -> None:
         if self._spec_ee_state_store is None:
             return
@@ -9108,6 +9112,9 @@ class RiskService:
             local_symbol=context.local_symbol,
             position_lifecycle_id=context.position_lifecycle_id, position_opened_at=self._spec_position_opened_at(context), contract_id=context.contract_id,
         )
+        current = ee_context.risk.current_stop_price
+        if keep_tighter and current is not None:
+            stop_price = max(current, stop_price) if side == "long" else min(current, stop_price)
         ee_context.risk.current_stop_price = float(stop_price)
 
     def _sync_spec_ee_take_profit_state(

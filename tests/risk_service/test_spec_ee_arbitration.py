@@ -2244,7 +2244,7 @@ async def test_spec_time_stop_does_not_use_state_counter_without_opened_at(monke
 
 
 @pytest.mark.asyncio
-async def test_spec_move_stop_replaces_tracked_protective_stop(monkeypatch) -> None:
+async def test_spec_trailing_stop_reprices_same_broker_order(monkeypatch) -> None:
     orders = _OrdersClient(
         [
             {
@@ -2291,10 +2291,11 @@ async def test_spec_move_stop_replaces_tracked_protective_stop(monkeypatch) -> N
             atr_value=10.0,
         )
     )
-    assert orders.submissions == []
+    (stop_order,) = orders.submissions
+    assert stop_order.order_type == OrderType.STOP
     key = next(iter(service._protective_stops))
     assert service._protective_stops[key].stop_price == 85
-    assert service._protective_stops[key].order_id is None
+    assert service._protective_stops[key].order_id == 1
 
     await service.evaluate_position(
         PositionRiskContext(
@@ -2308,7 +2309,7 @@ async def test_spec_move_stop_replaces_tracked_protective_stop(monkeypatch) -> N
     )
 
     assert orders.modifications == []
-    assert orders.submissions == []
+    assert orders.submissions == [stop_order]
     assert service._take_profit_targets == {}
     assert service._protective_stops[key].stop_price == 85
     service._protective_stops[key].updated_at = datetime.now(timezone.utc) - timedelta(seconds=20)
@@ -2324,14 +2325,14 @@ async def test_spec_move_stop_replaces_tracked_protective_stop(monkeypatch) -> N
         )
     )
 
-    assert orders.submissions == []
-    assert orders.modifications == []
+    assert orders.submissions == [stop_order]
+    assert [(item["id"], item["stop_price"]) for item in orders.modifications] == [(1, 107.5)]
     assert service._protective_stops[key].stop_price == 107.5
     assert orders.cancellations == []
 
 
 @pytest.mark.asyncio
-async def test_spec_virtual_stop_throttle_keeps_tighter_ee_stop_for_exit(monkeypatch) -> None:
+async def test_spec_native_stop_throttle_keeps_tighter_ee_stop_for_exit(monkeypatch) -> None:
     orders = _OrdersClient(
         [
             {
@@ -2346,7 +2347,7 @@ async def test_spec_virtual_stop_throttle_keeps_tighter_ee_stop_for_exit(monkeyp
         ]
     )
     store = RiskStateStore(position_epsilon=1e-6)
-    await store.update_positions(
+    positions = await store.update_positions(
         {
             "positions": [
                 {
@@ -2368,6 +2369,11 @@ async def test_spec_virtual_stop_throttle_keeps_tighter_ee_stop_for_exit(monkeyp
         spec_ee_state_store=SpecEEStateStore(),
     )
     monkeypatch.setattr(service, "_is_submission_market_open", lambda _submission: (True, None))
+
+    async def refreshed_positions(**_):
+        return positions
+
+    monkeypatch.setattr(service, "refresh_positions_from_account", refreshed_positions)
 
     await service.evaluate_position(
         PositionRiskContext(
@@ -2406,7 +2412,8 @@ async def test_spec_virtual_stop_throttle_keeps_tighter_ee_stop_for_exit(monkeyp
     )
 
     assert events
-    assert orders.submissions
+    assert [item["id"] for item in orders.cancellations] == [1]
+    assert [item.order_type for item in orders.submissions] == [OrderType.STOP, OrderType.MARKET]
     assert orders.submissions[-1].position_effect == "CLOSE"
     assert "current_stop_crossed" in (orders.submissions[-1].notes or "")
     notes = orders.submissions[-1].notes or ""
@@ -2417,7 +2424,7 @@ async def test_spec_virtual_stop_throttle_keeps_tighter_ee_stop_for_exit(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_spec_virtual_stop_breach_exits_after_trailing_move(monkeypatch) -> None:
+async def test_spec_native_stop_breach_cancels_protection_before_exit(monkeypatch) -> None:
     orders = _OrdersClient(
         [
             {
@@ -2432,7 +2439,7 @@ async def test_spec_virtual_stop_breach_exits_after_trailing_move(monkeypatch) -
         ]
     )
     store = RiskStateStore(position_epsilon=1e-6)
-    await store.update_positions(
+    positions = await store.update_positions(
         {
             "positions": [
                 {
@@ -2454,6 +2461,11 @@ async def test_spec_virtual_stop_breach_exits_after_trailing_move(monkeypatch) -
         spec_ee_state_store=SpecEEStateStore(),
     )
     monkeypatch.setattr(service, "_is_submission_market_open", lambda _submission: (True, None))
+
+    async def refreshed_positions(**_):
+        return positions
+
+    monkeypatch.setattr(service, "refresh_positions_from_account", refreshed_positions)
 
     await service.evaluate_position(
         PositionRiskContext(
@@ -2480,7 +2492,8 @@ async def test_spec_virtual_stop_breach_exits_after_trailing_move(monkeypatch) -
     )
 
     assert events
-    assert orders.submissions
+    assert [item["id"] for item in orders.cancellations] == [1]
+    assert [item.order_type for item in orders.submissions] == [OrderType.STOP, OrderType.MARKET]
     assert orders.submissions[-1].side.value == "SELL"
     assert orders.submissions[-1].position_effect == "CLOSE"
     assert "stop_crossed" in (orders.submissions[-1].notes or "")
@@ -2505,7 +2518,7 @@ async def test_spec_virtual_futures_take_profit_breach_closes_full_position(monk
         ]
     )
     store = RiskStateStore(position_epsilon=1e-6)
-    await store.update_positions(
+    positions = await store.update_positions(
         {
             "positions": [
                 {
@@ -2528,6 +2541,11 @@ async def test_spec_virtual_futures_take_profit_breach_closes_full_position(monk
     )
     monkeypatch.setattr(service, "_is_submission_market_open", lambda _submission: (True, None))
 
+    async def refreshed_positions(**_):
+        return positions
+
+    monkeypatch.setattr(service, "refresh_positions_from_account", refreshed_positions)
+
     context = PositionRiskContext(
         symbol="MNQ",
         account="DU123",
@@ -2539,7 +2557,7 @@ async def test_spec_virtual_futures_take_profit_breach_closes_full_position(monk
     await service.evaluate_position(context)
     await service.evaluate_position(context)
     assert service._take_profit_targets
-    assert orders.submissions == []
+    assert [item.order_type for item in orders.submissions] == [OrderType.STOP]
 
     events = await service.evaluate_position(
         PositionRiskContext(
@@ -2553,7 +2571,8 @@ async def test_spec_virtual_futures_take_profit_breach_closes_full_position(monk
     )
 
     assert events
-    assert orders.submissions
+    assert [item["id"] for item in orders.cancellations] == [1]
+    assert [item.order_type for item in orders.submissions] == [OrderType.STOP, OrderType.MARKET]
     closing_order = orders.submissions[-1]
     assert closing_order.position_effect == "CLOSE"
     assert closing_order.quantity == 3

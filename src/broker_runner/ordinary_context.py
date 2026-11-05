@@ -92,10 +92,12 @@ class OrdinaryAccountAuthority:
                 'EXECUTION_TARGET_CHANGED', 'Selected native account changed during preparation.')
         return self.selection.active_adapter(), target.native_account
 
-    async def guarded_future_order(self, target, request, *, authorize):
-        return await self.guarded_stock_order(target, request, authorize=authorize)
+    async def guarded_future_order(self, target, request, *, authorize, before_native_send=None):
+        return await self.guarded_stock_order(
+            target, request, authorize=authorize, before_native_send=before_native_send,
+        )
 
-    async def guarded_stock_order(self, target, request, *, authorize):
+    async def guarded_stock_order(self, target, request, *, authorize, before_native_send=None):
         active, native = await self.guard(target)
         method = 'place_future_order_guarded' if type(request) is FutureOrderRequest else 'place_stock_order_guarded'
         require(getattr(active, 'submission_gate_version', None) == 1 and callable(getattr(active, method, None)),
@@ -134,7 +136,11 @@ class OrdinaryAccountAuthority:
             require(await authorize() is None, 'ORDINARY_RISK_CHECK_FAILED', 'Ordinary risk checks must finish explicitly.')
             await self.guard(target)
             current()
-        gate = SubmissionGate(validate, current)
+        def consume():
+            current()
+            if before_native_send is not None:
+                before_native_send()
+        gate = SubmissionGate(validate, consume)
         try:
             result = await getattr(active, method)(prepared, gate)
             require(gate.consumed, 'BROKER_SUBMISSION_GUARD_UNAVAILABLE', 'Adapter did not consume the native send guard.')

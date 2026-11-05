@@ -506,3 +506,63 @@ async def test_sim_closing_order_commission_event_includes_realized_pnl_only() -
     assert commission_updates[-1].message["commissionReport"]["realizedPNL"] == pytest.approx(
         commission_updates[-1].realized_pnl
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["expired", "writer_wait", "prepare", "acknowledge", "ack_timeout"])
+async def test_future_submission_deadline_only_stops_work_before_send(monkeypatch, phase):
+    import asyncio
+    from contextlib import asynccontextmanager
+    from time import time
+
+    from algo_trader_broker_sdk import OrderResult
+    from algo_trader_broker_sdk.submission_gate import FUTURE_SEND_DEADLINE_PARAM
+    from src.broker_runner import application, position_limits
+
+    calls = []
+    monkeypatch.setattr(application, "FUTURE_PRE_SEND_SECONDS", 0.1)
+
+    @asynccontextmanager
+    async def enter(*_args):
+        calls.append("admission")
+        if phase == "writer_wait":
+            await asyncio.Event().wait()
+        yield object()
+
+    async def place(_control, _adapter, request, _target, *, before_native_send):
+        calls.append("preparation")
+        assert FUTURE_SEND_DEADLINE_PARAM not in request.adapter_parameters
+        if phase == "prepare":
+            await asyncio.Event().wait()
+        before_native_send()
+        calls.append("send")
+        if phase == "ack_timeout":
+            raise TimeoutError("no acknowledgement")
+        await asyncio.sleep(0.12)
+        return OrderResult("sim", "1", "Submitted", 0, 1, None, {"symbol": "MNQ"})
+
+    monkeypatch.setattr(application, "ordinary_entry", enter)
+    monkeypatch.setattr(position_limits, "place_guarded", place)
+    app = create_app()
+    async with app.router.lifespan_context(app):
+        app.state.admission_control = object()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture") as client:
+            result = await client.post("/broker/orders/future", json={
+                "symbol": "MNQ", "side": "BUY", "quantity": 1, "order_type": "MKT",
+                "client_order_id": "deadline-fixture",
+                "adapter_parameters": {FUTURE_SEND_DEADLINE_PARAM: time() - 1} if phase == "expired" else {},
+            })
+    if phase == "acknowledge":
+        assert result.status_code == 200, result.text
+        assert calls == ["admission", "preparation", "send"]
+    elif phase == "ack_timeout":
+        assert result.status_code == 400, result.text
+        assert result.json()["code"] == "broker_order_outcome_unknown"
+        assert calls == ["admission", "preparation", "send"]
+    else:
+        assert result.status_code == 400, result.text
+        assert result.json()["code"] == "future_order_pre_send_timeout"
+        assert result.json()["details"]["stage"] == {
+            "expired": "runner_checks", "writer_wait": "writer_admission", "prepare": "native_preparation",
+        }[phase]
+        assert calls == {"expired": [], "writer_wait": ["admission"], "prepare": ["admission", "preparation"]}[phase]

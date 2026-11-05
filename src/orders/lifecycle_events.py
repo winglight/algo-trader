@@ -47,6 +47,10 @@ class OrderLifecycleEvents:
                 continue
             if order.id in self.service._inflight_submission_ids:
                 continue
+            # An unacknowledged future may still exist at the broker. Age
+            # alone cannot release its ledger reservation after a restart.
+            if str(order.sec_type or "").upper() == "FUT":
+                continue
             # Main's durable close admission retains unknown outcomes until
             # native reconciliation. The event-driven orphan monitor must
             # preserve the same protection without restoring its polling loop.

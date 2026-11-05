@@ -1,6 +1,6 @@
 """Independent same-contract strategies through native accounting, HTTP and EE."""
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -20,6 +20,7 @@ from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService
 from src.risk_service.spec_runtime import SpecEEStateStore, SpecRiskRuntimeRegistry
 from src.risk_service.state import RiskStateStore
+from src.risk_service.subscribers import RiskDataMonitor
 from src.risk_service.strategy_positions import contexts, invalidate, scope
 from tests.orders.performance_fixtures import FactsRepository, execution
 from tests.risk_service.test_multi_deployment_position_owner import runtime, OPENED
@@ -124,8 +125,7 @@ async def test_price_exit_closes_only_triggered_strategy_through_real_queue():
         # A's 180 TP is crossed; B's 280 TP and 160 SL are not.
         await service.evaluate_position(context)
         await service.evaluate_position(context)
-        assert len(client.submissions) == 1
-        submission = client.submissions[0]
+        (submission,) = [item for item in client.submissions if item.order_type == OrderType.MARKET]
         assert submission.deployment_id == 6
         assert submission.quantity == 1
         assert submission.side == OrderSide.SELL
@@ -133,6 +133,45 @@ async def test_price_exit_closes_only_triggered_strategy_through_real_queue():
         assert metadata["strategy_position_scope"]["ownerId"] == "spec-deployment:6"
         assert metadata["strategy_position_scope"]["entryLinks"] == [{"order_id": "1", "quantity": "1"}]
         assert metadata["expected_position_opened_at"] == OPENED.isoformat()
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_mnq_opening_fill_submits_one_scoped_broker_stop_even_on_replay():
+    service, context, repo, client, a, b = await setup()
+    try:
+        opening = repo.rows[0]
+        repo.rows = []
+        store = service._state_store
+        monitor = RiskDataMonitor(RiskServiceSettings(), service, None, store)
+        service.refresh_positions_from_account = AsyncMock(return_value=[])
+        await monitor._recover_positions_after_fill({"symbol": "MNQ", "position_effect": "OPEN", "fill_delta": 0})
+        assert not client.submissions
+
+        repo.rows.append(opening)
+        positions = await store.update_positions({"positions": [{
+            "symbol": "MNQ", "position": 1, "avg_cost": 100, "account": "DU1",
+            "local_symbol": "MNQZ6", "contract_id": 815824267, "sec_type": "FUT",
+        }]})
+        await store.update_price({
+            "symbol": "MNQ", "local_symbol": "MNQZ6", "contract_id": 815824267,
+            "last": 105, "timestamp": datetime.now(timezone.utc).isoformat(),
+        })
+        service.refresh_positions_from_account.return_value = positions
+
+        fill_payload = {"symbol": "MNQ", "position_effect": "OPEN", "fill_delta": 1}
+        await monitor._recover_positions_after_fill(fill_payload)
+        await monitor._recover_positions_after_fill(fill_payload)
+
+        (stop,) = client.submissions
+        assert (stop.order_type, stop.side, stop.quantity, stop.stop_price) == (
+            OrderType.STOP, OrderSide.SELL, 1, 60)
+        assert stop.position_effect == "CLOSE"
+        assert (stop.deployment_id, stop.local_symbol, stop.contract_fingerprint) == (6, "MNQZ6", "conid:815824267")
+        metadata = stop.raw_payload["metadata"]
+        assert metadata["reduce_only"] is True
+        assert metadata["strategy_position_scope"]["entryLinks"] == [{"order_id": "1", "quantity": "1"}]
     finally:
         await client.aclose()
 
@@ -230,7 +269,8 @@ async def test_short_strategies_reduce_only_their_own_lots():
     try:
         await service.evaluate_position(context)
         await service.evaluate_position(context)
-        assert [(order.deployment_id, order.side, order.quantity) for order in client.submissions] == [(6, OrderSide.BUY, 1)]
+        assert [(order.deployment_id, order.side, order.quantity) for order in client.submissions
+                if order.order_type == OrderType.MARKET] == [(6, OrderSide.BUY, 1)]
     finally:
         await client.aclose()
 
@@ -474,7 +514,8 @@ async def test_pending_native_close_freezes_only_verified_opening_lots():
     repo.create = AsyncMock(side_effect=lambda row: row)
     try:
         await service.evaluate_position(context)
-        submission = OrderSubmissionPayload.model_validate(client.submissions[0].as_payload()).to_submission()
+        (market_close,) = [item for item in client.submissions if item.order_type == OrderType.MARKET]
+        submission = OrderSubmissionPayload.model_validate(market_close.as_payload()).to_submission()
         pending = await orders._create_pending_record(submission, "fixture-native-close", "FUT", "CME", "DAY", OPENED, "ib")
         assert pending.account == "DU1"
         assert pending.metrics_owner_id == "spec-deployment:6"

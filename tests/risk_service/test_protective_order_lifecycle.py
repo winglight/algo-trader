@@ -117,7 +117,7 @@ def test_cached_episode_is_frozen_before_cancellation_await():
 
 
 @pytest.mark.asyncio
-async def test_future_stop_line_is_recovered_locally_without_submitting_orders():
+async def test_future_stop_price_already_in_evaluator_submits_once():
     from unittest.mock import AsyncMock, Mock
     from ati_shared_sdk.common.risk.engine import PositionRiskContext
     service,_=service_and_context()
@@ -130,13 +130,11 @@ async def test_future_stop_line_is_recovered_locally_without_submitting_orders()
     service._build_spec_stop_submission=Mock(return_value=submission)
     service._orders_client=SimpleNamespace(submit_order=AsyncMock(return_value={'id':55,'status':'Submitted','quantity':1}),modify_stop_order=AsyncMock())
     service._spec_ee_state_store=SimpleNamespace(get_or_create=lambda **kw:SimpleNamespace(risk=SimpleNamespace(current_stop_price=29425.25)))
-    await service._sync_tracked_virtual_stop_from_ee_state(record=record,context=context)
-    service._orders_client.submit_order.assert_not_awaited()
+    await service._recover_native_future_stop_from_ee_state(record=record,context=context)
     key=service._protective_stop_key(record=record,context=context)
-    assert service._protective_stops[key].order_id is None
-    await service._sync_tracked_virtual_stop_from_ee_state(record=record,context=context)
-    service._orders_client.submit_order.assert_not_awaited()
-    assert service._protective_stops[key].order_id is None
+    assert service._protective_stops[key].order_id == 55
+    await service._recover_native_future_stop_from_ee_state(record=record,context=context)
+    service._orders_client.submit_order.assert_awaited_once_with(submission)
 
 
 @pytest.mark.asyncio
@@ -168,6 +166,47 @@ async def test_attached_native_future_stop_is_adopted_without_sending_a_second_s
     service._orders_client.modify_stop_order.assert_not_awaited()
     parent['executed_at'] = (OPENED - timedelta(days=1)).isoformat()
     assert await service._adopt_native_future_stop(record, context, datetime.now(timezone.utc)) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broker_order_id", ["501", None])
+async def test_restart_recovers_scoped_post_fill_stop_without_second_submission(broker_order_id):
+    from unittest.mock import AsyncMock, Mock
+    from ati_shared_sdk.common.risk.engine import PositionRiskContext
+
+    service, _ = service_and_context()
+    service._append_exit_log = Mock()
+    service._exit_position_epsilon = 1e-9
+    service._protective_stops = {}
+    service._spec_ee_state_store = None
+    context = PositionRiskContext(symbol="MNQ", account="DU1", quantity=1, avg_cost=29465,
+        position_opened_at=OPENED, contract_id=123, local_symbol="MNQZ6",
+        position_owner_id="spec-deployment:44", position_lifecycle_id="mnq-44-current")
+    record = SimpleNamespace(metadata={"deploymentId": 44}, strategy_id="strategy44",
+                             workflow_id="wf", spec_hash="hash")
+    order = {
+        "id": 501, "sec_type": "FUT", "metrics_owner_id": "spec-deployment:44", "order_source": "risk",
+        "adapter_order_id": broker_order_id, "status": "Submitted" if broker_order_id else "Unknown",
+        "contract_fingerprint": "conid:123", "side": "SELL", "order_type": "STP", "reduce_only": 1,
+        "quantity": 1, "stop_price": 29425.25, "client_order_id": "risk-stop-original",
+        "scopeVerified": "spec-exit.v1", "raw_payload": {"metadata": {
+            "protective_stop": True, "expected_position_opened_at": OPENED.isoformat(),
+            "strategy_position_scope": {"positionId": "mnq-44-current"},
+        }},
+    }
+    service._orders_client = SimpleNamespace(
+        list_orders=AsyncMock(return_value={"items": [{"id": 501, "side": "SELL", "order_type": "STP"}]}),
+        get_order_for_spec_exit=AsyncMock(return_value=order),
+        submit_order=AsyncMock(), modify_stop_order=AsyncMock(),
+    )
+    service._state_store = SimpleNamespace(get_position=AsyncMock(return_value=SimpleNamespace(sec_type="FUT")))
+    await service._handle_spec_stop_decision(record=record, context=context,
+        decision={"action": {"type": "PLACE_STOP", "targetPrice": 29425.25}}, decision_trace_id="restart")
+    state = service._protective_stops[service._protective_stop_key(record=record, context=context)]
+    assert (state.order_id, state.client_order_id) == (501, "risk-stop-original")
+    assert "Unknown" in service._orders_client.list_orders.call_args.args[0]["status"]
+    service._orders_client.submit_order.assert_not_awaited()
+    service._orders_client.modify_stop_order.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -231,5 +270,5 @@ async def test_post_fill_quotes_do_not_recreate_protection_from_stale_position(c
     service._orders_client.submit_order.return_value = {'id':902, 'status':'Submitted', 'quantity':1}
     await service._handle_spec_stop_decision(record=record, context=context,
         decision={'action':{'type':'PLACE_STOP','targetPrice':29425.25}}, decision_trace_id='new-opening')
-    service._orders_client.submit_order.assert_not_awaited()
-    assert next(iter(service._protective_stops.values())).order_id is None
+    service._orders_client.submit_order.assert_awaited_once()
+    assert next(iter(service._protective_stops.values())).order_id == 902

@@ -2457,6 +2457,7 @@ class OrderExecutionService:
                         "orders.adapter_id": active_adapter_id,
                         "orders.order_id": pending_record.id,
                         "orders.client_order_id": pending_record.client_order_id,
+                        "orders.transport_error": type(exc.__cause__).__name__ if exc.__cause__ else None,
                     },
                 )
                 return pending_record
@@ -2875,6 +2876,9 @@ class OrderExecutionService:
         purpose = ((submission.raw_payload or {}).get('metadata') or {}).get('executionPurpose', 'LEDGER_TRADING')
         adapter_parameters = {'executionPurpose': purpose} if purpose is not None else {}
         if sec_type == "FUT":
+            from algo_trader_broker_sdk.submission_gate import FUTURE_PRE_SEND_SECONDS, FUTURE_SEND_DEADLINE_PARAM
+
+            adapter_parameters[FUTURE_SEND_DEADLINE_PARAM] = time.time() + FUTURE_PRE_SEND_SECONDS
             contract_id = self._contract_id_from_submission(submission)
             request = FutureOrderRequest(
                 symbol=submission.symbol,
@@ -2891,7 +2895,7 @@ class OrderExecutionService:
                 trading_class=submission.trading_class,
                 contract_id=contract_id,
                 tif=tif,
-                account=None,
+                account=submission.account if submission.reduce_only else None,
                 client_order_id=submission.client_order_id,
                 position_effect=(submission.position_effect.value if isinstance(submission.position_effect, PositionEffect) else submission.position_effect),
                 adapter_order_id=adapter_order_id,
@@ -10682,6 +10686,8 @@ class OrderExecutionService:
                 return order
 
         if identifier is None:
+            if str(order.sec_type or "").upper() == "FUT":
+                raise OrderExecutionError("future_order_outcome_unconfirmed_without_broker_identifier")
             LOGGER.warning(
                 "Unable to cancel order %s without external identifier; marking as API cancelled",
                 order.id,
