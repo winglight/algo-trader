@@ -41,6 +41,8 @@ FROM nginx:1.25-alpine AS runtime
 # Provide a basic health check endpoint and SPA fallback configuration
 COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/frontend/dist /usr/share/nginx/html
+# Static assets may retain checkout modes from a restrictive umask.
+RUN chmod -R a+rX /usr/share/nginx/html
 
 EXPOSE 80
 CMD ["nginx", "-g", "daemon off;"]
