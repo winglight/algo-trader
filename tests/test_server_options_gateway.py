@@ -108,6 +108,31 @@ def test_options_namespace_preserves_commands_events_and_entitlement(monkeypatch
     assert pooled.is_closed and app.state.options_proxy_client is None
 
 
+def test_chain_strategy_advice_has_time_for_market_data_and_ai():
+    app, seen = FastAPI(lifespan=options_proxy_lifespan), []
+    app.state.options_service_resolver = SimpleNamespace(
+        resolve=AsyncMock(return_value=SimpleNamespace(base_url='http://options')),
+    )
+
+    def upstream(request):
+        seen.append(request)
+        return httpx.Response(200, json={'execution_authority': False})
+
+    app.state.options_service_transport = httpx.MockTransport(upstream)
+    now = datetime.now(timezone.utc)
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+        'member', (), now, now + timedelta(hours=1),
+    )
+    app.include_router(router)
+    with TestClient(app) as client:
+        headers = {'Authorization': 'Bearer original-local-user'}
+        response = client.post('/options-api/v1/research/advice', headers=headers, json={'provider': 'AI'})
+        assert response.status_code == 200 and response.json()['execution_authority'] is False
+        assert seen[-1].extensions['timeout']['read'] == 150
+        assert client.get('/options-api/v1/baskets', headers=headers).status_code == 200
+        assert seen[-1].extensions['timeout']['read'] == 30
+
+
 def test_local_mcp_read_and_write_use_independent_license_admission(monkeypatch):
     monkeypatch.setattr('src.server.routes.options.cloud_context_headers_from_request', lambda request: {
         'x-ati-cloud-session-token':'verified-bound-session'})
