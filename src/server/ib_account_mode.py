@@ -152,12 +152,15 @@ class IBAccountModeCoordinator:
                 or not observed.get("account_id") or observed.get("account_id") != group.get("execution_account_id")):
             raise RuntimeError("Native connected account and retained execution ledger did not verify")
 
-    async def _save(self, operation, status, **kwargs):
-        operation.transition(status, **kwargs)
-        await self.store.save_operation(operation)
+    async def _publish(self, operation):
         if self.owner.publish:
             await self.owner.publish("broker.profile.operation", {**operation.to_dict(),
                 "profile_id": "ibkr_paper", "operation_type": "ib_account_mode"})
+
+    async def _save(self, operation, status, **kwargs):
+        operation.transition(status, **kwargs)
+        await self.store.save_operation(operation)
+        await self._publish(operation)
 
     async def _run(self, operation, token):
         lease_lost = asyncio.Event()
@@ -220,6 +223,7 @@ class IBAccountModeCoordinator:
                 await self.gates.clear_gate(operation.operation_id)
             await self.gates.release_lock(token)
             self.tasks.pop(operation.operation_id, None)
+            await self._publish(operation)
 
     async def recover(self):
         gate = await self.gates.read_gate()
@@ -251,5 +255,6 @@ class IBAccountModeCoordinator:
                     await renewal
                 await self.gates.release_lock(token)
                 self.tasks.pop(operation.operation_id, None)
+                await self._publish(operation)
         self.tasks[operation.operation_id] = asyncio.create_task(run())
         return operation.to_dict()

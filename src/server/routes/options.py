@@ -86,7 +86,11 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
     if browser_claims:
         # Match the Strategy Spec proxy: the gateway validates the browser
         # session family before exchanging to the trusted service credential.
-        remaining = min(60, int(browser_claims["exp"]) - int(time.time()))
+        # Whole-chain advice and the bounded AI call share one response stream.
+        streaming_advice = request.method == "POST" and path == "research/advice" and (
+            "text/event-stream" in headers.get("accept", "").lower()
+        )
+        remaining = min(300 if streaming_advice else 60, int(browser_claims["exp"]) - int(time.time()))
         if remaining <= 0:
             raise HTTPException(401, "Token expired")
         headers["authorization"] = "Bearer " + create_access_token(

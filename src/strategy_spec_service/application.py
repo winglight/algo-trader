@@ -630,7 +630,8 @@ def create_app(
             from .report_optimization import ReportOptimizationService
             optimization_repository = OptimizationRepository(repository.session_factory,
                 storage_codec=repository._bundle_storage_codec,
-                encryption_settings_provider=repository._bundle_encryption_settings_provider)
+                encryption_settings_provider=repository._bundle_encryption_settings_provider,
+                publish_update=app.state.strategy_spec_service.publish_report_update)
             await optimization_repository.ensure_schema()
             app.state.report_optimization_service = ReportOptimizationService(
                 optimization_repository, repository, app.state.strategy_spec_service,

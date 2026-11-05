@@ -8,10 +8,11 @@ from .combination_jobs import canonical, input_digest
 
 
 class OptimizationRepository(BaseRepository):
-    def __init__(self,*args,storage_codec=None,encryption_settings_provider=None,**kwargs):
+    def __init__(self,*args,storage_codec=None,encryption_settings_provider=None,publish_update=None,**kwargs):
         super().__init__(*args,**kwargs)
         self.storage_codec=storage_codec
         self.encryption_settings_provider=encryption_settings_provider
+        self.publish_update=publish_update
 
     async def dump(self,document,context):
         if self.storage_codec is None: return canonical(document)
@@ -72,9 +73,12 @@ class OptimizationRepository(BaseRepository):
 
     async def create_review_task(self, identity, document):
         value={**document,'id':identity,'kind':'TASK','revision':1}
-        await self.execute("""INSERT IGNORE INTO report_optimization_entities
-            (entity_id,kind,revision,state,document_json) VALUES (?,'TASK',1,?,?)""",
-            (identity,value['state'],await self.dump(value,identity)))
+        async with self.session_factory() as session:
+            inserted = await session.execute("""INSERT IGNORE INTO report_optimization_entities
+                (entity_id,kind,revision,state,document_json) VALUES (?,'TASK',1,?,?)""",
+                (identity,value['state'],await self.dump(value,identity)))
+            if inserted.rowcount and self.publish_update:
+                session.after_commit(lambda: self.publish_update(identity, 'optimization'))
         saved=await self.get(identity)
         # A following Agent may already have advanced the immutable review task.
         if saved.get('sourceReviewId')!=value['sourceReviewId'] or saved.get('parentTaskId')!=value.get('parentTaskId'):
@@ -159,4 +163,6 @@ class OptimizationRepository(BaseRepository):
                 """INSERT INTO report_optimization_commands(entity_id,request_id,command_hash,result_json) VALUES (?,?,?,?)""",
                 (entity_id, request_id, digest, await self.dump(updated,entity_id+":"+request_id)),
             )
+            if updated.get('kind', row['kind']) == 'TASK' and self.publish_update:
+                session.after_commit(lambda: self.publish_update(entity_id, 'optimization'))
         return updated
