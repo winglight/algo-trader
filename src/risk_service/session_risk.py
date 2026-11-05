@@ -429,6 +429,12 @@ class NoOvernightPositionSupervisor:
                     continue
                 if (*record.deployment_key, position.symbol.upper()) in blocked:
                     continue
+                # Ownership resolution reads the current registry after awaited
+                # Account/Orders calls. A concurrent SPEC reload may have replaced
+                # the record refreshed above with one without local calendar rows.
+                # Refresh this exact owner before interpreting missing rows as a
+                # reason to liquidate; never copy evidence across registrations.
+                await service.refresh_session_calendar(record, position.symbol, now)
                 decision = no_overnight_exit_decision(record, symbol=position.symbol,
                     quantity=context.quantity, timestamp=now,
                     position_entry=service._spec_position_opened_at(context))

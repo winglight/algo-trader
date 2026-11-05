@@ -71,6 +71,22 @@ def test_original_entry_session_preserved_into_next_session():
     assert result["metrics"]["sessionClose"] == "2026-11-27T18:00:00+00:00"
 
 
+def test_mnq_night_entry_belongs_to_new_eth_session_not_previous_close():
+    from src.risk_service.spec_runtime import no_overnight_state
+    rec = record(windows=[
+        {"symbol": "MNQ", "sessionOpen": "2026-11-03T23:00:00Z", "sessionClose": "2026-11-04T22:00:00Z"},
+        {"symbol": "MNQ", "sessionOpen": "2026-11-04T23:00:00Z", "sessionClose": "2026-11-05T22:00:00Z"},
+    ])
+    rec.risk_management_spec.rules['position'][0]['params'] = {
+        'noEntryBeforeCloseMinutes': 30, 'forceCloseBeforeCloseMinutes': 15}
+    assert entry(rec, '2026-11-05T01:05:06Z').permitted
+    _, state = no_overnight_state(rec, symbol='MNQ', timestamp='2026-11-05T01:05:13Z',
+                                  position_entry='2026-11-05T01:05:07Z')
+    assert state['forceCloseDue'] is False
+    assert state['metrics']['sessionOpen'] == '2026-11-04T23:00:00+00:00'
+    assert state['metrics']['forceCloseCutoff'] == '2026-11-05T21:45:00+00:00'
+
+
 class Account:
     def __init__(self, quantity=1):
         self.quantity = quantity
@@ -263,6 +279,47 @@ async def test_selected_broker_calendar_drives_actual_supervisor(session, expect
     await risk.enforce_no_overnight_positions(NOW)
     assert len(orders.submissions) == expected_orders
     assert rec.metadata["sessionCalendarStatus"] == "broker_confirmed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at_cutoff", [False, True])
+@pytest.mark.parametrize("native_projection", [False, True])
+async def test_registration_reload_between_calendar_and_owner_resolution(at_cutoff, native_projection):
+    """The MNQ incident: a fresh SPEC object has no process-local calendar."""
+    from copy import deepcopy
+    risk, account, orders = await service()
+    original = risk._spec_runtime_registry.records()[0]
+    fresh = deepcopy(original)
+    fresh.metadata.pop("sessionWindows")
+    fetch = account.fetch_positions
+
+    async def reload_after_calendar(**kwargs):
+        payload = await fetch(**kwargs)
+        if account.calls == 2:
+            # Another position/entry worker reloads the authoritative SPEC
+            # after this sweep's calendar refresh, before it resolves ownership.
+            assert original.metadata["sessionCalendarStatus"] == "broker_confirmed"
+            risk._spec_runtime_registry.register(fresh)
+        return payload
+
+    account.fetch_positions = reload_after_calendar
+    if native_projection:
+        async def strategy_positions(symbol):
+            return {"schemaVersion": "strategy-positions.v1", "positions": [{
+                "account": "DU1", "symbol": "MNQ", "contractId": 123,
+                "ownerId": "spec-deployment:10", "workflowId": fresh.workflow_id,
+                "specHash": fresh.spec_hash, "side": "LONG", "quantity": 1,
+                "avgCost": 20000, "strategyName": "Synthetic session strategy",
+                "positionId": "synthetic-lifecycle", "openedAt": "2026-11-27T15:00:00Z",
+                "entryLinks": [{"order_id": "1", "quantity": "1"}]}]}
+        orders.strategy_positions = strategy_positions
+    observed_at = NOW if at_cutoff else datetime(2026, 11, 27, 16, tzinfo=timezone.utc)
+    assert entry(original, observed_at).permitted is (not at_cutoff)
+    await risk.enforce_no_overnight_positions(observed_at)
+    assert len(orders.submissions) == (1 if at_cutoff else 0)
+    assert fresh.metadata["sessionCalendarStatus"] == "broker_confirmed"
+    if at_cutoff:
+        assert "calendar is missing" not in orders.submissions[0].notes
 
 
 @pytest.mark.asyncio

@@ -175,11 +175,15 @@ def _position_direction(record: OrderRecord, metadata: Mapping[str, Any]) -> int
 
 
 def resolve_exit_reason_semantic(record: OrderRecord) -> str | None:
-    """Return take_profit/stop_loss when exit price proves outcome direction."""
+    """Preserve session exits before classifying price-based exit outcomes."""
 
     metadata = _metadata(record)
     if not _is_exit_order(record, metadata):
         return None
+
+    if (str(record.ee_rule_id or metadata.get("runtime_exit_trigger_id") or "") == "no_overnight_positions"
+            or str(record.rule_id or "").split(":")[-1] == "no_overnight_positions"):
+        return "session_close"
 
     entry = _entry_price(record, metadata)
     exit_price = _exit_price(record, metadata)

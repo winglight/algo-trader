@@ -8,6 +8,13 @@ def _build_service() -> OrderExecutionService:
     return OrderExecutionService.__new__(OrderExecutionService)
 
 
+def test_profitable_no_overnight_exit_preserves_actual_session_reason():
+    order = OrderRecord(symbol="MNQ", side=OrderSide.BUY, position_effect=PositionEffect.CLOSE,
+        rule_id="spec-ee:strategy:no_overnight_positions", fill_price=28417.5,
+        raw_payload={"metadata": {"position": -1, "avg_cost": 28428.25}})
+    assert resolve_exit_reason_semantic(order) == "session_close"
+
+
 def test_metadata_exit_is_treated_as_exit_order() -> None:
     service = _build_service()
     order = OrderRecord(
