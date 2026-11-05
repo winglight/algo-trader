@@ -286,7 +286,7 @@ async def call_tool(name, args, request):
             "nativeStudioContextTool": "reports_get_studio_context",
             "nativeResearchTransport":"CONNECTED_STUDIO_MCP_OR_OPTIONAL_RESOURCE_DELEGATION",
             "candidateHandoffAuthorization":"CURRENT_USER_GATEWAY_LOGIN",
-            "nativeResearchInstructions":"Use the connected ATI Algotrading System Strategy Studio MCP for native research, then bind its Study ID here. The Report studio proxy is optional and requires its own delegated resource credential; it is not needed for candidate handoff or the local lifecycle.",
+            "nativeResearchInstructions":"Use the connected ATI Trading System Strategy Studio MCP for native research, then bind its Study ID here. The Report studio proxy is optional and requires its own delegated resource credential; it is not needed for candidate handoff or the local lifecycle.",
             "instructions": "Freeze report evidence and a plan before native research. Use current Studio schemas and server-owned gates. New research and deployment require user authorization. A bound Study is a reference, not proof of matching A/B/C contracts. No client-supplied performance grants qualification. Never treat native historical simulation as forward evidence.",
             "tools": tool_catalog(),
         }

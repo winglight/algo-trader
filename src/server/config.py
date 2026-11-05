@@ -81,7 +81,7 @@ class WebSocketChannelMapping:
 class AppSettings:
     """Runtime configuration for the FastAPI application."""
 
-    app_name: str = "ATI Algotrading System · Local API"
+    app_name: str = "ATI Trading System · Local API"
     version: str = "0.1.0"
     debug: bool = False
     docs_url: str | None = "/docs"

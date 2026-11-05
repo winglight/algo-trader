@@ -100,5 +100,5 @@ def test_parse_docker_managed_service_metadata_requires_empty_log_field() -> Non
 
 def test_legacy_installed_product_name_uses_current_brand() -> None:
     settings = load_app_settings(env={"APP_NAME": "Algo Trader Backend"})
-    assert settings.app_name == "ATI Algotrading System · Local API"
+    assert settings.app_name == "ATI Trading System · Local API"
     assert load_app_settings(env={"APP_NAME": "Custom runtime"}).app_name == "Custom runtime"

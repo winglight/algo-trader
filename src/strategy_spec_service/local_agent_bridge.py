@@ -137,7 +137,7 @@ def create_app(*, secret: str | None = None, runner=run_agent) -> FastAPI:
     token = secret if secret is not None else os.environ.get('ATI_LOCAL_AGENT_BRIDGE_TOKEN', '')
     if len(token) < 24:
         raise RuntimeError('Set ATI_LOCAL_AGENT_BRIDGE_TOKEN to a secret of at least 24 characters')
-    app = FastAPI(title='ATI Algotrading System · Local Agent bridge')
+    app = FastAPI(title='ATI Trading System · Local Agent bridge')
     slot = asyncio.Semaphore(1)
 
     @app.get('/healthz')

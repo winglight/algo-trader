@@ -46,7 +46,7 @@ async def track_server_start():
         "events": [{
             "name": "server_start",
             "params": {
-                "app_name": "ATI Algotrading System",
+                "app_name": "ATI Trading System",
                 "version": os.environ.get("APP_VERSION", "unknown"),
                 "env": os.environ.get("APP_ENV", "unknown")
             }

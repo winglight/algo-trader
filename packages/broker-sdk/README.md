@@ -1,4 +1,4 @@
-# ATI Algotrading System · Broker SDK
+# ATI Trading System · Broker SDK
 
 Vendor-neutral protocol, DTOs, validation helpers and contract assertions used by
 algo-trader broker adapters. The package deliberately has no dependency on the
