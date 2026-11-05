@@ -139,3 +139,10 @@ async def model_inputs(request: Request):
     from ati_shared_sdk.common.options.model_market import OptionModelInputQuery
     service, query = await _query(request, OptionModelInputQuery, allowed=frozenset({"options", "risk"}))
     return await service.model_inputs(query)
+
+
+@router.post('/chain-model-inputs')
+async def chain_model_inputs(request: Request):
+    from ati_shared_sdk.common.options.model_market import OptionModelInputQuery
+    service, query = await _query(request,OptionModelInputQuery,allowed=frozenset({'options'}))
+    return await service.chain_model_inputs(query)

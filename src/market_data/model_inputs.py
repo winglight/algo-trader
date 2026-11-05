@@ -90,7 +90,7 @@ class ModelReferenceSource:
             pins[item.dataset_kind] = dict(input_id=input_id, content_hash=content_hash)
         return records, pins
 
-    async def read(self, service, query: OptionModelInputQuery):
+    async def read(self, service, query: OptionModelInputQuery, *, chain_display=False):
         # Low frequency source acquisition must finish before collecting fresh
         # option/underlying quotes; a cold cache must not age those quotes.
         records, pins, provenance = await self.acquire(service, query)
@@ -115,7 +115,7 @@ class ModelReferenceSource:
         # Keep pins/JSON evidence canonical rather than Decimal objects.
         context['spot'] = spot
         policy = dict(max_age_ms=query.max_age_ms,max_cross_leg_skew_ms=query.max_leg_skew_ms)
-        valuations = []
+        valuations, chain_calibrations = [], {}
         for leg in query.legs:
             quote = quotes.get(leg.contract.contract_id)
             request = request_for(context,leg.contract,now,policy,query.risk_budget_cash,abs(leg.ratio)*query.groups,
@@ -126,9 +126,16 @@ class ModelReferenceSource:
             else:
                 # Never invert yesterday's option premium against today's ETH
                 # stock price. Inversion still needs coherent, current inputs.
-                require(not research or abs((utc_datetime(quote.as_of)-utc_datetime(native.as_of)).total_seconds())*1000<=query.max_leg_skew_ms,
-                    'MODEL_IV_MISSING','Premarket estimation requires the native option IV; stale option and current stock prices cannot be inverted together.')
-                iv = await asyncio.to_thread(implied_volatility,request,
+                calibration = request
+                skew = abs((utc_datetime(quote.as_of)-utc_datetime(native.as_of)).total_seconds())*1000
+                quote_age = (utc_datetime(now)-utc_datetime(quote.as_of)).total_seconds()*1000
+                if chain_display and research and (skew>query.max_leg_skew_ms or quote_age>query.max_age_ms):
+                    from .chain_iv import historical_calibration
+                    calibration, chain_calibrations[leg.contract.contract_id] = await historical_calibration(service,target,request,quote)
+                else:
+                    require(not research or skew<=query.max_leg_skew_ms,
+                        'MODEL_IV_MISSING','Premarket estimation requires the native option IV; stale option and current stock prices cannot be inverted together.')
+                iv = await asyncio.to_thread(implied_volatility,calibration,
                     decimal_string((Decimal(quote.bid)+Decimal(quote.ask))/2),quote_at=quote.as_of,
                     quote_source=quote.provider+':'+quote.feed,max_age_ms=min(30000,policy['max_age_ms']))
                 require(iv.sigma is not None,iv.reason_codes[0] if iv.reason_codes else 'IV_MODEL_UNAVAILABLE',
@@ -144,6 +151,8 @@ class ModelReferenceSource:
             research_only=True,execution_authority=False,
             reason_codes=['LAST_KNOWN_OPTION_IV','RESEARCH_ONLY'] if research else [])
         source_evidence['reference_provenance'] = provenance
+        if chain_calibrations:
+            source_evidence['chain_display_calibrations'] = chain_calibrations
 
         await service.runner.guard_option_context(market_scope(target))
         observed = datetime.now(timezone.utc)

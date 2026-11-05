@@ -63,6 +63,11 @@ class OptionMarketService:
         require(self.model_source is not None, "MODEL_SOURCE_UNCONFIGURED", "Market model references are not configured.")
         return await self.model_source.read(self, query)
 
+    async def chain_model_inputs(self, query):
+        require(query.purpose=='RESEARCH','MARKET_REQUEST_INVALID','Chain model estimates are for research display only.')
+        require(self.model_source is not None,'MODEL_SOURCE_UNCONFIGURED','Market model references are not configured.')
+        return await self.model_source.read(self,query,chain_display=True)
+
     async def underlying_snapshot(self, query):
         from ati_shared_sdk.common.options.market_reads import market_scope
         await self.runner.guard_option_context(market_scope(query.context))
