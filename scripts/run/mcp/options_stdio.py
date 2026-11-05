@@ -9,6 +9,7 @@ import argparse
 import asyncio
 import base64
 import hashlib
+from html import escape
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
@@ -24,6 +25,11 @@ import fcntl
 import httpx
 
 DEFAULT_SCOPES = ("local-runtime:connect", "local-runtime:read", "local-runtime:research")
+OPTIONS_DEFAULT_SCOPES = ("local-options:connect", "local-options:read", "local-options:prepare")
+RESOURCES = {
+    "automation": ("/automation/mcp", DEFAULT_SCOPES),
+    "options": ("/options-api/v1/mcp", OPTIONS_DEFAULT_SCOPES),
+}
 
 
 def checked_origin(value):
@@ -111,25 +117,59 @@ def refresh(path, observed):
         return value
 
 
-def authorize(path, issuer, scopes):
+def authorize(path, issuer, scopes, *, resource_name="automation", manual=False):
     if path.exists():
         raise ValueError("Credential file already exists; use a new path for a new grant")
     issuer = checked_origin(issuer)
-    resource = issuer + "/automation/mcp"
-    if len(scopes) != len(set(scopes)) or "local-runtime:connect" not in scopes:
-        raise ValueError("Explicit connect scope required")
+    resource_path, default_scopes = RESOURCES[resource_name]
+    resource = issuer + resource_path
+    connect_scope = default_scopes[0]
+    scope_prefix = connect_scope.split(":")[0] + ":"
+    if len(scopes) != len(set(scopes)) or connect_scope not in scopes or not all(
+        scope.startswith(scope_prefix) for scope in scopes
+    ):
+        raise ValueError("Explicit, resource-specific connect scope required")
     state = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(48)
     challenge = (
         base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
     )
-    returned = {}
+    completed = None
+
+    def exchange_code(code):
+        response = client.post(
+            issuer + "/api/auth/mcp/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "client_id": cid,
+                "redirect_uri": redirect,
+                "resource": resource,
+                "code": code,
+                "code_verifier": verifier,
+            },
+        )
+        response.raise_for_status()
+        tokens = response.json()
+        if not set(tokens["scope"].split()) <= set(scopes):
+            raise ValueError("Unexpected scope")
+        write_credentials(
+            path,
+            {
+                **tokens,
+                "client_id": cid,
+                "issuer": issuer,
+                "resource": resource,
+                "expires_at": time.time() + tokens["expires_in"],
+            },
+            exclusive=True,
+        )
 
     class Callback(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
         def do_GET(self):
+            nonlocal completed
             parsed = urlsplit(self.path)
             query = parse_qs(parsed.query)
             valid = (
@@ -138,17 +178,35 @@ def authorize(path, issuer, scopes):
                 and query.get("iss") == [issuer]
                 and all(len(v) == 1 for v in query.values())
             )
+            status, body = 400, "<p>Invalid authorization callback.</p>"
+            nonce = secrets.token_urlsafe(18)
             if valid:
-                returned.update({key: value[0] for key, value in query.items()})
-            self.send_response(200 if valid else 400)
-            self.send_header("Content-Type", "text/plain")
+                completed = False
+                status, body = 200, "<p>Authorization canceled.</p>"
+                if query.get("code") and "error" not in query:
+                    try:
+                        exchange_code(query["code"][0])
+                    except (ValueError, KeyError, TypeError, OSError, httpx.HTTPError):
+                        status, body = 502, "<p>Authorization could not be completed.</p>"
+                    else:
+                        completed = True
+                        body = (
+                            '<p>Authorization complete.</p><a id="trading" href="'
+                            + escape(issuer + "/", quote=True)
+                            + f'">Return to ATI Trading System</a><script nonce="{nonce}">'
+                            "history.replaceState(null, '', '/callback'); window.close();"
+                            "requestAnimationFrame(() => { if (!window.closed) "
+                            "location.replace(document.getElementById('trading').href); });"
+                            "</script>"
+                        )
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Security-Policy", f"default-src 'none'; script-src 'nonce-{nonce}'; frame-ancestors 'none'; base-uri 'none'")
             self.end_headers()
-            self.wfile.write(
-                b"Authorization received. Return to the terminal."
-                if valid
-                else b"Invalid authorization callback."
-            )
+            self.wfile.write(('<!doctype html><html lang="en"><meta charset="utf-8">'
+                              '<title>ATI Trading System</title>' + body + '</html>').encode("utf-8"))
 
     server = HTTPServer(("127.0.0.1", 0), Callback)
     server.timeout = 1
@@ -157,7 +215,7 @@ def authorize(path, issuer, scopes):
         response = client.post(
             issuer + "/api/auth/mcp/oauth/register",
             json={
-                "client_name": "ATI local stdio",
+                "client_name": "ATI local options stdio" if resource_name == "options" else "ATI local stdio",
                 "redirect_uris": [redirect],
                 "scope": " ".join(scopes),
             },
@@ -181,41 +239,16 @@ def authorize(path, issuer, scopes):
             )
         )
         print("Open this URL to select permissions:\n" + url, file=sys.stderr)
-        webbrowser.open(url)
+        if not manual:
+            webbrowser.open(url)
         try:
-            deadline = time.monotonic() + 180
-            while not returned and time.monotonic() < deadline:
+            deadline = time.monotonic() + (600 if manual else 180)
+            while completed is None and time.monotonic() < deadline:
                 server.handle_request()
         finally:
             server.server_close()
-        if not returned.get("code"):
+        if not completed:
             raise ValueError("Authorization denied or timed out")
-        response = client.post(
-            issuer + "/api/auth/mcp/oauth/token",
-            data={
-                "grant_type": "authorization_code",
-                "client_id": cid,
-                "redirect_uri": redirect,
-                "resource": resource,
-                "code": returned["code"],
-                "code_verifier": verifier,
-            },
-        )
-        response.raise_for_status()
-        tokens = response.json()
-    if not set(tokens["scope"].split()) <= set(scopes):
-        raise ValueError("Unexpected scope")
-    write_credentials(
-        path,
-        {
-            **tokens,
-            "client_id": cid,
-            "issuer": issuer,
-            "resource": resource,
-            "expires_at": time.time() + tokens["expires_in"],
-        },
-        exclusive=True,
-    )
     print(
         "Scoped credentials saved. Revoke this client from AI / MCP when no longer needed.",
         file=sys.stderr,
@@ -272,20 +305,25 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--credentials", type=Path, required=True)
     parser.add_argument("--authorize", action="store_true")
+    parser.add_argument("--resource", choices=RESOURCES, default="automation",
+        help="MCP resource for a new authorization")
+    parser.add_argument("--manual", action="store_true",
+        help="Print the authorization URL for an existing browser tab and wait up to ten minutes")
     parser.add_argument(
         "--origin", help="Canonical configured Trading origin; required for --authorize"
     )
     parser.add_argument(
         "--scope",
         action="append",
-        help="Explicit client scope ceiling; defaults to connect/read/research",
+        help="Explicit client scope ceiling; defaults to connect/read and the resource's preparation scope",
     )
     args = parser.parse_args()
     try:
         if args.authorize:
             if not args.origin:
                 parser.error("--origin required")
-            authorize(args.credentials, args.origin, args.scope or list(DEFAULT_SCOPES))
+            authorize(args.credentials, args.origin, args.scope or list(RESOURCES[args.resource][1]),
+                resource_name=args.resource, manual=args.manual)
         else:
             asyncio.run(serve(args.credentials))
     except Exception:

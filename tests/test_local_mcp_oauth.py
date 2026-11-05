@@ -163,13 +163,16 @@ def selection(scopes):
     return {"scope_" + scope: "1" for scope in scopes}
 
 
-def grant(client, scopes=DEFAULT_SCOPES):
+def grant(client, scopes=DEFAULT_SCOPES, *, duration=None):
     cid = registered(client)
     login(client)
     nonce = consent(client, cid, scopes)
+    decision = {"csrf": nonce, "decision": "approve", **selection(scopes)}
+    if duration is not None:
+        decision["grant_duration"] = duration
     r = client.post(
         OAUTH_PATH + "/authorize",
-        data={"csrf": nonce, "decision": "approve", **selection(scopes)},
+        data=decision,
         headers={"Origin": ORIGIN},
         follow_redirects=False,
     )
@@ -691,6 +694,30 @@ def test_access_expiry_does_not_destroy_refresh_and_absolute_deadline(client, ap
     assert rpc(client, r.json()["access_token"]).status_code == 401
 
 
+def test_selected_grant_duration_caps_refresh_and_is_unchanged_on_rotation(client, app):
+    cid, values = grant(client, duration="3600")
+    issued = client.post(OAUTH_PATH + "/token", data=values)
+    assert issued.status_code == 200
+    rotated = client.post(OAUTH_PATH + "/token", data=dict(
+        grant_type="refresh_token", client_id=cid, resource=ORIGIN + MCP_PATH,
+        refresh_token=issued.json()["refresh_token"],
+    ))
+    assert rotated.status_code == 200
+    first, second = app.state.local_mcp_store.transaction(lambda state, db: state["tokens"], write=False)
+    assert 3590 < first["familyExpires"] - first["issued"] <= 3600
+    assert first["refreshExpires"] == second["refreshExpires"] == second["familyExpires"] == first["familyExpires"]
+
+
+def test_unsupported_grant_duration_cannot_issue_a_code(client, app):
+    cid = registered(client)
+    login(client)
+    nonce = consent(client, cid, DEFAULT_SCOPES)
+    response = client.post(OAUTH_PATH + "/authorize", headers={"Origin": ORIGIN}, follow_redirects=False,
+        data={"csrf": nonce, "decision": "approve", "grant_duration": "99999999", **selection(DEFAULT_SCOPES)})
+    assert response.status_code == 400
+    assert not app.state.local_mcp_store.transaction(lambda state, db: state["codes"], write=False)
+
+
 def test_policy_denial_issues_no_hidden_credentials(client, app):
     cid = registered(client)
     login(client)
@@ -1036,6 +1063,8 @@ def test_reported_chatgpt_ui_locales_authorization_request(client, app):
     response = client.get(OAUTH_PATH + "/authorize", params=values)
     assert response.status_code == 200
     assert "Authorize Local Options MCP" in response.text
+    assert '<select name="grant_duration"' in response.text
+    assert '<option value="7776000" selected>90 days</option>' in response.text
     assert callback in response.text
     assert 'name="scope_local-options:trade" value="1">' in response.text
     assert "additional permission; only granted if selected" in response.text

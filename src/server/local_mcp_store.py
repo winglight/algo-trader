@@ -19,6 +19,15 @@ from ati_shared_sdk.common.options.oauth_scopes import SCOPES
 from .local_mcp_policy import resource_policy
 from .browser_sessions import credential_version, RefreshInvalid, SessionUnavailable
 
+GRANT_DURATIONS = {
+    "3600": "1 hour",
+    "86400": "1 day",
+    "604800": "7 days",
+    "2592000": "30 days",
+    "7776000": "90 days",
+}
+DEFAULT_GRANT_DURATION = "7776000"
+
 
 class RefreshScopeInvalid(ValueError):
     """Requested refresh scope is not the unchanged consented scope set."""
@@ -151,7 +160,11 @@ class LocalMCPStore:
         self.transaction(op)
         return nonce
 
-    def decide(self, nonce, session, binding, settings, approve, cookie, allowed, selected):
+    def decide(self, nonce, session, binding, settings, approve, cookie, allowed, selected,
+               duration=DEFAULT_GRANT_DURATION):
+        if duration not in GRANT_DURATIONS:
+            raise ValueError("Invalid authorization duration")
+
         def op(state, db):
             item = next(
                 (x for x in state["consents"] if hmac.compare_digest(x["nonce"], hashed(nonce))),
@@ -187,12 +200,14 @@ class LocalMCPStore:
             ):
                 return None
             code = "lmcp_code_" + secrets.token_urlsafe(32)
-            state["codes"] = [x for x in state["codes"] if x["expires"] > time.time()]
+            now = time.time()
+            state["codes"] = [x for x in state["codes"] if x["expires"] > now]
             state["codes"].append(
                 dict(
                     codeHash=hashed(code),
                     status="active",
-                    expires=time.time() + 120,
+                    expires=now + 120,
+                    familyExpires=now + int(duration),
                     clientId=values["client_id"],
                     redirectUri=values["redirect_uri"],
                     resource=values["resource"],
@@ -236,7 +251,7 @@ class LocalMCPStore:
             "lmcp_refresh_" + secrets.token_urlsafe(32),
         )
         now = time.time()
-        absolute = source.get("familyExpires", now + 90 * 86400)
+        absolute = source.get("familyExpires", now + int(DEFAULT_GRANT_DURATION))
         record = {
             key: deepcopy(source[key])
             for key in (

@@ -8,6 +8,7 @@ import html
 import ipaddress
 import json
 import logging
+from pathlib import Path
 import re
 import secrets
 from uuid import uuid4
@@ -29,7 +30,9 @@ from .browser_sessions import (
     get_session_store,
 )
 from .license import get_license_manager
-from .local_mcp_store import LocalMCPStore, RefreshScopeInvalid, hashed
+from .local_mcp_store import (
+    DEFAULT_GRANT_DURATION, GRANT_DURATIONS, LocalMCPStore, RefreshScopeInvalid, hashed,
+)
 
 MCP_PATH = "/options-api/v1/mcp"
 OAUTH_PATH = "/api/auth/mcp/oauth"
@@ -256,7 +259,27 @@ def callback_form_source(redirect_uri):
     return parts.scheme + "://" + authority
 
 
-def page(title, content, *, script="", callback_source=None):
+_PAGE_CSS = Path(__file__).with_name("local_mcp_oauth.css").read_text(encoding="utf-8")
+_PERMISSIONS_SCRIPT = """
+const optional = Array.from(document.querySelectorAll('.permission input[type=checkbox]:not(:disabled)'));
+const count = document.getElementById('permission-count');
+const selectAll = document.getElementById('select-all');
+const clear = document.getElementById('clear-all');
+function updateSelection() {
+  const selected = optional.filter(input => input.checked).length;
+  count.textContent = selected + ' of ' + optional.length + ' optional permissions selected';
+  selectAll.disabled = selected === optional.length;
+  clear.disabled = selected === 0;
+}
+document.getElementById('permission-tools').hidden = optional.length === 0;
+for (const input of optional) input.addEventListener('change', updateSelection);
+selectAll.addEventListener('click', () => { optional.forEach(input => { input.checked = true; }); updateSelection(); });
+clear.addEventListener('click', () => { optional.forEach(input => { input.checked = false; }); updateSelection(); });
+updateSelection();
+"""
+
+
+def page(title, content, *, script="", callback_source=None, sign_in=False):
     nonce = secrets.token_urlsafe(18)
     form_sources = "'self'" + (" " + callback_source if callback_source else "")
     headers = {
@@ -271,9 +294,11 @@ def page(title, content, *, script="", callback_source=None):
         '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
         "<title>"
         + html.escape(title)
-        + "</title><style>body{font:16px system-ui;background:#eef3f4;color:#183546;margin:0;padding:28px}main{max-width:650px;margin:5vh auto;background:white;border:1px solid #cad8de;border-radius:12px;padding:30px}p,li{line-height:1.6}code{overflow-wrap:anywhere}button,input{font:inherit;padding:11px;margin:6px 0}button{cursor:pointer}label{display:block}small{color:#536a77}#error{color:#a32929}</style></head><body><main><h1>"
+        + f"</title><style>{_PAGE_CSS}</style></head><body>"
+        + ('<main class="panel sign-in">' if sign_in else '<main class="panel">')
+        + '<header class="page-heading"><span class="brand">ATI Trading System</span><h1>'
         + html.escape(title)
-        + "</h1>"
+        + "</h1></header>"
         + content
         + "</main>"
         + (f'<script nonce="{nonce}">{script}</script>' if script else "")
@@ -474,10 +499,11 @@ async def authorize(request: Request):
     if session is None:
         return page(
             "Sign in to ATI Trading",
-            "<p>Use your existing Local Trading account. No OAuth permission is granted by signing in.</p>"
-            '<form id="login"><label>Username <input id="username" autocomplete="username" required></label>'
-            '<label>Password <input id="password" type="password" autocomplete="current-password" required></label>'
-            '<button>Sign in</button><p id="error" role="alert"></p></form>',
+            '<p class="muted">Use your existing Local Trading account. You can review the requested permissions after signing in.</p>'
+            '<form id="login" class="stack"><label class="field">Username <input id="username" autocomplete="username" required></label>'
+            '<label class="field">Password <input id="password" type="password" autocomplete="current-password" required></label>'
+            '<p id="error" role="alert"></p><div class="actions"><button class="primary" type="submit">Sign in</button></div></form>',
+            sign_in=True,
             script="""
 document.getElementById('login').addEventListener('submit',async e=>{e.preventDefault();const p=document.getElementById('password');try{const r=await fetch('/api/login',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-ATI-Client':'browser'},body:JSON.stringify({username:document.getElementById('username').value,password:p.value})});p.value='';if(r.ok)location.reload();else document.getElementById('error').textContent='Sign in failed. Check your existing Trading credentials.';}catch{p.value='';document.getElementById('error').textContent='Trading sign in is temporarily unavailable.';}});
 """,
@@ -512,54 +538,72 @@ document.getElementById('login').addEventListener('submit',async e=>{e.preventDe
         + html.escape(client["client_name"])
         + "</strong> is requesting access for <strong>"
         + html.escape(session.username)
-        + "</strong>.</p><p>Select the optional capabilities you want to allow. Nothing is granted until you authorize.</p>"
-        + '<form method="post" action="'
+        + '</strong>.</p><p class="muted">Select the optional permissions to grant this client.</p>'
+        + '<form class="stack" method="post" action="'
         + OAUTH_PATH
         + '/authorize"><input type="hidden" name="csrf" value="'
         + html.escape(csrf)
         + '"><fieldset><legend>Available permissions</legend>'
+        + '<div class="permission-tools" id="permission-tools" hidden><output id="permission-count" aria-live="polite"></output>'
+        + '<div class="actions"><button class="secondary" type="button" id="select-all">Select all optional</button>'
+        + '<button class="secondary" type="button" id="clear-all">Clear optional</button></div></div>'
+        + '<div class="permissions">'
     )
     for scope in offered:
         required = scope == connect_scope
         body += (
-            '<label style="display:block;margin:1em 0"><input type="checkbox" name="scope_'
+            '<label class="permission"><input type="checkbox" name="scope_'
             + html.escape(scope)
             + '" value="1"'
             + (" checked disabled" if required else "")
-            + "> "
+            + '><span class="permission-text"><strong>'
             + html.escape(scope.split(":")[0] + ": " + labels[scope.split(":")[1]])
-            + (" (Required to connect)" if required else " (Optional)")
+            + '</strong><small>'
+            + ("Required to connect" if required else "Optional")
             + (
                 " — requested by client"
                 if scope in scopes
                 else " — additional permission; only granted if selected"
             )
-            + "<br><small>"
+            + "</small><code>"
             + html.escape(scope)
-            + "</small></label>"
+            + "</code></span></label>"
         )
         if required:
             body += '<input type="hidden" name="scope_' + html.escape(connect_scope) + '" value="1">'
     body += (
-        "</fieldset><p><code>"
+        '</div></fieldset><dl class="endpoints"><dt>MCP resource</dt><dd><code>'
         + html.escape(values["resource"])
-        + "</code></p><p>Only selected permissions are granted. Existing native permissions, account identity and risk protections remain in force. This adds no per-order confirmation workflow.</p>"
+        + "</code></dd><dt>Client callback</dt><dd><code>"
+        + html.escape(values["redirect_uri"])
+        + '</code></dd></dl><p class="muted">The selected permissions operate within your existing account and risk controls. Authorization grants the client access to the selected tools.</p>'
     )
     if set(offered) & {"local-options:trade", "local-options:account-admin", "local-runtime:execute", "local-runtime:admin"}:
         body += (
-            "<p><strong>Trading and account-policy permissions requested.</strong> "
+            '<p class="notice"><strong>Trading and account-policy permissions available.</strong> '
             "These capabilities can submit, change or cancel orders and activate account policy "
             "within existing native permissions. They are not granted until you authorize this "
             "displayed request. An existing read-only connection is not upgraded automatically.</p>"
         )
-    body += "<p>Client callback: <code>" + html.escape(values["redirect_uri"]) + "</code></p>"
+    duration_options = "".join(
+        f'<option value="{value}"{" selected" if value == DEFAULT_GRANT_DURATION else ""}>{label}</option>'
+        for value, label in GRANT_DURATIONS.items()
+    )
     body += (
-        '<button name="decision" value="approve">Authorize selected capabilities</button> '
-        '<button name="decision" value="deny">Cancel authorization</button></form>'
+        '<div class="grant-settings"><label class="field" for="grant-duration">Authorization duration'
+        '<select name="grant_duration" id="grant-duration" aria-describedby="grant-duration-help">'
+        + duration_options
+        + '</select></label><small id="grant-duration-help">Maximum time this client may stay authorized. '
+        'After it expires, the client needs a new authorization.</small></div>'
+    )
+    body += (
+        '<div class="actions"><button class="secondary" type="submit" name="decision" value="deny">Cancel authorization</button>'
+        '<button class="primary" type="submit" name="decision" value="approve">Authorize selected capabilities</button></div></form>'
     )
     # Chromium also applies form-action to the 303 callback navigation. Allow
     # only this validated client's origin, never all registered clients/URLs.
-    return page("Authorize ATI Local MCP" if values["resource"].endswith(AUTOMATION_PATH) else "Authorize Local Options MCP", body, callback_source=callback_source)
+    return page("Authorize ATI Local MCP" if values["resource"].endswith(AUTOMATION_PATH) else "Authorize Local Options MCP",
+        body, script=_PERMISSIONS_SCRIPT, callback_source=callback_source)
 
 
 @router.post(OAUTH_PATH + "/authorize")
@@ -568,10 +612,12 @@ async def decide(request: Request):
     try:
         values = await form(request)
         scope_fields = {"scope_" + scope for scope in ALL_SCOPES}
+        duration = values.get("grant_duration", DEFAULT_GRANT_DURATION)
         if (
             not {"csrf", "decision"}.issubset(values)
-            or set(values) - {"csrf", "decision"} - scope_fields
+            or set(values) - {"csrf", "decision", "grant_duration"} - scope_fields
             or values["decision"] not in {"approve", "deny"}
+            or duration not in GRANT_DURATIONS
             or any(values[key] != "1" for key in scope_fields & values.keys())
         ):
             raise ValueError()
@@ -592,6 +638,7 @@ async def decide(request: Request):
             request.cookies.get(COOKIE_NAME),
             allowed,
             [scope for scope in ALL_SCOPES if "scope_" + scope in values],
+            duration,
         )
         if result is None:
             return fail("invalid_request")

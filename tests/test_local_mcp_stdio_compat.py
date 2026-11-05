@@ -8,6 +8,64 @@ import sys
 import pytest
 
 
+@pytest.mark.parametrize("token_status", [200, 400])
+def test_callback_closes_only_after_options_credentials_are_saved(tmp_path, monkeypatch, capsys, token_status):
+    import io
+    import runpy
+    from urllib.parse import parse_qs, urlencode, urlsplit
+    import httpx
+
+    bridge = Path(__file__).resolve().parents[1] / "scripts/run/mcp/options_stdio.py"
+    authorize = runpy.run_path(str(bridge))["authorize"]
+    credentials = tmp_path / "client.json"
+    callback = {}
+    issuer = "http://127.0.0.1:5173"
+    resource = issuer + "/options-api/v1/mcp"
+    scopes = ("local-options:connect", "local-options:read")
+    def upstream(request):
+        if request.url.path.endswith("/register"):
+            assert json.loads(request.content)["scope"] == " ".join(scopes)
+            return httpx.Response(201, json={"client_id": "fixture-client"})
+        fields = parse_qs(request.content.decode())
+        assert fields["resource"] == [resource] and fields["code"] == ["fixture-code"]
+        return httpx.Response(token_status, json={
+            "scope": " ".join(scopes), "expires_in": 900,
+            "access_token": "lmcp_access_fixture", "refresh_token": "lmcp_refresh_fixture",
+        })
+
+    class CallbackServer:
+        server_port = 34567
+        def __init__(self, address, handler):
+            self.handler = handler
+        def handle_request(self):
+            link = capsys.readouterr().err.splitlines()[-1]
+            query = parse_qs(urlsplit(link).query)
+            assert query["resource"] == [resource]
+            request = self.handler.__new__(self.handler)
+            request.path = "/callback?" + urlencode({"state": query["state"][0], "iss": issuer, "code": "fixture-code"})
+            request.wfile = io.BytesIO()
+            request.send_response = lambda status: callback.update(status=status, saved=credentials.exists())
+            request.send_header = lambda key, value: None
+            request.end_headers = lambda: None
+            request.do_GET()
+            callback["body"] = request.wfile.getvalue()
+        def server_close(self):
+            pass
+
+    original_client = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: original_client(transport=httpx.MockTransport(upstream), **kwargs))
+    monkeypatch.setitem(authorize.__globals__, "HTTPServer", CallbackServer)
+    if token_status == 200:
+        authorize(credentials, issuer, scopes, resource_name="options", manual=True)
+        assert callback["status"] == 200 and callback["saved"]
+        assert b"window.close()" in callback["body"] and b"location.replace(" in callback["body"]
+    else:
+        with pytest.raises(ValueError):
+            authorize(credentials, issuer, scopes, resource_name="options", manual=True)
+        assert callback["status"] == 502 and not callback["saved"]
+        assert b"window.close()" not in callback["body"]
+
+
 @pytest.mark.parametrize(
     "scenario,commands,refreshes",
     [("ok", 1, 0), ("401", 2, 1), ("503", 1, 0), ("timeout", 1, 0), ("403", 1, 0)],
