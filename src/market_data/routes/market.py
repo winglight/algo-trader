@@ -9,7 +9,6 @@ import json
 import logging
 import time
 from datetime import UTC, datetime, timedelta
-import html
 import re
 from typing import Any, Mapping, Sequence
 
@@ -24,6 +23,8 @@ from ati_shared_sdk.common.market_data import (
     resolve_interval_spec,
 )
 from ati_shared_sdk.common.market_hours import is_market_open, next_market_open
+from ati_shared_sdk.common.broker.dto import BrokerHistoricalNewsRequest
+from ati_shared_sdk.common.broker.errors import BrokerCapabilityError, BrokerError
 from ati_shared_sdk.common.broker.contracts import ContractParams, IBError, INDEX_FUTURE_SYMBOLS
 from ati_shared_sdk.common.market_data.timeframes import coerce_supported_bar_timeframe as _coerce_supported_bar_timeframe
 from src.market_data.query import MarketDataQueryError, MarketDataQueryService
@@ -57,9 +58,7 @@ async def perpetual_risk_snapshot(
             detail=str(exc),
         ) from exc
 
-_IB_NEWS_TIMEOUT_SECONDS = 20.0
-_IB_NEWS_ARTICLE_TIMEOUT_SECONDS = 5.0
-_IB_NEWS_ARTICLE_CONCURRENCY = 8
+_IB_NEWS_TIMEOUT_SECONDS = 15.0
 _IB_NEWS_RECENT_HOURS = 24.0
 _IB_NEWS_PROXY_SYMBOLS: dict[str, tuple[str, ...]] = {
     "NQ": ("QQQ",),
@@ -71,7 +70,6 @@ _IB_NEWS_PROXY_SYMBOLS: dict[str, tuple[str, ...]] = {
     "YM": ("DIA",),
     "MYM": ("DIA",),
 }
-_HTML_TAG_PATTERN = re.compile(r"<[^>]+>")
 _IB_NEWS_PROVIDER_PRIORITY: tuple[str, ...] = (
     "DJ-N",
     "BRFG",
@@ -258,43 +256,6 @@ def _get_market_service(request: Request) -> MarketDataService | None:
     return service
 
 
-def _clean_news_html(value: str) -> str:
-    text = html.unescape(str(value or ""))
-    text = _HTML_TAG_PATTERN.sub(" ", text)
-    return " ".join(text.split()).strip()
-
-
-def _parse_ib_news_timestamp(value: object) -> str | None:
-    if isinstance(value, datetime):
-        timestamp = value if value.tzinfo else value.replace(tzinfo=UTC)
-        return timestamp.astimezone(UTC).isoformat()
-    token = str(value or "").strip()
-    if not token:
-        return None
-    for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y%m%d  %H:%M:%S"):
-        try:
-            parsed = datetime.strptime(token, fmt).replace(tzinfo=UTC)
-            return parsed.isoformat()
-        except ValueError:
-            continue
-    return token
-
-
-def _is_recent_ib_news(published_at: str | None) -> bool:
-    if not published_at:
-        return False
-    try:
-        parsed = datetime.fromisoformat(str(published_at).replace("Z", "+00:00"))
-    except ValueError:
-        return False
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    else:
-        parsed = parsed.astimezone(UTC)
-    cutoff = datetime.now(UTC) - timedelta(hours=_IB_NEWS_RECENT_HOURS)
-    return parsed >= cutoff
-
-
 def _normalize_headline(value: object) -> str:
     token = str(value or "").strip()
     if not token:
@@ -366,10 +327,10 @@ def _build_news_contract_params(symbol: str) -> list[ContractParams]:
 
 async def _resolve_ib_news_contracts(
     market_service: MarketDataService,
+    client: Any,
     *,
     symbol: str,
 ) -> list[dict[str, Any]]:
-    client = await market_service._ensure_ib_client()
     resolved: list[dict[str, Any]] = []
     for params in _build_news_contract_params(symbol):
         try:
@@ -390,16 +351,26 @@ async def _resolve_ib_news_contracts(
                 },
             )
             continue
+        con_id = qualified.get("conId") if isinstance(qualified, Mapping) else getattr(qualified, "conId", None)
+        if not con_id:
+            continue
         resolved.append(
             {
                 "symbol": str(params.symbol).strip().upper(),
                 "sec_type": str(params.sec_type).strip().upper(),
                 "exchange": str(params.exchange).strip().upper(),
-                "con_id": getattr(qualified, "conId", None),
-                "local_symbol": getattr(qualified, "localSymbol", None),
+                "con_id": con_id,
+                "local_symbol": qualified.get("localSymbol") if isinstance(qualified, Mapping) else getattr(qualified, "localSymbol", None),
             }
         )
     return resolved
+
+
+async def _get_news_client(market_service: MarketDataService):
+    client = await market_service._ensure_ib_client()
+    if client is None:
+        raise MarketDataServiceError("Broker Runner is unavailable")
+    return client
 
 
 async def _fetch_ib_news_items(
@@ -410,150 +381,101 @@ async def _fetch_ib_news_items(
     limit: int,
     published_before: datetime | None = None,
 ) -> dict[str, Any]:
-    client = await market_service._ensure_ib_client()
-    ib = await client.ensure_connected()
-    available_providers = await asyncio.wait_for(
-        ib.reqNewsProvidersAsync(),
-        timeout=_IB_NEWS_TIMEOUT_SECONDS,
+    client = await _get_news_client(market_service)
+    available_providers = {
+        provider.code.upper(): provider.name for provider in await client.request_news_providers()
+    }
+    available_codes = list(available_providers)
+    provider_codes = _order_ib_news_providers(
+        [code for code in providers if code in available_codes] if providers else available_codes
     )
-    available_codes = [
-        str(getattr(item, "code", "") or "").strip().upper()
-        for item in available_providers
-        if str(getattr(item, "code", "") or "").strip()
-    ]
-    requested_codes = [
-        code
-        for code in (str(item).strip().upper() for item in providers)
-        if code and code in available_codes
-    ]
-    provider_codes = _order_ib_news_providers(requested_codes or available_codes)
-    contracts = await _resolve_ib_news_contracts(market_service, symbol=symbol)
-
-    items: list[dict[str, Any]] = []
+    contracts = await _resolve_ib_news_contracts(market_service, client, symbol=symbol) if provider_codes else []
+    now = datetime.now(UTC)
+    end_at = min(published_before, now) if published_before else now
+    cutoff = now - timedelta(hours=_IB_NEWS_RECENT_HOURS)
+    articles: dict[tuple[str, str], dict[str, Any]] = {}
     traces: list[dict[str, Any]] = []
-    seen: set[str] = set()
-
-    for contract in contracts:
-        con_id = int(contract.get("con_id") or 0)
-        if con_id <= 0:
-            continue
-        for provider_code in provider_codes:
-            if len(items) >= limit:
-                break
-            provider_list = provider_code
-            started = time.monotonic()
-            status_value = "ok"
-            try:
-                headlines = await asyncio.wait_for(
-                    ib.reqHistoricalNewsAsync(
-                        con_id,
-                        provider_list,
-                        "",
-                        _format_ib_news_end_time(published_before),
-                        max(limit, 10),
-                    ),
-                    timeout=_IB_NEWS_TIMEOUT_SECONDS,
-                )
-                headlines = headlines or []
-            except Exception as exc:
-                headlines = []
-                status_value = exc.__class__.__name__
-                LOGGER.info(
-                    "IB historical news batch failed",
-                    extra={
-                        "symbol": symbol,
-                        "providers": provider_list,
-                        "con_id": con_id,
-                        "error": str(exc),
-                    },
-                )
-            traces.append(
-                {
-                    "symbol": symbol,
-                    "contract_symbol": contract.get("symbol"),
-                    "con_id": con_id,
-                    "providers": [provider_code],
-                    "latency_ms": round((time.monotonic() - started) * 1000.0, 3),
-                    "status": status_value if headlines else ("empty" if status_value == "ok" else status_value),
-                    "item_count": len(headlines),
-                }
-            )
-            remaining = max(limit - len(items), 0)
-            if not headlines or remaining <= 0:
+    successful_request = False
+    for contract in contracts if cutoff < end_at else ():
+        started = time.monotonic()
+        batch_status = "empty"
+        headlines = []
+        try:
+            headlines = await client.request_historical_news(BrokerHistoricalNewsRequest(
+                contract_id=contract["con_id"],
+                provider_codes=tuple(provider_codes),
+                start_at=cutoff,
+                end_at=end_at,
+                limit=limit,
+            ))
+            successful_request = True
+            if headlines:
+                batch_status = "ok"
+        except BrokerCapabilityError:
+            raise
+        except BrokerError as exc:
+            batch_status = exc.code
+            LOGGER.info("Broker news request failed for %s (%s): %s", symbol, contract["con_id"], exc)
+        traces.append({
+            "symbol": symbol,
+            "contract_symbol": contract["symbol"],
+            "con_id": contract["con_id"],
+            "providers": provider_codes,
+            "latency_ms": round((time.monotonic() - started) * 1000.0, 3),
+            "status": batch_status,
+            "item_count": len(headlines),
+            "items_by_provider": {
+                code: sum(item.provider_code == code for item in headlines) for code in provider_codes
+            },
+        })
+        for item in headlines:
+            published_at = ensure_utc_datetime(item.published_at)
+            title = _normalize_headline(item.headline)
+            if not title or published_at is None or not cutoff <= published_at < end_at:
                 continue
-            article_payloads = await _fetch_ib_news_articles(
-                ib,
-                symbol=symbol,
-                contract=contract,
-                headlines=headlines[:remaining],
-                concurrency=_IB_NEWS_ARTICLE_CONCURRENCY,
-            )
-            for payload in article_payloads:
-                if not _is_recent_ib_news(str(payload.get("published_at") or "")):
-                    continue
-                dedupe_key = f"{payload['provider']}|{payload['article_id']}"
-                if dedupe_key in seen:
-                    continue
-                seen.add(dedupe_key)
-                items.append(payload)
-                if len(items) >= limit:
-                    break
-        if len(items) >= limit:
-            break
+            articles.setdefault((item.provider_code, item.article_id), {
+                "provider": item.provider_code,
+                "article_id": item.article_id,
+                "contract_symbol": contract["symbol"],
+                "contract_type": contract["sec_type"],
+                "con_id": contract["con_id"],
+                "title": title,
+                "published_at": published_at.isoformat(),
+                "content": None,
+                "symbols": [symbol],
+                "source": available_providers.get(item.provider_code) or item.provider_code,
+            })
 
-    items.sort(key=lambda entry: str(entry.get("published_at") or ""), reverse=True)
-    provider_results = _summarize_ib_provider_results(traces)
-    empty_reason = None
-    if not items:
-        if any(int(entry.get("headline_count") or 0) > 0 for entry in provider_results):
-            empty_reason = "providers_returned_only_stale_or_bodyless_news"
-        else:
-            empty_reason = "no_recent_provider_results"
+    if traces and not successful_request:
+        raise MarketDataServiceError("Historical news is unavailable from the active broker")
+    items = sorted(articles.values(), key=lambda item: item["published_at"], reverse=True)[:limit]
     return {
         "symbol": symbol,
         "providers": available_codes,
         "selected_providers": provider_codes,
         "contracts": contracts,
-        "items": items[:limit],
+        "items": items,
         "traces": traces,
-        "provider_results": provider_results,
-        "recent_cutoff": (datetime.now(UTC) - timedelta(hours=_IB_NEWS_RECENT_HOURS)).isoformat(),
-        "empty_reason": empty_reason,
-        "published_before": published_before.astimezone(UTC).isoformat() if isinstance(published_before, datetime) else None,
+        "provider_results": _summarize_ib_provider_results(traces),
+        "recent_cutoff": cutoff.isoformat(),
+        "empty_reason": None if items else "no_recent_provider_results",
+        "published_before": published_before.isoformat() if published_before else None,
     }
 
 
-def _format_ib_news_end_time(value: datetime | None) -> str:
-    if not isinstance(value, datetime):
-        return ""
-    normalized = value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
-    return normalized.strftime("%Y%m%d %H:%M:%S UTC")
-
-
 def _summarize_ib_provider_results(traces: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    summary: dict[tuple[str, int], dict[str, Any]] = {}
-    for trace in traces:
-        providers = trace.get("providers")
-        provider = str(providers[0] if isinstance(providers, Sequence) and providers else trace.get("provider") or "").strip().upper()
-        con_id = int(trace.get("con_id") or 0)
-        key = (provider, con_id)
-        entry = summary.setdefault(
-            key,
-            {
-                "provider": provider or None,
-                "con_id": con_id or None,
-                "contract_symbol": trace.get("contract_symbol"),
-                "headline_count": 0,
-                "statuses": [],
-                "latency_ms": 0.0,
-            },
-        )
-        entry["headline_count"] = max(int(entry["headline_count"]), int(trace.get("item_count") or 0))
-        entry["latency_ms"] = max(float(entry["latency_ms"]), float(trace.get("latency_ms") or 0.0))
-        status_value = str(trace.get("status") or "").strip()
-        if status_value and status_value not in entry["statuses"]:
-            entry["statuses"].append(status_value)
-    return list(summary.values())
+    return [
+        {
+            "provider": provider,
+            "con_id": trace["con_id"],
+            "contract_symbol": trace["contract_symbol"],
+            "headline_count": count,
+            "statuses": [("ok" if count else "empty") if trace["status"] == "ok" else trace["status"]],
+            "latency_ms": trace["latency_ms"],
+        }
+        for trace in traces
+        for provider, count in trace["items_by_provider"].items()
+    ]
 
 
 def _parse_published_before(value: datetime | None) -> datetime | None:
@@ -562,59 +484,6 @@ def _parse_published_before(value: datetime | None) -> datetime | None:
     if value.tzinfo is None:
         return value.replace(tzinfo=UTC)
     return value.astimezone(UTC)
-
-
-async def _fetch_ib_news_articles(
-    ib,
-    *,
-    symbol: str,
-    contract: Mapping[str, Any],
-    headlines: Sequence[Any],
-    concurrency: int,
-) -> list[dict[str, Any]]:
-    semaphore = asyncio.Semaphore(max(1, concurrency))
-
-    async def _fetch_one(headline: Any) -> dict[str, Any]:
-        provider_code = str(getattr(headline, "providerCode", "") or "").strip().upper()
-        article_id = str(getattr(headline, "articleId", "") or "").strip()
-        article_text = ""
-        if provider_code and article_id:
-            try:
-                async with semaphore:
-                    article = await asyncio.wait_for(
-                        ib.reqNewsArticleAsync(provider_code, article_id),
-                        timeout=_IB_NEWS_ARTICLE_TIMEOUT_SECONDS,
-                    )
-                article_text = _clean_news_html(
-                    getattr(article, "articleText", "")
-                    or getattr(article, "text", "")
-                    or ""
-                )
-            except Exception as exc:
-                LOGGER.info(
-                    "IB news article fetch failed",
-                    extra={
-                        "symbol": symbol,
-                        "provider": provider_code,
-                        "article_id": article_id,
-                        "error": str(exc),
-                    },
-                )
-        return {
-            "provider": provider_code,
-            "article_id": article_id,
-            "contract_symbol": contract.get("symbol"),
-            "contract_type": contract.get("sec_type"),
-            "con_id": int(contract.get("con_id") or 0),
-            "title": _normalize_headline(getattr(headline, "headline", "")),
-            "published_at": _parse_ib_news_timestamp(getattr(headline, "time", None)),
-            "content": article_text or None,
-            "symbols": [symbol],
-            "source": f"IB-{provider_code}" if provider_code else "IB",
-        }
-
-    results = await asyncio.gather(*[_fetch_one(headline) for headline in headlines], return_exceptions=False)
-    return [item for item in results if str(item.get("title") or "").strip()]
 
 
 def _detect_option_capabilities(service: MarketDataService | None) -> dict[str, Any]:
@@ -2008,21 +1877,15 @@ async def list_ib_news_providers(request: Request) -> dict[str, object]:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Market data service unavailable",
         )
-    client = await market_service._ensure_ib_client()
-    ib = await client.ensure_connected()
-    providers = await asyncio.wait_for(
-        ib.reqNewsProvidersAsync(),
-        timeout=_IB_NEWS_TIMEOUT_SECONDS,
-    )
-    items = [
-        {
-            "code": str(getattr(item, "code", "") or "").strip().upper(),
-            "name": str(getattr(item, "name", "") or "").strip() or None,
-        }
-        for item in providers
-        if str(getattr(item, "code", "") or "").strip()
-    ]
-    return {"items": items}
+    try:
+        async with asyncio.timeout(_IB_NEWS_TIMEOUT_SECONDS):
+            client = await _get_news_client(market_service)
+            providers = await client.request_news_providers()
+    except BrokerCapabilityError as exc:
+        raise HTTPException(status_code=501, detail="The active broker does not provide news") from exc
+    except (BrokerError, MarketDataServiceError, TimeoutError) as exc:
+        raise HTTPException(status_code=503, detail="Broker news is temporarily unavailable") from exc
+    return {"items": [{"code": item.code, "name": item.name or None} for item in providers]}
 
 
 @router.get("/news/historical", summary="Fetch historical IB news for a symbol")
@@ -2050,14 +1913,19 @@ async def get_ib_news(
         for token in str(providers or "").split(",")
         if token.strip()
     ]
-    payload = await _fetch_ib_news_items(
-        market_service,
-        symbol=symbol.strip().upper(),
-        providers=provider_codes,
-        limit=max(1, min(limit, 100)),
-        published_before=_parse_published_before(published_before),
-    )
-    return payload
+    try:
+        async with asyncio.timeout(_IB_NEWS_TIMEOUT_SECONDS):
+            return await _fetch_ib_news_items(
+                market_service,
+                symbol=symbol.strip().upper(),
+                providers=provider_codes,
+                limit=limit,
+                published_before=_parse_published_before(published_before),
+            )
+    except BrokerCapabilityError as exc:
+        raise HTTPException(status_code=501, detail="The active broker does not provide news") from exc
+    except (BrokerError, MarketDataServiceError, TimeoutError) as exc:
+        raise HTTPException(status_code=503, detail="Broker news is temporarily unavailable") from exc
 
 
 # Small bounded immutable snapshots for report preparation/worker continuation.

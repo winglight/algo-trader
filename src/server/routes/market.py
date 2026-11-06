@@ -84,6 +84,22 @@ async def builtin_indicator_snapshot(
         raise _handle_response_error(exc) from exc
 
 
+@router.get("/news/historical", response_model=None)
+async def recent_market_news(
+    request: Request,
+    symbol: str = Query(..., min_length=1, max_length=64),
+    limit: int = Query(10, ge=1, le=100),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    del user
+    try:
+        return await _get_market_client(request).get_recent_news(symbol=symbol, limit=limit)
+    except MarketDataServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    except MarketDataServiceUnavailable as exc:
+        raise HTTPException(status_code=503, detail="Market news is temporarily unavailable") from exc
+
+
 def _build_empty_kline_response(
     *,
     symbol: str,

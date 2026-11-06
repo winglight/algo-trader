@@ -2895,6 +2895,10 @@ class MarketDataServiceClient:
             )
         )
 
+    async def get_recent_news(self, *, symbol: str, limit: int) -> dict[str, Any]:
+        return dict(await self._request(
+            "GET", "/market/news/historical", params={"symbol": symbol, "limit": limit},
+        ))
 
     @property
     def has_base_url_resolver(self) -> bool:
