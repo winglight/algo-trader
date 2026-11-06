@@ -27,6 +27,7 @@ from ati_shared_sdk.common.broker.dto import BrokerHistoricalNewsRequest
 from ati_shared_sdk.common.broker.errors import BrokerCapabilityError, BrokerError
 from ati_shared_sdk.common.broker.contracts import ContractParams, IBError, INDEX_FUTURE_SYMBOLS
 from ati_shared_sdk.common.market_data.timeframes import coerce_supported_bar_timeframe as _coerce_supported_bar_timeframe
+from src.market_data import financialjuice
 from src.market_data.query import MarketDataQueryError, MarketDataQueryService
 from src.market_data.service import (
     MarketDataService,
@@ -1867,6 +1868,23 @@ async def get_availability(
         )
 
     return availability
+
+
+@router.get("/news", summary="Fetch recent FinancialJuice headlines for the chart")
+async def get_chart_news(
+    request: Request,
+    symbol: str = Query(..., min_length=1, max_length=64),
+    limit: int = Query(10, ge=1, le=100),
+) -> dict[str, object]:
+    normalized_symbol = symbol.strip().upper()
+    if not normalized_symbol:
+        raise HTTPException(status_code=422, detail="Trading symbol is required")
+    try:
+        feed: financialjuice.FinancialJuiceFeed = request.app.state.financialjuice_feed
+        return await feed.recent_headlines(normalized_symbol, limit=limit)
+    except financialjuice.FinancialJuiceError as exc:
+        LOGGER.warning("FinancialJuice news request failed: %s", exc.__cause__ or exc)
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @router.get("/news/providers", summary="List IB news providers")

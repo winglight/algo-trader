@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -9,7 +10,8 @@ from fastapi.testclient import TestClient
 
 from ati_shared_sdk.common.broker.dto import BrokerHistoricalNewsItem, BrokerNewsProvider
 from ati_shared_sdk.common.broker.errors import BrokerCapabilityError, BrokerError
-from src.market_data.routes import market as market_service
+from src.market_data import financialjuice
+from src.market_data.routes import include_routes as include_market_data_routes
 from src.server.market_data import MarketDataServiceClient
 from src.server.routes import market as market_gateway
 
@@ -25,7 +27,7 @@ def news_gateway(monkeypatch):
         request_historical_news=AsyncMock(return_value=[]),
     )
     upstream = FastAPI()
-    upstream.include_router(market_service.router)
+    include_market_data_routes(upstream)
     upstream.state.market_data_service = SimpleNamespace(
         _ensure_ib_client=AsyncMock(return_value=broker),
         _contract_factory=SimpleNamespace(build=lambda params: SimpleNamespace(contract=params)),
@@ -76,3 +78,77 @@ def test_news_gateway_distinguishes_empty_unsupported_and_unavailable(news_gatew
         assert client.get("/market/news/historical?symbol=MNQ").status_code == 503
         broker.request_news_providers.side_effect = BrokerCapabilityError("unsupported")
         assert client.get("/market/news/historical?symbol=MNQ").status_code == 501
+
+
+@pytest.fixture
+def financialjuice_feed(monkeypatch):
+    requests = []
+    responses = []
+
+    def respond(request):
+        requests.append(request)
+        return responses.pop(0)
+
+    transport = httpx.MockTransport(respond)
+    monkeypatch.setattr(financialjuice, "httpx", SimpleNamespace(
+        AsyncClient=lambda **kwargs: httpx.AsyncClient(transport=transport, **kwargs),
+        HTTPError=httpx.HTTPError,
+    ))
+    return requests, responses
+
+
+def test_chart_news_prefers_symbol_matches_and_labels_market_fallback(news_gateway, financialjuice_feed):
+    gateway, broker = news_gateway
+    requests, responses = financialjuice_feed
+    now = datetime.now(UTC)
+    entries = [
+        ("nasdaq", "FinancialJuice: Nasdaq 100 rises", 2),
+        ("rates", "Treasury yields rise", 1),
+        ("nasdaq", "Nasdaq 100 rises", 2),
+        ("stale", "Nasdaq 100 falls", 25),
+    ]
+    items = "".join(
+        f"<item><guid>{key}</guid><title>{title}</title>"
+        f"<pubDate>{format_datetime(now - timedelta(hours=age))}</pubDate></item>"
+        for key, title, age in entries
+    )
+    feed = f'<rss version="2.0"><channel>{items}</channel></rss>'
+    responses.append(httpx.Response(200, text=feed))
+
+    with TestClient(gateway) as client:
+        assert client.get("/market/news?symbol=MNQ").status_code == 401
+        assert not requests
+        gateway.state.auth_optional = True
+        matched = client.get("/market/news?symbol=mnqz6")
+        fallback = client.get("/market/news?symbol=AAPL&limit=1")
+
+    assert matched.status_code == fallback.status_code == 200
+    assert matched.json()["scope"] == "symbol"
+    assert [item["title"] for item in matched.json()["items"]] == ["Nasdaq 100 rises"]
+    assert matched.json()["items"][0]["source"] == "FinancialJuice"
+    assert fallback.json()["scope"] == "market"
+    assert [item["title"] for item in fallback.json()["items"]] == ["Treasury yields rise"]
+    assert [str(request.url) for request in requests] == [financialjuice.FINANCIALJUICE_RSS_URL]
+    broker.request_news_providers.assert_not_awaited()
+
+
+def test_chart_news_distinguishes_empty_feed_from_provider_failure(
+    news_gateway, financialjuice_feed, monkeypatch,
+):
+    gateway, _ = news_gateway
+    gateway.state.auth_optional = True
+    _, responses = financialjuice_feed
+    now = 100.0
+    monkeypatch.setattr(financialjuice, "monotonic", lambda: now)
+    responses.extend([
+        httpx.Response(200, text="<rss><channel /></rss>"),
+        httpx.Response(200, text="<html>Unavailable</html>"),
+        httpx.Response(429),
+    ])
+    with TestClient(gateway) as client:
+        empty = client.get("/market/news?symbol=MNQ")
+        assert empty.status_code == 200
+        assert empty.json() == {"scope": "market", "items": []}
+        now += 61.0
+        assert client.get("/market/news?symbol=MNQ").status_code == 503
+        assert client.get("/market/news?symbol=MNQ").status_code == 503

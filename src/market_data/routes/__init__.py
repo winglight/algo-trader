@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 
+from src.market_data.financialjuice import FinancialJuiceFeed
+
 from .market import router as market_router
 from .scanner import router as scanner_router
 from .subscription import router as subscription_router
@@ -18,6 +20,7 @@ __all__ = ["include_routes"]
 def include_routes(app: FastAPI) -> None:
     """Attach all routers to the provided FastAPI application."""
 
+    app.state.financialjuice_feed = FinancialJuiceFeed()
     app.include_router(market_router)
     app.include_router(scanner_router)
     app.include_router(subscription_router)
