@@ -67,6 +67,8 @@ class _OrdersClient:
         items = self.items
         if params.get("command_id"):
             items = [item for item in items if item.get("command_id") == params["command_id"]]
+        if params.get("status"):
+            items = [item for item in items if item.get("status") in params["status"]]
         page, size = params.get("page", 1), params.get("page_size", 100)
         return {"items": deepcopy(items[(page - 1) * size:page * size]), "total": len(items)}
 
@@ -1007,7 +1009,7 @@ async def test_partial_receipt_survives_hour_expiry_restart_and_quote_snapshot_w
 async def test_known_predispatch_handoff_failure_retries_same_signal(monkeypatch):
     from unittest.mock import AsyncMock
     f = await _fixture(monkeypatch)
-    handoff = AsyncMock(side_effect=[False, True])
+    handoff = AsyncMock(side_effect=[(False, None), (True, None)])
     monkeypatch.setattr(f.service, "_cancel_tracked_protective_stop", handoff)
     first = await f.service.evaluate_strategy_signals(f.payload)
     assert first["events"] == []
@@ -1039,7 +1041,7 @@ async def test_claim_crash_before_orders_recovers_selected_intent_after_restart(
 async def test_prepared_partial_target_does_not_expand_after_quantity_change(monkeypatch, remaining):
     from unittest.mock import AsyncMock
     f = await _fixture(monkeypatch, policy="reduce_only")
-    monkeypatch.setattr(f.service, "_cancel_tracked_protective_stop", AsyncMock(return_value=False))
+    monkeypatch.setattr(f.service, "_cancel_tracked_protective_stop", AsyncMock(return_value=(False, None)))
     await f.service.evaluate_strategy_signals(f.payload)
     f.account.positions[0]["position"] = remaining
     restored = await _restart_bridge(f, monkeypatch)
@@ -1087,7 +1089,7 @@ async def test_partial_tp_marker_does_not_lose_known_no_effect_retry(monkeypatch
     spec.layers.profit = [spec.layers.state[0].model_copy(update={
         "rule_id": "partial_take_profit.rr_ladder", "type": "partialTakeProfit", "layer": "profit",
         "params": {"mode": "rr_ladder", "levels": [{"atRR": 1, "closePercent": 0.5}]}})]
-    handoff = AsyncMock(side_effect=[False, True])
+    handoff = AsyncMock(side_effect=[(False, None), (True, None)])
     monkeypatch.setattr(f.service, "_cancel_tracked_protective_stop", handoff)
     end = datetime.fromisoformat(f.payload["marketTimestamp"])
     context = PositionRiskContext(symbol="MNQ", quantity=4, avg_cost=100, market_price=106,
@@ -1125,7 +1127,7 @@ async def test_same_completed_quote_bar_and_signal_share_selected_partial_intent
 async def test_more_than_256_boundary_receipts_are_not_evicted_or_cleared_by_stale_flat(monkeypatch):
     from unittest.mock import AsyncMock
     f = await _fixture(monkeypatch, policy="reduce_only")
-    monkeypatch.setattr(f.service, "_cancel_tracked_protective_stop", AsyncMock(return_value=False))
+    monkeypatch.setattr(f.service, "_cancel_tracked_protective_stop", AsyncMock(return_value=(False, None)))
     first_payload = deepcopy(f.payload)
     end = datetime.fromisoformat(f.payload["marketTimestamp"])
     for boundary in range(257):
@@ -1435,7 +1437,7 @@ async def test_cross_adapter_opening_attribution_rejected_before_protective_hand
     other = deepcopy(f.orders.items[0])
     other.update(id=42, adapter_id="ibkr_live")
     f.orders.items.append(other)
-    cancel = AsyncMock(return_value=True)
+    cancel = AsyncMock(return_value=(True, None))
     monkeypatch.setattr(f.service, "_cancel_tracked_protective_stop", cancel)
     result = await f.service.evaluate_strategy_signals(f.payload)
     assert result["results"][0]["reason"] == "entry_adapter_ambiguous"

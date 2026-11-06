@@ -1276,10 +1276,9 @@ async def test_spec_profit_giveback_exit_notes_include_threshold_and_percent(mon
         )
     )
 
-    assert len(orders.submissions) == 2
-    assert orders.submissions[0].order_type.value == "STP"
-    assert orders.cancellations
-    submission = orders.submissions[1]
+    assert not orders.cancellations
+    (submission,) = orders.submissions
+    assert submission.order_type == OrderType.MARKET
     notes = submission.notes or ""
     assert "Strategy EE profit_giveback.percent requested EXIT_POSITION" in notes
     assert "LONG market price 106 <= giveback threshold 107" in notes
@@ -2244,95 +2243,7 @@ async def test_spec_time_stop_does_not_use_state_counter_without_opened_at(monke
 
 
 @pytest.mark.asyncio
-async def test_spec_trailing_stop_reprices_same_broker_order(monkeypatch) -> None:
-    orders = _OrdersClient(
-        [
-            {
-                "symbol": "MNQ",
-                "side": "BUY",
-                "filled_quantity": 1,
-                "account": "DU123",
-                "strategy": "strategy-trail",
-                "deployment_id": 10,
-                "executed_at": datetime.now(timezone.utc).isoformat(),
-            }
-        ]
-    )
-    store = RiskStateStore(position_epsilon=1e-6)
-    await store.update_positions(
-        {
-            "positions": [
-                {
-                    "symbol": "MNQ",
-                    "position": 1,
-                    "avg_cost": 100,
-                    "account": "DU123",
-                    "sec_type": "FUT",
-                    "exchange": "CME",
-                }
-            ]
-        }
-    )
-    service = RiskService(
-        RiskServiceSettings(),
-        orders_client=orders,
-        state_store=store,
-        spec_runtime_registry=_trailing_registry(),
-        spec_ee_state_store=SpecEEStateStore(),
-    )
-
-    await service.evaluate_position(
-        PositionRiskContext(
-            symbol="MNQ",
-            account="DU123",
-            quantity=1.0,
-            avg_cost=100.0,
-            market_price=100.0,
-            atr_value=10.0,
-        )
-    )
-    (stop_order,) = orders.submissions
-    assert stop_order.order_type == OrderType.STOP
-    key = next(iter(service._protective_stops))
-    assert service._protective_stops[key].stop_price == 85
-    assert service._protective_stops[key].order_id == 1
-
-    await service.evaluate_position(
-        PositionRiskContext(
-            symbol="MNQ",
-            account="DU123",
-            quantity=1.0,
-            avg_cost=100.0,
-            market_price=120.0,
-            atr_value=10.0,
-        )
-    )
-
-    assert orders.modifications == []
-    assert orders.submissions == [stop_order]
-    assert service._take_profit_targets == {}
-    assert service._protective_stops[key].stop_price == 85
-    service._protective_stops[key].updated_at = datetime.now(timezone.utc) - timedelta(seconds=20)
-
-    await service.evaluate_position(
-        PositionRiskContext(
-            symbol="MNQ",
-            account="DU123",
-            quantity=1.0,
-            avg_cost=100.0,
-            market_price=120.0,
-            atr_value=10.0,
-        )
-    )
-
-    assert orders.submissions == [stop_order]
-    assert [(item["id"], item["stop_price"]) for item in orders.modifications] == [(1, 107.5)]
-    assert service._protective_stops[key].stop_price == 107.5
-    assert orders.cancellations == []
-
-
-@pytest.mark.asyncio
-async def test_spec_native_stop_throttle_keeps_tighter_ee_stop_for_exit(monkeypatch) -> None:
+async def test_spec_trailing_stop_moves_in_engine_and_only_dispatches_on_cross(monkeypatch) -> None:
     orders = _OrdersClient(
         [
             {
@@ -2385,8 +2296,8 @@ async def test_spec_native_stop_throttle_keeps_tighter_ee_stop_for_exit(monkeypa
             atr_value=10.0,
         )
     )
-    key = next(iter(service._protective_stops))
-    assert service._protective_stops[key].stop_price == 85
+    assert not orders.submissions
+    assert (await service.exit_engine_summary(symbol="MNQ"))["items"][0]["runtime"]["stop_loss_price"] == 85
 
     await service.evaluate_position(
         PositionRiskContext(
@@ -2398,7 +2309,9 @@ async def test_spec_native_stop_throttle_keeps_tighter_ee_stop_for_exit(monkeypa
             atr_value=10.0,
         )
     )
-    assert service._protective_stops[key].stop_price == 85
+    assert not orders.submissions
+    assert not orders.modifications
+    assert (await service.exit_engine_summary(symbol="MNQ"))["items"][0]["runtime"]["stop_loss_price"] == 107.5
 
     events = await service.evaluate_position(
         PositionRiskContext(
@@ -2412,8 +2325,8 @@ async def test_spec_native_stop_throttle_keeps_tighter_ee_stop_for_exit(monkeypa
     )
 
     assert events
-    assert [item["id"] for item in orders.cancellations] == [1]
-    assert [item.order_type for item in orders.submissions] == [OrderType.STOP, OrderType.MARKET]
+    assert not orders.cancellations
+    assert [item.order_type for item in orders.submissions] == [OrderType.MARKET]
     assert orders.submissions[-1].position_effect == "CLOSE"
     assert "current_stop_crossed" in (orders.submissions[-1].notes or "")
     notes = orders.submissions[-1].notes or ""
@@ -2477,8 +2390,12 @@ async def test_spec_native_stop_breach_cancels_protection_before_exit(monkeypatc
             atr_value=10.0,
         )
     )
-    key = next(iter(service._protective_stops))
-    service._protective_stops[key].updated_at = datetime.now(timezone.utc) - timedelta(seconds=20)
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    assert not orders.submissions
+    legacy = SimpleNamespace(order_id=123, client_order_id="risk-stop-legacy", quantity=1)
+    monkeypatch.setattr(service, "_find_legacy_spec_stop", AsyncMock(return_value=legacy))
 
     events = await service.evaluate_position(
         PositionRiskContext(
@@ -2492,12 +2409,13 @@ async def test_spec_native_stop_breach_cancels_protection_before_exit(monkeypatc
     )
 
     assert events
-    assert [item["id"] for item in orders.cancellations] == [1]
-    assert [item.order_type for item in orders.submissions] == [OrderType.STOP, OrderType.MARKET]
+    assert [item["id"] for item in orders.cancellations] == [123]
+    assert [item.order_type for item in orders.submissions] == [OrderType.MARKET]
     assert orders.submissions[-1].side.value == "SELL"
     assert orders.submissions[-1].position_effect == "CLOSE"
     assert "stop_crossed" in (orders.submissions[-1].notes or "")
     trigger_metadata = orders.submissions[-1].raw_payload["metadata"]
+    assert trigger_metadata["protective_order_id"] == 123
     assert trigger_metadata["runtime_exit_trigger_type"] == "exit_engine"
     assert trigger_metadata["runtime_exit_trigger_id"].endswith(":EXIT_POSITION")
 
@@ -2557,7 +2475,7 @@ async def test_spec_virtual_futures_take_profit_breach_closes_full_position(monk
     await service.evaluate_position(context)
     await service.evaluate_position(context)
     assert service._take_profit_targets
-    assert [item.order_type for item in orders.submissions] == [OrderType.STOP]
+    assert not orders.submissions
 
     events = await service.evaluate_position(
         PositionRiskContext(
@@ -2571,8 +2489,8 @@ async def test_spec_virtual_futures_take_profit_breach_closes_full_position(monk
     )
 
     assert events
-    assert [item["id"] for item in orders.cancellations] == [1]
-    assert [item.order_type for item in orders.submissions] == [OrderType.STOP, OrderType.MARKET]
+    assert not orders.cancellations
+    assert [item.order_type for item in orders.submissions] == [OrderType.MARKET]
     closing_order = orders.submissions[-1]
     assert closing_order.position_effect == "CLOSE"
     assert closing_order.quantity == 3
@@ -2580,39 +2498,8 @@ async def test_spec_virtual_futures_take_profit_breach_closes_full_position(monk
     assert "virtual_futures_take_profit_crossed" in (closing_order.notes or "")
 
 
-def test_spec_protective_order_carries_shadow_runtime_exit_trigger() -> None:
-    service = RiskService(RiskServiceSettings())
-    record = _registry().records_for_symbol("MNQ")[0]
-    submission = service._build_spec_stop_submission(
-        record=record,
-        context=PositionRiskContext(position_opened_at=datetime(2026, 10, 26, tzinfo=timezone.utc), 
-            symbol="MNQ",
-            account="DU123",
-            quantity=1.0,
-            avg_cost=100.0,
-            market_price=99.0,
-        ),
-        decision={
-            "action": {
-                "type": "PLACE_STOP",
-                "targetPrice": 95.0,
-                "reason": "protective_stop",
-            },
-            "source": {"ruleId": "hard_stop.fixed_points"},
-            "explanation": {},
-        },
-        decision_trace_id="dt-protective-stop",
-        target_price=95.0,
-    )
-
-    trigger_metadata = submission.raw_payload["metadata"]
-    assert trigger_metadata["runtime_exit_trigger_type"] == "protective_order"
-    assert trigger_metadata["runtime_exit_trigger_id"] == "hard_stop.fixed_points"
-
-
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["stop", "take_profit"])
-async def test_protective_submission_timeout_keeps_identity_and_does_not_duplicate(kind):
+async def test_take_profit_submission_timeout_keeps_identity_and_does_not_duplicate():
     from ati_shared_sdk.common.strategy_orders_api import OrdersClientUnavailable
     class LostResponseOrders(_OrdersClient):
         async def submit_order(self, submission):
@@ -2627,14 +2514,13 @@ async def test_protective_submission_timeout_keeps_identity_and_does_not_duplica
     record = _registry().records_for_symbol("MNQ")[0]
     context = PositionRiskContext(position_opened_at=datetime(2026, 10, 26, tzinfo=timezone.utc), symbol="MNQ", account="DU123", quantity=1,
                                   avg_cost=100, market_price=100)
-    decision = {"action": {"type": "PLACE_STOP" if kind == "stop" else "PLACE_TAKE_PROFIT",
-                           "targetPrice": 95 if kind == "stop" else 105},
+    decision = {"action": {"type": "PLACE_TAKE_PROFIT", "targetPrice": 105},
                 "source": {"ruleId": "protective.test"}}
-    handler = service._handle_spec_stop_decision if kind == "stop" else service._handle_spec_take_profit_decision
+    handler = service._handle_spec_take_profit_decision
     for _ in range(2):
         await handler(record=record, context=context, decision=decision, decision_trace_id="trace")
     assert len(orders.submissions) == 1
-    states = service._protective_stops if kind == "stop" else service._take_profit_targets
+    states = service._take_profit_targets
     state = next(iter(states.values()))
     assert state.client_order_id == orders.submissions[0].client_order_id
     assert state.order_id is None
@@ -2663,20 +2549,21 @@ async def test_full_broker_stop_fill_and_concurrent_partial_exit_never_reverse(m
     def context(quantity, price):
         return PositionRiskContext(position_opened_at=datetime(2026, 10, 26, tzinfo=timezone.utc), symbol="MNQ", account="DU123", quantity=quantity,
                                    avg_cost=100, market_price=price, atr_value=1)
-    await service.evaluate_position(context(side * 100, 100))
-    assert len(orders.submissions) == 1
-    assert orders.submissions[0].quantity == 100
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    legacy = SimpleNamespace(order_id=418, client_order_id="risk-stop-legacy", quantity=100)
+    monkeypatch.setattr(service, "_find_legacy_spec_stop", AsyncMock(return_value=legacy))
     await snapshot(side * 20)  # Broker stop already fully filled; projection lags at partial fill.
     stale_exit = context(side * 20, 100 - side * 2)
     results = await asyncio.gather(service.evaluate_position(stale_exit), service.evaluate_position(stale_exit))
     assert results == [(), ()]
-    assert len(orders.submissions) == 1
+    assert not orders.submissions
     assert service._protective_stops
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["stop", "take_profit"])
 @pytest.mark.parametrize("status, quantity", [("Rejected", 100), ("Submitted", 20)])
-async def test_protective_ack_respects_rejection_and_admitted_quantity(kind, status, quantity):
+async def test_take_profit_ack_respects_rejection_and_admitted_quantity(status, quantity):
     class AdmissionOrders(_OrdersClient):
         async def submit_order(self, submission):
             self.submissions.append(submission)
@@ -2690,16 +2577,15 @@ async def test_protective_ack_respects_rejection_and_admitted_quantity(kind, sta
     record = _registry().records_for_symbol("MNQ")[0]
     context = PositionRiskContext(position_opened_at=datetime(2026, 10, 26, tzinfo=timezone.utc), symbol="MNQ", account="DU123", quantity=100,
                                   avg_cost=100, market_price=100)
-    decision = {"action": {"type": "PLACE_STOP" if kind == "stop" else "PLACE_TAKE_PROFIT",
-                           "targetPrice": 95 if kind == "stop" else 105},
+    decision = {"action": {"type": "PLACE_TAKE_PROFIT", "targetPrice": 105},
                 "source": {"ruleId": "protective.test"}}
-    handler = service._handle_spec_stop_decision if kind == "stop" else service._handle_spec_take_profit_decision
+    handler = service._handle_spec_take_profit_decision
     await handler(record=record, context=context, decision=decision, decision_trace_id="trace")
-    states = service._protective_stops if kind == "stop" else service._take_profit_targets
+    states = service._take_profit_targets
     if status == "Rejected":
         assert not states
         await handler(record=record, context=context, decision=decision, decision_trace_id="trace2")
-        assert len(orders.submissions) == (1 if kind == 'stop' else 2)
+        assert len(orders.submissions) == 2
     else:
         assert next(iter(states.values())).quantity == 20
 

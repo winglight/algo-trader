@@ -138,7 +138,7 @@ async def test_price_exit_closes_only_triggered_strategy_through_real_queue():
 
 
 @pytest.mark.asyncio
-async def test_mnq_opening_fill_submits_one_scoped_broker_stop_even_on_replay():
+async def test_mnq_opening_fill_and_replay_dispatch_only_after_stop_crosses():
     service, context, repo, client, a, b = await setup()
     try:
         opening = repo.rows[0]
@@ -164,12 +164,22 @@ async def test_mnq_opening_fill_submits_one_scoped_broker_stop_even_on_replay():
         await monitor._recover_positions_after_fill(fill_payload)
         await monitor._recover_positions_after_fill(fill_payload)
 
-        (stop,) = client.submissions
-        assert (stop.order_type, stop.side, stop.quantity, stop.stop_price) == (
-            OrderType.STOP, OrderSide.SELL, 1, 60)
-        assert stop.position_effect == "CLOSE"
-        assert (stop.deployment_id, stop.local_symbol, stop.contract_fingerprint) == (6, "MNQZ6", "conid:815824267")
-        metadata = stop.raw_payload["metadata"]
+        assert client.submissions == []
+        summary = (await service.exit_engine_summary(symbol="MNQ"))["items"][0]["runtime"]
+        assert summary["strategy_positions"][0]["stop_loss_price"] == 60
+
+        context.quantity = 1
+        context.avg_cost = 100
+        context.market_price = 59
+        await service.evaluate_position(context)
+        await service.evaluate_position(context)
+
+        (close,) = client.submissions
+        assert (close.order_type, close.side, close.quantity, close.stop_price) == (
+            OrderType.MARKET, OrderSide.SELL, 1, None)
+        assert close.position_effect == "CLOSE"
+        assert (close.deployment_id, close.local_symbol, close.contract_fingerprint) == (6, "MNQZ6", "conid:815824267")
+        metadata = close.raw_payload["metadata"]
         assert metadata["reduce_only"] is True
         assert metadata["strategy_position_scope"]["entryLinks"] == [{"order_id": "1", "quantity": "1"}]
     finally:
