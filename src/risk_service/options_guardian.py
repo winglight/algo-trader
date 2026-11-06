@@ -65,6 +65,26 @@ class OptionGuardian:
         require(self.orders is not None, "GUARDIAN_ORDERS_UNAVAILABLE", "Guardian needs the authenticated Orders client.")
         return self.orders
 
+    async def track_confirmed_open(self, request):
+        """Follow the Orders journal after acceptance; this grants no send authority."""
+        scope = request.scope()
+        try:
+            existing = await self.repository.get(scope.protection_session_id, scope.context)
+        except OptionDomainError as exc:
+            if exc.code != 'PROTECTION_NOT_FOUND':
+                raise
+        else:
+            require(existing.spec == request.spec and existing.reservation_id is None,
+                    'PROTECTION_SCOPE_CONFLICT', 'The tracking session belongs to another opening.')
+            return existing
+        orders = await self._orders().protection_snapshot(scope)
+        group = next((item.order_group for item in orders.groups if item.order_group.order_group_id == request.order_id+'_open'), None)
+        require(group is not None and group.model_copy(update={'status':'PENDING'}) == request.command(group.guardian_epoch).order_group,
+                'PROTECTION_SCOPE_CONFLICT', 'Risk can only track an exact opening already accepted by Orders.')
+        lease = await self._orders().claim_writer(scope.protection_session_id, WriterLeaseClaim(context=scope.context,
+            guardian_instance_id=self.instance_id, command_id="track-" + str(uuid4())))
+        return await self.repository.track_confirmed_open(request, orders, lease)
+
     async def prepare(self, estimate, spec, *, orders_checkpoint, entry_authorization=None, account_evidence=None):
         self.require_new_entry()
         identity = self.repository.session_id(spec.execution_target, estimate.owner_id)
@@ -441,8 +461,15 @@ class OptionGuardian:
                 return
             openings = [item for item in current.orders_evidence.groups
                 if item.order_group.action == "OPEN" and item.order_group.status not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}]
-            if openings and (current.active_close_intent_id is not None
-                    or not within_entry_window(current.spec, utc_datetime(current.orders_evidence.ownership.as_of))
+            owns_exposure = any(leg.signed_contracts for leg in current.session.actual_legs)
+            if (current.reservation_id is None and not owns_exposure
+                    and datetime.now(timezone.utc) < utc_datetime(current.spec.entry_policy.entry_deadline)
+                    and any(item.reprice_request is not None for item in current.orders_evidence.groups)):
+                # A terminal predecessor with a user price instruction is
+                # not the end of this round. Orders owns the successor.
+                return
+            if openings and ((current.active_close_intent_id is not None and (current.reservation_id is not None or owns_exposure))
+                    or (current.reservation_id is not None and not within_entry_window(current.spec, utc_datetime(current.orders_evidence.ownership.as_of)))
                     or (current.entry_authorization is not None and
                         utc_datetime(current.entry_authorization.command.expires_at) <= utc_datetime(current.orders_evidence.ownership.as_of))):
                 for item in openings:

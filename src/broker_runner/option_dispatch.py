@@ -141,10 +141,11 @@ class GuardedOptionDispatch:
                 contract=dict(contract_id=leg.contract_id, **dataclass_to_payload(item.contract.key))))
             results.append(item)
         now = datetime.now(timezone.utc)
+        confirmed_open = group.action == "OPEN" and group.reservation_id is None
         family = execution_structure(economic_legs, closing=group.action != "OPEN")
         shapes = [shape for shape in caps.shapes if shape.structure == family and shape.route == "NATIVE"]
         require(caps.scope == scope and utc_datetime(caps.observed_at) <= now < utc_datetime(caps.expires_at)
-            and execution_status_available(caps.quotes.status, group.execution_target)
+            and (confirmed_open or execution_status_available(caps.quotes.status, group.execution_target))
             and len(shapes) == 1 and execution_status_available(shapes[0].capability.status, group.execution_target) and shapes[0].net_tick is not None,
             "NATIVE_OPERATION_UNAVAILABLE", "Current quote and native execution shape capabilities are required.")
         shape = shapes[0]
@@ -162,7 +163,8 @@ class GuardedOptionDispatch:
         require(set(bindings) == {leg.contract_id for leg in group.legs}, "CONTRACT_BINDING_CHANGED", "Native qualification is incomplete.")
         native = OptionExecutionRequest(**dataclass_to_payload(scope), command_id=group.command_id,
             client_order_id=client_order_reference(group.execution_target, group.order_group_id), plan_hash=group.plan_hash,
-            authorization_ref=group.reservation_id if group.action == "OPEN" else group.close_permit_id, quote_snapshot_ref=command.quote_snapshot_hash,
+            authorization_ref=(group.reservation_id or command.payload_hash) if group.action == "OPEN" else group.close_permit_id,
+            quote_snapshot_ref=command.quote_snapshot_hash,
             valid_until=command.expires_at, capability_revision=caps.revision, groups=group.groups, order_type="LMT",
             signed_limit=group.signed_limit, tif=group.time_in_force, max_slippage="0",
             legs=tuple(OptionLegIntent(leg.leg_id, bindings[leg.contract_id], leg.side, leg.position_intent.split("_TO_")[1], leg.ratio_qty) for leg in group.legs))
@@ -177,8 +179,9 @@ class GuardedOptionDispatch:
             require(all(leg.leg_id in approved_legs and leg.contract == approved_legs[leg.leg_id].contract
                         and leg.ratio * approved_legs[leg.leg_id].ratio > 0 for leg in economic_legs),
                     'CONTRACT_BINDING_CHANGED', 'Prepared economics differ from the independently authorized frozen plan.')
-            require(caps.revision == approval.market.capability_revision and approval.market.feed in caps.feeds,
-                    'CAPABILITY_CHANGED', 'Native capabilities differ from the authorized market source.')
+            if approval.market is not None:
+                require(caps.revision == approval.market.capability_revision and approval.market.feed in caps.feeds,
+                        'CAPABILITY_CHANGED', 'Native capabilities differ from the authorized market source.')
             require(datetime.now(timezone.utc) < utc_datetime(caps.expires_at), "CAPABILITY_EXPIRED", "Native capabilities expired before send.")
         async def authorize():
             nonlocal approval, started

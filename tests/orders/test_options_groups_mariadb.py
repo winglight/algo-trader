@@ -55,7 +55,7 @@ async def database(target_override=None, *, keep_account=False):
             for table in ("orders", "order_fills"):
                 await session.execute(re.search(r"CREATE TABLE IF NOT EXISTS " + table + r" \([\s\S]*?\n\);", sql).group())
             await session.execute(re.search(r'CREATE TABLE IF NOT EXISTS order_delivery_close \([\s\S]*?\n\) ENGINE=[^;]+;',sql).group())
-            for suffix in ("ORDERS_FILLS", "WRITER_LEASES", "ORDER_GROUPS", "ORDER_INBOX", "EXECUTION_ALIASES", "ORDERS_CONSUMER"):
+            for suffix in ("ORDERS_FILLS", "WRITER_LEASES", "ORDER_GROUPS", "ORDER_INBOX", "EXECUTION_ALIASES", "ORDERS_CONSUMER", "OPTION_DISPATCH"):
                 block = sql.split(f"-- ATI_OPTIONS_V9_{suffix}_BEGIN", 1)[1].split(f"-- ATI_OPTIONS_V9_{suffix}_END", 1)[0]
                 block = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("--"))
                 for statement in block.split(";"):

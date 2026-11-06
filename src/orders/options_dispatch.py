@@ -5,7 +5,7 @@ from datetime import timedelta, timezone
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_datetime, utc_string
 from ati_shared_sdk.common.options.errors import require
-from ati_shared_sdk.common.options.models import OptionOrderGroupCommand
+from ati_shared_sdk.common.options.models import OptionExecutionSpec, OptionOrderGroupCommand
 from ati_shared_sdk.common.options.option_dispatch import OptionDispatchApproval
 from ati_shared_sdk.common.options.order_events import BrokerCorrelation, BrokerOrderStatusFact, client_order_reference
 
@@ -54,19 +54,28 @@ class OptionGroupDispatchRepository:
         require(not payload(state["progress_reasons"]), "ORDER_RECONCILIATION_REQUIRED", "Group facts need reconciliation.")
         if group.action == "OPEN":
             from .options_recovery import require_entry_clear
-            await require_entry_clear(session, target)
+            if group.reservation_id is not None:
+                await require_entry_clear(session, target)
             link = await row(session, """SELECT c.payload FROM option_order_replacement r
                 JOIN option_close_reconciliation c ON c.receipt_hash=r.receipt_hash WHERE r.next_group_id=:id""", {"id": group.order_group_id})
             if link is not None:
                 financial = await row(session, "SELECT account_sequence FROM option_order_account WHERE account_key=:key", {"key": account_key(target)})
                 require(financial["account_sequence"] == payload(link["payload"])["orders"]["financial_sequence"],
                         "REPLACEMENT_EVIDENCE_CHANGED", "Opening fills changed after replacement admission.")
+            if group.reservation_id is None:
+                repriced = await row(session, """SELECT group_id FROM option_reprice_request
+                    WHERE account_key=:key AND successor_group_id=:id AND phase='REPLACED'""",
+                    {"key": account_key(target), "id": group.order_group_id})
+                if repriced is not None:
+                    from .options_reprice import check_confirmed_remainder
+                    await check_confirmed_remainder(session, command)
             require(state["open_round_key"] == digest([account_key(target), group.round_id]),
                     "ENTRY_COMMAND_MISMATCH", "Opening no longer owns its round.")
         else:
             require(state["active_close_key"] == group.protection_session_id,
                     "ACTIVE_CLOSE_EXISTS", "This group no longer owns the close slot.")
-        await self.leases.assert_writer(session, target, group.protection_session_id, group.guardian_epoch, owner=owner)
+        if group.action != "OPEN" or group.reservation_id is not None:
+            await self.leases.assert_writer(session, target, group.protection_session_id, group.guardian_epoch, owner=owner)
         now = (await self.leases._now(session)).replace(tzinfo=timezone.utc)
         require(now < utc_datetime(command.expires_at), "QUOTE_EXPIRED", "The exact order command expired.")
         for allocation in command.closing_lot_allocations:
@@ -91,7 +100,8 @@ class OptionGroupDispatchRepository:
             require(state["status"] == "PENDING" and state["admission_phase"] == "PENDING", "DISPATCH_ALREADY_ATTEMPTED", "Only a pending group may begin a native attempt.")
             attempts = await row(session, "SELECT COUNT(*) AS n FROM option_order_group WHERE account_key=:key AND intent_id=:intent AND admission_phase='AUTHORIZED'",
                 {"key": account_key(command.order_group.execution_target), "intent": command.order_group.intent_id})
-            require(attempts["n"] < payload(state["frozen_spec"])["order_policy"]["max_attempts"],
+            require((command.order_group.action == "OPEN" and command.order_group.reservation_id is None)
+                    or attempts["n"] < payload(state["frozen_spec"])["order_policy"]["max_attempts"],
                     "MAX_ORDER_ATTEMPTS", "This intent exhausted its native attempt limit.")
             await session.execute("UPDATE option_order_group SET status='SENDING',admission_phase='AUTHORIZED',resource_version=resource_version+1,updated_at=UTC_TIMESTAMP(6) WHERE group_id=:id", {"id": state["group_id"]})
             state["resource_version"] += 1
@@ -128,6 +138,20 @@ class OptionGroupDispatchRepository:
                     and state["admission_phase"] == "AUTHORIZED", "DISPATCH_NOT_STARTED", "Opening send has not started.")
             approval.check(command, now)
             return approval
+
+    async def authorize_confirmed_open(self, command):
+        group = command.order_group
+        require(group.action == "OPEN" and group.reservation_id is None,
+                "ORDER_AUTHORITY_INVALID", "Only a directly confirmed opening uses Orders dispatch authority.")
+        async with self.sessions() as session:
+            state, now = await self._current(session, command, None)
+            require(state["status"] == "SENDING" and state["admission_phase"] == "AUTHORIZED",
+                    "DISPATCH_NOT_STARTED", "Opening send has not started.")
+            spec = OptionExecutionSpec.model_validate(payload(state["frozen_spec"]))
+            result = OptionDispatchApproval(command_hash=command.payload_hash, guardian_instance_id="orders-confirmed-open",
+                spec=spec, market=None, checked_at=utc_string(now), valid_until=command.expires_at)
+            result.check(command, now)
+            return result
 
     async def expire_not_started(self, command):
         """A Runner NOT_FOUND read plus an expired command excludes a send.

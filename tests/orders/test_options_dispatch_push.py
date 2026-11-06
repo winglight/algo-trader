@@ -14,7 +14,7 @@ from tests.orders.test_options_journal_push import Signals, until
 @pytest.mark.asyncio
 @pytest.mark.parametrize('retained', [False, True])
 async def test_failed_initial_send_recovers_same_attempt_once_without_a_second_submit(retained):
-    command = N(order_group=N(order_group_id='group', protection_session_id='session', execution_target=N(account_id='account', broker='ALPACA', environment='PAPER'), action='OPEN'))
+    command = N(order_group=N(order_group_id='group', protection_session_id='session', execution_target=N(account_id='account', broker='ALPACA', environment='PAPER'), action='OPEN', reservation_id='reservation'))
     receipt = object()
     failure = OptionDomainError('QUOTE_EXPIRED', 'Expired before native dispatch.')
     recovered = receipt if retained else OptionDomainError('OPTION_DISPATCH_NOT_FOUND', 'No native attempt.')
@@ -44,7 +44,7 @@ async def test_failed_initial_send_recovers_same_attempt_once_without_a_second_s
 
 @pytest.mark.asyncio
 async def test_local_send_transition_still_requires_current_risk_at_native_boundary():
-    command = N(order_group=N(order_group_id='group', protection_session_id='session', action='OPEN',
+    command = N(order_group=N(order_group_id='group', protection_session_id='session', action='OPEN', reservation_id='reservation',
         execution_target=N(account_id='account', broker='ALPACA', environment='PAPER')))
     service = OptionGroupService(N(sessions=None, details=AsyncMock(return_value={
         'order_group': {'status': 'PENDING'}, 'admission_phase': 'PENDING'})), guard=N(guard=AsyncMock()),
@@ -65,6 +65,26 @@ async def test_local_send_transition_still_requires_current_risk_at_native_bound
     service.risk.authorize_entry.assert_awaited_once_with(command)
     service.dispatches.authorize_entry.assert_not_awaited()
     native_send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_confirmed_open_dispatch_does_not_contact_risk():
+    command=N(order_group=N(action='OPEN',reservation_id=None,order_group_id='confirmed',execution_target=N(
+        account_id='account',broker='ALPACA',environment='PAPER')))
+    service=OptionGroupService(N(sessions=None,details=AsyncMock(return_value={
+        'order_group':{'status':'PENDING'},'admission_phase':'PENDING'})),
+        guard=N(guard=AsyncMock()),risk=None)
+    approval,receipt=object(),object()
+    service.dispatches=N(begin=AsyncMock(return_value=True),finish=AsyncMock(),
+        authorize_confirmed_open=AsyncMock(return_value=approval))
+    async def runner(exact,*,recover):
+        assert exact is command and not recover
+        assert await service.authorize_dispatch(exact) is approval
+        return receipt
+    service.runner=N(submit_option_group=AsyncMock(side_effect=runner))
+    assert await service.dispatch(command) is receipt
+    service.dispatches.begin.assert_awaited_once_with(command,None)
+    service.dispatches.finish.assert_awaited_once_with(command,receipt)
 
 
 @pytest.mark.asyncio

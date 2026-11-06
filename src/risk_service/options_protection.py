@@ -152,6 +152,41 @@ class OptionProtectionRepository:
     def session_id(target, round_id):
         return "protection-" + digest([account_key(target), round_id])
 
+    async def track_confirmed_open(self, request, orders, lease):
+        scope, spec = request.scope(), request.spec
+        target = scope.context
+        require(orders.query == scope and lease.execution_target == target
+                and lease.protection_session_id == scope.protection_session_id,
+                'PROTECTION_SCOPE_CONFLICT', 'Tracking requires the same Orders session and writer.')
+        async with self.sessions() as session:
+            await session.execute("""INSERT INTO account_exposure_budget (account_key,broker,environment,account_id)
+                VALUES (:key,:broker,:environment,:account)
+                ON DUPLICATE KEY UPDATE account_key=account_key""",
+                dict(key=account_key(target), broker=target.broker, environment=target.environment, account=target.account_id))
+            await self.exposure._lock(session, account_key(target))
+            try:
+                existing = await self._read(session, scope.protection_session_id, target)
+            except OptionDomainError as exc:
+                if exc.code != 'PROTECTION_NOT_FOUND':
+                    raise
+            else:
+                require(existing.spec == spec and existing.reservation_id is None,
+                        'PROTECTION_SCOPE_CONFLICT', 'The tracking session belongs to another opening.')
+                return existing
+            now = await self._now(session)
+            require(now < utc_datetime(lease.expires_at), 'WRITER_FENCED', 'Tracking needs a current closing writer.')
+            details = ProtectionDetails(session=ProtectionSession(protection_session_id=scope.protection_session_id,
+                round_id=request.order_id, plan_hash=scope.plan_hash, execution_target=target, status="PREPARED",
+                actual_legs=[], effective_stop_value=spec.exit_policy.initial_stop_value, highwater_value=None,
+                guardian_owner=lease.guardian_instance_id, guardian_epoch=lease.guardian_epoch,
+                lease_expires_at=lease.expires_at, active_close_group_id=None, orders_checkpoint=orders.checkpoint,
+                account_checkpoint='ACCOUNT_OBSERVATION_PENDING', resource_version=1), spec=spec, reservation_id=None,
+                health_reasons=["PROTECTION_INPUTS_REQUIRED"], active_close_intent_id=None,
+                close_reason=None, requested_groups=None)
+            result = await self._save(session, details, "PROTECTION_TRACKING_STARTED", create=True)
+            notify_committed(session, 'risk.options.command', account_key(target))
+            return result
+
     async def prepare(self, estimate: ExposureRequest, spec: OptionExecutionSpec, *, orders_checkpoint: str, lease: WriterLease,
                       entry_authorization=None, account_evidence=None, entry_request=None):
         estimate = ExposureRequest.model_validate(estimate.model_dump(mode="json"))
@@ -234,6 +269,10 @@ class OptionProtectionRepository:
                     "VERSION_CONFLICT", "Protection version changed.")
             require(state.status != "CLOSED", "PROTECTION_CLOSED", "Closed protection cannot be changed.")
             if model is ProtectionTighten:
+                user_revision = request.price_revision and request.reason == 'USER' and (
+                    details.spec.confirmation.manual_override_reason == 'USER_FIXED_PER_LEG_LIMIT_PRICES')
+                require(not request.rule_revision or (user_revision and request.exit_policy is not None),
+                        'EXIT_RULE_INVALID', 'A rule change requires an explicit direct user revision.')
                 if request.exit_policy is not None:
                     from ati_shared_sdk.common.options.exit_evaluator import amend_exit_policy
                     require(state.status == 'ARMED' and not details.active_close_intent_id and not details.recovery and not details.residual_exit,
@@ -242,10 +281,12 @@ class OptionProtectionRepository:
                     checkpoint = ExitState(decimal_value(state.effective_stop_value),
                         decimal_value(state.highwater_value) if state.highwater_value else None, details.trailing_active,
                         {key: decimal_value(value) for key, value in details.leg_stops.items()},
-                        decimal_value(details.underlying_stop) if details.underlying_stop else None)
+                        decimal_value(details.underlying_stop) if details.underlying_stop else None,
+                        {key: decimal_value(value) for key, value in details.leg_targets.items()})
                     if request.price_revision:
                         from ati_shared_sdk.common.options.exit_evaluator import revise_exit_prices
-                        policy = revise_exit_prices(details.spec.exit_policy, previous, request.exit_policy, checkpoint)
+                        policy = revise_exit_prices(details.spec.exit_policy, previous, request.exit_policy, checkpoint,
+                            user_revision=user_revision, rule_revision=request.rule_revision)
                     else:
                         policy = amend_exit_policy(previous, request.exit_policy, checkpoint)
                     require(policy.initial_stop_value == request.new_stop_value, 'EXIT_RULE_INVALID', 'Amended stop differs from the submitted stop.')
@@ -265,7 +306,11 @@ class OptionProtectionRepository:
                     details = self._change(details, **updates)
                 stop = (decimal_value(request.new_stop_value) if request.price_revision else
                         tighten_stop(ExitState(decimal_value(state.effective_stop_value)), request.new_stop_value).effective_stop)
-                details = self._change(details, session={"effective_stop_value": decimal_string(stop)})
+                checkpoints = dict(session={"effective_stop_value": decimal_string(stop)})
+                if user_revision:
+                    checkpoints['session']['highwater_value'] = None
+                    checkpoints.update(leg_targets={}, trailing_active=False)
+                details = self._change(details, **checkpoints)
             else:
                 require(request.requested_groups is None or request.requested_groups <= details.spec.groups,
                         "PROTECTION_REQUEST_INVALID", "Close request exceeds the confirmed groups.")
@@ -525,17 +570,18 @@ class OptionProtectionRepository:
                     and orders.financial_sequence == receipt.orders.financial_sequence and orders.raw_sequence == receipt.orders.raw_sequence
                     and {item.order_group.order_group_id for item in orders.groups} == {item.group_id for item in receipt.terminal_groups},
                     "TERMINAL_EVIDENCE_CHANGED", "Orders must retain the same terminal facts and release every closing slot.")
-            @asynccontextmanager
-            async def bound_session():
-                yield session
-            exposure = copy(self.exposure)
-            exposure.sessions = bound_session
-            scope = AccountScope(broker=target.broker, environment=target.environment, account_id=target.account_id)
-            reservation = await exposure.get(scope, details.reservation_id)
-            require(reservation is not None and reservation["owner_domain"] == "OPTIONS" and reservation["owner_id"] == state.round_id,
-                    "RESERVATION_SCOPE_CONFLICT", "Release must belong to this exact option round.")
-            await exposure.release(scope, details.reservation_id, expected_version=reservation["resource_version"],
-                orders_evidence_ref=receipt.receipt_hash, confirmed_no_exposure=True)
+            if details.reservation_id is not None:
+                @asynccontextmanager
+                async def bound_session():
+                    yield session
+                exposure = copy(self.exposure)
+                exposure.sessions = bound_session
+                scope = AccountScope(broker=target.broker, environment=target.environment, account_id=target.account_id)
+                reservation = await exposure.get(scope, details.reservation_id)
+                require(reservation is not None and reservation["owner_domain"] == "OPTIONS" and reservation["owner_id"] == state.round_id,
+                        "RESERVATION_SCOPE_CONFLICT", "Release must belong to this exact option round.")
+                await exposure.release(scope, details.reservation_id, expected_version=reservation["resource_version"],
+                    orders_evidence_ref=receipt.receipt_hash, confirmed_no_exposure=True)
             result = self._change(details, session=dict(status="CLOSED", active_close_group_id=None,
                 actual_legs=[dict(leg_id=leg.leg_id, signed_contracts=0) for leg in details.spec.legs],
                 orders_checkpoint=orders.checkpoint, account_checkpoint=account.checkpoint), health_reasons=[],
@@ -560,6 +606,9 @@ class OptionProtectionRepository:
             details = await self._read(session, identity, target)
             await self._writer(session, details, owner, epoch)
             now = await self._now(session)
+            if details.reservation_id is None and not any(leg.signed_contracts for leg in details.session.actual_legs):
+                return details
+            global_halt = bool(budget["global_halt"]) and details.reservation_id is not None
             if details.overnight_approval:
                 from .options_overnight import carry_revocation_reason
                 approval = details.overnight_approval
@@ -567,9 +616,9 @@ class OptionProtectionRepository:
                 if revoke_reason:
                     details = await self._save(session, self._change(details, effective_due_at=approval['default_due_at'],
                         overnight_approval={**approval,'revoked':True,'revoke_reason':revoke_reason}), 'OVERNIGHT_REVOKED')
-            if time_only and now < utc_datetime(details.effective_due_at or details.spec.exit_policy.due_at) and not budget["global_halt"]:
+            if time_only and now < utc_datetime(details.effective_due_at or details.spec.exit_policy.due_at) and not global_halt:
                 return details
-            decision, value, premium, reasons = evaluate_protection(details, market, now=now, global_halt=bool(budget["global_halt"]),
+            decision, value, premium, reasons = evaluate_protection(details, market, now=now, global_halt=global_halt,
                 underlying=underlying, observation_only=observation_only)
             reason = {"DUE_AT": "TIME", "MANUAL_CLOSE": "USER"}.get(decision.reason, decision.reason)
             payload = details.model_dump(mode="json")
@@ -606,6 +655,7 @@ class OptionProtectionRepository:
                 requested_groups=payload["requested_groups"], trailing_active=decision.state.trailing_active,
                 profit_stage_intent_id=payload.get('profit_stage_intent_id'),
                 leg_stops={key: decimal_string(value) for key, value in decision.state.leg_stops.items()},
+                leg_targets={key: decimal_string(value) for key, value in decision.state.leg_targets.items()},
                 underlying_stop=decimal_string(decision.state.underlying_stop) if decision.state.underlying_stop is not None else None,
                 underlying_evidence=underlying.model_dump(mode='json') if underlying else None,
                 market_evidence=market.model_dump(mode="json") if market else None, last_evaluation=evaluation.model_dump(mode="json"))

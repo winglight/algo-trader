@@ -32,6 +32,14 @@ def identity(session_id: str = Path(min_length=1, max_length=128)):
     return session_id
 
 
+@router.post("/confirmed-open")
+async def track_confirmed_open(request: Request):
+    from ati_shared_sdk.common.options.confirmed_open import ConfirmedOptionOpen
+    guardian = getattr(request.app.state, "option_guardian", None)
+    require(guardian is not None, "PROTECTION_UNAVAILABLE", "Guardian is unavailable.")
+    return await guardian.track_confirmed_open(await body(request, ConfirmedOptionOpen))
+
+
 @router.get("/{session_id}")
 async def get(request: Request, session_id: str = Depends(identity),
               execution_target: str = Query(pattern=r"^[0-9a-f]{64}$"),

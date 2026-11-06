@@ -28,17 +28,37 @@ class OptionGroupService:
 
     async def replace(self, group_id, request, *, issuer):
         from .options_reprice import OptionRepriceRepository
-        require(self.guard is not None and self.risk is not None, "PROTECTION_UNAVAILABLE", "Repricing needs current context and Guardian.")
-        await self.guard.guard(request.context)
+        reprices = OptionRepriceRepository(self.repository.sessions)
+        prior = await reprices.prior(group_id, request, issuer)
+        if prior is not None:
+            return prior
+        require(self.guard is not None, "ORDERS_CONTEXT_UNAVAILABLE", "Repricing needs the current broker connection.")
         current = await self.repository.details(request.context, group_id)
-        details = await self.risk.get(current["order_group"]["protection_session_id"], request.context)
-        return await OptionRepriceRepository(self.repository.sessions).request(group_id, request, issuer=issuer, details=details)
+        group = current["order_group"]
+        if issuer == "options" and group["action"] == "OPEN" and group["reservation_id"] is None:
+            from .options_ownership import payload
+            from ati_shared_sdk.common.options.models import OptionExecutionSpec
+            from ati_shared_sdk.common.options.account_evidence import account_key
+            async with self.repository.sessions() as session:
+                stored = await row(session, "SELECT frozen_spec FROM option_order_group WHERE account_key=:key AND group_id=:id",
+                    {"key": account_key(request.context), "id": group_id})
+            spec = OptionExecutionSpec.model_validate(payload(stored["frozen_spec"]))
+            await self._confirmed_price(spec, request.new_signed_limit)
+            return await reprices.request(group_id, request, issuer=issuer, details=None)
+        require(self.risk is not None, "PROTECTION_UNAVAILABLE", "Legacy repricing needs the current Guardian.")
+        await self.guard.guard(request.context)
+        details = await self.risk.get(group["protection_session_id"], request.context)
+        return await reprices.request(group_id, request, issuer=issuer, details=details)
 
     async def cancel(self, group_id, request, *, issuer):
-        require(self.guard is not None and self.risk is not None, "PROTECTION_UNAVAILABLE", "Cancellation needs current context and Guardian.")
+        require(self.guard is not None, "ORDERS_CONTEXT_UNAVAILABLE", "Cancellation needs current context.")
         await self.guard.guard(request.context)
         current = await self.repository.details(request.context, group_id)
-        details = await self.risk.get(current["order_group"]["protection_session_id"], request.context)
+        group = current["order_group"]
+        details = None
+        if not (issuer == "options" and group["action"] == "OPEN" and group["reservation_id"] is None):
+            require(self.risk is not None, "PROTECTION_UNAVAILABLE", "This cancellation needs the current Guardian.")
+            details = await self.risk.get(group["protection_session_id"], request.context)
         try:
             return await self.cancels.request(group_id, request, issuer=issuer, details=details)
         except OptionDomainError as exc:
@@ -46,7 +66,7 @@ class OptionGroupService:
             # Runner records any native attempt. Such an expired PAPER opening
             # has no broker parent to cancel. Resolve that exact attempt once;
             # never send again and never infer absence from a transport error.
-            original = details.entry_authorization.command if details.entry_authorization is not None else None
+            original = details.entry_authorization.command if details is not None and details.entry_authorization is not None else None
             if (exc.code != 'CANCEL_NATIVE_ORDER_UNRESOLVED' or self.runner is None or original is None
                     or original.order_group.order_group_id != group_id or original.order_group.action != 'OPEN'
                     or original.order_group.execution_target.environment != 'PAPER'
@@ -101,8 +121,11 @@ class OptionGroupService:
         require(self.guard is not None, "ORDERS_CONTEXT_UNAVAILABLE", "A current Runner guard is required.")
         await self.guard.guard(command.order_group.execution_target)
         if command.order_group.action == "OPEN":
-            require(self.risk is not None, "PROTECTION_UNAVAILABLE", "Risk opening authority is required.")
-            approval = await self.dispatches.authorize_entry(command, await self.risk.authorize_entry(command))
+            if command.order_group.reservation_id is None:
+                approval = await self.dispatches.authorize_confirmed_open(command)
+            else:
+                require(self.risk is not None, "PROTECTION_UNAVAILABLE", "Risk opening authority is required.")
+                approval = await self.dispatches.authorize_entry(command, await self.risk.authorize_entry(command))
         else:
             details, permit, issuer = await self._authority(command)
             approval = await self.dispatches.authorize(command, details, permit)
@@ -132,7 +155,9 @@ class OptionGroupService:
         require(recover or (state["order_group"]["status"] == "PENDING" and state["admission_phase"] == "PENDING"),
                 "DISPATCH_NOT_PENDING", "A canceled or terminal group cannot claim funds or start sending.")
         if not recover:
-            if group.action == "OPEN":
+            if group.action == "OPEN" and group.reservation_id is None:
+                owner = None
+            elif group.action == "OPEN":
                 require(self.risk is not None, "PROTECTION_UNAVAILABLE", "Risk opening authority is required.")
                 reservation = await self.risk.entry_reservation(command)
                 await self.risk.claim_entry(command, expected_version=reservation.resource_version)
@@ -146,7 +171,19 @@ class OptionGroupService:
             else:
                 details, _, _ = await self._authority(command)
                 owner = details.close_authorization.guardian_instance_id
-            recover = not await self.dispatches.begin(command, owner)
+            try:
+                recover = not await self.dispatches.begin(command, owner)
+            except OptionDomainError as exc:
+                if (group.action != "OPEN" or group.reservation_id is not None
+                        or exc.code not in {"QUOTE_EXPIRED", "REPLACEMENT_EVIDENCE_CHANGED", "ENTRY_REPLACEMENT_BLOCKED"}):
+                    raise
+                # This attempt did not enter SENDING. Retain a real no-send
+                # proof instead of leaving an invalid opening in the queue.
+                from ati_shared_sdk.common.options.cancel import OptionCancelRequest
+                await self.cancels.request(group.order_group_id, OptionCancelRequest(
+                    context=group.execution_target, command_id="retire-"+command.payload_hash,
+                    expected_version=state["resource_version"], reason=exc.code), issuer="options", details=None)
+                return None
         try:
             receipt = await self.runner.submit_option_group(command, recover=recover)
             await self.dispatches.finish(command, receipt)
@@ -222,7 +259,7 @@ class OptionGroupService:
                     'options.account', 'risk.options.authority', 'runner.options.context'},
             registry_services={'broker-runner', 'risk', 'account'})
 
-    async def _adapter_identity(self, target):
+    async def _capabilities(self, target):
         from ati_shared_sdk.common.options.market_reads import market_scope
         from ati_shared_sdk.common.options.canonical import utc_datetime
         from datetime import datetime, timezone
@@ -232,7 +269,30 @@ class OptionGroupService:
         require(utc_datetime(capabilities.observed_at) <= datetime.now(timezone.utc) < utc_datetime(capabilities.expires_at),
                 "CAPABILITY_EXPIRED", "Current adapter capabilities expired.")
         await self.guard.guard(target)
-        return capabilities.adapter_id
+        return capabilities
+
+    async def _adapter_identity(self, target):
+        return (await self._capabilities(target)).adapter_id
+
+    async def _confirmed_price(self, spec, signed_limit):
+        from ati_shared_sdk.common.options.canonical import decimal_value
+        from ati_shared_sdk.common.options.residual import execution_structure
+        from ati_shared_sdk.common.options.semantics import execution_status_available
+        target = spec.execution_target
+        caps = await self._capabilities(target)
+        family = execution_structure(spec.legs)
+        shape = next((item for item in caps.shapes if item.route == "NATIVE" and item.structure == family), None)
+        require(shape is not None and shape.net_tick is not None
+            and execution_status_available(shape.capability.status, target)
+            and len(spec.legs) <= shape.max_legs and max(abs(leg.ratio) for leg in spec.legs) <= shape.max_ratio
+            and (len(spec.legs) == 1 or shape.native_combo),
+            "NATIVE_OPERATION_UNAVAILABLE", "The broker does not support this option structure.")
+        price = decimal_value(signed_limit)
+        require(price % decimal_value(shape.net_tick) == 0, "PRICE_OFF_TICK", "The net limit is off the broker's tick.")
+        require((price != 0 or shape.zero_net_price)
+            and (len(spec.legs) != 1 or price * spec.legs[0].ratio >= 0),
+            "PRICE_DIRECTION_INVALID", "The limit does not match the broker's supported debit or credit.")
+        return caps.adapter_id
 
     async def accept_close(self, command):
         command = OptionOrderGroupCommand.model_validate(command.model_dump(mode="json"))
@@ -259,7 +319,8 @@ class OptionGroupService:
     async def accept_open(self, command):
         command = OptionOrderGroupCommand.model_validate(command.model_dump(mode="json"))
         group = command.order_group
-        require(group.action == "OPEN", "SERVICE_SCOPE_DENIED", "Options may submit only opening commands.")
+        require(group.action == "OPEN" and group.reservation_id is not None,
+                "SERVICE_SCOPE_DENIED", "This legacy endpoint accepts only reserved opening commands.")
         receipt = await self.repository.accepted(command)
         if receipt is not None:
             return receipt
@@ -277,3 +338,22 @@ class OptionGroupService:
                 guardian_instance_id=details.session.guardian_owner, adapter_id=await self._adapter_identity(group.execution_target), replacement_receipt=replacement)
         await self.guard.guard(group.execution_target)
         return receipt
+
+    async def accept_confirmed_open(self, request):
+        from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim
+        target = request.spec.execution_target
+        require(self.guard is not None, "ORDERS_CONTEXT_UNAVAILABLE", "A current Runner guard is required.")
+        scope = request.scope()
+        # The claim id is stable through transport retries. It cannot produce
+        # a second opening for the same durable Options order.
+        lease = await self.repository.leases.claim(scope.protection_session_id,
+            WriterLeaseClaim(context=target, guardian_instance_id="orders-confirmed-open",
+                command_id="intake-"+request.order_id))
+        command = request.command(lease.guardian_epoch)
+        receipt = await self.repository.accepted(command)
+        if receipt is not None:
+            return receipt
+        await self.guard.guard(target)
+        return await self.repository.accept(command, request.spec, issuer="options",
+            guardian_instance_id=lease.guardian_instance_id, adapter_id=await self._confirmed_price(request.spec, command.order_group.signed_limit),
+            confirmed_open=True)

@@ -26,8 +26,11 @@ async def cancel_unsent(session, state, original, request, *, issuer, details, a
             "ORDER_MAY_HAVE_BEEN_SENT", "Only an order that never entered sending can be canceled locally.")
     await require_no_native_effect(session, state)
     now = (await row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
+    group = original.order_group
+    owner, epoch = ('orders-confirmed-open', group.guardian_epoch) if details is None else (
+        details.session.guardian_owner, details.session.guardian_epoch)
     proof = OptionUnsentCancellation(request=request, original=original, issuer=issuer,
-        guardian_instance_id=details.session.guardian_owner, guardian_epoch=details.session.guardian_epoch,
+        guardian_instance_id=owner, guardian_epoch=epoch,
         canceled_at=utc_string(now))
     wire = canonical_bytes(proof.model_dump(mode="json")).decode()
     await session.execute("""INSERT INTO option_cancel_command

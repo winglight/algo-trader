@@ -259,6 +259,8 @@ Residual single-leg commands retain REDUCE_RESIDUAL and close-only position inte
 
 Options requests a normal CLOSE price change through Risk's `POST /internal/options/v1/protection-sessions/{session}/replace/{group}`; Risk forwards the typed request to Orders `POST /internal/options/v1/order-groups/{group}/replace`. The request binds context, command ID, expected group version, new signed limit and an observed quote hash. Orders saves the immutable instruction and cancellation in the same account transaction. Duplicate command IDs return the original accepted receipt. Apply the updated ORDER_GROUPS SQL block for `option_reprice_request`.
 
+For a directly confirmed opening, Options calls Orders without a Risk reservation or writer approval. Orders cancels the previous order, verifies the terminal parent and the contracts' broker positions, then transfers the round slot to one successor for the actual remainder. The successor retains the original contracts, ratios, deadline and price review, with the signed limit from the user's amendment. A late fill is checked again before dispatch. Risk observes the same round and runs the user's exit rules against actual filled exposure.
+
 After original terminal reconciliation, the retained instruction accompanies the replacement receipt. Guardian uses a fresh quote and rechecks exit slippage and native tick before issuing the successor permit. Intake marks the instruction REPLACED with the new group; residual liquidation or final closure supersedes unused instructions. The observed quote is an audit reference, not fresh execution authority. The existing main flow now reprices the remaining close quantity to -0.25. Opening repricing and reservation adjustment remain the next original work item.
 
 

@@ -40,20 +40,21 @@ async def restore_exposure(repository, notice, orders, lease):
         # This is not a new admission decision. Existing exposure must be
         # recorded even when the account is halted or its funds are insufficient.
         # Retain at least the original claim and freeze all further admission.
-        @asynccontextmanager
-        async def bound_session():
-            yield session
-        exposure = copy(repository.exposure)
-        exposure.sessions = bound_session
-        scope = AccountScope(broker=target.broker, environment=target.environment, account_id=target.account_id)
-        previous = await exposure.get(scope, details.reservation_id)
-        require(previous is not None and previous["owner_domain"] == "OPTIONS" and previous["owner_id"] == state.round_id
-                and previous["bound_order_group_id"] is not None,
-                "RECOVERY_RESERVATION_MISSING", "Late fills must retain their original bound option reservation.")
-        await session.execute("""UPDATE account_exposure_claims SET status='COMMITTED',remaining_bp_cash=held_bp_cash,
-            remaining_cash=held_cash,expires_at=NULL,release_evidence_ref=NULL,reflection_evidence_ref=NULL,
-            resource_version=resource_version+1 WHERE account_key=:key AND reservation_id=:id""",
-            {"key": key, "id": details.reservation_id})
+        if details.reservation_id is not None:
+            @asynccontextmanager
+            async def bound_session():
+                yield session
+            exposure = copy(repository.exposure)
+            exposure.sessions = bound_session
+            scope = AccountScope(broker=target.broker, environment=target.environment, account_id=target.account_id)
+            previous = await exposure.get(scope, details.reservation_id)
+            require(previous is not None and previous["owner_domain"] == "OPTIONS" and previous["owner_id"] == state.round_id
+                    and previous["bound_order_group_id"] is not None,
+                    "RECOVERY_RESERVATION_MISSING", "Late fills must retain their original bound option reservation.")
+            await session.execute("""UPDATE account_exposure_claims SET status='COMMITTED',remaining_bp_cash=held_bp_cash,
+                remaining_cash=held_cash,expires_at=NULL,release_evidence_ref=NULL,reflection_evidence_ref=NULL,
+                resource_version=resource_version+1 WHERE account_key=:key AND reservation_id=:id""",
+                {"key": key, "id": details.reservation_id})
         await session.execute("UPDATE account_exposure_budget SET option_recovery_required=1 WHERE account_key=:key", {"key": key})
         actual = {leg.leg_id: 0 for leg in details.spec.legs}
         for lot in orders.lots:
@@ -69,7 +70,8 @@ async def restore_exposure(repository, notice, orders, lease):
             orders_evidence=orders.model_dump(mode="json"), close_authorization=None, replacement_receipt=None,
             health_reasons=["LATE_EXPOSURE_RECONCILIATION_REQUIRED"])
         result = await repository._save(session, restored, "LATE_EXPOSURE_RESTORED")
-        await exposure._event(session, key, details.reservation_id, "RESERVATION_RESTORED",
-            {"recovery": notice.model_dump(mode="json"), "previous_reservation": previous,
-             "reservation": await exposure.get(scope, details.reservation_id)})
+        if details.reservation_id is not None:
+            await exposure._event(session, key, details.reservation_id, "RESERVATION_RESTORED",
+                {"recovery": notice.model_dump(mode="json"), "previous_reservation": previous,
+                 "reservation": await exposure.get(scope, details.reservation_id)})
         return result

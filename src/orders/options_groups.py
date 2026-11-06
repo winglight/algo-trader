@@ -43,7 +43,7 @@ class OptionOrderGroupRepository:
             return CommandAccepted.model_validate(payload(previous["accepted_receipt"]))
 
     @staticmethod
-    def _validate(command, spec, issuer, permit, replacement_receipt=None):
+    def _validate(command, spec, issuer, permit, replacement_receipt=None, confirmed_reprice=False):
         command = OptionOrderGroupCommand.model_validate(command)
         spec = OptionExecutionSpec.model_validate(spec)
         wire, plan = command.model_dump(mode="json"), spec.model_dump(mode="json")
@@ -62,7 +62,7 @@ class OptionOrderGroupRepository:
             require(permit is None, "ORDER_AUTHORITY_INVALID", "An opening group cannot consume a close permit.")
             with localcontext() as context:
                 context.prec = 160
-                require(decimal_value(group.signed_limit) <= decimal_value(spec.order_policy.entry_signed_limit)
+                require(confirmed_reprice or decimal_value(group.signed_limit) <= decimal_value(spec.order_policy.entry_signed_limit)
                         + (decimal_value(spec.order_policy.max_adverse_slippage) if replacement_receipt else 0),
                         "PRICE_POLICY_EXCEEDED", "Opening limit is worse than the confirmed entry policy.")
         else:
@@ -76,12 +76,18 @@ class OptionOrderGroupRepository:
         return command, spec, permit
 
     async def accept(self, command: OptionOrderGroupCommand, spec: OptionExecutionSpec, *, issuer: str,
-                     guardian_instance_id: str, adapter_id: str, close_permit: ClosePermit | None = None, replacement_receipt=None) -> CommandAccepted:
+                     guardian_instance_id: str, adapter_id: str, close_permit: ClosePermit | None = None,
+                     replacement_receipt=None, confirmed_open=False, confirmed_reprice=None) -> CommandAccepted:
         require(isinstance(adapter_id, str) and bool(adapter_id.strip()), "ADAPTER_ID_REQUIRED", "Orders needs a Runner-attested adapter identity.")
-        command, spec, close_permit = self._validate(command, spec, issuer, close_permit, replacement_receipt)
+        command, spec, close_permit = self._validate(command, spec, issuer, close_permit, replacement_receipt,
+            confirmed_reprice=confirmed_reprice is not None)
         require(type(guardian_instance_id) is str and 0 < len(guardian_instance_id) <= 128 and guardian_instance_id == guardian_instance_id.strip(),
                 "WRITER_REQUEST_INVALID", "A verified current Guardian instance is required.")
         group, target = command.order_group, command.order_group.execution_target
+        require(confirmed_open == (group.action == "OPEN" and group.reservation_id is None)
+                and (not confirmed_open or replacement_receipt is None)
+                and (confirmed_reprice is None or confirmed_open),
+                "ORDER_AUTHORITY_INVALID", "Unreserved openings require the confirmed-order endpoint.")
         key, identity = account_key(target), group.order_group_id
         async with self.sessions() as session:
             await lock_account(session, target)
@@ -101,7 +107,8 @@ class OptionOrderGroupRepository:
             if terminal is not None:
                 from .options_recovery import allow_terminal_close
                 await allow_terminal_close(session, group)
-            await self.leases.assert_writer(session, target, group.protection_session_id, group.guardian_epoch, owner=guardian_instance_id)
+            if not confirmed_open:
+                await self.leases.assert_writer(session, target, group.protection_session_id, group.guardian_epoch, owner=guardian_instance_id)
             now = await self.leases._now(session)
             require(now < utc_datetime(command.expires_at).replace(tzinfo=None), "QUOTE_EXPIRED", "Order command's quote validity expired.")
             if close_permit:
@@ -121,10 +128,14 @@ class OptionOrderGroupRepository:
             require(unresolved is None and unallocated is None, "ORDER_RECONCILIATION_REQUIRED", "Unresolved broker evidence blocks new group admission.")
             if group.action == "OPEN":
                 from .options_recovery import require_entry_clear
-                await require_entry_clear(session, target)
+                if not confirmed_open:
+                    await require_entry_clear(session, target)
                 if replacement_receipt is not None:
                     from .options_replacement import transfer_open_slot
                     await transfer_open_slot(session, command, spec, replacement_receipt)
+                if confirmed_reprice is not None:
+                    from .options_reprice import transfer_confirmed_open
+                    await transfer_confirmed_open(session, command, confirmed_reprice)
                 occupied = await row(session, "SELECT group_id FROM option_order_group WHERE open_round_key=:round",
                     {"round": digest([key, group.round_id])})
                 require(occupied is None, "ROUND_OPEN_ALREADY_ACCEPTED", "A new command cannot open the same round again.")
@@ -138,6 +149,11 @@ class OptionOrderGroupRepository:
                         {"key": key, "basket": group.basket_id, "contract": leg.contract_id, "side": leg.side})
                     require(opposite is None, "CROSS_BASKET_OPPOSITE_EXPOSURE", "Another basket has an opposite opening order in flight.")
             else:
+                opening = await row(session, """SELECT group_id FROM option_order_group WHERE account_key=:key
+                    AND session_id=:id AND action='OPEN' AND JSON_EXTRACT(request,'$.order_group.reservation_id') = 'null'
+                    AND status NOT IN ('FILLED','CANCELED','REJECTED','EXPIRED') LIMIT 1""",
+                    {"key": key, "id": group.protection_session_id})
+                require(opening is None, "OPENING_STILL_WORKING", "The remaining opening must terminate before a closing order.")
                 attempts = await row(session, """SELECT COUNT(*) AS n FROM option_order_group
                     WHERE account_key=:key AND intent_id=:intent AND admission_phase='AUTHORIZED'""", {"key": key, "intent": group.intent_id})
                 require(attempts["n"] < spec.order_policy.max_attempts, "MAX_ORDER_ATTEMPTS", "The exit intent exhausted its native attempt limit.")
@@ -185,6 +201,13 @@ class OptionOrderGroupRepository:
                  "expires": utc_datetime(command.expires_at).replace(tzinfo=None), "now": now})
             state = await row(session, "SELECT * FROM option_order_group WHERE group_id=:id", {"id": identity})
             require(state is not None and state["creation_token"] == creation, "GROUP_ID_CONFLICT", "Group ID is permanently bound to an earlier command.")
+            if confirmed_open:
+                # The initial writer exists for journal referential integrity.
+                # Orders owns the opening command. A closing writer may claim
+                # this session immediately without revoking the pending send.
+                await session.execute("""UPDATE option_writer_lease SET expires_at=UTC_TIMESTAMP(6)
+                    WHERE session_id=:session AND owner=:owner AND epoch=:epoch""",
+                    {"session": group.protection_session_id, "owner": guardian_instance_id, "epoch": group.guardian_epoch})
             contracts = {leg.leg_id: leg.contract for leg in spec.legs}
             bindings = {binding.leg_id: binding for binding in command.bindings}
             for leg in group.legs:
@@ -220,7 +243,9 @@ class OptionOrderGroupRepository:
                      "phase": "REPLACED" if replacement_receipt.reprice_request is not None else "SUPERSEDED"})
             await ensure_client_reference(session, target, identity)
             await project_ownership(session, target)
-            await self._event(session, state, "CLAIM_RESERVATION" if group.action == "OPEN" else "VERIFY_CLOSE_PERMIT",
+            event = ("CONFIRMED_REPRICE_ACCEPTED" if confirmed_reprice is not None else
+                "CONFIRMED_OPEN_ACCEPTED" if confirmed_open else "CLAIM_RESERVATION" if group.action == "OPEN" else "VERIFY_CLOSE_PERMIT")
+            await self._event(session, state, event,
                 {"command": command.model_dump(mode="json"), "guardian_instance_id": guardian_instance_id, "issuer": issuer})
             return receipt
 

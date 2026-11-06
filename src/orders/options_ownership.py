@@ -32,9 +32,10 @@ async def group_event(session, state, kind, value):
     notify_committed(session, 'orders.options.state', state['account_key'])
     # Outputs such as DISPATCH_UNRESOLVED must not wake their own dispatcher.
     # New commands and independently changed facts have separate input topics.
-    if kind in {'CLAIM_RESERVATION', 'VERIFY_CLOSE_PERMIT', 'CANCEL_REQUESTED'}:
+    if kind in {'CLAIM_RESERVATION', 'CONFIRMED_OPEN_ACCEPTED', 'CONFIRMED_REPRICE_ACCEPTED',
+                'VERIFY_CLOSE_PERMIT', 'CANCEL_REQUESTED'}:
         notify_committed(session, 'orders.options.dispatch', state['account_key'])
-    if kind in {'OWNERSHIP_UPDATED', 'PROGRESS_UPDATED', 'ALLOCATION_RECONCILED',
+    if kind in {'OWNERSHIP_UPDATED', 'PROGRESS_UPDATED', 'ALLOCATION_RECONCILED', 'OPEN_REPRICE_SUPERSEDED',
                 'CLOSE_RECONCILED', 'TERMINAL_RECONCILED', 'LIFECYCLE_ALLOCATED', 'DELIVERY_STOCK_EXIT_SETTLED'}:
         notify_committed(session, 'orders.options.facts', state['account_key'])
 
