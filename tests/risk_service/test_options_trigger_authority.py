@@ -39,7 +39,7 @@ def scenario():
         effective_stop_value=spec.exit_policy.initial_stop_value, highwater_value=None, execution_target=target,
         active_close_group_id=None), account_evidence=stale,
         orders_evidence=N(ownership=N(complete=True, as_of=utc_string(now)), groups=[], opening_fills=[]),
-        health_reasons=[], close_reason=None, trailing_active=False, leg_stops={}, underlying_stop=None,
+        health_reasons=[], close_reason=None, trailing_active=False, leg_stops={}, leg_targets={}, underlying_stop=None,
         exit_policy_override=None, effective_due_at=None, requested_groups=None, active_close_intent_id='close',
         residual_exit=False, recovery=None, replacement_receipt=None, market_evidence=market)
     return now, details, market

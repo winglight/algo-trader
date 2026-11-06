@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 from contextlib import asynccontextmanager
 from time import perf_counter
@@ -18,6 +18,10 @@ from ati_shared_sdk.common.options.cancel import OptionCancelRequest
 from ati_shared_sdk.common.options.residual import close_selection
 
 LOGGER = logging.getLogger(__name__)
+EXIT_INPUT_REFRESH = frozenset({
+    'ACCOUNT_SNAPSHOT_STALE', 'ACCOUNT_CAPABILITIES_EXPIRED', 'OWNERSHIP_STALE',
+    'POSITION_SNAPSHOT_STALE', 'QUOTE_EXPIRED',
+})
 
 
 class OptionGuardian:
@@ -164,8 +168,19 @@ class OptionGuardian:
         if renewal_failure is not None:
             raise renewal_failure
         # Orders DB decides validity; a recovery reads the emergency state once.
-        lease = await orders.claim_writer(state.protection_session_id, WriterLeaseClaim(context=state.execution_target,
-            guardian_instance_id=self.instance_id, expected_epoch=state.guardian_epoch, command_id="recover-" + str(uuid4())))
+        claim = WriterLeaseClaim(context=state.execution_target, guardian_instance_id=self.instance_id,
+            expected_epoch=state.guardian_epoch, command_id="recover-" + str(uuid4()))
+        try:
+            lease = await orders.claim_writer(state.protection_session_id, claim)
+        except OptionDomainError as exc:
+            if exc.code != 'WRITER_EPOCH_CONFLICT':
+                raise
+            # Orders may have committed the prior claim while its response or
+            # Risk's local receipt write failed. Re-read the authoritative fence.
+            writer = await orders.writer_lease(state.protection_session_id, state.execution_target)
+            claim = WriterLeaseClaim(context=state.execution_target, guardian_instance_id=self.instance_id,
+                expected_epoch=writer.guardian_epoch, command_id="recover-" + str(uuid4()))
+            lease = await orders.claim_writer(state.protection_session_id, claim)
         return await self.repository.record_lease(lease)
 
     async def run_once(self):
@@ -244,7 +259,7 @@ class OptionGuardian:
             observation_only=observation_only)
         return current
 
-    async def exit_inputs(self, details):
+    async def exit_inputs(self, details, *, reconciled_account=None):
         state = details.session
         require(self.account is not None,
                 'EXIT_INPUTS_UNAVAILABLE', 'Closing needs native account evidence.')
@@ -255,54 +270,67 @@ class OptionGuardian:
         market_query = OptionMarketQuery(context=state.execution_target, legs=details.spec.legs,
             bindings=details.spec.bindings, purpose='PROTECTION', max_age_ms=5000,
             max_leg_skew_ms=details.spec.entry_policy.max_leg_skew_ms)
-        # These independent native reads must overlap: waiting for the quote
-        # after collecting balances consumes the account's admission window.
-        # Join both tasks even on failure so no detached refresh can outlive
-        # the attempt. Source clocks and final authorization stay unchanged.
-        results = await asyncio.gather(
-            self.account.snapshot(state.execution_target, refresh=True),
-            self.market.snapshot(market_query), return_exceptions=True)
-        for result in results:
-            if isinstance(result, BaseException):
-                raise result
-        account, market = results
-        if utc_datetime(market.expires_at) <= datetime.now(timezone.utc):
-            market = await self.market.snapshot(market_query)
-        try:
-            account.require_fresh()
-        except OptionDomainError as exc:
-            if exc.code not in {'ACCOUNT_SNAPSHOT_STALE', 'ACCOUNT_CAPABILITIES_EXPIRED'}:
+
+        async def account_input(reuse):
+            if reuse and reconciled_account is not None:
+                try:
+                    reconciled_account.require_fresh(datetime.now(timezone.utc) + timedelta(seconds=2))
+                except OptionDomainError as exc:
+                    if exc.code not in EXIT_INPUT_REFRESH:
+                        raise
+                else:
+                    return reconciled_account
+            return await self.account.snapshot(state.execution_target, refresh=True)
+
+        # The three sources are independent. Reconciliation checks their
+        # agreement after collection, with the original clocks intact.
+        for retry in (True, False):
+            try:
+                results = await asyncio.gather(
+                    account_input(retry),
+                    self.market.snapshot(market_query), self._orders().protection_snapshot(query),
+                    return_exceptions=True)
+                for result in results:
+                    if isinstance(result, BaseException):
+                        raise result
+                account, market, orders = results
+                account.require_fresh()
+                require(account.complete, 'ACCOUNT_RECONCILIATION_REQUIRED',
+                        'Native account reconciliation: '+', '.join(account.blocking_reasons))
+                now = datetime.now(timezone.utc)
+                minimum = 2 if retry else 0
+                quote_short = (utc_datetime(market.expires_at)-now).total_seconds() <= minimum
+                orders_old = (now-utc_datetime(orders.ownership.as_of)).total_seconds() >= 5
+                # Account can finish a long collection with fresh balances
+                # after the faster quote or ownership read has already aged out.
+                if quote_short and orders_old:
+                    market, orders = await asyncio.gather(self.market.snapshot(market_query),
+                                                         self._orders().protection_snapshot(query))
+                elif quote_short:
+                    market = await self.market.snapshot(market_query)
+                elif orders_old:
+                    orders = await self._orders().protection_snapshot(query)
+                now = datetime.now(timezone.utc)
+                account.require_fresh(now)
+                require((utc_datetime(market.expires_at)-now).total_seconds() > minimum,
+                        'QUOTE_EXPIRED', 'Closing needs a current native quote.')
+                require(0 <= (now-utc_datetime(orders.ownership.as_of)).total_seconds() < 5,
+                        'OWNERSHIP_STALE', 'Closing needs a current Orders snapshot.')
+                acquired = perf_counter()
+                observed = await self.repository.record_inputs(orders, account, owner=self.instance_id, epoch=state.guardian_epoch)
+                now = datetime.now(timezone.utc)
+                funds_age = int((now-utc_datetime(account.observation.as_of)).total_seconds()*1000)
+                quote_remaining = int((utc_datetime(market.expires_at)-now).total_seconds()*1000)
+                if funds_age > 2000 or quote_remaining < 2000:
+                    LOGGER.warning('Option exit input handoff short: session=%s funds_age_ms=%s quote_remaining_ms=%s record_ms=%s',
+                        state.protection_session_id, funds_age, quote_remaining, int((perf_counter()-acquired)*1000))
+                account.require_fresh(now)
+                require(quote_remaining > 0, 'QUOTE_EXPIRED', 'Closing quote expired during input recording.')
+            except OptionDomainError as exc:
+                if retry and exc.code in EXIT_INPUT_REFRESH:
+                    continue
                 raise
-            # A slow independent quote read can consume the first capture.
-            # Obtain new native evidence once; never renew its old timestamp.
-            account = await self.account.snapshot(state.execution_target, refresh=True)
-        require(account.complete, 'ACCOUNT_RECONCILIATION_REQUIRED',
-                'Native account reconciliation: '+', '.join(account.blocking_reasons))
-        acquired = perf_counter()
-        captured_age = int((datetime.now(timezone.utc)-utc_datetime(account.observation.as_of)).total_seconds()*1000)
-        orders = await self._orders().protection_snapshot(query)
-        orders_done = perf_counter()
-        observed = await self.repository.record_inputs(orders, account, owner=self.instance_id, epoch=state.guardian_epoch)
-        recorded = perf_counter()
-        now = datetime.now(timezone.utc)
-        if (utc_datetime(market.expires_at)-now).total_seconds() < 2:
-            # Price the new close after the slow reconciliation, rather than
-            # freezing a command with almost no native handoff time left.
-            # This is another actual read, not an extension of the old quote.
-            market = await self.market.snapshot(market_query)
-            now = datetime.now(timezone.utc)
-        funds_age = int((now-utc_datetime(account.observation.as_of)).total_seconds()*1000)
-        quote_remaining = int((utc_datetime(market.expires_at)-now).total_seconds()*1000)
-        if funds_age > 2000 or quote_remaining < 2000:
-            LOGGER.warning('Option exit input handoff short: session=%s funds_age_ms=%s quote_remaining_ms=%s captured_age_ms=%s orders_ms=%s record_ms=%s final_quote_ms=%s',
-                state.protection_session_id, funds_age, quote_remaining, captured_age,
-                int((orders_done-acquired)*1000), int((recorded-orders_done)*1000),
-                int((perf_counter()-recorded)*1000))
-        # advance() already persisted the exit trigger. Re-evaluating it here
-        # adds another transaction before freezing the same close intent.
-        # Pass the actual quote directly to the final close authorization;
-        # that transaction still checks funds, inventory, writer and price.
-        return observed, market
+            return observed, market
 
     async def close(self, details):
         details = await self.repository.get(details.session.protection_session_id,details.session.execution_target)
@@ -342,7 +370,7 @@ class OptionGuardian:
             basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)
         receipt = await self._orders().reconcile_replacement(ProtectionReplacementRequest(query=query,
             order_group_id=state.active_close_group_id, guardian_instance_id=self.instance_id, guardian_epoch=state.guardian_epoch))
-        current, market = await self.exit_inputs(details)
+        current, market = await self.exit_inputs(details, reconciled_account=receipt.account)
         authority = await self.repository.authorize_replacement(receipt, owner=self.instance_id,
             epoch=current.session.guardian_epoch, market=market)
         return await self._orders().submit_group(authority.command)

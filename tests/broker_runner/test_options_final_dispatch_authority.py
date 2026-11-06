@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 
 from algo_trader_broker_sdk import dataclass_to_payload
+from algo_trader_broker_sdk.errors import BrokerConnectionError
 from algo_trader_broker_sdk.options import BrokerOptionBinding, OptionContractKey
 from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError
@@ -12,6 +13,25 @@ from ati_shared_sdk.common.options.models import ExecutionTarget
 from src.broker_runner.option_dispatch import GuardedOptionDispatch
 from src.broker_runner.options_context import RunnerOptionContext
 from tests.orders.test_options_groups_mariadb import inputs, closing
+
+
+@pytest.mark.asyncio
+async def test_option_dispatch_maps_pre_send_connection_errors_to_options_envelope():
+    from src.broker_runner.option_dispatch_routes import dispatch
+
+    target = ExecutionTarget(account_id='fixture', broker='ALPACA', environment='PAPER',
+                             profile_id='fixture', expected_generation=1)
+    _, opening = inputs(target)
+    command, _ = closing(opening, target)
+    service = N(submit=AsyncMock(side_effect=BrokerConnectionError(
+        'Connection failed', details={'resource_kind': 'ACCOUNT', 'error_type': 'ConnectError'})))
+    request = N(app=N(state=N(options_service_auth=N(authenticate=Mock()), option_dispatch_service=service)),
+                headers={}, query_params={}, body=AsyncMock(return_value=command.model_dump_json().encode()))
+    with pytest.raises(OptionDomainError, match='BROKER_CONNECTION_UNAVAILABLE') as error:
+        await dispatch(request, False)
+    assert error.value.status == 503
+    assert 'resource_kind=ACCOUNT' in error.value.message
+    service.submit.assert_awaited_once_with(command)
 
 
 @pytest.mark.asyncio

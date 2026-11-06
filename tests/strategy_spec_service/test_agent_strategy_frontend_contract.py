@@ -39,6 +39,6 @@ def test_agent_detail_extends_existing_spec_strategy_modal() -> None:
     assert "Agent Decision Health" in detail
     assert "deploymentValidation?.agentStrategy" in detail
     assert "fetchSpecDeploymentPerformance" in detail
-    assert "No runtime status logs" in detail
-    assert "No risk logs" in detail
+    assert "Runtime events" in detail
+    assert "Risk & issues" in detail
     assert "orders" in detail

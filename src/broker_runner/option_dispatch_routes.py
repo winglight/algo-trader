@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Request
 from pydantic import ValidationError
+from algo_trader_broker_sdk.errors import BrokerConnectionError
 
 from ati_shared_sdk.common.options.canonical import strict_json_loads
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
@@ -23,7 +24,16 @@ async def dispatch(request, recover):
         raise OptionDomainError("DISPATCH_REQUEST_INVALID", "A complete exact group command is required.") from exc
     service = getattr(request.app.state, "option_dispatch_service", None)
     require(service is not None, "OPTION_DISPATCH_UNAVAILABLE", "Option dispatch storage is unavailable.")
-    return await (service.recover(command) if recover else service.submit(command))
+    try:
+        return await (service.recover(command) if recover else service.submit(command))
+    except BrokerConnectionError as exc:
+        # The dispatcher already preserves any uncertain native attempt as
+        # OPTION_DISPATCH_UNKNOWN. Keep pre-send failures in the typed options
+        # envelope so Orders can recover the exact original command.
+        from .options_routes import _log_native_read_failure
+        kind = _log_native_read_failure('option_dispatch', exc)
+        raise OptionDomainError('BROKER_CONNECTION_UNAVAILABLE',
+            f'Broker option dispatch connection is unavailable (resource_kind={kind}).', status=503) from exc
 
 
 @router.post("/submit")

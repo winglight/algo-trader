@@ -8,12 +8,40 @@ import pytest
 from src.risk_service.options_guardian import OptionGuardian
 from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.models import ExecutionTarget
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('failure', [None, 'account', 'market'])
+@pytest.mark.parametrize('failure', ['WRITER_EPOCH_CONFLICT', 'WRITER_LEASE_BUSY'])
+async def test_guardian_reacquires_with_orders_epoch_after_a_lost_claim_receipt(failure):
+    target = ExecutionTarget(account_id='paper', broker='ALPACA', environment='PAPER', profile_id='paper', expected_generation=1)
+    details = N(session=N(execution_target=target, protection_session_id='session', guardian_epoch=2,
+                          guardian_owner='previous', lease_expires_at=None))
+    receipt = N(guardian_epoch=4)
+    orders = N(emergency_status=AsyncMock(return_value=None), writer_lease=AsyncMock(return_value=N(guardian_epoch=3)),
+               claim_writer=AsyncMock(side_effect=[OptionDomainError(failure, 'Claim rejected'), receipt]))
+    repository = N(record_lease=AsyncMock(return_value=details))
+    guardian = OptionGuardian(repository, orders=orders, instance_id='guardian')
+
+    if failure == 'WRITER_LEASE_BUSY':
+        with pytest.raises(OptionDomainError, match=failure):
+            await guardian.heartbeat(details)
+        orders.writer_lease.assert_not_awaited()
+        repository.record_lease.assert_not_awaited()
+        return
+    assert await guardian.heartbeat(details) is details
+    orders.writer_lease.assert_awaited_once_with('session', target)
+    first, second = (call.args[1] for call in orders.claim_writer.await_args_list)
+    assert (first.expected_epoch, second.expected_epoch) == (2, 3)
+    assert first.context == second.context == target
+    assert first.command_id != second.command_id
+    repository.record_lease.assert_awaited_once_with(receipt)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure', [None, 'account', 'market', 'orders'])
 async def test_exit_collects_independent_sources_concurrently_and_joins_failed_reads(failure):
-    started = {source: asyncio.Event() for source in ('account', 'market')}
+    started = {source: asyncio.Event() for source in ('account', 'market', 'orders')}
     finished = []
     original_account_clock = utc_string(datetime.now(timezone.utc))
     account = N(complete=True, blocking_reasons=[], observation=N(as_of=original_account_clock), require_fresh=Mock())
@@ -22,7 +50,7 @@ async def test_exit_collects_independent_sources_concurrently_and_joins_failed_r
 
     async def read(source, result):
         started[source].set()
-        await started['market' if source == 'account' else 'account'].wait()
+        await asyncio.gather(*(event.wait() for event in started.values()))
         await asyncio.sleep(0)
         finished.append(source)
         if failure == source:
@@ -34,7 +62,10 @@ async def test_exit_collects_independent_sources_concurrently_and_joins_failed_r
                           plan_hash='hash', guardian_epoch=2), spec=N(basket_id='basket', legs=[], bindings=[],
                           entry_policy=N(max_leg_skew_ms=1000)))
     repository = N(record_inputs=AsyncMock(return_value=details), evaluate=AsyncMock())
-    orders = N(protection_snapshot=AsyncMock(return_value=object()))
+    orders_snapshot = N(ownership=N(as_of=original_account_clock))
+    async def orders_read(*a):
+        return await read('orders', orders_snapshot)
+    orders = N(protection_snapshot=AsyncMock(side_effect=orders_read))
     async def account_read(*a, **kw):
         return await read('account', account)
     async def market_read(*a):
@@ -51,14 +82,13 @@ async def test_exit_collects_independent_sources_concurrently_and_joins_failed_r
                     await guardian.exit_inputs(details)
             else:
                 assert await guardian.exit_inputs(details) == (details, market)
-    assert set(finished) == {'account', 'market'}
+    assert set(finished) == {'account', 'market', 'orders'}
     if failure:
-        orders.protection_snapshot.assert_not_awaited()
         repository.record_inputs.assert_not_awaited()
         repository.evaluate.assert_not_awaited()
     else:
         guardian.account.snapshot.assert_awaited_once_with(target, refresh=True)
-        repository.record_inputs.assert_awaited_once_with(orders.protection_snapshot.return_value, account,
+        repository.record_inputs.assert_awaited_once_with(orders_snapshot, account,
                                                        owner='guardian', epoch=2)
         repository.evaluate.assert_not_awaited()
         assert account.observation.as_of == original_account_clock
@@ -71,13 +101,14 @@ async def test_slow_exit_inputs_recollect_sources_once_without_changing_original
     old_quote = N(expires_at=utc_string(now - timedelta(seconds=1)))
     new_quote = N(expires_at=utc_string(now + timedelta(seconds=5)))
     old_account = N(require_fresh=Mock(side_effect=OptionDomainError('ACCOUNT_SNAPSHOT_STALE', 'slow quote')))
-    new_account = N(complete=True, blocking_reasons=[], observation=N(as_of=utc_string(now)))
+    new_account = N(complete=True, blocking_reasons=[], observation=N(as_of=utc_string(now)), require_fresh=Mock())
     target = object()
     details = N(session=N(execution_target=target, protection_session_id='session', round_id='round',
                           plan_hash='hash', guardian_epoch=2), spec=N(basket_id='basket', legs=[], bindings=[],
                           entry_policy=N(max_leg_skew_ms=1000)))
     repository = N(record_inputs=AsyncMock(return_value=details), evaluate=AsyncMock())
-    guardian = OptionGuardian(repository, orders=N(protection_snapshot=AsyncMock(return_value=object())),
+    orders = N(ownership=N(as_of=utc_string(now)))
+    guardian = OptionGuardian(repository, orders=N(protection_snapshot=AsyncMock(return_value=orders)),
         account=N(snapshot=AsyncMock(side_effect=[old_account, new_account])),
         market=N(snapshot=AsyncMock(side_effect=[old_quote, new_quote])), instance_id='guardian')
     guardian.underlying_input = AsyncMock(return_value=None)
@@ -112,21 +143,50 @@ async def test_close_freezes_the_captured_quote_once_and_never_reprices_an_ambig
 
 
 @pytest.mark.asyncio
-async def test_exit_reprices_an_unfrozen_close_after_reconciliation_consumes_its_quote_window():
+@pytest.mark.parametrize('seconds_remaining', [-1, 1])
+@pytest.mark.parametrize('receipt_state', ['missing', 'fresh', 'stale'])
+async def test_exit_recaptures_short_quotes_and_reuses_fresh_replacement_funds(seconds_remaining, receipt_state):
     now = datetime.now(timezone.utc)
-    short = N(expires_at=utc_string(now+timedelta(seconds=1)))
+    short = N(expires_at=utc_string(now+timedelta(seconds=seconds_remaining)))
     fresh = N(expires_at=utc_string(now+timedelta(seconds=5)))
     account = N(complete=True, blocking_reasons=[], observation=N(as_of=utc_string(now)), require_fresh=Mock())
     details = N(session=N(execution_target=object(), protection_session_id='session', round_id='round',
                           plan_hash='hash', guardian_epoch=2), spec=N(basket_id='basket', legs=[], bindings=[],
                           entry_policy=N(max_leg_skew_ms=1000)))
     repository = N(record_inputs=AsyncMock(return_value=details), evaluate=AsyncMock())
-    guardian = OptionGuardian(repository, orders=N(protection_snapshot=AsyncMock(return_value=object())),
+    orders = N(ownership=N(as_of=utc_string(now)))
+    guardian = OptionGuardian(repository, orders=N(protection_snapshot=AsyncMock(return_value=orders)),
         account=N(snapshot=AsyncMock(return_value=account)),
         market=N(snapshot=AsyncMock(side_effect=[short, fresh])), instance_id='guardian')
+    reconciled = {'missing': None, 'fresh': account, 'stale': N(require_fresh=Mock(
+        side_effect=OptionDomainError('ACCOUNT_SNAPSHOT_STALE', 'Receipt expired')))}[receipt_state]
     with patch('src.risk_service.options_guardian.ProtectionOrdersQuery'), \
          patch('src.risk_service.options_guardian.OptionMarketQuery'):
-        assert await guardian.exit_inputs(details) == (details, fresh)
+        assert await guardian.exit_inputs(details, reconciled_account=reconciled) == (details, fresh)
     assert guardian.market.snapshot.await_count == 2
-    assert short.expires_at == utc_string(now+timedelta(seconds=1))
+    assert guardian.account.snapshot.await_count == (0 if receipt_state == 'fresh' else 1)
+    guardian.orders.protection_snapshot.assert_awaited_once()
+    assert short.expires_at == utc_string(now+timedelta(seconds=seconds_remaining))
     repository.evaluate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_exit_does_not_hand_off_account_evidence_that_expired_during_recording():
+    now = datetime.now(timezone.utc)
+    expired = OptionDomainError('ACCOUNT_SNAPSHOT_STALE', 'Expired during recording')
+    account = N(complete=True, blocking_reasons=[], observation=N(as_of=utc_string(now)),
+                require_fresh=Mock(side_effect=[None, None, expired]))
+    replacement = N(complete=True, blocking_reasons=[], observation=N(as_of=utc_string(now)), require_fresh=Mock())
+    quote = N(expires_at=utc_string(now+timedelta(seconds=10)))
+    orders = N(ownership=N(as_of=utc_string(now)))
+    details = N(session=N(execution_target=object(), protection_session_id='session', round_id='round',
+                          plan_hash='hash', guardian_epoch=2), spec=N(basket_id='basket', legs=[], bindings=[],
+                          entry_policy=N(max_leg_skew_ms=1000)))
+    repository = N(record_inputs=AsyncMock(side_effect=['expired', 'fresh']))
+    guardian = OptionGuardian(repository, orders=N(protection_snapshot=AsyncMock(return_value=orders)),
+        account=N(snapshot=AsyncMock(side_effect=[account, replacement])),
+        market=N(snapshot=AsyncMock(return_value=quote)), instance_id='guardian')
+    with patch('src.risk_service.options_guardian.ProtectionOrdersQuery'), \
+         patch('src.risk_service.options_guardian.OptionMarketQuery'):
+        assert await guardian.exit_inputs(details) == ('fresh', quote)
+    assert repository.record_inputs.await_args.args[1] is replacement

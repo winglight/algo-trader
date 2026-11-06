@@ -68,6 +68,33 @@ async def test_local_send_transition_still_requires_current_risk_at_native_bound
 
 
 @pytest.mark.asyncio
+async def test_close_uses_local_fence_then_rechecks_risk_at_native_boundary():
+    command = N(order_group=N(order_group_id='group', protection_session_id='session', action='CLOSE',
+        execution_target=N(account_id='account', broker='ALPACA', environment='PAPER')))
+    service = OptionGroupService(N(sessions=None, details=AsyncMock(return_value={
+        'order_group': {'status': 'PENDING'}, 'admission_phase': 'PENDING'})),
+        guard=N(guard=AsyncMock()), risk=None)
+    service._authority = AsyncMock(side_effect=OptionDomainError('CLOSE_PERMIT_EXPIRED', 'Close permit expired.'))
+    service.dispatches = N(begin=AsyncMock(return_value=True), finish=AsyncMock(), expire_not_started=AsyncMock(),
+        authorize=AsyncMock(), leases=N(get=AsyncMock(return_value=N(guardian_instance_id='guardian'))))
+    native_send = AsyncMock()
+
+    async def runner(exact, *, recover):
+        if recover:
+            raise OptionDomainError('OPTION_DISPATCH_NOT_FOUND', 'Native send never started.')
+        await service.authorize_dispatch(exact)
+        return await native_send(exact)
+
+    service.runner = N(submit_option_group=AsyncMock(side_effect=runner))
+    with pytest.raises(OptionDomainError, match='CLOSE_PERMIT_EXPIRED'):
+        await service.dispatch(command)
+    service.dispatches.begin.assert_awaited_once_with(command, 'guardian')
+    service._authority.assert_awaited_once_with(command)
+    service.dispatches.authorize.assert_not_awaited()
+    native_send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_confirmed_open_dispatch_does_not_contact_risk():
     command=N(order_group=N(action='OPEN',reservation_id=None,order_group_id='confirmed',execution_target=N(
         account_id='account',broker='ALPACA',environment='PAPER')))

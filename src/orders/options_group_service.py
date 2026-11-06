@@ -157,20 +157,16 @@ class OptionGroupService:
         if not recover:
             if group.action == "OPEN" and group.reservation_id is None:
                 owner = None
-            elif group.action == "OPEN":
-                require(self.risk is not None, "PROTECTION_UNAVAILABLE", "Risk opening authority is required.")
-                reservation = await self.risk.entry_reservation(command)
-                await self.risk.claim_entry(command, expected_version=reservation.resource_version)
-                # Claim already checks Risk's exact entry authority. Resolve
-                # the local writer for this local SENDING transition; Runner
-                # independently requests current Risk authority at its native
-                # boundary. Repeating that remote assessment here consumed
-                # the short funds/quote lifetime without authorizing a send.
+            else:
+                if group.action == "OPEN":
+                    require(self.risk is not None, "PROTECTION_UNAVAILABLE", "Risk opening authority is required.")
+                    reservation = await self.risk.entry_reservation(command)
+                    await self.risk.claim_entry(command, expected_version=reservation.resource_version)
+                # Close admission and entry claim already checked Risk. The
+                # local transition fences the writer and checks reserved lots.
+                # Runner obtains fresh Risk authority at the native send boundary.
                 writer = await self.dispatches.leases.get(group.execution_target, group.protection_session_id)
                 owner = writer.guardian_instance_id
-            else:
-                details, _, _ = await self._authority(command)
-                owner = details.close_authorization.guardian_instance_id
             try:
                 recover = not await self.dispatches.begin(command, owner)
             except OptionDomainError as exc:
