@@ -138,6 +138,8 @@ async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
                 "position_opened_at": context.position_opened_at.isoformat(),
                 "local_symbol": context.local_symbol, "contract_id": context.contract_id,
                 "atr_value": atr, "atr_timeframe": service._spec_ee_atr_timeframe(record),
+                "entry_atr_value": state.risk.initial_atr,
+                "initial_stop_loss_price": state.risk.initial_stop_price,
                 "stop_loss_price": state.risk.current_stop_price or state.risk.initial_stop_price or sl,
                 "take_profit_price": state.risk.current_take_profit_price or state.risk.initial_take_profit_price or tp})
     return result

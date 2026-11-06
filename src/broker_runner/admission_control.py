@@ -39,6 +39,10 @@ class RunnerAdmissionControl:
         # SQL transaction itself never holds a lock over broker I/O.
         self._writes = asyncio.Lock()
 
+    async def inspect_open_orders_for_deployment(self, count_orders):
+        async with self._writes:
+            return await count_orders()
+
     async def fence(self, target, *, enforce=False):
         async with self._writes:
             require(self.context is not None, "ADMISSION_CONTEXT_UNAVAILABLE", "Verified Runner context is required.")

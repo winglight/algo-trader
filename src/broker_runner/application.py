@@ -1938,6 +1938,23 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     async def open_orders() -> list[dict[str, Any]]:
         return _validated_trade_payloads(await _active_adapter().request_open_orders())
 
+    @app.get("/broker/deployment/open-orders")
+    async def deployment_open_orders() -> dict[str, int]:
+        adapter = _active_adapter()
+        count_orders = getattr(adapter, "count_open_orders_for_deployment", None)
+        if not callable(count_orders):
+            raise HTTPException(status_code=501, detail="Strict native open-order snapshot is unavailable")
+        control = getattr(app.state, "admission_control", None)
+        try:
+            async with asyncio.timeout(6):
+                count = (await control.inspect_open_orders_for_deployment(count_orders)
+                         if control is not None else await count_orders())
+                if _active_adapter() is not adapter:
+                    raise BrokerConnectionError("Broker selection changed during the open-order read")
+        except TimeoutError as exc:
+            raise BrokerConnectionError("Native open-order snapshot timed out") from exc
+        return {"open_orders": count}
+
     @app.get("/broker/orders/executions")
     async def executions(since: str | None = None) -> list[dict[str, Any]]:
         return _validated_trade_payloads(await _active_adapter().request_executions(since))

@@ -244,15 +244,17 @@ async def test_atr_periods_are_independent_on_shared_bar_subscription():
     a.exit_engine_spec.strategy_ee_spec.layers.risk[0].params["atrPeriod"] = 14
     bars = [{"timestamp": (OPENED+timedelta(minutes=5*i)).isoformat(),
              "high": 100+i, "low": 100, "close": 100} for i in range(1,31)]
+    expected_14 = 17 + 6.5 * (13 / 14) ** 16
+    expected_21 = 10 + 10 * (20 / 21) ** 9
     try:
         await service.update_strategy_atr_bars("MNQ", bars, source_timeframe="5m", target_timeframe="5m")
-        assert await service._spec_atr_value(a, "MNQ") == pytest.approx(23.5)
-        assert await service._spec_atr_value(b, "MNQ") == pytest.approx(20)
+        assert await service._spec_atr_value(a, "MNQ") == pytest.approx(expected_14)
+        assert await service._spec_atr_value(b, "MNQ") == pytest.approx(expected_21)
         await service.update_strategy_atr_bars("MNQ", bars[-1:], source_timeframe="5m", target_timeframe="5m")
-        assert await service._spec_atr_value(b, "MNQ") == pytest.approx(20)
+        assert await service._spec_atr_value(b, "MNQ") == pytest.approx(expected_21)
         b.exit_engine_spec.strategy_ee_spec.runtime.timeframe = "15m"
         candidate = next(row for row in await contexts(service, context) if row.position_owner_id == "spec-deployment:44")
-        candidate.atr_value = 23.5
+        candidate.atr_value = expected_14
         await service._evaluate_spec_exit_decision(candidate)
         assert candidate.atr_value is None  # No substitution from A's 5m/14 ATR.
     finally:

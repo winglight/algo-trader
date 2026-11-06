@@ -148,16 +148,18 @@ async def test_daily_atr_is_computed_from_bar_history_and_persisted() -> None:
 
     atr = await store.update_daily_atr_from_bars("MNQ", bars)
 
-    assert atr == pytest.approx(14.0)
+    seed = (10 + 13 * 14) / 14
+    expected = (seed * 13 + 14) / 14
+    assert atr == pytest.approx(expected)
     price = await store.get_price("MNQ")
     position = await store.get_position("MNQ")
-    assert price is not None and price.daily_atr == pytest.approx(14.0)
-    assert position is not None and position.daily_atr == pytest.approx(14.0)
+    assert price is not None and price.daily_atr == pytest.approx(expected)
+    assert position is not None and position.daily_atr == pytest.approx(expected)
 
     await store.update_price({"symbol": "MNQ", "last": 24449.0})
     refreshed = await store.get_price("MNQ")
 
-    assert refreshed is not None and refreshed.daily_atr == pytest.approx(14.0)
+    assert refreshed is not None and refreshed.daily_atr == pytest.approx(expected)
 
 
 @pytest.mark.asyncio
@@ -266,8 +268,29 @@ async def test_daily_atr_keeps_gap_component_between_sessions() -> None:
         target_timeframe="1d",
     )
 
+    # The first 14 bars seed ATR, and the next closed bar applies Wilder smoothing.
     expected = ((13 * 10.0) + (29105.0 - bars[-2]["close"])) / 14.0
     assert atr == pytest.approx(expected)
+
+
+@pytest.mark.asyncio
+async def test_atr_requires_full_period_and_smooths_only_closed_bars() -> None:
+    store = RiskStateStore(position_epsilon=1e-6)
+    start = datetime(2026, 2, 1, tzinfo=timezone.utc)
+    bars = [
+        {"timestamp": start + timedelta(minutes=5 * index), "high": 105.0,
+         "low": 95.0, "close": 100.0}
+        for index in range(5)
+    ]
+    bars[3]["high"] = 115.0
+    bars[4].update(high=500.0, is_closed=False)
+
+    async def update(items):
+        return await store.update_atr_from_bars("MNQ", items, source_timeframe="5m", lookback=3)
+
+    assert await update(bars[:2]) is None
+    assert await update(bars[2:]) == pytest.approx(40 / 3)
+    assert await update([{**bars[4], "high": 105.0, "is_closed": True}]) == pytest.approx(110 / 9)
 
 
 @pytest.mark.asyncio

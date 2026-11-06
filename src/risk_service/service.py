@@ -76,7 +76,7 @@ from .spec_runtime import (
     _record_has_strategy_ee,
 )
 from .session_risk import NoOvernightPositionSupervisor
-from .state import PositionState, PriceState, RiskStateStore, compute_unrealized_pnl, normalize_position_market_price
+from .state import ATR_WARMUP_PERIODS, PositionState, PriceState, RiskStateStore, compute_unrealized_pnl, normalize_position_market_price
 
 LOGGER = logging.getLogger(__name__)
 
@@ -963,7 +963,7 @@ class RiskService:
         periods = [extract_ee_atr_period(record.exit_engine_spec)
                    for record in self._spec_runtime_registry.records()
                    if record.exit_engine_spec is not None] if self._spec_runtime_registry is not None else []
-        bars_needed = max([24, *(period + 2 for period in periods)])
+        bars_needed = max([14, *periods]) * ATR_WARMUP_PERIODS
         total_seconds = max(seconds * bars_needed, 3600)
         if total_seconds <= 86400:
             return timedelta(days=1)

@@ -325,23 +325,29 @@ def test_post_dispatch_timeout_retains_pending_close_reservation():
         service._mark_submission_failed = AsyncMock()
         result = await service.submit_order(submission)
         assert result is pending
+        assert service.active_submissions == 0
         service._submit_to_ib.assert_awaited_once()
         service._mark_submission_failed.assert_not_awaited()
         assert pending.status is OrderStatus.PENDING_SUBMIT
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("code,rejected", [
-    ("FUTURE_REDUCTION_UNCONFIRMED", True),
-    ("UNCLASSIFIED_BROKER_ERROR", False),
+@pytest.mark.parametrize("asset,code,rejected", [
+    ("FUT", "FUTURE_REDUCTION_UNCONFIRMED", True),
+    ("FUT", "future_order_pre_send_timeout", True),
+    ("STK", "MAX_SYMBOL_POSITION", True),
+    ("STK", "POSITION_REDUCTION_UNCONFIRMED", True),
+    ("FUT", "MAX_SYMBOL_POSITION", False),
+    ("STK", "UNCLASSIFIED_BROKER_ERROR", False),
 ])
-def test_futures_close_only_releases_reservation_for_proven_pre_send_rejection(code, rejected):
+def test_close_only_releases_reservation_for_proven_pre_send_rejection(asset, code, rejected):
     async def scenario():
         service, submission, pending = setup([entry()])
-        submission.sec_type = pending.sec_type = "FUT"
-        submission.symbol = pending.symbol = "MNQ"
-        submission.local_symbol = pending.local_symbol = "MNQZ6"
-        submission.last_trade_date = "202612"
+        submission.sec_type = pending.sec_type = asset
+        if asset == "FUT":
+            submission.symbol = pending.symbol = "MNQ"
+            submission.local_symbol = pending.local_symbol = "MNQZ6"
+            submission.last_trade_date = "202612"
         service._admit_close_submission = AsyncMock()
         service._ensure_broker_switch_allows_submission = AsyncMock()
         service._active_adapter_identity = AsyncMock(return_value=("ibkr_paper", "PAPER"))

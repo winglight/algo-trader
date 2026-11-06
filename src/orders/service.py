@@ -74,6 +74,12 @@ _NOTIFICATIONS_CHANNEL = "notifications"
 _RISK_ALERT_CHANNEL = "risk.alert"
 _ACCOUNT_PAYLOAD_KEYS = {"account", "account_id", "accountid", "acct_number", "acctnumber"}
 
+# These Runner guards reject before the request reaches the native order writer.
+_RUNNER_PRE_SEND_CLOSE_REJECTIONS = {
+    "FUT": frozenset({"FUTURE_REDUCTION_UNCONFIRMED", "future_order_pre_send_timeout"}),
+    "STK": frozenset({"MAX_SYMBOL_POSITION", "POSITION_REDUCTION_UNCONFIRMED"}),
+}
+
 _INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
     {
         "ES",
@@ -432,6 +438,7 @@ class OrderExecutionService:
         self._market_cancel_exhausted: set[int] = set()
         self._market_cancel_sync_attempted: set[int] = set()
         self._inflight_submission_ids: set[int] = set()
+        self.active_submissions = 0
         self._zombie_monitor_task: asyncio.Task[None] | None = None
         self._ib_warmup_task: asyncio.Task[None] | None = None
         self._startup_reconcile_task: asyncio.Task[None] | None = None
@@ -2120,12 +2127,16 @@ class OrderExecutionService:
             submission = replace(submission)
         submission.reduce_only = self._is_reduce_only_submission(submission)
         strategy_owned = str(self._resolve_submission_metrics_owner(submission) or "").startswith("spec-deployment:")
-        if submission.reduce_only or strategy_owned:
-            if submission.reduce_only and self._normalise_position_effect(submission.position_effect) is PositionEffect.REVERSE:
-                raise OrderExecutionError("reduce_only_conflicts_with_reverse")
-            async with self._close_submission_lock:
-                return await self._submit_order(submission, resume_delivery=resume_delivery)
-        return await self._submit_order(submission, resume_delivery=resume_delivery)
+        self.active_submissions += 1
+        try:
+            if submission.reduce_only or strategy_owned:
+                if submission.reduce_only and self._normalise_position_effect(submission.position_effect) is PositionEffect.REVERSE:
+                    raise OrderExecutionError("reduce_only_conflicts_with_reverse")
+                async with self._close_submission_lock:
+                    return await self._submit_order(submission, resume_delivery=resume_delivery)
+            return await self._submit_order(submission, resume_delivery=resume_delivery)
+        finally:
+            self.active_submissions -= 1
 
     async def _submit_order(self, submission: OrderSubmission, *, resume_delivery=None) -> OrderRecord:
         """Submit an order to the active broker and persist the initial record."""
@@ -2463,11 +2474,9 @@ class OrderExecutionService:
                 )
                 return pending_record
             await self._handle_ib_gateway_failure(exc, context="submit_order")
-            # Runner issues this code from its native position/order check,
-            # before handing the futures close to the adapter for submission.
             definite_rejection = isinstance(exc, IBOrderError) or (
-                sec_type == "FUT" and isinstance(exc, BrokerError)
-                and exc.code == "FUTURE_REDUCTION_UNCONFIRMED"
+                submission.reduce_only and isinstance(exc, BrokerError)
+                and exc.code in _RUNNER_PRE_SEND_CLOSE_REJECTIONS.get(sec_type, ())
             )
             if dispatch_started and submission.reduce_only and not definite_rejection:
                 # A transport timeout can occur after broker acceptance. Keep the

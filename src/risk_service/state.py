@@ -18,6 +18,10 @@ from ati_shared_sdk.common.pricing_defaults import (
 )
 from ati_shared_sdk.common.market_data.pricing import PriceNormalizationContext, PriceNormalizer
 from ati_shared_sdk.common.risk.models import extract_root_symbol
+from ati_shared_sdk.common.strategy_semantics.indicators import atr_series
+
+
+ATR_WARMUP_PERIODS = 10
 
 
 __all__ = [
@@ -718,7 +722,7 @@ class RiskStateStore:
             return None
         clean_bars: list[dict[str, float | datetime | None]] = []
         for item in bars:
-            if not isinstance(item, Mapping):
+            if not isinstance(item, Mapping) or item.get("is_closed") is False:
                 continue
             high = _coerce_float(item.get("high"))
             low = _coerce_float(item.get("low"))
@@ -750,24 +754,19 @@ class RiskStateStore:
         if target_seconds % source_seconds != 0:
             return None
         sample_ratio = max(1, target_seconds // source_seconds)
-        history_limit = max(2, int(lookback) * sample_ratio + sample_ratio + 2)
+        history_limit = max(2, (int(lookback) * ATR_WARMUP_PERIODS + 1) * sample_ratio)
         identity = f"CONID:{contract_id}" if contract_id is not None else f"LOCAL:{local_symbol.upper()}" if local_symbol else ""
         history_key = (normalized_symbol + ("|" + identity if identity else ""), source_token)
         async with self._lock:
-            history = list(self._bar_history.get(history_key, ()))
-            for bar in clean_bars:
-                timestamp = bar.get("timestamp")
-                if timestamp is not None:
-                    replaced = False
-                    for index, existing in enumerate(history):
-                        if existing.get("timestamp") == timestamp:
-                            history[index] = bar
-                            replaced = True
-                            break
-                    if not replaced:
-                        history.append(bar)
+            undated = []
+            by_timestamp = {}
+            for bar in (*self._bar_history.get(history_key, ()), *clean_bars):
+                timestamp = bar["timestamp"]
+                if timestamp is None:
+                    undated.append(bar)
                 else:
-                    history.append(bar)
+                    by_timestamp[timestamp] = bar
+            history = [*undated, *by_timestamp.values()]
             history.sort(
                 key=lambda item: _timestamp_sort_key(item.get("timestamp"))
             )
@@ -1200,7 +1199,7 @@ def _calculate_atr(
     *,
     interval_seconds: int | None = None,
 ) -> float | None:
-    clean: list[tuple[datetime | None, float, float, float]] = []
+    timestamps, highs, lows, closes = [], [], [], []
     for item in bars:
         timestamp = item.get("timestamp")
         high = item.get("high")
@@ -1214,43 +1213,14 @@ def _calculate_atr(
             continue
         if not (math.isfinite(high) and math.isfinite(low) and math.isfinite(close)):
             continue
-        clean.append((timestamp if isinstance(timestamp, datetime) else None, float(high), float(low), float(close)))
-    if len(clean) < 2:
+        timestamps.append(timestamp)
+        highs.append(float(high))
+        lows.append(float(low))
+        closes.append(float(close))
+    if not closes:
         return None
-    window = max(1, min(int(lookback), len(clean) - 1))
-    true_ranges: list[float] = []
-    for index in range(1, len(clean)):
-        timestamp, high, low, _close = clean[index]
-        previous_timestamp, _previous_high, _previous_low, previous_close = clean[index - 1]
-        gap_exceeds_interval = False
-        if (
-            interval_seconds is not None
-            and interval_seconds > 0
-            and interval_seconds < 86400
-            and isinstance(timestamp, datetime)
-            and isinstance(previous_timestamp, datetime)
-        ):
-            current_ts = timestamp if timestamp.tzinfo is not None else timestamp.replace(tzinfo=timezone.utc)
-            previous_ts = (
-                previous_timestamp
-                if previous_timestamp.tzinfo is not None
-                else previous_timestamp.replace(tzinfo=timezone.utc)
-            )
-            gap_exceeds_interval = (current_ts - previous_ts).total_seconds() > (interval_seconds * 2)
-        if gap_exceeds_interval:
-            true_ranges.append(high - low)
-            continue
-        true_ranges.append(
-            max(
-                high - low,
-                abs(high - previous_close),
-                abs(low - previous_close),
-            )
-        )
-    if not true_ranges:
-        return None
-    sample = true_ranges[-window:]
-    return sum(sample) / len(sample)
+    return atr_series(highs, lows, closes, lookback, timestamps=timestamps,
+                      interval_seconds=interval_seconds)[-1]
 
 
 def _timestamp_sort_key(value: object) -> float:
