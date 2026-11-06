@@ -21,7 +21,7 @@ Historical backtest and simulation use the same shared replay kernel. In the ins
 
 ## Unified AI / MCP (P2 source)
 
-Open **AI / MCP** in the top bar for local AI configuration, tool capabilities, client grants and activity. The new `/automation/mcp` endpoint uses local-account OAuth / PKCE; the legacy Options endpoint remains compatible. Research consent cannot start trading, change execution connections or invoke Options trading permissions. Grants can be revoked and never expand automatically. stdio now requires an explicitly authorized private credential file and never reads administrator passwords. Native strategy import, start/stop and replay retain idempotent receipts; unknown outcomes are not automatically replayed.
+Open **AI** beside **PnL** in the top bar to configure the local AI provider, find the MCP address, and manage client authorizations. The `/automation/mcp` endpoint uses local-account OAuth / PKCE; the legacy Options endpoint remains compatible. Research consent cannot start trading, change execution connections or invoke Options trading permissions. Grants can be revoked and never expand automatically. stdio now requires an explicitly authorized private credential file and never reads administrator passwords. Native strategy import, start/stop and replay retain idempotent receipts; unknown outcomes are not automatically replayed.
 
 See the [local AI / MCP guide](https://github.com/winglight/algo-trader-ib/blob/main/docs/local-ai-mcp.md) for setup. Bounded native rule backtests/simulations produce `LOCAL_USER` evidence; full ML research keeps its existing research executor. P2 still needs delivery through a reviewed image; this is not an announcement of a new published version.
 

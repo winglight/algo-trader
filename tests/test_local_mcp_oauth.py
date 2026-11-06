@@ -522,6 +522,8 @@ def test_code_binding_and_atomic_redemption(client, app):
 
 def test_refresh_replay_revokes_family_and_foreign_binding_does_not(client, app):
     cid, tokens = access(client)
+    first_grant = client.get("/api/auth/mcp/grants").json()["items"][0]
+    assert first_grant["authorized_at"] > 0
     body = dict(
         grant_type="refresh_token",
         client_id=cid,
@@ -532,6 +534,7 @@ def test_refresh_replay_revokes_family_and_foreign_binding_does_not(client, app)
     assert client.post(OAUTH_PATH + "/token", data=bad).status_code == 400
     assert rpc(client, tokens["access_token"]).status_code == 200
     child = client.post(OAUTH_PATH + "/token", data=body).json()
+    assert client.get("/api/auth/mcp/grants").json()["items"][0] == first_grant
     assert client.post(OAUTH_PATH + "/token", data=body).status_code == 400
     assert rpc(client, child["access_token"]).status_code == 401
     assert rpc(client, tokens["access_token"]).status_code == 401

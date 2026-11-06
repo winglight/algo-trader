@@ -421,12 +421,15 @@ class LocalMCPStore:
             rows = {}
             for item in state["tokens"]:
                 if item["username"] == username:
-                    rows[item["familyId"]] = dict(
-                        id=item["familyId"],
+                    family = item["familyId"]
+                    previous = rows.get(family)
+                    rows[family] = dict(
+                        id=family,
                         client_id=item["clientId"],
                         scopes=item["scopes"],
                         resource=item["resource"],
-                        active=family_active(state["tokens"], item["familyId"])
+                        authorized_at=previous["authorized_at"] if previous else item["issued"],
+                        active=family_active(state["tokens"], family)
                         and item["refreshExpires"] > time.time(),
                     )
             return list(reversed(list(rows.values())))[offset:offset+limit]
