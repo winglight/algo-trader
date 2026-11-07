@@ -152,3 +152,31 @@ def test_chart_news_distinguishes_empty_feed_from_provider_failure(
         now += 61.0
         assert client.get("/market/news?symbol=MNQ").status_code == 503
         assert client.get("/market/news?symbol=MNQ").status_code == 503
+
+
+def test_news_details_are_authenticated_on_demand_and_keep_feed_html_inert(news_gateway, financialjuice_feed):
+    gateway, broker = news_gateway
+    requests, responses = financialjuice_feed
+    date = format_datetime(datetime.now(UTC) - timedelta(minutes=5))
+    responses.append(httpx.Response(200, text=f'''<rss><channel><item>
+        <guid>detail-fixture</guid><title>FinancialJuice: Nasdaq 100 rises</title>
+        <pubDate>{date}</pubDate><link>https://www.financialjuice.com/news/fixture</link>
+        <description><![CDATA[<p>First paragraph &amp; context.</p><p>Second paragraph.</p>
+        <script>untrustedScript()</script><img src="https://invalid.test/tracker" onerror="bad()">]]></description>
+        </item></channel></rss>'''))
+    with TestClient(gateway) as client:
+        assert client.get('/market/news/articles/' + 'a' * 24).status_code == 401
+        assert not requests
+        gateway.state.auth_optional = True
+        listing = client.get('/market/news?symbol=MNQ').json()
+        headline = listing['items'][0]
+        assert set(headline) == {'article_id', 'title', 'published_at', 'source'}
+        detail_url = '/market/news/articles/' + headline['article_id']
+        article = client.get(detail_url)
+        assert article.status_code == 200
+        assert article.json() == {**headline, 'content': 'First paragraph & context.\nSecond paragraph.',
+                                  'source_url': 'https://www.financialjuice.com/news/fixture'}
+        assert client.get('/market/news/articles/' + '0' * 24).status_code == 404
+        assert client.get('/market/news/articles/invalid').status_code == 404
+        assert len(requests) == 1
+        broker.request_news_providers.assert_not_awaited()

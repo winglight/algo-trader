@@ -2900,6 +2900,9 @@ class MarketDataServiceClient:
             "GET", "/market/news", params={"symbol": symbol, "limit": limit},
         ))
 
+    async def get_chart_news_article(self, article_id: str) -> dict[str, Any]:
+        return dict(await self._request("GET", f"/market/news/articles/{article_id}"))
+
     async def get_recent_news(self, *, symbol: str, limit: int) -> dict[str, Any]:
         return dict(await self._request(
             "GET", "/market/news/historical", params={"symbol": symbol, "limit": limit},

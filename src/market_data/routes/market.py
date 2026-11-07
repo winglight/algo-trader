@@ -1887,6 +1887,19 @@ async def get_chart_news(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+@router.get("/news/articles/{article_id}", summary="Read a FinancialJuice news article")
+async def get_chart_news_article(request: Request, article_id: str) -> dict[str, str]:
+    if not re.fullmatch(r'[0-9a-f]{24}', article_id):
+        raise HTTPException(status_code=404, detail="News article not found")
+    try:
+        article = await request.app.state.financialjuice_feed.article(article_id)
+    except financialjuice.FinancialJuiceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if article is None:
+        raise HTTPException(status_code=404, detail="News article not found")
+    return article
+
+
 @router.get("/news/providers", summary="List IB news providers")
 async def list_ib_news_providers(request: Request) -> dict[str, object]:
     market_service = _get_market_service(request)

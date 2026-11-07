@@ -100,6 +100,23 @@ async def chart_news(
         raise HTTPException(status_code=503, detail="Market news is temporarily unavailable") from exc
 
 
+@router.get("/news/articles/{article_id}", response_model=None)
+async def chart_news_article(
+    request: Request,
+    article_id: str,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    del user
+    if len(article_id) != 24 or any(character not in '0123456789abcdef' for character in article_id):
+        raise HTTPException(status_code=404, detail="News article not found")
+    try:
+        return await _get_market_client(request).get_chart_news_article(article_id)
+    except MarketDataServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    except MarketDataServiceUnavailable as exc:
+        raise HTTPException(status_code=503, detail="Market news is temporarily unavailable") from exc
+
+
 @router.get("/news/historical", response_model=None)
 async def recent_market_news(
     request: Request,
