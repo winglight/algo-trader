@@ -5473,8 +5473,8 @@ class RiskService:
         # broker.  Do not erase an already-confirmed SPEC owner for the same
         # position lifecycle: doing so temporarily disables that deployment's
         # EE and makes SL/TP disappear until the next attribution refresh.
-        # Same-side add-ons change quantity and average cost but retain the
-        # first opening order's owner for the whole net position lifecycle.
+        # Changed quantity/cost requires fresh attribution. The live native
+        # path tracks each deployment's surviving lots independently.
         if (
             not identities
             and previous is not None

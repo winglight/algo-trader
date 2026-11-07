@@ -158,6 +158,7 @@ def _runtime_record_from_payload(payload: OrderEvaluationPayload) -> SpecRuntime
             "workflowId": payload.workflow_id,
             "strategyId": payload.strategy_id,
             "specHash": payload.spec_hash,
+            "metadata": {"deploymentId": payload.deployment_id} if payload.deployment_id is not None else {},
             "riskManagementSpec": payload.risk_management_spec,
             "exitEngineSpec": payload.exit_engine_spec,
             "sourcePackageKey": payload.source_package_key,
@@ -388,8 +389,9 @@ async def evaluate_order(payload: OrderEvaluationPayload, request: Request) -> O
     registered = registry.resolve(
         workflow_id=payload.workflow_id, strategy_id=payload.strategy_id,
         spec_hash=payload.spec_hash,
+        deployment_id=payload.deployment_id,
     ) if registry is not None else None
-    if registered is not None and no_overnight_rules(registered):
+    if registered is not None and (payload.deployment_id is not None or no_overnight_rules(registered)):
         runtime_record = registered
     if runtime_record is not None and no_overnight_rules(runtime_record):
         # Caller signal metadata cannot replace the deployment's session calendar.
@@ -400,6 +402,7 @@ async def evaluate_order(payload: OrderEvaluationPayload, request: Request) -> O
                 registered = registry.resolve(
                     workflow_id=payload.workflow_id, strategy_id=payload.strategy_id,
                     spec_hash=payload.spec_hash,
+                    deployment_id=payload.deployment_id,
                 ) if registry is not None else None
             except Exception:
                 registered = None
@@ -414,6 +417,7 @@ async def evaluate_order(payload: OrderEvaluationPayload, request: Request) -> O
             workflow_id=payload.workflow_id,
             strategy_id=payload.strategy_id,
             spec_hash=payload.spec_hash,
+            deployment_id=payload.deployment_id,
         )
     if runtime_record is not None:
         context = payload.to_context(fallback_position=fallback_position)

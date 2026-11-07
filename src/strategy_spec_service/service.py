@@ -9219,6 +9219,7 @@ class StrategySpecService:
                         contractId=self._coerce_int(contract_identity.get("contract_id")),
                         workflowId=workflow_id,
                         strategyId=str(deployment["package_key"]),
+                        deploymentId=int(deployment["deployment_id"]),
                         specHash=spec_hash,
                         decisionTraceId=correlation_id,
                         riskManagementSpec=risk_management_payload,
