@@ -354,3 +354,24 @@ def test_unsaved_definition_can_start_preview_without_being_persisted() -> None:
     assert response.json()["screenerId"] == "unsaved-draft"
     assert response.json()["actionsDisabled"] is True
     assert "unsaved-draft" not in repository.records
+
+
+def test_conditions_query_does_not_return_execution_configuration_or_change_definition() -> None:
+    repository = MemoryRepository()
+    definition = _definition()
+    with TestClient(_app(repository, FakeBroker())) as client:
+        created = client.post("/screeners/definitions", json=definition,
+                              headers={"X-Actor-ID": "platform-admin"})
+        assert created.status_code == 201
+        before = client.get(f"/screeners/definitions/{definition['id']}").json()
+        response = client.get(f"/screeners/definitions/{definition['id']}?view=conditions")
+        after = client.get(f"/screeners/definitions/{definition['id']}").json()
+        missing = client.get("/screeners/definitions/does-not-exist?view=conditions")
+    assert response.status_code == 200
+    assert set(response.json()) == {"filters"}
+    assert response.json()["filters"] == [
+        {key: value for key, value in row.items() if key in {"fieldKey", "operator", "op", "value"}}
+        for row in before["definition"]["filters"]
+    ]
+    assert after == before
+    assert missing.status_code == 404

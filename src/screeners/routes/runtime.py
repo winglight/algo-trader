@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Literal
 from datetime import date
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
@@ -167,9 +168,10 @@ async def get_runtime_candidates(
     cycle_id: str | None = Query(default=None, min_length=1, max_length=255),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=100),
+    view: Literal["full", "mobile"] = Query(default="full"),
 ) -> dict[str, object]:
     try:
-        return await _service(request).runtime_candidates(
+        page = await _service(request).runtime_candidates(
             screener_id,
             lifecycle=lifecycle,
             session_date=session_date,
@@ -177,8 +179,27 @@ async def get_runtime_candidates(
             offset=offset,
             limit=limit,
         )
+        if view == "mobile":
+            return mobile_candidate_page(page)
+        return page
     except Exception as exc:  # noqa: BLE001 - stable domain envelope
         _raise_domain_error(exc)
+
+
+def mobile_candidate_page(page: dict[str, object]) -> dict[str, object]:
+    """Display projection only; do not alter selection, enrichment or pagination."""
+    keys = {"total", "offset", "limit", "candidateCount", "cycleId", "cycleAt", "hasMore", "timezone", "sessionDate"}
+    projected = {key: value for key, value in page.items() if key in keys}
+    rows = []
+    for item in page.get("items", []):
+        row = {key: value for key, value in item.items() if key in {
+            "symbol", "symbol_key", "lifecycle", "status", "cycle_id", "cycle_at", "score",
+        }}
+        fields = item.get("fields")
+        row["fields"] = {key: value for key, value in fields.items() if key in {"price", "change_pct", "score"}} if isinstance(fields, dict) else {}
+        rows.append(row)
+    projected["items"] = rows
+    return projected
 
 
 @router.get("/screeners/definitions/{screener_id}/runtime/candidate-calendar")

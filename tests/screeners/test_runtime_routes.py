@@ -251,3 +251,29 @@ def test_event_action_routes_preserve_actor_and_explicit_retry() -> None:
         "create-deployment",
         {"eventId": "event-1", "actor": "admin-7"},
     )
+
+
+def test_mobile_candidate_projection_preserves_query_and_omits_unused_fields():
+    from copy import deepcopy
+    from unittest.mock import AsyncMock
+    source = {'total': 10, 'offset': 0, 'limit': 4, 'timezone': 'America/New_York',
+              'download_body': 'must not return', 'items': [
+        {'symbol': 'TEST', 'symbol_key': 'STK:TEST', 'lifecycle': 'CANDIDATE',
+         'cycle_id': 'fixture-cycle', 'cycle_at': '2026-11-09T10:00:00Z',
+         'fields': {'price': 12.5, 'change_pct': 1.2, 'score': 90, 'news_body': 'must not return'},
+         'raw_provider_payload': {'private': 'must not return'}}]}
+    before = deepcopy(source)
+    client, service = _client()
+    service.runtime_candidates = AsyncMock(return_value=source)
+    response = client.get('/api/screeners/definitions/test/runtime/candidates',
+                          params={'view': 'mobile', 'limit': 4, 'lifecycle': 'CANDIDATE'})
+    assert response.status_code == 200
+    data = response.json()
+    assert data['total'] == 10
+    assert set(data['items'][0]['fields']) == {'price', 'change_pct', 'score'}
+    assert 'must not return' not in response.text
+    assert service.runtime_candidates.call_args.kwargs['limit'] == 4
+    assert service.runtime_candidates.call_args.kwargs['lifecycle'] == 'CANDIDATE'
+    assert source == before
+    full = client.get('/api/screeners/definitions/test/runtime/candidates')
+    assert full.json() == source

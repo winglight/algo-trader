@@ -117,14 +117,14 @@ def _app(*, enabled: bool, admin: bool, service: bool, entitlement: bool):
     [
         (False, True, True, True, 404),
         (True, False, True, True, 200),
-        (True, True, False, True, 403),
-        (True, False, False, True, 403),
-        (True, False, True, False, 403),
-        (True, True, True, False, 403),
+        (True, True, False, True, 200),
+        (True, False, False, True, 200),
+        (True, False, True, False, 200),
+        (True, True, True, False, 200),
         (True, True, True, True, 200),
     ],
 )
-def test_screeners_gateway_enforces_membership_grants(
+def test_screeners_gateway_preserves_current_local_feature_policy(
     enabled: bool,
     admin: bool,
     service: bool,
@@ -228,7 +228,7 @@ def test_screeners_preview_channel_pattern_maps_to_stable_websocket_topic() -> N
 
 
 @pytest.mark.parametrize("license_state", ["revoked", "expired_hard"])
-def test_inactive_runtime_cannot_reuse_cached_admin_role(license_state: str) -> None:
+def test_local_screeners_do_not_depend_on_retired_cloud_runtime_gates(license_state: str) -> None:
     app, _ = _app(enabled=True, admin=True, service=True, entitlement=True)
     manager = app.state.license_manager
     state = manager.load_state()
@@ -237,14 +237,16 @@ def test_inactive_runtime_cannot_reuse_cached_admin_role(license_state: str) -> 
     manager._cached_state = None
     with TestClient(app) as client:
         response = client.get("/screeners/definitions")
-    assert response.status_code == 403
+    # dc232f6f made local service availability independent of Cloud membership.
+    assert response.status_code == 200
 
 
+@pytest.mark.parametrize("enabled", [True, False])
 @pytest.mark.parametrize("admin,entitlement", [(False, True), (True, True), (False, False), (True, False)])
-def test_screeners_websocket_subscription_uses_same_membership_gate(admin: bool, entitlement: bool) -> None:
+def test_screeners_websocket_subscription_uses_current_local_feature_gate(admin: bool, entitlement: bool, enabled: bool) -> None:
     settings = AppSettings(
         jwt_secret="screeners-ws-test",
-        screeners_admin_preview_enabled=True,
+        screeners_admin_preview_enabled=enabled,
     )
     app = FastAPI()
     app.state.settings = settings
@@ -281,7 +283,7 @@ def test_screeners_websocket_subscription_uses_same_membership_gate(admin: bool,
                 }
             )
             response = websocket.receive_json()
-            if not entitlement:
+            if not enabled:
                 assert response["type"] == "error"
                 assert response["code"] == "screeners_access_forbidden"
             else:
@@ -297,3 +299,26 @@ def test_screeners_websocket_subscription_uses_same_membership_gate(admin: bool,
                 assert snapshot["event"] == "screener.runtime.summary"
                 assert snapshot["payload"]["snapshot"] is True
                 assert snapshot["payload"]["screenerId"] == "small-cap-hod"
+
+
+def test_mobile_summary_projects_only_selector_and_status_fields():
+    from copy import deepcopy
+    from unittest.mock import AsyncMock
+    source = {'definition': {'id': 'fixture-scanner', 'name': 'Fixture',
+        'filters': [{'private': 'not needed'}], 'adapterBinding': {'provider': 'IB',
+        'environment': 'PAPER', 'connectionSecret': 'not needed'}},
+        'runtime': {'state': 'PAUSED', 'summary': {'candidateCount': 3, 'eventCount': 0,
+        'lastCycleResult': {'cycleId': 'fixture-cycle', 'cycleAt': '2026-11-09T10:00:00Z',
+                            'symbols': [{'raw': 'not needed'}]}}}}
+    before = deepcopy(source)
+    app, fake = _app(enabled=True, admin=True, service=True, entitlement=True)
+    fake.summary_items = AsyncMock(return_value=[ScreenerSummaryItem(**source)])
+    with TestClient(app) as client:
+        response = client.get('/screeners/summary?view=mobile')
+    assert response.status_code == 200
+    data = response.json()['items'][0]
+    assert data['definition']['name'] == 'Fixture'
+    assert data['runtime']['summary']['candidateCount'] == 3
+    assert 'not needed' not in response.text
+    assert source == before
+    fake.summary_items.assert_awaited_once()

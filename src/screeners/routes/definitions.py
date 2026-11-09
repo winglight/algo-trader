@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Literal
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 
@@ -99,9 +100,20 @@ async def list_definitions(request: Request) -> dict[str, object]:
 
 
 @router.get("/{screener_id}")
-async def get_definition(screener_id: str, request: Request) -> dict[str, object]:
+async def get_definition(
+    screener_id: str, request: Request,
+    view: Literal["full", "conditions"] = Query(default="full"),
+) -> dict[str, object]:
     try:
-        return await _service(request).definition(screener_id)
+        record = await _service(request).definition(screener_id)
+        if view == "conditions":
+            definition = record.get("definition", record)
+            return {"filters": [
+                {key: value for key, value in item.items()
+                 if key in {"fieldKey", "operator", "op", "value"}}
+                for item in definition.get("filters", [])
+            ]}
+        return record
     except Exception as exc:  # noqa: BLE001 - centralized stable domain mapping
         _raise_domain_error(exc)
 
