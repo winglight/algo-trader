@@ -465,6 +465,7 @@ def test_retained_query_budget_shared_across_modules(env, monkeypatch):
     response = env.client.get("/system/logs", params={"summary_only": "true", "module": "all"}, headers=headers())
     assert response.status_code == 413
     assert response.json()["detail"]["code"] == "log_query_scan_limit"
+    assert "other" in response.json()["detail"]["available_modules"]
 
 
 def test_archive_detail_fingerprint_survives_replacement_at_same_line(env):

@@ -518,7 +518,7 @@ async def list_services(request: Request) -> dict:
     }
 
 
-async def _fetch_retained_page(reader, query):
+async def _fetch_retained_page(reader, query, available_modules=()):
     try:
         return await to_thread.run_sync(reader.fetch, query)
     except RetainedLogError as exc:
@@ -527,6 +527,8 @@ async def _fetch_retained_page(reader, query):
         if exc.code == "unsafe_path":
             http_status = 404
         detail = {"code": code}
+        if available_modules:
+            detail["available_modules"] = list(available_modules)
         if exc.code == "scan_limit":
             detail["message"] = (
                 "Retained log scan limit reached. Select one module in Logs; "
@@ -574,7 +576,7 @@ async def read_logs(
     )
     if len(readers) == 1:
         reader = readers[0][1]
-        result = await _fetch_retained_page(reader, query)
+        result = await _fetch_retained_page(reader, query, available_modules)
         entries = (summary_entries(result.entries, readers, request) if summary_only is True
                    else [entry.to_dict() for entry in result.entries])
         latest_sequence = next((entry.sequence for entry in result.entries if not entry.retained), None)
@@ -585,7 +587,7 @@ async def read_logs(
         source_payload = {"path": source_path, "updated_at": updated_at}
     else:
         aggregate = AggregateLogReader(readers)
-        result = await _fetch_retained_page(aggregate, query)
+        result = await _fetch_retained_page(aggregate, query, available_modules)
         entries = (summary_entries(result.entries, readers, request) if summary_only is True
                    else [entry.to_dict() for entry in result.entries])
         latest_sequence = next((entry.sequence for entry in result.entries if not entry.retained), None)
