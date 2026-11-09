@@ -14,7 +14,8 @@ def bundle_for(timeframes,primary=None,markers=None,manifest_primary=None):
 def test_explicit_primary_survives_reconstruction_and_all_detail_sources(order):
     bundle=bundle_for(order,primary='1h',markers={'5m':{'source':'execution_profile'}})
     before=bundle.normalized_spec.model_dump()
-    service=SimpleNamespace(_resolve_deployment_symbol=lambda *args:'SPY')
+    service=StrategySpecService()
+    service._resolve_deployment_symbol=lambda *args:'SPY'
     workflow=StrategySpecService._build_workflow_definition(service,bundle,{})
     assert workflow.universe_spec.primary_timeframe=='1h'
     assert workflow.execution_profile.timeframe=='1h'

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from copy import deepcopy
+
 import httpx
 import pytest
 from fastapi import FastAPI
@@ -198,7 +200,7 @@ async def test_structurally_valid_but_nonexecutable_bundle_detail_stays_readable
             'end_time': '2026-10-27T11:08:02.636Z',
             'orders_page': 1, 'orders_page_size': 10, 'runtime_log_limit': 4,
         })
-        # The dedicated executable-rule endpoint still rejects this spec.
+        # The summary remains readable; executable rule compilation stays blocked.
         executable_response = await client.get('/spec/deployments/15/risk-ee/summary')
     assert response.status_code == 200
     data = response.json()
@@ -209,7 +211,9 @@ async def test_structurally_valid_but_nonexecutable_bundle_detail_stays_readable
     assert not summary['supportsHotReload']
     assert summary['requiresDeploymentUpdate']
     assert 'requires exitEngineSpec' in summary['validation']['issues'][0]['message']
-    assert executable_response.status_code == 409
+    assert executable_response.status_code == 200
+    assert not executable_response.json()["validation"]["ok"]
+    assert executable_response.json()["upgradeGuidance"]["code"] == "spec_upgrade_required"
     bundle = await repository.get_version_bundle(48)
     with pytest.raises(ValueError, match='requires exitEngineSpec'):
         service._effective_spec_for_deployment(bundle, await repository.get_deployment(15))
@@ -268,3 +272,42 @@ async def test_valid_executable_bundle_detail_keeps_valid_risk_ee_summary() -> N
     assert not detail.risk_ee_summary.requires_deployment_update
     assert detail.risk_ee_summary.spec_hash
     assert detail.bundle.normalized_spec['metadata']['name'] == 'Valid'
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_multitimeframe_summary_is_readable_but_execution_remains_blocked():
+    repository = _InvalidBundleRepository()
+    repository.payload['normalizedSpec'] = {
+        'metadata': {'workflowId': 'clock-fixture', 'name': 'Ambiguous clock'},
+        'specLayeringMode': 'strategy_v3',
+        'dataSubscriptionSpec': {'subscriptions': [
+            {'subscriptionId': token, 'symbol': 'TSLA', 'stream': 'bars', 'timeframe': token}
+            for token in ('1m', '5m')
+        ]},
+        'strategyV3Projection': {
+            'riskOverlay': {'schemaVersion': 'strategy-risk-overlay.v3', 'rules': []},
+            'exitLifecycle': {'schemaVersion': 'strategy-exit-lifecycle.v3', 'rules': [{
+                'ruleId': 'stop', 'layer': 'risk', 'semantic': 'hard_stop.atr_multiple',
+                'enabled': True, 'triggerParams': {'atrPeriod': 14, 'mode': 'atr_multiple', 'unit': 'atr', 'value': 2},
+            }]},
+        },
+    }
+    before = deepcopy(repository.payload)
+    service = StrategySpecService(repository=repository)
+    app = FastAPI()
+    app.state.strategy_spec_service = service
+    app.include_router(router)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+        summary = await client.get('/spec/deployments/15/risk-ee/summary')
+        editable = await client.get('/spec/versions/48/risk-ee/editable')
+    assert summary.status_code == 200, summary.text
+    body = summary.json()
+    assert not body['validation']['ok']
+    assert not body['supportsHotReload']
+    assert body['requiresDeploymentUpdate']
+    assert 'Multi-timeframe' in body['upgradeGuidance']['technicalReason']
+    assert len(body['upgradeGuidance']['steps']) == 4
+    assert editable.status_code == 409
+    with pytest.raises(ValueError, match='Multi-timeframe'):
+        service._effective_spec_for_deployment(await repository.get_version_bundle(48), await repository.get_deployment(15))
+    assert repository.payload == before

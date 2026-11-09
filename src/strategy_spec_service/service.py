@@ -12509,17 +12509,22 @@ class StrategySpecService:
             return self._build_invalid_stored_spec_summary(deployment, exc.errors(), raw)
         try:
             return self._build_effective_risk_ee_summary(deployment, bundle)
-        except SpecUpgradeRequiredError:
-            raise
-        except ValueError as exc:
-            raise SpecUpgradeRequiredError(
-                local_runtime_upgrade_guidance(
+        except (ValueError, SpecUpgradeRequiredError) as exc:
+            # Reading an installed configuration must remain possible even when
+            # its contract cannot execute. Do not infer clocks or rewrite it.
+            summary = self._build_invalid_stored_spec_summary(
+                deployment, [{"loc": ("normalizedSpec",), "msg": str(exc)}],
+                bundle.model_dump(by_alias=True, mode="json"),
+            )
+            guidance = (exc.guidance if isinstance(exc, SpecUpgradeRequiredError)
+                        else local_runtime_upgrade_guidance(
                     package_id=int(deployment["package_id"]),
                     deployment_id=deployment_id,
                     workflow_id=self._string_or_none(bundle.normalized_spec.metadata.workflow_id),
                     technical_reason=str(exc),
-                )
-            ) from exc
+                ))
+            summary.upgrade_guidance = guidance
+            return summary
 
     def _build_effective_risk_ee_summary(
         self,

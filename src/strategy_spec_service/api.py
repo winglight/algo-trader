@@ -433,6 +433,12 @@ async def get_version_risk_ee_editable(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Stored Strategy Spec validation failed at {path}: {issue['msg']}",
         ) from exc
+    except SpecUpgradeRequiredError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=exc.guidance.model_dump(by_alias=True, mode="json", exclude_none=True)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=str(exc)) from exc
 
 
 @router.post(

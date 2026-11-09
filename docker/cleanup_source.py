@@ -63,8 +63,6 @@ def disable_docs_routes(path, text):
             "from src.server.docs_ui import configure_redoc_docs",
         }:
             continue
-        if path.endswith("/src/server/routes/__init__.py") and stripped in {"docs,", "app.include_router(docs.router)"}:
-            continue
         if not skipping and "configure_redoc_docs(" in line:
             if line.lstrip().startswith("def configure_redoc_docs("):
                 out.append(line)
@@ -129,8 +127,6 @@ def main():
                 process_file(os.path.join(dirpath, name))
     for relative_path in (
         "server/docs_ui.py",
-        "server/documentation.py",
-        "server/routes/docs.py",
     ):
         path = os.path.join(root, relative_path)
         if os.path.exists(path):
