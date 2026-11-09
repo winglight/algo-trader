@@ -3815,15 +3815,15 @@ class MarketDataService:
             contract = await self._resolve_contract(bar_snapshot_config)
         except ContractQualificationServiceUnavailableError as exc:
             raise RealTimeDataUnavailableError(
-                f"IB client unavailable for latest price snapshot {snapshot_config.symbol}",
-                reason="ib_unavailable",
+                f"Broker client unavailable for latest price snapshot {snapshot_config.symbol}",
+                reason="broker_unavailable",
             ) from exc
         except MarketDataServiceError as exc:
             if "Failed to start broker runner supervisor" not in str(exc):
                 raise
             raise RealTimeDataUnavailableError(
-                f"IB client unavailable for latest price snapshot {snapshot_config.symbol}",
-                reason="ib_unavailable",
+                f"Broker client unavailable for latest price snapshot {snapshot_config.symbol}",
+                reason="broker_unavailable",
             ) from exc
         client = await self._ensure_ib_client()
         if client is None:
@@ -3844,8 +3844,8 @@ class MarketDataService:
                     await self._store_passive_config(snapshot_config)
                 return latest_price_placeholder
             raise RealTimeDataUnavailableError(
-                "IB client unavailable for latest price snapshot",
-                reason="ib_unavailable",
+                "Broker client unavailable for latest price snapshot",
+                reason="broker_unavailable",
             )
 
         if self._uses_latest_price_snapshot(snapshot_config):
@@ -3920,8 +3920,8 @@ class MarketDataService:
                     snapshot_config.subscription_id,
                 )
                 raise RealTimeDataUnavailableError(
-                    f"Failed to fetch latest price snapshot from IB for {snapshot_config.symbol}",
-                    reason="ib_request_failed",
+                    f"Failed to fetch latest price bar snapshot from broker for {snapshot_config.symbol}",
+                    reason="broker_request_failed",
                 ) from exc
 
         if not bars:
