@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from src.server.order_views import order_list_view
+
 import asyncio
 import contextlib
 import logging
@@ -336,7 +338,7 @@ class OrdersSnapshotBroadcaster:
         filters: Mapping[str, Any],
         timestamp: str,
     ) -> Mapping[str, Any]:
-        items = [item.model_dump(mode="json") for item in response.items]
+        items = [order_list_view(item.model_dump(mode="json", exclude_none=True)) for item in response.items]
         query_metadata = {
             "page": response.page,
             "page_size": response.page_size,

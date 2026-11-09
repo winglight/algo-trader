@@ -51,3 +51,16 @@ async def another_route():
     assert "async def another_route" in cleaned
     assert "ServiceDocsAggregator" not in cleaned
     assert cleanup.disable_docs_routes("/app/src/server/routes/system.py", cleaned) == cleaned
+
+
+def test_release_keeps_authenticated_documentation_aggregation():
+    path = ROOT / 'src/server/routes/__init__.py'
+    transformed = cleanup.disable_docs_routes(str(path), path.read_text())
+    assert 'app.include_router(docs.router)' in transformed
+    source = (ROOT / 'src/server/routes/docs.py').read_text()
+    assert 'dependencies=[Depends(get_current_user)]' in source
+    # Only the public documentation UI is removed, not the product API.
+    main = ast.parse((ROOT / 'docker/cleanup_source.py').read_text())
+    strings = {node.value for node in ast.walk(main) if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+    assert 'server/routes/docs.py' not in strings
+    assert 'server/documentation.py' not in strings

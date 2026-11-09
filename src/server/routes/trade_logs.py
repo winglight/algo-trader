@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from datetime import date, datetime, timedelta, timezone
 from io import StringIO
-from typing import Any, Mapping
+from typing import Any, Mapping, Literal
 import csv
 import hashlib
 import json
@@ -439,6 +439,7 @@ def _rows_to_csv(rows: list[Mapping[str, Any]], headers: tuple[str, ...]) -> str
 @router.get("/trade_logs", summary="List trade logs")
 async def list_trade_logs(
     request: Request,
+    view: Literal["full", "index"] = Query("full", description="Index omits journal bodies until a journal is opened"),
     start: date | None = Query(None, description="Filter logs after this date"),
     end: date | None = Query(None, description="Filter logs before this date"),
     user_id: int | None = Query(None, description="Filter by user identifier"),
@@ -449,7 +450,14 @@ async def list_trade_logs(
     params = _build_query_params(start, end, user_id, account_id)
     headers = _extract_identity_headers(request, user)
     try:
-        return await client.list_trade_logs(params=params, headers=headers)
+        payload = await client.list_trade_logs(params=params, headers=headers)
+        if view == "index":
+            rows = payload if isinstance(payload, list) else next(
+                (payload[key] for key in ("items", "logs", "data") if isinstance(payload, dict) and isinstance(payload.get(key), list)), []
+            )
+            fields = {"id", "date", "type", "trades_count", "updated_at"}
+            return [{key: value for key, value in row.items() if key in fields} for row in rows if isinstance(row, dict)]
+        return payload
     except OrderServiceUnavailable as exc:
         LOGGER.warning("Orders service unavailable while listing trade logs", exc_info=exc)
         raise HTTPException(

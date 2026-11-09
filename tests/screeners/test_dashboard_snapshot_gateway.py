@@ -35,12 +35,12 @@ class MemoryLicense(LocalLicenseManager):
 @pytest.mark.parametrize("authenticated,preview,lease,service,entitlement,status", [
     (False, True, True, True, True, 401),
     (True, False, True, True, True, 404),
-    (True, True, False, True, True, 403),
-    (True, True, True, False, True, 403),
-    (True, True, True, True, False, 403),
+    (True, True, False, True, True, 200),
+    (True, True, True, False, True, 200),
+    (True, True, True, True, False, 200),
     (True, True, True, True, True, 200),
 ])
-async def test_dashboard_recovery_inherits_real_gateway_auth_and_license(
+async def test_dashboard_recovery_inherits_current_auth_and_local_feature_policy(
     authenticated, preview, lease, service, entitlement, status,
 ):
     app = FastAPI()
@@ -64,13 +64,13 @@ async def test_dashboard_recovery_inherits_real_gateway_auth_and_license(
             headers={"X-Actor-ID": "untrusted-actor", "X-ATI-Actor": "untrusted-actor"},
         )
     assert response.status_code == status
-    assert screeners_access_allowed(app) is (preview and lease and service and entitlement)
+    assert screeners_access_allowed(app) is preview
     if status != 200:
         upstream.assert_not_awaited()
     else:
         upstream.assert_awaited_once()
         assert upstream.call_args.args == ("GET", "/screeners/definitions/test-a/runtime/dashboard")
         headers = upstream.call_args.kwargs["headers"]
-        assert headers["X-Actor-ID"] == headers["X-ATI-Actor"] == "fixture-actor"
+        assert headers["X-Actor-ID"] == headers["X-ATI-Actor"] == ("fixture-actor" if lease else "fixture-browser")
         assert "untrusted-actor" not in headers.values()
         assert response.json() == {"fixture": "snapshot"}

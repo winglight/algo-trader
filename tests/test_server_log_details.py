@@ -298,7 +298,7 @@ def test_summary_file_reads_are_not_n_plus_one(env, monkeypatch):
     monkeypatch.setattr(LogFileTool, "iter_lines", count_reads)
     summary = listed(env)
     assert len(summary["entries"]) == 100
-    assert calls == [env.path]
+    assert calls == []  # Indexed summary never invokes the full-file reader.
     calls.clear()
     env.client.get("/system/logs", headers=headers())
     assert calls == [env.path]
@@ -465,6 +465,7 @@ def test_retained_query_budget_shared_across_modules(env, monkeypatch):
     response = env.client.get("/system/logs", params={"summary_only": "true", "module": "all"}, headers=headers())
     assert response.status_code == 413
     assert response.json()["detail"]["code"] == "log_query_scan_limit"
+    assert "other" in response.json()["detail"]["available_modules"]
 
 
 def test_archive_detail_fingerprint_survives_replacement_at_same_line(env):
@@ -513,17 +514,53 @@ def test_global_256_file_budget_is_explicit_and_single_module_recovers(env):
     assert response.status_code == 413
     assert response.json()['detail']['code'] == 'log_query_scan_limit'
     assert 'Select one module' in response.json()['detail']['message']
-    assert 'date filters do not reduce' in response.json()['detail']['message']
+    assert 'retained file count or returned-record' in response.json()['detail']['message']
     assert 'pagination' not in response.json()
     assert listed(env, 'api')['pagination']['total'] == 8
 
 
-def test_single_module_byte_cap_does_not_return_partial_total(env):
+def test_oversized_record_does_not_return_partial_total(env):
     archive = env.path.with_name(env.path.name + '.2026-10-28')
     with archive.open('wb') as handle:
         handle.truncate(32 * 1024 * 1024)
     response = env.client.get('/system/logs', params={'summary_only': 'true', 'module': 'api'}, headers=headers())
     assert response.status_code == 413
-    assert response.json()['detail']['code'] == 'log_query_scan_limit'
-    assert 'single module' in response.json()['detail']['message']
+    assert response.json()['detail']['code'] == 'log_query_record_too_large'
     assert 'pagination' not in response.json()
+
+
+def test_large_valid_archive_has_exact_indexed_pages_and_lazy_details(env, monkeypatch):
+    """A normal retained archive exceeding 32 MiB is queryable, not truncated."""
+    archive = env.path.with_name(env.path.name + '.2026-10-28')
+    with archive.open('w') as handle:
+        for index in range(700):
+            handle.write(json.dumps(record(f'archive-{index}', padding='x' * 50000,
+                                           exc_info='archived real stack')) + '\n')
+    assert archive.stat().st_size > 32 * 1024 * 1024
+    params = {'summary_only': 'true', 'module': 'all', 'page_size': 7, 'search': 'archive-'}
+    response = env.client.get('/system/logs', params=params, headers=headers())
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data['pagination']['total'] == 700
+    assert len(data['entries']) == 7
+    assert 'padding' not in json.dumps(data)
+    assert detail(env, data['entries'][0]['log_id']).json()['stacktrace'] == 'archived real stack'
+    original = LogReader._parse_line
+    calls = []
+    def count_parse(reader, line, sequence):
+        calls.append(sequence)
+        return original(reader, line, sequence)
+    monkeypatch.setattr(LogReader, '_parse_line', count_parse)
+    second = env.client.get('/system/logs', params={**params, 'page': 2}, headers=headers()).json()
+    assert second['pagination']['total'] == 700
+    assert len(calls) == 7  # Warm page reads parse only the requested rows.
+    assert not {x['log_id'] for x in data['entries']} & {x['log_id'] for x in second['entries']}
+
+
+def test_index_symlink_is_rejected_without_following_target(env, tmp_path):
+    target = tmp_path / 'private-cache-target'
+    target.write_text('must remain unchanged')
+    (env.root / '.log-query-index-v1.sqlite3').symlink_to(target)
+    response = env.client.get('/system/logs', params={'summary_only': 'true'}, headers=headers())
+    assert response.status_code == 404
+    assert target.read_text() == 'must remain unchanged'

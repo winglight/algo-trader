@@ -23,6 +23,26 @@ class _EmptyHistoricalClient:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sec_type", ["STK", "ETF"])
+async def test_alpaca_latest_price_uses_native_snapshot_not_ib_history(sec_type):
+    service = MarketDataService(MarketDataServiceSettings())
+    source_time = "2026-11-06T21:00:00Z"
+    client = SimpleNamespace(
+        get_manifest=AsyncMock(return_value={"adapter_id": "alpaca_paper", "environment": "PAPER",
+            "capabilities": {"latest_price_snapshot_assets": ["STK", "ETF"]}}),
+        qualify_contract=AsyncMock(return_value=Contract(symbol="TSLA", secType=sec_type, exchange="NASDAQ", currency="USD")),
+        request_market_snapshot=AsyncMock(return_value={"symbol": "TSLA", "last": 359.01, "timestamp": source_time}),
+        get_historical_data=AsyncMock(side_effect=AssertionError("Alpaca snapshot must not request IB 5-second bars")),
+    )
+    service._ib_client = client
+    price = await service.get_latest_price_by_symbol("TSLA")
+    assert price["price"] == 359.01
+    assert price["timestamp"] == source_time
+    client.request_market_snapshot.assert_awaited_once()
+    client.get_historical_data.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("adapter_id", ["ccxt_crypto", "third_provider"])
 async def test_latest_price_snapshot_preserves_ccxt_crypto_pair_symbol(adapter_id) -> None:
     service = MarketDataService(MarketDataServiceSettings())
@@ -524,7 +544,8 @@ async def test_resolve_contract_stops_after_broker_runner_unavailable(monkeypatc
 @pytest.mark.asyncio
 async def test_unavailable_qualification_never_waits_for_recovery_or_substitutes_unqualified_data(monkeypatch):
     service=MarketDataService(MarketDataServiceSettings(allow_degraded_mode=True))
-    client=SimpleNamespace(qualify_contract=AsyncMock(side_effect=httpx.ConnectError('broker runner unavailable')))
+    client=SimpleNamespace(qualify_contract=AsyncMock(side_effect=httpx.ConnectError('broker runner unavailable')),
+        get_manifest=AsyncMock(return_value={"adapter_id": "ibkr_paper"}))
     monkeypatch.setattr(service,'_ensure_ib_client',AsyncMock(return_value=client))
     started,release=asyncio.Event(),asyncio.Event()
     async def recovery(**kwargs):

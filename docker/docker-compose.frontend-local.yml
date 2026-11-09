@@ -1,0 +1,7 @@
+# Build frontend/dist in the checkout, then update only the frontend container:
+# docker compose -f docker/docker-compose.yml -f docker/docker-compose.frontend-local.yml up -d --no-deps frontend
+services:
+  frontend:
+    volumes:
+      - ../frontend/dist:/usr/share/nginx/html:ro
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro

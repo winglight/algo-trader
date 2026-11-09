@@ -31,6 +31,7 @@ class ServiceDocResult:
     kind: str = "service"
     summary: dict[str, Any] | None = None
     fetched_at: str | None = None
+    http_status: int | None = None
 
     def to_summary(self) -> dict[str, Any]:
         return {
@@ -205,6 +206,7 @@ class ServiceDocsAggregator:
                 openapi=None,
                 error=str(exc),
                 fetched_at=datetime.now(timezone.utc).isoformat(),
+                http_status=getattr(exc, "code", None),
             )
 
         spec: dict[str, Any] | None = None

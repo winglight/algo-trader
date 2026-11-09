@@ -771,6 +771,7 @@ class StrategySpecRiskEESummaryResponse(BaseModel):
     display: dict[str, StrategySpecRuntimeRuleDisplaySection]
     editable: StrategySpecRiskEEEditablePayload
     validation: StrategySpecRiskEEValidationResponse
+    upgrade_guidance: SpecUpgradeGuidance | None = Field(default=None, alias="upgradeGuidance")
 
     @property
     def effective(self) -> StrategySpecRiskEESpecPayload:

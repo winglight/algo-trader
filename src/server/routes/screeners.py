@@ -120,9 +120,37 @@ async def _dashboard_summary(request: Request) -> Response:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={"code": "screeners_service_unavailable", "message": str(exc)},
         ) from exc
-    return JSONResponse(
-        {"items": [item.model_dump(mode="json") for item in items]}
-    )
+    payload = [item.model_dump(mode="json") for item in items]
+    if request.query_params.get("view") == "mobile":
+        payload = [_mobile_summary_item(item) for item in payload]
+    return JSONResponse({"items": payload})
+
+
+def _mobile_summary_item(item: dict) -> dict:
+    """Return selector/status fields, never full definitions or cycle trace bodies."""
+    definition = item.get("definition") or {}
+    result = {"definition": {key: value for key, value in definition.items()
+                              if key in {"id", "name", "timezone", "enabled", "status"}},
+              "runtime": None}
+    binding = definition.get("adapterBinding")
+    if isinstance(binding, Mapping):
+        result["definition"]["adapterBinding"] = {
+            key: value for key, value in binding.items() if key in {"provider", "environment"}
+        }
+    runtime = item.get("runtime")
+    if isinstance(runtime, Mapping):
+        result["runtime"] = {key: value for key, value in runtime.items()
+                             if key in {"screener_id", "state", "enabled", "heartbeat_at", "updated_at"}}
+        summary = runtime.get("summary") or {}
+        result["runtime"]["summary"] = {key: value for key, value in summary.items() if key in {
+            "candidateCount", "eventCount", "eventsToday", "qualifiedCount", "qualified", "watchingCount", "watching",
+        }}
+        cycle = summary.get("lastCycleResult")
+        if isinstance(cycle, Mapping):
+            result["runtime"]["summary"]["lastCycleResult"] = {
+                key: value for key, value in cycle.items() if key in {"cycleId", "cycleAt"}
+            }
+    return result
 
 
 @router.get(

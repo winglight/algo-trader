@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import Literal, Any
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request, Response, status
 from pydantic import ValidationError
@@ -432,6 +433,12 @@ async def get_version_risk_ee_editable(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Stored Strategy Spec validation failed at {path}: {issue['msg']}",
         ) from exc
+    except SpecUpgradeRequiredError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=exc.guidance.model_dump(by_alias=True, mode="json", exclude_none=True)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=str(exc)) from exc
 
 
 @router.post(
@@ -633,6 +640,49 @@ async def create_deployment_from_screener_event(
 )
 async def list_deployments(request: Request) -> StrategySpecDeploymentListResponse:
     return await _get_service(request).list_deployments()
+
+
+@router.get("/spec/deployments/{deployment_id}/view", summary="Read only the visible deployment detail section")
+async def get_deployment_view(
+    deployment_id: int,
+    request: Request,
+    section: Literal["overview", "trades", "performance", "events", "configuration"] = Query("overview"),
+    start_time: str | None = Query(None),
+    end_time: str | None = Query(None),
+    orders_page: int = Query(1, ge=1),
+    orders_page_size: int = Query(10, ge=1, le=50),
+) -> dict[str, Any]:
+    """Presentation projection; all calculations and mutation gates stay in the existing service."""
+    service = _get_service(request)
+    try:
+        if section == "configuration":
+            return await service.get_deployment_configuration_view(deployment_id)
+        deployment = await service.get_deployment(deployment_id)
+        if deployment is None:
+            raise KeyError("deployment not found")
+        result: dict[str, Any] = {"deployment": deployment.model_dump(by_alias=True, mode="json", exclude={"runtime_override", "compatibility_snapshot", "deployment_validation"})}
+        if section in {"overview", "events"}:
+            groups = await service.get_runtime_log_groups(
+                deployment_id, limit=3 if section == "overview" else 20,
+                load_history_snapshots=section == "events", compact_payload=True,
+            )
+            result["runtimeLogGroups"] = groups.model_dump(by_alias=True, mode="json")
+        if section in {"overview", "trades", "performance"}:
+            performance = await service.get_deployment_performance(
+                deployment_id, start_time=start_time, end_time=end_time,
+                orders_page=orders_page, orders_page_size=orders_page_size if section == "trades" else 1,
+            )
+            excluded = {"by_day"} if section == "trades" else {"recent_orders", "position_groups"} if section == "performance" else {"by_day"}
+            result["performance"] = performance.model_dump(by_alias=True, mode="json", exclude=excluded)
+            if section == "overview":
+                result["performance"]["positionGroups"] = [
+                    item for item in result["performance"].get("positionGroups", []) if item.get("status") == "open"
+                ][:3]
+        return result
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Deployment not found") from exc
+    except ValidationError as exc:
+        raise HTTPException(status_code=409, detail=f"Stored Strategy Spec is invalid: {exc.errors()[0]['msg']}") from exc
 
 
 @router.get(
