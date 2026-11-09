@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 import logging
 
+from fastapi.responses import JSONResponse
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, model_validator
 
@@ -22,6 +23,7 @@ from ati_shared_sdk.common.orders_api import (
     OrderServiceUnavailable,
     OrderSyncResponse,
 )
+from src.server.order_views import order_list_view
 from src.server.license import require_runtime_entitlement, require_service_license
 from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
 from ati_shared_sdk.common.account_api import (
@@ -461,6 +463,7 @@ def _build_order_from_position(
 )
 async def list_orders(
     request: Request,
+    view: Literal["full", "workspace"] = Query("full", description="Lightweight visible-list response projection"),
     scope: Literal["all", "active", "pnl"] = Query("all", description="Order panel scope before pagination"),
     user: AuthenticatedUser = Depends(get_current_user),
     symbol: str | None = Query(None, description="Filter by symbol"),
@@ -531,7 +534,12 @@ async def list_orders(
         params["end"] = end.isoformat()
 
     try:
-        return await client.list_orders(params)
+        result = await client.list_orders(params)
+        if view == "workspace":
+            data = result.model_dump(mode="json", exclude_none=True)
+            data["items"] = [order_list_view(item) for item in data.get("items", [])]
+            return JSONResponse(data)
+        return result
     except OrderServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -551,6 +559,7 @@ async def get_order(
     order_id: int,
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
+    view: Literal["full", "detail", "pricing", "raw"] = Query("full", description="Read only fields for the visible order detail tab"),
 ) -> OrderResponse:
     client = _get_orders_client(request)
     try:
@@ -562,6 +571,14 @@ async def get_order(
         ) from exc
     except OrderServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    if view in {"detail", "pricing", "raw"}:
+        payload = record.model_dump(by_alias=True, mode="json", exclude_none=True)
+        if view == "detail":
+            payload = {key: value for key, value in payload.items()
+                       if key not in {"raw_payload", "metadata", "adapter_metadata", "pricing_trace_json"}}
+        elif view == "pricing":
+            payload = {key: value for key, value in payload.items() if key in {"id", "symbol", "status", "pricing_trace_json"}}
+        return JSONResponse({"order": payload})
     return OrderResponse(order=record)
 
 

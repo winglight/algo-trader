@@ -21,6 +21,7 @@ class _CaptureClient:
         return OrderRecordPayload.model_validate(
             {
                 "id": 101,
+                "adapter_id": "test",
                 "symbol": payload["symbol"],
                 "status": "Submitted",
                 "side": payload.get("side"),
@@ -34,6 +35,7 @@ class _CaptureClient:
         return OrderRecordPayload.model_validate(
             {
                 "id": order_id,
+                "adapter_id": "test",
                 "symbol": "MNQ",
                 "status": "Filled",
                 "raw_payload": {"metadata": {"detail": True}},
@@ -100,3 +102,21 @@ def test_get_order_detail_proxies_single_order() -> None:
     assert response.status_code == 200
     assert capture.requested_order_id == 101
     assert response.json()["order"]["raw_payload"]["metadata"]["detail"] is True
+
+
+def test_order_detail_projection_requires_explicit_raw_read() -> None:
+    app = FastAPI()
+    app.include_router(orders_routes.router)
+    app.state.orders_client = _CaptureClient()
+    app.dependency_overrides[get_current_user] = _user
+    client = TestClient(app)
+    detail = client.get('/orders/101?view=detail')
+    assert detail.status_code == 200
+    assert detail.json()['order']['id'] == 101
+    assert 'raw_payload' not in detail.json()['order']
+    raw = client.get('/orders/101?view=raw')
+    assert raw.status_code == 200
+    assert raw.json()['order']['raw_payload']['metadata']['detail'] is True
+    pricing = client.get('/orders/101?view=pricing')
+    assert pricing.status_code == 200
+    assert set(pricing.json()['order']) <= {'id', 'symbol', 'status', 'pricing_trace_json'}

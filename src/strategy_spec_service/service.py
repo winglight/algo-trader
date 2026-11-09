@@ -15526,6 +15526,34 @@ class StrategySpecService:
             include_all_deployment_versions=include_all_versions,
         )
 
+    async def get_deployment_configuration_view(self, deployment_id: int) -> dict[str, Any]:
+        """Query projection for configuration; do not read performance or execution files."""
+        deployment = await self.repository.get_deployment(deployment_id)
+        if deployment is None:
+            raise KeyError("deployment not found")
+        try:
+            bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
+        except ValidationError as exc:
+            raw = await self.repository.get_version_bundle_payload(int(deployment["version_id"]))
+            if raw is None:
+                raise KeyError("version not found") from exc
+            summary = self._build_invalid_stored_spec_summary(deployment, exc.errors(), raw)
+            compact_bundle = self._build_invalid_stored_spec_bundle(raw)
+        else:
+            compact_bundle = self._build_deployment_detail_bundle(bundle)
+            try:
+                summary = self._build_effective_risk_ee_summary(deployment, bundle)
+            except ValueError as exc:
+                summary = self._build_invalid_stored_spec_summary(
+                    deployment, [{"loc": ("normalizedSpec",), "msg": str(exc)}],
+                    bundle.model_dump(by_alias=True, mode="json"),
+                )
+        return {
+            "deployment": StrategySpecDeploymentSummary.model_validate(deployment).model_dump(by_alias=True, mode="json"),
+            "riskEESummary": summary.model_dump(by_alias=True, mode="json"),
+            "bundle": compact_bundle.model_dump(by_alias=True, mode="json"),
+        }
+
     async def get_deployment_detail(
         self,
         deployment_id: int,
