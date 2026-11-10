@@ -10,7 +10,7 @@ from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.broker.options_validation import scope_of
 from ati_shared_sdk.common.options.canonical import digest, utc_datetime, utc_string
 from ati_shared_sdk.common.options.economics import quote_value
-from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.errors import require, OptionDomainError
 from ati_shared_sdk.common.options.market import OptionMarketEvidence, OptionMarketQuery
 from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarQuery, OptionMarketCalendarEvidence, calendar_deadlines
 from ati_shared_sdk.common.options.models import Quote
@@ -200,7 +200,16 @@ class OptionMarketService:
             observed_at=utc_string(now), expires_at=utc_string(expires), capability_revision=capabilities.revision,
             capability_status=capabilities.quotes.status, executable=not reasons and query.purpose != "RESEARCH",
             quality_reasons=sorted(reasons))
-        shapes = [shape for shape in capabilities.shapes if shape.structure == execution_structure(query.legs, closing=query.purpose == "PROTECTION") and shape.route == "NATIVE"]
+        try:
+            structure=execution_structure(query.legs, closing=query.purpose == "PROTECTION")
+        except OptionDomainError as error:
+            # A deliberately reduced position may be a nonstandard subset.
+            # Quote observations can protect its remaining legs without
+            # declaring that subset an executable combination. Dispatch still
+            # requires a fresh supported native shape and owned close permit.
+            if query.purpose!='PROTECTION' or error.code!='UNSUPPORTED_STRUCTURE':raise
+            structure=None
+        shapes = [shape for shape in capabilities.shapes if shape.structure == structure and shape.route == "NATIVE"]
         if len(shapes) == 1:
             wire["execution_shape"] = dataclass_to_payload(shapes[0])
         native_greeks = [dataclass_to_payload(item.native_greeks) for item in native.quotes if item.native_greeks is not None]

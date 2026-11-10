@@ -126,7 +126,7 @@ class OptionTerminalService:
             flatten = request.purpose == "FLATTEN"
             partial = request.purpose == 'PARTIAL_CLOSE'
             opening = request.purpose == "OPEN_REPLACE"
-            require(prior is not None and (flatten or prior.order_group.action == ("OPEN" if opening else "CLOSE"))
+            require(prior is not None and (flatten or not opening and prior.order_group.action=="REDUCE_RESIDUAL" or prior.order_group.action == ("OPEN" if opening else "CLOSE"))
                     and (prior.active_close or partial and not any(item.active_close for item in orders.groups)
                         or ((flatten or opening) and prior.order_group.action == "OPEN" and not any(item.active_close for item in orders.groups)))
                     and prior.order_group.status in ({'FILLED'} if partial else {"FILLED", "CANCELED", "REJECTED", "EXPIRED"} if flatten else {"CANCELED", "REJECTED", "EXPIRED"}),

@@ -247,10 +247,13 @@ class OptionGuardian:
     async def evaluate(self, details, *, observation_only=False):
         state, spec = details.session, details.spec
         market = None
-        if self.market is not None:
+        actual={leg.leg_id:leg.signed_contracts for leg in state.actual_legs} if getattr(details,'managed_leg_exits',False) else None
+        legs=[leg.model_copy(update={'ratio':1 if leg.ratio>0 else -1}) for leg in spec.legs if actual.get(leg.leg_id)] if actual is not None else spec.legs
+        bindings=[b for b in spec.bindings if b.leg_id in {l.leg_id for l in legs}]
+        if self.market is not None and legs:
             try:
-                market = await self.market.snapshot(OptionMarketQuery(context=state.execution_target, legs=spec.legs,
-                    bindings=spec.bindings, purpose="PROTECTION", max_age_ms=spec.entry_policy.max_quote_age_ms,
+                market = await self.market.snapshot(OptionMarketQuery(context=state.execution_target, legs=legs,
+                    bindings=bindings, purpose="PROTECTION", max_age_ms=spec.entry_policy.max_quote_age_ms,
                     max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms))
             except OptionDomainError as exc:
                 LOGGER.warning("Guardian market observation unavailable: %s", exc.code)
@@ -267,8 +270,9 @@ class OptionGuardian:
                 'EXIT_BLOCKED_PRICE', 'Closing is pending executable native limit quotes.')
         query = ProtectionOrdersQuery(context=state.execution_target, protection_session_id=state.protection_session_id,
             basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)
-        market_query = OptionMarketQuery(context=state.execution_target, legs=details.spec.legs,
-            bindings=details.spec.bindings, purpose='PROTECTION', max_age_ms=5000,
+        selected_legs=close_selection(details,residual=details.residual_exit)[0] if getattr(details,'selected_leg_ids',None) or getattr(details,'managed_leg_exits',False) else details.spec.legs
+        market_query = OptionMarketQuery(context=state.execution_target, legs=selected_legs,
+            bindings=[b for b in details.spec.bindings if b.leg_id in {l.leg_id for l in selected_legs}], purpose='PROTECTION', max_age_ms=5000,
             max_leg_skew_ms=details.spec.entry_policy.max_leg_skew_ms)
 
         async def account_input(reuse):
@@ -529,8 +533,17 @@ class OptionGuardian:
                 if current.close_authorization is not None else None)
             prior = next((item for item in current.orders_evidence.groups
                 if item.order_group.order_group_id == previous_id), None) if current.orders_evidence else None
-            if prior is not None and prior.order_group.action=='CLOSE' and prior.order_group.status=='FILLED':
+            if prior is not None and prior.order_group.action in {'CLOSE','REDUCE_RESIDUAL'} and prior.order_group.status=='FILLED':
                 await self.complete_partial_close(current,previous_id)
+                return
+            if prior is not None and prior.order_group.action=='REDUCE_RESIDUAL' and getattr(current,'managed_leg_exits',False) and not getattr(current,'selected_leg_ids',None) and prior.order_group.status in {'CANCELED','REJECTED','EXPIRED'}:
+                await self.reduce_residual(current)
+                return
+            if prior is not None and prior.order_group.action=='REDUCE_RESIDUAL' and getattr(current,'selected_leg_ids',None) and prior.order_group.status in {'CANCELED','REJECTED','EXPIRED'}:
+                if current.selected_close_retry:
+                    await self.replace_close(current)
+                else:
+                    await self.repository.input_failure(state.protection_session_id,state.execution_target,owner=self.instance_id,epoch=state.guardian_epoch,reason='SELECTED_CLOSE_REJECTED')
                 return
             if prior is not None and prior.order_group.action == "CLOSE" and prior.order_group.status in {"CANCELED", "REJECTED", "EXPIRED"}:
                 await self.replace_close(current)

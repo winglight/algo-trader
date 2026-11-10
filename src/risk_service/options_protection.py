@@ -314,6 +314,18 @@ class OptionProtectionRepository:
             else:
                 require(request.requested_groups is None or request.requested_groups <= details.spec.groups,
                         "PROTECTION_REQUEST_INVALID", "Close request exceeds the confirmed groups.")
+                if request.selected_leg_ids:
+                    policy=details.exit_policy_override or details.spec.exit_policy
+                    require(policy.rule is not None and policy.rule.mode in {'any','trailLeg'},
+                        'SELECTED_CLOSE_RULE_UNSUPPORTED','Selected exits require per-leg guards.')
+                    require(state.resource_version==request.expected_version,'VERSION_CONFLICT','Selected exits need the current protection version.')
+                    require(details.active_close_intent_id is None or request.retry_selected_close and details.selected_leg_ids==request.selected_leg_ids,
+                        'ACTIVE_CLOSE_EXISTS','Wait for the current close receipt or explicitly retry this rejected stage.')
+                    require(set(request.selected_leg_ids)<={leg.leg_id for leg in details.spec.legs},
+                        'CONTRACT_SCOPE_MISMATCH','Selected exit must retain a fixed leg.')
+                    details=self._change(details,selected_leg_ids=request.selected_leg_ids,managed_leg_exits=True,selected_close_retry=request.retry_selected_close)
+                elif details.selected_leg_ids:
+                    details=self._change(details,selected_leg_ids=None)
                 # The accepted intent survives retries, competing triggers and owner changes.
                 # It grants no dispatch permission or authority to invent owned quantities.
                 reason = request.reason if details.close_reason is None or EXIT_PRIORITY[request.reason] < EXIT_PRIORITY[details.close_reason] else details.close_reason
@@ -633,6 +645,7 @@ class OptionProtectionRepository:
                     payload['profit_stage_intent_id']=payload['active_close_intent_id']
                 elif reason != "USER":
                     payload["requested_groups"] = None
+                    payload["selected_leg_ids"] = None
                 # Persist the trigger; actual quantities/UNKNOWN and active Orders
                 # close slots still control whether a legal order can be sent.
                 if details.session.active_close_group_id is None and details.session.status not in {"RECOVERING", "RESIDUAL_EXPOSURE", "FLAT_PENDING_RECONCILE"}:
@@ -652,7 +665,7 @@ class OptionProtectionRepository:
                 quality_reasons=reasons, input_mode='OWNED_FILL_OBSERVATION' if observation_only else None)
             result = self._change(details, session=updates, health_reasons=sorted(health),
                 active_close_intent_id=payload["active_close_intent_id"], close_reason=payload["close_reason"],
-                requested_groups=payload["requested_groups"], trailing_active=decision.state.trailing_active,
+                requested_groups=payload["requested_groups"], selected_leg_ids=payload.get("selected_leg_ids"), trailing_active=decision.state.trailing_active,
                 profit_stage_intent_id=payload.get('profit_stage_intent_id'),
                 leg_stops={key: decimal_string(value) for key, value in decision.state.leg_stops.items()},
                 leg_targets={key: decimal_string(value) for key, value in decision.state.leg_targets.items()},
@@ -742,7 +755,7 @@ class OptionProtectionRepository:
                 close_reason=details.close_reason or "RESIDUAL")
             authority = build_close_authorization(candidate, now=await self._now(session),
                 group_id="group-" + str(uuid4()), command_id="command-" + str(uuid4()), permit_id="permit-" + str(uuid4()), market_override=market)
-            await self._save(session, self._change(candidate, close_authorization=authority.model_dump(mode="json")), "CLOSE_REPLACEMENT_AUTHORIZED")
+            await self._save(session, self._change(candidate, close_authorization=authority.model_dump(mode="json"),selected_close_retry=False), "CLOSE_REPLACEMENT_AUTHORIZED")
             return authority
 
     async def close_permit(self, intent_id, permit_id, target):
