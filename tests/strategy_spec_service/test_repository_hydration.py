@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from ati_shared_sdk.common.schemas import StrategySpecDocument
 from src.strategy_spec_service.repository import StrategySpecRepository
+from src.strategy_spec_service.schemas import StrategySpecDeploymentListItem
 
 
 def _build_repository() -> StrategySpecRepository:
@@ -89,13 +90,18 @@ def test_hydrate_deployment_summary_includes_runtime_blocking_error() -> None:
             "status": "running",
             "runtime_override_json": "{}",
             "runtime_state_json": '{"runtimeBlockingError":{"code":"workflow_validation_failed"}}',
-            "subscription_bindings_json": "[]",
+            "subscription_bindings_json": '[{"symbol":"MNQ","timeframe":"5m","stream":"bars","subscriptionId":"MNQ|bar_5m","unused":"not-for-list"}]',
             "deployment_validation_json": "{}",
         }
     )
 
     assert row["runtime_state"]["runtimeBlockingError"]["code"] == "workflow_validation_failed"
     assert row["requires_deployment_update"] is True
+    assert row["symbol"] == "MNQ"
+    payload = StrategySpecDeploymentListItem.model_validate(row).model_dump(by_alias=True)
+    assert payload["subscriptionBindings"] == [
+        {"symbol": "MNQ", "timeframe": "5m", "stream": "bars", "subscriptionId": "MNQ|bar_5m"}
+    ]
 
 
 def test_hydrate_position_group_includes_trade_identity_fields() -> None:

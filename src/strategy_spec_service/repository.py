@@ -1889,6 +1889,14 @@ class StrategySpecRepository(BaseRepository):
             "run_id": row.get("run_id"),
             "symbol_override": row.get("symbol_override"),
             "symbol": symbol,
+            "subscription_bindings": [
+                {
+                    key: binding[key]
+                    for key in ("subscriptionId", "symbol", "stream", "timeframe")
+                    if key in binding
+                }
+                for binding in subscription_bindings
+            ],
             "runtime_state": runtime_state,
             "requires_deployment_update": self._deployment_requires_update(
                 row,
