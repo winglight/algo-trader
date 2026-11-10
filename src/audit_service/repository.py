@@ -81,6 +81,14 @@ def _filter_event_snapshot(
     )
 
 
+def _prepare_ingest(events: list[AuditEvent]) -> list[AuditIssue]:
+    for event in events:
+        event.stage = _canonical_stage(event.stage)
+        event.correlation_id = _extract_correlation_id(event)
+        event.upstream_event_id = _extract_upstream_event_id(event)
+    return detect_issues(events)
+
+
 def _build_funnel_response(
     events: tuple[AuditEvent, ...],
     *,
@@ -180,6 +188,7 @@ class AuditRepository:
     def __init__(self, *, retention_limit: int = 200000) -> None:
         self._retention_limit = max(1000, int(retention_limit))
         self._events: list[AuditEvent] = []
+        self._event_ids: set[str] = set()
         self._issues: dict[str, AuditIssue] = {}
         self._lock = asyncio.Lock()
         self._event_generation = 0
@@ -200,13 +209,14 @@ class AuditRepository:
         if not event_list:
             return accepted, dropped, detected_count
 
+        # Classification can inspect large log payloads. Do it before taking
+        # the repository lock so ingest never stalls dashboard/health traffic.
+        issues = await asyncio.to_thread(_prepare_ingest, event_list)
+
         async with self._lock:
-            existing_ids = {event.event_id for event in self._events}
+            existing_ids = self._event_ids
             new_events: list[AuditEvent] = []
             for event in event_list:
-                event.stage = _canonical_stage(event.stage)
-                event.correlation_id = _extract_correlation_id(event)
-                event.upstream_event_id = _extract_upstream_event_id(event)
                 if event.event_id in existing_ids:
                     dropped += 1
                     continue
@@ -215,15 +225,17 @@ class AuditRepository:
 
             self._events.extend(new_events)
             if len(self._events) > self._retention_limit:
+                for event in self._events[:-self._retention_limit]:
+                    existing_ids.discard(event.event_id)
                 self._events = self._events[-self._retention_limit :]
             accepted = len(new_events)
             if accepted:
                 self._event_generation += 1
                 self._query_cache.clear()
 
-            issues = detect_issues(new_events)
+            accepted_ids = {event.event_id for event in new_events}
             for issue in issues:
-                if issue.id in self._issues:
+                if issue.event_id not in accepted_ids or issue.id in self._issues:
                     continue
                 self._issues[issue.id] = issue
                 detected_count += 1
