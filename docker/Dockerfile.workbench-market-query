@@ -1,0 +1,6 @@
+ARG MARKET_RUNTIME_IMAGE=docker-market-data-service:latest
+FROM ${MARKET_RUNTIME_IMAGE}
+# Preserve all installed market streams; fix only the HTTP latest-price read boundary.
+COPY src/market_data/routes/subscription.py /tmp/workbench-market-query.py
+COPY docker/overlay_order_list_query.py /tmp/overlay_read_query.py
+RUN python /tmp/overlay_read_query.py /app/src/market_data/routes/subscription.py /tmp/workbench-market-query.py get_latest_price 926e1e477a48ded80fec011ec1518a7d6b20997664135eef149832172927c63f

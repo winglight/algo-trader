@@ -1,0 +1,8 @@
+# Overlay the existing API runtime so this UI query update cannot replace
+# broker, strategy, order execution or other installed runtime components.
+ARG API_RUNTIME_IMAGE=docker-backend:latest
+FROM ${API_RUNTIME_IMAGE}
+COPY src/server/orders_stream.py /app/src/server/orders_stream.py
+COPY src/server/spec_views.py /app/src/server/spec_views.py
+COPY src/server/routes/strategy_spec.py /app/src/server/routes/strategy_spec.py
+COPY src/server/routes/orders.py /app/src/server/routes/orders.py

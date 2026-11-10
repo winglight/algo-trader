@@ -1,0 +1,6 @@
+ARG ORDERS_RUNTIME_IMAGE=docker-orders-service:latest
+FROM ${ORDERS_RUNTIME_IMAGE}
+# Only the optional workspace list query changes; execution and ledger code stay native.
+COPY src/orders/routes/orders.py /tmp/workbench-order-query.py
+COPY docker/overlay_order_list_query.py /tmp/overlay_order_list_query.py
+RUN python /tmp/overlay_order_list_query.py /app/src/orders/routes/orders.py /tmp/workbench-order-query.py

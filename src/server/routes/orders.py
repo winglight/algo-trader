@@ -502,6 +502,8 @@ async def list_orders(
         "page_size": page_size,
         "include_deleted": include_deleted,
     }
+    if view == "workspace":
+        params["view"] = "workspace"
     if scope != "all":
         params["scope"] = scope
     if symbol:

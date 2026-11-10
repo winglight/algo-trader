@@ -90,3 +90,13 @@ def test_query_contract_rejects_unsupported_fields_and_invalid_filters(query):
     with pytest.raises(ValidationError):
         broadcaster.set_client_query('one', query)
     assert 'one' not in broadcaster._client_queries
+
+
+@pytest.mark.asyncio
+async def test_current_strategy_query_keeps_exact_deployment_scope_on_push():
+    broadcaster, client, hub = setup()
+    broadcaster.set_client_query('strategy', {'deployment_id': 25, 'status': ['Submitted'], 'query_id': 'strategy-25'})
+    await broadcaster._publish_snapshot({})
+    assert any(call.args[0].get('deployment_id') == 25 for call in client.list_orders.await_args_list)
+    event = hub.send_direct.call_args.args[1]
+    assert event['payload']['metadata']['client_query'] == 'strategy-25'

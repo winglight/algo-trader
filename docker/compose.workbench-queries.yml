@@ -1,0 +1,8 @@
+# Apply after ati-options/docker/compose.native.local.yml; build these images first.
+services:
+  backend:
+    image: docker-backend:workbench-queries-20261110
+  orders-service:
+    image: docker-orders-service:workbench-queries-20261110
+  market-data-service:
+    image: docker-market-data-service:workbench-query-20261110

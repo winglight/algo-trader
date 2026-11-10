@@ -147,3 +147,25 @@ def test_gateway_and_real_service_client_accept_uppercase_filter(orders_app, mon
     assert repository.queries[0].symbol == 'QQQ'
     assert repository.queries[0].strategy == 'strategy43'
     assert response.json()["items"][0]["status"] == "Filled"
+
+
+@pytest.mark.parametrize('requested,expected', [('Submitted', [2]), ('Filled', [1])])
+def test_workspace_status_filters_authoritative_projection_before_pagination(orders_app, monkeypatch, requested, expected):
+    app, repository = orders_app
+    records = [OrderRecord(id=1, symbol='TEST', status=OrderStatus.SUBMITTED),
+               OrderRecord(id=2, symbol='TEST', status=OrderStatus.SUBMITTED)]
+    async def read(query, *, paginate=True):
+        assert query.statuses is None
+        assert paginate is False
+        return records
+    async def enrich(_repository, _records, payloads):
+        payloads[0]['status'] = 'Filled'  # Native option ledger can promote a legacy submitted row.
+    monkeypatch.setattr(repository, 'list_for_api', read, raising=False)
+    monkeypatch.setattr(orders_routes, 'enrich_order_payloads', enrich)
+    with TestClient(app) as client:
+        response = client.get('/orders', params={'view':'workspace', 'status':requested, 'page_size':1})
+    assert response.status_code == 200
+    assert [row['id'] for row in response.json()['items']] == expected
+    assert response.json()['total'] == 1
+    assert response.json()['has_next'] is False
+    assert records[0].status is OrderStatus.SUBMITTED  # This remains a read projection.
