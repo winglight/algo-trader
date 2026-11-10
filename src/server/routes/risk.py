@@ -61,39 +61,36 @@ async def _require_broker_account(
     account is active.  The previous active-account gate made the Accounts UI
     depend on a broker switch and also leaked broker-runner failures as 500s.
     """
-    from src.server.routes.broker_runtime import _orchestrator
+    from urllib.parse import quote
+
+    from src.server.routes.broker_accounts import _proxy
 
     try:
-        runtime = await _orchestrator(request).profiles()
-    except HTTPException:
-        raise
+        _, identity, _ = await asyncio.wait_for(
+            _proxy(
+                request, "GET",
+                f"/broker/admin/accounts/{quote(broker_account_id, safe='')}/identity",
+            ),
+            timeout=10.0,
+        )
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            raise HTTPException(status_code=404, detail="broker_account_not_found") from exc
+        if exc.status_code < 500:
+            raise
+        raise HTTPException(
+            status_code=503, detail="broker_account_catalog_unavailable"
+        ) from exc
     except Exception as exc:
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="broker_account_catalog_unavailable",
+            status_code=503, detail="broker_account_catalog_unavailable"
         ) from exc
-    profiles = runtime.get("profiles")
-    selected_profile = next(
-        (
-            item
-            for item in profiles or []
-            if isinstance(item, Mapping)
-            and broker_account_id
-            in {
-                str(item.get("current_broker_account_id") or ""),
-                str(
-                    (item.get("broker_account") or {}).get("id")
-                    if isinstance(item.get("broker_account"), Mapping)
-                    else ""
-                ),
-                *(str(account.get("id") or "") for account in (item.get("accounts") or [])
-                  if isinstance(account, Mapping)),
-            }
-        ),
-        None,
-    )
-    if selected_profile is None:
-        raise HTTPException(status_code=404, detail="broker_account_not_found")
+    if (not isinstance(identity, Mapping)
+            or identity.get("broker_account_id") != broker_account_id
+            or not isinstance(identity.get("profile_id"), str)
+            or not identity["profile_id"].strip()):
+        raise HTTPException(status_code=503, detail="broker_account_catalog_unavailable")
+
     return broker_account_id
 
 
@@ -1019,4 +1016,5 @@ async def get_risk_metrics(
 
 
 compat_router.include_router(router)
+
 

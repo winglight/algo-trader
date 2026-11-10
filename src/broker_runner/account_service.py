@@ -581,6 +581,18 @@ class BrokerAccountProfileService:
             "items": [self._json_safe(row) for row in rows],
         }
 
+    async def account_identity(self, broker_account_id: str) -> dict[str, str]:
+        """Read only the account/profile membership, without funds or secrets."""
+        account = await self.repository.account_with_profile(broker_account_id)
+        if account is None:
+            raise BrokerAccountManagementError(
+                "BROKER_ACCOUNT_NOT_FOUND", "Broker account was not found.", status_code=404
+            )
+        return {
+            "broker_account_id": str(account["id"]),
+            "profile_id": str(account["profile_id"]),
+        }
+
     async def daily_equity_for_account(
         self,
         broker_account_id: str,
@@ -1005,5 +1017,6 @@ class BrokerAccountProfileService:
             else:
                 result[str(key)] = value
         return result
+
 
 

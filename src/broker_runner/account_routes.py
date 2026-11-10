@@ -376,6 +376,11 @@ async def get_equity(
     )
 
 
+@router.get("/accounts/{broker_account_id}/identity")
+async def get_account_identity(broker_account_id: str, request: Request) -> dict[str, str]:
+    return await _domain(_service(request).account_identity(broker_account_id))
+
+
 @router.get("/accounts/{broker_account_id}/equity")
 async def get_account_daily_equity(
     broker_account_id: str,
@@ -437,4 +442,5 @@ async def get_operation(operation_id: str, request: Request) -> Mapping[str, Any
     if row is None:
         raise HTTPException(status_code=404, detail="Operation not found")
     return _service(request)._json_safe(row)
+
 

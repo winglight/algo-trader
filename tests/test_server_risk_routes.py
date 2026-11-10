@@ -2,12 +2,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
-
 import pytest
-from fastapi import FastAPI, HTTPException
-
 from ati_shared_sdk.common.http_security import get_current_user
-from src.server.broker_switch import BrokerAdapterSwitchOrchestrator, HttpBrokerSwitchControl
+from fastapi import FastAPI, HTTPException
 from src.server.risk import RiskServiceResponseError, RiskServiceUnavailable
 from src.server.routes.risk import _require_broker_account, list_exit_templates, router
 
@@ -36,23 +33,6 @@ class _ErrorRiskClient:
 
     async def list_exit_templates(self):
         raise RiskServiceResponseError(502, "bad gateway")
-
-
-class _BrokerControl:
-    async def profiles(self):
-        return {
-            "active_profile_id": "sim_current",
-            "profiles": [
-                {
-                    "profile_id": "sim_current",
-                    "current_broker_account_id": "broker-account-current",
-                },
-                {
-                    "profile_id": "sim_other",
-                    "current_broker_account_id": "broker-account-other",
-                },
-            ],
-        }
 
 
 @pytest.mark.asyncio
@@ -87,109 +67,98 @@ async def test_template_fallback_does_not_bypass_license_denial(monkeypatch) -> 
 
 
 @pytest.mark.asyncio
-async def test_global_risk_routes_accept_any_configured_broker_account(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("BROKER_ADAPTER_SWITCH_ENABLED", "true")
-    request = SimpleNamespace(
-        app=SimpleNamespace(
-            state=SimpleNamespace(
-                broker_switch_orchestrator=BrokerAdapterSwitchOrchestrator(
-                    store=None, control=_BrokerControl()
-                )
-            )
-        )
-    )
-
-    assert (
-        await _require_broker_account(request, "broker-account-current")
-        == "broker-account-current"
-    )
-    assert (
-        await _require_broker_account(request, "broker-account-other")
-        == "broker-account-other"
-    )
-    with pytest.raises(HTTPException) as exc_info:
-        await _require_broker_account(request, "broker-account-missing")
-
-    assert exc_info.value.status_code == 404
-    assert exc_info.value.detail == "broker_account_not_found"
-
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("account_id", ["broker-account-current", "broker-account-other"])
-async def test_global_settings_http_uses_real_orchestrator_catalog(
-    monkeypatch, licensed_risk, account_id
-) -> None:
+async def test_global_settings_uses_single_authenticated_identity_read(monkeypatch, licensed_risk, account_id):
+    from src.broker_runner.account_routes import router as admin_router
+    from src.broker_runner.account_service import BrokerAccountProfileService
+
     monkeypatch.setenv("BROKER_ADAPTER_SWITCH_ENABLED", "true")
-    control = HttpBrokerSwitchControl(
-        broker_runner_url="http://broker", watchdog_url="http://watchdog", service_urls={}
-    )
-    control._get = AsyncMock(return_value=await _BrokerControl().profiles())
-    # No switch store exists here: catalog reads must not require gate/history reads.
-    orchestrator = BrokerAdapterSwitchOrchestrator(store=None, control=control)
-    response_payload = {
+    monkeypatch.setenv("BROKER_RUNNER_ADMIN_TOKEN", "test-internal-token")
+    repo = SimpleNamespace(account_with_profile=AsyncMock(return_value={
+        "id": account_id, "profile_id": "other-profile", "broker_account_ref": "SECRET-CANARY",
+    }))
+    runner = FastAPI()
+    runner.include_router(admin_router)
+    runner.state.broker_admin_api_token = "test-internal-token"
+    runner.state.broker_account_profile_service = BrokerAccountProfileService(repo)
+    risk_client = SimpleNamespace(get_global_settings=AsyncMock(return_value={
         "broker_account_id": account_id,
-        "settings": {
-            "max_drawdown_ratio": 0.04,
-            "max_loss_streak_trades": 3,
-            "consecutive_loss_days_threshold": 2,
-            "halt_duration_days": 1,
-        },
-    }
-    risk_client = SimpleNamespace(get_global_settings=AsyncMock(return_value=response_payload))
+        "settings": {"max_drawdown_ratio": 0.04, "max_loss_streak_trades": 3,
+                     "consecutive_loss_days_threshold": 2, "halt_duration_days": 1},
+    }))
     app = FastAPI()
     app.include_router(router)
-    app.state.broker_switch_orchestrator = orchestrator
     app.state.risk_client = risk_client
+    app.state.broker_switch_orchestrator = SimpleNamespace(control=SimpleNamespace(broker_runner_url="http://runner"))
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace()
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
-    ) as client:
+    real_client = httpx.AsyncClient
+    transports = []
+
+    def internal_client(**kwargs):
+        transports.append(kwargs)
+        return real_client(transport=httpx.ASGITransport(app=runner), **kwargs)
+
+    async with real_client(transport=httpx.ASGITransport(app=app), base_url="http://main") as client:
+        monkeypatch.setattr(httpx, "AsyncClient", internal_client)
         response = await client.get("/risk/global-settings", params={"broker_account_id": account_id})
-    assert response.status_code == 200
+    assert response.status_code == 200, response.text
     assert response.json()["broker_account_id"] == account_id
-    assert response.json()["settings"]["max_drawdown_ratio"] == 0.04
-    control._get.assert_awaited_once_with("http://broker/broker/profiles")
+    assert "SECRET-CANARY" not in response.text
+    assert len(transports) == 1
+    repo.account_with_profile.assert_awaited_once_with(account_id)
     risk_client.get_global_settings.assert_awaited_once_with(account_id)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", [False, True])
-async def test_global_settings_http_rejects_unknown_or_unavailable_catalog(
-    monkeypatch, licensed_risk, failure
-) -> None:
-    monkeypatch.setenv("BROKER_ADAPTER_SWITCH_ENABLED", "true")
-    control = SimpleNamespace(profiles=AsyncMock(return_value=await _BrokerControl().profiles()))
-    if failure:
-        control.profiles.side_effect = httpx.ConnectError("broker unavailable")
+@pytest.mark.parametrize("code,expected", [(401, 401), (403, 403), (404, 404), (500, 503), (503, 503)])
+async def test_identity_failure_never_calls_risk(monkeypatch, licensed_risk, code, expected):
+    proxy = AsyncMock(side_effect=HTTPException(status_code=code, detail="internal-canary"))
+    monkeypatch.setattr("src.server.routes.broker_accounts._proxy", proxy)
     app = FastAPI()
     app.include_router(router)
-    app.state.broker_switch_orchestrator = BrokerAdapterSwitchOrchestrator(store=None, control=control)
-    risk_client = SimpleNamespace(get_global_settings=AsyncMock())
-    app.state.risk_client = risk_client
+    risk = SimpleNamespace(get_global_settings=AsyncMock())
+    app.state.risk_client = risk
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace()
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
-    ) as client:
-        response = await client.get(
-            "/risk/global-settings", params={"broker_account_id": "broker-account-missing"}
-        )
-    assert response.status_code == (503 if failure else 404)
-    assert response.json()["detail"] == (
-        "broker_account_catalog_unavailable" if failure else "broker_account_not_found"
-    )
-    risk_client.get_global_settings.assert_not_awaited()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/risk/global-settings", params={"broker_account_id": "missing"})
+    assert response.status_code == expected
+    risk.get_global_settings.assert_not_awaited()
+    if expected in {404, 503}:
+        assert "internal-canary" not in response.text
 
 
 @pytest.mark.asyncio
-async def test_catalog_accepts_nested_broker_account_identity(monkeypatch) -> None:
-    monkeypatch.setenv("BROKER_ADAPTER_SWITCH_ENABLED", "true")
-    control = SimpleNamespace(profiles=AsyncMock(return_value={
-        "profiles": [{"profile_id": "other", "broker_account": {"id": "nested-account"}}]
-    }))
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
-        broker_switch_orchestrator=BrokerAdapterSwitchOrchestrator(store=None, control=control)
-    )))
-    assert await _require_broker_account(request, "nested-account") == "nested-account"
+@pytest.mark.parametrize("identity", [None, {}, [], {"broker_account_id": "different", "profile_id": "p"},
+    {"broker_account_id": "account", "profile_id": ""}, {"broker_account_id": "account", "profile_id": 1}])
+async def test_invalid_identity_fails_closed(monkeypatch, identity):
+    monkeypatch.setattr("src.server.routes.broker_accounts._proxy", AsyncMock(return_value=(200, identity, {})))
+    with pytest.raises(HTTPException) as error:
+        await _require_broker_account(SimpleNamespace(), "account")
+    assert error.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_identity_encodes_account_path_and_propagates_cancellation(monkeypatch):
+    import asyncio
+    proxy = AsyncMock(return_value=(200, {"broker_account_id": "a/b?c", "profile_id": "p"}, {}))
+    monkeypatch.setattr("src.server.routes.broker_accounts._proxy", proxy)
+    request = SimpleNamespace()
+    assert await _require_broker_account(request, "a/b?c") == "a/b?c"
+    proxy.assert_awaited_once_with(request, "GET", "/broker/admin/accounts/a%2Fb%3Fc/identity")
+    proxy.side_effect = asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        await _require_broker_account(request, "account")
+
+
+@pytest.mark.asyncio
+async def test_identity_timeout_is_bounded_and_sanitized(monkeypatch):
+    async def timeout(call, timeout):
+        assert timeout == 10.0
+        call.close()
+        raise TimeoutError()
+    monkeypatch.setattr("src.server.routes.broker_accounts._proxy", AsyncMock())
+    monkeypatch.setattr("src.server.routes.risk.asyncio.wait_for", timeout)
+    with pytest.raises(HTTPException) as error:
+        await _require_broker_account(SimpleNamespace(), "account")
+    assert error.value.status_code == 503
+    assert error.value.detail == "broker_account_catalog_unavailable"
