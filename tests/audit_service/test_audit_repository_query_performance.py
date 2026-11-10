@@ -68,3 +68,30 @@ async def test_concurrent_identical_event_queries_share_one_scan(
     assert calls == 1
     assert [item.event_id for item in first] == ["event-1"]
     assert [item.event_id for item in second] == ["event-1"]
+
+
+@pytest.mark.asyncio
+async def test_ingest_classification_does_not_block_reads(monkeypatch):
+    repository = AuditRepository()
+    await repository.ingest([_event("existing")])
+    original = repository_module.detect_issues
+    def slow_analysis(events):
+        time.sleep(0.1)
+        return original(events)
+    monkeypatch.setattr(repository_module, "detect_issues", slow_analysis)
+    ingestion = asyncio.create_task(repository.ingest([_event("new")]))
+    await asyncio.sleep(0.01)
+    assert not ingestion.done()
+    assert [event.event_id for event in await repository.query_events(
+        from_time=None, to_time=None, strategy_id=None)] == ["existing"]
+    assert await ingestion == (1, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_ingest_id_index_tracks_retention_and_duplicates():
+    repository = AuditRepository(retention_limit=1000)
+    await repository.ingest([_event(str(i)) for i in range(1001)])
+    assert "0" not in repository._event_ids
+    assert len(repository._event_ids) == 1000
+    assert await repository.ingest([_event("1000"), _event("0"), _event("0")]) == (1, 2, 0)
+    assert repository._event_ids == {event.event_id for event in repository._events}
