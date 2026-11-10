@@ -1182,7 +1182,7 @@ async def test_latest_price_symbol_lookup_reports_broker_unavailable_during_cont
     with pytest.raises(RealTimeDataUnavailableError) as exc_info:
         await service.get_latest_price_by_symbol("MNQ", ensure_snapshot=True)
 
-    assert exc_info.value.reason == "ib_unavailable"
+    assert exc_info.value.reason == "broker_unavailable"
 
 
 def test_latest_price_route_returns_503_when_realtime_snapshot_unavailable() -> None:

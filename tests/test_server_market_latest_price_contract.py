@@ -199,7 +199,8 @@ async def test_duplicate_websocket_market_subscribe_is_released_once() -> None:
     await coordinator.release_client("client-1")
 
     assert len(client.stop_requests) == 1
-    assert client.stop_requests[0].subscription_id == "sub-mnq"
+    # The shared request model canonicalizes symbol-only stream identifiers.
+    assert client.stop_requests[0].subscription_id == "MNQ"
     assert await coordinator.get_subscription_record("sub-mnq") is None
 
 
@@ -253,7 +254,7 @@ async def test_websocket_bar_subscription_release_includes_timeframe() -> None:
 
     assert len(client.stop_requests) == 1
     request = client.stop_requests[0]
-    assert request.subscription_id == "sub-mnq"
+    assert request.subscription_id == "MNQ|bar_5m"
     assert request.owner_id == "ws:client-1"
     assert request.source == "ws:client-1"
     assert request.bar_timeframe == "bar_5m"

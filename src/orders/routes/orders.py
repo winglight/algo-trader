@@ -988,6 +988,7 @@ async def list_orders(
     request: Request,
     scope: Literal["all", "active", "pnl"] = Query("all", description="Apply the order panel scope before pagination"),
     include_spec_exit_capability: bool = Query(False, description="Include durable spec exit admission capability"),
+    view: Literal["full", "workspace"] = Query("full", description="Filter workspace statuses after the authoritative read projection"),
     command_id: str | None = Query(None, description="Filter by command id"),
     symbol: str | None = Query(None, description="Filter by symbol"),
     adapter_id: str | None = Query(None, description="Filter by broker adapter"),
@@ -1053,7 +1054,7 @@ async def list_orders(
         adapter_id=adapter_id,
         account=account,
         exact_account_scope=account_scope is not None,
-        statuses=statuses or None,
+        statuses=None if view == "workspace" else statuses or None,
         strategy=strategy,
         decision_trace_id=decision_trace_id,
         sim_run_id=sim_run_id,
@@ -1076,13 +1077,17 @@ async def list_orders(
         offset=(page - 1) * page_size,
     )
     list_for_api = getattr(repository, "list_for_api", None)
-    if scope == "pnl":
+    if scope == "pnl" or (view == "workspace" and statuses):
         # Canonical PnL is a ledger projection, not the legacy broker pnl
         # column. Determine membership once before slicing the requested page.
         records = await list_for_api(query, paginate=False)
         payloads = [_record_list_payload(record) for record in records]
         await enrich_order_payloads(repository, records, payloads)
-        payloads = [payload for payload in payloads if payload.get("pnl") is not None]
+        if scope == "pnl":
+            payloads = [payload for payload in payloads if payload.get("pnl") is not None]
+        if view == "workspace" and statuses:
+            allowed = {item.value for item in statuses}
+            payloads = [payload for payload in payloads if payload.get("status") in allowed]
         total = len(payloads)
         payloads = payloads[query.offset:query.offset + page_size]
     else:

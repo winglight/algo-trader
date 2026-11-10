@@ -1605,6 +1605,11 @@ async def get_latest_price(
             )
     except SymbolSubscriptionAmbiguousError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except BrokerCapabilityError as exc:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail={"message": str(exc), "code": exc.code},
+        ) from exc
     except RealTimeDataUnavailableError as exc:
         if subscription_id_value and exc.reason == "subscription_missing":
             try:
@@ -1618,6 +1623,11 @@ async def get_latest_price(
                     snapshot=snapshot,
                     force_refresh=force_refresh,
                 )
+            except BrokerCapabilityError as fallback_exc:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    detail={"message": str(fallback_exc), "code": fallback_exc.code},
+                ) from fallback_exc
             except RealTimeDataUnavailableError as fallback_exc:
                 _raise_realtime_unavailable_http(fallback_exc)
         else:

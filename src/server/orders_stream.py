@@ -33,10 +33,12 @@ class OrderStreamQuery(BaseModel):
     page: int = Field(1, ge=1)
     page_size: int = Field(50, ge=1, le=500)
     scope: Literal['all', 'active', 'pnl'] = 'all'
+    view: Literal['full', 'workspace'] = 'full'
     status: list[OrderStatus] = Field(default_factory=list, max_length=16)
     symbol: str | None = Field(None, max_length=100)
     source: str | None = Field(None, max_length=100)
     strategy: str | None = Field(None, max_length=200)
+    deployment_id: int | None = Field(None, ge=1)
     include_deleted: bool = False
     query_id: str = Field('', max_length=4096)
 

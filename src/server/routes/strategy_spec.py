@@ -10,6 +10,8 @@ from urllib.parse import urlparse
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
+from src.server.spec_views import runtime_event_workspace_view
 
 from src.server.discovery import ServiceDiscoveryError
 from src.server.license import require_runtime_entitlement, require_service_license
@@ -270,6 +272,9 @@ async def _proxy_request(
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail) from exc
 
     content_type = response.headers.get("content-type")
+    if (request.method.upper() == "GET" and upstream_path == "/spec/runtime/events"
+            and request.query_params.get("view") == "workspace" and response.status_code == 200):
+        return JSONResponse(content=runtime_event_workspace_view(response.json()))
     if request.method.upper() == "GET" and upstream_path == "/spec/packages" and response.status_code == 200:
         _GET_CACHE[cache_key] = (
             time_module.monotonic() + _GET_CACHE_TTL_SECONDS,
