@@ -62,6 +62,7 @@ async def _require_broker_account(
     depend on a broker switch and also leaked broker-runner failures as 500s.
     """
     from urllib.parse import quote
+
     from src.server.routes.broker_accounts import _proxy
 
     try:
