@@ -107,6 +107,26 @@ class OptionMarketService:
         await self.runner.guard_option_context(scope)
         return result
 
+    async def bar_stream_capability(self, request):
+        from algo_trader_broker_sdk.options import option_from_payload
+        from algo_trader_broker_sdk.options_bars import OptionBarStreamCapability
+        require(self.runner is not None, 'OPTION_MARKET_UNAVAILABLE', 'Native bars need authenticated Runner transport.')
+        await self.runner.guard_option_context(request)
+        raw = await self.runner._options_http('/bars/capability', dataclass_to_payload(request))
+        result = option_from_payload(OptionBarStreamCapability, raw)
+        await self.runner.guard_option_context(request)
+        require(result.scope == request, 'EXECUTION_TARGET_CHANGED', 'Bar capability changed scope.')
+        return result
+
+    async def bar_lease(self, request, *, operation=None):
+        require(self.runner is not None, 'OPTION_MARKET_UNAVAILABLE', 'Native bars need authenticated Runner transport.')
+        path = '/bars/subscriptions'
+        if operation is not None:
+            require(operation in {'heartbeat', 'stop'}, 'MARKET_REQUEST_INVALID', 'Unknown bar lease operation.')
+            path += '/' + request.subscription_id + '/' + operation
+        return await self.runner._options_http(path, dataclass_to_payload(request),
+            expected_status=201 if operation is None else 200)
+
     async def quote_lease(self, request, *, operation=None):
         require(self.runner is not None, "OPTION_MARKET_UNAVAILABLE", "Market needs an authenticated Runner transport.")
         # Runner remains the sole lease owner. Market never renews a disconnected
@@ -218,3 +238,4 @@ class OptionMarketService:
         if native_greeks:
             wire["native_greeks"] = native_greeks
         return OptionMarketEvidence(snapshot_hash=digest(wire), **wire)
+
