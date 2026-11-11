@@ -527,6 +527,7 @@ async def management_subject(request):
 @router.get("/api/automation/catalog")
 async def management_catalog(request: Request):
     await management_subject(request)
+    from .local_mcp_policy import mcp_enabled, available_scopes
     from .local_mcp_oauth import origin
 
     try:
@@ -535,9 +536,10 @@ async def management_catalog(request: Request):
         endpoint = None
     return {
         "endpoint": endpoint,
-        "configured": endpoint is not None,
+        "configured": endpoint is not None and mcp_enabled(),
+        "enabled": mcp_enabled(),
         "defaultScopes": DEFAULT_RUNTIME_SCOPES,
-        "scopes": ALL_SCOPES,
+        "scopes": sorted(available_scopes()),
         "tools": [
             {
                 **item,
@@ -552,7 +554,7 @@ async def management_catalog(request: Request):
                     )
                 ),
             }
-            for item in catalog(ALL_SCOPES)
+            for item in catalog(available_scopes())
         ],
     }
 

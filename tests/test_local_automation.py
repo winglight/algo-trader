@@ -501,3 +501,30 @@ def test_reverse_proxy_management_alias_and_discovery_routing(client, hub):
     assert re.fullmatch(discovery, "/.well-known/oauth-protected-resource/automation/mcp")
     assert re.fullmatch(discovery, "/.well-known/oauth-protected-resource/options-api/v1/mcp")
     assert "location = /automation/mcp {" in text
+
+
+def test_mcp_can_be_disabled_without_losing_authorization_management(client, hub, monkeypatch):
+    _, tokens = delegated(client)
+    monkeypatch.setenv('ATI_MCP_ENABLED', 'false')
+    for endpoint in (AUTOMATION_PATH, '/options-api/v1/mcp'):
+        result = client.post(endpoint, headers={'Authorization': 'Bearer ' + tokens['access_token']}, json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})
+        assert result.status_code == 410
+        assert result.json()['detail']['code'] == 'MCP_DISABLED'
+    assert client.get('/.well-known/oauth-authorization-server').status_code == 410
+    assert client.post(OAUTH_PATH + '/register', json={}).status_code == 410
+    assert client.post(OAUTH_PATH + '/token', data={}).status_code == 410
+    # Owner remains logged in and can revoke previous client grants.
+    result = client.get('/api/auth/mcp/grants')
+    assert result.status_code == 200
+    family = result.json()['items'][0]['id']
+    result = client.post('/api/auth/mcp/grants/' + family + '/revoke', headers={'Origin': ORIGIN, 'X-ATI-CSRF': '1'})
+    assert result.status_code == 204
+
+
+def test_runtime_oauth_remains_available_without_options(client, hub, monkeypatch):
+    monkeypatch.setenv('ATI_OPTIONS_ENABLED', 'false')
+    _, tokens = delegated(client)
+    result = rpc(client, tokens, method='tools/list')
+    assert result.status_code == 200
+    metadata = client.get('/.well-known/oauth-authorization-server').json()
+    assert all(scope.startswith('local-runtime:') for scope in metadata['scopes_supported'])

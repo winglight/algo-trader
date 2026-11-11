@@ -1,5 +1,7 @@
 """One explicit capability catalog; OAuth resources never share token audiences."""
 
+import os
+
 from ati_shared_sdk.common.options.oauth_scopes import (
     SCOPES as OPTIONS_SCOPES,
     required_scopes as option_scopes,
@@ -56,3 +58,16 @@ def required_scopes(payload):
         return base | frozenset(TOOL_SCOPES[name])
     needed = option_scopes(payload)
     return base | needed if needed else None
+
+
+def mcp_enabled():
+    """Explicit deployment switch, independent of AI or Copilot availability."""
+    return os.environ.get("ATI_MCP_ENABLED", "true").strip().lower() == "true"
+
+
+def available_scopes():
+    if not mcp_enabled():
+        return frozenset()
+    if os.environ.get("ATI_OPTIONS_ENABLED", "true").strip().lower() != "true":
+        return frozenset(RUNTIME_SCOPES)
+    return frozenset(ALL_SCOPES)

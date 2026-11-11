@@ -21,7 +21,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from ati_shared_sdk.common.http_security import AuthenticatedUser, parse_authorization_header
 from ati_shared_sdk.common.oauth_security import CHALLENGE, configured_origin, valid_redirect_uri
 from ati_shared_sdk.common.options.oauth_scopes import DEFAULT_SCOPES, SCOPES, required_scopes
-from .local_mcp_policy import (ALL_SCOPES, RUNTIME_SCOPES, AUTOMATION_PATH, resource_policy, required_scopes as automation_scopes)
+from .local_mcp_policy import (available_scopes, mcp_enabled, ALL_SCOPES, RUNTIME_SCOPES, AUTOMATION_PATH, resource_policy, required_scopes as automation_scopes)
 from .browser_sessions import (
     COOKIE_NAME,
     RefreshInvalid,
@@ -197,6 +197,8 @@ async def binding(request):
 
 
 async def native_admission(request, scopes, username):
+    if not set(scopes).issubset(available_scopes()):
+        raise HTTPException(403, detail={"code": "MCP_CAPABILITY_UNAVAILABLE"})
     if not await asyncio.to_thread(browser_eula_accepted, request.app, username):
         raise HTTPException(
             403, detail={"code": "eula_acceptance_required"}, headers=SECURITY_HEADERS
@@ -205,8 +207,8 @@ async def native_admission(request, scopes, username):
 
 async def allowed_capabilities(request, username):
     """Native policy snapshot before an atomic credential write, never after it."""
-    await native_admission(request, DEFAULT_SCOPES, username)
-    return frozenset(ALL_SCOPES)
+    await native_admission(request, (), username)
+    return available_scopes()
 
 
 async def browser_subject(request):
@@ -316,7 +318,7 @@ async def protected_resource(request: Request):
         dict(
             resource=issuer + (AUTOMATION_PATH if request.url.path.endswith(AUTOMATION_PATH) else MCP_PATH),
             authorization_servers=[issuer],
-            scopes_supported=list(ALL_SCOPES if request.url.path.endswith(AUTOMATION_PATH) else INITIAL_REQUEST_SCOPES),
+            scopes_supported=[scope for scope in (ALL_SCOPES if request.url.path.endswith(AUTOMATION_PATH) else INITIAL_REQUEST_SCOPES) if scope in available_scopes()],
             bearer_methods_supported=["header"],
         ),
         headers=SECURITY_HEADERS,
@@ -333,7 +335,7 @@ async def authorization_metadata(request: Request):
             token_endpoint=issuer + OAUTH_PATH + "/token",
             registration_endpoint=issuer + OAUTH_PATH + "/register",
             revocation_endpoint=issuer + OAUTH_PATH + "/revoke",
-            scopes_supported=list(ALL_SCOPES),
+            scopes_supported=[scope for scope in ALL_SCOPES if scope in available_scopes()],
             response_types_supported=["code"],
             grant_types_supported=["authorization_code", "refresh_token"],
             token_endpoint_auth_methods_supported=["none"],
@@ -846,6 +848,14 @@ class LocalMCPAuthMiddleware(BaseHTTPMiddleware):
     async def _dispatch(self, request, call_next):
         token = parse_authorization_header(request.headers.get("authorization"))
         path = request.url.path
+        disabled_path = (
+            path in {MCP_PATH, AUTOMATION_PATH}
+            or path.startswith("/.well-known/oauth-")
+            or path in {OAUTH_PATH + suffix for suffix in ("/register", "/authorize", "/token")}
+            or path in {OAUTH_PATH.removeprefix("/api") + suffix for suffix in ("/register", "/authorize", "/token")}
+        )
+        if disabled_path and not mcp_enabled():
+            return JSONResponse({"detail": {"code": "MCP_DISABLED"}}, status_code=410, headers=SECURITY_HEADERS)
         oauth_path = path.startswith(("/api/auth/mcp/", "/auth/mcp/", "/.well-known/oauth-"))
         try:
             if path == AUTOMATION_PATH and request.method != "OPTIONS" and (not token or not token.startswith("lmcp_")):
