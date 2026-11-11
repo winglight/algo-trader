@@ -7,7 +7,7 @@ import logging
 import httpx
 from collections import Counter
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Any, Iterable, Mapping
 
 from .market_data import MarketDataServiceClient, MarketDataServiceError
@@ -90,6 +90,8 @@ class MarketSubscriptionStreamManager:
         self._diagnostics: dict[str, MarketStreamDiagnostics] = {}
         self._tasks = set()
         self._source_task = None
+        self._source_epoch = 0
+        self._chart_deliveries = {}
         if signals is None and redis_manager is not None:
             from ati_shared_sdk.common.change_signals import ChangeSignals
             signals = ChangeSignals(redis_manager)
@@ -217,6 +219,120 @@ class MarketSubscriptionStreamManager:
                     replay.setdefault('timeframe',handle.timeframe)
                 await self._hub.broadcast(topic,replay)
 
+    async def catch_up_chart(self, client_id, details, cursor, *, native_reader=None):
+        """One native history read on a verified chart subscription, never polling."""
+        record = details.record
+        topic = 'market.bar-' + record.symbol
+        request_id = cursor.get('request_id') if isinstance(cursor, Mapping) else None
+        async def status(ok, code=None, context=None):
+            await asyncio.wait_for(self._hub.send_direct(client_id, {'type': 'chart_catchup', 'version': 1,
+                'request_id': request_id, 'symbol': record.symbol, 'timeframe': record.timeframe,
+                'ok': ok, 'code': code, 'context':context}), 3)
+        try:
+            if (not isinstance(cursor, Mapping) or set(cursor) != {'version', 'after', 'request_id', 'context'}
+                    or cursor['version'] != 1 or not isinstance(request_id, str)
+                    or not 1 <= len(request_id) <= 64):
+                raise ValueError('invalid catch-up request')
+            if (record.sec_type != 'STK' or record.timeframe not in {'1m', 'bar_1m'}
+                    or topic not in details.topics):
+                raise ValueError('catch-up only supports subscribed native stock minute bars')
+            async with self._lock:
+                handle = self._handles.get(record.subscription_id)
+                epoch, client = self._source_epoch, self._client
+                def current():
+                    return (handle is not None and self._handles.get(record.subscription_id) is handle
+                        and not handle.stop_event.is_set() and self._source_epoch == epoch
+                        and self._client is client and handle.symbol == record.symbol
+                        and handle.timeframe == record.timeframe
+                        and topic in self._client_topics.get((client_id, record.subscription_id), set()))
+                if not current():
+                    raise ValueError('chart ownership changed')
+            async def deliver(message):
+                # Reserve a generation-owned send while locked, then perform
+                # socket I/O outside the global subscription lock. Revocation
+                # cancels this exact delivery before it can finish.
+                async with self._lock:
+                    if not current():
+                        raise ValueError('chart delivery ownership changed')
+                    pending = asyncio.create_task(self._hub.send_direct(client_id, message))
+                    delivery = {'client_id':client_id, 'subscription_id':record.subscription_id,
+                        'handle':handle, 'revoked':False}
+                    self._chart_deliveries[pending] = delivery
+                try:
+                    await asyncio.wait_for(pending, 3)
+                except asyncio.CancelledError:
+                    if delivery['revoked'] or not current():
+                        raise ValueError('chart delivery was revoked') from None
+                    raise
+                finally:
+                    self._chart_deliveries.pop(pending, None)
+                async with self._lock:
+                    if not current():
+                        raise ValueError('chart source changed while delivering')
+            if cursor['after'] is None:
+                if not callable(native_reader):
+                    raise ValueError('scoped native chart reader unavailable')
+                async with asyncio.timeout(15):
+                    context = await native_reader(mode='context', record=record,
+                        expected_context=cursor['context'])
+                await deliver({'type':'chart_catchup','version':1,'request_id':request_id,
+                    'symbol':record.symbol,'timeframe':record.timeframe,'ok':True,'context':context})
+                return
+            if not isinstance(cursor['context'], dict):
+                raise ValueError('recovery requires the original execution context')
+            start = datetime.fromisoformat(cursor['after'].replace('Z', '+00:00'))
+            end = datetime.now(timezone.utc)
+            if start.tzinfo is None or not timedelta(0) < end-start <= timedelta(hours=24):
+                raise ValueError('catch-up window is outside the bounded chart range')
+            # The generic /market/historical endpoint is a cache, not native
+            # scoped history. Never treat that cache as a native catch-up proof.
+            if not callable(native_reader):
+                raise ValueError('scoped native chart catch-up is unavailable')
+            async with asyncio.timeout(15):
+                snapshot = await native_reader(mode='history', record=record,
+                    start=start, end=end, expected_context=cursor['context'])
+            from ati_shared_sdk.common.options.underlying_market import UnderlyingHistoryPage
+            snapshot = UnderlyingHistoryPage.model_validate(snapshot.model_dump(mode='json'))
+            if (snapshot.context.model_dump(mode='json') != cursor['context']
+                    or snapshot.underlying != record.symbol or snapshot.timeframe != '1Min'
+                    or datetime.fromisoformat(snapshot.time_from.replace('Z','+00:00')) != start
+                    or datetime.fromisoformat(snapshot.time_to.replace('Z','+00:00')) != end
+                    or snapshot.coverage == 'UNAVAILABLE'):
+                raise ValueError('native catch-up returned mismatched or unavailable coverage')
+            rows = []
+            items = snapshot.bars
+            if not isinstance(items, list) or len(items) > 1500:
+                raise ValueError('invalid or excessive native snapshot')
+            previous = None
+            for item in items:
+                row = item.model_dump(mode='json') if hasattr(item, 'model_dump') else dict(item)
+                row['timestamp'] = row.pop('time', row.get('timestamp'))
+                at = _parse_bar_timestamp(row)
+                if at is None or not start <= at <= end or previous is not None and at <= previous:
+                    raise ValueError('native snapshot times are outside scope or unordered')
+                if row.get('symbol', record.symbol) != record.symbol or row.get('sec_type', 'STK') != 'STK':
+                    raise ValueError('native snapshot changed instrument')
+                previous = at
+                rows.append(row)
+            await deliver( {'type': 'event', 'event': topic,
+                    'payload': {'symbol':record.symbol, 'timeframe':record.timeframe,
+                        'sec_type':'STK', 'is_snapshot':True, 'bars':rows,
+                        'chart_catchup_version':1, 'chart_catchup_request_id':request_id,
+                        'coverage_from':start.isoformat(), 'coverage_to':end.isoformat(),
+                        'source':snapshot.source, 'received_at':snapshot.observed_at,
+                        'source_context':snapshot.context.model_dump(mode='json')},
+                    'timestamp':end.isoformat()})
+            # The success receipt means this bounded native read completed,
+            # not that no-trade minutes have artificial candles.
+            await deliver({'type':'chart_catchup','version':1,'request_id':request_id,
+                'symbol':record.symbol,'timeframe':record.timeframe,'ok':True,'context':cursor['context']})
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # Keep typed gap state visible. Never fall back to cached/fabricated
+            # candles or expose a provider exception containing private details.
+            await status(False, 'CHART_CATCHUP_UNAVAILABLE')
+
     async def remove_topics(
         self,
         client_id: str,
@@ -224,6 +340,7 @@ class MarketSubscriptionStreamManager:
     ) -> None:
         """Reduce topic reference counts for a client and stop idle streams."""
 
+        self._revoke_chart_deliveries(client_id=client_id)
         lowered = {topic for topic in topics or []}
         async with self._lock:
             subscription_ids = list(self._client_subscriptions.get(client_id, set()))
@@ -252,6 +369,7 @@ class MarketSubscriptionStreamManager:
 
     async def release_client(self, client_id: str) -> None:
         """Remove all topic contributions for a client."""
+        self._revoke_chart_deliveries(client_id=client_id)
 
         async with self._lock:
             subscription_ids = self._client_subscriptions.pop(client_id, set())
@@ -276,10 +394,19 @@ class MarketSubscriptionStreamManager:
                     continue
                 await self._schedule_stop_locked(handle)
 
+    def _revoke_chart_deliveries(self, *, client_id=None, handle=None):
+        for pending, delivery in list(self._chart_deliveries.items()):
+            if (client_id is None or delivery['client_id'] == client_id) and (
+                    handle is None or delivery['handle'] is handle
+                    and delivery['subscription_id'] == handle.subscription_id):
+                delivery['revoked'] = True
+                pending.cancel()
+
     async def _schedule_stop_locked(self, handle: _StreamHandle) -> None:
         """Mark a handle for shutdown and detach bookkeeping state."""
+        self._revoke_chart_deliveries(handle=handle)
 
-        if handle.subscription_id not in self._handles:
+        if self._handles.get(handle.subscription_id) is not handle:
             return
         LOGGER.info(
             "Stopping source stream for subscription %s", handle.subscription_id
@@ -307,6 +434,8 @@ class MarketSubscriptionStreamManager:
         return task
 
     async def resume_sources(self, client=None):
+        self._source_epoch += 1
+        self._revoke_chart_deliveries()
         replaced = client is not None and client is not self._client
         if client is not None:
             self._client = client
@@ -319,6 +448,7 @@ class MarketSubscriptionStreamManager:
                     handle.task = self._start_stream_task(handle)
 
     async def close(self):
+        self._revoke_chart_deliveries()
         source_task,self._source_task = self._source_task,None
         if source_task is not None:
             source_task.cancel()

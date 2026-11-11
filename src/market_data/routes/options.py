@@ -146,3 +146,35 @@ async def chain_model_inputs(request: Request):
     from ati_shared_sdk.common.options.model_market import OptionModelInputQuery
     service, query = await _query(request,OptionModelInputQuery,allowed=frozenset({'options'}))
     return await service.chain_model_inputs(query)
+
+
+
+@router.post('/bars/capability')
+async def bar_capability(request: Request):
+    service, query = await _query(request, OptionMarketRead)
+    return dataclass_to_payload(await service.bar_stream_capability(query.parse(OptionScope)))
+
+
+@router.post('/bars/subscriptions', status_code=201)
+async def bar_subscribe(request: Request):
+    from algo_trader_broker_sdk.options_bars import OptionBarSubscription
+    service, query = await _query(request, OptionMarketRead)
+    return await service.bar_lease(query.parse(OptionBarSubscription))
+
+
+async def _bar_control(request, subscription_id, operation):
+    from algo_trader_broker_sdk.options_bars import OptionBarLeaseControl
+    service, query = await _query(request, OptionMarketRead)
+    parsed = query.parse(OptionBarLeaseControl)
+    require(parsed.subscription_id == subscription_id, 'OPTION_STREAM_OWNER_INVALID', 'Bar lease identity differs.')
+    return await service.bar_lease(parsed, operation=operation)
+
+
+@router.post('/bars/subscriptions/{subscription_id}/heartbeat')
+async def bar_heartbeat(request: Request, subscription_id: str):
+    return await _bar_control(request, subscription_id, 'heartbeat')
+
+
+@router.post('/bars/subscriptions/{subscription_id}/stop')
+async def bar_stop(request: Request, subscription_id: str):
+    return await _bar_control(request, subscription_id, 'stop')
