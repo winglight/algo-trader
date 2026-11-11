@@ -61,6 +61,67 @@ SCREENERS_TOPICS = frozenset(
 )
 
 
+async def _read_options_chart(websocket, metadata, *, mode, record, start=None, end=None, expected_context=None):
+    """Reuse the authenticated options proxy identity; no private service roles."""
+    from ati_shared_sdk.common.http_security import create_access_token
+    from ati_shared_sdk.shared.service_config import ServiceConfigResolver
+    from src.server.license import require_runtime_entitlement
+    from .options import options_enabled
+    if not options_enabled() or not await guard_browser_websocket(websocket, force=True):
+        raise ValueError('options session unavailable')
+    require_runtime_entitlement(websocket, 'local_trading.monitoring.enabled', label='期权交易')
+    app = websocket.app
+    expiry = datetime.fromisoformat(str(metadata['expires_at']))
+    remaining = min(60, (expiry-datetime.now(timezone.utc)).total_seconds())
+    if remaining <= 0 or not metadata.get('username'):
+        raise ValueError('options session expired')
+    resolver = getattr(app.state, 'options_service_resolver', None)
+    if resolver is None:
+        discovery = getattr(app.state, 'service_discovery', None)
+        if discovery is None:
+            raise ValueError('options discovery unavailable')
+        resolver = ServiceConfigResolver('options', discovery=discovery)
+        app.state.options_service_resolver = resolver
+    base = (await resolver.resolve()).base_url
+    if not base:
+        raise ValueError('options service unavailable')
+    client = getattr(app.state, 'options_proxy_client', None)
+    if client is None:
+        client = httpx.AsyncClient(transport=getattr(app.state, 'options_service_transport', None))
+        app.state.options_proxy_client = client
+    params = {'underlying':record.symbol} if mode == 'history' else {}
+    if start is not None:
+        params.update(time_from=start.isoformat().replace('+00:00','Z'), time_to=end.isoformat().replace('+00:00','Z'), timeframe='1Min')
+    if mode == 'history' and expected_context is not None:
+        params['expected_context'] = expected_context
+    token = create_access_token(metadata['username'], secret=app.state.settings.jwt_secret,
+        expire_minutes=remaining/60, roles=metadata.get('roles') or [])
+    endpoint = 'chart-context' if mode == 'context' else 'underlying-catchup'
+    request = client.build_request('GET' if mode == 'context' else 'POST',
+        base.rstrip('/')+'/options-api/v1/research/'+endpoint,
+        **({'params':params} if mode == 'context' else {'json':params}),
+        headers={'authorization':'Bearer '+token}, timeout=httpx.Timeout(15))
+    request.headers.pop('cookie', None)
+    response = await client.send(request)
+    response.raise_for_status()
+    if not await guard_browser_websocket(websocket, force=True):
+        raise ValueError('options session changed')
+    require_runtime_entitlement(websocket, 'local_trading.monitoring.enabled', label='期权交易')
+    if datetime.now(timezone.utc) >= expiry:
+        raise ValueError('options session expired')
+    if mode == 'context':
+        from ati_shared_sdk.common.options.models import ExecutionTarget
+        context = ExecutionTarget.model_validate(response.json()['context']).model_dump(mode='json')
+        if expected_context is not None and context != expected_context:
+            raise ValueError('native chart execution context changed')
+        return context
+    from ati_shared_sdk.common.options.underlying_market import UnderlyingHistoryPage
+    page = UnderlyingHistoryPage.model_validate(response.json())
+    if page.context.model_dump(mode='json') != expected_context:
+        raise ValueError('native chart execution context changed')
+    return page
+
+
 def _requested_topics(payload: Mapping[str, Any]) -> set[str]:
     raw = payload.get("topics") or payload.get("topic")
     if isinstance(raw, str):
@@ -624,6 +685,13 @@ async def websocket_events(websocket: WebSocket) -> None:
                                     client_id,
                                     details,
                                 )
+                                response['chart_catchup_version'] = 1
+                                if payload.get('chart_catchup') is not None:
+                                    async def native_reader(**kwargs):
+                                        kwargs.pop('client_id', None)
+                                        return await _read_options_chart(websocket, metadata, **kwargs)
+                                    await stream_manager.catch_up_chart(client_id, details, payload['chart_catchup'],
+                                        native_reader=native_reader)
                             except Exception as exc:  # pragma: no cover - defensive
                                 LOGGER.warning(
                                     "Failed to register polling stream for subscription %s: %s",
