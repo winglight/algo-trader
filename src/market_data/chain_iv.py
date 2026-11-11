@@ -63,14 +63,30 @@ async def trade_bar_calibration(service, query, leg, request):
     from algo_trader_broker_sdk.options import OptionHistoryRequest
     from ati_shared_sdk.common.options.market_reads import select_option_feed
     from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarQuery
+    from ati_shared_sdk.common.options.errors import OptionDomainError
+    from dataclasses import replace
+    require(query.purpose=='RESEARCH','MODEL_IV_MISSING','Historical trade calibration is research only.')
     target=query.context
     now=utc_datetime(request.valuation_at)
     day=now.astimezone(ZoneInfo('America/New_York')).date()
     frozen=next(binding for binding in query.bindings if binding.leg_id==leg.leg_id)
     end=None
+    lookback=timedelta(minutes=30)
     for days_ago in range(4):
-        evidence=await service.calendar(OptionMarketCalendarQuery(context=target,legs=[leg],bindings=[frozen],
-            trade_date=(day-timedelta(days=days_ago)).isoformat()))
+        try:
+            evidence=await service.calendar(OptionMarketCalendarQuery(context=target,legs=[leg],bindings=[frozen],
+                trade_date=(day-timedelta(days=days_ago)).isoformat()))
+        except OptionDomainError as error:
+            # IB ContractDetails rolls its dated hours forward after midnight.
+            # Its absent historical date is not an invalid economic contract.
+            # Research may instead locate actual completed trades in a bounded
+            # native history window. No past session hours are inferred, and
+            # the current valuation/entry calendar remains independently checked.
+            if target.broker=='IBKR' and error.code=='BROKER_OPTIONS_CONTRACT_INVALID' and error.message=='Requested date is absent or ambiguous in IB liquidHours':
+                end=now.replace(second=0,microsecond=0)
+                lookback=timedelta(hours=36)
+                break
+            raise
         row=evidence.calendar['sessions'][0]
         if row.get('is_trading_day') and row.get('session_open_at') and row.get('session_close_at') and not row.get('reason_codes'):
             candidate=min(now.replace(second=0,microsecond=0),utc_datetime(row['session_close_at']))
@@ -83,12 +99,24 @@ async def trade_bar_calibration(service, query, leg, request):
     native=next(binding for binding in bindings if binding.canonical_id==leg.contract.contract_id)
     history_query=OptionHistoryRequest(**dataclass_to_payload(scope),bindings=(native,),feed=select_option_feed(caps,history=True),
         purpose='RESEARCH',max_age_ms=30000,max_leg_skew_ms=2000,data_kind='BAR',
-        time_from=utc_string(end-timedelta(minutes=30)),time_to=utc_string(end),adjustment='raw',cursor=None,limit=60,timeframe='1Min')
-    async def load():return await service.native_read(history_query,'option_history')
+        time_from=utc_string(end-lookback),time_to=utc_string(end),adjustment='raw',cursor=None,
+        limit=2400 if lookback>timedelta(minutes=30) else 60,timeframe='1Min')
+    async def load():
+        pages,cursors=[],set()
+        current=history_query
+        for _ in range(3):
+            page=await service.native_read(current,'option_history')
+            pages.append(page)
+            if page.complete and page.next_cursor is None:return pages
+            require(page.next_cursor and page.next_cursor not in cursors,
+                'MODEL_IV_MISSING','Native option history did not complete its bounded window.')
+            cursors.add(page.next_cursor)
+            current=replace(history_query,cursor=page.next_cursor)
+        require(False,'MODEL_IV_MISSING','Native option history exceeded its bounded page count.')
     cache=getattr(service,'read_cache',None)
-    history=await (cache.read(('model-iv-trade-bars',digest(dataclass_to_payload(history_query))),load,ttl=60,valid=lambda _:True)
+    pages=await (cache.read(('model-iv-trade-bars',digest(dataclass_to_payload(history_query))),load,ttl=60,valid=lambda _:True)
         if cache is not None else load())
-    bars=[bar for bar in history.bars if bar.canonical_id==leg.contract.contract_id and bar.volume>0
+    bars=[bar for history in pages for bar in history.bars if bar.canonical_id==leg.contract.contract_id and bar.volume>0
         and utc_datetime(history_query.time_from)<=utc_datetime(bar.time) and utc_datetime(bar.time)+timedelta(minutes=1)<=end
         and Decimal(bar.close)>0]
     require(bool(bars),'MODEL_IV_MISSING','所选合约近期没有带真实成交量的已完成原生分钟线，无法校准 IV。')
@@ -96,7 +124,7 @@ async def trade_bar_calibration(service, query, leg, request):
     at=utc_string(utc_datetime(bar.time)+timedelta(minutes=1))
     calibration,stock=await historical_calibration(service,target,request,SimpleNamespace(as_of=at))
     metadata=dict(basis='NATIVE_COMPLETED_TRADE_BAR',contract_id=leg.contract.contract_id,provider=target.broker,
-        option_bar=dataclass_to_payload(bar),option_observed_at=at,option_history_source=history.source,
-        option_history_hash=digest(dataclass_to_payload(history)),underlying_calibration=stock,
+        option_bar=dataclass_to_payload(bar),option_observed_at=at,option_history_source=pages[-1].source,
+        option_history_hash=digest([dataclass_to_payload(history) for history in pages]),underlying_calibration=stock,
         calibration_request=calibration.model_dump(mode='json'))
     return calibration,bar.close,at,metadata
