@@ -54,3 +54,19 @@ async def test_chain_reference_history_uses_only_bounded_old_sip_bars(monkeypatc
     with pytest.raises(OptionDomainError,match='UNDERLYING_WINDOW_INVALID'):
         await routes.chain_reference_history(request)
     assert collector._cached.await_count==1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('timeframe,days,bar_size', [('1Hour',30,'1 hour'),('1Day',365,'1 day')])
+async def test_longer_chart_frames_keep_native_bars_and_eth_policy(monkeypatch,timeframe,days,bar_size):
+    spec=OptionExecutionSpec.model_validate(json.loads((Path(__file__).parents[1]/'orders/fixtures/options-journal.json').read_text())['spec'])
+    end=datetime(2026,10,23,13,30,tzinfo=timezone.utc);start=end-timedelta(days=days)
+    query=UnderlyingHistoryQuery(context=spec.execution_target,underlying='SPY',time_from=utc_string(start),time_to=utc_string(end),timeframe=timeframe)
+    adapter=N(get_historical_data=AsyncMock(return_value=[N(time=start,open=600,high=602,low=599,close=601,volume=100)]))
+    runtime=N(guard=AsyncMock(return_value=(adapter,None)),_nonce='generation')
+    monkeypatch.setattr(routes,'_authorize',lambda *_:runtime);monkeypatch.setattr(routes,'parse',AsyncMock(return_value=query))
+    result=await routes.history(N())
+    assert result['bars'][0]['time']==utc_string(start)
+    assert adapter.get_historical_data.call_args.kwargs['bar_size']==bar_size
+    assert adapter.get_historical_data.call_args.kwargs['duration']==str(days)+' D'
+    assert adapter.get_historical_data.call_args.kwargs['use_rth'] is False

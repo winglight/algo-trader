@@ -38,12 +38,14 @@ async def read_aligned_quotes(service, query):
     native = live_snapshot(native)
     by_id = {quote.contract_id: quote for quote in market.quotes}
     quotes = [by_id.get(leg.contract.contract_id) for leg in query.legs]
-    require(all(quote is not None and quote.bid is not None and quote.ask is not None for quote in quotes),
-        'QUOTE_MISSING', 'Model inversion needs every exact fixed leg quote.')
+    require(all(quote is not None for quote in quotes),
+        'QUOTE_MISSING', 'Every exact fixed leg needs a native observation.')
     # A research valuation combines the last native option IV with the latest
     # stock observation, including ETH. These are deliberately different clocks.
     if getattr(query,'purpose',None)=='RESEARCH':
         return market,native
+    require(all(quote.bid is not None and quote.ask is not None for quote in quotes),
+        'QUOTE_MISSING', 'Entry model inversion needs every exact fixed leg quote.')
     skew = timedelta(milliseconds=min(2000, query.max_leg_skew_ms))
     # First-time option qualification can finish after the parallel stock read.
     # Resample only the older stock side once, retaining provider timestamps and
@@ -124,6 +126,9 @@ class ModelReferenceSource:
                 sigma,iv_at=quote.iv_decimal,quote.greeks_as_of
                 iv_source='NATIVE_RESEARCH:'+quote.provider+':'+quote.feed+':'+quote.greeks_source
             else:
+                require(quote.bid is not None and quote.ask is not None and
+                    Decimal('0') <= Decimal(quote.bid) <= Decimal(quote.ask),
+                    'MODEL_IV_MISSING', '模型估价需要原生 IV，或可用于反演 IV 的真实双边期权报价。')
                 # Never invert yesterday's option premium against today's ETH
                 # stock price. Inversion still needs coherent, current inputs.
                 calibration = request

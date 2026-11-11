@@ -90,8 +90,10 @@ async def history(request: Request):
     active, _ = await runtime.guard(market_scope(query.context))
     nonce = runtime._nonce
     start, end = utc_datetime(query.time_from), utc_datetime(query.time_to)
+    duration = f'{math.ceil((end-start).total_seconds()/86400)} D' if end-start>timedelta(days=1) else f'{math.ceil((end-start).total_seconds())} S'
+    bar_size = {'1Hour':'1 hour','1Day':'1 day'}.get(query.timeframe,query.timeframe[:-3]+' min')
     bars = await active.get_historical_data(contract(query.underlying), end_datetime=end,
-        duration=f'{math.ceil((end-start).total_seconds())} S', bar_size=query.timeframe[:-3]+' min',
+        duration=duration, bar_size=bar_size,
         what_to_show='TRADES', use_rth=False)
     await checked(runtime, query, active, nonce)
     values = {}
