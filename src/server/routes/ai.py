@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from ati_shared_sdk.common.http_security import get_current_user
-from src.ai_provider.provider import LocalLlmProviderWrite, LocalLlmService
+from src.ai_provider.provider import LocalLlmProviderWrite, LocalLlmService, ProviderRevisionConflict
 
 router = APIRouter(tags=["ai-provider"])
 
@@ -37,7 +37,10 @@ async def provider_request(request: Request, user, suffix: str = ""):
         if request.method == "PUT":
             if value is None or not value.enabled or not value.base_url or not value.model:
                 raise HTTPException(422, "An enabled provider with endpoint and model is required")
-            result = await instance.save_provider(value)
+            try:
+                result = await instance.save_provider(value)
+            except ProviderRevisionConflict:
+                raise HTTPException(409, detail={"code": "AI_PROVIDER_REVISION_CONFLICT"}) from None
             hub = getattr(request.app.state, "websocket_hub", None)
             if hub is not None:
                 await hub.broadcast("ai.provider.changed", result)

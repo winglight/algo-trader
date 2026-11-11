@@ -43,6 +43,7 @@ class LocalLlmProviderWrite(BaseModel):
     model: str = "codex"
     api_key: str | None = Field(default=None, alias="apiKey")
     enabled: bool = True
+    expected_revision: int | None = Field(default=None, ge=0, alias="expectedRevision")
     timeout_seconds: int = Field(default=120, ge=1, le=300, alias="timeoutSeconds")
 
     @field_validator("provider_type")
@@ -75,6 +76,7 @@ class LocalLlmProviderStatus(BaseModel):
     enabled: bool
     timeout_seconds: int = Field(alias="timeoutSeconds")
     api_key_configured: bool = Field(alias="apiKeyConfigured")
+    revision: int = 0
     configured: bool
     config_state: str = Field(alias="configState")
     health_state: str = Field(alias="healthState")
@@ -105,6 +107,7 @@ class LocalLlmProviderConfig:
     api_key: str
     enabled: bool
     timeout_seconds: int
+    revision: int = 0
 
     def public(self) -> dict[str, Any]:
         managed = self.provider_type == "local_agent" and self.base_url == INSTALLED_AGENT
@@ -114,6 +117,7 @@ class LocalLlmProviderConfig:
             "local_agent", "openai", "openai_compatible"
         } and (managed or self.provider_type != "local_agent" or self.api_key))
         return {
+            "revision": self.revision,
             "configState": "configured" if selected else "setup_required",
             # A socket's existence is not a completed health probe.
             "healthState": "unavailable" if managed and not configured else "unknown",
@@ -128,8 +132,13 @@ class LocalLlmProviderConfig:
         }
 
 
+class ProviderRevisionConflict(ValueError):
+    pass
+
+
 class LocalLlmProviderStore(BaseRepository):
-    CONFIG_KEY = "strategy_spec.local_llm_provider.v1"
+    CONFIG_KEY = "ai.provider.v2"
+    LEGACY_CONFIG_KEY = "strategy_spec.local_llm_provider.v1"
     DESCRIPTION = "Encrypted single-provider local LLM configuration"
 
     def __init__(self, session_factory: Callable[[], Any], *, encryption_secret: str) -> None:
@@ -139,29 +148,42 @@ class LocalLlmProviderStore(BaseRepository):
         )
         self._fernet = Fernet(key)
 
-    async def get(self) -> LocalLlmProviderConfig:
+    async def _record(self):
         row = await self.fetch_one(
             "SELECT config_value FROM config WHERE config_key = ?", (self.CONFIG_KEY,)
         )
+        current = row
+        if row is None:
+            row = await self.fetch_one(
+                "SELECT config_value FROM config WHERE config_key = ?", (self.LEGACY_CONFIG_KEY,)
+            )
         if row is None or not row.get("config_value"):
-            return LocalLlmProviderConfig("local_agent", "Local Agent", "", "codex", "", True, 120)
+            return LocalLlmProviderConfig("local_agent", "Local Agent", "", "codex", "", True, 120), current
         raw = row["config_value"]
         if isinstance(raw, (bytes, bytearray)):
             raw = raw.decode("utf-8")
         try:
-            decoded = self._fernet.decrypt(str(raw).encode("ascii"))
-            payload = json.loads(decoded)
-        except (InvalidToken, ValueError, TypeError, json.JSONDecodeError) as exc:
+            payload = json.loads(self._fernet.decrypt(str(raw).encode("ascii")))
+        except (InvalidToken, ValueError, TypeError) as exc:
             raise RuntimeError("local_llm_provider_config_unreadable") from exc
         if not isinstance(payload, Mapping):
             raise RuntimeError("local_llm_provider_config_invalid")
-        return self._config(payload)
+        return self._config(payload), current
+
+    async def get(self) -> LocalLlmProviderConfig:
+        return (await self._record())[0]
 
     async def save(self, value: LocalLlmProviderWrite) -> LocalLlmProviderConfig:
-        config = await self.resolve(value)
+        current, row = await self._record()
+        if value.expected_revision is not None and value.expected_revision != current.revision:
+            raise ProviderRevisionConflict("AI_PROVIDER_REVISION_CONFLICT")
+        config = self._resolve(value, current)
+        from dataclasses import replace
+        config = replace(config, revision=current.revision + 1)
         plaintext = json.dumps(
             {
-                "schemaVersion": 1,
+                "schemaVersion": 2,
+                "revision": config.revision,
                 "providerType": config.provider_type,
                 "name": config.name,
                 "baseUrl": config.base_url,
@@ -173,19 +195,26 @@ class LocalLlmProviderStore(BaseRepository):
             separators=(",", ":"), ensure_ascii=False,
         ).encode()
         encrypted = self._fernet.encrypt(plaintext).decode("ascii")
-        result = await self.execute(
-            "UPDATE config SET config_value = ?, description = ? WHERE config_key = ?",
-            (encrypted, self.DESCRIPTION, self.CONFIG_KEY),
-        )
-        if getattr(result, "rowcount", 0) == 0:
-            await self.execute(
-                "INSERT INTO config (config_key, config_value, description) VALUES (?, ?, ?)",
-                (self.CONFIG_KEY, encrypted, self.DESCRIPTION),
+        if row is None:
+            result = await self.execute(
+                "INSERT INTO config (config_key, config_value, description) "
+                "SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM config WHERE config_key = ?)",
+                (self.CONFIG_KEY, encrypted, self.DESCRIPTION, self.CONFIG_KEY),
             )
+        else:
+            result = await self.execute(
+                "UPDATE config SET config_value = ?, description = ? WHERE config_key = ? AND config_value = ?",
+                (encrypted, self.DESCRIPTION, self.CONFIG_KEY, row["config_value"]),
+            )
+        if getattr(result, "rowcount", 0) != 1:
+            raise ProviderRevisionConflict("AI_PROVIDER_REVISION_CONFLICT")
         return config
 
     async def resolve(self, value: LocalLlmProviderWrite) -> LocalLlmProviderConfig:
-        current = await self.get()
+        return self._resolve(value, await self.get())
+
+    @staticmethod
+    def _resolve(value, current):
         same_provider = current.provider_type == value.provider_type and current.base_url == value.base_url.rstrip("/")
         api_key = (current.api_key if same_provider else "") if value.api_key is None else value.api_key.strip()
         if value.provider_type == "local_agent" and value.base_url.rstrip("/") == INSTALLED_AGENT:
@@ -201,11 +230,11 @@ class LocalLlmProviderStore(BaseRepository):
         )
 
     async def clear(self) -> None:
-        await self.execute("DELETE FROM config WHERE config_key = ?", (self.CONFIG_KEY,))
+        raise ValueError("AI_PROVIDER_REQUIRED")
 
     @staticmethod
     def _config(payload: Mapping[str, Any]) -> LocalLlmProviderConfig:
-        if int(payload.get("schemaVersion") or 0) != 1:
+        if int(payload.get("schemaVersion") or 0) not in {1, 2}:
             raise RuntimeError("local_llm_provider_config_version_unsupported")
         return LocalLlmProviderConfig(
             provider_type=str(payload.get("providerType") or "web_ai"),
@@ -215,6 +244,7 @@ class LocalLlmProviderStore(BaseRepository):
             api_key=str(payload.get("apiKey") or ""),
             enabled=bool(payload.get("enabled", True)),
             timeout_seconds=max(1, min(int(payload.get("timeoutSeconds") or 120), 300)),
+            revision=int(payload.get("revision", 0)),
         )
 
 
