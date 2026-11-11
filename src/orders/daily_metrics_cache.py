@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import logging
 from zoneinfo import ZoneInfo
 
 from .performance_service import PerformanceScopeError, PerformanceService
+from src.performance_cache import CachedPerformanceLedger
 
 LOGGER = logging.getLogger(__name__)
 MARKET_TZ = ZoneInfo("America/New_York")
@@ -115,9 +116,22 @@ class DailyMetricsCache:
 
                 scope = await read_scope()
                 binding = BindingVersion.from_scope(scope)
-                ledger = await PerformanceService(self.repository).ledger(
+                service = PerformanceService(self.repository)
+                manifest_before = await service._reporting_manifest()
+                ledger = await service.ledger(
                     adapter_id=scope.adapter_id, account=scope.account,
                 )
+                manifest_after = await service._reporting_manifest()
+                reporting = copy(ledger)
+                if (manifest_before is not None and manifest_before == manifest_after
+                        and manifest_before["environment"] == "PAPER"
+                        and manifest_before["profile_id"] == scope.adapter_id
+                        and manifest_before["adapter_id"] == scope.adapter_id
+                        and all(str(row.get("adapter_id") or "") == scope.adapter_id
+                                for row in getattr(ledger, "_source_rows", []))):
+                    reporting.reporting_policy = "paper_matched_only"
+                ledger = CachedPerformanceLedger(ledger)
+                reporting = CachedPerformanceLedger(reporting)
                 # Preserve the original double-read, cryptographically verified identity contract.
                 if scope != await read_scope() or binding != await self._binding():
                     raise PerformanceScopeError("ACCOUNT_SCOPE_CHANGED", "LEDGER_SCOPE_CHANGED")
@@ -140,7 +154,7 @@ class DailyMetricsCache:
                 empty = project(0)
                 if day_bounds(self.clock()) != (start, end):
                     raise PerformanceScopeError("DAILY_METRICS_NOT_READY")
-                self._snapshot = (binding, start, end, items, empty)
+                self._snapshot = (binding, start, end, items, empty, ledger, reporting)
                 self._error = None
             except BaseException as exc:
                 self._snapshot = None
@@ -151,6 +165,24 @@ class DailyMetricsCache:
         identifiers = sorted({int(value) for value in identifiers if int(value) > 0})
         if not identifiers:
             return []
+        snapshot = await self._read_snapshot(start_at=start_at, end_at=end_at)
+        result = [{"deployment_id": identifier, **deepcopy(snapshot[3].get(identifier, snapshot[4]))}
+                  for identifier in identifiers]
+        if snapshot is not self._snapshot or snapshot[1:3] != day_bounds(self.clock()):
+            raise PerformanceScopeError("ACCOUNT_SCOPE_CHANGED")
+        return result
+
+    async def read_ledger(self, scope, *, matched_reporting=False):
+        """Reuse the event-built replay; requests may only verify identity metadata."""
+        start, end = day_bounds(self.clock())
+        snapshot = await self._read_snapshot(start_at=start, end_at=end)
+        ledger = snapshot[6 if matched_reporting else 5]
+        if (snapshot[0] != BindingVersion.from_scope(scope)
+                or ledger.account_scope != {"adapterId": scope.adapter_id, "accountId": scope.account}):
+            raise PerformanceScopeError("ACCOUNT_SCOPE_CHANGED", "LEDGER_SCOPE_CHANGED")
+        return ledger
+
+    async def _read_snapshot(self, *, start_at, end_at):
         before = await self._binding()
         snapshot = self._snapshot
         if snapshot is None and self._error is not None:
@@ -159,12 +191,10 @@ class DailyMetricsCache:
                 or snapshot[1:3] != (start_at, end_at)
                 or snapshot[1:3] != day_bounds(self.clock())):
             raise PerformanceScopeError("DAILY_METRICS_NOT_READY")
-        result = [{"deployment_id": identifier, **deepcopy(snapshot[3].get(identifier, snapshot[4]))}
-                  for identifier in identifiers]
         if (before != await self._binding() or snapshot is not self._snapshot
                 or snapshot[1:3] != day_bounds(self.clock())):
             raise PerformanceScopeError("ACCOUNT_SCOPE_CHANGED")
-        return result
+        return snapshot
 
     async def run(self, pubsub=None, *, binding_channel="broker_runner.account_binding.changed", publish=None,
                   order_channels=(), metadata_interval=30.0, changes=None):

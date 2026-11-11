@@ -96,10 +96,14 @@ class PerformanceService:
                 raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE") from None
 
         before = await read_scope()
-        ledger = await self.ledger(
-            as_of=as_of, matched_reporting=matched_reporting,
-            adapter_id=before.adapter_id, account=before.account,
-        )
+        cache = getattr(self.repository, "daily_metrics_cache", None)
+        if cache is not None and as_of is None:
+            ledger = await cache.read_ledger(before, matched_reporting=matched_reporting)
+        else:
+            ledger = await self.ledger(
+                as_of=as_of, matched_reporting=matched_reporting,
+                adapter_id=before.adapter_id, account=before.account,
+            )
         if before != await read_scope():
             raise PerformanceScopeError("ACCOUNT_SCOPE_CHANGED", "LEDGER_SCOPE_CHANGED")
         return ledger
@@ -293,7 +297,11 @@ class PerformanceService:
         account: str | None = None,
     ) -> dict[str, Any]:
         as_of = datetime.now(timezone.utc)
-        ledger = await self.ledger(as_of=as_of, adapter_id=adapter_id, account=account)
+        if (adapter_id is None and account is None
+                and getattr(self.repository, "daily_metrics_cache", None) is not None):
+            ledger = await self.current_account_ledger()
+        else:
+            ledger = await self.ledger(as_of=as_of, adapter_id=adapter_id, account=account)
         result = ledger.snapshot(
             start=timestamp(start),
             end=timestamp(end),
