@@ -117,7 +117,7 @@ class ModelReferenceSource:
         # Keep pins/JSON evidence canonical rather than Decimal objects.
         context['spot'] = spot
         policy = dict(max_age_ms=query.max_age_ms,max_cross_leg_skew_ms=query.max_leg_skew_ms)
-        valuations, chain_calibrations = [], {}
+        valuations, chain_calibrations, bar_calibrations = [], {}, {}
         for leg in query.legs:
             quote = quotes.get(leg.contract.contract_id)
             request = request_for(context,leg.contract,now,policy,query.risk_budget_cash,abs(leg.ratio)*query.groups,
@@ -126,9 +126,23 @@ class ModelReferenceSource:
                 sigma,iv_at=quote.iv_decimal,quote.greeks_as_of
                 iv_source='NATIVE_RESEARCH:'+quote.provider+':'+quote.feed+':'+quote.greeks_source
             else:
-                require(quote.bid is not None and quote.ask is not None and
-                    Decimal('0') <= Decimal(quote.bid) <= Decimal(quote.ask),
-                    'MODEL_IV_MISSING', '模型估价需要原生 IV，或可用于反演 IV 的真实双边期权报价。')
+                quoted=quote.bid is not None and quote.ask is not None and Decimal('0')<=Decimal(quote.bid)<=Decimal(quote.ask)
+                if chain_display and research and not quoted:
+                    from .chain_iv import trade_bar_calibration
+                    calibration,premium,iv_at,metadata=await trade_bar_calibration(service,query,leg,request)
+                    iv_source='BOUNDED_NATIVE_BAR_INVERSION:'+target.broker
+                    iv=await asyncio.to_thread(implied_volatility,calibration,premium,quote_at=iv_at,
+                        quote_source=metadata['option_history_source'],max_age_ms=5000)
+                    require(iv.sigma is not None,iv.reason_codes[0] if iv.reason_codes else 'IV_MODEL_UNAVAILABLE',
+                        '原生已完成成交线未能产生收敛的 IV。')
+                    sigma=iv.sigma
+                    metadata.update(sigma=sigma,iv_source=iv_source)
+                    metadata['calibration_hash']=digest(metadata)
+                    bar_calibrations[leg.contract.contract_id]=metadata
+                    valuations.append(OptionValuationRequest.model_validate(dict(request.model_dump(mode='json'),sigma=sigma,
+                        iv_source=iv_source,iv_as_of=iv_at,compute_greeks=False)))
+                    continue
+                require(quoted,'MODEL_IV_MISSING','模型估价需要原生 IV，或可用于反演 IV 的真实双边期权报价。')
                 # Never invert yesterday's option premium against today's ETH
                 # stock price. Inversion still needs coherent, current inputs.
                 calibration = request
@@ -158,6 +172,9 @@ class ModelReferenceSource:
         source_evidence['reference_provenance'] = provenance
         if chain_calibrations:
             source_evidence['chain_display_calibrations'] = chain_calibrations
+        if bar_calibrations:
+            source_evidence['historical_iv_calibrations']=bar_calibrations
+            source_evidence['reason_codes']=['HISTORICAL_NATIVE_BAR_IV','RESEARCH_ONLY']
 
         await service.runner.guard_option_context(market_scope(target))
         observed = datetime.now(timezone.utc)

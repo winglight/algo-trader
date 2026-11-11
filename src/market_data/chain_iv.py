@@ -54,3 +54,49 @@ async def historical_calibration(service, target, request, quote):
         underlying_at=utc_string(utc_datetime(bar.time)+timedelta(minutes=1)),option_quote_at=quote.as_of,
         source=history.source,underlying_feed='SIP_HISTORICAL' if sip else 'BROKER_NATIVE_HISTORY',
         observed_at=history.observed_at,overnight_bridge=covered_from>at)
+
+
+async def trade_bar_calibration(service, query, leg, request):
+    """Calibrate only a completed native trade bar against its own stock clock."""
+    from types import SimpleNamespace
+    from algo_trader_broker_sdk import dataclass_to_payload
+    from algo_trader_broker_sdk.options import OptionHistoryRequest
+    from ati_shared_sdk.common.options.market_reads import select_option_feed
+    from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarQuery
+    target=query.context
+    now=utc_datetime(request.valuation_at)
+    day=now.astimezone(ZoneInfo('America/New_York')).date()
+    frozen=next(binding for binding in query.bindings if binding.leg_id==leg.leg_id)
+    end=None
+    for days_ago in range(4):
+        evidence=await service.calendar(OptionMarketCalendarQuery(context=target,legs=[leg],bindings=[frozen],
+            trade_date=(day-timedelta(days=days_ago)).isoformat()))
+        row=evidence.calendar['sessions'][0]
+        if row.get('is_trading_day') and row.get('session_open_at') and row.get('session_close_at') and not row.get('reason_codes'):
+            candidate=min(now.replace(second=0,microsecond=0),utc_datetime(row['session_close_at']))
+            if utc_datetime(row['session_open_at'])<candidate:
+                end=candidate
+                break
+    require(end is not None and timedelta(0)<=now-end<=timedelta(hours=36),
+        'MODEL_IV_MISSING','没有可用于研究估价的近期原生交易时段。')
+    scope,caps,bindings=await service._qualified(query.market_query())
+    native=next(binding for binding in bindings if binding.canonical_id==leg.contract.contract_id)
+    history_query=OptionHistoryRequest(**dataclass_to_payload(scope),bindings=(native,),feed=select_option_feed(caps,history=True),
+        purpose='RESEARCH',max_age_ms=30000,max_leg_skew_ms=2000,data_kind='BAR',
+        time_from=utc_string(end-timedelta(minutes=30)),time_to=utc_string(end),adjustment='raw',cursor=None,limit=60,timeframe='1Min')
+    async def load():return await service.native_read(history_query,'option_history')
+    cache=getattr(service,'read_cache',None)
+    history=await (cache.read(('model-iv-trade-bars',digest(dataclass_to_payload(history_query))),load,ttl=60,valid=lambda _:True)
+        if cache is not None else load())
+    bars=[bar for bar in history.bars if bar.canonical_id==leg.contract.contract_id and bar.volume>0
+        and utc_datetime(history_query.time_from)<=utc_datetime(bar.time) and utc_datetime(bar.time)+timedelta(minutes=1)<=end
+        and Decimal(bar.close)>0]
+    require(bool(bars),'MODEL_IV_MISSING','所选合约近期没有带真实成交量的已完成原生分钟线，无法校准 IV。')
+    bar=max(bars,key=lambda item:utc_datetime(item.time))
+    at=utc_string(utc_datetime(bar.time)+timedelta(minutes=1))
+    calibration,stock=await historical_calibration(service,target,request,SimpleNamespace(as_of=at))
+    metadata=dict(basis='NATIVE_COMPLETED_TRADE_BAR',contract_id=leg.contract.contract_id,provider=target.broker,
+        option_bar=dataclass_to_payload(bar),option_observed_at=at,option_history_source=history.source,
+        option_history_hash=digest(dataclass_to_payload(history)),underlying_calibration=stock,
+        calibration_request=calibration.model_dump(mode='json'))
+    return calibration,bar.close,at,metadata
