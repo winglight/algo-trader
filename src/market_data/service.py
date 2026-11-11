@@ -5326,7 +5326,14 @@ class MarketDataService:
             return
         # Give the adapter the canonical symbol without imposing the generic
         # factory's provisional asset class or venue defaults.
-        request = Contract(symbol=symbol)
+        inferred_type = infer_security_type(symbol, config.sec_type, config.metadata or {})
+        if inferred_type in {"CASH", "FX"}:
+            request = self._contract_factory.build(ContractParams(
+                symbol=symbol, sec_type=inferred_type, exchange=config.exchange,
+                currency=config.currency, local_symbol=config.local_symbol,
+            )).contract
+        else:
+            request = Contract(symbol=symbol)
         try:
             qualified = await self._qualify_adapter_contract(client, request, config)
         except ContractQualificationServiceUnavailableError:
@@ -5377,7 +5384,10 @@ class MarketDataService:
             )
         if isinstance(manifest, Mapping):
             self._broker_manifest_cache = manifest
-        config.symbol = qualified_symbol
+        # CASH native contracts use a three-letter base symbol. The market
+        # subscription must retain its pair identity for event routing.
+        config.symbol = (symbol if sec_type in {"CASH", "FX"}
+            and symbol == qualified_symbol + (currency or "") else qualified_symbol)
         config.sec_type = sec_type
         config.exchange = exchange
         config.currency = currency

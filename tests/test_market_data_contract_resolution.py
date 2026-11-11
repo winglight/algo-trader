@@ -22,6 +22,42 @@ class _EmptyHistoricalClient:
         return []
 
 
+def test_subscription_route_infers_forex_before_stock_and_crypto_defaults():
+    from src.market_data.routes.subscription import _normalise_subscription_coordinates
+
+    service = MarketDataService(MarketDataServiceSettings())
+    symbol, sec_type, exchange = _normalise_subscription_coordinates(
+        "USDCNH", None, None, payload_metadata={}, service=service)
+    assert (symbol, sec_type, exchange) == ("USDCNH", "CASH", "IDEALPRO")
+    config = MarketDataSubscription(symbol=symbol, sec_type=sec_type, exchange=exchange)
+    contract = service._default_contract_factory(config)
+    assert (contract.symbol, contract.secType, contract.exchange, contract.currency) == (
+        "USD", "CASH", "IDEALPRO", "CNH")
+    assert config.currency == "CNH"
+    assert config.resolved_bar_what_to_show(service.settings) == "MIDPOINT"
+    config.bar_what_to_show = "BID_ASK"
+    assert config.resolved_bar_what_to_show(service.settings) == "BID_ASK"
+
+
+@pytest.mark.asyncio
+async def test_forex_adapter_qualification_keeps_pair_event_identity():
+    client = SimpleNamespace(qualify_contract=AsyncMock(return_value={
+        "symbol": "USD", "secType": "CASH", "exchange": "IDEALPRO", "currency": "CNH",
+        "localSymbol": "USD.CNH", "conId": 321,
+    }))
+    service = MarketDataService(MarketDataServiceSettings())
+    service._ib_client = client
+    config = MarketDataSubscription(symbol="USDCNH", enable_latest_price=True)
+    await service._prepare_adapter_qualified_contract(config)
+    request = client.qualify_contract.call_args.args[0]
+    assert (request.symbol, request.secType, request.exchange, request.currency) == (
+        "USD", "CASH", "IDEALPRO", "CNH")
+    assert config.symbol == "USDCNH"
+    assert config.contract.symbol == "USD"
+    assert config.contract.conId == 321
+    assert config.metadata["contractIdentity"]["symbol"] == "USD"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sec_type", ["STK", "ETF"])
 async def test_alpaca_latest_price_uses_native_snapshot_not_ib_history(sec_type):

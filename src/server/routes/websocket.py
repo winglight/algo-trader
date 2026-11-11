@@ -581,6 +581,9 @@ async def websocket_events(websocket: WebSocket) -> None:
                             {
                                 "type": "error",
                                 "action": "subscribe",
+                                "topics": topics,
+                                "symbol": symbol,
+                                "timeframe": timeframe,
                                 "message": "Symbol is required for market data subscriptions",
                             },
                         )
@@ -604,6 +607,9 @@ async def websocket_events(websocket: WebSocket) -> None:
                             {
                                 "type": "error",
                                 "action": "subscribe",
+                                "topics": topics,
+                                "symbol": symbol,
+                                "timeframe": timeframe,
                                 "message": message
                                 or "Failed to start market data subscription",
                             },

@@ -156,6 +156,41 @@ async def test_order_subscription_delivers_selected_query_without_browser_rest()
     assert event['payload']['orders'] == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("symbol", ["USDCNH", ""])
+async def test_market_subscription_rejection_keeps_routing_identity(symbol):
+    from src.server.market_data import MarketDataServiceError
+
+    topics = ["market_data.backfill.history", "market.price.latest-USDCNH"]
+    hub = _FakeHub()
+    hub.unsubscribe = AsyncMock()
+
+    class Socket(_DisconnectedReceiveWebSocket):
+        async def receive_json(self):
+            if not getattr(self, "received", False):
+                self.received = True
+                return {"action": "subscribe", "topics": topics, "symbol": symbol, "timeframe": "1m"}
+            raise RuntimeError('WebSocket is not connected. Need to call "accept" first.')
+
+    socket = Socket(hub)
+    socket.app.state.market_subscription_coordinator = SimpleNamespace(
+        topics_require_symbol=lambda _: True,
+        subscribe=AsyncMock(side_effect=MarketDataServiceError("IB did not return a conId")),
+        release_client=AsyncMock(),
+    )
+    await websocket_events(socket)
+    rejection = next(frame for frame in socket.sent if frame.get("type") == "error")
+    assert rejection["action"] == "subscribe"
+    assert rejection["topics"] == topics
+    assert rejection["symbol"] == symbol
+    assert rejection["timeframe"] == "1m"
+    hub.unsubscribe.assert_awaited_once_with("client-1", topics)
+    if symbol:
+        assert rejection["message"] == "IB did not return a conId"
+    else:
+        assert rejection["message"] == "Symbol is required for market data subscriptions"
+
+
 class _SubscribeNotificationsWebSocket(_DisconnectedReceiveWebSocket):
     def __init__(self, hub: _FakeHub) -> None:
         super().__init__(hub)
