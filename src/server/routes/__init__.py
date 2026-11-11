@@ -8,6 +8,7 @@ from ..local_automation import router as local_automation_router
 
 from . import (
     account,
+    ai,
     broker_runtime,
     broker_accounts,
     audit,
@@ -39,6 +40,7 @@ def include_routes(app: FastAPI) -> None:
     """Attach all routers to the application instance."""
 
     app.include_router(health.router)
+    app.include_router(ai.router)
     app.include_router(local_mcp_oauth_router)
     app.include_router(local_automation_router)
     app.include_router(indicators.router)

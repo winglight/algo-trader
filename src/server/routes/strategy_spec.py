@@ -184,11 +184,14 @@ async def _proxy_request(
     path: str,
     user: AuthenticatedUser,
 ) -> Response:
-    require_service_license(request, "strategy_spec", label="strategy spec")
     normalized_path = path.strip("/")
     normalized_provider_path = normalized_path.removeprefix("spec/")
     if normalized_provider_path == "llm/provider/run":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    if normalized_provider_path in {"llm/provider", "llm/provider/test"}:
+        from .ai import provider_request
+        return await provider_request(request, user, "test" if normalized_provider_path.endswith("/test") else "")
+    require_service_license(request, "strategy_spec", label="strategy spec")
     if _requires_local_admin(request.method, normalized_path) and "admin" not in user.roles:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

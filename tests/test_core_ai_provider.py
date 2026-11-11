@@ -1,0 +1,66 @@
+"""Core settings work without the optional SPEC service and reject privilege bypass."""
+import asyncio
+from types import SimpleNamespace
+
+import httpx
+from fastapi import FastAPI
+from ati_shared_sdk.common.http_security import get_current_user
+from src.server.routes import ai, strategy_spec
+
+
+class Provider:
+    async def provider(self):
+        return {"providerType": "openai", "model": "test-model", "configured": True}
+
+    async def save_provider(self, value):
+        return {"model": value.model, "configured": True}
+
+    async def run(self, **kwargs):
+        return SimpleNamespace(ok=True, text='{}', json_payload={}, error=None, duration_ms=1, model="test")
+
+
+def app(roles=("admin",)):
+    instance = FastAPI()
+    instance.state.ai_provider_service = Provider()
+    instance.dependency_overrides[get_current_user] = lambda: SimpleNamespace(roles=roles)
+    instance.include_router(ai.router)
+    instance.include_router(strategy_spec.router)
+    instance.include_router(strategy_spec.compat_router)
+    return instance
+
+
+def test_new_and_legacy_settings_do_not_require_spec_discovery():
+    async def check():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app()), base_url="http://test") as client:
+            for path in ("/ai/provider", "/api/ai/provider", "/api/spec/llm/provider"):
+                result = await client.get(path)
+                assert result.status_code == 200, result.text
+                assert result.json()["configured"]
+                assert result.headers["cache-control"] == "no-store"
+            assert (await client.post("/api/spec/llm/provider/run", json={})).status_code == 404
+            assert (await client.delete("/ai/provider")).status_code == 409
+            result = await client.put("/ai/provider", json={"enabled": False})
+            assert result.status_code == 422
+    asyncio.run(check())
+
+
+def test_settings_require_admin_and_validation_does_not_echo_credentials():
+    async def check():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app(())), base_url="http://test") as client:
+            assert (await client.get("/ai/provider")).status_code == 403
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app()), base_url="http://test") as client:
+            result = await client.put("/ai/provider", json={"apiKey": "secret-marker", "unexpected": "secret-marker"})
+            assert result.status_code == 422
+            assert "secret-marker" not in result.text
+    asyncio.run(check())
+
+
+def test_internal_inference_rejects_browser_and_wrong_service_credentials(monkeypatch):
+    import json
+    monkeypatch.setenv("ATI_OPTIONS_SERVICE_TOKENS", json.dumps({"options": "o" * 32, "orders": "r" * 32}))
+    async def check():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app()), base_url="http://test") as client:
+            for token, expected in (("browser-jwt", 401), ("r" * 32, 403), ("o" * 32, 200)):
+                result = await client.post("/internal/ai/inference", headers={"authorization": "Bearer " + token}, json={"module": "options.test", "variables": {}})
+                assert result.status_code == expected, result.text
+    asyncio.run(check())

@@ -1035,6 +1035,11 @@ def create_app(
                 else:
                     session_factory = None
             if session_factory is not None:
+                from src.ai_provider.provider import LocalLlmProviderStore, LocalLlmService
+                from src.ai_provider.environment import encryption_secret
+                app.state.ai_provider_service = LocalLlmService(LocalLlmProviderStore(
+                    session_factory, encryption_secret=encryption_secret(),
+                ))
                 notification_repository = NotificationRepository(session_factory)
                 app.state.notification_repository = notification_repository
                 notification_settings_repository = NotificationSettingsRepository(session_factory)
@@ -1405,6 +1410,7 @@ def create_app(
         allowed_topics.add("license.snapshot")
         allowed_topics.add("license.recovery")
         allowed_topics.add("system.info")
+        allowed_topics.add("ai.provider.changed")
         allowed_topics.update(
             {
                 "broker.adapter.switch.started",
