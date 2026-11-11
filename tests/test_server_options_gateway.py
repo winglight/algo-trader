@@ -78,8 +78,10 @@ def test_options_namespace_preserves_commands_events_and_entitlement(monkeypatch
             'x-ati-local-cloud-user-id':'forged','x-ati-local-cloud-tenant-id':'forged'}).status_code == 200
         state["runtime_lease"]["entitlements"]["local_trading.enabled"] = False
         manager.save_state(state)
-        assert client.post("/options-api/v1/imports",headers=headers,json={}).status_code == 403
-        assert len(seen) == 5
+        # Current Local availability is independent of an old Cloud lease.
+        assert client.post("/options-api/v1/imports",headers={**headers,"Idempotency-Key":"same-command"},
+            content=b'{"context":null,"envelope":{}}').status_code == 202
+        assert len(seen) == 6
         assert app.state.options_proxy_client is pooled and not pooled.is_closed
         assert seen[2].extensions["timeout"]["read"] is None
         assert seen[0].extensions["timeout"]["read"] == 30
@@ -129,15 +131,26 @@ def test_chain_strategy_advice_has_time_for_market_data_and_ai():
         response = client.post('/options-api/v1/research/advice', headers=headers, json={'provider': 'AI'})
         assert response.status_code == 200 and response.json()['execution_authority'] is False
         assert seen[-1].extensions['timeout']['read'] == 150
+        for path in ('research/prices', 'workbench/prices', 'workbench/copilot'):
+            assert client.post('/options-api/v1/'+path,headers=headers,json={}).status_code == 200
+            assert seen[-1].extensions['timeout']['read'] == 150
+        for path in ('workbench/scan', 'direct/preview', 'research/valuation', 'research/theoretical'):
+            assert client.post('/options-api/v1/'+path,headers=headers,json={}).status_code == 200
+            assert seen[-1].extensions['timeout']['read'] == 90
+        for path in ('workbench/trades/order', 'direct/order-list/direct/order'):
+            assert client.get('/options-api/v1/'+path,headers=headers).status_code == 200
+            assert seen[-1].extensions['timeout']['read'] == 90
         assert client.get('/options-api/v1/baskets', headers=headers).status_code == 200
         assert seen[-1].extensions['timeout']['read'] == 30
 
 
-def test_local_mcp_read_and_write_use_independent_license_admission(monkeypatch):
+def test_local_mcp_classifies_native_reads_and_writes_without_trusting_client_flags(monkeypatch):
     monkeypatch.setattr('src.server.routes.options.cloud_context_headers_from_request', lambda request: {
         'x-ati-cloud-session-token':'verified-bound-session'})
     monkeypatch.setattr('src.server.routes.options.cloud_gateway_url_from_request', lambda request: 'http://bound-gateway')
     app, seen = FastAPI(lifespan=options_proxy_lifespan), []
+    admissions=[]
+    monkeypatch.setattr('src.server.routes.options.require_runtime_entitlement',lambda request, entitlement, **kwargs: admissions.append(entitlement))
     manager = make_license_manager('options-mcp-gateway')
     state = manager.load_state()
     state.update(license_state='active',activation_required=False,runtime_lease=dict(
@@ -164,8 +177,10 @@ def test_local_mcp_read_and_write_use_independent_license_admission(monkeypatch)
                 'x-ati-cloud-session-token':'forged'},json={'jsonrpc':'2.0','id':1,'method':method,'params':params})
             assert response.status_code == 200
             assert seen[-1].extensions['timeout']['read'] == 150
+            assert admissions[-1]=='local_trading.monitoring.enabled'
         for name in ('local_options_start','local_options_update_limits','unknown_tool'):
             response=client.post('/options-api/v1/mcp',json={'jsonrpc':'2.0','id':1,'method':'tools/call',
                 'params':{'name':name,'readOnly':True,'arguments':{}}})
-            assert response.status_code == 403
-        assert len(seen) == 2
+            assert response.status_code == 200
+            assert admissions[-1]=='local_trading.enabled'
+        assert len(seen) == 5

@@ -144,10 +144,16 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
             'server-research-proposals', 'plans/preview', 'plans/confirm'})
     native_preflight = request.method == 'GET' and len(parts) == 3 and parts[0] == 'baskets' and parts[2] == 'preflight'
     # Chain advice collects native market evidence before a bounded AI call.
-    native_advice = request.method == 'POST' and path == 'research/advice'
+    native_advice = request.method == 'POST' and path in {
+        'research/advice', 'research/prices', 'workbench/copilot', 'workbench/prices'}
+    native_preparation = request.method == 'POST' and path in {
+        'workbench/scan', 'direct/preview', 'research/valuation', 'research/theoretical'}
+    native_trade_read = request.method == 'GET' and (
+        len(parts) == 3 and parts[:2] == ['workbench', 'trades']
+        or len(parts) == 4 and parts[:3] == ['direct', 'order-list', 'direct'])
     read_timeout = (150 if native_advice or path in {'mcp', 'performance/funnel/summarize'}
                     or path.endswith('/algorithm-recommendation')
-                    else 90 if native_command or native_preflight else 30)
+                    else 90 if native_command or native_preflight or native_preparation or native_trade_read else 30)
     # Reuse connections and the TLS context. Creating a client on every request
     # blocks the event loop loading trust stores and discards HTTP keep-alive.
     # Identity and per-operation timeouts remain request-scoped, including SSE.
