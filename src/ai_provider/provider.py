@@ -76,6 +76,8 @@ class LocalLlmProviderStatus(BaseModel):
     timeout_seconds: int = Field(alias="timeoutSeconds")
     api_key_configured: bool = Field(alias="apiKeyConfigured")
     configured: bool
+    config_state: str = Field(alias="configState")
+    health_state: str = Field(alias="healthState")
 
 
 class LocalLlmProviderTestResult(BaseModel):
@@ -108,7 +110,13 @@ class LocalLlmProviderConfig:
         managed = self.provider_type == "local_agent" and self.base_url == INSTALLED_AGENT
         configured = (bool(_agent_socket() and Path(_agent_socket()).is_socket()) if managed else
                       self.provider_type != "local_agent" or bool(self.api_key))
+        selected = bool(self.enabled and self.base_url and self.model and self.provider_type in {
+            "local_agent", "openai", "openai_compatible"
+        } and (managed or self.provider_type != "local_agent" or self.api_key))
         return {
+            "configState": "configured" if selected else "setup_required",
+            # A socket's existence is not a completed health probe.
+            "healthState": "unavailable" if managed and not configured else "unknown",
             "providerType": self.provider_type,
             "name": self.name,
             "baseUrl": self.base_url,

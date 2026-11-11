@@ -74,6 +74,8 @@ async def test_installed_agent_uses_only_the_private_socket_and_reports_missing_
         socket = f"{work}/agent.sock"
         monkeypatch.setenv("ATI_LOCAL_AGENT_SOCKET", socket)
         assert not (await service.provider())["configured"]
+        assert (await service.provider())["configState"] == "configured"
+        assert (await service.provider())["healthState"] == "unavailable"
         assert (await service.test_provider())["error"] == "LOCAL_AGENT_SOCKET_UNAVAILABLE"
         async with await asyncio.start_unix_server(respond, socket):
             assert (await service.provider())["configured"]
