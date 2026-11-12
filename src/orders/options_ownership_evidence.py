@@ -293,6 +293,18 @@ class OptionOwnershipService:
         return await self.repository.order_identity(checked)
 
     async def option_ownership(self, target, *, protection_query=None, research=False):
+        if (protection_query is None and not research and self.collector is not None
+                and callable(getattr(self.runner, 'option_journal_events', None))):
+            # A current native head plus a fully verified locked projection
+            # already proves coverage. Do not run duplicate ingestion/replay
+            # transactions on every Account read when nothing is pending.
+            # Lag, unresolved frames or unknown source still take catch-up.
+            head = await self._observed_head(target, collect=False)
+            if head is not None:
+                current = await self.repository.snapshot(target, observed_runner_head=head,
+                    protection_query=None, research=False)
+                if current.complete:
+                    return current
         head = await self._observed_head(target, collect=True)
         return await self.repository.snapshot(target, observed_runner_head=head,
             protection_query=protection_query, research=research)

@@ -110,3 +110,28 @@ async def test_connection_change_does_not_invalidate_already_retained_ownership(
     assert (await service.option_ownership(TARGET)).complete
     guard.guard.assert_not_awaited()
     repository.snapshot.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('state', ['complete', 'pending', 'lag', 'source_unavailable'])
+async def test_verified_current_native_head_avoids_only_unnecessary_foreground_replay(state):
+    page=JournalPage(context=TARGET,after_sequence=7,head_sequence=7,next_sequence=7,has_more=False,events=[])
+    runner=N(option_journal_events=AsyncMock(return_value=page))
+    if state=='source_unavailable':
+        runner.option_journal_events.side_effect=OptionDomainError('BROKER_JOURNAL_UNAVAILABLE','Source unavailable')
+    first=N(complete=state=='complete',quality_reasons=[] if state=='complete' else ['ORDER_EVENTS_UNRESOLVED'])
+    final=N(complete=False,quality_reasons=['BROKER_JOURNAL_LAG'])
+    repository=N(delivery_cursor=AsyncMock(return_value=7),snapshot=AsyncMock(side_effect=[first,final]))
+    collector=N(collect=AsyncMock(return_value=dict(observed_runner_head=8,has_more=False,unresolved_receipts=0)))
+    service=OptionOwnershipService(repository,N(),runner,collector)
+    result=await service.option_ownership(TARGET)
+    runner.option_journal_events.assert_awaited_once()
+    if state=='complete':
+        assert result is first
+        collector.collect.assert_not_awaited()
+        repository.snapshot.assert_awaited_once_with(TARGET,observed_runner_head=7,protection_query=None,research=False)
+    else:
+        collector.collect.assert_awaited_once_with(TARGET,limit=100,collect_account_fees=False)
+        assert result is (first if state=='source_unavailable' else final)
+        assert not result.complete
+        assert repository.snapshot.await_args.kwargs['observed_runner_head']==8
