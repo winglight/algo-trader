@@ -82,3 +82,16 @@ async def test_policy_rejection_is_preserved_without_entry_permission():
     assert result.reasons == ['EXPOSURE_POLICY_UNAVAILABLE']
     assert not result.prepared and not result.execution_authority
     s.guardian.orders.claim_writer.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_replacement_is_rejected_before_external_reads():
+    from ati_shared_sdk.common.options.reprice import OptionEntryReplacementTerms
+    s = service(False)
+    replacement = OptionEntryReplacementTerms(previous_group_id='prior', reconciliation_hash='a' * 64,
+        remaining_groups=1, signed_limit='1', conservative_price='1', opening_attempts=1)
+    result = await review_preparation(s, request().model_copy(update={'replacement': replacement}))
+    assert not result.prepared and result.reasons == ['PLAN_PREPARATION_SCOPE_INVALID']
+    assert not result.execution_authority
+    s.policies.policy.assert_not_awaited()
+    s.guardian.account.snapshot.assert_not_awaited()
