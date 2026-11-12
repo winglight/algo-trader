@@ -374,7 +374,7 @@ def _flatten_subscription_metadata(
     flattened: dict[str, Any] = {}
     for key, value in metadata.items():
         if (
-            key in {"dom", "ticker", "bars"}
+            key in {"dom", "ticker", "latest_price", "bars"}
             and isinstance(value, Mapping)
             and "subscribers" in value
         ):
@@ -405,6 +405,52 @@ def _flatten_subscription_metadata(
         else:
             flattened[key] = value
     return flattened
+
+
+def _subscription_contract_hint(config: MarketDataSubscription) -> Contract | None:
+    """Recover a specific native identity without applying generic venue defaults."""
+    if _is_default_index_future_root_config(config):
+        # Root subscriptions deliberately rediscover the current front month.
+        return None
+    metadata = _flatten_subscription_metadata(config.metadata)
+    descriptor = contract_descriptor(config.contract)
+    identity = metadata.get("contractIdentity")
+    fields = dict(descriptor) if descriptor is not None else (
+        dict(identity) if isinstance(identity, Mapping) else {}
+    )
+    aliases = {
+        "secType": ("sec_type",),
+        "localSymbol": ("local_symbol",),
+        "conId": ("contractId", "contract_id", "con_id"),
+        "tradingClass": ("trading_class",),
+        "lastTradeDateOrContractMonth": ("expiry", "last_trade_date", "contractMonth", "contract_month"),
+        "primaryExchange": ("primary_exchange",),
+    }
+    if not fields:
+        for key, names in aliases.items():
+            for name in (key, *names):
+                if metadata.get(name) not in (None, ""):
+                    fields[key] = metadata[name]
+                    break
+        if not config.local_symbol and not any(fields.get(key) for key in (
+            "conId", "localSymbol", "lastTradeDateOrContractMonth", "tradingClass"
+        )):
+            return None
+    for key, names in aliases.items():
+        if fields.get(key) in (None, ""):
+            for name in names:
+                if fields.get(name) not in (None, ""):
+                    fields[key] = fields[name]
+                    break
+    for key, value in (
+        ("symbol", config.symbol),
+        ("secType", infer_security_type(config.symbol, config.sec_type, metadata)),
+        ("exchange", config.exchange), ("currency", config.currency),
+        ("localSymbol", config.local_symbol),
+    ):
+        if fields.get(key) in (None, "") and value not in (None, ""):
+            fields[key] = value
+    return Contract(fields)
 
 
 def _serialize_datetime(value: datetime | str | int | float | None) -> str | None:
@@ -3079,7 +3125,7 @@ class MarketDataService:
                 if _is_default_index_future_root_config(config):
                     config.contract = None
                     config.metadata = _strip_stale_index_future_contract_metadata(config.metadata)
-                else:
+                elif config.contract is None:
                     config.contract = existing_handle.contract or existing_config.contract
                 existing_sec_type = (existing_config.sec_type or "STK").upper()
                 current_sec_type = (config.sec_type or "STK").upper()
@@ -5324,15 +5370,16 @@ class MarketDataService:
         qualifier = getattr(client, "qualify_contract", None)
         if not callable(qualifier):
             return
-        # Give the adapter the canonical symbol without imposing the generic
-        # factory's provisional asset class or venue defaults.
+        # Preserve an explicit/restored native identity. Only symbol discovery
+        # should omit the generic factory's provisional class and venue defaults.
+        request = _subscription_contract_hint(config)
         inferred_type = infer_security_type(symbol, config.sec_type, config.metadata or {})
-        if inferred_type in {"CASH", "FX"}:
+        if request is None and inferred_type in {"CASH", "FX"}:
             request = self._contract_factory.build(ContractParams(
                 symbol=symbol, sec_type=inferred_type, exchange=config.exchange,
                 currency=config.currency, local_symbol=config.local_symbol,
             )).contract
-        else:
+        elif request is None:
             request = Contract(symbol=symbol)
         try:
             qualified = await self._qualify_adapter_contract(client, request, config)
@@ -5341,18 +5388,9 @@ class MarketDataService:
         except Exception as exc:
             LOGGER.warning("Adapter contract qualification failed for %s: %s", symbol, exc)
             return
-        if not isinstance(qualified, Mapping):
-            qualified = {
-                key: getattr(qualified, key, None)
-                for key in (
-                    "symbol",
-                    "secType",
-                    "exchange",
-                    "currency",
-                    "localSymbol",
-                    "conId",
-                )
-            }
+        qualified = contract_descriptor(qualified)
+        if qualified is None:
+            return
 
         def _value(*keys: str) -> Any:
             for key in keys:
@@ -5384,10 +5422,11 @@ class MarketDataService:
             )
         if isinstance(manifest, Mapping):
             self._broker_manifest_cache = manifest
-        # CASH native contracts use a three-letter base symbol. The market
-        # subscription must retain its pair identity for event routing.
-        config.symbol = (symbol if sec_type in {"CASH", "FX"}
-            and symbol == qualified_symbol + (currency or "") else qualified_symbol)
+        # Native futures aliases (e.g. VX -> VIX) and CASH base symbols must
+        # not rename the subscription/event routing identity.
+        config.symbol = (symbol if sec_type == "FUT" or (
+            sec_type in {"CASH", "FX"} and symbol == qualified_symbol + (currency or "")
+        ) else qualified_symbol)
         config.sec_type = sec_type
         config.exchange = exchange
         config.currency = currency
@@ -7194,6 +7233,14 @@ class MarketDataService:
         metadata = _flatten_subscription_metadata(
             config.metadata if isinstance(config.metadata, Mapping) else None
         )
+        if isinstance(metadata.get("contractIdentity"), Mapping):
+            identity = _subscription_contract_hint(config)
+            if identity is not None:
+                for attribute, key in (("sec_type", "secType"), ("exchange", "exchange"),
+                                       ("currency", "currency"), ("local_symbol", "localSymbol")):
+                    if identity.get(key) not in (None, ""):
+                        setattr(config, attribute, identity[key])
+                return identity
         if _is_default_index_future_root_config(config):
             metadata = _strip_stale_index_future_contract_metadata(metadata)
             config.metadata = metadata or None
