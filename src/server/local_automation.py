@@ -18,6 +18,7 @@ from ati_shared_sdk.common.http_security import create_access_token
 from ati_shared_sdk.common.options.local_mcp import TOOLS as OPTION_TOOLS
 from ati_shared_sdk.common.options.oauth_scopes import TOOL_SCOPES as OPTION_TOOL_SCOPES
 from . import mcp_notifications
+from . import business_automation as business
 from . import local_broker_tools as broker
 from . import local_automation_state as receipts
 from .local_mcp_policy import AUTOMATION_PATH, ALL_SCOPES, DEFAULT_RUNTIME_SCOPES, required_scopes
@@ -177,6 +178,9 @@ LOCAL_TOOLS.extend(
         ),
     ]
 )
+LOCAL_TOOLS.extend(business.TOOLS)
+TOOL_SCOPES.update(business.SCOPES)
+TOOL_MODULES=business.MODULES
 BY_NAME = {item["name"]: item for item in [*LOCAL_TOOLS, *BROKER_TOOLS]}
 if set(BY_NAME) != set(TOOL_SCOPES):
     raise RuntimeError("Local MCP tool catalog requires an explicit scope for every tool")
@@ -323,6 +327,9 @@ async def dispatch(request, name, args):
             receipts.reserve, request.app, owner, args["idempotencyKey"], name, args
         )
         if not fresh:
+            if receipt.get('status')=='rejected' and name in business.BY_NAME:
+                value=receipt.get('result') or {}
+                raise business.NativeRefused(value.get('nativeStatus',409),value.get('code'))
             return receipt
         identity = receipt["id"]
     if name == "local_runtime_replay":
@@ -332,7 +339,9 @@ async def dispatch(request, name, args):
         return receipt
     try:
         async with await native_client(request) as client:
-            if name in broker.BY_NAME:
+            if name in business.BY_NAME:
+                result=await business.call(client,name,args)
+            elif name in broker.BY_NAME:
                 result = await broker.call(client, name, args)
             else:
                 routes = {
@@ -389,6 +398,9 @@ async def dispatch(request, name, args):
                 receipts.finish, request.app, owner, identity, "completed", result
             )
         return {"id": identity, "status": "completed", "result": result} if identity else result
+    except business.NativeRefused as error:
+        if identity:await asyncio.to_thread(receipts.finish,request.app,owner,identity,'rejected',error.public())
+        raise
     except BaseException:
         # Never retry a dispatch whose native outcome may already have committed.
         if identity:
@@ -440,8 +452,9 @@ async def mcp(request: Request):
         }
     elif method == "tools/list":
         # Option schemas come from the running owner, never a stale Gateway copy.
-        from .operation_registry import consented
-        tools = [item for item in catalog(grant["scopes"]) if item["name"] in BY_NAME and consented(grant,item["name"])]
+        from .operation_registry import consented,operations,product_rights,permitted_operation
+        rights=await product_rights(request);contracts=operations()
+        tools = [item for item in catalog(grant["scopes"]) if item["name"] in BY_NAME and consented(grant,item["name"]) and permitted_operation(contracts[item["name"]],rights)]
         result = {"tools": tools}
         if "local-options:connect" in grant["scopes"]:
             try:
@@ -482,6 +495,9 @@ async def mcp(request: Request):
                 ],
                 "isError": False,
             }
+        except business.NativeRefused as error:
+            status='native_refused'
+            result={'content':[{'type':'text','text':json.dumps(error.public())}],'isError':True}
         except (ValueError, jsonschema.ValidationError):
             status = "invalid_arguments"
             result = {

@@ -18,13 +18,13 @@ def digest(value):
 
 
 def operations():
-    from .local_automation import BY_NAME,TOOL_SCOPES
+    from .local_automation import BY_NAME,TOOL_SCOPES,TOOL_MODULES
     from ati_shared_sdk.common.options.local_mcp import TOOLS
     from ati_shared_sdk.common.options.oauth_scopes import TOOL_SCOPES as OPTION_SCOPES
     result={}
     for name,tool in BY_NAME.items():
         contract=dict(policy=POLICY_VERSION,tool=tool,scopes=sorted(TOOL_SCOPES[name]))
-        result[name]=dict(id=name+'@'+digest(contract),name=name,module='runtime',scopes=['local-runtime:connect',*TOOL_SCOPES[name]],contract=contract)
+        result[name]=dict(id=name+'@'+digest(contract),name=name,module=TOOL_MODULES.get(name,'runtime'),scopes=['local-runtime:connect',*TOOL_SCOPES[name]],contract=contract)
     for tool in TOOLS:
         contract=dict(policy=POLICY_VERSION,name=tool.name,method=tool.method,path=tool.path,description=tool.description,scopes=sorted(OPTION_SCOPES[tool.name]))
         result[tool.name]=dict(id=tool.name+'@'+digest(contract),name=tool.name,module='options',scopes=['local-options:connect',*OPTION_SCOPES[tool.name]],contract=contract)
@@ -58,20 +58,19 @@ def consented(grant,name):
 async def product_rights(request):
     """An unavailable product authority removes optional new work, not core tools."""
     import os
-    from ati_shared_sdk.common.product_grants import verify_local_product,ProductGrantError
-    from .license import load_request_license_snapshot
+    from ati_shared_sdk.common.product_grants import ProductGrantError
+    from fastapi import HTTPException
     result={}
     for product,default in [('options','true'),('copilot','false')]:
         installed=os.environ.get('ATI_'+product.upper()+'_ENABLED',default).lower()=='true'
         value=dict(installed=installed,authorized=False,reasonCode='MODULE_NOT_INSTALLED' if not installed else None)
         if installed:
             try:
-                keys=json.loads(os.environ.get('ATI_PRODUCT_GRANT_PUBLIC_KEYS','{}'))
-                if not isinstance(keys,dict) or not keys:
-                    raise ProductGrantError('PRODUCT_GRANT_TRUST_UNCONFIGURED')
-                state=await load_request_license_snapshot(request)
-                verify_local_product(state,public_keys=keys,product=product)
+                from .optional_products import require_product
+                await require_product(request,product)
                 value.update(authorized=True,reasonCode=None)
+            except HTTPException as error:
+                value['reasonCode']=error.detail.get('code','PRODUCT_AUTHORITY_UNAVAILABLE') if isinstance(error.detail,dict) else 'PRODUCT_AUTHORITY_UNAVAILABLE'
             except ProductGrantError as error:
                 value['reasonCode']=str(error)
             except Exception:
@@ -83,6 +82,9 @@ async def product_rights(request):
 def permitted_operation(item,rights):
     if item['module']=='runtime':
         return True
+    if item['module']=='copilot':
+        state=rights.get('copilot',{})
+        return state.get('installed') and (state.get('authorized') or item['contract']['tool'].get('x-ati-native',{}).get('admission')=='history')
     if not rights.get('options',{}).get('installed'):
         return False
     if rights['options']['authorized']:

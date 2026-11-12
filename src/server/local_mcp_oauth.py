@@ -56,7 +56,7 @@ _MCP_DIAGNOSTIC_METHODS = frozenset({
     "server/discover",
 })
 _MCP_DIAGNOSTIC_REASONS = frozenset({
-    "invalid_token", "insufficient_scope", "unrecognized_request", "protocol_not_supported", "operation_not_consented",
+    "invalid_token", "insufficient_scope", "unrecognized_request", "protocol_not_supported", "operation_not_consented", "optional_product_unavailable",
     "local_mcp_binding_required", "eula_acceptance_required",
     "cloud_subscription_upgrade_required", "authorization_unavailable", "login_required",
     "local_mcp_oauth_unconfigured", "request_too_large", "downstream_unauthorized",
@@ -806,6 +806,10 @@ async def authenticate(request, token):
         name=payload.get('params',{}).get('name')
         if not consented(grant,name):
             return challenge(request,needed,status=403,code='insufficient_scope',diagnostic_reason='operation_not_consented')
+        from .operation_registry import operations,product_rights,permitted_operation
+        operation=operations().get(name)
+        if operation and operation['module']=='copilot' and not permitted_operation(operation,await product_rights(request)):
+            return challenge(request,needed,status=403,code='insufficient_scope',diagnostic_reason='optional_product_unavailable')
     await native_admission(request, needed, grant["username"])
     if unsupported_discovery:
         request.state.local_mcp_diagnostic_reason = "protocol_not_supported"
