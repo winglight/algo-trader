@@ -456,6 +456,7 @@ async def start_and_advance(service, spec, moment):
 
     intake = AsyncMock(side_effect=accepted)
     local = LocalOptionsService.__new__(LocalOptionsService)
+    local.product_access = None
     local.repository = repository
     local.risk = N(prepare_outcome=outcome)
     local.orders = N(submit_group=intake)
