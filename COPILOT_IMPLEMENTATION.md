@@ -118,3 +118,52 @@ Still outstanding: complete the coverage inventory and remaining native business
 - Core `a03fb30c` resolves numeric assertions from frozen native evidence and performs supported arithmetic server-side. Unreferenced numeric literals and invalid/forged pointers are rejected. This does not certify every semantic claim in generated prose.
 
 No repository push, production deployment or trading execution was performed.
+
+## Real-model independent generation main flow (2026-11-12)
+
+Scope: the remaining Copilot-owned generation main flow only. Authenticated Claude
+testing is deferred at the user's request; no additional branch-flow matrix was run.
+
+- Worker `6742fbf` fixes a real main-flow blocker: image preprocessing recursively
+  decoded the text-only workflow contract and rejected its nested JSON Schema with
+  `AGENT_INPUT_TOO_DEEP`. Text-only JSON prompts now remain verbatim; embedded image
+  handling remains covered. Targeted adapter tests: **2 passed**.
+- Core `466b03ae` includes the shared SDK's authoritative Strategy v3 risk/exit
+  schemas and exit materialization contract in Copilot's own generation prompt.
+  The real model had correctly reported these contracts missing from the generic
+  `runtimeSpecs` object fields. Generation/compiler tests: **7 passed**.
+- `tools/copilot_real_generation_smoke.py` exercises actual HTTP Copilot submission,
+  durable worker, Core `/internal/ai/inference`, encrypted same-database Provider,
+  private Unix bridge and authenticated native Codex CLI in a separate container.
+  The native test configuration requests `gpt-6.1-sol`; Core receipts identify the
+  configured provider as `codex`, revision **1**, with the same configuration digest
+  across every model call. No mocked model output or prebuilt workflow is supplied.
+- Two real-model runs passed after the fixes, taking **2** and **3** calls respectively
+  within the existing two-repair bound. The final run additionally asserted actual
+  QQQ/5m subscriptions, long-only close-above-open entry and ATR period **14**, multiple
+  **1.5**. The candidate passed SDK validation and local native compilation, was
+  `valid_candidate`, `adoptionEligible=true`, and was persisted in the same disposable
+  MariaDB database as the Provider configuration. Completion was observed through SSE.
+- Final session: `e8191c6a46954118b0db76114e875d06`; candidate/turn:
+  `d5ddf02ac3a54c30a38e13e36878e170`; artifact hash:
+  `1edb5a00a18f87b01bd30c85a5e58237f01ccea624bf42e0b30895c528d58df3`.
+  Tested committed sources: core `466b03ae`, SDK `6dcb711`, worker `6742fbf`.
+- Studio, SPEC and external MCP services were not connected. The Copilot generation
+  service had no native-adoption client. Authorization used an ephemeral signed test
+  grant verified by the real SDK; this is not evidence of a production Cloud binding.
+  Only the existing native auth file was mounted read-only into the temporary Agent;
+  no host model/MCP configuration, host HOME or Docker socket was mounted there.
+  Temporary containers, bridge volume, native home and test database were removed.
+
+Reproduction from the core repository (Docker and existing native Codex login required):
+
+```sh
+ATI_AI_TEST_DB_CONTAINER=ati-options-integration-db \
+PYTHONPATH=.:src:../ati-shared-sdk/src:packages/broker-sdk/src \
+python tools/copilot_real_generation_smoke.py
+```
+
+This validates committed source through actual model/API/database execution, not a
+published installation package or production deployment. No import, deployment,
+broker operation or order was performed; `executionAuthority` and `executionReady`
+remained false. Existing unrelated working-tree changes were excluded via `git archive`.
