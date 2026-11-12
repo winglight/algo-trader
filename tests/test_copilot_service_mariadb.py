@@ -36,6 +36,33 @@ class FakeAi:
 
 
 @pytest.mark.integration
+def test_recent_chats_are_real_owner_scoped_and_new_chat_resolves_idempotently(monkeypatch):
+    state=state_fixture(monkeypatch)
+    async def check():
+        async with isolated_database() as db:
+            repo=CopilotRepository(db.session_factory())
+            authority=ProductAuthority(lambda:deepcopy(state))
+            service=CopilotService(repo,FakeAi(),authority)
+            app=create_app(service,jwt_secret='fixture-secret')
+            token=create_access_token('local-user',secret='fixture-secret',roles=['admin'],expire_minutes=10)
+            async with app.router.lifespan_context(app),httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://copilot',headers={'Authorization':'Bearer '+token}) as client:
+                original=(await client.post('/copilot/sessions/resolve',json={'scope':{'domain':'chart','instrument':'QQQ'}})).json()
+                scope=dict(domain='chart',instrument='QQQ',conversationId='explicit-new-chat-fixture')
+                created=(await client.post('/copilot/sessions/resolve',json={'scope':scope})).json()
+                assert created['id']!=original['id']
+                assert (await client.post('/copilot/sessions/resolve',json={'scope':scope})).json()['id']==created['id']
+                listing=await client.get('/copilot/sessions');assert listing.status_code==200
+                assert {item['id'] for item in listing.json()['items']}=={created['id'],original['id']}
+                assert next(item for item in listing.json()['items'] if item['id']==created['id'])['scope']==scope
+                other=create_access_token('other-user',secret='fixture-secret',roles=['admin'],expire_minutes=10)
+                assert (await client.get('/copilot/sessions',headers={'Authorization':'Bearer '+other})).json()['items']==[]
+                assert (await client.get('/copilot/sessions?limit=51')).status_code==422
+                state['runtime_lease']['license_status']='revoked'
+                assert len((await client.get('/copilot/sessions')).json()['items'])==2
+    asyncio.run(check())
+
+
+@pytest.mark.integration
 def test_frozen_native_context_survives_invalid_model_citations_and_is_owner_scoped(monkeypatch):
     from src.copilot_service.context import NativeContextClient
     state=state_fixture(monkeypatch)

@@ -155,6 +155,11 @@ def create_app(service,*,jwt_secret,start_callbacks=(),close_callbacks=()):
     def products(scope):
         return ('copilot','options') if str(scope.get('domain','')).startswith('options.') else ('copilot',)
 
+    @app.get('/copilot/sessions')
+    async def recent_sessions(limit:int=Query(20,ge=1,le=50),user=Depends(get_current_user)):
+        owner=await service.authority.authorize(user.username)
+        return dict(items=await service.repository.recent_sessions(owner['owner'],limit))
+
     @app.post('/copilot/sessions/resolve')
     async def resolve(payload:ScopeRequest,user=Depends(get_current_user)):
         identity=await service.authority.authorize(user.username,products=products(payload.scope))

@@ -84,6 +84,19 @@ class CopilotRepository(BaseRepository):
             raise CopilotError('COPILOT_NOT_FOUND',404)
         return result
 
+    async def recent_sessions(self, owner, limit=20):
+        rows = await self.fetch_all('''SELECT s.id,s.scope_json,s.event_seq,s.active_turn,s.updated_at,
+            (SELECT t.input_json FROM copilot_turns t WHERE t.session_id=s.id
+             ORDER BY t.created_at,t.id LIMIT 1) AS first_input
+            FROM copilot_sessions s WHERE s.owner=? ORDER BY s.updated_at DESC,s.id DESC LIMIT ?''',
+            (owner,limit))
+        result=[]
+        for row in rows:
+            first=json.loads(row['first_input']) if row.get('first_input') else {}
+            result.append(dict(id=row['id'],scope=json.loads(row['scope_json']),cursor=row['event_seq'],
+                activeTurn=row['active_turn'],title=str(first.get('text','')).strip()[:100],updatedAt=row['updated_at']))
+        return result
+
     async def _event(self, session, identity, turn, kind, payload):
         await session.execute('UPDATE copilot_sessions SET event_seq=event_seq+1,updated_at=? WHERE id=?', (time.time(),identity))
         row = await self._one(session,'SELECT event_seq FROM copilot_sessions WHERE id=?',(identity,))
