@@ -86,7 +86,7 @@ class AgentHub:
         self.repository,self.notify=repository,notify
         self.credentials=None;self.tasks=[];self.initialized=False;self.closed=False
         self.unix_path=unix_path if unix_path is not None else os.environ.get('ATI_AGENT_SESSION_SOCKET','')
-        self.connections={};self.local=None;self.lock=asyncio.Lock()
+        self.connections={};self.reverse_reservations=set();self.local=None;self.lock=asyncio.Lock()
 
     async def initialize(self):
         async with self.lock:
@@ -169,7 +169,7 @@ class AgentHub:
         async with self.lock:
             if self.local and not self.local.closed:
                 claims=self.local.certificate
-                if claims['targetBindingGeneration']==binding['bindingGeneration'] and claims['targetEnvironmentId']==binding['environmentId'] and claims['userId']==binding['userId'] and claims['tenantId']==binding['tenantId'] and claims['exp']>time.time() and self.local.capabilities['provider']==provider:return self.local
+                if claims['targetInstallationId']==binding['installationId'] and claims['targetBindingGeneration']==binding['bindingGeneration'] and claims['targetEnvironmentId']==binding['environmentId'] and claims['userId']==binding['userId'] and claims['tenantId']==binding['tenantId'] and claims['exp']>time.time() and self.local.capabilities['provider']==provider:return self.local
                 await self.local.close()
             try:self.local=await self.connect_unix(binding,grant,provider)
             except AgentError:raise
@@ -183,30 +183,34 @@ class AgentHub:
         if not isinstance(packet,dict) or len(canonical(packet).encode())>16000 or packet.get('type')!='deviceProof' or packet.get('provider')!=provider:raise AgentError('AGENT_PEER_PROOF_REQUIRED',403)
         proof=self.proof(packet.get('certificate'),binding,challenge)
         identity=proof['agentInstallationId']
-        previous=self.connections.get(identity)
-        if previous and not previous.closed:raise AgentError('AGENT_DEVICE_ALREADY_CONNECTED',409)
-        await socket.send_json(self.hello(binding,grant,provider,challenge))
-        async with asyncio.timeout(15):reply=await socket.receive_json()
-        # A second nonce-bound proof must name the same installation/generation.
-        confirmed=self.proof(reply.get('certificate'),binding,challenge)
-        fields=('agentInstallationId','agentEnvironmentId','agentDeviceGeneration','targetInstallationId','targetEnvironmentId','targetBindingGeneration','tenantId','userId','challenge')
-        if any(confirmed.get(key)!=proof.get(key) for key in fields):raise AgentError('AGENT_PEER_BINDING_CHANGED',403)
-        capabilities=reply.get('capabilities') or {}
-        if capabilities.get('protocol')!='ati.agent-session/2' or capabilities.get('provider')!=provider or capabilities.get('online') is not True:raise AgentError('AGENT_SESSION_PROTOCOL_REQUIRED',503)
-        async def receive():
-            packet=await socket.receive_json()
-            if len(canonical(packet).encode())>2*1024*1024:raise ValueError()
-            return packet
-        async def send(packet):
-            try:await socket.send_json(packet)
-            except Exception:raise ConnectionError() from None
-        async def close():
-            with suppress(Exception):await socket.close()
-        connection=await AgentConnection(self.repository,receive,send,close,confirmed,capabilities,notify=self.notify).start()
-        self.connections[identity]=connection
-        try:await connection.reader
-        finally:
-            if self.connections.get(identity) is connection:self.connections.pop(identity,None)
+        if identity in self.reverse_reservations or len(self.connections)>=32:raise AgentError('AGENT_DEVICE_ALREADY_CONNECTING',409)
+        self.reverse_reservations.add(identity)
+        try:
+            previous=self.connections.get(identity)
+            if previous and not previous.closed:raise AgentError('AGENT_DEVICE_ALREADY_CONNECTED',409)
+            await socket.send_json(self.hello(binding,grant,provider,challenge))
+            async with asyncio.timeout(15):reply=await socket.receive_json()
+            # A second nonce-bound proof must name the same installation/generation.
+            confirmed=self.proof(reply.get('certificate'),binding,challenge)
+            fields=('agentInstallationId','agentEnvironmentId','agentDeviceGeneration','targetInstallationId','targetEnvironmentId','targetBindingGeneration','tenantId','userId','challenge')
+            if any(confirmed.get(key)!=proof.get(key) for key in fields):raise AgentError('AGENT_PEER_BINDING_CHANGED',403)
+            capabilities=reply.get('capabilities') or {}
+            if capabilities.get('protocol')!='ati.agent-session/2' or capabilities.get('provider')!=provider or capabilities.get('online') is not True:raise AgentError('AGENT_SESSION_PROTOCOL_REQUIRED',503)
+            async def receive():
+                packet=await socket.receive_json()
+                if len(canonical(packet).encode())>2*1024*1024:raise ValueError()
+                return packet
+            async def send(packet):
+                try:await socket.send_json(packet)
+                except Exception:raise ConnectionError() from None
+            async def close():
+                with suppress(Exception):await socket.close()
+            connection=await AgentConnection(self.repository,receive,send,close,confirmed,capabilities,notify=self.notify).start()
+            self.connections[identity]=connection
+            try:await connection.reader
+            finally:
+                if self.connections.get(identity) is connection:self.connections.pop(identity,None)
+        finally:self.reverse_reservations.discard(identity)
 
     async def close(self):
         self.closed=True

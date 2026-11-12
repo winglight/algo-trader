@@ -17,7 +17,7 @@ class AgentError(ValueError):
 SCHEMA=(
 '''CREATE TABLE IF NOT EXISTS agent_native_sessions (
  id CHAR(32) PRIMARY KEY,owner CHAR(64) NOT NULL,context_key CHAR(64) NOT NULL,
- device_key CHAR(64) NOT NULL,provider VARCHAR(16) NOT NULL,native_id VARCHAR(128),
+ device_key CHAR(64) NOT NULL,provider VARCHAR(16) NOT NULL,native_id VARCHAR(128),native_model VARCHAR(128),
  writer_hash CHAR(64) NOT NULL,writer_epoch BIGINT NOT NULL DEFAULT 1,
  created_at DOUBLE NOT NULL,updated_at DOUBLE NOT NULL,
  UNIQUE KEY agent_context_owner(owner,context_key))''',
@@ -38,6 +38,7 @@ SCHEMA=(
 class AgentRepository(BaseRepository):
     async def ensure_schema(self):
         for sql in SCHEMA:await self.execute(sql)
+        await self.execute('ALTER TABLE agent_native_sessions ADD COLUMN IF NOT EXISTS native_model VARCHAR(128)')
 
     async def _one(self,session,sql,params=()):
         rows=await self._consume(await session.execute(sql,params),many=False)
@@ -75,7 +76,7 @@ class AgentRepository(BaseRepository):
             if session is None:raise AgentError('AGENT_SESSION_NOT_FOUND',404)
             result=receipt.get('result') or {}
             if receipt['state']=='completed':
-                if command['method']=='session.create':
+                if command['method'] in {'session.create','session.read','session.resume'}:
                     native=result.get('nativeSessionId')
                     if not isinstance(native,str) or not 1<=len(native)<=128:raise AgentError('AGENT_NATIVE_MAPPING_INVALID',502)
                     if session['native_id'] not in (None,native):raise AgentError('AGENT_NATIVE_MAPPING_CHANGED')
@@ -84,6 +85,8 @@ class AgentRepository(BaseRepository):
                     epoch=command['params']['nextEpoch']
                     if result.get('writerEpoch')!=epoch or session['writer_epoch'] not in (epoch-1,epoch):raise AgentError('AGENT_WRITER_FENCED')
                     await transaction.execute('UPDATE agent_native_sessions SET writer_epoch=?,writer_hash=?,updated_at=? WHERE id=?',(epoch,digest(writer),time.time(),identity))
+            if receipt['state']=='completed' and command['method'] in {'session.create','session.read','session.resume'} and isinstance(result.get('nativeModel'),str) and len(result['nativeModel'])<=128:
+                await transaction.execute('UPDATE agent_native_sessions SET native_model=? WHERE id=?',(result['nativeModel'],identity))
             await transaction.execute('UPDATE agent_native_commands SET state=?,receipt_json=?,updated_at=? WHERE session_id=? AND request_id=?',
                 (receipt['state'],canonical(receipt),time.time(),identity,request_id))
 
