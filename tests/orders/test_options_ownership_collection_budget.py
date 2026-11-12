@@ -36,6 +36,7 @@ async def test_auxiliary_fee_choice_preserves_journal_ingest_replay_and_pending_
     collector.ingest = AsyncMock(return_value=7)
     collector.replay = AsyncMock(return_value=[{'processing_state': 'PENDING'}])
     collector.account_fees = N(collect=AsyncMock())
+    collector.inbox = N(pending=AsyncMock(return_value=[{'processing_state':'PENDING'}]))
 
     # Worker callers keep the existing default; only foreground reads opt out.
     kwargs = {'collect_account_fees': False} if foreground else {}
@@ -44,6 +45,8 @@ async def test_auxiliary_fee_choice_preserves_journal_ingest_replay_and_pending_
     collector.ingest.assert_awaited_once_with(page)
     assert collector.replay.await_args_list == [
         call(TARGET, limit=100, refresh_identity=False), call(TARGET, limit=100)]
+    collector.inbox.pending.assert_awaited_once_with(TARGET,limit=20)
+    assert progress['pending_receipts'] == [{'processing_state':'PENDING'}]
     assert progress['observed_runner_head'] == 7
     assert not progress['has_more'] and progress['unresolved_receipts'] == 2
     if foreground:
