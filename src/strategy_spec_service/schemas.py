@@ -946,6 +946,11 @@ class StrategySpecPerformanceDetailResponse(BaseModel):
     by_day: list[StrategySpecPerformanceDayPoint] = Field(default_factory=list, alias="byDay")
     recent_orders: list[StrategySpecPerformanceOrderSummary] = Field(default_factory=list, alias="recentOrders")
     position_groups: list[StrategySpecPositionGroupSummary] = Field(default_factory=list, alias="positionGroups")
+    current_positions: list[dict[str, Any]] | None = Field(default=None, alias="currentPositions")
+    current_positions_quality: dict[str, Any] = Field(
+        default_factory=lambda: {"status": "UNAVAILABLE", "code": "NOT_REQUESTED"},
+        alias="currentPositionsQuality",
+    )
     range_start: str | None = Field(default=None, alias="rangeStart")
     range_end: str | None = Field(default=None, alias="rangeEnd")
     orders_page: int = Field(default=1, alias="ordersPage")

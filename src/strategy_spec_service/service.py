@@ -1732,9 +1732,15 @@ class StrategySpecService:
     def _build_deployment_detail_bundle(
         self, bundle: StrategyPackageBundle
     ) -> StrategySpecDeploymentDetailBundle:
-        manifest = bundle.manifest.model_dump(by_alias=True, exclude_none=True)
-        release_metadata = bundle.release_metadata.model_dump(by_alias=True, exclude_none=True)
-        normalized_spec = bundle.normalized_spec.model_dump(by_alias=True, exclude_none=True)
+        # Select before serializing: compiled workflow/graphs can be large and
+        # are not part of this compact presentation projection.
+        manifest = bundle.manifest.model_dump(by_alias=True, exclude_none=True,
+            include={"schema_version", "package_type", "deploymentDefaults", "runtimeOverrideDefaults"})
+        release_metadata = bundle.release_metadata.model_dump(by_alias=True, exclude_none=True,
+            include={"bundle_version", "schema_version", "package_key", "version_label", "spec_hash",
+                     "deploymentDefaults", "runtimeOverrideDefaults"})
+        normalized_spec = bundle.normalized_spec.model_dump(by_alias=True, exclude_none=True,
+            include={"api_version", "kind", "metadata", "spec_hash"})
         metadata = (
             normalized_spec.get("metadata")
             if isinstance(normalized_spec.get("metadata"), Mapping)
@@ -15536,12 +15542,20 @@ class StrategySpecService:
         deployment = await self.repository.get_deployment(deployment_id)
         if deployment is None:
             raise KeyError("deployment not found")
+        # Read once, including invalid stored bundles. Validation and display
+        # projection are CPU-only and must not block the service event loop.
+        raw = await self.repository.get_version_bundle_payload(int(deployment["version_id"]))
+        if raw is None:
+            raise KeyError("version not found")
+        return await asyncio.to_thread(self._project_deployment_configuration_view, deployment, raw)
+
+    def _project_deployment_configuration_view(
+        self, deployment: dict[str, Any], raw: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Pure request-local projection; no repository or runtime mutation."""
         try:
-            bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
+            bundle = StrategyPackageBundle.model_validate(raw)
         except ValidationError as exc:
-            raw = await self.repository.get_version_bundle_payload(int(deployment["version_id"]))
-            if raw is None:
-                raise KeyError("version not found") from exc
             summary = self._build_invalid_stored_spec_summary(deployment, exc.errors(), raw)
             compact_bundle = self._build_invalid_stored_spec_bundle(raw)
         else:
@@ -15913,6 +15927,10 @@ class StrategySpecService:
             package_id=package_id, deployment_id=deployment_id,
             version_id=None, limit=200,
         ) if include_position_groups else []
+        from .current_positions import read_current_positions
+        current_positions, current_positions_quality = await read_current_positions(
+            self._orders_client, deployment, position_groups, snapshot["ledgerRevision"],
+        ) if include_position_groups else (None, {"status": "UNAVAILABLE", "code": "NOT_REQUESTED"})
         return StrategySpecPerformanceDetailResponse(
             scope=scope, packageId=package_id,
             versionId=int(deployment["version_id"]) if deployment else None,
@@ -15931,6 +15949,7 @@ class StrategySpecService:
                 unrealizedPnl=None, tradeCount=d["tradeCount"],
             ) for d in snapshot["byDay"]],
             recentOrders=recent, positionGroups=position_groups,
+            currentPositions=current_positions, currentPositionsQuality=current_positions_quality,
             openPositionGroupCount=sum(1 for g in position_groups if g["status"] == "open"),
             closedPositionGroupCount=sum(1 for g in position_groups if g["status"] != "open"),
             rangeStart=start_time, rangeEnd=end_time, ordersPage=page, ordersPageSize=page_size,
