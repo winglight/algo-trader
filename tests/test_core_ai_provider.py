@@ -64,3 +64,17 @@ def test_internal_inference_rejects_browser_and_wrong_service_credentials(monkey
                 result = await client.post("/internal/ai/inference", headers={"authorization": "Bearer " + token}, json={"module": "options.test", "variables": {}})
                 assert result.status_code == expected, result.text
     asyncio.run(check())
+
+
+def test_optional_spec_service_cannot_be_a_second_configuration_writer():
+    from src.strategy_spec_service.local_llm_api import router
+    isolated = FastAPI()
+    isolated.include_router(router)
+    async def check():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=isolated), base_url='http://spec') as client:
+            for method, path, code in [('GET', '/spec/llm/provider', 410), ('PUT', '/spec/llm/provider', 410),
+                                       ('DELETE', '/spec/llm/provider', 409), ('POST', '/spec/llm/provider/test', 410)]:
+                result = await client.request(method, path, json={})
+                assert result.status_code == code
+                assert result.json()['detail']['settingsPath'] == '/api/ai/provider'
+    asyncio.run(check())

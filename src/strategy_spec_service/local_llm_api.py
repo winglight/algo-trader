@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request, Response, status
+from fastapi import APIRouter, HTTPException, Request, status
 
 from .local_llm import (
-    LocalLlmProviderStatus,
-    LocalLlmProviderTestResult,
-    LocalLlmProviderWrite,
     LocalLlmRunRequest,
     LocalLlmService,
 )
@@ -25,34 +22,15 @@ def _service(request: Request) -> LocalLlmService:
     return service
 
 
-@router.get("", response_model=LocalLlmProviderStatus)
-async def get_provider(request: Request) -> LocalLlmProviderStatus:
-    return LocalLlmProviderStatus.model_validate(await _service(request).provider())
-
-
-@router.put("", response_model=LocalLlmProviderStatus)
-async def save_provider(
-    payload: LocalLlmProviderWrite,
-    request: Request,
-) -> LocalLlmProviderStatus:
-    return LocalLlmProviderStatus.model_validate(
-        await _service(request).save_provider(payload)
-    )
-
-
-@router.delete("", status_code=status.HTTP_204_NO_CONTENT)
-async def clear_provider(request: Request) -> Response:
-    await _service(request).clear_provider()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-
-@router.post("/test", response_model=LocalLlmProviderTestResult)
-async def test_provider(
-    request: Request,
-    payload: LocalLlmProviderWrite | None = None,
-) -> LocalLlmProviderTestResult:
-    return LocalLlmProviderTestResult.model_validate(
-        await _service(request).test_provider(payload)
+@router.api_route("", methods=["GET", "PUT", "DELETE"])
+@router.post("/test")
+async def settings_moved(request: Request):
+    # Browser compatibility is provided by backend's existing /spec proxy.
+    # The optional SPEC process must not be a second settings writer.
+    raise HTTPException(
+        409 if request.method == "DELETE" else 410,
+        detail={"code": "AI_PROVIDER_REQUIRED" if request.method == "DELETE" else "AI_SETTINGS_MOVED_TO_BACKEND",
+                "settingsPath": "/api/ai/provider"},
     )
 
 
