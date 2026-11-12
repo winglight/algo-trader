@@ -17,9 +17,7 @@ async def review_preparation(service, raw):
         # enforced again by actual entry evaluation, reservation and dispatch.
         require(request.assessment_phase == 'PLAN_REVIEW' and request.replacement is None,
             'PLAN_PREPARATION_SCOPE_INVALID', 'Only a fixed read-only plan can be prepared.')
-        activation=getattr(service.guardian,'admission_activation',None)
-        if activation is not None:
-            await activation.check_entry_phase(spec)
+        # Read-only review does not require activation or entry readiness.
         policy=await service.policies.policy(request)
         schedule=spec.entry_policy.schedule
         calendar=await service.guardian.market.calendar(OptionMarketCalendarQuery(context=target,legs=spec.legs,bindings=spec.bindings,

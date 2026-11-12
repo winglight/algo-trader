@@ -558,6 +558,7 @@ class OptionQuote(OptionDTO):
     volume_date: str | None = field(default=None, metadata={"omit_if_none": True})
     last_trade_price: str | None = field(default=None, metadata={"omit_if_none": True})
     last_trade_at: str | None = field(default=None, metadata={"omit_if_none": True})
+    oi_observed_at: str | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
@@ -601,6 +602,9 @@ class OptionQuote(OptionDTO):
                 date.fromisoformat(self.oi_date)
             except ValueError as exc:
                 raise BrokerContractError("Invalid OI date") from exc
+        if self.oi_observed_at is not None:
+            check(self.oi is not None and timestamp(self.oi_observed_at) <= timestamp(self.received_at),
+                  "OI observation requires a value and cannot be newer than receipt")
 
 
 @dataclass(frozen=True, slots=True)

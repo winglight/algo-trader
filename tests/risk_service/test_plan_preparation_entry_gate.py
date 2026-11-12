@@ -46,7 +46,7 @@ async def test_preparation_reaches_evidence_without_entry_gate(enabled):
          patch('src.risk_service.plan_preparation.PlanPreparationEvidence.model_validate', side_effect=RuntimeError('evidence reached')):
         with pytest.raises(RuntimeError, match='evidence reached'):
             await review_preparation(s, request())
-    s.guardian.admission_activation.check_entry_phase.assert_awaited_once()
+    s.guardian.admission_activation.check_entry_phase.assert_not_awaited()
     s.repository.exposure.evaluate_requirements.assert_awaited_once()
     s.guardian.market.snapshot.assert_not_awaited()
     s.guardian.orders.claim_writer.assert_not_awaited()
