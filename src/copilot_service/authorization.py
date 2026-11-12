@@ -13,7 +13,7 @@ class ProductAuthority:
     def __init__(self, state_reader=None):
         self.state_reader = state_reader or LocalLicenseManager.default().snapshot
 
-    async def authorize(self, username, *, write=False):
+    async def authorize(self, username, *, write=False, products=('copilot',)):
         state = await asyncio.to_thread(self.state_reader)
         lease = state.get('runtime_lease') or {}
         identity = [state.get('install_id'),lease.get('tenant_id'),lease.get('user_id'),username]
@@ -24,7 +24,8 @@ class ProductAuthority:
             keys = json.loads(os.environ.get('ATI_PRODUCT_GRANT_PUBLIC_KEYS','{}'))
             if not isinstance(keys,dict) or not keys:
                 raise ProductGrantError('PRODUCT_GRANT_TRUST_UNCONFIGURED')
-            verify_local_product(state,public_keys=keys,product='copilot')
+            for product in products:
+                verify_local_product(state,public_keys=keys,product=product)
             active = True
         except (ProductGrantError,ValueError,TypeError) as error:
             reason = str(error) if isinstance(error,ProductGrantError) else 'PRODUCT_GRANT_TRUST_UNCONFIGURED'

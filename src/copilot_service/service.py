@@ -9,7 +9,6 @@ from .repository import CopilotError
 class CopilotService:
     def __init__(self, repository, ai, authority, *, concurrency=2):
         self.repository,self.ai,self.authority = repository,ai,authority
-        self.generator = StrategyGenerator(ai.complete)
         self.concurrency = max(1,min(concurrency,8))
         self.stopped = asyncio.Event()
         self.wake = asyncio.Event()
@@ -114,11 +113,11 @@ class CopilotService:
 
     async def _execute(self, turn, worker):
         payload = turn['input']
-        identity = await self.authority.authorize(payload['_principal'],write=True)
+        identity = await self.authority.authorize(payload['_principal'],write=True,products=payload.get('_products',('copilot',)))
         if identity['revision'] != payload['_authorizationRevision']:
             raise CopilotError('COPILOT_AUTHORIZATION_CHANGED',403)
         async def complete(**kwargs):
-            current=await self.authority.authorize(payload['_principal'],write=True)
+            current=await self.authority.authorize(payload['_principal'],write=True,products=payload.get('_products',('copilot',)))
             if current['revision']!=payload['_authorizationRevision']:
                 raise CopilotError('COPILOT_AUTHORIZATION_CHANGED',403)
             return await self.ai.complete(**kwargs,expected_binding=payload['_productBinding'])

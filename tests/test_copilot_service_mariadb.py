@@ -48,6 +48,8 @@ def test_sessions_jobs_artifacts_isolation_and_revocation(monkeypatch):
             token=create_access_token('local-user',secret='fixture-secret',roles=['admin'],expire_minutes=10)
             async with app.router.lifespan_context(app):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://copilot',headers={'Authorization':'Bearer '+token}) as client:
+                    denied=await client.post('/copilot/sessions/resolve',json={'scope':{'domain':'options.chain','instrument':'synthetic'}})
+                    assert denied.status_code==403 and denied.json()['detail']['code']=='PRODUCT_NOT_ENTITLED'
                     resolved=await client.post('/copilot/sessions/resolve',json={'scope':{'domain':'chart','instrument':'synthetic'}})
                     assert resolved.status_code==200,resolved.text
                     identity=resolved.json()['id']

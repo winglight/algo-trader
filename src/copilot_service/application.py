@@ -1,4 +1,5 @@
 """Optional Copilot HTTP service; browser traffic enters through backend."""
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime,timezone
 import json
@@ -92,9 +93,12 @@ def create_app(service,*,jwt_secret,start_callbacks=(),close_callbacks=()):
                     modes=['inference'],agentMode=False,agentUnavailableReason='AGENT_SESSION_PROTOCOL_REQUIRED',
                     features=[dict(id='chat',title='问答',requires=['copilot']),dict(id='strategy.generate',title='生成策略候选',requires=['copilot'])])
 
+    def products(scope):
+        return ('copilot','options') if str(scope.get('domain','')).startswith('options.') else ('copilot',)
+
     @app.post('/copilot/sessions/resolve')
     async def resolve(payload:ScopeRequest,user=Depends(get_current_user)):
-        identity=await service.authority.authorize(user.username)
+        identity=await service.authority.authorize(user.username,products=products(payload.scope))
         if not identity['authorized']:
             key=hashlib.sha256(canonical(payload.scope).encode()).hexdigest()
             prior=await service.repository.fetch_one('SELECT id,scope_json,event_seq,active_turn FROM copilot_sessions WHERE owner=? AND scope_key=?',(identity['owner'],key))
@@ -112,8 +116,11 @@ def create_app(service,*,jwt_secret,start_callbacks=(),close_callbacks=()):
     @app.post('/copilot/sessions/{identity}/turns',status_code=202)
     async def send(identity:str,payload:TurnRequest,user=Depends(get_current_user)):
         owner=await service.authority.authorize(user.username,write=True)
+        parent=await service.repository.session(owner['owner'],identity)
+        required=products(json.loads(parent['scope_json']))
+        owner=await service.authority.authorize(user.username,write=True,products=required)
         body=payload.model_dump(exclude={'request_id'})
-        body.update(_principal=user.username,_authorizationRevision=owner['revision'],_productBinding=owner['binding'])
+        body.update(_products=required,_principal=user.username,_authorizationRevision=owner['revision'],_productBinding=owner['binding'])
         result=await service.repository.begin(owner['owner'],identity,payload.request_id,body)
         service.wake.set()
         return result
@@ -154,6 +161,12 @@ def create_app(service,*,jwt_secret,start_callbacks=(),close_callbacks=()):
                         yield f'id: {after}\nevent: copilot\ndata: {canonical(row)}\n\n'
                     if len(rows)==200:
                         continue
-                    await queue.get()
+                    remaining=(user.expires_at-datetime.now(timezone.utc)).total_seconds()
+                    if remaining<=0:
+                        return
+                    try:
+                        await asyncio.wait_for(queue.get(),min(15,remaining))
+                    except asyncio.TimeoutError:
+                        yield ': keepalive\n\n'
         return StreamingResponse(stream(),media_type='text/event-stream',headers={'X-Accel-Buffering':'no','Cache-Control':'no-store'})
     return app

@@ -22,7 +22,7 @@ def create_runtime():
         if path.exists():
             for key,value in parse_env_file(path).items():
                 env.setdefault(key,value)
-    for key in ('ATI_PRODUCT_GRANT_PUBLIC_KEYS','ATI_CONNECTOR_RUNTIME_GRANT','ATI_ENVIRONMENT_DIR'):
+    for key in ('REDIS_URL','ATI_PRODUCT_GRANT_PUBLIC_KEYS','ATI_CONNECTOR_RUNTIME_GRANT','ATI_ENVIRONMENT_DIR'):
         if key in env:
             os.environ.setdefault(key,env[key])
     if env.get('ATI_COPILOT_ENABLED','false').lower()!='true':
