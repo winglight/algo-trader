@@ -11,7 +11,12 @@ from .repository import CopilotError
 
 class ProductAuthority:
     def __init__(self, state_reader=None):
-        self.state_reader = state_reader or LocalLicenseManager.default().snapshot
+        self.manager=None if state_reader else LocalLicenseManager.default()
+        self.state_reader = state_reader or self._snapshot
+
+    def _snapshot(self):
+        self.manager.invalidate_state_cache()
+        return self.manager.snapshot()
 
     async def authorize(self, username, *, write=False, products=('copilot',)):
         state = await asyncio.to_thread(self.state_reader)

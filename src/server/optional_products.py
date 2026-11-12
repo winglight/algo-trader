@@ -14,6 +14,20 @@ async def require_product(request, product):
     except (ValueError, TypeError):
         raise HTTPException(503, detail={'code': 'PRODUCT_GRANT_TRUST_UNCONFIGURED'}) from None
     snapshot = await load_request_license_snapshot(request)
+    # Product admission must not reuse the manager's short display cache.
+    # Keep the captured identity ceiling while observing current revocation.
+    from ati_shared_sdk.common.license_state import LocalLicenseManager
+    import asyncio
+    manager=getattr(request.app.state,'license_manager',None)
+    if isinstance(manager,LocalLicenseManager):
+        await asyncio.to_thread(manager.invalidate_state_cache)
+        latest=await asyncio.to_thread(manager.snapshot)
+        def binding(state):
+            lease=state.get('runtime_lease') or {}
+            return [state.get('install_id'),state.get('environment_id'),lease.get('tenant_id'),lease.get('user_id'),lease.get('cloud_lease_id'),lease.get('binding_generation')]
+        if binding(latest)!=binding(snapshot):
+            raise HTTPException(403,detail={'code':'PRODUCT_GRANT_BINDING_CHANGED'})
+        snapshot=latest
     try:
         return verify_local_product(snapshot, public_keys=keys, product=product)
     except ProductGrantError as exc:
