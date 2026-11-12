@@ -180,7 +180,9 @@ async def test_premarket_zero_dte_review_uses_exact_native_costs_without_entry_a
     policy = await provider.policy(request)
     assert policy.method == 'BROKER_WHAT_IF' and policy.certification is None
     assert policy.source_ref.startswith('native-review-')
-    assert policy.opening_fee_cash == policy.closing_fee_cash == '1'
+    # Native review budgets the reported maximum, while retaining the point
+    # estimate separately in its source preview.
+    assert policy.opening_fee_cash == policy.closing_fee_cash == '1.3'
     assert policy.required_buying_power_bound == '200'
     assert guardian.admission_activation.runner.preview_option_order.await_count == 2
     assert all(c.kwargs == {'enforce': False} for c in guardian.admission_activation.runner.admission_fence.await_args_list)

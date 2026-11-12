@@ -77,6 +77,21 @@ async def test_missing_native_fee_estimate_remains_unknown_even_with_executable_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('estimate', [None, '1.7976931348623157e308', '1'])
+async def test_native_usd_upper_fee_observation_can_fund_without_point_estimate(estimate):
+    request, provider, guardian, _ = fixture(plan_override=plan('CALL_DEBIT_VERTICAL'),
+        assessment_phase='ENTRY', maximum='3.0844226', estimate=estimate, margin='100')
+    evidence = await provider.policy(request)
+    assert evidence.opening_fee_cash == evidence.closing_fee_cash == '3.0844226'
+    assert evidence.required_cash_bound == '99.1688452'
+    # Original native point estimates remain unknown, not relabelled as a cap.
+    exact = guardian.admission_activation.runner.preview_option_order.await_args_list[0].args[0]
+    preview = await guardian.admission_activation.runner.preview_option_order(exact)
+    assert preview.estimated_fee_cash == (None if estimate != '1' else '1')
+    assert preview.native_costs.max_cash == '3.0844226'
+
+
+@pytest.mark.asyncio
 async def test_missing_native_short_margin_does_not_become_a_local_funding_guess():
     request, provider, _, _ = fixture(plan_override=plan('CALL_BUTTERFLY'), assessment_phase='ENTRY',
         maximum=None, margin=None)
