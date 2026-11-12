@@ -121,12 +121,20 @@ class OptionAccountEvidenceService:
             # Permissions are independent of activity reconciliation. Read
             # them concurrently so a second broker HTTP call does not consume
             # the fresh funds snapshot's five-second admission window.
-            results = await asyncio.gather(self.broker.option_account_observation(target),
-                self.broker.option_account_capabilities(target), return_exceptions=True)
-            for result in results:
-                if isinstance(result, BaseException):
-                    raise result
-            observation, capabilities = results
+            if target.broker == 'IBKR':
+                # IB serializes both downloads on the same native callback
+                # lock. Starting balances first queues permissions after them
+                # and spends their freshness budget without any concurrency.
+                # Finish metadata first; Orders still follows actual balances.
+                capabilities = await self.broker.option_account_capabilities(target)
+                observation = await self.broker.option_account_observation(target)
+            else:
+                results = await asyncio.gather(self.broker.option_account_observation(target),
+                    self.broker.option_account_capabilities(target), return_exceptions=True)
+                for result in results:
+                    if isinstance(result, BaseException):
+                        raise result
+                observation, capabilities = results
             valid_until = getattr(capabilities, 'valid_until', None)
             if valid_until is not None and (utc_datetime(valid_until)-datetime.now(timezone.utc)).total_seconds() <= 10:
                 capabilities = await self.broker.option_account_capabilities(target)

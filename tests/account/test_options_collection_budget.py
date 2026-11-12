@@ -8,6 +8,7 @@ import pytest
 
 from ati_shared_sdk.common.options.models import ExecutionTarget
 from src.account.options_service import OptionAccountEvidenceService
+from ati_shared_sdk.common.options.errors import require
 
 
 @pytest.mark.asyncio
@@ -106,3 +107,37 @@ async def test_account_waits_for_catalog_before_native_capture_without_reusing_f
     with pytest.raises(RuntimeError,match='Fresh native capture starts here'):await task
     assert observed==[(account_key(target),'profile',1,30)]
     client.option_account_state.assert_awaited_once_with(reader.scope(target))
+
+
+@pytest.mark.asyncio
+async def test_serial_native_ib_permissions_do_not_age_balances_before_ownership():
+    target=ExecutionTarget(broker='IBKR',environment='PAPER',account_id='account',profile_id='profile',expected_generation=1)
+    clock=[datetime.now(timezone.utc)]
+    native_lock=asyncio.Lock()
+    captured=[]
+    async def observation(value):
+        async with native_lock:
+            clock[0]+=timedelta(seconds=1)
+            captured.append(N(execution_target=value,as_of=clock[0]))
+            await asyncio.sleep(0)
+            return captured[-1]
+    async def capabilities(value):
+        async with native_lock:
+            clock[0]+=timedelta(seconds=2)
+            await asyncio.sleep(0)
+            return N(execution_target=value)
+    async def ownership(value):
+        clock[0]+=timedelta(seconds=2)
+        return N(execution_target=value,as_of=clock[0])
+    async def latest(value,**kwargs):
+        require((clock[0]-captured[-1].as_of).total_seconds()<=3,
+                'ACCOUNT_SNAPSHOT_STALE','Original native balances exceeded the unchanged three-second bound.')
+        return {'complete':True}
+    repo=N(record=AsyncMock(),latest=latest)
+    service=OptionAccountEvidenceService(repo,
+        broker=N(guard_target=AsyncMock(),option_account_observation=observation,option_account_capabilities=capabilities),
+        orders=N(option_ownership=ownership))
+    assert await service.snapshot(target,refresh=True,max_age_ms=3000)=={'complete':True}
+    observed,owned,_=repo.record.await_args.args
+    assert observed is captured[0]
+    assert (owned.as_of-observed.as_of).total_seconds()==2
