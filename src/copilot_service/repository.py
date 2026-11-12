@@ -43,6 +43,10 @@ SCHEMA = (
  payload_json LONGTEXT NOT NULL, created_at DOUBLE NOT NULL,
  PRIMARY KEY (artifact_id,version), UNIQUE KEY copilot_candidate_request (artifact_id,request_id),
  FOREIGN KEY (artifact_id) REFERENCES copilot_artifacts(id))''',
+'''CREATE TABLE IF NOT EXISTS copilot_context_snapshots (
+ id VARCHAR(64) PRIMARY KEY, session_id VARCHAR(64) NOT NULL, context_hash CHAR(64) NOT NULL,
+ payload_json LONGTEXT NOT NULL, created_at DOUBLE NOT NULL,
+ FOREIGN KEY (session_id) REFERENCES copilot_sessions(id))''',
 )
 
 
@@ -157,11 +161,11 @@ class CopilotRepository(BaseRepository):
 
     @staticmethod
     def summary(result):
-        return {key:result[key] for key in ('state','artifactHash','adoptionEligible','adoptionBlockers','executionAuthority','executionReady') if result and key in result}
+        return {key:result[key] for key in ('state','artifactHash','adoptionEligible','adoptionBlockers','executionAuthority','executionReady','contextId','contextHash') if result and key in result}
 
     async def history(self, owner, identity, before=None, limit=30):
         await self.session(owner,identity)
-        query = 'SELECT id,request_id,feature,state,input_json,result_json,error_code,created_at,(SELECT MAX(v.version) FROM copilot_candidate_versions v WHERE v.artifact_id=copilot_turns.id) AS candidate_version FROM copilot_turns WHERE session_id=?'
+        query = 'SELECT id,request_id,feature,state,input_json,result_json,error_code,created_at,(SELECT MAX(v.version) FROM copilot_candidate_versions v WHERE v.artifact_id=copilot_turns.id) AS candidate_version,(SELECT c.id FROM copilot_context_snapshots c WHERE c.id=copilot_turns.id) AS context_id FROM copilot_turns WHERE session_id=?'
         params = [identity]
         if before:
             cursor = await self.fetch_one('SELECT created_at,id FROM copilot_turns WHERE id=? AND session_id=?',(before,identity))
@@ -170,7 +174,7 @@ class CopilotRepository(BaseRepository):
             query += ' AND (created_at<? OR (created_at=? AND id<?))'
             params.extend([cursor['created_at'],cursor['created_at'],cursor['id']])
         rows = await self.fetch_all(query+' ORDER BY created_at DESC,id DESC LIMIT ?',tuple(params+[limit]))
-        return [dict(id=row['id'],requestId=row['request_id'],feature=row['feature'],state=row['state'],
+        return [dict(id=row['id'],requestId=row['request_id'],feature=row['feature'],state=row['state'],contextId=row['context_id'],
                      input={key:value for key,value in json.loads(row['input_json']).items() if not key.startswith('_')},
                      result=(dict(self.summary(json.loads(row['result_json'])),currentVersion=row['candidate_version']) if row['feature']=='strategy.generate' else json.loads(row['result_json'])) if row['result_json'] else None,errorCode=row['error_code'],createdAt=row['created_at']) for row in rows]
 
@@ -220,6 +224,21 @@ class CopilotRepository(BaseRepository):
                     (identity,selected,request_id,input_hash,payload['artifactHash'],payload['state'],canonical(payload),time.time()))
                 await self._event(session,parent['session_id'],None,'candidate.version.saved',dict(artifactId=identity,version=selected,versionHash=payload['artifactHash'],state=payload['state']))
         return await self.artifact(owner,identity,selected)
+
+    async def save_context(self, turn, worker, packet):
+        async with self.session_factory() as session:
+            row=await self._one(session,"SELECT session_id FROM copilot_turns WHERE id=? AND worker_id=? AND state='running' FOR UPDATE",(turn,worker))
+            if row is None:
+                raise CopilotError('COPILOT_TURN_NOT_ACTIVE')
+            await session.execute('INSERT INTO copilot_context_snapshots (id,session_id,context_hash,payload_json,created_at) VALUES (?,?,?,?,?)',
+                (turn,row['session_id'],packet['contextHash'],canonical(packet),time.time()))
+            await self._event(session,row['session_id'],turn,'context.captured',dict(contextId=turn,contextHash=packet['contextHash'],parts=[dict(id=part['id'],kind=part['kind'],source=part['source']) for part in packet['parts']],missingInputs=packet['missingInputs']))
+
+    async def context(self, owner, identity):
+        row=await self.fetch_one('SELECT c.payload_json FROM copilot_context_snapshots c JOIN copilot_sessions s ON s.id=c.session_id WHERE c.id=? AND s.owner=?',(identity,owner))
+        if row is None:
+            raise CopilotError('COPILOT_NOT_FOUND',404)
+        return json.loads(row['payload_json'])
 
     async def event_head(self):
         row = await self.fetch_one('SELECT MAX(event_id) AS head FROM copilot_events')

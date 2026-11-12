@@ -1345,6 +1345,7 @@ async def get_historical_market_data(
     timeframe: str | None = Query(None, description="Source timeframe to query"),
     start: datetime | None = Query(None, description="Inclusive start timestamp"),
     end: datetime | None = Query(None, description="Inclusive end timestamp"),
+    schedule_backfill: bool = Query(True, description="Allow native backfill scheduling; false reads cached history only"),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> MarketDataRangeResponse:
     client = _get_market_client(request)
@@ -1354,6 +1355,7 @@ async def get_historical_market_data(
             timeframe=timeframe,
             start=start,
             end=end,
+            **({"schedule_backfill":False} if not schedule_backfill else {}),
         )
     except MarketDataServiceUnavailable as exc:
         LOGGER.warning(

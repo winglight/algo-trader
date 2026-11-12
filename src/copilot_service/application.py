@@ -141,7 +141,7 @@ def create_app(service,*,jwt_secret,start_callbacks=(),close_callbacks=()):
         required=products(json.loads(parent['scope_json']))
         owner=await service.authority.authorize(user.username,write=True,products=required)
         body=payload.model_dump(exclude={'request_id'})
-        body.update(_products=required,_principal=user.username,_authorizationRevision=owner['revision'],_productBinding=owner['binding'])
+        body.update(_products=required,_principal=user.username,_principalRoles=list(user.roles),_authorizationRevision=owner['revision'],_productBinding=owner['binding'])
         result=await service.repository.begin(owner['owner'],identity,payload.request_id,body)
         service.wake.set()
         return result
@@ -150,6 +150,11 @@ def create_app(service,*,jwt_secret,start_callbacks=(),close_callbacks=()):
     async def interrupt(identity:str,user=Depends(get_current_user)):
         owner=await service.authority.authorize(user.username)
         return await service.repository.interrupt(owner['owner'],identity)
+
+    @app.get('/copilot/contexts/{identity}')
+    async def read_context(identity:str,user=Depends(get_current_user)):
+        owner=await service.authority.authorize(user.username)
+        return await service.repository.context(owner['owner'],identity)
 
     @app.get('/copilot/artifacts/{identity}')
     async def artifact(identity:str,version:int|None=Query(None,ge=1),user=Depends(get_current_user)):

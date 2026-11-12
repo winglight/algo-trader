@@ -83,7 +83,8 @@ class StrategyGenerator:
                 'previousCandidate': previous, 'validationIssues': issues,
             })
             if len(prompt.encode()) > 256000:
-                raise ValueError('GENERATION_CONTEXT_TOO_LARGE')
+                from .repository import CopilotError
+                raise CopilotError('GENERATION_CONTEXT_TOO_LARGE',413)
             if on_event is not None:
                 await on_event({'type': 'generation.attempt', 'attempt': attempt + 1})
             output = await self.complete(prompt=prompt, request_id=f'{request_id}:{attempt}',

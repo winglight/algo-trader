@@ -36,6 +36,52 @@ class FakeAi:
 
 
 @pytest.mark.integration
+def test_frozen_native_context_survives_invalid_model_citations_and_is_owner_scoped(monkeypatch):
+    from src.copilot_service.context import NativeContextClient
+    state=state_fixture(monkeypatch)
+    calls=[]
+    def native(request):
+        calls.append(request)
+        if request.url.path=='/market/price/latest':return httpx.Response(200,json={'price':'100','timestamp':'2026-11-12T00:00:00Z'})
+        return httpx.Response(503)
+    async def resolve():return 'http://core'
+    class InvalidAi(FakeAi):
+        async def complete(self,**kwargs):
+            self.calls.append(kwargs)
+            return dict(answer='Synthetic unsupported assertion',evidenceRefs=['invented-reference'])
+    async def check():
+        async with isolated_database() as db:
+            repo=CopilotRepository(db.session_factory())
+            authority=ProductAuthority(lambda:deepcopy(state))
+            ai=InvalidAi()
+            service=CopilotService(repo,ai,authority,context=NativeContextClient(resolve,'fixture-secret',transport=httpx.MockTransport(native)))
+            app=create_app(service,jwt_secret='fixture-secret')
+            token=create_access_token('local-user',secret='fixture-secret',roles=['reader'],expire_minutes=10)
+            async with app.router.lifespan_context(app),httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://copilot',headers={'Authorization':'Bearer '+token}) as client:
+                session=(await client.post('/copilot/sessions/resolve',json={'scope':{'domain':'chart','instrument':'QQQ','timeframe':'5m'}})).json()['id']
+                async with service.listen(session) as notifications:
+                    accepted=await client.post('/copilot/sessions/'+session+'/turns',json={'requestId':'bad-reference','text':'Explain current context'})
+                    assert accepted.status_code==202,accepted.text
+                    while True:
+                        await asyncio.wait_for(notifications.get(),5)
+                        row=(await client.get('/copilot/sessions/'+session+'/messages')).json()['items'][0]
+                        if row['state']=='failed':break
+                assert row['errorCode']=='COPILOT_OUTPUT_EVIDENCE_INVALID' and row['result'] is None
+                assert row['contextId']==accepted.json()['id']
+                snapshot=(await client.get('/copilot/contexts/'+row['contextId'])).json()
+                assert snapshot['parts'][0]['data']['timestamp']=='2026-11-12T00:00:00Z'
+                assert 'MARKET_NEWS_UNAVAILABLE' in snapshot['missingInputs']
+                assert json.loads(ai.calls[0]['prompt'])['evidenceSnapshot']==snapshot
+                assert len(calls)==5 and len(ai.calls)==1
+                stranger=create_access_token('other-user',secret='fixture-secret',roles=['admin'],expire_minutes=10)
+                assert (await client.get('/copilot/contexts/'+row['contextId'],headers={'Authorization':'Bearer '+stranger})).status_code==404
+                state['runtime_lease']['license_status']='revoked'
+                assert (await client.get('/copilot/contexts/'+row['contextId'])).json()==snapshot
+                assert (await client.post('/copilot/sessions/'+session+'/turns',json={'requestId':'revoked','text':'new work'})).status_code==403
+    asyncio.run(check())
+
+
+@pytest.mark.integration
 def test_sessions_jobs_artifacts_isolation_and_revocation(monkeypatch):
     state=state_fixture(monkeypatch)
     async def check():
