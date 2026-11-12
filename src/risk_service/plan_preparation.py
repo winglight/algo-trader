@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from algo_trader_broker_sdk import dataclass_to_payload
 from ati_shared_sdk.common.options.canonical import digest, utc_string, utc_datetime
 from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
-from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarQuery
 from ati_shared_sdk.common.options.plan_preparation import assess_preparation, PlanPreparationDecision, PlanPreparationEvidence
 from ati_shared_sdk.common.options.schedule import entry_day
@@ -13,7 +13,10 @@ async def review_preparation(service, raw):
     request=OptionEntryRequest.model_validate(raw.model_dump(mode='json'))
     spec,target=request.spec,request.context
     try:
-        service.guardian.require_new_entry()
+        # Preparation carries no execution authority. The Guardian gate is
+        # enforced again by actual entry evaluation, reservation and dispatch.
+        require(request.assessment_phase == 'PLAN_REVIEW' and request.replacement is None,
+            'PLAN_PREPARATION_SCOPE_INVALID', 'Only a fixed read-only plan can be prepared.')
         activation=getattr(service.guardian,'admission_activation',None)
         if activation is not None:
             await activation.check_entry_phase(spec)
@@ -33,7 +36,6 @@ async def review_preparation(service, raw):
         now=datetime.now(timezone.utc)
         metrics=assess_preparation(request,account,calendar,policy,capabilities,now=now)
         await service.repository.exposure.evaluate_requirements(account,metrics)
-        service.guardian.require_new_entry()
         body=dict(request=request.model_dump(mode='json'),account=account.model_dump(mode='json'),calendar=calendar.model_dump(mode='json'),
             policy=policy.model_dump(mode='json'),capabilities=capabilities,metrics=metrics.model_dump(mode='json'),evaluated_at=utc_string(now),
             execution_authority=False,pending_checks=['EXECUTABLE_QUOTES','CURRENT_GREEKS','ENTRY_TRIGGERS','CURRENT_FUNDING','GUARDIAN_AND_WRITER'])
