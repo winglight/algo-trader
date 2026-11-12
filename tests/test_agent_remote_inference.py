@@ -1,7 +1,9 @@
 import asyncio
+import time
 from types import SimpleNamespace
 
 from src.agent_sessions.channel import AgentConnection
+from src.agent_sessions.channel import AgentHub
 from src.ai_provider.provider import LocalLlmProviderConfig, LocalLlmService
 
 
@@ -37,4 +39,18 @@ def test_remote_inference_receipt_does_not_enter_native_command_or_event_storage
             assert len(sent)==1 and sent[0]['type']=='inference'
             assert not connection.pending and not connection.inference_pending
         finally:await connection.close()
+    asyncio.run(check())
+
+
+def test_inference_waits_for_selected_device_reauthentication_without_dispatch():
+    async def check():
+        hub=AgentHub(object(),unix_path='')
+        binding=dict(installationId='target',environmentId='env',bindingGeneration='generation',tenantId='tenant',userId='user')
+        peer=SimpleNamespace(closed=False,draining=False,capabilities={'provider':'codex'},certificate=dict(
+            exp=time.time()+60,targetInstallationId='target',targetEnvironmentId='env',targetBindingGeneration='generation',tenantId='tenant',userId='user'))
+        pending=asyncio.create_task(hub.wait_connection(binding,{},'codex','selected'))
+        await asyncio.sleep(0)
+        assert not pending.done()
+        hub.connections['selected']=peer;hub.connection_changed.set()
+        assert await asyncio.wait_for(pending,1) is peer
     asyncio.run(check())

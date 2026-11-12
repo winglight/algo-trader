@@ -834,6 +834,7 @@ def create_app(
         logger = None
         queue_metrics_unsubscribe = []
         redis_ready_task: asyncio.Task | None = None
+        api_registrar = None
         license_monitor_task: asyncio.Task | None = None
         license_monitor_stop = asyncio.Event()
         screener_notification_bridge: ScreenerNotificationBridge | None = None
@@ -884,6 +885,12 @@ def create_app(
                 await _wait_for_redis_manager_ready(resources.redis_manager)
                 app.state.redis_client = await resources.redis_manager.get_client()
             redis_ready_task = asyncio.create_task(_await_redis_ready())
+            if os.environ.get('API_SERVICE_ADVERTISE_URL'):
+                from ati_shared_sdk.redis_client.service_registry import ServiceRegistrar,ServiceRegistrationConfig
+                api_registrar=ServiceRegistrar(resources.redis_manager,ServiceRegistrationConfig(
+                    name='api',registry_key=os.environ.get('SERVICE_REGISTRY_KEY','services:registry'),
+                    url=os.environ['API_SERVICE_ADVERTISE_URL'],metadata={'health_path':'/healthz'}),retry_attempts=1)
+                await api_registrar.start()
 
         # Installation identity is local. Pair with Studio only on an explicit
         # user request; startup must not register an installation remotely.
@@ -1059,7 +1066,7 @@ def create_app(
                         raise RuntimeError('LOCAL_AGENT_PROVIDER_CHANGED')
                     native=app.state.agent_session_hub
                     await native.initialize()
-                    connection=await native.connection(binding,grant,provider.model,provider.agent_session_device_id)
+                    connection=await native.wait_connection(binding,grant,provider.model,provider.agent_session_device_id)
                     result=await connection.inference(messages,provider.timeout_seconds)
                     if result.get('error'):raise RuntimeError(str(result['error']))
                     text=result.get('text')
@@ -1309,6 +1316,7 @@ def create_app(
         except asyncio.CancelledError:
             LOGGER.info("API service lifespan cancelled; shutting down")
         finally:
+            if api_registrar is not None:await api_registrar.stop()
             native_agent_hub=getattr(app.state,"agent_session_hub",None)
             if native_agent_hub is not None:await native_agent_hub.close()
             options_proxy_client = getattr(app.state, "options_proxy_client", None)

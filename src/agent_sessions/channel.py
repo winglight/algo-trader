@@ -108,6 +108,7 @@ class AgentHub:
         self.credentials=None;self.tasks=[];self.initialized=False;self.closed=False
         self.unix_path=unix_path if unix_path is not None else os.environ.get('ATI_AGENT_SESSION_SOCKET','')
         self.connections={};self.reverse_reservations=set();self.local=None;self.lock=asyncio.Lock()
+        self.connection_changed=asyncio.Event()
 
     async def initialize(self):
         async with self.lock:
@@ -193,7 +194,7 @@ class AgentHub:
         selected=self.selection(selected)
         if selected:
             connection=self.connections.get(selected)
-            if not connection or connection.closed:raise AgentError('AGENT_SELECTED_DEVICE_OFFLINE',503)
+            if not connection or connection.closed or connection.draining:raise AgentError('AGENT_SELECTED_DEVICE_OFFLINE',503)
             if not self.matches(connection,binding,provider):raise AgentError('AGENT_SELECTED_DEVICE_BINDING_CHANGED',403)
             return connection
         async with self.lock:
@@ -204,6 +205,16 @@ class AgentHub:
             except AgentError:raise
             except (OSError,ValueError,ConnectionError,asyncio.TimeoutError):raise AgentError('AGENT_SESSION_UNAVAILABLE',503) from None
             return self.local
+
+    async def wait_connection(self,binding,grant,provider,selected=None):
+        # Wait for transport reauthentication, without repeating a model call.
+        async with asyncio.timeout(20):
+            while True:
+                self.connection_changed.clear()
+                try:return await self.connection(binding,grant,provider,selected)
+                except AgentError as error:
+                    if error.code!='AGENT_SELECTED_DEVICE_OFFLINE':raise
+                await self.connection_changed.wait()
 
     async def accept_reverse(self,socket,binding,grant,provider):
         challenge=secrets.token_urlsafe(36)
@@ -236,6 +247,7 @@ class AgentHub:
                 with suppress(Exception):await socket.close()
             connection=await AgentConnection(self.repository,receive,send,close,confirmed,capabilities,notify=self.notify).start()
             self.connections[identity]=connection
+            self.connection_changed.set()
             try:await connection.reader
             finally:
                 if self.connections.get(identity) is connection:self.connections.pop(identity,None)
