@@ -78,6 +78,34 @@ TOOLS.extend([
  tool('local_risk_rule_delete','/risk/rules/{ruleId}','Explicitly remove one native risk rule; this changes protection and requires administrative consent.',{'ruleId':IDENTITY,'idempotencyKey':KEY},['ruleId','idempotencyKey'],method='DELETE',scope='admin',path_fields=['ruleId']),
 ])
 
+# Read-only business coverage uses exact native routes. Do not expose refresh,
+# markLoaded, arbitrary proxy paths or caller-supplied account/market evidence.
+DATE={'type':'string','format':'date','maxLength':10}
+RANGE={'start':DATE,'end':DATE,'symbol':SYMBOL,'strategy':TEXT,'month_anchor':DATE}
+TOOLS.extend([
+ tool('local_account_watchlist','/account/watchlist','Read owned native watchlist groups and instruments without changing subscriptions.'),
+ tool('local_market_latest_bar','/market/bar/latest','Read cached latest native bar. Does not force a broker refresh; source time and missing data remain explicit.',{'symbol':SYMBOL,'timeframe':TEXT},['symbol'],fixed={'force_refresh':'false'}),
+ tool('local_market_ticker','/market/ticker/latest','Read cached native ticker and original quote clocks.',{'symbol':SYMBOL},['symbol']),
+ tool('local_market_depth','/market/dom/latest','Read native market depth with its original clock; missing depth is unknown.',{'symbol':SYMBOL},['symbol']),
+ tool('local_market_subscriptions','/market/subscription/active','Read original coordinator subscription ownership; never starts or stops a stream.'),
+ tool('local_market_availability','/market/availability','Read cached native coverage. Never refreshes the index or starts backfill.',{'symbol':SYMBOL,'timeframe':TEXT},['symbol'],fixed={'refresh':'false'}),
+ tool('local_market_cache_targets','/market/history-cache/status','Read configured history cache targets and current retained coverage.'),
+ tool('local_data_cache_summary','/data/market/cache/summary','Read native cached-day summary without triggering a catalog refresh.',fixed={'refresh':'false'}),
+ tool('local_data_local_bounds','/data/market/local-bars','Read a bounded page of actual local bar timestamp bounds. Preserve cursor and missing ranges.',{'limit':LIMIT,'cursor':{'type':'string','maxLength':16}}),
+ tool('local_indicator_library','/indicators','Read native indicator definitions with pagination; never executes or edits indicator code.',{'q':TEXT,'status':TEXT,'cursor':{'type':'integer','minimum':0},'limit':LIMIT}),
+ tool('local_indicator_detail','/indicators/{indicatorId}','Read one native indicator definition without marking it loaded or executing code.',{'indicatorId':IDENTITY},['indicatorId'],path_fields=['indicatorId'],fixed={'markLoaded':'false'}),
+ tool('local_orders_spec_metrics','/orders/spec-daily-metrics','Read native current SPEC daily metrics for bounded genuine deployment IDs.',{'deployment_ids':{'type':'array','items':INTEGER,'minItems':1,'maxItems':100,'uniqueItems':True}}),
+ tool('local_pnl_trades','/orders/pnl-calendar/trades','Read native trade details for one business date and symbol. Unknown fees or PnL remain native.',{'date':DATE,'symbol':SYMBOL,'strategy':TEXT},['date','symbol']),
+ tool('local_pnl_chart','/orders/pnl-calendar/charts/{chart}','Read one native PnL chart; values come from native retained trade accounting.',{**RANGE,'chart':{'enum':['daily','duration','time','symbols','weekly']}},['chart'],path_fields=['chart']),
+ tool('local_risk_rule_events','/risk/rules/{ruleId}/events','Read bounded native observations for one risk rule.',{'ruleId':IDENTITY,'limit':LIMIT,'action':TEXT},['ruleId'],path_fields=['ruleId']),
+ tool('local_exit_summary','/risk/exit/summary','Read retained native Exit Engine summary; this grants no exit execution authority.',{'symbol':SYMBOL,'limit':LIMIT},fixed={'include_details':'false'}),
+ tool('local_exit_intents','/risk/exit/intents','Read bounded native exit intent receipts before creating any new command.',{'symbol':SYMBOL,'limit':LIMIT}),
+ tool('local_exit_logs','/risk/exit/logs','Read bounded native Exit Engine logs with pagination.',{'page':INTEGER,'page_size':LIMIT,'start':{'type':'string','format':'date-time','maxLength':40},'end':{'type':'string','format':'date-time','maxLength':40}}),
+ tool('local_exit_templates','/risk/exit/templates','Read native exit templates; native empty/degraded responses are not proof that protection is configured.'),
+ tool('local_risk_metrics','/risk/metrics','Read native aggregated risk metrics; never treats a missing observation as zero risk.'),
+ *[tool('local_pnl_'+suffix,'/orders/pnl-calendar/'+suffix,'Read native retained PnL '+suffix+' with original financial evidence and missing fee states.',RANGE) for suffix in ('overview','calendar','performance')],
+])
+
 BY_NAME={item['name']:item for item in TOOLS}
 SCOPES={item['name']:('local-runtime:'+item['x-ati-native']['scope'],) for item in TOOLS}
 MODULES={item['name']:item['x-ati-native']['module'] for item in TOOLS}
@@ -98,6 +126,11 @@ def request_parts(name,args):
     if name=='local_market_bars':
         start,end=(datetime.fromisoformat(value[field].replace('Z','+00:00')) for field in ('start','end'))
         if start.tzinfo is None or end.tzinfo is None or not start<end or (end-start).total_seconds()>366*86400:raise ValueError('invalid_native_history_window')
+    if name.startswith('local_pnl_'):
+        from datetime import date
+        for field in ('date','start','end','month_anchor'):
+            if field in value:date.fromisoformat(value[field])
+        if 'start' in value and 'end' in value and value['start']>value['end']:raise ValueError('invalid_native_business_window')
     value.update(metadata['fixed'])
     if metadata['method'] in {'GET','DELETE'}:
         query=urlencode(value,doseq=True)

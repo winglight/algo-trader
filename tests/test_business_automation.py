@@ -41,6 +41,28 @@ def test_native_account_warning_is_not_rewritten_as_zero_or_flat_and_refusal_is_
     asyncio.run(check())
 
 
+def test_read_only_catalog_matches_native_handlers_without_refresh_or_mark_loaded_side_effects():
+    import re
+    from fastapi import FastAPI
+    from src.server.routes import include_routes
+    app=FastAPI();include_routes(app)
+    def normalized(path):return re.sub(r'\{[^}]+\}','{}',path)
+    native={(method,normalized(route.path)):route for route in app.routes for method in getattr(route,'methods',[]) if getattr(route,'include_in_schema',False)}
+    for item in business.TOOLS:
+        metadata=item['x-ati-native']
+        if metadata['module']!='runtime':continue
+        method,path=metadata['method'],metadata['path']
+        assert (method,normalized(path)) in native,(item['name'],method,path)
+        if method=='GET':
+            handler=native[method,normalized(path)]
+            required={field.alias for field in handler.dependant.query_params if field.required}
+            assert required<=set(item['inputSchema']['required'])|set(metadata['fixed']),(item['name'],required)
+    for name,forbidden in [('local_market_latest_bar','force_refresh'),('local_market_availability','refresh'),('local_data_cache_summary','refresh'),('local_indicator_detail','markLoaded')]:
+        assert forbidden not in business.BY_NAME[name]['inputSchema']['properties']
+        assert business.BY_NAME[name]['x-ati-native']['fixed'][forbidden]=='false'
+    with pytest.raises(ValueError):business.request_parts('local_pnl_overview',{'start':'2026-11-12','end':'2026-11-11'})
+
+
 def test_new_business_tools_use_actual_native_auth_and_known_refusal_is_not_repeated(client,hub):
     seen=[]
     @hub.get('/market/price/latest')

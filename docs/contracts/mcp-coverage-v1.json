@@ -1,0 +1,4693 @@
+{
+  "schema": "ati.mcp-coverage/1",
+  "catalogRevision": "5a449843ba5aaa98cf850510598eff9f239cd85ff7628726418610a456fed8a3",
+  "measurement": {
+    "toolCount": 179,
+    "toolsByModule": {
+      "runtime": 70,
+      "copilot": 8,
+      "options": 101
+    },
+    "canonicalGatewayHttpOperations": 256,
+    "gatewayExposure": {
+      "PROTOCOL": 16,
+      "MAPPED": 54,
+      "NOT_EXPOSED": 34,
+      "LOCAL_CONTROL": 34,
+      "LOCAL_SETTINGS": 4,
+      "OPERATIONS_ADMINISTRATION": 16,
+      "OWNER_PROXY_BOUNDARY": 41,
+      "EXTERNAL_PUBLICATION": 6,
+      "CONTROLLED_ALTERNATIVE": 6,
+      "NATIVE_FACT_BOUNDARY": 3,
+      "LOCAL_RISK_CONFIGURATION": 6,
+      "LOCAL_CONNECTION_CONFIGURATION": 29,
+      "JOURNAL_CONTENT": 7
+    },
+    "limitation": "Tool counts are not REST coverage percentages. Proxy child APIs, bounded replay and protocol receipts are distinct units. Dynamic deployment/product/consent filtering can only reduce this maximum catalog."
+  },
+  "tools": [
+    {
+      "name": "local_account_positions",
+      "module": "runtime",
+      "operationId": "local_account_positions@82a1e69abb31c84abb6c972b543289d5db814774fa217b2a5c72a0de28f736ac",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/account/positions"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_account_summary",
+      "module": "runtime",
+      "operationId": "local_account_summary@15e04bffa7e941e54cf9bb5428b7c83a1cd55237ae24dcc0772d809ae346a41e",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/account/summary"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_account_watchlist",
+      "module": "runtime",
+      "operationId": "local_account_watchlist@381aa3c979ae4e194b7bfd78f4fa90d7ce6fc10b1141571eb40523d7a5e96d7d",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/account/watchlist"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_broker_activate_paper",
+      "module": "runtime",
+      "operationId": "local_broker_activate_paper@0cc50ddc18422c58c4542d755c794b4b3e8d8e324eb128a95c052a4d2aa1cb12",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:admin"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/runtime/broker-accounts/{id}/activate"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_broker_dependencies",
+      "module": "runtime",
+      "operationId": "local_broker_dependencies@ca6dcc49187098cdfff252a95fed0328c30493bf3d66a2512a68d55987981a20",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/services"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_broker_deployment",
+      "module": "runtime",
+      "operationId": "local_broker_deployment@293f4b8462b9ce5edb205ef6144dd51e4c5970f6f41baf45c8886c3885601602",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/spec/deployments/{id}"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_broker_funds",
+      "module": "runtime",
+      "operationId": "local_broker_funds@4a49b2906b69bef39b5cacb4a414135181cf822c98ac9eb42b5f20abbabdd046",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/runtime/broker-accounts/{id}/fund-state"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_broker_profiles",
+      "module": "runtime",
+      "operationId": "local_broker_profiles@13f2e7d0742f26c59eafd5dd45ea21ba94f6f2027a98e10d9fde0a2a3c1a7d4e",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/runtime/broker-adapters"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_broker_recover_paper_switch",
+      "module": "runtime",
+      "operationId": "local_broker_recover_paper_switch@adc431b2c7f9647f79ee06616eb526e563b0990c754fa8b929e311f4865d95a5",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:admin"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/runtime/broker-adapter-switches/{id}/recover"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_broker_stop_paper_deployment",
+      "module": "runtime",
+      "operationId": "local_broker_stop_paper_deployment@4e096b248ee2385fd66234ffc92939ae4ed83bce5daa1a4baf90cfe43e82a9e7",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:execute"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/spec/deployments/{id}/stop"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_broker_stream_diagnostics",
+      "module": "runtime",
+      "operationId": "local_broker_stream_diagnostics@8d7620973ccd7f48bad5670f55b897c0fa1f558facb0b141e2c42b355146b41b",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/runtime/broker-stream-diagnostics"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_broker_switch",
+      "module": "runtime",
+      "operationId": "local_broker_switch@411f0014e667a136691a6190f77e0c6dd9368cb4d0c8762cd77cf8275c1a5eb5",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/runtime/broker-adapter-switches/{id}"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_copilot_candidate",
+      "module": "copilot",
+      "operationId": "local_copilot_candidate@37f4177223d4e9bc413a6c032d9f5c41435d4e4808f1b0dde4227696eb0f06c2",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/copilot/artifacts/{artifactId}"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_copilot_candidate_adopt",
+      "module": "copilot",
+      "operationId": "local_copilot_candidate_adopt@36fc787d465a24879f13b4a07331591be4ec4f077ccbf4f0d0fc34ea37a47a21",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/copilot/artifacts/{artifactId}/adopt"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_copilot_candidate_edit",
+      "module": "copilot",
+      "operationId": "local_copilot_candidate_edit@717bccc17c02c25b9430795825fc1feb9e8d7a0b7440d957db506ebfb90385c9",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/copilot/artifacts/{artifactId}/versions"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_copilot_capabilities",
+      "module": "copilot",
+      "operationId": "local_copilot_capabilities@8dbe4be094c441e1febbb3783cc0b5f16b002dacbff63132d33699ef172d2091",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/copilot/capabilities"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_copilot_evidence",
+      "module": "copilot",
+      "operationId": "local_copilot_evidence@20c034ed6e47aa080dd1985a21fe320938d735af278af59df8531b1e0ded90b3",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/copilot/contexts/{contextId}"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_copilot_generate",
+      "module": "copilot",
+      "operationId": "local_copilot_generate@cc151f1a305de1c02f08e23f2fa1be1589b9a1068435d2d217ebe33e6a77ec02",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:research"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/copilot/sessions/{sessionId}/turns"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_copilot_messages",
+      "module": "copilot",
+      "operationId": "local_copilot_messages@f58e209fafed38c33f93caf919e81a8e9b7762d7d3cc1ede704fb7a83834b386",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/copilot/sessions/{sessionId}/messages"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_copilot_session",
+      "module": "copilot",
+      "operationId": "local_copilot_session@4bc2e9083a3b2547b2d07c5bd4f753b62cc5932ceb6646c68af7d9c2f62b19cb",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/copilot/sessions/resolve"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_data_cache_summary",
+      "module": "runtime",
+      "operationId": "local_data_cache_summary@653f66914a9183505334ed0e6860b209201b86fb22ac18c9e08c243f4d4a3903",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/data/market/cache/summary"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_data_local_bounds",
+      "module": "runtime",
+      "operationId": "local_data_local_bounds@3dd3e1a6016babdeffdb38c9ea95915fdd22e8b64ea2bfbd2d5614a5732eafdc",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/data/market/local-bars"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_exit_intents",
+      "module": "runtime",
+      "operationId": "local_exit_intents@d1c81b885c357a4fbbf2cb6ffe7fe5b20ef229cff6f68ba3dbcc8bffd3e7c9be",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/risk/exit/intents"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_exit_logs",
+      "module": "runtime",
+      "operationId": "local_exit_logs@b57dde6b1530e2ac5b8873177f5011521cd1cb1a6f4ac68ab90e4a4c8fb07c70",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/risk/exit/logs"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_exit_orders",
+      "module": "runtime",
+      "operationId": "local_exit_orders@31966edeae3332b0a612b05b3a5f9d450171df13f15a4169bb53c3c1286fafbd",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/risk/exit/orders"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_exit_overview",
+      "module": "runtime",
+      "operationId": "local_exit_overview@d2415bb179c2349ccec29c13183d8302e955ae5152c4a7f9f640f151235c9ebe",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/risk/exit/page-overview"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_exit_summary",
+      "module": "runtime",
+      "operationId": "local_exit_summary@45d262c835227be8c728653183838bb6dcb28683cae53f9955e404f414611a05",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/risk/exit/summary"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_exit_templates",
+      "module": "runtime",
+      "operationId": "local_exit_templates@53c9fd59b9b8e6fca275feb1f31c7e48e9e6447a0c29f7229d14add47b2f701b",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/risk/exit/templates"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_indicator_detail",
+      "module": "runtime",
+      "operationId": "local_indicator_detail@34d8b6147ad89a5652655686bd8ceb3d37b2981d8f7f6cd714e059ff9bd0e6a9",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/indicators/{indicatorId}"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_indicator_library",
+      "module": "runtime",
+      "operationId": "local_indicator_library@01731b76f32d7af3595d2bd988a306f41ad8cda5a56aa37149610204de9c8fb9",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/indicators"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_market_article",
+      "module": "runtime",
+      "operationId": "local_market_article@aaf42667590e20308d11f259029a7757462dc8cdebf3242274f77d322dbc2a16",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/market/news/articles/{articleId}"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_market_availability",
+      "module": "runtime",
+      "operationId": "local_market_availability@954365711f2a5b5c540d7d39cec938f042a3b6772de0c41e887685f6ea151245",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/market/availability"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_market_bars",
+      "module": "runtime",
+      "operationId": "local_market_bars@13c8b131b59e54202b403b96e4e478fcec97e73c23beb36e167cfbd97accd71f",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/market/historical"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_market_cache_targets",
+      "module": "runtime",
+      "operationId": "local_market_cache_targets@7526bcb1b97beb0237ebcc3c6702ab79fa5b5c9f3c21a39731e3bbf9542e9061",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/market/history-cache/status"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_market_depth",
+      "module": "runtime",
+      "operationId": "local_market_depth@fdcbfb6bfbc348d09f35c47d96b0d2f2bb2f8fd00d26c501a1dd49086f47e40a",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/market/dom/latest"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_market_indicators",
+      "module": "runtime",
+      "operationId": "local_market_indicators@58bdb839a4c863db2e475164e311877c6ce820d86c5f30510fe983114d6f2d0a",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/market/indicators/snapshot"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_market_latest_bar",
+      "module": "runtime",
+      "operationId": "local_market_latest_bar@b44eba98a39f5213caae73cdc14818349408dcac306333eb7b5176bd97d6b223",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/market/bar/latest"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_market_news",
+      "module": "runtime",
+      "operationId": "local_market_news@32f03b3ab2cf5616638d67775b4f7e65316467142ddc0539a969051a722398cd",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/market/news"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_market_price",
+      "module": "runtime",
+      "operationId": "local_market_price@66d4c6ff39b7fe6fca4240030795cef5c134472c519f43e8fe2079e6b8c45e8f",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/market/price/latest"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_market_provider_news",
+      "module": "runtime",
+      "operationId": "local_market_provider_news@7ec775312d0eef5b7eca794347be60c71f23944598693be55f949f1cd16d6789",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/market/news/historical"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_market_subscriptions",
+      "module": "runtime",
+      "operationId": "local_market_subscriptions@68936fbd08a947291ebde4d140506e8131feee14c2c6886396fcace118aa32b1",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/market/subscription/active"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_market_ticker",
+      "module": "runtime",
+      "operationId": "local_market_ticker@9146a8d0fa7b7bbeefbccb1fb6ce5e07500f9ad6cf71bda74ec09de2b738914f",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/market/ticker/latest"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_accept_import",
+      "module": "options",
+      "operationId": "local_options_accept_import@b41ec87146198c1a0effb2b0e4ffa05a6dcb0889fc878d80f84044e8a5bc026f",
+      "scopes": [
+        "local-options:connect",
+        "local-options:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/imports/{import_id}/accept"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_account_readiness",
+      "module": "options",
+      "operationId": "local_options_account_readiness@5caa1d9453476c4d02ac9fe0c733442e0227204d2f581d47eb86a5cce93ea00d",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/accounts/current/readiness"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_account_snapshot",
+      "module": "options",
+      "operationId": "local_options_account_snapshot@45b6082dd2b1b2159f4211881352de60dcf037abf834d078069d029500af362f",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/accounts/current/snapshot"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_activate_account",
+      "module": "options",
+      "operationId": "local_options_activate_account@be8752963befe1e5fab6a0b9cfe6b4366524806ffa2d062098f52d2fd50c78dd",
+      "scopes": [
+        "local-options:connect",
+        "local-options:account-admin"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/accounts/current/activate"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_adopt_proposal",
+      "module": "options",
+      "operationId": "local_options_adopt_proposal@2025f786a7d350aae98c0a3b61d198c496e31030317c29c5417114ad9e2a3394",
+      "scopes": [
+        "local-options:connect",
+        "local-options:account-admin",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/baskets/{basket_id}/proposals/{proposal_id}/adopt"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_algorithm_options",
+      "module": "options",
+      "operationId": "local_options_algorithm_options@b7d0456b92e51d4194a115d36ef4a8c0e5ad4deea8a5a9d2626c353d4d55beb5",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/baskets/{basket_id}/algorithm-options"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_algorithm_providers",
+      "module": "options",
+      "operationId": "local_options_algorithm_providers@b8f67437b3820bdc4364205bc348645df1b69ddc1621179fd1be8976c02459a6",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/algorithm-providers"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_allocate_fee",
+      "module": "options",
+      "operationId": "local_options_allocate_fee@b1c88d17ac61626948d26662a7ec614a17948d52f0e4b568e469c2fc171147f9",
+      "scopes": [
+        "local-options:connect",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/baskets/{basket_id}/fees/allocate"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_allocate_lifecycle",
+      "module": "options",
+      "operationId": "local_options_allocate_lifecycle@bc9b86390f50f8212e35e89a37a70ee91580dd0780de0dd892618101dc992149",
+      "scopes": [
+        "local-options:connect",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/rounds/{round_id}/lifecycle-review/allocate"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_apply_template",
+      "module": "options",
+      "operationId": "local_options_apply_template@7a932402e2d8571e899bc15567d60e5c11db456661f3688727bb6164a985ede3",
+      "scopes": [
+        "local-options:connect",
+        "local-options:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/baskets/{basket_id}/templates/apply"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_archive_basket",
+      "module": "options",
+      "operationId": "local_options_archive_basket@1b13dce03450a8cbafa36f92f69bb035e3b95a725933f3f5a792a71b39f5013a",
+      "scopes": [
+        "local-options:connect",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/baskets/{basket_id}/archive"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_archive_expired",
+      "module": "options",
+      "operationId": "local_options_archive_expired@05806dc62557ea2e3e7ade5aa8c2dd0b03526cf5a772f5635c95666d3b62e5f1",
+      "scopes": [
+        "local-options:connect",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/baskets/archive-expired"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_basket",
+      "module": "options",
+      "operationId": "local_options_basket@71690453aa1470081f9a8682e2454e21baa4864247d1055382d8914fe8fd9d77",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/baskets/{basket_id}"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_baskets",
+      "module": "options",
+      "operationId": "local_options_baskets@24bb1afc488537a61f0fbac59af5968b690ad693c1d47ecd76643a8ffb6a09d3",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/baskets"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_broker_preview",
+      "module": "options",
+      "operationId": "local_options_broker_preview@422ad559ee3cd723e9659c7aea6bc65e744f499f6aacaa2dfb734194882ea294",
+      "scopes": [
+        "local-options:connect",
+        "local-options:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/baskets/{basket_id}/plans/broker-preview"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_cancel",
+      "module": "options",
+      "operationId": "local_options_cancel@9989bf527b879ffd8277a1b2db90ed55fe450cdbb174d30cff7f990a047a49be",
+      "scopes": [
+        "local-options:connect",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/rounds/{round_id}/cancel"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_capabilities",
+      "module": "options",
+      "operationId": "local_options_capabilities@d64d53781e218baaf8d216b8368b4455c45dab79bb4eba1b4d0d7fb676d5cb9f",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/accounts/current"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_carry",
+      "module": "options",
+      "operationId": "local_options_carry@f31763908842a281e1bd835fc716da4137275ccf158f0d37bbd2a9b6bb55319f",
+      "scopes": [
+        "local-options:connect",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/rounds/{round_id}/carry"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_chain",
+      "module": "options",
+      "operationId": "local_options_chain@a9c67bf50c18d9191482acbb0602b897d451250d3f12bfd9677fb287242bd9e7",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/research/chain"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_close",
+      "module": "options",
+      "operationId": "local_options_close@7ca6d28ae718b3c4a452c09f19726ec5d633085eaa824497e89306d4620e6f0d",
+      "scopes": [
+        "local-options:connect",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/rounds/{round_id}/close"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_cloud_selections",
+      "module": "options",
+      "operationId": "local_options_cloud_selections@758f1edc823101738a8f1f51b9df79202cf982e187c0267efd2e79e6bcae9816",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/cloud-selections"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_confirm_plan",
+      "module": "options",
+      "operationId": "local_options_confirm_plan@32b590038615d25e011733f05346878423bd43fcaf68ef19273f0866cbeecbf3",
+      "scopes": [
+        "local-options:connect",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/baskets/{basket_id}/plans/confirm"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_context",
+      "module": "options",
+      "operationId": "local_options_context@a4d6780da934ebff829a433426b74c75a81b044459dfeb838687486a27c23d79",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/execution-context"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_control",
+      "module": "options",
+      "operationId": "local_options_control@c67504b2057027a314b4232228c2e3459fb55a6d1a10c6a34b9202a2d03e588f",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/controls/{control_id}"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_control_context",
+      "module": "options",
+      "operationId": "local_options_control_context@a6a002a06de274f199e7e7a4dfe5fd4ba5b1eb5f412af6cf1922974823b75e81",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/rounds/{round_id}/control-context"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_daily_first",
+      "module": "options",
+      "operationId": "local_options_daily_first@75dbaba48c3c7eaafcbca00f91ea74cd862fd4081164674d8ab4b80c8a2627ea",
+      "scopes": [
+        "local-options:connect",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/baskets/{basket_id}/grants/daily-first"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_delivery_close",
+      "module": "options",
+      "operationId": "local_options_delivery_close@509ebbe18d703a09f9196949d7bafa318f536ece4fb4557d5e214e89a5e1fdc5",
+      "scopes": [
+        "local-options:connect",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/rounds/{round_id}/delivery-close"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_delivery_lots",
+      "module": "options",
+      "operationId": "local_options_delivery_lots@0e6fde93968e3f5aca46f6e650c2d1aaaf41c6e27267bbaea73e5cbbbe32c48c",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/rounds/{round_id}/delivery-lots"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_direct_cancel",
+      "module": "options",
+      "operationId": "local_options_direct_cancel@072d1e2366647c52c11018fec953ac0fa7b09b72fb0636356b28223a032eb074",
+      "scopes": [
+        "local-options:connect",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/direct/orders/{identity}/cancel"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_direct_control",
+      "module": "options",
+      "operationId": "local_options_direct_control@aeed26b121111554a2981fdc81ac110899e0c8302004d97e81c75aab99b020a1",
+      "scopes": [
+        "local-options:connect",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/direct/orders/{identity}/controls"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_direct_controls",
+      "module": "options",
+      "operationId": "local_options_direct_controls@7e64c9444076b8964c8d4f9d07257ed027bc7c810937ceeb0e50cd126258266f",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/direct/orders/{identity}/controls"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_direct_history",
+      "module": "options",
+      "operationId": "local_options_direct_history@7a6dc092b8073d8303025d2a4712fad097f55bf810efe178fa624dcaec55aaa8",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/direct/orders/{identity}/history"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_direct_order",
+      "module": "options",
+      "operationId": "local_options_direct_order@6aa5173154e67afb205b5e2084574a73764045122ad0c5c49b4399184b48d5bb",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/direct/orders/{identity}"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_direct_orders",
+      "module": "options",
+      "operationId": "local_options_direct_orders@b6316516dd0247ca41b8b87e61e7a774daac822335584827dcf98ade55e35ea7",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/direct/orders"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_direct_preview",
+      "module": "options",
+      "operationId": "local_options_direct_preview@972b00b63ef0e1942ba487608e7eef8c33b2a898011ddc86adcbc66526f937c8",
+      "scopes": [
+        "local-options:connect",
+        "local-options:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/direct/preview"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_emergency_close",
+      "module": "options",
+      "operationId": "local_options_emergency_close@de2f6bac6cce833212366e6edff9ccbcf9e7d38e4321207b9228232cf1c8703a",
+      "scopes": [
+        "local-options:connect",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/rounds/{round_id}/emergency-close"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_estimate",
+      "module": "options",
+      "operationId": "local_options_estimate@27c802043310c343e9168709beee324b120f0612d59350a1c4192efe9ea6b2d8",
+      "scopes": [
+        "local-options:connect",
+        "local-options:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/baskets/{basket_id}/workspace/estimate"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_execution",
+      "module": "options",
+      "operationId": "local_options_execution@62c8393882302de5ff71f8497aa571554e00eb57a70ca2cf70c2274984c61921",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/rounds/{round_id}/execution"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_execution_issues",
+      "module": "options",
+      "operationId": "local_options_execution_issues@8a91fc63a02c708c69b947ea599ee9a29d529caae4d7875c1695b18b6d87f663",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/performance/execution-issues"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_funnel",
+      "module": "options",
+      "operationId": "local_options_funnel@4de5fcef3d003701ac4f7eecbc45182435ca76cb74f3cd588e5ead5488fb71aa",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/performance/funnel"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_gex_price_advice",
+      "module": "options",
+      "operationId": "local_options_gex_price_advice@74eb689a4199e97a03d20a37f5af10dba36e4f24acf63f4ce071ce3163e5ad9d",
+      "scopes": [
+        "local-options:connect",
+        "local-options:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/baskets/{basket_id}/algorithm-price-advice"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_gex_price_result",
+      "module": "options",
+      "operationId": "local_options_gex_price_result@6b006d69ea7f61bf4637bc844d780b04b8199ef84fc4bf7119b0713b5368c8e2",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/baskets/{basket_id}/algorithm-price-advice/{result_id}"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_grant",
+      "module": "options",
+      "operationId": "local_options_grant@667241745f687d47880806673fd46020d0f4f8e327ef9c903efea0f56afcd7ae",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/grants/{grant_id}"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_health",
+      "module": "options",
+      "operationId": "local_options_health@f52a30f79274fecf039afc1078c7367d6f4847c7afcb6d488a61f326b7197a94",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/operations/health"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_import",
+      "module": "options",
+      "operationId": "local_options_import@f9be022b9a48e4e046dd4788100d46c6630afde35d90a40255b538efa2e39ccf",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/imports/{import_id}"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_import_history",
+      "module": "options",
+      "operationId": "local_options_import_history@300992d72ab98daaf99eee9d3cf9ecdd9948d907a507a1b6da4de26c71088be6",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/imports/{import_id}/market/history"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_import_reference",
+      "module": "options",
+      "operationId": "local_options_import_reference@dd5d3a5a1da8a2e08c574ccade74702a7ddc9498a1622b611f517f610e471417",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/imports/{import_id}/cloud-reference"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_import_selection",
+      "module": "options",
+      "operationId": "local_options_import_selection@a664d3522fed5f306bc4f26c8fb8f831460c2cdc38d12d97ecde415e0773756a",
+      "scopes": [
+        "local-options:connect",
+        "local-options:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/cloud-selections/{selection_id}/import"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_imports",
+      "module": "options",
+      "operationId": "local_options_imports@1498d0bfe300eb8fa4736722c764366321fc96bf64e2ff2012ff5a1861115ec9",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/imports"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_install_template",
+      "module": "options",
+      "operationId": "local_options_install_template@f734bd1dcb6c52e036e155fdc875f23386171762f838c3493ffa5a9fead46c52",
+      "scopes": [
+        "local-options:connect",
+        "local-options:account-admin"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/templates/install"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_installed_templates",
+      "module": "options",
+      "operationId": "local_options_installed_templates@30512c6335d4be91cf3583f618ceb8bc853c909cf42cd2fa78b9f9fe4bbb86c8",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/templates/installed"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_lifecycle",
+      "module": "options",
+      "operationId": "local_options_lifecycle@5063222405921a54bf5923ff044205bbdec16f80529f1d0a34702bfe48d04e66",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/rounds/{round_id}/lifecycle"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_limits",
+      "module": "options",
+      "operationId": "local_options_limits@0e8f8aabfb2aa699e22a44125051b1653e9904eb7d721e83d0ba212ee6d0e3cd",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/accounts/current/limits"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_market_history",
+      "module": "options",
+      "operationId": "local_options_market_history@05f9bd632a03fbe8b83874a25839dae9cfe9d9fcc847fb4694f24373faa19f72",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/baskets/{basket_id}/market/history"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_model_propose",
+      "module": "options",
+      "operationId": "local_options_model_propose@68911b6eb2102a40dc8cc3263439dc449a3d26e2e7f545bd5c92fbf18b2a5d34",
+      "scopes": [
+        "local-options:connect",
+        "local-options:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/baskets/{basket_id}/server-research-proposals"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_order_identity",
+      "module": "options",
+      "operationId": "local_options_order_identity@85aaacfa837a78dc3ea05517d08ee30b62a0d345419e6af565b04a548a253a66",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/rounds/{round_id}/execution/groups/{group_id}/identity"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_overnight_review",
+      "module": "options",
+      "operationId": "local_options_overnight_review@1b6a34a8590c8bf870ede66e5c380579534318d943fbf5dac157dcbea67dccb8",
+      "scopes": [
+        "local-options:connect",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/rounds/{round_id}/overnight-review"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_pending_fees",
+      "module": "options",
+      "operationId": "local_options_pending_fees@dc7c287c8fe542c333fd2d2efaf6a12fc937573bd4f1b30fc98a51c78b6aa3ab",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/baskets/{basket_id}/fees/pending"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_performance",
+      "module": "options",
+      "operationId": "local_options_performance@21b82eaa13ad240e20688fdd59b17dcfea020f0e4c8976ee9ac6247ad84face7",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/performance"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_plan_defaults",
+      "module": "options",
+      "operationId": "local_options_plan_defaults@cf4196c4bd62f240939c93f712b3f8d2b691f64d89fca739eb0d6602f65282de",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/baskets/{basket_id}/plans/defaults"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_preflight",
+      "module": "options",
+      "operationId": "local_options_preflight@765b1a66148473282209be853768f920641cd1edfd5c5c4c8cb409c60c8ae0b9",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/baskets/{basket_id}/preflight"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_prepare_plan",
+      "module": "options",
+      "operationId": "local_options_prepare_plan@e4499f85b0be5e40898e58df1841c44108fc5ca9d7511f9a7ea476099d33484c",
+      "scopes": [
+        "local-options:connect",
+        "local-options:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/baskets/{basket_id}/plans/preparation"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_proposal",
+      "module": "options",
+      "operationId": "local_options_proposal@8d1e47ff8d735210dc71478d0557d0d5940854a049ef93b4bf9c679db5c36fb9",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/proposals/{proposal_id}"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_propose",
+      "module": "options",
+      "operationId": "local_options_propose@de4bdfd6f359361002dc312165d94be79a64e362e9033aaa8d90329f39b56232",
+      "scopes": [
+        "local-options:connect",
+        "local-options:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/baskets/{basket_id}/proposals"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_receive_import",
+      "module": "options",
+      "operationId": "local_options_receive_import@71b410a15963df31b1343c4e5f7b18fef7ba0e53cabc72e6daefa2db0e03938b",
+      "scopes": [
+        "local-options:connect",
+        "local-options:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/imports"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_recommend_algorithm",
+      "module": "options",
+      "operationId": "local_options_recommend_algorithm@636e89519344aff8ded70a7cfd563f2c13495539d2d93d839e3857ab53d32287",
+      "scopes": [
+        "local-options:connect",
+        "local-options:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/baskets/{basket_id}/algorithm-recommendation"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_reconciliation",
+      "module": "options",
+      "operationId": "local_options_reconciliation@da7ff67242e50c1deb999b99add0bed3fa9ffeb95a900eac739b4ab00738f30f",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/rounds/{round_id}/reconciliation"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_record_issue_retest",
+      "module": "options",
+      "operationId": "local_options_record_issue_retest@98bf2fa822efaed9c3870ab3513710ca73a63ccf06a12eeb0ffa4d5d9452cb07",
+      "scopes": [
+        "local-options:connect",
+        "local-options:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/performance/execution-issues/retests"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_recover_connection",
+      "module": "options",
+      "operationId": "local_options_recover_connection@5bb7b8598643d76c087380d364c7bc19cdb6ecdf40b60113a7c84e7d35fc4749",
+      "scopes": [
+        "local-options:connect",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/rounds/{round_id}/recover-connection"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_reprice",
+      "module": "options",
+      "operationId": "local_options_reprice@eb9169f92bcf0bd6132b90faf41fa6caf9639d64a87a11d782bf704a84f94003",
+      "scopes": [
+        "local-options:connect",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/rounds/{round_id}/reprice"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_retire_unsent",
+      "module": "options",
+      "operationId": "local_options_retire_unsent@739b842a12c4d3cc71b3d805b544a701a3840c4f95e9ffa5c1e9c15cb7bca32d",
+      "scopes": [
+        "local-options:connect",
+        "local-options:account-admin",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/rounds/{round_id}/retire-unsent"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_review_import",
+      "module": "options",
+      "operationId": "local_options_review_import@74971cde9ea5d1438f5550abf3785c6d93a3c873252c8e4e52b93a0dc7d054f5",
+      "scopes": [
+        "local-options:connect",
+        "local-options:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/imports/{import_id}/review"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_review_lifecycle",
+      "module": "options",
+      "operationId": "local_options_review_lifecycle@965f4c00145da9a8db784b85cf6c43788fa2df105feef555e36059227afbf64d",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/rounds/{round_id}/lifecycle-review"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_review_plan",
+      "module": "options",
+      "operationId": "local_options_review_plan@3483d151f8fe74318fb3be3b67774c3d495db27be21e2e171d864a47f4c0fb7e",
+      "scopes": [
+        "local-options:connect",
+        "local-options:account-admin",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/baskets/{basket_id}/plans/preview"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_revise_prices",
+      "module": "options",
+      "operationId": "local_options_revise_prices@3e9a52a3006c68d6c07c919fc7a9d07cd141f2b0d1493ad6973ee346cba094d3",
+      "scopes": [
+        "local-options:connect",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/rounds/{round_id}/revise-prices"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_round",
+      "module": "options",
+      "operationId": "local_options_round@52dc70c333e5a2345ceee0a4b9875cc56ba465d0ef686bf2a0766c4ba4aa0cc2",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/rounds/{round_id}"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_rounds",
+      "module": "options",
+      "operationId": "local_options_rounds@d2913d5b44b12901577a657b37db4721f89feb950700f9f3f5adc07631fceb3b",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/rounds"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_save_draft",
+      "module": "options",
+      "operationId": "local_options_save_draft@855976090daea7d7ccc83a98518e1d37aacb5ad0d46f4cca6dc59e2dd74e3fc7",
+      "scopes": [
+        "local-options:connect",
+        "local-options:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/baskets/{basket_id}/draft"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_save_funnel_scope",
+      "module": "options",
+      "operationId": "local_options_save_funnel_scope@f5adee45abab258c1e4262ef361685eec47b8aa17bfd95371aac292b0fe6c216",
+      "scopes": [
+        "local-options:connect",
+        "local-options:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/performance/funnel/scopes"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_save_plan",
+      "module": "options",
+      "operationId": "local_options_save_plan@0acb9ee3e936466a7ca4ca61408954dc5d9f5b825ee4545b4708085c2e739dde",
+      "scopes": [
+        "local-options:connect",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/baskets/{basket_id}/plans/save"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_save_preferences",
+      "module": "options",
+      "operationId": "local_options_save_preferences@607e38f4b76d342ba7fceb2f36463b5c2f34354bd722fa5710d27420e12bac04",
+      "scopes": [
+        "local-options:connect",
+        "local-options:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/baskets/{basket_id}/preferences"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_save_terminal_preferences",
+      "module": "options",
+      "operationId": "local_options_save_terminal_preferences@dbe50e5222bf868261153da66af4909b9e29250c16c2f028baadfe031a73b7f9",
+      "scopes": [
+        "local-options:connect",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/research/preferences"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_selection_history",
+      "module": "options",
+      "operationId": "local_options_selection_history@5d55cef3da664614f32649fee3b8d422c514d7752840f21a647af96518806560",
+      "scopes": [
+        "local-options:connect",
+        "local-options:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/research/history"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_selection_prices",
+      "module": "options",
+      "operationId": "local_options_selection_prices@d3c1b8746fb4a3d6e43f82acbd6b905aac2eb179c0144457d47f3a1ff5ff12a8",
+      "scopes": [
+        "local-options:connect",
+        "local-options:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/research/prices"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_start",
+      "module": "options",
+      "operationId": "local_options_start@a0c7542fbb5b20f01130cd2bed9d0156228474b105ac8dcb0f7915cc5a4dbf1c",
+      "scopes": [
+        "local-options:connect",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/baskets/{basket_id}/start"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_stop_entries",
+      "module": "options",
+      "operationId": "local_options_stop_entries@b09e7f78de02cb75de132df768193d3cce04db8b45ebed9682d44857e59357b2",
+      "scopes": [
+        "local-options:connect",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/baskets/{basket_id}/stop"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_strategy_advice",
+      "module": "options",
+      "operationId": "local_options_strategy_advice@c36f423eb095aa9e861e76c4f93c87ab59833fb38dee626c1078c71fcc7239db",
+      "scopes": [
+        "local-options:connect",
+        "local-options:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/research/advice"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_strategy_scan",
+      "module": "options",
+      "operationId": "local_options_strategy_scan@333a54e96127ed351ba8637b6461a9b689bfa6ef94570f0822b1f2720bb79186",
+      "scopes": [
+        "local-options:connect",
+        "local-options:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/research/scan"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_strategy_templates",
+      "module": "options",
+      "operationId": "local_options_strategy_templates@c240dfccf253e1c1e4af337e0b728cbf0b99fadc7a9fa2faf1fb634c5c7fedcb",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/research/templates"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_submit_direct_order",
+      "module": "options",
+      "operationId": "local_options_submit_direct_order@b60313303c7c01605b23d453c49abdf9c39050fe42888508d182a183b60dcdb7",
+      "scopes": [
+        "local-options:connect",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/direct/orders"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_submit_funnel_analysis",
+      "module": "options",
+      "operationId": "local_options_submit_funnel_analysis@75d74f4fd93c1a0f4b80e760276bcf118fe04cf914b4c44d4904a8fb35b19382",
+      "scopes": [
+        "local-options:connect",
+        "local-options:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/performance/funnel/analysis"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_summarize_funnel",
+      "module": "options",
+      "operationId": "local_options_summarize_funnel@4552b7cf996eca1ce6649c4b4538a2df2c5f7bc162e23be76b6a5c3e10ddb52a",
+      "scopes": [
+        "local-options:connect",
+        "local-options:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/performance/funnel/summarize"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_sync_journal",
+      "module": "options",
+      "operationId": "local_options_sync_journal@208f7c981fe62914fd4f901c313172be1e14f5363cd95cacd0158c76bac9746b",
+      "scopes": [
+        "local-options:connect",
+        "local-options:account-admin"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/accounts/current/journal/sync"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_template",
+      "module": "options",
+      "operationId": "local_options_template@caedfb6c4a9a4f3f4d470250d698d8afe2ebaa5673e78b40bd38fb4dd18a96a6",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/templates/installed/{template_id}/{version}"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_templates",
+      "module": "options",
+      "operationId": "local_options_templates@61c83ad4cde16c77d1776e45907daa690511155216045f6e16db00e6556b6bb4",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/proposal-templates"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_terminal_preferences",
+      "module": "options",
+      "operationId": "local_options_terminal_preferences@ab3923a34a4092e1241359f7a052056689de19f45f50349375b861e871f3ca0e",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/research/preferences"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_tighten",
+      "module": "options",
+      "operationId": "local_options_tighten@3bd8abb6797088596e0925e792e84ae76347ada8bdeb3c5262bed7496b63ee25",
+      "scopes": [
+        "local-options:connect",
+        "local-options:trade"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/rounds/{round_id}/tighten"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_update_limits",
+      "module": "options",
+      "operationId": "local_options_update_limits@04221ba4f576a8aca6cc336534ce32720bcfd94ff4716189cdba291e25c80e48",
+      "scopes": [
+        "local-options:connect",
+        "local-options:account-admin"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/accounts/current/limits"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_valuation",
+      "module": "options",
+      "operationId": "local_options_valuation@3a86014fca61ff76ce03ce387d29735599264bf041dc2fbfb4a2102ff278e4ac",
+      "scopes": [
+        "local-options:connect",
+        "local-options:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/options-api/v1/research/valuation"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_workspace",
+      "module": "options",
+      "operationId": "local_options_workspace@f243bc7a777d7a0fe7b70e8fd316024183614d99dc65c54e35ca8840b623d0e7",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/baskets/{basket_id}/workspace"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_options_writer",
+      "module": "options",
+      "operationId": "local_options_writer@dad3418dadc3c072ec213aefe86ca79b2e68a5f4e30f5ac3c0864ae9349c1158",
+      "scopes": [
+        "local-options:connect",
+        "local-options:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/options-api/v1/rounds/{round_id}/writer"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_order_cancel",
+      "module": "runtime",
+      "operationId": "local_order_cancel@acc65aaa062adb95a4d4d174f24e05456191e84b1b9a02fc3ce3296e4c860071",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:execute"
+      ],
+      "native": {
+        "method": "DELETE",
+        "path": "/orders/{orderId}"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_order_detail",
+      "module": "runtime",
+      "operationId": "local_order_detail@593ffce6736dcb702a5d5042fcd619e0c31c9892cef3d17ba422610b3f734732",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/orders/{orderId}"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_order_exit",
+      "module": "runtime",
+      "operationId": "local_order_exit@2b7de4c329eb48975c3c1da388c41aa4bd62c9357240739e07e6263aef21939b",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:execute"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/orders/exit"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_order_intent",
+      "module": "runtime",
+      "operationId": "local_order_intent@9a452b3621541218bb1965e281929d9973e65c087e09be07a4319c490ab40b36",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:execute"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/orders/intent"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_order_modify_stop",
+      "module": "runtime",
+      "operationId": "local_order_modify_stop@e74b1daed72f4094b9ef726e654e0b293b0b0fce10be3754517fb93fb2937cd6",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:execute"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/orders/modify_stop"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_orders_list",
+      "module": "runtime",
+      "operationId": "local_orders_list@64aedf574756cf33668fb4ad9a0c835bd67cc7ef82153ed5c325afeea056bf50",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/orders"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_orders_spec_metrics",
+      "module": "runtime",
+      "operationId": "local_orders_spec_metrics@154189b564e8b3fb5de29e2ea6592ea89cae1ce41f04f803f6fa8540f6bf2baa",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/orders/spec-daily-metrics"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_pnl_calendar",
+      "module": "runtime",
+      "operationId": "local_pnl_calendar@888b31ec7f6bb2d1176db42b865db49e27336009327fc45821360d6721666551",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/orders/pnl-calendar/calendar"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_pnl_chart",
+      "module": "runtime",
+      "operationId": "local_pnl_chart@f4232585e4671155209ba1fd4aab9e2dbf76b4d114f71e65846760f62911028c",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/orders/pnl-calendar/charts/{chart}"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_pnl_overview",
+      "module": "runtime",
+      "operationId": "local_pnl_overview@70bd81a3d6a324ecaaea90069e8b9b2cb4e0eaed6cf82ca5164843eccfb72ddd",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/orders/pnl-calendar/overview"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_pnl_performance",
+      "module": "runtime",
+      "operationId": "local_pnl_performance@1fef7454da1abe8b44ec52e839d1e6c70622f687a9a4ca9a450f2f98711a6d96",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/orders/pnl-calendar/performance"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_pnl_trades",
+      "module": "runtime",
+      "operationId": "local_pnl_trades@17c94194db3cbf57c3682f7728e460c310affa3f5d206582b391352c25cdadda",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/orders/pnl-calendar/trades"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_risk_events",
+      "module": "runtime",
+      "operationId": "local_risk_events@9b5ba7b2bd490d75de1175ee2c090cdeab1ad5c469596a69a84a10241000115a",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/risk/events"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_risk_metrics",
+      "module": "runtime",
+      "operationId": "local_risk_metrics@9bfbdd3d991f250f519cfb9896f49a4a06f667ac59e3200dc0871ff2df519fc4",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/risk/metrics"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_risk_overview",
+      "module": "runtime",
+      "operationId": "local_risk_overview@e6b1485498e0d482480313edc47c7c61372e04b41b2af5bafa8436b649fef468",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/risk/overview"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_risk_rule",
+      "module": "runtime",
+      "operationId": "local_risk_rule@694cc893d26bf0e53009e5046a9b98c570dd944ff2d78655ef06317fc44007c6",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/risk/rules/{ruleId}"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_risk_rule_create",
+      "module": "runtime",
+      "operationId": "local_risk_rule_create@bcb55d809463011612b51ca48ae027267a1945782c87a2847cb8c447a1427943",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:admin"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/risk/rules"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_risk_rule_delete",
+      "module": "runtime",
+      "operationId": "local_risk_rule_delete@fca79a107c05a0f2d57a680c0e9f94e38801cdd84364b4178c75e2ad7f55e5ff",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:admin"
+      ],
+      "native": {
+        "method": "DELETE",
+        "path": "/risk/rules/{ruleId}"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_risk_rule_events",
+      "module": "runtime",
+      "operationId": "local_risk_rule_events@b0f06bf94cd4991a2c83174e1c2c342bae2b5f433cadf1b3665e5d7546de5ee1",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/risk/rules/{ruleId}/events"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_risk_rule_update",
+      "module": "runtime",
+      "operationId": "local_risk_rule_update@3f0547929f274b6d592109aef384ea974fba227d80757c8dfab69c92c4f36a6c",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:admin"
+      ],
+      "native": {
+        "method": "PUT",
+        "path": "/risk/rules/{ruleId}"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_risk_rules",
+      "module": "runtime",
+      "operationId": "local_risk_rules@dc49defb3421152e13f3af0d0fb50c7b1ea4a71aa1c19a612373fcefcc945f18",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/risk/rules"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_risk_spec",
+      "module": "runtime",
+      "operationId": "local_risk_spec@8cda7458066ddf745ac63176218d20bcc1f2df353e687ba0988ae95a5049706c",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/risk/spec-summary"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_runtime_command",
+      "module": "runtime",
+      "operationId": "local_runtime_command@8f30214a707c7d1bbfba2e1669a2786d6aaf85138294f66eb9b4e7df156a3524",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": null,
+      "implementation": "protocol_receipt"
+    },
+    {
+      "name": "local_runtime_create_deployment",
+      "module": "runtime",
+      "operationId": "local_runtime_create_deployment@c16baeef569746410a6292d5bf7ab360976b4505730df8ad8798fdeddec57409",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/spec/deployments"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_runtime_deployment",
+      "module": "runtime",
+      "operationId": "local_runtime_deployment@b9b91315435565265b16d0b4f218497062bbc1384404c476bd3378819159b345",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/spec/deployments/{id}"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_runtime_deployments",
+      "module": "runtime",
+      "operationId": "local_runtime_deployments@f904472a262c92cb4ea06b5e53d526d122a45fd220a7f6b0dfdb74bb54231596",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/spec/deployments"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_runtime_import",
+      "module": "runtime",
+      "operationId": "local_runtime_import@3e86fe696bd1dd8fb7314b42e263c5121c1890b5eff8059f797e7c4aec98743e",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/spec/packages/import"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_runtime_package",
+      "module": "runtime",
+      "operationId": "local_runtime_package@3bc36456e1b92c03229097c28335dd7243e842a8c37f69cb9ff79da48c552ee8",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/spec/packages/{id}"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_runtime_packages",
+      "module": "runtime",
+      "operationId": "local_runtime_packages@5f73f0adc7f30d54b0a32646c1d01daaa82455dff10b29c5d687ea040a0f5695",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/spec/packages"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_runtime_provider",
+      "module": "runtime",
+      "operationId": "local_runtime_provider@9c52c17a63e1e77eb0a3c5ecd89b6b73eeca085f3a1fa499ddcde652f4368f9c",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/spec/llm/provider"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_runtime_replay",
+      "module": "runtime",
+      "operationId": "local_runtime_replay@005dc00a64bb13772a5ad2f77047d25d067e76a6b175d57aed0e214f6162eac1",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:research"
+      ],
+      "native": null,
+      "implementation": "bounded_local_replay"
+    },
+    {
+      "name": "local_runtime_reports",
+      "module": "runtime",
+      "operationId": "local_runtime_reports@0fa1de28161cbc3ad063432f2890e01f816bbe4ac1d1a12c52e4c5aed9e8d136",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/spec/runtime/report-catalog"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_runtime_start",
+      "module": "runtime",
+      "operationId": "local_runtime_start@97ab2b31be31cad9e0baab4dace4710273634c35e6dc2081e8b1847ed52557dd",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:execute"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/spec/deployments/{id}/start"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_runtime_status",
+      "module": "runtime",
+      "operationId": "local_runtime_status@1bc412b8e8a1f9b3ded87b9abe932f897592719672a99ba399f0a584fc630d51",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/services"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_runtime_stop",
+      "module": "runtime",
+      "operationId": "local_runtime_stop@6f3675ab0226e9d0ad9ff25635cead52f76357014a9f70484bed93ab1cee8f0f",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:execute"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/spec/deployments/{id}/stop"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_runtime_version",
+      "module": "runtime",
+      "operationId": "local_runtime_version@cb108f93aea938c3636463db16f4c21cf3c0bc2532880818a30906c3c7d7b939",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/spec/versions/{id}"
+      },
+      "implementation": "native_handler"
+    }
+  ],
+  "gatewayHttpOperations": [
+    {
+      "method": "GET",
+      "path": "/.well-known/oauth-authorization-server",
+      "summary": "authorization_metadata",
+      "exposure": "PROTOCOL",
+      "tools": [],
+      "reason": "Discovery/OAuth/MCP transport is not a business tool."
+    },
+    {
+      "method": "GET",
+      "path": "/.well-known/oauth-protected-resource",
+      "summary": "protected_resource",
+      "exposure": "PROTOCOL",
+      "tools": [],
+      "reason": "Discovery/OAuth/MCP transport is not a business tool."
+    },
+    {
+      "method": "GET",
+      "path": "/.well-known/oauth-protected-resource/automation/mcp",
+      "summary": "protected_resource",
+      "exposure": "PROTOCOL",
+      "tools": [],
+      "reason": "Discovery/OAuth/MCP transport is not a business tool."
+    },
+    {
+      "method": "GET",
+      "path": "/.well-known/oauth-protected-resource/options-api/v1/mcp",
+      "summary": "protected_resource",
+      "exposure": "PROTOCOL",
+      "tools": [],
+      "reason": "Discovery/OAuth/MCP transport is not a business tool."
+    },
+    {
+      "method": "GET",
+      "path": "/account/positions",
+      "summary": "Get account positions",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_account_positions"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "POST",
+      "path": "/account/subscribe",
+      "summary": "Subscribe to account updates",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "GET",
+      "path": "/account/summary",
+      "summary": "Get account summary",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_account_summary"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "POST",
+      "path": "/account/unsubscribe",
+      "summary": "Unsubscribe from account updates",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "GET",
+      "path": "/account/watchlist",
+      "summary": "list_account_watchlist",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_account_watchlist"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "POST",
+      "path": "/account/watchlist/groups",
+      "summary": "create_account_watchlist_group",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "POST",
+      "path": "/account/watchlist/groups/reorder",
+      "summary": "reorder_account_watchlist_groups",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "DELETE",
+      "path": "/account/watchlist/groups/{group_id}",
+      "summary": "delete_account_watchlist_group",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "PATCH",
+      "path": "/account/watchlist/groups/{group_id}",
+      "summary": "update_account_watchlist_group",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "POST",
+      "path": "/account/watchlist/groups/{group_id}/items",
+      "summary": "create_account_watchlist_item",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "POST",
+      "path": "/account/watchlist/items/move",
+      "summary": "move_account_watchlist_item",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "DELETE",
+      "path": "/account/watchlist/items/{item_id}",
+      "summary": "delete_account_watchlist_item",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "PATCH",
+      "path": "/account/watchlist/items/{item_id}",
+      "summary": "update_account_watchlist_item",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "GET",
+      "path": "/agent/capabilities",
+      "summary": "capabilities",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "POST",
+      "path": "/agent/sessions/resolve",
+      "summary": "resolve",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "POST",
+      "path": "/agent/sessions/{identity}/commands",
+      "summary": "command",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "GET",
+      "path": "/agent/sessions/{identity}/events",
+      "summary": "events",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "GET",
+      "path": "/agent/sessions/{identity}/history",
+      "summary": "history",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "DELETE",
+      "path": "/ai/provider",
+      "summary": "provider",
+      "exposure": "LOCAL_SETTINGS",
+      "tools": [],
+      "reason": "Provider credential writes and connection tests remain in shared local administrator settings."
+    },
+    {
+      "method": "GET",
+      "path": "/ai/provider",
+      "summary": "provider",
+      "exposure": "LOCAL_SETTINGS",
+      "tools": [],
+      "reason": "Provider credential writes and connection tests remain in shared local administrator settings."
+    },
+    {
+      "method": "PUT",
+      "path": "/ai/provider",
+      "summary": "provider",
+      "exposure": "LOCAL_SETTINGS",
+      "tools": [],
+      "reason": "Provider credential writes and connection tests remain in shared local administrator settings."
+    },
+    {
+      "method": "POST",
+      "path": "/ai/provider/test",
+      "summary": "test_provider",
+      "exposure": "LOCAL_SETTINGS",
+      "tools": [],
+      "reason": "Provider credential writes and connection tests remain in shared local administrator settings."
+    },
+    {
+      "method": "GET",
+      "path": "/api/auth/mcp/grants",
+      "summary": "grants",
+      "exposure": "PROTOCOL",
+      "tools": [],
+      "reason": "Discovery/OAuth/MCP transport is not a business tool."
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/mcp/grants/{family}/revoke",
+      "summary": "revoke_grant",
+      "exposure": "PROTOCOL",
+      "tools": [],
+      "reason": "Discovery/OAuth/MCP transport is not a business tool."
+    },
+    {
+      "method": "GET",
+      "path": "/api/auth/mcp/oauth/authorize",
+      "summary": "authorize",
+      "exposure": "PROTOCOL",
+      "tools": [],
+      "reason": "Discovery/OAuth/MCP transport is not a business tool."
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/mcp/oauth/authorize",
+      "summary": "decide",
+      "exposure": "PROTOCOL",
+      "tools": [],
+      "reason": "Discovery/OAuth/MCP transport is not a business tool."
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/mcp/oauth/register",
+      "summary": "register",
+      "exposure": "PROTOCOL",
+      "tools": [],
+      "reason": "Discovery/OAuth/MCP transport is not a business tool."
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/mcp/oauth/revoke",
+      "summary": "revoke",
+      "exposure": "PROTOCOL",
+      "tools": [],
+      "reason": "Discovery/OAuth/MCP transport is not a business tool."
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/mcp/oauth/token",
+      "summary": "token",
+      "exposure": "PROTOCOL",
+      "tools": [],
+      "reason": "Discovery/OAuth/MCP transport is not a business tool."
+    },
+    {
+      "method": "GET",
+      "path": "/api/automation/audit",
+      "summary": "management_audit",
+      "exposure": "PROTOCOL",
+      "tools": [],
+      "reason": "Discovery/OAuth/MCP transport is not a business tool."
+    },
+    {
+      "method": "GET",
+      "path": "/api/automation/catalog",
+      "summary": "management_catalog",
+      "exposure": "PROTOCOL",
+      "tools": [],
+      "reason": "Discovery/OAuth/MCP transport is not a business tool."
+    },
+    {
+      "method": "DELETE",
+      "path": "/audit",
+      "summary": "Proxy audit service root requests",
+      "exposure": "OPERATIONS_ADMINISTRATION",
+      "tools": [],
+      "reason": "Operational logs, service lifecycle and notification configuration are outside the trading business contract."
+    },
+    {
+      "method": "GET",
+      "path": "/audit",
+      "summary": "Proxy audit service root requests",
+      "exposure": "OPERATIONS_ADMINISTRATION",
+      "tools": [],
+      "reason": "Operational logs, service lifecycle and notification configuration are outside the trading business contract."
+    },
+    {
+      "method": "PATCH",
+      "path": "/audit",
+      "summary": "Proxy audit service root requests",
+      "exposure": "OPERATIONS_ADMINISTRATION",
+      "tools": [],
+      "reason": "Operational logs, service lifecycle and notification configuration are outside the trading business contract."
+    },
+    {
+      "method": "POST",
+      "path": "/audit",
+      "summary": "Proxy audit service root requests",
+      "exposure": "OPERATIONS_ADMINISTRATION",
+      "tools": [],
+      "reason": "Operational logs, service lifecycle and notification configuration are outside the trading business contract."
+    },
+    {
+      "method": "PUT",
+      "path": "/audit",
+      "summary": "Proxy audit service root requests",
+      "exposure": "OPERATIONS_ADMINISTRATION",
+      "tools": [],
+      "reason": "Operational logs, service lifecycle and notification configuration are outside the trading business contract."
+    },
+    {
+      "method": "DELETE",
+      "path": "/audit/{path}",
+      "summary": "Proxy audit service requests",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only reviewed child contracts are exposed; this catch-all is never an arbitrary MCP proxy."
+    },
+    {
+      "method": "GET",
+      "path": "/audit/{path}",
+      "summary": "Proxy audit service requests",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only reviewed child contracts are exposed; this catch-all is never an arbitrary MCP proxy."
+    },
+    {
+      "method": "PATCH",
+      "path": "/audit/{path}",
+      "summary": "Proxy audit service requests",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only reviewed child contracts are exposed; this catch-all is never an arbitrary MCP proxy."
+    },
+    {
+      "method": "POST",
+      "path": "/audit/{path}",
+      "summary": "Proxy audit service requests",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only reviewed child contracts are exposed; this catch-all is never an arbitrary MCP proxy."
+    },
+    {
+      "method": "PUT",
+      "path": "/audit/{path}",
+      "summary": "Proxy audit service requests",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only reviewed child contracts are exposed; this catch-all is never an arbitrary MCP proxy."
+    },
+    {
+      "method": "POST",
+      "path": "/auth/logout",
+      "summary": "logout",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "GET",
+      "path": "/auth/me",
+      "summary": "Return current user details",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "PUT",
+      "path": "/auth/preferences",
+      "summary": "Update current user preferences",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "POST",
+      "path": "/auth/refresh",
+      "summary": "refresh",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "DELETE",
+      "path": "/automation/mcp",
+      "summary": "close_notification_session",
+      "exposure": "PROTOCOL",
+      "tools": [],
+      "reason": "Discovery/OAuth/MCP transport is not a business tool."
+    },
+    {
+      "method": "GET",
+      "path": "/automation/mcp",
+      "summary": "notifications",
+      "exposure": "PROTOCOL",
+      "tools": [],
+      "reason": "Discovery/OAuth/MCP transport is not a business tool."
+    },
+    {
+      "method": "POST",
+      "path": "/automation/mcp",
+      "summary": "mcp",
+      "exposure": "PROTOCOL",
+      "tools": [],
+      "reason": "Discovery/OAuth/MCP transport is not a business tool."
+    },
+    {
+      "method": "POST",
+      "path": "/cloud/issues",
+      "summary": "Submit a local frontend issue to cloud platform",
+      "exposure": "EXTERNAL_PUBLICATION",
+      "tools": [],
+      "reason": "Publishing/sharing/feedback is outside trading automation."
+    },
+    {
+      "method": "GET",
+      "path": "/copilot/{path}",
+      "summary": "proxy",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only reviewed child contracts are exposed; this catch-all is never an arbitrary MCP proxy."
+    },
+    {
+      "method": "POST",
+      "path": "/copilot/{path}",
+      "summary": "proxy",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only reviewed child contracts are exposed; this catch-all is never an arbitrary MCP proxy."
+    },
+    {
+      "method": "POST",
+      "path": "/data/market/cache/completeness",
+      "summary": "Asynchronously evaluate visible cache day completeness",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "POST",
+      "path": "/data/market/cache/delete",
+      "summary": "Delete cached market data for selected symbols",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "POST",
+      "path": "/data/market/cache/scan",
+      "summary": "Start an asynchronous pushed scan of cached bar data",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "GET",
+      "path": "/data/market/cache/summary",
+      "summary": "Summarize cached bar data by symbol and day",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_data_cache_summary"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/data/market/catalog",
+      "summary": "List market data directory hierarchy",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "Read endpoint has no reviewed MCP contract in this release."
+    },
+    {
+      "method": "POST",
+      "path": "/data/market/catalog/quick-scan",
+      "summary": "Fast scan for market data entries",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "POST",
+      "path": "/data/market/catalog/refresh",
+      "summary": "Refresh the market data directory",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "POST",
+      "path": "/data/market/catalog/scan",
+      "summary": "Quick scan for market data ranges",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "GET",
+      "path": "/data/market/local-bars",
+      "summary": "Read actual local bar timestamp bounds",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_data_local_bounds"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/data/market/local-bars/downloads/{filename}",
+      "summary": "Download a fixed local data helper; never execute it",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "Read endpoint has no reviewed MCP contract in this release."
+    },
+    {
+      "method": "GET",
+      "path": "/healthz",
+      "summary": "Health check",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "GET",
+      "path": "/indicators",
+      "summary": "list_indicators",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_indicator_library"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "POST",
+      "path": "/indicators",
+      "summary": "create_indicator",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "DELETE",
+      "path": "/indicators/{indicator_id}",
+      "summary": "delete_indicator",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "GET",
+      "path": "/indicators/{indicator_id}",
+      "summary": "get_indicator",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_indicator_detail"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "PUT",
+      "path": "/indicators/{indicator_id}",
+      "summary": "update_indicator",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "POST",
+      "path": "/internal/ai/inference",
+      "summary": "inference",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "GET",
+      "path": "/license/cloud/account-summary",
+      "summary": "Fetch current bound cloud account summary",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "POST",
+      "path": "/license/cloud/bind-request",
+      "summary": "Create a Cloud Studio local binding request",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "POST",
+      "path": "/license/cloud/revalidate",
+      "summary": "Revalidate current cloud local environment binding",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "POST",
+      "path": "/license/cloud/sync",
+      "summary": "Bind this environment to the cloud account and fetch runtime lease",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "GET",
+      "path": "/license/environment/current",
+      "summary": "Return current local license state",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "POST",
+      "path": "/license/eula/accept",
+      "summary": "Accept the current EULA",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "GET",
+      "path": "/license/eula/current",
+      "summary": "Return current EULA version and content",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "POST",
+      "path": "/license/heartbeat",
+      "summary": "Record a local license heartbeat",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "POST",
+      "path": "/license/renew",
+      "summary": "Renew the local runtime lease",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "POST",
+      "path": "/license/unbind",
+      "summary": "Unbind the current local environment",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "POST",
+      "path": "/login",
+      "summary": "Authenticate user",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "GET",
+      "path": "/market/availability",
+      "summary": "Get cached market data availability",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_market_availability"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/market/bar/latest",
+      "summary": "Fetch the most recent bar for a subscription",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_market_latest_bar"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/market/dom/latest",
+      "summary": "Fetch the most recent DOM snapshot for a subscription",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_market_depth"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/market/historical",
+      "summary": "Get cached historical market data",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_market_bars"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/market/history-cache/status",
+      "summary": "List market data history cache targets",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_market_cache_targets"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/market/indicators/snapshot",
+      "summary": "builtin_indicator_snapshot",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_market_indicators"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/market/kline",
+      "summary": "Aggregate historical market data",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "Read endpoint has no reviewed MCP contract in this release."
+    },
+    {
+      "method": "GET",
+      "path": "/market/news",
+      "summary": "chart_news",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_market_news"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/market/news/articles/{article_id}",
+      "summary": "chart_news_article",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_market_article"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/market/news/historical",
+      "summary": "recent_market_news",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_market_provider_news"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/market/price",
+      "summary": "Return a simplified price snapshot derived from the latest ticker",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "Read endpoint has no reviewed MCP contract in this release."
+    },
+    {
+      "method": "GET",
+      "path": "/market/price/latest",
+      "summary": "Return a simplified latest price snapshot",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_market_price"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/market/subscription",
+      "summary": "List active streaming subscriptions",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "Read endpoint has no reviewed MCP contract in this release."
+    },
+    {
+      "method": "GET",
+      "path": "/market/subscription/active",
+      "summary": "List active streaming subscriptions with local coordinator metadata",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_market_subscriptions"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "POST",
+      "path": "/market/subscription/resubscribe",
+      "summary": "Trigger resubscribe of all active market data subscriptions",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "POST",
+      "path": "/market/subscription/start",
+      "summary": "Start or update a streaming market data subscription",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "POST",
+      "path": "/market/subscription/stop",
+      "summary": "Stop an existing streaming subscription",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "GET",
+      "path": "/market/ticker/latest",
+      "summary": "Fetch the most recent ticker snapshot for a subscription",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_market_ticker"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/metrics",
+      "summary": "Prometheus metrics endpoint",
+      "exposure": "OPERATIONS_ADMINISTRATION",
+      "tools": [],
+      "reason": "Operational logs, service lifecycle and notification configuration are outside the trading business contract."
+    },
+    {
+      "method": "GET",
+      "path": "/notifications",
+      "summary": "List notifications",
+      "exposure": "OPERATIONS_ADMINISTRATION",
+      "tools": [],
+      "reason": "Operational logs, service lifecycle and notification configuration are outside the trading business contract."
+    },
+    {
+      "method": "POST",
+      "path": "/notifications",
+      "summary": "Create a notification",
+      "exposure": "OPERATIONS_ADMINISTRATION",
+      "tools": [],
+      "reason": "Operational logs, service lifecycle and notification configuration are outside the trading business contract."
+    },
+    {
+      "method": "POST",
+      "path": "/notifications/ack",
+      "summary": "Acknowledge multiple notifications",
+      "exposure": "OPERATIONS_ADMINISTRATION",
+      "tools": [],
+      "reason": "Operational logs, service lifecycle and notification configuration are outside the trading business contract."
+    },
+    {
+      "method": "POST",
+      "path": "/notifications/ack-all",
+      "summary": "Mark all notifications as read",
+      "exposure": "OPERATIONS_ADMINISTRATION",
+      "tools": [],
+      "reason": "Operational logs, service lifecycle and notification configuration are outside the trading business contract."
+    },
+    {
+      "method": "GET",
+      "path": "/notifications/settings",
+      "summary": "Get notification delivery preferences",
+      "exposure": "OPERATIONS_ADMINISTRATION",
+      "tools": [],
+      "reason": "Operational logs, service lifecycle and notification configuration are outside the trading business contract."
+    },
+    {
+      "method": "PUT",
+      "path": "/notifications/settings",
+      "summary": "Update notification delivery preferences",
+      "exposure": "OPERATIONS_ADMINISTRATION",
+      "tools": [],
+      "reason": "Operational logs, service lifecycle and notification configuration are outside the trading business contract."
+    },
+    {
+      "method": "DELETE",
+      "path": "/notifications/{notification_id}",
+      "summary": "Delete a notification",
+      "exposure": "OPERATIONS_ADMINISTRATION",
+      "tools": [],
+      "reason": "Operational logs, service lifecycle and notification configuration are outside the trading business contract."
+    },
+    {
+      "method": "POST",
+      "path": "/notifications/{notification_id}/ack",
+      "summary": "Acknowledge a single notification",
+      "exposure": "OPERATIONS_ADMINISTRATION",
+      "tools": [],
+      "reason": "Operational logs, service lifecycle and notification configuration are outside the trading business contract."
+    },
+    {
+      "method": "DELETE",
+      "path": "/options-api/v1/{path}",
+      "summary": "proxy_options",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only reviewed child contracts are exposed; this catch-all is never an arbitrary MCP proxy."
+    },
+    {
+      "method": "GET",
+      "path": "/options-api/v1/{path}",
+      "summary": "proxy_options",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only reviewed child contracts are exposed; this catch-all is never an arbitrary MCP proxy."
+    },
+    {
+      "method": "POST",
+      "path": "/options-api/v1/{path}",
+      "summary": "proxy_options",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only reviewed child contracts are exposed; this catch-all is never an arbitrary MCP proxy."
+    },
+    {
+      "method": "GET",
+      "path": "/orders",
+      "summary": "List orders",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_orders_list"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "POST",
+      "path": "/orders",
+      "summary": "Submit a new order",
+      "exposure": "CONTROLLED_ALTERNATIVE",
+      "tools": [],
+      "reason": "Use typed intent/exit/single-order cancel contracts; no duplicate or unbounded bulk writer."
+    },
+    {
+      "method": "POST",
+      "path": "/orders/bulk",
+      "summary": "Cancel all active orders (alias)",
+      "exposure": "CONTROLLED_ALTERNATIVE",
+      "tools": [],
+      "reason": "Use typed intent/exit/single-order cancel contracts; no duplicate or unbounded bulk writer."
+    },
+    {
+      "method": "POST",
+      "path": "/orders/cancel",
+      "summary": "Cancel an order (alias)",
+      "exposure": "CONTROLLED_ALTERNATIVE",
+      "tools": [],
+      "reason": "Use typed intent/exit/single-order cancel contracts; no duplicate or unbounded bulk writer."
+    },
+    {
+      "method": "POST",
+      "path": "/orders/cancel_all",
+      "summary": "Cancel all active orders",
+      "exposure": "CONTROLLED_ALTERNATIVE",
+      "tools": [],
+      "reason": "Use typed intent/exit/single-order cancel contracts; no duplicate or unbounded bulk writer."
+    },
+    {
+      "method": "POST",
+      "path": "/orders/close_position",
+      "summary": "Close an open position",
+      "exposure": "CONTROLLED_ALTERNATIVE",
+      "tools": [],
+      "reason": "Use typed intent/exit/single-order cancel contracts; no duplicate or unbounded bulk writer."
+    },
+    {
+      "method": "POST",
+      "path": "/orders/exit",
+      "summary": "Submit a standardized exit signal",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_order_exit"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "POST",
+      "path": "/orders/intent",
+      "summary": "Submit a standardized order intent",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_order_intent"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "POST",
+      "path": "/orders/modify_stop",
+      "summary": "Modify an active stop order price",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_order_modify_stop"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/orders/pnl-calendar/calendar",
+      "summary": "Retrieve PnL calendar day aggregates",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_pnl_calendar"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/orders/pnl-calendar/charts/{chart}",
+      "summary": "Retrieve a PnL chart series",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_pnl_chart"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/orders/pnl-calendar/overview",
+      "summary": "Retrieve aggregated PnL calendar overview",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_pnl_overview"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/orders/pnl-calendar/performance",
+      "summary": "Retrieve PnL performance statistics",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_pnl_performance"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "DELETE",
+      "path": "/orders/pnl-calendar/share",
+      "summary": "revoke_share",
+      "exposure": "EXTERNAL_PUBLICATION",
+      "tools": [],
+      "reason": "Publishing/sharing/feedback is outside trading automation."
+    },
+    {
+      "method": "GET",
+      "path": "/orders/pnl-calendar/share",
+      "summary": "share_state",
+      "exposure": "EXTERNAL_PUBLICATION",
+      "tools": [],
+      "reason": "Publishing/sharing/feedback is outside trading automation."
+    },
+    {
+      "method": "POST",
+      "path": "/orders/pnl-calendar/share",
+      "summary": "publish_share",
+      "exposure": "EXTERNAL_PUBLICATION",
+      "tools": [],
+      "reason": "Publishing/sharing/feedback is outside trading automation."
+    },
+    {
+      "method": "GET",
+      "path": "/orders/pnl-calendar/share/equity",
+      "summary": "account_equity",
+      "exposure": "EXTERNAL_PUBLICATION",
+      "tools": [],
+      "reason": "Publishing/sharing/feedback is outside trading automation."
+    },
+    {
+      "method": "GET",
+      "path": "/orders/pnl-calendar/share/source",
+      "summary": "share_source",
+      "exposure": "EXTERNAL_PUBLICATION",
+      "tools": [],
+      "reason": "Publishing/sharing/feedback is outside trading automation."
+    },
+    {
+      "method": "GET",
+      "path": "/orders/pnl-calendar/trades",
+      "summary": "Retrieve PnL calendar trade details",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_pnl_trades"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "POST",
+      "path": "/orders/reverse_position",
+      "summary": "Reverse an open position",
+      "exposure": "CONTROLLED_ALTERNATIVE",
+      "tools": [],
+      "reason": "Use typed intent/exit/single-order cancel contracts; no duplicate or unbounded bulk writer."
+    },
+    {
+      "method": "GET",
+      "path": "/orders/spec-daily-metrics",
+      "summary": "Get current SPEC card totals",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_orders_spec_metrics"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "POST",
+      "path": "/orders/sync",
+      "summary": "Synchronise order state with the downstream broker",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "DELETE",
+      "path": "/orders/{order_id}",
+      "summary": "Cancel an order",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_order_cancel"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/orders/{order_id}",
+      "summary": "Get order detail",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_order_detail"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "POST",
+      "path": "/risk/evaluate/order",
+      "summary": "Evaluate an order submission",
+      "exposure": "NATIVE_FACT_BOUNDARY",
+      "tools": [],
+      "reason": "Raw evaluation accepts supplied account/market facts; native Risk is authoritative in actual order admission."
+    },
+    {
+      "method": "POST",
+      "path": "/risk/evaluate/position",
+      "summary": "Evaluate an open position",
+      "exposure": "NATIVE_FACT_BOUNDARY",
+      "tools": [],
+      "reason": "Raw evaluation accepts supplied account/market facts; native Risk is authoritative in actual order admission."
+    },
+    {
+      "method": "GET",
+      "path": "/risk/events",
+      "summary": "List recent risk events",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_risk_events"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/risk/exit/intents",
+      "summary": "List recent exit intents",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_exit_intents"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "POST",
+      "path": "/risk/exit/intents",
+      "summary": "Record a strategy exit intent",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "GET",
+      "path": "/risk/exit/logs",
+      "summary": "List Exit Engine logs with server-side pagination",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_exit_logs"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/risk/exit/orders",
+      "summary": "List persisted closing orders with server-side filtering",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_exit_orders"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/risk/exit/page-overview",
+      "summary": "Get the exact compact payload for the Exit Engine page",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_exit_overview"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "POST",
+      "path": "/risk/exit/rules/{rule_id}/activate",
+      "summary": "Activate one exit rule and disable other rules for the same symbol",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "POST",
+      "path": "/risk/exit/settings",
+      "summary": "Upsert exit settings for one symbol",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "GET",
+      "path": "/risk/exit/summary",
+      "summary": "Get Exit Engine summary",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_exit_summary"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/risk/exit/templates",
+      "summary": "List exit templates",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_exit_templates"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "POST",
+      "path": "/risk/exit/templates",
+      "summary": "Create or update exit template",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "DELETE",
+      "path": "/risk/exit/templates/{template_id}",
+      "summary": "Delete exit template",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
+    },
+    {
+      "method": "POST",
+      "path": "/risk/global-halt/acknowledge-legacy",
+      "summary": "Acknowledge only an unverified legacy halt for the diagnosed account",
+      "exposure": "LOCAL_RISK_CONFIGURATION",
+      "tools": [],
+      "reason": "Current native contract requires an explicit account identity; do not introduce an MCP business account selector."
+    },
+    {
+      "method": "POST",
+      "path": "/risk/global-halt/clear",
+      "summary": "Clear global halt state",
+      "exposure": "LOCAL_RISK_CONFIGURATION",
+      "tools": [],
+      "reason": "Current native contract requires an explicit account identity; do not introduce an MCP business account selector."
+    },
+    {
+      "method": "GET",
+      "path": "/risk/global-halt/diagnostics",
+      "summary": "Fetch global halt diagnostics",
+      "exposure": "LOCAL_RISK_CONFIGURATION",
+      "tools": [],
+      "reason": "Current native contract requires an explicit account identity; do not introduce an MCP business account selector."
+    },
+    {
+      "method": "GET",
+      "path": "/risk/global-settings",
+      "summary": "Fetch global risk settings",
+      "exposure": "LOCAL_RISK_CONFIGURATION",
+      "tools": [],
+      "reason": "Current native contract requires an explicit account identity; do not introduce an MCP business account selector."
+    },
+    {
+      "method": "POST",
+      "path": "/risk/global-settings",
+      "summary": "Update global risk settings",
+      "exposure": "LOCAL_RISK_CONFIGURATION",
+      "tools": [],
+      "reason": "Current native contract requires an explicit account identity; do not introduce an MCP business account selector."
+    },
+    {
+      "method": "GET",
+      "path": "/risk/global-status",
+      "summary": "Fetch global risk status",
+      "exposure": "LOCAL_RISK_CONFIGURATION",
+      "tools": [],
+      "reason": "Current native contract requires an explicit account identity; do not introduce an MCP business account selector."
+    },
+    {
+      "method": "GET",
+      "path": "/risk/metrics",
+      "summary": "Retrieve aggregated risk metrics",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_risk_metrics"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/risk/overview",
+      "summary": "Fetch risk rules, metrics, and recent events",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_risk_overview"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "POST",
+      "path": "/risk/pre-entry/evaluate",
+      "summary": "Evaluate pre-entry trend guardrails",
+      "exposure": "NATIVE_FACT_BOUNDARY",
+      "tools": [],
+      "reason": "Raw evaluation accepts supplied account/market facts; native Risk is authoritative in actual order admission."
+    },
+    {
+      "method": "GET",
+      "path": "/risk/rules",
+      "summary": "List risk rules",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_risk_rules"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "POST",
+      "path": "/risk/rules",
+      "summary": "Create a new risk rule",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_risk_rule_create"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "DELETE",
+      "path": "/risk/rules/{id}",
+      "summary": "Delete a risk rule",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_risk_rule_delete"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/risk/rules/{id}",
+      "summary": "Get a single risk rule",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_risk_rule"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "PUT",
+      "path": "/risk/rules/{id}",
+      "summary": "Update an existing risk rule",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_risk_rule_update"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/risk/rules/{id}/events",
+      "summary": "List recent events for a risk rule",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_risk_rule_events"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/risk/spec-counts",
+      "summary": "Get compact risk Spec rule counts",
+      "exposure": "NOT_EXPOSED",
+      "tools": [],
+      "reason": "Read endpoint has no reviewed MCP contract in this release."
+    },
+    {
+      "method": "GET",
+      "path": "/risk/spec-summary",
+      "summary": "Get unified risk Spec summary",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_risk_spec"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/runtime/broker-accounts",
+      "summary": "list_broker_accounts",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "POST",
+      "path": "/runtime/broker-accounts",
+      "summary": "create_broker_account",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "DELETE",
+      "path": "/runtime/broker-accounts/{profile_id}",
+      "summary": "delete_broker_account",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "GET",
+      "path": "/runtime/broker-accounts/{profile_id}",
+      "summary": "get_broker_account",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "PATCH",
+      "path": "/runtime/broker-accounts/{profile_id}",
+      "summary": "update_broker_account",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "GET",
+      "path": "/runtime/broker-accounts/{profile_id}/accounts",
+      "summary": "get_profile_accounts",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "POST",
+      "path": "/runtime/broker-accounts/{profile_id}/accounts/register-observed",
+      "summary": "register_profile_observed_account",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "POST",
+      "path": "/runtime/broker-accounts/{profile_id}/activate",
+      "summary": "activate_broker_account",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_broker_activate_paper"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/runtime/broker-accounts/{profile_id}/equity",
+      "summary": "get_broker_account_equity",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "PATCH",
+      "path": "/runtime/broker-accounts/{profile_id}/flex",
+      "summary": "configure_broker_account_flex",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "GET",
+      "path": "/runtime/broker-accounts/{profile_id}/fund-state",
+      "summary": "get_broker_account_fund_state",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_broker_funds"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "POST",
+      "path": "/runtime/broker-accounts/{profile_id}/fund-state/refresh",
+      "summary": "refresh_broker_account_funds",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "GET",
+      "path": "/runtime/broker-accounts/{profile_id}/ib-account-mode",
+      "summary": "get_ib_account_mode",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "POST",
+      "path": "/runtime/broker-accounts/{profile_id}/ib-account-mode",
+      "summary": "change_ib_account_mode",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "POST",
+      "path": "/runtime/broker-accounts/{profile_id}/ib-account-mode/recover",
+      "summary": "recover_ib_account_mode",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "GET",
+      "path": "/runtime/broker-accounts/{profile_id}/order-settings",
+      "summary": "get_account_order_settings",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "PUT",
+      "path": "/runtime/broker-accounts/{profile_id}/order-settings",
+      "summary": "put_account_order_settings",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "GET",
+      "path": "/runtime/broker-adapter-switches/{operation_id}",
+      "summary": "Get a broker adapter switch operation",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_broker_switch"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "POST",
+      "path": "/runtime/broker-adapter-switches/{operation_id}/recover",
+      "summary": "Recover a broker adapter switch by rolling back",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_broker_recover_paper_switch"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/runtime/broker-adapter-types",
+      "summary": "list_broker_adapter_types",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "GET",
+      "path": "/runtime/broker-adapters",
+      "summary": "List broker adapter runtime state",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_broker_profiles"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "POST",
+      "path": "/runtime/broker-adapters/{adapter_id}/activate",
+      "summary": "Start a controlled broker adapter switch",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "POST",
+      "path": "/runtime/broker-adapters/{adapter_id}/execution-mode",
+      "summary": "Safely change a Prop Firm adapter between dry_run and read_only",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "POST",
+      "path": "/runtime/broker-adapters/{adapter_id}/provider-api/activate",
+      "summary": "Run the controlled transition into disarmed provider_api mode",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "POST",
+      "path": "/runtime/broker-adapters/{adapter_id}/provider-api/deactivate",
+      "summary": "Exit provider_api mode after disarming and engaging its kill switch",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "POST",
+      "path": "/runtime/broker-adapters/{adapter_id}/validate",
+      "summary": "Validate a broker adapter switch target",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "POST",
+      "path": "/runtime/broker-execution-mode-changes/{operation_id}/recover",
+      "summary": "Recover a failed execution-mode change by restoring its previous mode",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "GET",
+      "path": "/runtime/broker-profile-operations/{operation_id}",
+      "summary": "get_broker_profile_operation",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "POST",
+      "path": "/runtime/broker-provider/arm",
+      "summary": "Manually arm provider_api execution",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "POST",
+      "path": "/runtime/broker-provider/flatten",
+      "summary": "Explicitly flatten provider position",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "POST",
+      "path": "/runtime/broker-provider/kill-switch",
+      "summary": "Engage provider_api kill switch",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "GET",
+      "path": "/runtime/broker-provider/status",
+      "summary": "Get provider_api activation state",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "GET",
+      "path": "/runtime/broker-stream-diagnostics",
+      "summary": "broker_stream_diagnostics",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_broker_stream_diagnostics"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/runtime/execution-settings",
+      "summary": "get_execution_settings",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "PUT",
+      "path": "/runtime/execution-settings",
+      "summary": "put_execution_settings",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "DELETE",
+      "path": "/screeners",
+      "summary": "Access the licensed Screeners service root",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only mapped exact child contracts are exposed, not unrestricted owner API access."
+    },
+    {
+      "method": "GET",
+      "path": "/screeners",
+      "summary": "Access the licensed Screeners service root",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only mapped exact child contracts are exposed, not unrestricted owner API access."
+    },
+    {
+      "method": "PATCH",
+      "path": "/screeners",
+      "summary": "Access the licensed Screeners service root",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only mapped exact child contracts are exposed, not unrestricted owner API access."
+    },
+    {
+      "method": "POST",
+      "path": "/screeners",
+      "summary": "Access the licensed Screeners service root",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only mapped exact child contracts are exposed, not unrestricted owner API access."
+    },
+    {
+      "method": "PUT",
+      "path": "/screeners",
+      "summary": "Access the licensed Screeners service root",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only mapped exact child contracts are exposed, not unrestricted owner API access."
+    },
+    {
+      "method": "GET",
+      "path": "/screeners/summary",
+      "summary": "Load the licensed Screeners dashboard summary",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only mapped exact child contracts are exposed, not unrestricted owner API access."
+    },
+    {
+      "method": "DELETE",
+      "path": "/screeners/{path}",
+      "summary": "Access the licensed Screeners service",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only reviewed child contracts are exposed; this catch-all is never an arbitrary MCP proxy."
+    },
+    {
+      "method": "GET",
+      "path": "/screeners/{path}",
+      "summary": "Access the licensed Screeners service",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only reviewed child contracts are exposed; this catch-all is never an arbitrary MCP proxy."
+    },
+    {
+      "method": "PATCH",
+      "path": "/screeners/{path}",
+      "summary": "Access the licensed Screeners service",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only reviewed child contracts are exposed; this catch-all is never an arbitrary MCP proxy."
+    },
+    {
+      "method": "POST",
+      "path": "/screeners/{path}",
+      "summary": "Access the licensed Screeners service",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only reviewed child contracts are exposed; this catch-all is never an arbitrary MCP proxy."
+    },
+    {
+      "method": "PUT",
+      "path": "/screeners/{path}",
+      "summary": "Access the licensed Screeners service",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only reviewed child contracts are exposed; this catch-all is never an arbitrary MCP proxy."
+    },
+    {
+      "method": "GET",
+      "path": "/services",
+      "summary": "List managed services and their health status",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_broker_dependencies",
+        "local_runtime_status"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "POST",
+      "path": "/services/restart-all",
+      "summary": "Restart all managed services with commands defined",
+      "exposure": "OPERATIONS_ADMINISTRATION",
+      "tools": [],
+      "reason": "Operational logs, service lifecycle and notification configuration are outside the trading business contract."
+    },
+    {
+      "method": "POST",
+      "path": "/services/{service_name}/restart",
+      "summary": "Restart a managed service",
+      "exposure": "OPERATIONS_ADMINISTRATION",
+      "tools": [],
+      "reason": "Operational logs, service lifecycle and notification configuration are outside the trading business contract."
+    },
+    {
+      "method": "DELETE",
+      "path": "/spec",
+      "summary": "Proxy Strategy Spec service root requests",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only mapped exact child contracts are exposed, not unrestricted owner API access."
+    },
+    {
+      "method": "GET",
+      "path": "/spec",
+      "summary": "Proxy Strategy Spec service root requests",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only mapped exact child contracts are exposed, not unrestricted owner API access."
+    },
+    {
+      "method": "PATCH",
+      "path": "/spec",
+      "summary": "Proxy Strategy Spec service root requests",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only mapped exact child contracts are exposed, not unrestricted owner API access."
+    },
+    {
+      "method": "POST",
+      "path": "/spec",
+      "summary": "Proxy Strategy Spec service root requests",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only mapped exact child contracts are exposed, not unrestricted owner API access."
+    },
+    {
+      "method": "PUT",
+      "path": "/spec",
+      "summary": "Proxy Strategy Spec service root requests",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only mapped exact child contracts are exposed, not unrestricted owner API access."
+    },
+    {
+      "method": "DELETE",
+      "path": "/spec/{path}",
+      "summary": "Proxy Strategy Spec service requests",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only reviewed child contracts are exposed; this catch-all is never an arbitrary MCP proxy."
+    },
+    {
+      "method": "GET",
+      "path": "/spec/{path}",
+      "summary": "Proxy Strategy Spec service requests",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only reviewed child contracts are exposed; this catch-all is never an arbitrary MCP proxy."
+    },
+    {
+      "method": "PATCH",
+      "path": "/spec/{path}",
+      "summary": "Proxy Strategy Spec service requests",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only reviewed child contracts are exposed; this catch-all is never an arbitrary MCP proxy."
+    },
+    {
+      "method": "POST",
+      "path": "/spec/{path}",
+      "summary": "Proxy Strategy Spec service requests",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only reviewed child contracts are exposed; this catch-all is never an arbitrary MCP proxy."
+    },
+    {
+      "method": "PUT",
+      "path": "/spec/{path}",
+      "summary": "Proxy Strategy Spec service requests",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only reviewed child contracts are exposed; this catch-all is never an arbitrary MCP proxy."
+    },
+    {
+      "method": "DELETE",
+      "path": "/specs",
+      "summary": "Proxy Strategy Spec service root requests",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only mapped exact child contracts are exposed, not unrestricted owner API access."
+    },
+    {
+      "method": "GET",
+      "path": "/specs",
+      "summary": "Proxy Strategy Spec service root requests",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only mapped exact child contracts are exposed, not unrestricted owner API access."
+    },
+    {
+      "method": "PATCH",
+      "path": "/specs",
+      "summary": "Proxy Strategy Spec service root requests",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only mapped exact child contracts are exposed, not unrestricted owner API access."
+    },
+    {
+      "method": "POST",
+      "path": "/specs",
+      "summary": "Proxy Strategy Spec service root requests",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only mapped exact child contracts are exposed, not unrestricted owner API access."
+    },
+    {
+      "method": "PUT",
+      "path": "/specs",
+      "summary": "Proxy Strategy Spec service root requests",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only mapped exact child contracts are exposed, not unrestricted owner API access."
+    },
+    {
+      "method": "DELETE",
+      "path": "/specs/{path}",
+      "summary": "Proxy Strategy Spec service requests",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only reviewed child contracts are exposed; this catch-all is never an arbitrary MCP proxy."
+    },
+    {
+      "method": "GET",
+      "path": "/specs/{path}",
+      "summary": "Proxy Strategy Spec service requests",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only reviewed child contracts are exposed; this catch-all is never an arbitrary MCP proxy."
+    },
+    {
+      "method": "PATCH",
+      "path": "/specs/{path}",
+      "summary": "Proxy Strategy Spec service requests",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only reviewed child contracts are exposed; this catch-all is never an arbitrary MCP proxy."
+    },
+    {
+      "method": "POST",
+      "path": "/specs/{path}",
+      "summary": "Proxy Strategy Spec service requests",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only reviewed child contracts are exposed; this catch-all is never an arbitrary MCP proxy."
+    },
+    {
+      "method": "PUT",
+      "path": "/specs/{path}",
+      "summary": "Proxy Strategy Spec service requests",
+      "exposure": "OWNER_PROXY_BOUNDARY",
+      "tools": [],
+      "reason": "Only reviewed child contracts are exposed; this catch-all is never an arbitrary MCP proxy."
+    },
+    {
+      "method": "GET",
+      "path": "/system/docs/aggregate",
+      "summary": "Aggregate downstream and core OpenAPI specifications",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "GET",
+      "path": "/system/info",
+      "summary": "Return application metadata",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "GET",
+      "path": "/system/logs",
+      "summary": "Query application log entries",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "GET",
+      "path": "/system/logs/details/{log_id}",
+      "summary": "Read one redacted log detail on demand",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "GET",
+      "path": "/system/logs/events",
+      "summary": "Subscribe to incremental log entries",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "POST",
+      "path": "/system/runtime/ib-gateway/restart",
+      "summary": "Restart ib-gateway container",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "POST",
+      "path": "/system/runtime/ib-gateway/start",
+      "summary": "Start ib-gateway container",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "POST",
+      "path": "/system/runtime/ib-gateway/stop",
+      "summary": "Stop ib-gateway container",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "POST",
+      "path": "/system/runtime/restart",
+      "summary": "Restart runtime containers",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "POST",
+      "path": "/system/runtime/shutdown",
+      "summary": "Shutdown runtime containers",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "GET",
+      "path": "/system/runtime/status",
+      "summary": "Fetch runtime container status",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "GET",
+      "path": "/system/services",
+      "summary": "List downstream services and their documentation status",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "GET",
+      "path": "/trade_logs",
+      "summary": "List trade logs",
+      "exposure": "JOURNAL_CONTENT",
+      "tools": [],
+      "reason": "Manual/AI journal content is not authoritative native order/position evidence."
+    },
+    {
+      "method": "POST",
+      "path": "/trade_logs",
+      "summary": "Create trade log",
+      "exposure": "JOURNAL_CONTENT",
+      "tools": [],
+      "reason": "Manual/AI journal content is not authoritative native order/position evidence."
+    },
+    {
+      "method": "GET",
+      "path": "/trade_logs/ai/credit-estimate",
+      "summary": "Retrieve locally persisted credit estimate for trade log AI generation",
+      "exposure": "JOURNAL_CONTENT",
+      "tools": [],
+      "reason": "Manual/AI journal content is not authoritative native order/position evidence."
+    },
+    {
+      "method": "POST",
+      "path": "/trade_logs/ai/generate",
+      "summary": "Generate trade log payload with AI",
+      "exposure": "JOURNAL_CONTENT",
+      "tools": [],
+      "reason": "Manual/AI journal content is not authoritative native order/position evidence."
+    },
+    {
+      "method": "DELETE",
+      "path": "/trade_logs/{log_id}",
+      "summary": "Delete trade log",
+      "exposure": "JOURNAL_CONTENT",
+      "tools": [],
+      "reason": "Manual/AI journal content is not authoritative native order/position evidence."
+    },
+    {
+      "method": "GET",
+      "path": "/trade_logs/{log_id}",
+      "summary": "Get trade log by id",
+      "exposure": "JOURNAL_CONTENT",
+      "tools": [],
+      "reason": "Manual/AI journal content is not authoritative native order/position evidence."
+    },
+    {
+      "method": "PATCH",
+      "path": "/trade_logs/{log_id}",
+      "summary": "Update trade log",
+      "exposure": "JOURNAL_CONTENT",
+      "tools": [],
+      "reason": "Manual/AI journal content is not authoritative native order/position evidence."
+    }
+  ]
+}
