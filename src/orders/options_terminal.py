@@ -20,6 +20,26 @@ from .options_store import lock_account, row
 LOGGER = logging.getLogger(__name__)
 
 
+def same_reconciliation_projection(before, after):
+    """Applied duplicate broker frames may advance raw sequence, not authority.
+
+    Keep every financial, group, allocation and ownership field (including
+    versions and source references). Only snapshot clocks and their hashes are
+    observational. The caller must separately verify current source completeness
+    and independent Account evidence under the account lock.
+    """
+    if after.raw_sequence < before.raw_sequence:
+        return False
+    def projection(value):
+        wire = value.model_dump(mode='json')
+        for key in ('raw_sequence', 'checkpoint'):
+            wire.pop(key, None)
+        for key in ('as_of', 'checkpoint'):
+            wire['ownership'].pop(key, None)
+        return wire
+    return projection(before) == projection(after)
+
+
 def check_replacement_evidence(orders, account, *, now, stage):
     try:
         require_terminal_orders(orders, account, now=now)
@@ -101,8 +121,8 @@ class OptionTerminalService:
         require(self.account is not None, "ACCOUNT_EVIDENCE_UNAVAILABLE", "Replacement requires independent Account evidence.")
         current = await ownership.protection_snapshot(query)
         # Capture the independent native Account after the baseline Orders
-        # read. The locked snapshot still checks both sequence equality and
-        # current ownership; baseline assembly need not age the new balances.
+        # read. Account's native download can itself append duplicate broker
+        # frames. Compare the complete projection, not raw-frame count alone.
         account = await self.account.snapshot(query.context, refresh=True)
         source, key = ownership.repository, account_key(query.context)
         async with source.sessions() as session:
@@ -120,7 +140,7 @@ class OptionTerminalService:
             # changes. Admission uses the complete, fresh locked snapshot,
             # not the baseline's necessarily earlier observation clock.
             check_replacement_evidence(orders, account, now=now, stage='locked')
-            require((orders.financial_sequence, orders.raw_sequence) == (current.financial_sequence, current.raw_sequence),
+            require(same_reconciliation_projection(current, orders),
                     "REPLACEMENT_EVIDENCE_CHANGED", "Orders changed during independent reconciliation.")
             prior = next((item for item in orders.groups if item.order_group.order_group_id == request.order_group_id), None)
             flatten = request.purpose == "FLATTEN"
@@ -201,7 +221,7 @@ class OptionTerminalService:
             repository.sessions = bound_session
             orders = await repository.snapshot(query.context, observed_runner_head=await repository._cursor(session, account_key(query.context)),
                 protection_query=query)
-            require(orders.financial_sequence == current.financial_sequence and orders.raw_sequence == current.raw_sequence,
+            require(same_reconciliation_projection(current, orders),
                     "TERMINAL_EVIDENCE_CHANGED", "Orders changed while independent evidence was collected.")
             now = (await row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
             unaccepted = request.unaccepted_command is not None
