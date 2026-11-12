@@ -98,7 +98,8 @@ async def test_account_waits_for_catalog_before_native_capture_without_reusing_f
         observed.append((key,profile,generation,wait_seconds));entered.set()
         await release.wait();yield
     monkeypatch.setattr('ati_shared_sdk.common.broker.option_catalog_lock.option_catalog_lock',catalog)
-    client=N(option_account_state=AsyncMock(side_effect=RuntimeError('Fresh native capture starts here')))
+    client=N(option_recovery_context=AsyncMock(return_value=None),
+             option_account_state=AsyncMock(side_effect=RuntimeError('Fresh native capture starts here')))
     reader=RunnerAccountEvidence(client)
     task=asyncio.create_task(reader.option_account_observation(target))
     await entered.wait()

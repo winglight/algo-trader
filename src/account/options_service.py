@@ -4,6 +4,7 @@ from typing import Protocol
 from datetime import datetime, timezone
 import asyncio
 import logging
+from time import perf_counter
 from ati_shared_sdk.common.change_workers import run_change_worker
 from ati_shared_sdk.common.options.account_evidence import account_key
 
@@ -112,6 +113,7 @@ class OptionAccountEvidenceService:
         # A profile/generation change must not let concurrent observations of
         # the same financial account race the durable source checkpoint.
         async with self._snapshot_locks.setdefault(account_key(target), asyncio.Lock()):
+            started = perf_counter()
             await self.guard(target)
             if self.orders is None:
                 raise OptionDomainError("ACCOUNT_OWNERSHIP_UNAVAILABLE", "An Orders ownership evidence source is required.", status=503)
@@ -135,14 +137,24 @@ class OptionAccountEvidenceService:
                     if isinstance(result, BaseException):
                         raise result
                 observation, capabilities = results
+            captured = perf_counter()
             valid_until = getattr(capabilities, 'valid_until', None)
             if valid_until is not None and (utc_datetime(valid_until)-datetime.now(timezone.utc)).total_seconds() <= 10:
                 capabilities = await self.broker.option_account_capabilities(target)
             ownership = await self.orders.option_ownership(target)
+            owned = perf_counter()
             require(observation.execution_target == ownership.execution_target == capabilities.execution_target == target,
                     "EXECUTION_TARGET_CHANGED", "Collected evidence differs from the requested scope.")
             await self.guard(target)
+            guarded = perf_counter()
             await self.repository.record(observation, ownership, capabilities)
+            if isinstance(observation, BrokerAccountObservation):
+                age = (datetime.now(timezone.utc)-utc_datetime(observation.as_of)).total_seconds()*1000
+                if age > 2000:
+                    logging.getLogger(__name__).warning(
+                        'Option account collection source age_ms=%s capture_ms=%s ownership_ms=%s guard_ms=%s record_ms=%s',
+                        int(age), int((captured-started)*1000), int((owned-captured)*1000),
+                        int((guarded-owned)*1000), int((perf_counter()-guarded)*1000))
 
     async def checkpoint(self, target: ExecutionTarget, checkpoint: str) -> dict:
         await self.guard(target)

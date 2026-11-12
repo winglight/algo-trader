@@ -57,8 +57,8 @@ class RunnerAccountEvidence:
         coordination = (nullcontext() if target.broker == "ALPACA" else
             option_catalog_lock(account_key(target), target.profile_id, target.expected_generation, wait_seconds=30))
         async with coordination:
-            result = await self.client.option_account_state(self.scope(target))
             recovery = await self.client.option_recovery_context(self.scope(target))
+            result = await self.client.option_account_state(self.scope(target))
         require(result.scope == self.scope(target), "EXECUTION_TARGET_CHANGED", "Account observation scope changed.")
         require(all(item.provider_id == target.broker for item in result.cash_executions or ()) and
                 (result.stock_inventory is None or result.stock_inventory.provider_id == target.broker),
