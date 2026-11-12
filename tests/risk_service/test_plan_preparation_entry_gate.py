@@ -24,7 +24,8 @@ def request():
 def service(enabled=False):
     dump = N(model_dump=lambda **_: {})
     calendar = N(expires_at=utc_string(datetime.now(timezone.utc) + timedelta(minutes=1)), model_dump=lambda **_: {})
-    market = N(calendar=AsyncMock(return_value=calendar), capabilities=AsyncMock(return_value=object()), snapshot=AsyncMock())
+    market = N(calendar=AsyncMock(return_value=calendar), capabilities=AsyncMock(return_value={
+        'expires_at': utc_string(datetime.now(timezone.utc) + timedelta(minutes=1))}), snapshot=AsyncMock())
     repo = N(exposure=N(evaluate_requirements=AsyncMock()), prepare=AsyncMock())
     orders = N(claim_writer=AsyncMock())
     guardian = OptionGuardian(repo, new_entry_enabled=enabled, orders=orders,
