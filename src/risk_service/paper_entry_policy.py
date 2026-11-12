@@ -1,8 +1,9 @@
 """Risk-owned PAPER funding from exact native what-if observations.
 
 This provider sends no executable orders and installs no account authority.
-RTH entries retain current native margin and fee estimates. The separate
-preparation model distinguishes its restricted reserves from certification.
+RTH entries retain current native margin and fee estimates. Read-only plans
+outside the restricted paid-long model may collect the same exact what-if
+costs before open, without executable quotes, entry authority or certification.
 """
 import asyncio
 from datetime import datetime, timedelta, timezone
@@ -42,12 +43,16 @@ class PaperNativeEntryPolicies:
         # Retained Risk records survive restart. Their original source identity
         # and validity are checked without collecting or relabelling new costs.
         checked = OptionEntryPolicyEvidence.model_validate(retained.model_dump(mode='json'))
+        native_review = checked.method == 'BROKER_WHAT_IF' and checked.source_ref.startswith('native-review-')
         native_entry = checked.method == 'BROKER_WHAT_IF' and checked.source_ref.startswith('native-entry-')
-        require(request.model_policy is None and (checked.method == 'PAPER_MODEL_ESTIMATE' or native_entry)
+        require(request.model_policy is None and (checked.method == 'PAPER_MODEL_ESTIMATE' or native_entry or native_review)
                 and checked.context == request.context
                 and checked.plan_hash == content_hash('OptionExecutionSpec', request.spec.model_dump(mode='json')),
             'EXPOSURE_POLICY_CHANGED', 'The retained PAPER funding evidence differs from this exact execution.')
-        if native_entry:
+        if native_review:
+            require(request.assessment_phase == 'PLAN_REVIEW' and request.replacement is None,
+                'PLAN_PREPARATION_SCOPE_INVALID', 'Native preparation cost evidence is read-only.')
+        if native_entry or native_review:
             self._validate_native_entry_scope(request)
         else:
             validate_paper_model_scope(request.spec, now=self.clock())
@@ -60,10 +65,20 @@ class PaperNativeEntryPolicies:
         require(request.context == request.spec.execution_target, 'EXECUTION_TARGET_CHANGED',
             'Native cost observations must use the confirmed execution context.')
         native_entry = request.assessment_phase == 'ENTRY'
+        native_review = False
         if native_entry:
             self._validate_native_entry_scope(request)
         else:
-            validate_paper_model_scope(request.spec, now=self.clock())
+            try:
+                validate_paper_model_scope(request.spec, now=self.clock())
+            except OptionDomainError as exc:
+                if exc.code not in {'PAPER_MODEL_STRUCTURE_UNSUPPORTED', 'PAPER_MODEL_WINDOW_UNSUPPORTED',
+                                    'PAPER_MODEL_PRICING_UNSUPPORTED'}:
+                    raise
+                require(request.assessment_phase == 'PLAN_REVIEW' and request.replacement is None,
+                    'PLAN_PREPARATION_SCOPE_INVALID', 'Native preparation cost evidence is read-only.')
+                self._validate_native_entry_scope(request)
+                native_review = True
         require(request.model_policy is None, 'PAPER_MODEL_SCOPE_UNSUPPORTED',
             'Native paid-long funding does not supply numerical model-price certification.')
         key = digest(request.model_dump(mode='json'))
@@ -75,7 +90,7 @@ class PaperNativeEntryPolicies:
                 result = self._cache[key]
                 await self.validate_current(request, result)
                 return result
-            result = await self._collect(request, native_entry=native_entry)
+            result = await self._collect(request, native_entry=native_entry, native_review=native_review)
             if len(self._cache) >= 256:
                 self._cache.pop(next(iter(self._cache)))
             self._cache[key] = result
@@ -87,21 +102,22 @@ class PaperNativeEntryPolicies:
         require(request.model_policy is None, 'PAPER_MODEL_SCOPE_UNSUPPORTED',
             'Native what-if funding does not certify numerical model entry prices.')
 
-    def _validate_native_entry_calendar(self, request, calendar):
+    def _validate_native_entry_calendar(self, request, calendar, *, review=False):
         spec, now = request.spec, self.clock()
         require(calendar.query.context == request.context and calendar.query.legs == spec.legs
                 and calendar.query.bindings == spec.bindings
-                and calendar.query.trade_date == entry_day(spec, now)
+                and calendar.query.trade_date == entry_day(spec, now, review=review)
                 and not calendar.reason_codes and calendar.due_at and calendar.entry_deadline
                 and utc_datetime(calendar.calendar['observed_at']) <= now < utc_datetime(calendar.expires_at)
                 and now < utc_datetime(calendar.entry_deadline)
                 and (spec.entry_policy.schedule is not None
                      or utc_datetime(spec.exit_policy.due_at) <= utc_datetime(calendar.due_at))
-                and all(utc_datetime(row['session_open_at']) <= now < utc_datetime(row['broker_entry_cutoff_at'])
-                        for row in calendar.calendar['sessions']),
-            'NATIVE_ENTRY_CALENDAR_INVALID', 'Actual option entries require the exact current open native session.')
+                and all((review or utc_datetime(row['session_open_at']) <= now)
+                        and now < utc_datetime(row['broker_entry_cutoff_at']) for row in calendar.calendar['sessions']),
+            'NATIVE_REVIEW_CALENDAR_INVALID' if review else 'NATIVE_ENTRY_CALENDAR_INVALID',
+            'Native option cost observations require the exact current session; executable entries require it to be open.')
 
-    async def _collect(self, request, *, native_entry=False):
+    async def _collect(self, request, *, native_entry=False, native_review=False):
         target, spec = request.context, request.spec
         market = self.guardian.market
         runner = getattr(getattr(self.guardian, 'admission_activation', None), 'runner', None)
@@ -116,8 +132,8 @@ class PaperNativeEntryPolicies:
                     broker_buffer_seconds=schedule.close_buffer_minutes * 60, entry_buffer_seconds=60) if schedule else {}),
             context=target, legs=spec.legs, bindings=spec.bindings,
             trade_date=entry_day(spec, self.clock(), review=request.assessment_phase == 'PLAN_REVIEW')))
-        if native_entry:
-            self._validate_native_entry_calendar(request, calendar)
+        if native_entry or native_review:
+            self._validate_native_entry_calendar(request, calendar, review=native_review)
         else:
             validate_paper_model_calendar(spec, calendar, now=self.clock())
         contracts = tuple(OptionContract(leg.contract.contract_id,
@@ -168,15 +184,15 @@ class PaperNativeEntryPolicies:
             observed_requests[action] = native
             previews[action] = await runner.preview_option_order(native)
         await runner.admission_fence(target, enforce=False)
-        if native_entry:
-            self._validate_native_entry_calendar(request, calendar)
-            return self._native_entry_policy(request, observed_requests, previews, calendar)
+        if native_entry or native_review:
+            self._validate_native_entry_calendar(request, calendar, review=native_review)
+            return self._native_entry_policy(request, observed_requests, previews, calendar, review=native_review)
         return build_paper_entry_policy(spec, opening_request=observed_requests['OPEN'],
             opening_preview=previews['OPEN'], closing_request=observed_requests['CLOSE'],
             closing_preview=previews['CLOSE'], calendar=calendar, now=self.clock())
 
-    def _native_entry_policy(self, request, observed_requests, previews, calendar):
-        """RTH native estimates; never reinterpret a point fee as a maximum.
+    def _native_entry_policy(self, request, observed_requests, previews, calendar, *, review=False):
+        """Exact native estimates; never reinterpret a point fee as a maximum.
 
         Risk still independently checks the current executable quote/Greeks,
         funds, exact payoff, collateral, ownership and native order protection.
@@ -228,7 +244,8 @@ class PaperNativeEntryPolicies:
                     preview=dataclass_to_payload(previews[action])) for action in ('OPEN', 'CLOSE')}
         return OptionEntryPolicyEvidence(context=request.context,
             plan_hash=content_hash('OptionExecutionSpec', spec.model_dump(mode='json')),
-            policy_id='ibkr-paper-native-entry', revision=1, source_ref='native-entry-' + digest(sources),
+            policy_id='ibkr-paper-native-review' if review else 'ibkr-paper-native-entry', revision=1,
+            source_ref=('native-review-' if review else 'native-entry-') + digest(sources),
             method='BROKER_WHAT_IF', certification=None,
             required_cash_bound=decimal_string(cash), required_buying_power_bound=decimal_string(bp),
             incremental_risk_cash_bound=decimal_string(payoff.max_loss_cash),

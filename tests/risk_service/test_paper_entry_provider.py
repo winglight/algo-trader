@@ -164,6 +164,38 @@ async def test_live_is_rejected_before_native_read():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('spread', [False, True])
+async def test_premarket_zero_dte_review_uses_exact_native_costs_without_entry_authority(monkeypatch, spread):
+    monkeypatch.setattr(__import__(__name__, fromlist=['NOW']), 'NOW', utc_datetime('2026-10-28T11:00:00Z'))
+    raw = spec().model_dump(mode='json')
+    for i, (leg, binding) in enumerate(zip(raw['legs'], raw['bindings'])):
+        leg['contract'].update(expiry='2026-10-28', **({'right':'C'} if spread else {}))
+        leg['contract']['contract_id'] = 'opt_' + content_hash('CanonicalContract', leg['contract'])
+        binding['contract_id'] = leg['contract']['contract_id']
+        binding['metadata_hash'] = digest(leg['contract'])
+        if spread and i == 1:
+            leg['ratio'] = -1
+    plan = OptionExecutionSpec.model_validate(raw)
+    request, provider, guardian, now = fixture(plan_override=plan, margin='200')
+    policy = await provider.policy(request)
+    assert policy.method == 'BROKER_WHAT_IF' and policy.certification is None
+    assert policy.source_ref.startswith('native-review-')
+    assert policy.opening_fee_cash == policy.closing_fee_cash == '1'
+    assert policy.required_buying_power_bound == '200'
+    assert guardian.admission_activation.runner.preview_option_order.await_count == 2
+    assert all(c.kwargs == {'enforce': False} for c in guardian.admission_activation.runner.admission_fence.await_args_list)
+    await provider.validate_current(request, policy)
+    with pytest.raises(OptionDomainError, match='PLAN_PREPARATION_SCOPE_INVALID'):
+        await provider.validate_current(request.model_copy(update={'assessment_phase': 'ENTRY'}), policy)
+    with pytest.raises(OptionDomainError, match='NATIVE_ENTRY_CALENDAR_INVALID'):
+        await provider.policy(request.model_copy(update={'assessment_phase': 'ENTRY'}))
+    assert guardian.admission_activation.runner.preview_option_order.await_count == 2
+    now[0] += timedelta(seconds=6)
+    with pytest.raises(OptionDomainError, match='EXPOSURE_ESTIMATE_EXPIRED'):
+        await provider.validate_current(request, policy)
+
+
+@pytest.mark.asyncio
 async def test_explicit_account_policy_never_falls_back_outside_its_coverage():
     request, provider, guardian, _ = fixture()
     registry = OptionEntryPolicies(fallback=provider)

@@ -193,7 +193,7 @@ class OptionEntryPolicies:
                 or any(rule.account.key == key for rule in self.rules))
 
     async def validate_current(self, request, retained):
-        native_fallback = retained.method == 'BROKER_WHAT_IF' and retained.source_ref.startswith('native-entry-')
+        native_fallback = retained.method == 'BROKER_WHAT_IF' and retained.source_ref.startswith(('native-entry-', 'native-review-'))
         if retained.method != 'PAPER_MODEL_ESTIMATE' and not native_fallback:
             require(await self.policy(request) == retained, 'EXPOSURE_POLICY_CHANGED',
                 'The prepared policy was changed or withdrawn.')
