@@ -43,6 +43,14 @@ def test_real_mariadb_provider_migration_and_competing_writers():
                 assert (await store.get()).revision == 2
                 old = await store.fetch_one('SELECT config_value FROM config WHERE config_key=?', (store.LEGACY_CONFIG_KEY,))
                 assert old['config_value'] == ciphertext
+                selected=await store.save(LocalLlmProviderWrite(providerType='local_agent',baseUrl='local-agent://installed',model='codex',expectedRevision=2,agentSessionDeviceId='actual-device-from-fixture'))
+                assert selected.agent_session_device_id=='actual-device-from-fixture'
+                saved=await store.get()
+                assert saved.agent_session_device_id==selected.agent_session_device_id
+                preserved=await store.save(LocalLlmProviderWrite(providerType='local_agent',baseUrl='local-agent://installed',model='codex',expectedRevision=3))
+                assert preserved.agent_session_device_id==selected.agent_session_device_id
+                local=await store.save(LocalLlmProviderWrite(providerType='local_agent',baseUrl='local-agent://installed',model='codex',expectedRevision=4,agentSessionDeviceId=''))
+                assert local.agent_session_device_id=='' and (await store.get()).agent_session_device_id==''
             finally:
                 await engine.dispose()
         asyncio.run(scenario())

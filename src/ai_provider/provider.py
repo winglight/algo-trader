@@ -45,6 +45,7 @@ class LocalLlmProviderWrite(BaseModel):
     enabled: bool = True
     expected_revision: int | None = Field(default=None, ge=0, alias="expectedRevision")
     timeout_seconds: int = Field(default=120, ge=1, le=300, alias="timeoutSeconds")
+    agent_session_device_id: str | None = Field(default=None, max_length=128, pattern=r'^[A-Za-z0-9_.:-]*$', alias='agentSessionDeviceId')
 
     @field_validator("provider_type")
     @classmethod
@@ -80,6 +81,7 @@ class LocalLlmProviderStatus(BaseModel):
     configured: bool
     config_state: str = Field(alias="configState")
     health_state: str = Field(alias="healthState")
+    agent_session_device_id: str | None = Field(default=None, alias='agentSessionDeviceId')
 
 
 class LocalLlmProviderTestResult(BaseModel):
@@ -109,6 +111,7 @@ class LocalLlmProviderConfig:
     enabled: bool
     timeout_seconds: int
     revision: int = 0
+    agent_session_device_id: str | None = None
 
     def public(self) -> dict[str, Any]:
         managed = self.provider_type == "local_agent" and self.base_url == INSTALLED_AGENT
@@ -119,6 +122,7 @@ class LocalLlmProviderConfig:
         } and (managed or self.provider_type != "local_agent" or self.api_key))
         return {
             "revision": self.revision,
+            "agentSessionDeviceId": self.agent_session_device_id,
             "configState": "configured" if selected else "setup_required",
             # A socket's existence is not a completed health probe.
             "healthState": "unavailable" if managed and not configured else "unknown",
@@ -192,6 +196,7 @@ class LocalLlmProviderStore(BaseRepository):
                 "apiKey": config.api_key,
                 "enabled": config.enabled,
                 "timeoutSeconds": config.timeout_seconds,
+                "agentSessionDeviceId": config.agent_session_device_id,
             },
             separators=(",", ":"), ensure_ascii=False,
         ).encode()
@@ -228,6 +233,7 @@ class LocalLlmProviderStore(BaseRepository):
             api_key=api_key,
             enabled=value.enabled,
             timeout_seconds=value.timeout_seconds,
+            agent_session_device_id=value.agent_session_device_id if 'agent_session_device_id' in value.model_fields_set else current.agent_session_device_id,
         )
 
     async def clear(self) -> None:
@@ -246,6 +252,7 @@ class LocalLlmProviderStore(BaseRepository):
             enabled=bool(payload.get("enabled", True)),
             timeout_seconds=max(1, min(int(payload.get("timeoutSeconds") or 120), 300)),
             revision=int(payload.get("revision", 0)),
+            agent_session_device_id=payload.get('agentSessionDeviceId'),
         )
 
 

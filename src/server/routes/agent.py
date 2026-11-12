@@ -29,7 +29,7 @@ async def credentials(request):
     if provider.provider_type!='local_agent' or not provider.enabled:
         raise HTTPException(409,detail={'code':'AGENT_REQUIRES_LOCAL_AGENT_PROVIDER'})
     binding={key:claims[key] for key in ('installationId','environmentId','tenantId','userId','leaseId','bindingGeneration')}
-    return binding,state['runtime_lease']['product_grant'],provider.model
+    return binding,state['runtime_lease']['product_grant'],provider.model,getattr(provider,'agent_session_device_id',None)
 
 
 async def owner(request,user):
@@ -83,6 +83,19 @@ async def capabilities(request:Request,user=Depends(get_current_user)):
         _,connection=await ready(request)
         return dict(available=True,**connection.capabilities,deviceId=connection.certificate['agentInstallationId'],deviceGeneration=connection.certificate['agentDeviceGeneration'])
     except HTTPException as error:return dict(available=False,reasonCode=error.detail.get('code') if isinstance(error.detail,dict) else 'AGENT_UNAVAILABLE')
+
+
+@router.get('/agent/devices')
+async def devices(request:Request,user=Depends(get_current_user)):
+    permitted_user(user)
+    try:
+        runtime=hub(request);await runtime.initialize()
+        binding,_,provider,selected=await credentials(request)
+        items=[dict(id=identity,provider=peer.capabilities['provider'],generation=peer.certificate['agentDeviceGeneration'])
+            for identity,peer in sorted(runtime.connections.items()) if runtime.matches(peer,binding,provider)]
+        return dict(available=True,items=items,effectiveSelection=runtime.selection(selected))
+    except HTTPException as error:
+        return dict(available=False,items=[],reasonCode=error.detail.get('code') if isinstance(error.detail,dict) else 'AGENT_UNAVAILABLE')
 
 
 @router.post('/agent/sessions/resolve')
@@ -176,7 +189,7 @@ async def connect(socket:WebSocket):
     # product data the remote device must prove this backend's fresh nonce.
     try:
         runtime=hub(socket);await runtime.initialize()
-        binding,grant,provider=await credentials(socket)
+        binding,grant,provider,_=await credentials(socket)
         await socket.accept()
         await runtime.accept_reverse(socket,binding,grant,provider)
     except Exception:

@@ -8,12 +8,12 @@
       "copilot": 8,
       "options": 101
     },
-    "canonicalGatewayHttpOperations": 256,
+    "canonicalGatewayHttpOperations": 257,
     "gatewayExposure": {
       "PROTOCOL": 16,
       "MAPPED": 54,
       "NOT_EXPOSED": 34,
-      "LOCAL_CONTROL": 34,
+      "LOCAL_CONTROL": 35,
       "LOCAL_SETTINGS": 4,
       "OPERATIONS_ADMINISTRATION": 16,
       "OWNER_PROXY_BOUNDARY": 41,
@@ -677,8 +677,8 @@
       "operationId": "local_options_adopt_proposal@2025f786a7d350aae98c0a3b61d198c496e31030317c29c5417114ad9e2a3394",
       "scopes": [
         "local-options:connect",
-        "local-options:account-admin",
-        "local-options:trade"
+        "local-options:trade",
+        "local-options:account-admin"
       ],
       "native": {
         "method": "POST",
@@ -1602,8 +1602,8 @@
       "operationId": "local_options_retire_unsent@739b842a12c4d3cc71b3d805b544a701a3840c4f95e9ffa5c1e9c15cb7bca32d",
       "scopes": [
         "local-options:connect",
-        "local-options:account-admin",
-        "local-options:trade"
+        "local-options:trade",
+        "local-options:account-admin"
       ],
       "native": {
         "method": "POST",
@@ -1645,8 +1645,8 @@
       "operationId": "local_options_review_plan@3483d151f8fe74318fb3be3b67774c3d495db27be21e2e171d864a47f4c0fb7e",
       "scopes": [
         "local-options:connect",
-        "local-options:account-admin",
-        "local-options:trade"
+        "local-options:trade",
+        "local-options:account-admin"
       ],
       "native": {
         "method": "POST",
@@ -2678,6 +2678,14 @@
       "method": "GET",
       "path": "/agent/capabilities",
       "summary": "capabilities",
+      "exposure": "LOCAL_CONTROL",
+      "tools": [],
+      "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
+    },
+    {
+      "method": "GET",
+      "path": "/agent/devices",
+      "summary": "devices",
       "exposure": "LOCAL_CONTROL",
       "tools": [],
       "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."

@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa,ed25519
 from cryptography.hazmat.primitives import hashes,serialization
 from ati_shared_sdk.common.product_grants import encode,sign_grant
 from ati_shared_sdk.common.agent_session_grants import sign_peer
-from src.agent_sessions.repository import AgentRepository
+from src.agent_sessions.repository import AgentRepository,AgentError
 from src.agent_sessions.channel import AgentHub
 from tests.mariadb_fixture import isolated_database
 from tests.test_agent_native_mariadb import NativePeer
@@ -81,6 +81,9 @@ def test_reverse_wss_resumes_same_native_session_replays_lost_tail_without_repea
                     device=asyncio.create_task(reverse_channel(channel,f'wss://127.0.0.1:{listener.getsockname()[1]}/agent/connect'))
                     await wait_for(connected)
                     first=await hub.connection(binding,grant,'codex')
+                    assert await hub.connection(binding,grant,'codex','local-device') is first
+                    with pytest.raises(AgentError,match='AGENT_SELECTED_DEVICE_OFFLINE'):
+                        await hub.connection(binding,grant,'codex','unconnected-device')
                     owner='a'*64;row=await hub.repository.resolve(owner,'copilot-context',first.device,'codex','writer')
                     identity=row['id']
                     def command(method,request,params=None):return dict(sessionId=identity,requestId=request,writerEpoch=1,method=method,params=params or {})

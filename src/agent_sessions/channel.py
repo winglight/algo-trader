@@ -111,11 +111,13 @@ class AgentHub:
         delay=1
         while not self.closed:
             try:
-                if self.credentials and self.local and self.local.closed and not os.environ.get('ATI_AGENT_SESSION_DEVICE_ID','').strip():
-                    binding,grant,provider=await self.credentials()
-                    await self.connection(binding,grant,provider)
-                    if self.notify:await self.notify(None)
-                    delay=1
+                if self.credentials and self.local and self.local.closed:
+                    values=await self.credentials()
+                    selected=values[3] if len(values)>3 else None
+                    if not self.selection(selected):
+                        await self.connection(*values)
+                        if self.notify:await self.notify(None)
+                        delay=1
             except Exception:delay=min(30,delay*2)
             await asyncio.sleep(delay)
 
@@ -156,20 +158,26 @@ class AgentHub:
         except BaseException:
             await close();raise
 
-    async def connection(self,binding,grant,provider):
-        selected=os.environ.get('ATI_AGENT_SESSION_DEVICE_ID','').strip()
+    @staticmethod
+    def selection(selected):
+        return os.environ.get('ATI_AGENT_SESSION_DEVICE_ID','').strip() if selected is None else selected
+
+    @staticmethod
+    def matches(connection,binding,provider):
+        claims=connection.certificate
+        return (not connection.closed and claims['exp']>time.time() and connection.capabilities['provider']==provider
+            and all(claims[claim]==binding[field] for claim,field in [('targetInstallationId','installationId'),('targetEnvironmentId','environmentId'),('targetBindingGeneration','bindingGeneration'),('tenantId','tenantId'),('userId','userId')]))
+
+    async def connection(self,binding,grant,provider,selected=None):
+        selected=self.selection(selected)
         if selected:
             connection=self.connections.get(selected)
             if not connection or connection.closed:raise AgentError('AGENT_SELECTED_DEVICE_OFFLINE',503)
-            expected={key:binding[key] for key in ('installationId','environmentId','tenantId','userId','bindingGeneration')}
-            claims=connection.certificate
-            actual=dict(installationId=claims['targetInstallationId'],environmentId=claims['targetEnvironmentId'],tenantId=claims['tenantId'],userId=claims['userId'],bindingGeneration=claims['targetBindingGeneration'])
-            if expected!=actual or claims['exp']<=time.time() or connection.capabilities['provider']!=provider:raise AgentError('AGENT_SELECTED_DEVICE_BINDING_CHANGED',403)
+            if not self.matches(connection,binding,provider):raise AgentError('AGENT_SELECTED_DEVICE_BINDING_CHANGED',403)
             return connection
         async with self.lock:
             if self.local and not self.local.closed:
-                claims=self.local.certificate
-                if claims['targetInstallationId']==binding['installationId'] and claims['targetBindingGeneration']==binding['bindingGeneration'] and claims['targetEnvironmentId']==binding['environmentId'] and claims['userId']==binding['userId'] and claims['tenantId']==binding['tenantId'] and claims['exp']>time.time() and self.local.capabilities['provider']==provider:return self.local
+                if self.matches(self.local,binding,provider):return self.local
                 await self.local.close()
             try:self.local=await self.connect_unix(binding,grant,provider)
             except AgentError:raise
