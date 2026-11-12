@@ -37,6 +37,12 @@ SCHEMA = (
  id VARCHAR(64) PRIMARY KEY, session_id VARCHAR(64) NOT NULL, turn_id VARCHAR(64) NOT NULL,
  artifact_hash CHAR(64) NOT NULL, payload_json LONGTEXT NOT NULL, created_at DOUBLE NOT NULL,
  UNIQUE KEY copilot_turn_artifact (turn_id), FOREIGN KEY (session_id) REFERENCES copilot_sessions(id))''',
+'''CREATE TABLE IF NOT EXISTS copilot_candidate_versions (
+ artifact_id VARCHAR(64) NOT NULL, version INT NOT NULL, request_id VARCHAR(128) NOT NULL,
+ input_hash CHAR(64) NOT NULL, version_hash CHAR(64) NOT NULL, state VARCHAR(32) NOT NULL,
+ payload_json LONGTEXT NOT NULL, created_at DOUBLE NOT NULL,
+ PRIMARY KEY (artifact_id,version), UNIQUE KEY copilot_candidate_request (artifact_id,request_id),
+ FOREIGN KEY (artifact_id) REFERENCES copilot_artifacts(id))''',
 )
 
 
@@ -44,6 +50,12 @@ class CopilotRepository(BaseRepository):
     async def ensure_schema(self):
         for sql in SCHEMA:
             await self.execute(sql)
+        # Upgrade immutable artifacts without replacing their original bytes.
+        await self.execute("""INSERT IGNORE INTO copilot_candidate_versions
+            (artifact_id,version,request_id,input_hash,version_hash,state,payload_json,created_at)
+            SELECT id,1,'generation',artifact_hash,artifact_hash,
+                COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.state')),'invalid_candidate'),payload_json,created_at
+            FROM copilot_artifacts""")
 
     async def _one(self, session, sql, params=()):
         rows = await self._consume(await session.execute(sql, params), many=False)
@@ -129,6 +141,8 @@ class CopilotRepository(BaseRepository):
             if result and 'artifactHash' in result:
                 await session.execute('INSERT INTO copilot_artifacts (id,session_id,turn_id,artifact_hash,payload_json,created_at) VALUES (?,?,?,?,?,?)',
                                       (turn,row['session_id'],turn,result['artifactHash'],canonical(result),time.time()))
+                await session.execute('INSERT INTO copilot_candidate_versions (artifact_id,version,request_id,input_hash,version_hash,state,payload_json,created_at) VALUES (?,1,?,?,?,?,?,?)',
+                    (turn,'generation',result['artifactHash'],result['artifactHash'],result['state'],canonical(result),time.time()))
             await session.execute('UPDATE copilot_turns SET state=?,result_json=?,error_code=?,updated_at=? WHERE id=?',
                                   (state,canonical(result) if result is not None else None,error,time.time(),turn))
             await session.execute('UPDATE copilot_sessions SET active_turn=NULL WHERE id=? AND active_turn=?',(row['session_id'],turn))
@@ -168,11 +182,40 @@ class CopilotRepository(BaseRepository):
             await self._event(session,row['session_id'],turn,'turn.interrupted',dict(turnId=turn,state='interrupted'))
             return dict(id=turn,state='interrupted',interrupted=True)
 
-    async def artifact(self, owner, identity):
-        row = await self.fetch_one('SELECT a.payload_json FROM copilot_artifacts a JOIN copilot_sessions s ON s.id=a.session_id WHERE a.id=? AND s.owner=?',(identity,owner))
+    async def artifact(self, owner, identity, version=None):
+        row = await self.fetch_one('SELECT a.id,a.session_id FROM copilot_artifacts a JOIN copilot_sessions s ON s.id=a.session_id WHERE a.id=? AND s.owner=?',(identity,owner))
         if row is None:
             raise CopilotError('COPILOT_NOT_FOUND',404)
-        return json.loads(row['payload_json'])
+        versions=await self.fetch_all('SELECT version,version_hash,state,created_at FROM copilot_candidate_versions WHERE artifact_id=? ORDER BY version DESC',(identity,))
+        if not versions:
+            raise CopilotError('COPILOT_CANDIDATE_MIGRATION_REQUIRED',503)
+        selected=versions[0]['version'] if version is None else version
+        content=await self.fetch_one('SELECT payload_json,version_hash FROM copilot_candidate_versions WHERE artifact_id=? AND version=?',(identity,selected))
+        if content is None:
+            raise CopilotError('COPILOT_VERSION_NOT_FOUND',404)
+        return dict(json.loads(content['payload_json']),id=identity,sessionId=row['session_id'],version=selected,
+                    versionHash=content['version_hash'],currentVersion=versions[0]['version'],versions=[dict(version=item['version'],versionHash=item['version_hash'],state=item['state'],createdAt=item['created_at']) for item in versions])
+
+    async def save_version(self, owner, identity, request_id, expected, workflow, payload):
+        input_hash=hashlib.sha256(canonical(dict(expectedVersion=expected,workflow=workflow)).encode()).hexdigest()
+        async with self.session_factory() as session:
+            parent=await self._one(session,'SELECT a.id,a.session_id FROM copilot_artifacts a JOIN copilot_sessions s ON s.id=a.session_id WHERE a.id=? AND s.owner=? FOR UPDATE',(identity,owner))
+            if parent is None:
+                raise CopilotError('COPILOT_NOT_FOUND',404)
+            previous=await self._one(session,'SELECT version,input_hash FROM copilot_candidate_versions WHERE artifact_id=? AND request_id=?',(identity,request_id))
+            if previous:
+                if previous['input_hash']!=input_hash:
+                    raise CopilotError('IDEMPOTENCY_CONFLICT')
+                selected=previous['version']
+            else:
+                head=await self._one(session,'SELECT MAX(version) AS head FROM copilot_candidate_versions WHERE artifact_id=?',(identity,))
+                if head['head']!=expected:
+                    raise CopilotError('COPILOT_VERSION_CONFLICT')
+                selected=expected+1
+                await session.execute('INSERT INTO copilot_candidate_versions (artifact_id,version,request_id,input_hash,version_hash,state,payload_json,created_at) VALUES (?,?,?,?,?,?,?,?)',
+                    (identity,selected,request_id,input_hash,payload['artifactHash'],payload['state'],canonical(payload),time.time()))
+                await self._event(session,parent['session_id'],None,'candidate.version.saved',dict(artifactId=identity,version=selected,versionHash=payload['artifactHash'],state=payload['state']))
+        return await self.artifact(owner,identity,selected)
 
     async def event_head(self):
         row = await self.fetch_one('SELECT MAX(event_id) AS head FROM copilot_events')

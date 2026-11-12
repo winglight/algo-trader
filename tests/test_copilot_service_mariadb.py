@@ -75,6 +75,28 @@ def test_sessions_jobs_artifacts_isolation_and_revocation(monkeypatch):
                     artifact=await client.get('/copilot/artifacts/'+accepted.json()['id'])
                     assert artifact.status_code==200 and artifact.json()['state']=='valid_candidate'
                     assert artifact.json()['executionAuthority'] is False
+                    path='/copilot/artifacts/'+accepted.json()['id']
+                    original=artifact.json()
+                    assert original['version']==1 and original['currentVersion']==1
+                    edit_a=dict(requestId='edit-a',expectedVersion=1,workflow=dict(original['workflow'],name='Synthetic edit A'))
+                    edit_b=dict(requestId='edit-b',expectedVersion=1,workflow=dict(original['workflow'],name='Synthetic edit B'))
+                    competing=await asyncio.gather(client.post(path+'/versions',json=edit_a),client.post(path+'/versions',json=edit_b))
+                    assert sorted(reply.status_code for reply in competing)==[200,409]
+                    winner=next(index for index,reply in enumerate(competing) if reply.status_code==200)
+                    body=(edit_a,edit_b)[winner]
+                    saved=competing[winner].json()
+                    assert saved['version']==2 and saved['diff']
+                    repeated=await client.post(path+'/versions',json=body)
+                    assert repeated.status_code==200 and repeated.json()['versionHash']==saved['versionHash']
+                    assert (await client.post(path+'/versions',json=dict(body,workflow=dict(body['workflow'],name='Conflicting payload')))).status_code==409
+                    retained=(await client.get(path+'?version=1')).json()
+                    assert retained['workflow']==original['workflow'] and retained['versionHash']==original['versionHash']
+                    invalid=dict(original['workflow'],nodes=[dict(nodeId='unsupported',type='unsupported.native.node',title='Invalid')])
+                    rejected=await client.post(path+'/versions',json=dict(requestId='invalid-edit',expectedVersion=2,workflow=invalid))
+                    assert rejected.status_code==200 and rejected.json()['state']=='invalid_candidate'
+                    assert len(ai.calls)==2,'Candidate edits validate locally without another model request'
+                    await repo.ensure_schema()
+                    assert len((await client.get(path)).json()['versions'])==3,'Migration never replaces candidate history'
                     stranger=create_access_token('other-local-user',secret='fixture-secret',roles=['admin'],expire_minutes=10)
                     assert (await client.get('/copilot/artifacts/'+accepted.json()['id'],headers={'Authorization':'Bearer '+stranger})).status_code==404
                     state['runtime_lease']['license_status']='revoked'
@@ -82,7 +104,7 @@ def test_sessions_jobs_artifacts_isolation_and_revocation(monkeypatch):
                     assert denied.status_code==403
                     assert (await client.get('/copilot/sessions/'+identity+'/messages')).status_code==200
                     events=await repo.events((await authority.authorize('local-user'))['owner'],identity,0)
-                    assert events[-1]['type']=='turn.completed'
+                    assert events[-1]['type']=='candidate.version.saved'
                     assert [event['sequence'] for event in events]==list(range(1,len(events)+1))
                     assert all('_principal' not in item['input'] for item in (await repo.history((await authority.authorize('local-user'))['owner'],identity)))
     asyncio.run(check())

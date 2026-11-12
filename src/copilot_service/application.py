@@ -47,6 +47,20 @@ class TurnRequest(BaseModel):
         return value
 
 
+class EditCandidate(BaseModel):
+    model_config=ConfigDict(extra='forbid',populate_by_name=True)
+    request_id:str=Field(alias='requestId',min_length=1,max_length=128)
+    expected_version:int=Field(alias='expectedVersion',ge=1)
+    workflow:dict[str,Any]
+
+    @field_validator('workflow')
+    @classmethod
+    def bounded(cls,value):
+        if len(canonical(value).encode())>256000:
+            raise ValueError('Candidate is too large')
+        return value
+
+
 def create_app(service,*,jwt_secret,start_callbacks=(),close_callbacks=()):
     @asynccontextmanager
     async def lifespan(app):
@@ -131,9 +145,19 @@ def create_app(service,*,jwt_secret,start_callbacks=(),close_callbacks=()):
         return await service.repository.interrupt(owner['owner'],identity)
 
     @app.get('/copilot/artifacts/{identity}')
-    async def artifact(identity:str,user=Depends(get_current_user)):
+    async def artifact(identity:str,version:int|None=Query(None,ge=1),user=Depends(get_current_user)):
         owner=await service.authority.authorize(user.username)
-        return await service.repository.artifact(owner['owner'],identity)
+        return await service.repository.artifact(owner['owner'],identity,version)
+
+    @app.post('/copilot/artifacts/{identity}/versions')
+    async def edit_candidate(identity:str,payload:EditCandidate,user=Depends(get_current_user)):
+        owner=await service.authority.authorize(user.username,write=True)
+        original=await service.repository.artifact(owner['owner'],identity,payload.expected_version)
+        parent=await service.repository.session(owner['owner'],original['sessionId'])
+        await service.authority.authorize(user.username,write=True,products=products(json.loads(parent['scope_json'])))
+        from .versions import edited_candidate
+        result=edited_candidate(original,payload.workflow,payload.expected_version)
+        return await service.repository.save_version(owner['owner'],identity,payload.request_id,payload.expected_version,payload.workflow,result)
 
     @app.get('/copilot/sessions/{identity}/events')
     async def events(identity:str,request:Request,cursor:int=Query(0,ge=0),user=Depends(get_current_user)):
