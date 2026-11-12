@@ -33,11 +33,11 @@ An additional existing Broker boundary suite failed two assertions in `test_nati
 ## Remaining development
 
 1. Complete installer mandatory setup and shared settings component contract. Provider v2 encrypted-key migration, revision/CAS and removal of SPEC settings writes are implemented; migration occurs on successful settings save and retains the legacy record.
-2. Finish independent product authorization across Options REST/MCP/native service, WS and workers, including recovery rules and trust-key installation/rotation. Cloud issuance, SDK verification, lease persistence and Copilot internal-inference enforcement are implemented; existing Options entry points are not yet uniformly protected by this new policy.
-3. Dynamic operation registry, operation consent ceilings, full business coverage inventory, and real MCP tool-list change notifications.
+2. Finish trust-key installation/rotation and the full deployment/revocation matrix. Options native REST/MCP and new-entry worker stages now enforce signed product rights, preserve retained recovery controls, and use the shared binding; rich Options Copilot requires both products.
+3. Extend business tool coverage and produce the full coverage inventory. A versioned operation registry, consent ceilings with immutable legacy baseline, dynamic product filtering and push-driven tool-list change notifications are implemented.
 4. Complete authenticated Codex/Claude session PoC, Agent session v2, durable native mapping/events/approval handling, reverse WSS and writer ownership. Codex process transport exists with synthetic native protocol tests; the installed connector still uses tools-off inference and has not been switched to v2.
-5. Optional Copilot service, same-MariaDB migrations, conversation/history/context, reliable event outbox, desktop/mobile interface and structured cards.
-6. Connect the implemented Copilot-owned generation/validation/bounded-repair engine to persistent versions and the user interface, then implement native SPEC adoption integration. The engine and authenticated core AI client are implemented; they are not yet exposed through a complete Copilot service.
+5. Extend the implemented optional Copilot service with native business context/evidence, rich assessment cards and complete Agent interaction. Same-MariaDB conversations/jobs/events, SSE recovery, desktop/mobile entry, candidate revisions and native adoption are implemented.
+6. Complete broader strategy research/context coverage and release validation. Copilot now owns generation, SDK validation/repair, native SPEC compilation, immutable candidate versions and explicit adoption through the native SPEC service; no generation service or Studio dependency is used.
 7. Event-driven order/position assessments and optional required gate; Options rich Copilot adapter; Agent-owned task UI and optional Studio MCP interaction.
 8. Complete deployment matrix, failure injection, migration/rollback, container build and release validation.
 
@@ -69,3 +69,27 @@ The existing Cloud runtime-renewal test suite currently fails at its login setup
 Production signing configuration uses ATI_PRODUCT_GRANT_SIGNING_KEY (base64url raw Ed25519 private key) and ATI_PRODUCT_GRANT_KEY_ID in Cloud. Local verification uses pinned ATI_PRODUCT_GRANT_PUBLIC_KEYS (keyId to base64url raw public key). No private key is generated, installed or committed by these changes. Missing/invalid configuration fails closed for optional-product rights. Cloud changes remain on their required feature branch; no merge or production deployment has been performed.
 
 Native transport references were checked against official OpenAI Docs. The Codex transport tests use a synthetic subprocess and do not prove authenticated model access, a desktop chat attachment, complete native tool coverage, or end-to-end Agent v2 readiness. No active Agent container was present during this verification.
+
+## Further verified development (2026-11-12)
+
+| Repository | Commit | Delivered independent task |
+| --- | --- | --- |
+| algo-trader | b70012a1 | Optional persistent Copilot process, same-database durable jobs/outbox, authenticated same-origin proxy and resumable SSE. |
+| frontend | 335ff72 / merged 7dcf0ea | Desktop/mobile conversations, stable request recovery, context entry and push-only refresh. |
+| ati-options | 5371442 | Options entry to the same Copilot conversation. |
+| algo-trader | c08c95eb | Resolve the frontend submodule merge, retaining both Copilot and incoming order display fixes. |
+| ati-shared-sdk | 123935b, 3ce92e4, ab99075 | Shared current product admission, narrow financial recovery classification and fresh authorization reads. |
+| ati-options | be53b7c, e0593a4 | Repair a stale runtime test fixture and enforce products at native API/MCP/new-entry worker boundaries. |
+| algo-trader | 3c0ac51d | Dual-product Options Copilot admission and authenticated stream deadlines. |
+| algo-trader | 898f0601 | Freeze exact operation contracts at consent; refuse new/expanded operations under old grants; dynamic catalog and MCP notifications. |
+| algo-trader | f350fafd | Compile Copilot workflows into native SPEC using shared deterministic contracts. |
+| algo-trader | fbf16849 | Immutable candidate revisions, optimistic concurrency, local validation and diffs. |
+| algo-trader | 1b985c87 | Explicit adoption through idempotent native SPEC imports, including recovery after native commit and lost response. |
+| frontend | 66a509c | Candidate editor/review, version selection and explicit adoption confirmation with retained in-flight receipts. |
+| algo-trader | 713f078e, bff5cf66 | Fresh product admission and on-demand candidate detail/capability projection. |
+
+Verification: Options unit suite 754 passed (32 integration tests excluded); Gateway/OAuth/operation/notification regression 339 passed; subsequent authorization freshness regression 273 passed. Real MariaDB Copilot/native adoption/proxy checks 5 passed: competing candidate writers, repeat migration, immutable history, scoped rights, SSE reconnect, actual native SPEC import, lost-receipt recovery and HTTP generation-to-adoption. Native import assertions confirm one package/version and zero deployments. Compiler/native-client/local-user import unit checks 16 passed. Candidate/conversation interaction tests and frontend production build passed. These counts overlap and are not a unique combined test total.
+
+MCP notification semantics were checked against the official 2025-03-26 transport/tool specifications: https://modelcontextprotocol.io/specification/2025-03-26/basic/transports and https://modelcontextprotocol.io/specification/2025-03-26/server/tools. Notification capability is advertised only when the existing backend push hub is present; legacy 2024 HTTP+SSE is not claimed.
+
+Only isolated test databases and synthetic workflow fixtures were used for import tests. No trading deployment, order, production service deployment or repository push was performed. No configured `.agent.env` was present in the public installation repository; real authenticated Agent session verification remains outstanding.
