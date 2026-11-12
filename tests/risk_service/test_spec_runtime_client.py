@@ -89,3 +89,195 @@ async def test_explicit_url_remains_supported_when_discovery_is_disabled():
     registry = SpecRiskRuntimeRegistry()
     assert not await client(lookup, registry, request).load('QQQ')
     assert calls[0].url.host == 'configured-host'
+
+
+@pytest.mark.asyncio
+async def test_concurrent_reads_share_only_inflight_request_and_cancel_isolated():
+    import asyncio
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = []
+    async def request(req):
+        calls.append(req)
+        entered.set()
+        await release.wait()
+        return httpx.Response(200, json={'records': [record()]})
+    registry = SpecRiskRuntimeRegistry()
+    service = client(SimpleNamespace(resolve=AsyncMock(return_value=SimpleNamespace(base_url='http://fixture'))),registry,request)
+    one = asyncio.create_task(service.load('QQQ'))
+    two = asyncio.create_task(service.load('QQQ'))
+    await entered.wait()
+    one.cancel()
+    with pytest.raises(asyncio.CancelledError): await one
+    release.set()
+    assert await two
+    assert len(calls) == 1
+    assert await service.load('QQQ')
+    assert len(calls) == 2, 'successful reads are never cached'
+
+
+@pytest.mark.asyncio
+async def test_failure_cooldown_is_fail_closed_symbol_scoped_and_recovers_without_timer():
+    clock, calls = [100.0], []
+    registry = SpecRiskRuntimeRegistry()
+    old = build_spec_runtime_record(record('retained'))
+    registry.register(old)
+    fail = [True]
+    def request(req):
+        calls.append(req)
+        if req.url.params.get('symbol') == 'QQQ' and fail[0]: return httpx.Response(503)
+        return httpx.Response(200,json={'records':[]})
+    service = SpecRuntimeClient(SimpleNamespace(resolve=AsyncMock(return_value=SimpleNamespace(base_url='http://fixture'))),registry,
+        client_factory=lambda **kw:httpx.AsyncClient(transport=httpx.MockTransport(request),**kw),clock=lambda:clock[0])
+    with pytest.raises(httpx.HTTPStatusError): await service.load('QQQ')
+    for _ in range(100):
+        with pytest.raises(RuntimeError,match='unavailable'): await service.load('QQQ')
+    assert len(calls)==1 and registry.records()==(old,)
+    assert await service.load('MES') is False
+    assert registry.records()==(old,), 'another symbol must not erase unavailable QQQ'
+    clock[0] += 2
+    fail[0] = False
+    assert await service.load('QQQ') is False
+    assert registry.records()==(), 'only fresh explicit empty response permits empty registry'
+    assert len(calls)==3
+
+
+@pytest.mark.asyncio
+async def test_reload_invalidates_inflight_snapshot_and_clears_failure_cooldown():
+    import asyncio
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls=[]
+    async def request(req):
+        calls.append(req)
+        if req.method=='GET' and len(calls)==1:
+            entered.set();await release.wait()
+            return httpx.Response(200,json={'records':[record('old-before-reload')]})
+        return httpx.Response(200,json={'records':[record('fresh-after-reload')]})
+    registry=SpecRiskRuntimeRegistry()
+    service=client(SimpleNamespace(resolve=AsyncMock(return_value=SimpleNamespace(base_url='http://fixture'))),registry,request)
+    old=asyncio.create_task(service.load('QQQ'));await entered.wait()
+    await service.reload();release.set()
+    with pytest.raises(RuntimeError,match='invalidated'):await old
+    assert registry.records()==()
+    assert await service.load('QQQ')
+    assert registry.records()[0].workflow_id=='fresh-after-reload'
+    service._failed_until['QQQ']=float('inf')
+    await service.reload()
+    assert await service.load('QQQ')
+
+
+@pytest.mark.asyncio
+async def test_cancelled_all_waiters_does_not_leave_unobserved_failure_or_cache_success():
+    import asyncio
+    entered, release=asyncio.Event(),asyncio.Event()
+    async def request(req):
+        entered.set();await release.wait();return httpx.Response(503)
+    registry=SpecRiskRuntimeRegistry()
+    service=client(SimpleNamespace(resolve=AsyncMock(return_value=SimpleNamespace(base_url='http://fixture'))),registry,request)
+    task=asyncio.create_task(service.load('QQQ'));await entered.wait();task.cancel()
+    with pytest.raises(asyncio.CancelledError):await task
+    release.set()
+    for _ in range(4):await asyncio.sleep(0)
+    assert not service._loads
+    assert registry.records()==()
+    with pytest.raises(RuntimeError,match='unavailable'):await service.load('QQQ')
+
+
+@pytest.mark.asyncio
+async def test_concurrent_failure_never_becomes_empty_or_prior_snapshot():
+    import asyncio
+    gate=asyncio.Event();calls=[]
+    registry=SpecRiskRuntimeRegistry();old=build_spec_runtime_record(record('prior'));registry.register(old)
+    async def request(req):
+        calls.append(req);await gate.wait();return httpx.Response(503)
+    service=client(SimpleNamespace(resolve=AsyncMock(return_value=SimpleNamespace(base_url='http://fixture'))),registry,request)
+    reads=[asyncio.create_task(service.load('QQQ')) for _ in range(50)]
+    for _ in range(3):await asyncio.sleep(0)
+    gate.set();results=await asyncio.gather(*reads,return_exceptions=True)
+    assert all(isinstance(value,httpx.HTTPStatusError) for value in results)
+    assert len(calls)==1 and registry.records()==(old,)
+
+
+@pytest.mark.asyncio
+async def test_reload_failure_preserves_failure_cooldown_and_old_reads_cannot_publish():
+    import asyncio
+    entered,release=asyncio.Event(),asyncio.Event()
+    async def request(req):
+        if req.method=='POST': return httpx.Response(503)
+        entered.set();await release.wait();return httpx.Response(200,json={'records':[record()]})
+    registry=SpecRiskRuntimeRegistry()
+    service=client(SimpleNamespace(resolve=AsyncMock(return_value=SimpleNamespace(base_url='http://fixture'))),registry,request)
+    task=asyncio.create_task(service.load('QQQ'));await entered.wait()
+    service._failed_until['MES']=float('inf')
+    with pytest.raises(httpx.HTTPStatusError):await service.reload()
+    release.set()
+    with pytest.raises(RuntimeError,match='invalidated'):await task
+    assert registry.records()==()
+    with pytest.raises(RuntimeError,match='unavailable'):await service.load('MES')
+
+
+@pytest.mark.asyncio
+async def test_invalid_schema_never_changes_registry_or_returns_cached_success():
+    registry=SpecRiskRuntimeRegistry();old=build_spec_runtime_record(record('old'));registry.register(old)
+    calls=[]
+    def request(req):calls.append(req);return httpx.Response(200,json={'records':None})
+    service=client(SimpleNamespace(resolve=AsyncMock(return_value=SimpleNamespace(base_url='http://fixture'))),registry,request)
+    for _ in range(2):
+        with pytest.raises(ValueError):await service.load('QQQ')
+    assert len(calls)==2 and registry.records()==(old,)
+
+
+@pytest.mark.asyncio
+async def test_reads_during_overlapping_reloads_fail_closed_until_both_finish():
+    import asyncio
+    entered = [asyncio.Event(), asyncio.Event()]
+    release = [asyncio.Event(), asyncio.Event()]
+    posts, gets = [], []
+    async def request(req):
+        if req.method == 'POST':
+            index = len(posts)
+            posts.append(req)
+            entered[index].set()
+            await release[index].wait()
+            return httpx.Response(200)
+        gets.append(req)
+        return httpx.Response(200, json={'records': [record('after-all-reloads')]})
+    registry = SpecRiskRuntimeRegistry()
+    service = client(SimpleNamespace(resolve=AsyncMock(return_value=SimpleNamespace(base_url='http://fixture'))), registry, request)
+    first = asyncio.create_task(service.reload())
+    await entered[0].wait()
+    second = asyncio.create_task(service.reload())
+    await entered[1].wait()
+    with pytest.raises(RuntimeError, match='reload in progress'):
+        await service.load('QQQ')
+    release[0].set()
+    await first
+    with pytest.raises(RuntimeError, match='reload in progress'):
+        await service.load('QQQ')
+    assert not gets and not registry.records()
+    release[1].set()
+    await second
+    assert await service.load('QQQ')
+    assert len(gets) == 1
+    assert registry.records()[0].workflow_id == 'after-all-reloads'
+
+
+@pytest.mark.asyncio
+async def test_cancelled_reload_releases_gate_without_publishing_cached_snapshot():
+    import asyncio
+    entered = asyncio.Event()
+    async def request(req):
+        if req.method == 'POST':
+            entered.set()
+            await asyncio.Event().wait()
+        return httpx.Response(200, json={'records': []})
+    registry = SpecRiskRuntimeRegistry()
+    service = client(SimpleNamespace(resolve=AsyncMock(return_value=SimpleNamespace(base_url='http://fixture'))), registry, request)
+    reload = asyncio.create_task(service.reload())
+    await entered.wait()
+    with pytest.raises(RuntimeError, match='reload in progress'):
+        await service.load('QQQ')
+    reload.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await reload
+    assert service._reloads_inflight == 0
+    assert await service.load('QQQ') is False

@@ -1,17 +1,26 @@
 """Strategy runtime reads through the shared service discovery resolver."""
 from __future__ import annotations
 
+import asyncio
+import time
 from collections.abc import Mapping
+
 import httpx
 
 from .spec_runtime import build_spec_runtime_record
 
 
 class SpecRuntimeClient:
-    def __init__(self, resolver, registry, *, client_factory=httpx.AsyncClient):
+    def __init__(self, resolver, registry, *, client_factory=httpx.AsyncClient, failure_retry_seconds=2.0, clock=time.monotonic):
         self.resolver = resolver
         self.registry = registry
         self.client_factory = client_factory
+        self._clock = clock
+        self._failure_retry_seconds = max(0.0, float(failure_retry_seconds))
+        self._failed_until = {}
+        self._loads = {}
+        self._generation = 0
+        self._reloads_inflight = 0
 
     async def _request(self, method, path, **kwargs):
         config = await self.resolver.resolve()
@@ -33,14 +42,57 @@ class SpecRuntimeClient:
         return response
 
     async def load(self, symbol: str) -> bool:
+        # Coalesce only concurrent authoritative reads, never cache success or
+        # return the retained registry after failure. A short failed-read cooldown
+        # is request-driven; no background polling or trade-state change occurs.
+        if self._reloads_inflight:
+            raise RuntimeError('Strategy SPEC snapshot unavailable; dependency reload in progress')
+        key = (self._generation, symbol)
+        task = self._loads.get(key)
+        if task is None:
+            if self._clock() < self._failed_until.get(symbol, 0):
+                raise RuntimeError('Strategy SPEC snapshot unavailable; retry cooldown active')
+            task = asyncio.create_task(self._load_snapshot(symbol, self._generation))
+            self._loads[key] = task
+            def finished(done):
+                if self._loads.get(key) is done:
+                    self._loads.pop(key, None)
+                if not done.cancelled():
+                    done.exception()  # Observe failure even if every waiter cancelled.
+            task.add_done_callback(finished)
+        # One cancelled consumer must not cancel another risk evaluation's read.
+        return await asyncio.shield(task)
+
+    async def _load_snapshot(self, symbol: str, generation: int) -> bool:
+        try:
+            return await self._load_snapshot_value(symbol, generation)
+        except (httpx.TransportError, httpx.HTTPStatusError) as error:
+            retryable = not isinstance(error, httpx.HTTPStatusError) or error.response.status_code == 429 or error.response.status_code >= 500
+            if retryable and generation == self._generation:
+                self._failed_until[symbol] = self._clock() + self._failure_retry_seconds
+            raise
+
+    async def _load_snapshot_value(self, symbol: str, generation: int) -> bool:
         response = await self._request('GET', '/internal/runtime/risk-ee-spec', params={'symbol': symbol})
         payload = response.json()
         values = payload.get('records') if isinstance(payload, Mapping) else None
         if not isinstance(values, list) or any(not isinstance(item, Mapping) for item in values):
             raise ValueError('Strategy SPEC Risk/EE snapshot contains invalid records')
         records = [build_spec_runtime_record(item) for item in values]
+        if generation != self._generation:
+            raise RuntimeError('Strategy SPEC snapshot invalidated by dependency reload')
         self.registry.replace_for_symbol(symbol, records)
+        self._failed_until.pop(symbol, None)
         return bool(records)
 
     async def reload(self) -> None:
-        await self._request('POST', '/internal/runtime/risk-spec/reload')
+        # An older in-flight read may not overwrite registrations after reload.
+        self._generation += 1
+        self._reloads_inflight += 1
+        try:
+            await self._request('POST', '/internal/runtime/risk-spec/reload')
+            self._failed_until.clear()
+        finally:
+            self._generation += 1
+            self._reloads_inflight -= 1
+
