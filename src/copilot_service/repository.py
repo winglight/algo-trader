@@ -134,7 +134,7 @@ class CopilotRepository(BaseRepository):
 
     async def finish(self, turn, worker, *, result=None, error=None, expired=False):
         async with self.session_factory() as session:
-            row = await self._one(session,"SELECT session_id,lease_until FROM copilot_turns WHERE id=? AND worker_id=? AND state='running' FOR UPDATE",(turn,worker))
+            row = await self._one(session,"SELECT session_id,lease_until,feature FROM copilot_turns WHERE id=? AND worker_id=? AND state='running' FOR UPDATE",(turn,worker))
             if row is None or (expired and row['lease_until'] >= time.time()):
                 return False
             state = 'outcome_unknown' if expired or error in {'COPILOT_OUTCOME_UNKNOWN','COPILOT_ADOPTION_OUTCOME_UNKNOWN'} else 'failed' if error else 'completed'
@@ -147,7 +147,7 @@ class CopilotRepository(BaseRepository):
                                   (state,canonical(result) if result is not None else None,error,time.time(),turn))
             await session.execute('UPDATE copilot_sessions SET active_turn=NULL WHERE id=? AND active_turn=?',(row['session_id'],turn))
             await self._event(session,row['session_id'],turn,'turn.completed' if not error else 'turn.failed',
-                              dict(turnId=turn,state=state,result=result,errorCode=error))
+                              dict(turnId=turn,state=state,result=self.summary(result) if row['feature']=='strategy.generate' else result,errorCode=error))
         return True
 
     async def events(self, owner, identity, after, limit=200):
@@ -155,9 +155,13 @@ class CopilotRepository(BaseRepository):
         rows = await self.fetch_all('SELECT sequence,event_type,payload_json FROM copilot_events WHERE session_id=? AND sequence>? ORDER BY sequence LIMIT ?', (identity,after,limit))
         return [dict(sequence=row['sequence'],type=row['event_type'],payload=json.loads(row['payload_json'])) for row in rows]
 
+    @staticmethod
+    def summary(result):
+        return {key:result[key] for key in ('state','artifactHash','adoptionEligible','adoptionBlockers','executionAuthority','executionReady') if result and key in result}
+
     async def history(self, owner, identity, before=None, limit=30):
         await self.session(owner,identity)
-        query = 'SELECT id,request_id,feature,state,input_json,result_json,error_code,created_at FROM copilot_turns WHERE session_id=?'
+        query = 'SELECT id,request_id,feature,state,input_json,result_json,error_code,created_at,(SELECT MAX(v.version) FROM copilot_candidate_versions v WHERE v.artifact_id=copilot_turns.id) AS candidate_version FROM copilot_turns WHERE session_id=?'
         params = [identity]
         if before:
             cursor = await self.fetch_one('SELECT created_at,id FROM copilot_turns WHERE id=? AND session_id=?',(before,identity))
@@ -168,7 +172,7 @@ class CopilotRepository(BaseRepository):
         rows = await self.fetch_all(query+' ORDER BY created_at DESC,id DESC LIMIT ?',tuple(params+[limit]))
         return [dict(id=row['id'],requestId=row['request_id'],feature=row['feature'],state=row['state'],
                      input={key:value for key,value in json.loads(row['input_json']).items() if not key.startswith('_')},
-                     result=json.loads(row['result_json']) if row['result_json'] else None,errorCode=row['error_code'],createdAt=row['created_at']) for row in rows]
+                     result=(dict(self.summary(json.loads(row['result_json'])),currentVersion=row['candidate_version']) if row['feature']=='strategy.generate' else json.loads(row['result_json'])) if row['result_json'] else None,errorCode=row['error_code'],createdAt=row['created_at']) for row in rows]
 
     async def interrupt(self, owner, turn):
         async with self.session_factory() as session:
@@ -186,7 +190,7 @@ class CopilotRepository(BaseRepository):
         row = await self.fetch_one('SELECT a.id,a.session_id FROM copilot_artifacts a JOIN copilot_sessions s ON s.id=a.session_id WHERE a.id=? AND s.owner=?',(identity,owner))
         if row is None:
             raise CopilotError('COPILOT_NOT_FOUND',404)
-        versions=await self.fetch_all('SELECT version,version_hash,state,created_at FROM copilot_candidate_versions WHERE artifact_id=? ORDER BY version DESC',(identity,))
+        versions=await self.fetch_all('SELECT version,request_id,version_hash,state,created_at FROM copilot_candidate_versions WHERE artifact_id=? ORDER BY version DESC',(identity,))
         if not versions:
             raise CopilotError('COPILOT_CANDIDATE_MIGRATION_REQUIRED',503)
         selected=versions[0]['version'] if version is None else version
@@ -194,7 +198,7 @@ class CopilotRepository(BaseRepository):
         if content is None:
             raise CopilotError('COPILOT_VERSION_NOT_FOUND',404)
         return dict(json.loads(content['payload_json']),id=identity,sessionId=row['session_id'],version=selected,
-                    versionHash=content['version_hash'],currentVersion=versions[0]['version'],versions=[dict(version=item['version'],versionHash=item['version_hash'],state=item['state'],createdAt=item['created_at']) for item in versions])
+                    versionHash=content['version_hash'],currentVersion=versions[0]['version'],versions=[dict(version=item['version'],requestId=item['request_id'],versionHash=item['version_hash'],state=item['state'],createdAt=item['created_at']) for item in versions])
 
     async def save_version(self, owner, identity, request_id, expected, workflow, payload):
         input_hash=hashlib.sha256(canonical(dict(expectedVersion=expected,workflow=workflow)).encode()).hexdigest()

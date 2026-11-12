@@ -112,7 +112,7 @@ def create_app(service,*,jwt_secret,start_callbacks=(),close_callbacks=()):
         identity=await service.authority.authorize(user.username)
         return dict(authorized=identity['authorized'],reasonCode=identity['reasonCode'],
                     modes=['inference'],agentMode=False,agentUnavailableReason='AGENT_SESSION_PROTOCOL_REQUIRED',
-                    features=[dict(id='chat',title='问答',requires=['copilot']),dict(id='strategy.generate',title='生成策略候选',requires=['copilot'])])
+                    features=[dict(id='chat',title='问答',requires=['copilot']),dict(id='strategy.generate',title='生成策略候选',requires=['copilot'])]+([dict(id='strategy.adopt',title='采用候选',requires=['copilot'])] if service.native is not None else []))
 
     def products(scope):
         return ('copilot','options') if str(scope.get('domain','')).startswith('options.') else ('copilot',)

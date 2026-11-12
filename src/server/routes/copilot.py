@@ -47,8 +47,8 @@ async def proxy(path:str,request:Request,user=Depends(get_current_user)):
     content=bytearray()
     async for chunk in request.stream():
         content.extend(chunk)
-        if len(content)>128*1024:
-            raise HTTPException(413,'Request exceeds 128 KiB')
+        if len(content)>512*1024:
+            raise HTTPException(413,'Request exceeds 512 KiB')
     client=httpx.AsyncClient(base_url=base,timeout=httpx.Timeout(30,read=None),trust_env=False,
                              transport=getattr(request.app.state,'copilot_transport',None))
     try:
