@@ -56,3 +56,33 @@ async def test_review_rejects_an_entry_request_without_reading_or_granting_autho
     result=await review_preparation(N(policies=policies),request)
     assert result.prepared is False and result.reasons==['PLAN_PREPARATION_SCOPE_INVALID']
     policies.policy.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_slow_account_download_does_not_age_short_lived_native_costs():
+    spec=saved_spec()
+    request=OptionEntryRequest(context=spec.execution_target,spec=spec,assessment_phase='PLAN_REVIEW',
+        command_id='slow-funds',round_id='no-round',order_group_id='no-order',intent_id='no-intent')
+    clock=[datetime.now(timezone.utc)]
+    class Clock:
+        @staticmethod
+        def now(tz):
+            return clock[0]
+    calendar=N(expires_at=utc_string(clock[0]+timedelta(minutes=1)))
+    caps=native(market_scope(spec.execution_target))
+    caps=replace(caps,observed_at=utc_string(clock[0]),expires_at=utc_string(clock[0]+timedelta(minutes=1)))
+    async def account_read(*args,**kwargs):
+        clock[0]+=timedelta(seconds=10)
+        return N(as_of=clock[0])
+    async def cost_read(*args):
+        return N(as_of=clock[0],expires_at=clock[0]+timedelta(seconds=5))
+    service=N(guardian=N(market=N(calendar=AsyncMock(return_value=calendar),capabilities=AsyncMock(return_value=caps)),
+        account=N(snapshot=AsyncMock(side_effect=account_read))),policies=N(policy=AsyncMock(side_effect=cost_read)))
+    def assess(req,account,cal,policy,capabilities,*,now):
+        assert policy.as_of<=now<policy.expires_at
+        assert (now-account.as_of).total_seconds()<=3
+        raise RuntimeError('both independent sources are still current')
+    with patch('src.risk_service.plan_preparation.datetime',Clock), \
+         patch('src.risk_service.plan_preparation.assess_preparation',side_effect=assess):
+        with pytest.raises(RuntimeError,match='both independent sources are still current'):
+            await review_preparation(service,request)

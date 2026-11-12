@@ -19,7 +19,6 @@ async def review_preparation(service, raw):
         require(request.assessment_phase == 'PLAN_REVIEW' and request.replacement is None,
             'PLAN_PREPARATION_SCOPE_INVALID', 'Only a fixed read-only plan can be prepared.')
         # Read-only review does not require activation or entry readiness.
-        policy=await service.policies.policy(request)
         schedule=spec.entry_policy.schedule
         calendar=await service.guardian.market.calendar(OptionMarketCalendarQuery(context=target,legs=spec.legs,bindings=spec.bindings,
             trade_date=entry_day(spec,datetime.now(timezone.utc),review=True),
@@ -32,6 +31,11 @@ async def review_preparation(service, raw):
             calendar=await service.guardian.market.calendar(calendar.query)
         if utc_datetime(capabilities['expires_at'])<=datetime.now(timezone.utc):
             capabilities=dataclass_to_payload(await service.guardian.market.capabilities(target))
+        # Account activity downloads can exceed a native what-if's five-second
+        # lifetime. Collect its exact funding observations last, rather than
+        # ageing them while unrelated history is downloaded. Original policy
+        # and account source clocks/freshness checks remain unchanged.
+        policy=await service.policies.policy(request)
         now=datetime.now(timezone.utc)
         metrics=assess_preparation(request,account,calendar,policy,capabilities,now=now)
         await service.repository.exposure.evaluate_requirements(account,metrics)
