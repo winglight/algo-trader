@@ -1,5 +1,6 @@
 """Independent fixed-plan review without an entry permit or market assertion."""
 from datetime import datetime, timezone
+import asyncio
 import logging
 from algo_trader_broker_sdk import dataclass_to_payload
 from ati_shared_sdk.common.options.canonical import digest, utc_string, utc_datetime
@@ -24,18 +25,19 @@ async def review_preparation(service, raw):
             trade_date=entry_day(spec,datetime.now(timezone.utc),review=True),
             **(dict(close_buffer_seconds=schedule.close_buffer_minutes*60,broker_buffer_seconds=schedule.close_buffer_minutes*60,entry_buffer_seconds=60) if schedule else {})))
         capabilities=dataclass_to_payload(await service.guardian.market.capabilities(target))
-        account=await service.guardian.account.snapshot(target,refresh=True)
+        # Collect the independent account and native cost sources as one
+        # cohort. Serial collection ages either the account's three-second
+        # observation or the what-if's five-second observation. The adapter
+        # still serializes its native callbacks; no clock is renewed locally.
+        account,policy=await asyncio.gather(
+            service.guardian.account.snapshot(target,refresh=True),
+            service.policies.policy(request))
         # Slow activity collection must not expire an earlier metadata read.
         # One bounded native refresh retains the provider's clocks and scope.
         if utc_datetime(calendar.expires_at)<=datetime.now(timezone.utc):
             calendar=await service.guardian.market.calendar(calendar.query)
         if utc_datetime(capabilities['expires_at'])<=datetime.now(timezone.utc):
             capabilities=dataclass_to_payload(await service.guardian.market.capabilities(target))
-        # Account activity downloads can exceed a native what-if's five-second
-        # lifetime. Collect its exact funding observations last, rather than
-        # ageing them while unrelated history is downloaded. Original policy
-        # and account source clocks/freshness checks remain unchanged.
-        policy=await service.policies.policy(request)
         now=datetime.now(timezone.utc)
         metrics=assess_preparation(request,account,calendar,policy,capabilities,now=now)
         await service.repository.exposure.evaluate_requirements(account,metrics)
