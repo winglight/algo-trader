@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
+import time
 from typing import Literal, Any
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request, Response, status
@@ -642,6 +645,21 @@ async def list_deployments(request: Request) -> StrategySpecDeploymentListRespon
     return await _get_service(request).list_deployments()
 
 
+async def _timed_view_read(stage, deployment_id, section, operation):
+    started = time.perf_counter()
+    outcome = "error"
+    try:
+        result = await operation
+        outcome = "ok"
+        return result
+    finally:
+        logging.getLogger(__name__).info(
+            "strategy_spec.deployment_view.stage",
+            extra={"stage": stage, "deployment_id": deployment_id, "section": section,
+                   "elapsed_ms": round((time.perf_counter() - started) * 1000, 3), "outcome": outcome},
+        )
+
+
 @router.get("/spec/deployments/{deployment_id}/view", summary="Read only the visible deployment detail section")
 async def get_deployment_view(
     deployment_id: int,
@@ -656,22 +674,48 @@ async def get_deployment_view(
     service = _get_service(request)
     try:
         if section == "configuration":
-            return await service.get_deployment_configuration_view(deployment_id)
-        deployment = await service.get_deployment(deployment_id)
+            return await _timed_view_read("configuration", deployment_id, section,
+                service.get_deployment_configuration_view(deployment_id))
+        deployment = await _timed_view_read("deployment", deployment_id, section,
+            service.get_deployment(deployment_id))
         if deployment is None:
             raise KeyError("deployment not found")
         result: dict[str, Any] = {"deployment": deployment.model_dump(by_alias=True, mode="json", exclude={"runtime_override", "compatibility_snapshot", "deployment_validation"})}
-        if section in {"overview", "events"}:
-            groups = await service.get_runtime_log_groups(
-                deployment_id, limit=3 if section == "overview" else 20,
-                load_history_snapshots=section == "events", compact_payload=True,
-            )
+        # These independent reads used to add their I/O latencies. Keep the
+        # existing calculations/contracts, but wait for both concurrently.
+        async def read_logs():
+            return await _timed_view_read("runtime_logs", deployment_id, section,
+                service.get_runtime_log_groups(
+                    deployment_id, limit=3 if section == "overview" else 20,
+                    load_history_snapshots=section == "events", compact_payload=True,
+                ))
+
+        async def read_performance():
+            return await _timed_view_read("performance", deployment_id, section,
+                service.get_deployment_performance(
+                    deployment_id, start_time=start_time, end_time=end_time,
+                    orders_page=orders_page, orders_page_size=orders_page_size if section == "trades" else 1,
+                ))
+
+        groups = performance = None
+        if section == "overview":
+            # Cancel/join sibling work on error or client cancellation; never
+            # leave a failed view's expensive read running in the background.
+            tasks = [asyncio.create_task(read_logs()), asyncio.create_task(read_performance())]
+            try:
+                groups, performance = await asyncio.gather(*tasks)
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+        elif section == "events":
+            groups = await read_logs()
+        else:
+            performance = await read_performance()
+        if groups is not None:
             result["runtimeLogGroups"] = groups.model_dump(by_alias=True, mode="json")
-        if section in {"overview", "trades", "performance"}:
-            performance = await service.get_deployment_performance(
-                deployment_id, start_time=start_time, end_time=end_time,
-                orders_page=orders_page, orders_page_size=orders_page_size if section == "trades" else 1,
-            )
+        if performance is not None:
             excluded = {"by_day"} if section == "trades" else {"recent_orders", "position_groups"} if section == "performance" else {"by_day"}
             result["performance"] = performance.model_dump(by_alias=True, mode="json", exclude=excluded)
             if section == "overview":
@@ -1491,3 +1535,4 @@ async def get_runtime_evaluation_recommendation(
         summary=summary,
         report=report,
     )
+
