@@ -11,6 +11,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ati_shared_sdk.common.workflow_runtime.schemas import StrategyStudioWorkflowDefinition
 from ati_shared_sdk.common.workflow_runtime.workflow_engine import StrategyStudioWorkflowEngine
 from ati_shared_sdk.common.workflow_runtime.llm_contract import WORKFLOW_LLM_CONTRACT_VERSION
+from ati_shared_sdk.common.risk_ee_spec import (
+    build_strategy_risk_overlay_v3_json_schema,
+    build_strategy_exit_lifecycle_v3_json_schema,
+    get_ee_requirement_materialization_contract,
+)
 
 
 class GenerationRequest(BaseModel):
@@ -33,7 +38,12 @@ class StrategyGenerator:
         return {
             'version': WORKFLOW_LLM_CONTRACT_VERSION,
             'workflowSchema': StrategyStudioWorkflowDefinition.model_json_schema(by_alias=True),
-            'nativeCompilation':'Entry workflows require explicit subscriptions, trade_signal_batch output and executable exit protection. Strategy v3 requires explicit risk/exit specs; no implied risk budget.',
+            'nativeCompilation':'Entry workflows require explicit subscriptions, trade_signal_batch output and executable exit protection. For Strategy v3, runtimeSpecs.riskSpec and runtimeSpecs.eeSpec use the authoritative schemas in runtimeSpecSchemas below, rather than the generic object fields in workflowSchema. No implied risk budget.',
+            'runtimeSpecSchemas': {
+                'riskSpec': build_strategy_risk_overlay_v3_json_schema(),
+                'eeSpec': build_strategy_exit_lifecycle_v3_json_schema(),
+            },
+            'exitMaterialization': get_ee_requirement_materialization_contract(),
             'nodes': [node.model_dump(mode='json', by_alias=True) for node in self.engine.list_node_definitions()
                       if 'coded' not in node.node_type and 'python' not in node.node_type],
         }

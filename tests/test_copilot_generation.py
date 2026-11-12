@@ -55,3 +55,22 @@ def test_generator_integrates_with_authenticated_core_inference():
     result = asyncio.run(StrategyGenerator(ai.complete).generate(GenerationRequest(goal='analysis candidate'), request_id='req'))
     assert result['state'] == 'valid_candidate'
     assert len(requests) == 1
+
+
+def test_generation_prompt_includes_executable_runtime_contracts():
+    from ati_shared_sdk.common.risk_ee_spec import (
+        build_strategy_risk_overlay_v3_json_schema,
+        build_strategy_exit_lifecycle_v3_json_schema,
+    )
+    calls = []
+    async def complete(**kwargs):
+        calls.append(kwargs)
+        return workflow()
+    asyncio.run(StrategyGenerator(complete).generate(
+        GenerationRequest(goal='Analysis draft'), request_id='runtime-contract'))
+    contract = json.loads(calls[0]['prompt'])['contract']
+    assert contract['runtimeSpecSchemas']['riskSpec'] == build_strategy_risk_overlay_v3_json_schema()
+    exit_schema = contract['runtimeSpecSchemas']['eeSpec']
+    assert exit_schema == build_strategy_exit_lifecycle_v3_json_schema()
+    assert 'hard_stop.atr_multiple' in exit_schema['properties']['rules']['items']['properties']['semantic']['enum']
+    assert len(calls[0]['prompt'].encode()) < 256000
