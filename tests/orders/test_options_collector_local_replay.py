@@ -163,11 +163,16 @@ async def test_sync_progress_exposes_bounded_native_pending_reasons_without_raw_
     collector.replay=AsyncMock(return_value=[])
     collector.ingest=AsyncMock(return_value=7)
     collector._cursor=AsyncMock(return_value={'consumed_sequence':7,'replay_sequence':0})
-    retained={'receipt_id':'synthetic-native-receipt','processing_state':'QUARANTINED','reason':'BROKER_CORRELATION_CONFLICT'}
-    collector.inbox=N(pending=AsyncMock(return_value=[retained]))
+    retained={'receipt_id':'synthetic-native-receipt','processing_state':'RECEIVED','reason':'BROKER_CORRELATION_CONFLICT','source':'IB_OPTION_CALLBACK'}
+    collector.inbox=N(pending=AsyncMock(return_value=[retained]),get=AsyncMock(return_value={'raw_payload':b'{"kind":"commissionReport","native_account_ref":"private-account","contract":{"secType":"BAG"},"execution":{"price":99}}'}))
     result=await collector.collect(TARGET)
     from ati_shared_sdk.common.options.broker_journal import JournalSyncReceipt
     assert JournalSyncReceipt.model_validate(result).unresolved_receipts == 1
     assert 'BROKER_CORRELATION_CONFLICT' in caplog.text and 'synthetic-native-receipt' in caplog.text
     collector.inbox.pending.assert_awaited_once_with(TARGET,limit=20)
     assert 'raw_payload' not in str(result)
+    assert 'commissionReport' in caplog.text and 'BAG' in caplog.text
+    assert 'private-account' not in caplog.text and 'price' not in caplog.text
+    await collector.collect(TARGET)
+    collector.inbox.get.assert_awaited_once_with(TARGET,'synthetic-native-receipt',include_raw=True)
+    assert caplog.text.count('Native option receipt unresolved') == 1

@@ -24,6 +24,7 @@ class OptionJournalCollector:
         self.sessions, self.client, self.guard = session_factory, client, guard
         self.inbox = OptionEventInbox(session_factory)
         self._after_account = ""
+        self._reported_pending = {}
         self.account_fees = None
         self.signals = signals
 
@@ -223,8 +224,25 @@ class OptionJournalCollector:
                 WHERE account_key=:key AND processing_state<>'APPLIED'""", {"key": account_key(target)})
         unresolved = await self.inbox.pending(target, limit=min(limit, 20)) if pending["n"] else []
         for item in unresolved:
-            LOGGER.warning('Native option receipt unresolved receipt=%s state=%s reason=%s',
-                item['receipt_id'], item['processing_state'], item.get('reason'))
+            marker = (item['processing_state'], item.get('reason'))
+            if self._reported_pending.get(item['receipt_id']) == marker:
+                continue
+            metadata = {}
+            if item['processing_state'] == 'RECEIVED':
+                retained = await self.inbox.get(target, item['receipt_id'], include_raw=True)
+                if item.get('source') == 'IB_OPTION_CALLBACK':
+                    raw = payload(retained['raw_payload'])
+                    # Fixed native frame labels only; no account, payload or fee values.
+                    for key, value in dict(kind=raw.get('kind'),
+                            security_type=(raw.get('contract') or {}).get('secType'),
+                            native_status=(raw.get('state') or {}).get('status')).items():
+                        if isinstance(value, str) and value.isalnum() and len(value) <= 32:
+                            metadata[key] = value
+            LOGGER.warning('Native option receipt unresolved receipt=%s state=%s reason=%s frame=%s',
+                item['receipt_id'], item['processing_state'], item.get('reason'), metadata)
+            if len(self._reported_pending) >= 256:
+                self._reported_pending.pop(next(iter(self._reported_pending)))
+            self._reported_pending[item['receipt_id']] = marker
         return {"context": target.model_dump(mode="json"), "consumed_sequence": max(consumed, cursor["consumed_sequence"]),
             "observed_runner_head": page.head_sequence, "has_more": cursor["consumed_sequence"] < page.head_sequence,
             "replayed_receipts": len(applied), "unresolved_receipts": pending["n"], "replay_sequence": cursor["replay_sequence"]}
