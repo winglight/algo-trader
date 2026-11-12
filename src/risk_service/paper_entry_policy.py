@@ -214,21 +214,27 @@ class PaperNativeEntryPolicies:
             except BrokerContractError as exc:
                 raise OptionDomainError('NATIVE_ENTRY_COST_INVALID',
                     'Native fee evidence belongs to another exact order or expired request.') from exc
-            if preview.estimated_fee_cash is None:
+            # A native range may be returned without a point estimate (notably
+            # for SMART BAGs). Reserve its verified USD upper observation,
+            # retaining the point estimate as unknown in the original preview.
+            # This remains an exact-order what-if observation, not a guarantee
+            # of future fees or a replacement for actual fee reconciliation.
+            fee_cash = costs.max_cash if costs.max_cash is not None else preview.estimated_fee_cash
+            if fee_cash is None:
                 # Fee-only native projection: no credentials, account values or
                 # order payload. Preserve renamed TWS fields for diagnosis.
                 logging.getLogger(__name__).warning(
                     'Native option fee unavailable phase=%s action=%s api=%s basis=%s fields=%s',
                     request.assessment_phase, action, costs.api_version, costs.field_basis,
                     json.loads(costs.raw_evidence_json)['native_fields'])
-            require(preview.estimated_fee_cash is not None,
-                'FEE_ESTIMATE_UNAVAILABLE', 'Native opening and closing fee estimates are unavailable.')
+            require(fee_cash is not None,
+                'FEE_ESTIMATE_UNAVAILABLE', 'Native opening and closing fee observations are unavailable.')
             require(utc_datetime(native.valid_until) > utc_datetime(preview.observed_at)
                     and all(utc_datetime(leg.binding.qualified_at) <= utc_datetime(preview.observed_at)
                             for leg in native.legs),
                 'NATIVE_ENTRY_COST_INVALID', 'Native cost timestamps must match current exact requests and qualifications.')
             observations.append(utc_datetime(preview.observed_at))
-            fees.append(decimal_value(preview.estimated_fee_cash))
+            fees.append(decimal_value(fee_cash))
         oldest, newest = min(observations), max(observations)
         expires = min(oldest + timedelta(seconds=5), utc_datetime(calendar.expires_at),
                       utc_datetime(calendar.entry_deadline),
