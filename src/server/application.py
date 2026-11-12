@@ -1423,6 +1423,7 @@ def create_app(
         allowed_topics.add("license.recovery")
         allowed_topics.add("system.info")
         allowed_topics.add("ai.provider.changed")
+        allowed_topics.add("ai.assessment-policy.changed")
         allowed_topics.update(
             {
                 "broker.adapter.switch.started",

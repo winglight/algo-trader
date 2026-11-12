@@ -604,6 +604,13 @@ def create_app(
             LOGGER.exception("Failed to ensure option contract columns on orders table")
         await repository_obj.validate_adapter_schema()
 
+        assessment_gate=resources.assessment_gate
+        if assessment_gate is None and callable(getattr(repository_obj,'session_factory',None)):
+            from ati_shared_sdk.common.copilot_assessments import AssessmentRepository,NativeAssessmentClient,NativeAssessmentGate,native_binding_reader
+            copilot_resolver=ServiceConfigResolver('copilot',discovery=RedisServiceDiscovery(resources.redis_manager) if resources.redis_manager is not None else None,
+                explicit_base_url=env_map.get('ORDERS_COPILOT_URL'))
+            copilot_client=NativeAssessmentClient(copilot_resolver.endpoint.resolve,option_auth.outbound_token('orders'))
+            assessment_gate=NativeAssessmentGate(AssessmentRepository(repository_obj.session_factory),'orders',copilot_client.evaluate,copilot_client.validate,binding_reader=native_binding_reader())
         service = OrderExecutionService(
             repository_obj,
             settings,
@@ -615,6 +622,7 @@ def create_app(
             exposure_admission=exposure_admission,
             guarded_runner_client=option_runner_client or getattr(resources.option_context_guard, "client", None),
             change_signals=option_changes,
+            assessment_gate=assessment_gate,
         )
 
         app.state.order_service = service

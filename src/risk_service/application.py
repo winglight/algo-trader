@@ -539,6 +539,12 @@ def create_app(
         guardian = OptionGuardian(protection_repository, orders=resources.option_guardian_orders, account=exposure_account,
             market=resources.option_guardian_market, new_entry_enabled=entry_flag == "true", require_worker_readiness=True,
             signals=option_signals, pubsub=pubsub_channel)
+        from ati_shared_sdk.common.copilot_assessments import AssessmentRepository,NativeAssessmentClient,NativeAssessmentGate,native_binding_reader
+        from ati_shared_sdk.common.discovery import RedisServiceDiscovery
+        copilot_resolver=ServiceConfigResolver('copilot',discovery=resources.service_discovery or (RedisServiceDiscovery(resources.redis_manager) if resources.redis_manager is not None else None),
+            explicit_base_url=env_map.get('RISK_COPILOT_URL'))
+        copilot_client=NativeAssessmentClient(copilot_resolver.endpoint.resolve,exposure_auth.outbound_token('risk'))
+        guardian.assessment_gate=NativeAssessmentGate(AssessmentRepository(protection_repository.sessions),'risk',copilot_client.evaluate,copilot_client.validate,binding_reader=native_binding_reader())
         guardian_enabled = resources.option_guardian_enabled or os.getenv("RISK_OPTIONS_GUARDIAN_ENABLED", "").lower() in _TRUTHY
         app.state.option_protection_repository = protection_repository
         app.state.option_guardian = guardian

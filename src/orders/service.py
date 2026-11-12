@@ -378,11 +378,13 @@ class OrderExecutionService:
         exposure_admission=None,
         guarded_runner_client=None,
         change_signals=None,
+        assessment_gate=None,
     ) -> None:
         self._repository = repository
         self._exposure_admission = exposure_admission
         self._guarded_runner_client = guarded_runner_client
         self._change_signals = change_signals
+        self._assessment_gate = assessment_gate
         from .lifecycle_events import OrderLifecycleEvents
         self._lifecycle_events = OrderLifecycleEvents(self)
         register_changes = getattr(repository, 'add_change_listener', None)
@@ -1563,6 +1565,7 @@ class OrderExecutionService:
 
     async def shutdown(self) -> None:
         """Release resources held by the service."""
+        if self._assessment_gate is not None:await self._assessment_gate.close()
 
         warmup_task = self._ib_warmup_task
         self._ib_warmup_task = None
@@ -2339,6 +2342,14 @@ class OrderExecutionService:
                 return existing_spec_exit
 
         command_id = submission.command_id or str(uuid4())
+        assessment_receipt=None;assessment_subject=None
+        if self._assessment_gate is not None and not submission.reduce_only:
+            from .copilot_assessment import subject as assessment_projection,asset_class
+            from ati_shared_sdk.common.copilot_assessments import AssessmentError
+            assessment_subject=assessment_projection(submission,sec_type)
+            try:
+                assessment_receipt=await self._assessment_gate.admit(asset_class(sec_type),command_id,assessment_subject,reducing=bool(submission.reduce_only))
+            except AssessmentError as error:raise OrderExecutionError(error.code) from None
         if not self._normalise_identifier(submission.client_order_id):
             # Persist a stable idempotency key before the adapter call.  UUID
             # length is within Alpaca's client_order_id limit and remains safe
@@ -2395,6 +2406,14 @@ class OrderExecutionService:
         spec_claim_attempted = False
         async def send_to_broker(intent=None):
             nonlocal dispatch_started
+            if self._assessment_gate is not None and not submission.reduce_only:
+                from .copilot_assessment import subject as assessment_projection,asset_class
+                from ati_shared_sdk.common.copilot_assessments import AssessmentError
+                try:
+                    await self._assessment_gate.validate(asset_class(sec_type),command_id,assessment_projection(submission,sec_type),assessment_receipt,reducing=bool(submission.reduce_only))
+                except AssessmentError as error:raise OrderExecutionError(error.code) from None
+                # The optional opinion never replaces the native final gate.
+                await self._enforce_global_risk_gate(submission)
             if intent is not None:
                 require(sec_type == "STK", "BROKER_GUARDED_ASSET_UNAVAILABLE", "This asset requires its own guarded native writer.")
                 dispatch_started = True

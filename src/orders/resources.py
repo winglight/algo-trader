@@ -47,3 +47,4 @@ class OrdersServiceResources:
     option_account_client: "OptionAccountClient | None" = None
     option_market_client: "OptionMarketClient | None" = None
     exposure_admission: "LegacyExposureAdmission | None" = None
+    assessment_gate: object | None = None

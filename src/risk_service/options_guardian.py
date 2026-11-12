@@ -138,6 +138,16 @@ class OptionGuardian:
         orders = None
         if evidence is not None and evidence.request.replacement is not None:
             orders = await self._orders().protection_snapshot(details.replacement_receipt.request.query)
+        optional_gate=getattr(self,'assessment_gate',None)
+        if optional_gate is not None and await optional_gate.covers('OPTIONS',required=True):
+            from .copilot_assessment import subject
+            from ati_shared_sdk.common.copilot_assessments import AssessmentError
+            payload=subject(evidence.request,evidence,current_account=account) if evidence is not None else {}
+            subject_id=evidence.request.command_id if evidence is not None else command.order_group.command_id
+            try:
+                receipt=await optional_gate.retained('OPTIONS',subject_id,payload)
+                await optional_gate.validate('OPTIONS',subject_id,payload,receipt)
+            except AssessmentError as error:raise OptionDomainError(error.code,'The optional native entry assessment is not valid.',status=409) from None
         result = await entry_authority(self.repository, command, account, expected_version=expected_version, orders=orders)
         self.require_new_entry()
         return result
@@ -580,6 +590,8 @@ class OptionGuardian:
             self._input_task = asyncio.create_task(self._runtime.inputs(), name='option-guardian-inputs')
 
     async def stop(self):
+        optional_gate=getattr(self,'assessment_gate',None)
+        if optional_gate is not None:await optional_gate.close()
         tasks = [task for task in (self._task, self._input_task) if task is not None]
         for task in tasks:
             task.cancel()

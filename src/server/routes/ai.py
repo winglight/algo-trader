@@ -3,12 +3,46 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import ValidationError
+from pydantic import ValidationError,Field
+from ati_shared_sdk.common.copilot_assessments import AssessmentRepository,AssessmentPolicy,AssessmentError
 
 from ati_shared_sdk.common.http_security import get_current_user
 from src.ai_provider.provider import LocalLlmProviderWrite, LocalLlmService, ProviderRevisionConflict
 
 router = APIRouter(tags=["ai-provider"])
+
+
+class AssessmentPolicyWrite(AssessmentPolicy):
+    expected_revision:int=Field(alias='expectedRevision',ge=0)
+
+
+@router.api_route('/ai/assessment-policy',methods=['GET','PUT'])
+@router.api_route('/api/ai/assessment-policy',methods=['GET','PUT'],include_in_schema=False)
+async def assessment_policy(request:Request,user=Depends(get_current_user)):
+    if 'admin' not in user.roles:raise HTTPException(403,'admin role required')
+    instance=service(request)
+    factory=getattr(getattr(instance,'_store',None),'session_factory',None)
+    if factory is None:raise HTTPException(503,detail={'code':'AI_STORAGE_UNAVAILABLE'})
+    repository=AssessmentRepository(factory)
+    try:
+        if request.method=='GET':return JSONResponse((await repository.policy()).model_dump(by_alias=True),headers={'Cache-Control':'no-store'})
+        raw=await request.body()
+        if len(raw)>4096:raise HTTPException(413,detail={'code':'COPILOT_ASSESSMENT_POLICY_INVALID'})
+        try:value=AssessmentPolicyWrite.model_validate_json(raw)
+        except ValidationError:raise HTTPException(422,detail={'code':'COPILOT_ASSESSMENT_POLICY_INVALID'}) from None
+        if value.mode!='OFF':
+            from .copilot import enabled
+            from src.server.optional_products import require_product
+            if not enabled():raise HTTPException(409,detail={'code':'COPILOT_DISABLED'})
+            await require_product(request,'copilot')
+            if (await instance.provider()).get('configState')!='configured':raise HTTPException(409,detail={'code':'AI_PROVIDER_SETUP_REQUIRED'})
+        # Disabling remains available after product revocation or uninstall.
+        saved=await repository.save_policy(AssessmentPolicy.model_validate(value.model_dump(exclude={'expected_revision','revision'})),value.expected_revision)
+        result=saved.model_dump(by_alias=True)
+        hub=getattr(request.app.state,'websocket_hub',None)
+        if hub is not None:await hub.broadcast('ai.assessment-policy.changed',result)
+        return JSONResponse(result,headers={'Cache-Control':'no-store'})
+    except AssessmentError as error:raise HTTPException(409,detail={'code':error.code}) from None
 
 
 def service(request: Request) -> LocalLlmService:

@@ -19,6 +19,13 @@ class AssessmentEvidence:
         def part(kind,data):
             version=digest(data);parts.append(dict(id=kind+':'+version,kind=kind,source='native-owner' if kind=='subject' else kind.split('.')[0],payloadHash=version,data=data))
         part('subject',dict(eventId=subject['event_id'],subjectId=subject['subject_id'],subjectVersion=subject['subject_version'],assetClass=subject['asset_class'],payload=payload))
+        if subject['asset_class']=='OPTIONS':
+            owner=payload.get('ownerEvidence')
+            times=owner.get('sourceTimes') if isinstance(owner,dict) else None
+            stamps=[parse_time(value) for value in times] if isinstance(times,list) and 1<=len(times)<=16 else []
+            if subject['source_role']!='risk' or not stamps or any(stamp is None or not 0<=(now-stamp).total_seconds()<=ttl for stamp in stamps):missing.append('OPTIONS_NATIVE_RISK_EVIDENCE_REQUIRED')
+            else:
+                deadlines.extend(stamp.timestamp()+ttl for stamp in stamps);part('options.risk',owner)
         if not isinstance(symbol,str) or not 1<=len(symbol)<=64:
             missing.append('NATIVE_INSTRUMENT_MISSING')
         else:
@@ -59,5 +66,10 @@ class AssessmentEvidence:
                     part(kind,value)
                 if len(set(accounts))>1:missing.append('NATIVE_ACCOUNT_BINDING_CHANGED')
         missing=sorted(set(missing))
+        def material(part):
+            data=part['data']
+            if part['kind']=='market.price':return {key:value for key,value in data.items() if key not in {'timestamp','observed_at'}}
+            if part['kind'].startswith('account.'):return {key:value for key,value in data.items() if key!='updated_at'}
+            return data
         return dict(schema='ati.copilot.assessment-evidence/1',scope=dict(instrument=symbol),parts=parts,missingInputs=missing,
-            evidenceVersion=digest([(part['kind'],part['payloadHash']) for part in parts]),capturedAt=now.isoformat(),validUntil=min(deadlines),atomicSnapshot=False,executionAuthority=False)
+            evidenceVersion=digest([(part['kind'],digest(material(part))) for part in parts]),capturedAt=now.isoformat(),validUntil=min(deadlines),atomicSnapshot=False,executionAuthority=False)
