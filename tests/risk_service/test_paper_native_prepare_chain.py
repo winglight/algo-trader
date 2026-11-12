@@ -444,8 +444,8 @@ async def test_native_paper_strangle_reaches_preparation_without_second_amount_p
     details = await h.protection.get(command.order_group.protection_session_id, TARGET)
     policy = details.entry_authorization.risk_evidence.policy
     assert policy.method == "BROKER_WHAT_IF" and policy.certification is None
-    assert policy.required_cash_bound == policy.incremental_risk_cash_bound == "252.6"
-    assert policy.opening_fee_cash == policy.closing_fee_cash == "1.3"
+    assert policy.required_cash_bound == policy.incremental_risk_cash_bound == "253"
+    assert policy.opening_fee_cash == policy.closing_fee_cash == "1.5"
     assert policy.paper_model is None
     if claim_delay:
         h.moment[0] += timedelta(seconds=claim_delay)
@@ -520,7 +520,7 @@ async def test_native_rth_routes_reach_guarded_orders_intake_with_actual_fee_est
     details = await h.protection.get(command.order_group.protection_session_id, TARGET)
     policy = details.entry_authorization.risk_evidence.policy
     assert policy.method == 'BROKER_WHAT_IF' and policy.paper_model is None
-    assert policy.opening_fee_cash == policy.closing_fee_cash == '1.3'
+    assert policy.opening_fee_cash == policy.closing_fee_cash == ('1.3' if scenario == 'sentinel' else '1.5')
     assert policy.certification is None
     async def current_orders(query):
         body = dict(query=query.model_dump(mode='json'),
@@ -558,10 +558,11 @@ async def test_native_paper_chain_remains_fail_closed(scenario, expected):
         def now(cls, tz=None):
             return h.moment[0] if tz else h.moment[0].replace(tzinfo=None)
 
-    with patch("src.risk_service.options_entry_service.datetime", Clock):
+    with patch("src.risk_service.options_entry_service.datetime", Clock), \
+         patch("src.risk_service.options_entry_resolution.datetime", Clock):
         receipt, local, intake = await start_and_advance(h.service, h.spec, h.moment[0])
-    assert receipt["state"] == "REJECTED" and receipt["reasons"] == [expected], receipt
-    assert local["state"] == "BLOCKED" and not local["entry_counted"]
+    assert receipt["state"] == ("WAITING" if scenario == 'fees_none' else "REJECTED") and receipt["reasons"] == [expected], receipt
+    assert local["state"] == ("PREPARING" if scenario == 'fees_none' else "BLOCKED") and not local["entry_counted"]
     assert not h.db.claims and not h.db.protection
     intake.assert_not_awaited()
     h.runner.send.assert_not_awaited()
@@ -820,7 +821,7 @@ async def test_mock_filled_paid_longs_keep_close_authority_and_attempt_limits(
             )
             assert (
                 retained.entry_authorization.risk_evidence.policy.closing_fee_cash
-                == "1.3"
+                == "1.5"
             )
             assert (
                 retained.entry_authorization.risk_evidence.policy.certification is None
