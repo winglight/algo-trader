@@ -82,27 +82,34 @@ async def test_first_review_collects_account_instead_of_requiring_warm_cache():
 @pytest.mark.asyncio
 @pytest.mark.parametrize('market_fails', [False, True])
 async def test_quote_entry_overlaps_native_account_and_market_and_joins_failures(market_fails):
-    refreshing, quoting = asyncio.Event(), asyncio.Event()
+    refreshing, quoting, funding = asyncio.Event(), asyncio.Event(), asyncio.Event()
     finished = []
     account_result = SimpleNamespace(observation=SimpleNamespace(as_of=utc_string(datetime.now(timezone.utc))))
     quote_result = SimpleNamespace(expires_at=utc_string(datetime.now(timezone.utc)+timedelta(minutes=1)))
     async def refresh(*args, **kwargs):
         refreshing.set()
         await quoting.wait()
+        await funding.wait()
         finished.append('account')
         return account_result
     async def quote(*args):
         quoting.set()
         await refreshing.wait()
+        await funding.wait()
         if market_fails:
             raise RuntimeError('native quote failed')
         return quote_result
+    async def costs(*args):
+        funding.set()
+        await refreshing.wait()
+        await quoting.wait()
+        return SimpleNamespace(model_dump=lambda **kw: {})
     calendar = SimpleNamespace(expires_at=utc_string(datetime.now(timezone.utc)+timedelta(minutes=1)))
     guardian = SimpleNamespace(account=SimpleNamespace(snapshot=AsyncMock(side_effect=refresh)),
         market=SimpleNamespace(calendar=AsyncMock(return_value=calendar), snapshot=AsyncMock(side_effect=quote)),
         require_new_entry=lambda: None)
     service = OptionEntryService(guardian, policies=SimpleNamespace(
-        policy=AsyncMock(return_value=SimpleNamespace(model_dump=lambda **kw: {}))))
+        policy=AsyncMock(side_effect=costs)))
     request = SimpleNamespace(context=object(), model_policy=None, assessment_phase='ENTRY', spec=SimpleNamespace(
         legs=[], bindings=[], entry_policy=SimpleNamespace(schedule=None, underlying_trigger=None, closed_bar_trigger=None,
             trade_date='2026-10-22', max_quote_age_ms=5000, max_leg_skew_ms=1000)))

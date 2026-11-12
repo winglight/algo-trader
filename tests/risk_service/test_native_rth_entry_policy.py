@@ -159,3 +159,17 @@ async def test_native_fee_proof_cannot_be_reused_for_another_exact_order():
     with pytest.raises(OptionDomainError, match='NATIVE_ENTRY_COST_INVALID'):
         await provider.policy(request)
     assert not provider._cache
+
+
+@pytest.mark.asyncio
+async def test_new_assessment_recollects_costs_while_claim_keeps_original_handoff():
+    request, provider, guardian, now = fixture(plan_override=plan('CALL_DEBIT_VERTICAL'),
+        assessment_phase='ENTRY', maximum=None, margin='100')
+    first = await provider.policy(request)
+    now[0] += timedelta(seconds=6)
+    await provider.validate_current(request, first)
+    assert guardian.admission_activation.runner.preview_option_order.await_count == 2
+    second = await provider.policy(request)
+    assert guardian.admission_activation.runner.preview_option_order.await_count == 4
+    assert second.as_of == utc_string(now[0])
+    assert first.as_of == utc_string(NOW)

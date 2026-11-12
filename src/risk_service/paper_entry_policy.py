@@ -87,7 +87,9 @@ class PaperNativeEntryPolicies:
         async with self._lock:
             now = self.clock()
             self._cache = {key: value for key, value in self._cache.items()
-                           if utc_datetime(value.expires_at) > now}
+                           if utc_datetime(value.expires_at) > now
+                           and (value.method != 'BROKER_WHAT_IF'
+                                or now - utc_datetime(value.as_of) < timedelta(seconds=5))}
             if key in self._cache:
                 result = self._cache[key]
                 await self.validate_current(request, result)

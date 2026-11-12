@@ -72,7 +72,8 @@ class OptionEntryService:
             await activation.check_entry_phase(spec)
         require(self.guardian.account is not None and self.guardian.market is not None,
                 "ENTRY_INPUTS_UNAVAILABLE", "Independent Account and Market services are required.")
-        policy = OptionEntryPolicyEvidence.model_validate((await self.policies.policy(request)).model_dump(mode="json"))
+        policy = (OptionEntryPolicyEvidence.model_validate((await self.policies.policy(request)).model_dump(mode="json"))
+                  if request.model_policy is not None else None)
         schedule = spec.entry_policy.schedule
         calendar = await self.guardian.market.calendar(OptionMarketCalendarQuery(
             **(dict(close_buffer_seconds=schedule.close_buffer_minutes*60, broker_buffer_seconds=schedule.close_buffer_minutes*60, entry_buffer_seconds=60) if schedule else {}), context=target, legs=spec.legs,
@@ -120,11 +121,12 @@ class OptionEntryService:
             query = OptionMarketQuery(context=target, legs=spec.legs, bindings=spec.bindings,
                 purpose="ENTRY", max_age_ms=spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms)
             results = await asyncio.gather(self.guardian.account.snapshot(target, refresh=True),
-                self.guardian.market.snapshot(query), return_exceptions=True)
+                self.guardian.market.snapshot(query), self.policies.policy(request), return_exceptions=True)
             for result in results:
                 if isinstance(result, BaseException):
                     raise result
-            account, market = results
+            account, market, policy = results
+            policy = OptionEntryPolicyEvidence.model_validate(policy.model_dump(mode="json"))
             if utc_datetime(market.expires_at) <= datetime.now(timezone.utc):
                 # Finish any quote reacquisition before the final funds read;
                 # otherwise that slow quote can consume the renewed funds TTL.
@@ -152,6 +154,9 @@ class OptionEntryService:
         try:
             metrics = assess_entry(request, account, market, calendar, policy, now=now,model=model,underlying=underlying,closed_bars=closed_bars)
         except OptionDomainError as exc:
+            logging.getLogger(__name__).warning(
+                'Option entry inputs refused code=%s detail=%s policy_as_of=%s policy_expires=%s evaluated_at=%s',
+                exc.code, str(exc), policy.as_of, policy.expires_at, utc_string(now))
             detailed=entry_account_refusal(exc,account,target)
             if detailed is exc:
                 raise
