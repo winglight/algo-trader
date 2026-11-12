@@ -5,6 +5,7 @@ import logging
 from algo_trader_broker_sdk import dataclass_to_payload
 from ati_shared_sdk.common.options.canonical import digest, utc_string, utc_datetime
 from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
+from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarQuery
 from ati_shared_sdk.common.options.plan_preparation import assess_preparation, PlanPreparationDecision, PlanPreparationEvidence
@@ -38,6 +39,17 @@ async def review_preparation(service, raw):
             calendar=await service.guardian.market.calendar(calendar.query)
         if utc_datetime(capabilities['expires_at'])<=datetime.now(timezone.utc):
             capabilities=dataclass_to_payload(await service.guardian.market.capabilities(target))
+        # The native source lock can let cost reads finish after the account
+        # source in the concurrent cohort. One actual account reread is allowed
+        # when the configured bound was consumed; never relabel the old source
+        # or relax either the configured bound or native five-second gate.
+        if isinstance(account,AccountEvidenceSnapshot):
+            at=datetime.now(timezone.utc)
+            source_times=(account.observation.as_of,account.ownership.as_of,
+                *(position.broker_as_of for position in account.observation.positions))
+            if any((at-utc_datetime(value)).total_seconds()*1000>spec.risk_policy.account_snapshot_max_age_ms
+                    for value in source_times):
+                account=await service.guardian.account.snapshot(target,refresh=True)
         now=datetime.now(timezone.utc)
         metrics=assess_preparation(request,account,calendar,policy,capabilities,now=now)
         await service.repository.exposure.evaluate_requirements(account,metrics)

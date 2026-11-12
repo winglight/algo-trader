@@ -86,3 +86,30 @@ async def test_slow_account_download_does_not_age_short_lived_native_costs():
          patch('src.risk_service.plan_preparation.assess_preparation',side_effect=assess):
         with pytest.raises(RuntimeError,match='both independent sources are still current'):
             await review_preparation(service,request)
+
+
+@pytest.mark.asyncio
+async def test_source_lock_delay_gets_one_real_account_reread_without_changing_bound():
+    from tests.risk_service.test_settings_backed_admission import snapshot
+    spec=saved_spec()
+    request=OptionEntryRequest(context=spec.execution_target,spec=spec,assessment_phase='PLAN_REVIEW',
+        command_id='source-lock-delay',round_id='no-round',order_group_id='no-order',intent_id='no-intent')
+    now=datetime.now(timezone.utc)
+    old=snapshot(target=spec.execution_target,now=now-timedelta(seconds=4),sequence=2)
+    fresh=snapshot(target=spec.execution_target,now=now,sequence=3)
+    calendar=N(expires_at=utc_string(now+timedelta(minutes=1)))
+    caps=native(market_scope(spec.execution_target))
+    caps=replace(caps,observed_at=utc_string(now),expires_at=utc_string(now+timedelta(minutes=1)))
+    account=N(snapshot=AsyncMock(side_effect=[old,fresh]))
+    service=N(guardian=N(market=N(calendar=AsyncMock(return_value=calendar),capabilities=AsyncMock(return_value=caps)),
+        account=account),policies=N(policy=AsyncMock(return_value=object())))
+    def assess(req,observed,*args,**kwargs):
+        assert observed is fresh
+        assert req.spec.risk_policy.account_snapshot_max_age_ms==spec.risk_policy.account_snapshot_max_age_ms
+        assert old.observation.as_of!=fresh.observation.as_of
+        raise RuntimeError('actual refreshed source reached assessment')
+    with patch('src.risk_service.plan_preparation.assess_preparation',side_effect=assess):
+        with pytest.raises(RuntimeError,match='actual refreshed source reached assessment'):
+            await review_preparation(service,request)
+    assert account.snapshot.await_count==2
+    service.policies.policy.assert_awaited_once()
