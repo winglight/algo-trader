@@ -65,6 +65,7 @@ def test_sessions_jobs_artifacts_isolation_and_revocation(monkeypatch):
                             return accepted,current
                     accepted,current=await request('chat-request','chat')
                     assert current['result']['answer']=='Synthetic response'
+                    assert current['requestId']=='chat-request'
                     duplicate=await client.post('/copilot/sessions/'+identity+'/turns',json={'requestId':'chat-request','text':'Synthetic request','feature':'chat'})
                     assert duplicate.json()['duplicate'] and len(ai.calls)==1
                     assert (await client.post('/copilot/sessions/'+identity+'/turns',json={'requestId':'chat-request','text':'changed'})).status_code==409

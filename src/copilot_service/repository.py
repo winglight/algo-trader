@@ -143,7 +143,7 @@ class CopilotRepository(BaseRepository):
 
     async def history(self, owner, identity, before=None, limit=30):
         await self.session(owner,identity)
-        query = 'SELECT id,feature,state,input_json,result_json,error_code,created_at FROM copilot_turns WHERE session_id=?'
+        query = 'SELECT id,request_id,feature,state,input_json,result_json,error_code,created_at FROM copilot_turns WHERE session_id=?'
         params = [identity]
         if before:
             cursor = await self.fetch_one('SELECT created_at,id FROM copilot_turns WHERE id=? AND session_id=?',(before,identity))
@@ -152,7 +152,7 @@ class CopilotRepository(BaseRepository):
             query += ' AND (created_at<? OR (created_at=? AND id<?))'
             params.extend([cursor['created_at'],cursor['created_at'],cursor['id']])
         rows = await self.fetch_all(query+' ORDER BY created_at DESC,id DESC LIMIT ?',tuple(params+[limit]))
-        return [dict(id=row['id'],feature=row['feature'],state=row['state'],
+        return [dict(id=row['id'],requestId=row['request_id'],feature=row['feature'],state=row['state'],
                      input={key:value for key,value in json.loads(row['input_json']).items() if not key.startswith('_')},
                      result=json.loads(row['result_json']) if row['result_json'] else None,errorCode=row['error_code'],createdAt=row['created_at']) for row in rows]
 
