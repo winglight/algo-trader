@@ -116,7 +116,7 @@ class LocalLlmProviderConfig:
 
     def public(self) -> dict[str, Any]:
         managed = self.provider_type == "local_agent" and self.base_url == INSTALLED_AGENT
-        configured = (bool(_agent_socket() and Path(_agent_socket()).is_socket()) if managed else
+        configured = (bool(self.agent_session_device_id or (_agent_socket() and Path(_agent_socket()).is_socket())) if managed else
                       self.provider_type != "local_agent" or bool(self.api_key))
         selected = bool(self.enabled and self.base_url and self.model and self.provider_type in {
             "local_agent", "openai", "openai_compatible"
@@ -125,7 +125,9 @@ class LocalLlmProviderConfig:
             "revision": self.revision,
             "agentSessionDeviceId": self.agent_session_device_id,
             "configState": "configured" if selected else "setup_required",
-            # A socket's existence is not a completed health probe.
+            # A remote device uses the verified reverse channel, not a socket
+            # on this backend's host. Neither transport selection nor a local
+            # socket's existence is a completed health probe.
             "healthState": "unavailable" if managed and not configured else "unknown",
             "providerType": self.provider_type,
             "name": self.name,

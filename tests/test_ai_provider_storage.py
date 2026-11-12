@@ -2,7 +2,18 @@ import asyncio
 import json
 import sqlite3
 
-from src.ai_provider.provider import LocalLlmProviderStore, LocalLlmProviderWrite, ProviderRevisionConflict
+from src.ai_provider.provider import LocalLlmProviderConfig, LocalLlmProviderStore, LocalLlmProviderWrite, ProviderRevisionConflict, INSTALLED_AGENT
+
+
+def test_selected_reverse_agent_does_not_require_a_socket_on_the_vps(monkeypatch,tmp_path):
+    monkeypatch.setenv('ATI_LOCAL_AGENT_SOCKET',str(tmp_path/'absent.sock'))
+    config=LocalLlmProviderConfig('local_agent','Remote Codex',INSTALLED_AGENT,'codex','',True,300,
+        revision=2,agent_session_device_id='fixture-verified-device')
+    status=config.public()
+    assert status['configState']=='configured' and status['configured'] is True
+    assert status['healthState']=='unknown','Only a completed probe can assert remote device health'
+    local=LocalLlmProviderConfig('local_agent','Local Codex',INSTALLED_AGENT,'codex','',True,300)
+    assert local.public()['healthState']=='unavailable'
 
 
 class Store(LocalLlmProviderStore):
