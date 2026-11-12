@@ -221,7 +221,9 @@ class OptionJournalCollector:
             cursor = await self._cursor(session, target)
             pending = await row(session, """SELECT COUNT(*) AS n FROM option_order_raw_inbox
                 WHERE account_key=:key AND processing_state<>'APPLIED'""", {"key": account_key(target)})
-        return {"context": target.model_dump(mode="json"), "consumed_sequence": max(consumed, cursor["consumed_sequence"]),
+        unresolved = await self.inbox.pending(target, limit=min(limit, 20)) if pending["n"] else []
+        return {"context": target.model_dump(mode="json"), "pending_receipts": unresolved,
+            "consumed_sequence": max(consumed, cursor["consumed_sequence"]),
             "observed_runner_head": page.head_sequence, "has_more": cursor["consumed_sequence"] < page.head_sequence,
             "replayed_receipts": len(applied), "unresolved_receipts": pending["n"], "replay_sequence": cursor["replay_sequence"]}
 

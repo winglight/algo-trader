@@ -149,3 +149,23 @@ def test_committed_execution_is_applied_and_raw_hash_preserved_without_runner_tr
                     {'key': account_key(target)})
                 assert cursor['consumed_sequence'] == 0, 'Local progress cannot invent a source head or consumed event.'
     asyncio.run(scenario())
+
+
+@pytest.mark.asyncio
+async def test_sync_progress_exposes_bounded_native_pending_reasons_without_raw_payload(monkeypatch):
+    @asynccontextmanager
+    async def sessions():
+        yield N()
+    monkeypatch.setattr(module, 'lock_account', AsyncMock())
+    monkeypatch.setattr(module, 'row', AsyncMock(return_value={'n': 1}))
+    page=N(context=TARGET,after_sequence=7,events=[],head_sequence=7)
+    collector=OptionJournalCollector(sessions,N(option_journal_events=AsyncMock(return_value=page)),None)
+    collector.replay=AsyncMock(return_value=[])
+    collector.ingest=AsyncMock(return_value=7)
+    collector._cursor=AsyncMock(return_value={'consumed_sequence':7,'replay_sequence':0})
+    retained={'receipt_id':'synthetic-native-receipt','processing_state':'QUARANTINED','reason':'BROKER_CORRELATION_CONFLICT'}
+    collector.inbox=N(pending=AsyncMock(return_value=[retained]))
+    result=await collector.collect(TARGET)
+    assert result['pending_receipts']==[retained] and result['unresolved_receipts']==1
+    collector.inbox.pending.assert_awaited_once_with(TARGET,limit=20)
+    assert 'raw_payload' not in str(result)
