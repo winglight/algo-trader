@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 
 from algo_trader_broker_sdk import dataclass_to_payload
-from algo_trader_broker_sdk.errors import BrokerConnectionError
+from algo_trader_broker_sdk.errors import BrokerConnectionError, BrokerContractError, BrokerCapabilityError
 from algo_trader_broker_sdk.options import BrokerOptionBinding, OptionContractKey
 from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError
@@ -106,3 +106,22 @@ async def test_preparation_has_no_authority_and_final_native_boundary_still_chec
             assert [leg.position_effect for leg in sent[0].legs] == [action, action]
             orders.authorize_option.assert_awaited_once_with(command)
             repository.begin.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('native,code,status', [
+    (BrokerContractError('Exact binding rejected'), 'BROKER_OPTIONS_CONTRACT_INVALID', 502),
+    (BrokerCapabilityError('Native route unavailable'), 'unsupported_broker_capability', 409),
+])
+async def test_dispatch_native_refusals_preserve_typed_envelope_and_do_not_retry(native, code, status):
+    from src.broker_runner.option_dispatch_routes import dispatch
+    target = ExecutionTarget(account_id='fixture', broker='ALPACA', environment='PAPER',
+                             profile_id='fixture', expected_generation=1)
+    _, command = inputs(target)
+    service = N(submit=AsyncMock(side_effect=native))
+    request = N(app=N(state=N(options_service_auth=N(authenticate=Mock()), option_dispatch_service=service)),
+                headers={}, query_params={}, body=AsyncMock(return_value=command.model_dump_json().encode()))
+    with pytest.raises(OptionDomainError) as error:
+        await dispatch(request, False)
+    assert (error.value.code, error.value.status, error.value.message) == (code, status, str(native))
+    service.submit.assert_awaited_once_with(command)
