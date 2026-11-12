@@ -242,7 +242,7 @@ class PaperNativeEntryPolicies:
         # lease/entry window and fresh claim/send funds narrow it further.
         # This does not renew the original cost or market observation clocks.
         from .options_entry_service import fixed_quote_entry
-        handoff_seconds = 30 if native_entry and fixed_quote_entry(request) else 5
+        handoff_seconds = 30 if request.assessment_phase == 'ENTRY' and fixed_quote_entry(request) else 5
         expires = min(oldest + timedelta(seconds=handoff_seconds), utc_datetime(calendar.expires_at),
                       utc_datetime(calendar.entry_deadline),
                       *(utc_datetime(native.valid_until) for native in observed_requests.values()))

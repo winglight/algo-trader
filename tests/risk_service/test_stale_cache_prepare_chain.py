@@ -459,7 +459,13 @@ async def start_and_advance(service, spec, moment):
     local.repository = repository
     local.risk = N(prepare_outcome=outcome)
     local.orders = N(submit_group=intake)
-    local.guard = N(guard=AsyncMock(), current=AsyncMock(return_value=spec.execution_target))
+    async def bind_fixed_plan(plan):
+        assert plan.protocol == 'option-plan/1.0' and plan.legs == spec.legs
+        # Synthetic native binding boundary: the production Local round now
+        # sends a neutral plan to Guard, rather than selecting an account.
+        return spec
+    local.guard = N(guard=AsyncMock(), current=AsyncMock(return_value=spec.execution_target),
+        bind_plan=AsyncMock(side_effect=bind_fixed_plan))
     service.guardian.market.spec = spec
     local.proposals = N(market=service.guardian.market)
     local.protection = None
