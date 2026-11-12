@@ -43,7 +43,7 @@ async def test_current_native_entry_supports_route_and_exact_economic_leg_vector
     assert evidence.method == 'BROKER_WHAT_IF' and evidence.paper_model is None
     assert evidence.certification is None and evidence.opening_fee_cash == evidence.closing_fee_cash == '1'
     assert evidence.source_ref.startswith('native-entry-')
-    assert evidence.as_of == utc_string(NOW) and evidence.expires_at == utc_string(NOW + timedelta(seconds=5))
+    assert evidence.as_of == utc_string(NOW) and evidence.expires_at == utc_string(NOW + timedelta(seconds=30))
     previews = guardian.admission_activation.runner.preview_option_order
     opening, closing = [call.args[0] for call in previews.await_args_list]
     assert [(leg.side, leg.ratio) for leg in opening.legs] == [
@@ -53,7 +53,10 @@ async def test_current_native_entry_supports_route_and_exact_economic_leg_vector
     assert opening.signed_limit == '0.93' and closing.signed_limit == '-0.45'
     await registry.validate_current(request, evidence)
     assert previews.await_count == 2
-    now[0] += timedelta(seconds=5)
+    now[0] += timedelta(seconds=6)
+    await registry.validate_current(request, evidence)
+    assert previews.await_count == 2  # Retain the original exact native proof.
+    now[0] += timedelta(seconds=24)
     with pytest.raises(OptionDomainError, match='EXPOSURE_ESTIMATE_EXPIRED'):
         await registry.validate_current(request, evidence)
     assert previews.await_count == 2

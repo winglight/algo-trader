@@ -236,10 +236,17 @@ class PaperNativeEntryPolicies:
             observations.append(utc_datetime(preview.observed_at))
             fees.append(decimal_value(fee_cash))
         oldest, newest = min(observations), max(observations)
-        expires = min(oldest + timedelta(seconds=5), utc_datetime(calendar.expires_at),
+        # Initial assessment still requires an observation acquired within 5s.
+        # A fixed confirmed LMT then has a distinct bounded handoff lifetime:
+        # its exact what-if request is valid for at most 30s, and Orders' writer
+        # lease/entry window and fresh claim/send funds narrow it further.
+        # This does not renew the original cost or market observation clocks.
+        from .options_entry_service import fixed_quote_entry
+        handoff_seconds = 30 if native_entry and fixed_quote_entry(request) else 5
+        expires = min(oldest + timedelta(seconds=handoff_seconds), utc_datetime(calendar.expires_at),
                       utc_datetime(calendar.entry_deadline),
                       *(utc_datetime(native.valid_until) for native in observed_requests.values()))
-        require(newest <= now < expires, 'EXPOSURE_ESTIMATE_EXPIRED',
+        require(newest <= now < min(expires, oldest + timedelta(seconds=5)), 'EXPOSURE_ESTIMATE_EXPIRED',
             'Native opening and closing estimates must share their original current five-second window.')
         margin = previews['OPEN'].required_buying_power_cash
         require(margin is not None or all(leg.ratio > 0 for leg in spec.legs),

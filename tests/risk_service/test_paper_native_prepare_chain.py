@@ -470,12 +470,9 @@ async def test_native_paper_strangle_reaches_preparation_without_second_amount_p
         )
 
     h.orders.protection_snapshot = AsyncMock(side_effect=current_orders)
-    if claim_delay:
-        with pytest.raises(OptionDomainError, match='EXPOSURE_ESTIMATE_EXPIRED'):
-            await h.guardian.entry_authority(command, expected_version=1)
-        assert next(iter(h.db.claims.values()))['status'] == 'HELD'
-        assert len(h.runner.previews) == 2
-        return
+    # Fixed LMT handoff remains valid under the original native request and
+    # writer lease. Delayed claim uses independently refreshed funds above;
+    # it must not rerun what-if or relabel the expired acquisition snapshot.
     reservation = await h.guardian.entry_authority(command, expected_version=1)
     assert reservation["status"] == "COMMITTED"
     assert (
