@@ -89,12 +89,17 @@ async def inference(request: Request):
         fields = ('installationId','environmentId','tenantId','userId','leaseId','bindingGeneration')
         if payload.product_binding != {field:claims.get(field) for field in fields}:
             raise HTTPException(403,detail={'code':'PRODUCT_GRANT_BINDING_CHANGED'})
-    result = await service(request).run(
+    instance=service(request)
+    snapshot=await instance._store.get() if isinstance(instance,LocalLlmService) else None
+    result = await instance.run(
         module=payload.module, variables=payload.variables,
         template_id=payload.template_id, request_id=payload.request_id,
+        _provider=snapshot,
     )
     return JSONResponse({
         "ok": result.ok, "text": result.text, "json": result.json_payload,
         "error": result.error, "duration_ms": result.duration_ms,
         "model": result.model, "log_id": None,
+        "providerVersion": snapshot.config_digest if snapshot else None,
+        "providerRevision": snapshot.revision if snapshot else None,
     }, headers={"Cache-Control": "no-store"})

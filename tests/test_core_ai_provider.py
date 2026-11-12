@@ -79,3 +79,30 @@ def test_optional_spec_service_cannot_be_a_second_configuration_writer():
                 assert result.status_code == code
                 assert result.json()['detail']['settingsPath'] == '/api/ai/provider'
     asyncio.run(check())
+
+
+def test_internal_inference_receipt_uses_the_exact_configuration_snapshot(monkeypatch):
+    import json
+    from src.ai_provider.provider import LocalLlmProviderConfig,LocalLlmService
+    fields=('installationId','environmentId','tenantId','userId','leaseId','bindingGeneration')
+    binding={field:'synthetic-'+field for field in fields}
+    async def granted(*args,**kwargs):return binding
+    monkeypatch.setattr('src.server.optional_products.require_product',granted)
+    monkeypatch.setenv('ATI_OPTIONS_SERVICE_TOKENS',json.dumps({'copilot':'c'*32}))
+    async def check():
+        reads=[];used=[]
+        async def config():
+            reads.append(True)
+            return LocalLlmProviderConfig('openai','fixture','https://synthetic.invalid','configured-fixture-model','synthetic-secret',True,30,revision=7,config_digest='a'*64)
+        service=LocalLlmService(SimpleNamespace(get=config))
+        async def chat(snapshot,**kwargs):used.append(snapshot);return '{}','native-response-model'
+        service._chat=chat
+        instance=app();instance.state.ai_provider_service=service
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=instance),base_url='http://core') as client:
+            result=await client.post('/internal/ai/inference',headers={'Authorization':'Bearer '+'c'*32},json=dict(productBinding=binding,module='copilot.assessment',variables={}))
+            assert result.status_code==200,result.text
+            receipt=result.json()
+            assert receipt['providerVersion']=='a'*64 and receipt['providerRevision']==7 and receipt['model']=='native-response-model'
+            assert len(reads)==len(used)==1
+            assert 'synthetic-secret' not in result.text
+    asyncio.run(check())

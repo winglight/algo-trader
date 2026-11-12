@@ -13,7 +13,7 @@ import json
 import os
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass,replace
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit, urlunsplit
@@ -112,6 +112,7 @@ class LocalLlmProviderConfig:
     timeout_seconds: int
     revision: int = 0
     agent_session_device_id: str | None = None
+    config_digest: str | None = None
 
     def public(self) -> dict[str, Any]:
         managed = self.provider_type == "local_agent" and self.base_url == INSTALLED_AGENT
@@ -173,7 +174,7 @@ class LocalLlmProviderStore(BaseRepository):
             raise RuntimeError("local_llm_provider_config_unreadable") from exc
         if not isinstance(payload, Mapping):
             raise RuntimeError("local_llm_provider_config_invalid")
-        return self._config(payload), current
+        return replace(self._config(payload),config_digest=hashlib.sha256(str(raw).encode()).hexdigest()), current
 
     async def get(self) -> LocalLlmProviderConfig:
         return (await self._record())[0]
@@ -214,7 +215,7 @@ class LocalLlmProviderStore(BaseRepository):
             )
         if getattr(result, "rowcount", 0) != 1:
             raise ProviderRevisionConflict("AI_PROVIDER_REVISION_CONFLICT")
-        return config
+        return replace(config,config_digest=hashlib.sha256(encrypted.encode()).hexdigest())
 
     async def resolve(self, value: LocalLlmProviderWrite) -> LocalLlmProviderConfig:
         return self._resolve(value, await self.get())
@@ -344,15 +345,13 @@ class LocalLlmService:
         request_id: str | None = None,
         max_attempts: int | None = None,
         timeout_seconds: int | None = None,
+        _provider: LocalLlmProviderConfig | None = None,
     ) -> LlmRunResult:
         del request_id, max_attempts
         started = time.perf_counter()
-        provider = await self._store.get()
+        provider = _provider or await self._store.get()
         if timeout_seconds is not None:
-            provider = LocalLlmProviderConfig(
-                provider.provider_type, provider.name, provider.base_url, provider.model,
-                provider.api_key, provider.enabled, max(1, min(int(timeout_seconds), 300)),
-            )
+            provider = replace(provider,timeout_seconds=max(1,min(int(timeout_seconds),300)))
         system = (
             "Analyze the supplied local Strategy SPEC runtime data. Return one JSON object only, "
             "matching the output schema named in the input when present. Do not include Markdown."
