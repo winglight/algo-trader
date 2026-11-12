@@ -190,3 +190,30 @@ async def test_exit_does_not_hand_off_account_evidence_that_expired_during_recor
          patch('src.risk_service.options_guardian.OptionMarketQuery'):
         assert await guardian.exit_inputs(details) == ('fresh', quote)
     assert repository.record_inputs.await_args.args[1] is replacement
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('short_quote', [False, True])
+async def test_exit_refreshes_nearly_expired_ownership_before_freezing_close_permit(short_quote):
+    now = datetime.now(timezone.utc)
+    old_orders = N(ownership=N(as_of=utc_string(now-timedelta(seconds=4))))
+    new_orders = N(ownership=N(as_of=utc_string(now)))
+    quote = N(expires_at=utc_string(now+timedelta(seconds=1 if short_quote else 10)))
+    fresh_quote = N(expires_at=utc_string(now+timedelta(seconds=10)))
+    account = N(complete=True, blocking_reasons=[], observation=N(as_of=utc_string(now)), require_fresh=Mock())
+    details = N(session=N(execution_target=object(), protection_session_id='session', round_id='round',
+                          plan_hash='hash', guardian_epoch=2), spec=N(basket_id='basket', legs=[], bindings=[],
+                          entry_policy=N(max_leg_skew_ms=1000)))
+    repository = N(record_inputs=AsyncMock(return_value=details))
+    guardian = OptionGuardian(repository,
+        orders=N(protection_snapshot=AsyncMock(side_effect=[old_orders, new_orders])),
+        account=N(snapshot=AsyncMock(return_value=account)),
+        market=N(snapshot=AsyncMock(side_effect=[quote, fresh_quote])), instance_id='guardian')
+    with patch('src.risk_service.options_guardian.ProtectionOrdersQuery'), \
+         patch('src.risk_service.options_guardian.OptionMarketQuery'):
+        assert await guardian.exit_inputs(details) == (details, fresh_quote if short_quote else quote)
+    repository.record_inputs.assert_awaited_once_with(new_orders, account, owner='guardian', epoch=2)
+    assert guardian.orders.protection_snapshot.await_count == 2
+    assert guardian.market.snapshot.await_count == (2 if short_quote else 1)
+    guardian.account.snapshot.assert_awaited_once()
+    assert old_orders.ownership.as_of == utc_string(now-timedelta(seconds=4))

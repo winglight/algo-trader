@@ -314,7 +314,10 @@ class OptionGuardian:
                 now = datetime.now(timezone.utc)
                 minimum = 2 if retry else 0
                 quote_short = (utc_datetime(market.expires_at)-now).total_seconds() <= minimum
-                orders_old = (now-utc_datetime(orders.ownership.as_of)).total_seconds() >= 5
+                # The close permit is bounded by Orders' original five-second
+                # ownership clock as well as the quote. Refresh a nearly spent
+                # ownership window before freezing that permit, just like BBO.
+                orders_old = (now-utc_datetime(orders.ownership.as_of)).total_seconds() >= 5-minimum
                 # Account can finish a long collection with fresh balances
                 # after the faster quote or ownership read has already aged out.
                 if quote_short and orders_old:
