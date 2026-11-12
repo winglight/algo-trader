@@ -220,7 +220,13 @@ class LocalLlmProviderStore(BaseRepository):
         return replace(config,config_digest=hashlib.sha256(encrypted.encode()).hexdigest())
 
     async def resolve(self, value: LocalLlmProviderWrite) -> LocalLlmProviderConfig:
-        return self._resolve(value, await self.get())
+        current = await self.get()
+        resolved = self._resolve(value, current)
+        # Testing an unchanged settings form must retain the actual saved
+        # revision/proof. Unsaved drafts must not borrow that authority.
+        if replace(resolved, revision=current.revision, config_digest=current.config_digest) == current:
+            return current
+        return resolved
 
     @staticmethod
     def _resolve(value, current):

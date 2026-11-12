@@ -2,7 +2,7 @@ import asyncio
 import json
 import sqlite3
 
-from src.ai_provider.provider import LocalLlmProviderConfig, LocalLlmProviderStore, LocalLlmProviderWrite, ProviderRevisionConflict, INSTALLED_AGENT
+from src.ai_provider.provider import LocalLlmProviderConfig, LocalLlmProviderStore, LocalLlmProviderWrite, LocalLlmService, ProviderRevisionConflict, INSTALLED_AGENT
 
 
 def test_selected_reverse_agent_does_not_require_a_socket_on_the_vps(monkeypatch,tmp_path):
@@ -31,6 +31,31 @@ class Store(LocalLlmProviderStore):
         result = self.db.execute(sql, parameters)
         self.db.commit()
         return result
+
+
+def test_connection_test_of_saved_remote_provider_keeps_pin_without_writing(monkeypatch,tmp_path):
+    monkeypatch.setenv('ATI_LOCAL_AGENT_SOCKET',str(tmp_path/'absent.sock'))
+    async def check():
+        db=sqlite3.connect(':memory:');db.row_factory=sqlite3.Row
+        db.execute('CREATE TABLE config (config_key TEXT PRIMARY KEY, config_value TEXT, description TEXT)')
+        store=Store(db)
+        fields=dict(providerType='local_agent',name='Saved Codex',baseUrl=INSTALLED_AGENT,model='codex',
+            enabled=True,timeoutSeconds=300,agentSessionDeviceId='fixture-device')
+        saved=await store.save(LocalLlmProviderWrite(**fields,expectedRevision=0))
+        calls=[]
+        async def complete(config,messages,binding):
+            assert config==saved and config.config_digest
+            assert binding is None and messages
+            calls.append(config)
+            return '{"status":"ok"}'
+        service=LocalLlmService(store,native_completion=complete)
+        result=await service.test_provider(LocalLlmProviderWrite(**fields,expectedRevision=saved.revision))
+        assert result['ok'] is True and result['model']=='codex' and len(calls)==1
+        assert await store.get()==saved,'A health check must not rewrite settings or advance the revision'
+        draft=await store.resolve(LocalLlmProviderWrite(**dict(fields,timeoutSeconds=120),expectedRevision=saved.revision))
+        assert draft.config_digest is None,'A changed draft cannot impersonate the saved configuration'
+        db.close()
+    asyncio.run(check())
 
 
 def test_legacy_migration_preserves_credentials_and_rejects_stale_writes():
