@@ -71,11 +71,14 @@ async def inference(request: Request):
     from src.ai_provider.provider import LocalLlmRunRequest
 
     try:
-        OptionServiceAuth.from_json(os.environ.get("ATI_OPTIONS_SERVICE_TOKENS")).authenticate(
-            request.headers.get("authorization"), allowed=frozenset({"options"})
+        principal = OptionServiceAuth.from_json(os.environ.get("ATI_OPTIONS_SERVICE_TOKENS")).authenticate(
+            request.headers.get("authorization"), allowed=frozenset({"options", "copilot"})
         )
     except OptionDomainError as exc:
         raise HTTPException(exc.status, detail={"code": exc.code}) from None
+    if principal == "copilot":
+        from src.server.optional_products import require_product
+        await require_product(request, "copilot")
     try:
         payload = LocalLlmRunRequest.model_validate_json(await request.body())
     except ValidationError:
