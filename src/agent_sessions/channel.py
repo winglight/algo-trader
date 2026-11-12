@@ -12,7 +12,7 @@ from .repository import AgentError,canonical,digest
 
 VISIBLE=frozenset({'thread/started','thread/status/changed','thread/tokenUsage/updated','turn/started','turn/completed','turn/plan/updated','error',
     'item/started','item/completed','item/agentMessage/delta','item/commandExecution/outputDelta','item/fileChange/outputDelta',
-    'item/mcpToolCall/progress','serverRequest/resolved','item/commandExecution/requestApproval','item/fileChange/requestApproval','item/tool/requestUserInput','ati/requestExpired'})
+    'item/mcpToolCall/progress','serverRequest/resolved','item/commandExecution/requestApproval','item/fileChange/requestApproval','item/tool/requestUserInput','ati/requestExpired','item/tool/requestApproval','task/started','task/progress','task/completed'})
 
 
 class AgentConnection:

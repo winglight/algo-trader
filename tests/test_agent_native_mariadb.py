@@ -15,11 +15,40 @@ from cryptography.hazmat.primitives import serialization
 from ati_shared_sdk.common.product_grants import sign_grant,encode
 from ati_shared_sdk.common.agent_session_grants import sign_peer
 from ati_shared_sdk.common.http_security import get_current_user
-from src.agent_sessions.repository import AgentRepository
+from src.agent_sessions.repository import AgentRepository,AgentError
 from src.agent_sessions.channel import AgentHub
 from src.server.routes import agent
 from src.server.websocket import WebSocketHub
 from tests.mariadb_fixture import isolated_database
+
+
+@pytest.mark.integration
+def test_claude_prepared_identity_only_accepts_confirmation_from_owned_native_device():
+    async def check():
+        async with isolated_database() as db:
+            repository=AgentRepository(db.session_factory());await repository.ensure_schema();await repository.ensure_schema()
+            row=await repository.resolve('owner','claude-context','device','claude','writer')
+            identity=row['id'];command=dict(method='session.create',params={})
+            await repository.reserve('owner',identity,'writer','prepare',command)
+            await repository.receipt('owner',identity,'prepare',command,dict(state='completed',result=dict(nativeSessionId=None,nativePrepared=True)),'writer')
+            prepared=await repository.session('owner',identity)
+            assert prepared['native_prepared'] and prepared['native_id'] is None
+            frame=dict(owner='owner',sessionId=identity,sequence=1,payload=dict(method='thread/started',params=dict(thread=dict(id='native-claude-id-from-fixture',model='native-model-from-fixture',nativeConfirmed=True))))
+            await repository.record_event('wrong-device',frame)
+            assert (await repository.session('owner',identity))['native_id'] is None
+            await repository.record_event('device',frame)
+            confirmed=await repository.session('owner',identity)
+            assert confirmed['native_id']=='native-claude-id-from-fixture' and confirmed['native_model']=='native-model-from-fixture'
+            await repository.record_event('device',frame)
+            assert len(await repository.events('owner',identity))==1
+            changed=deepcopy(frame);changed['sequence']=2;changed['payload']['params']['thread']['id']='different-native-id'
+            with pytest.raises(AgentError,match='AGENT_NATIVE_MAPPING_CHANGED'):await repository.record_event('device',changed)
+            assert await repository.cursor('device')==1
+            codex=await repository.resolve('owner','codex-context','device','codex','writer')
+            await repository.reserve('owner',codex['id'],'writer','prepare',command)
+            with pytest.raises(AgentError,match='AGENT_NATIVE_MAPPING_INVALID'):
+                await repository.receipt('owner',codex['id'],'prepare',command,dict(state='completed',result=dict(nativeSessionId=None,nativePrepared=True)),'writer')
+    asyncio.run(check())
 
 
 class NativePeer:

@@ -17,7 +17,7 @@ class AgentError(ValueError):
 SCHEMA=(
 '''CREATE TABLE IF NOT EXISTS agent_native_sessions (
  id CHAR(32) PRIMARY KEY,owner CHAR(64) NOT NULL,context_key CHAR(64) NOT NULL,
- device_key CHAR(64) NOT NULL,provider VARCHAR(16) NOT NULL,native_id VARCHAR(128),native_model VARCHAR(128),
+ device_key CHAR(64) NOT NULL,provider VARCHAR(16) NOT NULL,native_id VARCHAR(128),native_model VARCHAR(128),native_prepared BOOLEAN NOT NULL DEFAULT FALSE,
  writer_hash CHAR(64) NOT NULL,writer_epoch BIGINT NOT NULL DEFAULT 1,
  created_at DOUBLE NOT NULL,updated_at DOUBLE NOT NULL,
  UNIQUE KEY agent_context_owner(owner,context_key))''',
@@ -39,6 +39,7 @@ class AgentRepository(BaseRepository):
     async def ensure_schema(self):
         for sql in SCHEMA:await self.execute(sql)
         await self.execute('ALTER TABLE agent_native_sessions ADD COLUMN IF NOT EXISTS native_model VARCHAR(128)')
+        await self.execute('ALTER TABLE agent_native_sessions ADD COLUMN IF NOT EXISTS native_prepared BOOLEAN NOT NULL DEFAULT FALSE')
 
     async def _one(self,session,sql,params=()):
         rows=await self._consume(await session.execute(sql,params),many=False)
@@ -78,9 +79,12 @@ class AgentRepository(BaseRepository):
             if receipt['state']=='completed':
                 if command['method'] in {'session.create','session.read','session.resume'}:
                     native=result.get('nativeSessionId')
-                    if not isinstance(native,str) or not 1<=len(native)<=128:raise AgentError('AGENT_NATIVE_MAPPING_INVALID',502)
-                    if session['native_id'] not in (None,native):raise AgentError('AGENT_NATIVE_MAPPING_CHANGED')
-                    await transaction.execute('UPDATE agent_native_sessions SET native_id=?,updated_at=? WHERE id=?',(native,time.time(),identity))
+                    if native is None and result.get('nativePrepared') is True and session['provider']=='claude':
+                        await transaction.execute('UPDATE agent_native_sessions SET native_prepared=TRUE,updated_at=? WHERE id=?',(time.time(),identity))
+                    else:
+                        if not isinstance(native,str) or not 1<=len(native)<=128:raise AgentError('AGENT_NATIVE_MAPPING_INVALID',502)
+                        if session['native_id'] not in (None,native):raise AgentError('AGENT_NATIVE_MAPPING_CHANGED')
+                        await transaction.execute('UPDATE agent_native_sessions SET native_id=?,native_prepared=TRUE,updated_at=? WHERE id=?',(native,time.time(),identity))
                 if command['method']=='writer.takeover':
                     epoch=command['params']['nextEpoch']
                     if result.get('writerEpoch')!=epoch or session['writer_epoch'] not in (epoch-1,epoch):raise AgentError('AGENT_WRITER_FENCED')
@@ -98,6 +102,14 @@ class AgentRepository(BaseRepository):
         async with self.session_factory() as transaction:
             row=await self._one(transaction,'SELECT id FROM agent_native_sessions WHERE id=? AND owner=? AND device_key=?',(frame['sessionId'],frame['owner'],device))
             if row:
+                payload=frame['payload'];thread=(payload.get('params') or {}).get('thread') or {}
+                if payload.get('method')=='thread/started' and thread.get('nativeConfirmed') is True:
+                    native=thread.get('id');model=thread.get('model')
+                    if not isinstance(native,str) or not 1<=len(native)<=128:raise AgentError('AGENT_NATIVE_MAPPING_INVALID',502)
+                    current=await self._one(transaction,'SELECT native_id FROM agent_native_sessions WHERE id=? FOR UPDATE',(row['id'],))
+                    if current['native_id'] not in (None,native):raise AgentError('AGENT_NATIVE_MAPPING_CHANGED')
+                    await transaction.execute('UPDATE agent_native_sessions SET native_id=?,native_prepared=TRUE,updated_at=? WHERE id=?',(native,time.time(),row['id']))
+                    if isinstance(model,str) and len(model)<=128:await transaction.execute('UPDATE agent_native_sessions SET native_model=? WHERE id=?',(model,row['id']))
                 await transaction.execute('INSERT IGNORE INTO agent_native_events(device_key,native_sequence,session_id,payload_json,created_at) VALUES (?,?,?,?,?)',
                     (device,frame['sequence'],row['id'],canonical(frame['payload']),time.time()))
             await transaction.execute('INSERT INTO agent_native_cursors VALUES (?,?) ON DUPLICATE KEY UPDATE sequence=GREATEST(sequence,VALUES(sequence))',(device,frame['sequence']))

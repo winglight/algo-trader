@@ -73,7 +73,7 @@ class Command(BaseModel):
 
 
 def public(session,writer=None):
-    return dict(id=session['id'],nativeSessionId=session['native_id'],nativeModel=session.get('native_model'),provider=session['provider'],deviceKey=session['device_key'],writerEpoch=session['writer_epoch'],writerOwned=session['writer_hash']==digest(writer) if writer else False)
+    return dict(id=session['id'],nativeSessionId=session['native_id'],nativeModel=session.get('native_model'),nativePrepared=bool(session.get('native_prepared')),provider=session['provider'],deviceKey=session['device_key'],writerEpoch=session['writer_epoch'],writerOwned=session['writer_hash']==digest(writer) if writer else False)
 
 
 @router.get('/agent/capabilities')
