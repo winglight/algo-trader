@@ -38,7 +38,12 @@ def create_runtime():
     from .native_spec import NativeSpecClient
     from .context import NativeContextClient
     from .native_agent import NativeAgentClient
-    service=CopilotService(CopilotRepository(db.session_factory()),client,ProductAuthority(),native=NativeSpecClient(resolver.endpoint.resolve,env['JWT_SECRET']),context=NativeContextClient(resolver.endpoint.resolve,env['JWT_SECRET']),agent=NativeAgentClient(resolver.endpoint.resolve,env['JWT_SECRET']))
+    from .assessment_evidence import AssessmentEvidence
+    from .assessments import AssessmentService
+    from ati_shared_sdk.common.copilot_assessments import AssessmentRepository
+    authority=ProductAuthority()
+    assessments=AssessmentService(AssessmentRepository(db.session_factory()),client,authority,AssessmentEvidence(resolver.endpoint.resolve,env['JWT_SECRET']),tokens=env.get('ATI_OPTIONS_SERVICE_TOKENS'))
+    service=CopilotService(CopilotRepository(db.session_factory()),client,authority,native=NativeSpecClient(resolver.endpoint.resolve,env['JWT_SECRET']),context=NativeContextClient(resolver.endpoint.resolve,env['JWT_SECRET']),agent=NativeAgentClient(resolver.endpoint.resolve,env['JWT_SECRET']),assessments=assessments)
     registrar=ServiceRegistrar(redis,ServiceRegistrationConfig(name='copilot',registry_key=env.get('SERVICE_REGISTRY_KEY','services:registry'),
         url=env.get('COPILOT_SERVICE_ADVERTISE_URL','http://copilot-service:8119'),metadata={'health_path':'/health','protocol':'copilot/1'}),retry_attempts=1)
     return create_app(service,jwt_secret=env['JWT_SECRET'],start_callbacks=(redis.init_pool,registrar.start),close_callbacks=(registrar.stop,db.dispose,redis.close))

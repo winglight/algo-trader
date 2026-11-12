@@ -11,6 +11,17 @@ from pydantic import BaseModel,ConfigDict,Field,field_validator
 from ati_shared_sdk.common.http_security import AuthenticatedUser,get_current_user,verify_token,parse_authorization_header,InvalidTokenError
 from .repository import CopilotError
 from .generation import canonical
+from ati_shared_sdk.common.copilot_assessments import AssessmentError
+
+
+class NativeAssessmentReference(BaseModel):
+    model_config=ConfigDict(extra='forbid',populate_by_name=True)
+    event_id:str=Field(alias='eventId',pattern=r'^[0-9a-f]{64}$')
+    subject_version:str=Field(alias='subjectVersion',pattern=r'^[0-9a-f]{64}$')
+
+
+class NativeAssessmentRequest(NativeAssessmentReference):
+    policy_revision:int=Field(alias='policyRevision',ge=0)
 
 
 class ScopeRequest(BaseModel):
@@ -88,6 +99,27 @@ def create_app(service,*,jwt_secret,start_callbacks=(),close_callbacks=()):
     @app.exception_handler(CopilotError)
     async def domain_error(request,error):
         return JSONResponse({'detail':{'code':error.code}},status_code=error.status,headers={'Cache-Control':'no-store'})
+
+    @app.exception_handler(AssessmentError)
+    async def assessment_error(request,error):
+        return JSONResponse({'detail':{'code':error.code}},status_code=409,headers={'Cache-Control':'no-store'})
+
+    def native_assessment_role(request):
+        from ati_shared_sdk.common.options.errors import OptionDomainError
+        instance=getattr(service,'assessments',None)
+        if instance is None:raise CopilotError('COPILOT_ASSESSMENT_UNAVAILABLE',503)
+        try:return instance,instance.auth.authenticate(request.headers.get('authorization'),allowed=frozenset({'orders','risk'}))
+        except OptionDomainError as error:raise CopilotError(error.code,error.status) from None
+
+    @app.post('/internal/copilot/assessments')
+    async def native_assessment(payload:NativeAssessmentRequest,request:Request):
+        instance,role=native_assessment_role(request)
+        return await instance.evaluate(role,payload.event_id,payload.subject_version,payload.policy_revision)
+
+    @app.post('/internal/copilot/assessments/{identity}/validate')
+    async def validate_native_assessment(identity:str,payload:NativeAssessmentReference,request:Request):
+        instance,role=native_assessment_role(request)
+        return dict(valid=await instance.validate(role,identity,payload.event_id,payload.subject_version),executionAuthority=False)
 
     @app.middleware('http')
     async def authenticate(request,call_next):

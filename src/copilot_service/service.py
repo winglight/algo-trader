@@ -7,10 +7,11 @@ from .repository import CopilotError
 
 
 class CopilotService:
-    def __init__(self, repository, ai, authority, *, concurrency=2,native=None,context=None,agent=None):
+    def __init__(self, repository, ai, authority, *, concurrency=2,native=None,context=None,agent=None,assessments=None):
         self.repository,self.ai,self.authority = repository,ai,authority
         self.native,self.context=native,context
         self.agent=agent
+        self.assessments=assessments
         self.concurrency = max(1,min(concurrency,8))
         self.stopped = asyncio.Event()
         self.wake = asyncio.Event()
@@ -22,6 +23,7 @@ class CopilotService:
 
     async def start(self):
         await self.repository.ensure_schema()
+        if self.assessments:await self.assessments.repository.ensure_schema()
         self.cursor = await self.repository.event_head()
         self.tasks = [asyncio.create_task(self._worker(worker)) for worker in self.workers]
         self.tasks += [asyncio.create_task(self._heartbeat()),asyncio.create_task(self._dispatch())]
