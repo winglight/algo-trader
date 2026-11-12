@@ -1,6 +1,6 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import httpx
 import pytest
@@ -98,13 +98,16 @@ def test_connection_state_cannot_hide_local_facts_and_wrong_source_scope_is_not_
 def test_live_ownership_uses_the_consumed_boundary_not_a_later_moving_head():
     async def scenario():
         source = service()
+        source.repository.snapshot.side_effect = [EVIDENCE.model_copy(update={
+            'complete':False,'quality_reasons':['ORDER_EVENTS_UNRESOLVED']}), EVIDENCE]
         source.collector = SimpleNamespace(collect=AsyncMock(side_effect=[
             dict(has_more=True, unresolved_receipts=1, observed_runner_head=102),
             dict(has_more=False, unresolved_receipts=0, observed_runner_head=104)]))
         assert await source.option_ownership(TARGET) == EVIDENCE
-        source.runner.option_journal_events.assert_not_awaited()
-        source.repository.snapshot.assert_awaited_once_with(TARGET,
-            observed_runner_head=104, protection_query=None, research=False)
+        source.runner.option_journal_events.assert_awaited_once()
+        assert source.repository.snapshot.await_args_list == [
+            call(TARGET,observed_runner_head=0,protection_query=None,research=False),
+            call(TARGET,observed_runner_head=104,protection_query=None,research=False)]
         assert source.collector.collect.await_count == 2
     asyncio.run(scenario())
 
