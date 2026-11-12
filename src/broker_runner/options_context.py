@@ -197,6 +197,16 @@ class RunnerOptionContext:
         if self._bound is None:
             raise OptionDomainError("OPTION_CONTEXT_REQUIRED", "Establish an explicit verified option connection first.", status=409)
         proof, target, native = self._bound
+        if (scope != self.scope(target) and scope not in self._recoveries
+                and target.broker == 'IBKR' and target.environment == 'PAPER'
+                and scope.expected_generation < target.expected_generation):
+            original = target.model_copy(update={'expected_generation': scope.expected_generation})
+            if self.scope(original) == scope:
+                # Historical registry proof and the same current native account
+                # restore reads/cancels/reductions only; entry remains fenced.
+                from ati_shared_sdk.common.options.connection_recovery import OptionConnectionRecovery
+                await self.recover(OptionConnectionRecovery(original=original, current=target))
+                proof, target, native = self._bound
         recovery = self._recoveries.get(scope)
         require(scope == self.scope(target) or recovery is not None and recovery.current == target
                 and recovery.connection_id == proof.connection_id,

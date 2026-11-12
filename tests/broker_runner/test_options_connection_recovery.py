@@ -44,3 +44,49 @@ def test_recovery_rejects_foreign_or_noncurrent_account(change):
     old = ExecutionTarget(broker='ALPACA', environment='PAPER', account_id='existing', profile_id='profile-a', expected_generation=1)
     with pytest.raises(ValueError, match='RECOVERY_CONTEXT_INVALID'):
         OptionConnectionRecovery(original=old, current=old.model_copy(update={'expected_generation':2, **change}))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('same_scope',[False,True])
+async def test_ib_paper_historical_guard_recovers_only_exact_registered_current_scope(same_scope):
+    old=ExecutionTarget(broker='IBKR',environment='PAPER',account_id='existing',profile_id='profile-a',expected_generation=1)
+    current=old.model_copy(update={'expected_generation':2})
+    repo=N(guard=AsyncMock())
+    actor=N(_bound=(N(connection_id='f'*64,connection_nonce='nonce'),current,'native'),_recoveries={},
+        _nonce='nonce',_bound_adapter=object(),repository=repo)
+    from src.broker_runner.options_context import RunnerOptionContext
+    actor.scope=RunnerOptionContext.scope
+    adapter=actor._bound_adapter
+    actor.active_adapter=lambda:adapter
+    actor._current=AsyncMock(return_value=(adapter,))
+    actor._matches=lambda proof,current:True
+    async def recover(request):
+        assert request.original==old and request.current==current
+        actor._recoveries[actor.scope(old)]=N(current=current,connection_id='f'*64)
+    actor.recover=AsyncMock(side_effect=recover)
+    scope=actor.scope(old if same_scope else old.model_copy(update={'account_id':'foreign'}))
+    if same_scope:
+        assert (await RunnerOptionContext.guard(actor,scope))[0] is adapter
+        actor.recover.assert_awaited_once()
+    else:
+        with pytest.raises(OptionDomainError,match='EXECUTION_TARGET_CHANGED'):
+            await RunnerOptionContext.guard(actor,scope)
+        actor.recover.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ib_native_recovery_requires_retained_history_and_never_reopens_old_scope():
+    old=ExecutionTarget(broker='IBKR',environment='PAPER',account_id='existing',profile_id='profile-a',expected_generation=1)
+    current=old.model_copy(update={'expected_generation':2})
+    repo=N(activate=AsyncMock(return_value=current),guard=AsyncMock(),historical_context=AsyncMock())
+    actor,_,adapter,_,_,_=runtime(repo,'f'*64,broker='IBKR')
+    adapter.register_option_recovery=AsyncMock()  # Registration is synchronous, replaced below.
+    from unittest.mock import Mock
+    adapter.register_option_recovery=Mock()
+    assert await actor.current_target()==current
+    assert (await actor.guard(actor.scope(old)))[0] is adapter
+    repo.historical_context.assert_awaited_once_with(old,current)
+    adapter.register_option_recovery.assert_called_once()
+    with pytest.raises(OptionDomainError,match='RECOVERY_REDUCE_ONLY'):
+        await actor.guarded_option_order(actor.scope(old),N(legs=[N(position_effect='OPEN')]),
+            authorize=AsyncMock(),check_authority=lambda:None)
