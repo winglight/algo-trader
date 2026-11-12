@@ -152,7 +152,7 @@ def test_committed_execution_is_applied_and_raw_hash_preserved_without_runner_tr
 
 
 @pytest.mark.asyncio
-async def test_sync_progress_exposes_bounded_native_pending_reasons_without_raw_payload(monkeypatch):
+async def test_sync_progress_exposes_bounded_native_pending_reasons_without_raw_payload(monkeypatch, caplog):
     @asynccontextmanager
     async def sessions():
         yield N()
@@ -166,6 +166,8 @@ async def test_sync_progress_exposes_bounded_native_pending_reasons_without_raw_
     retained={'receipt_id':'synthetic-native-receipt','processing_state':'QUARANTINED','reason':'BROKER_CORRELATION_CONFLICT'}
     collector.inbox=N(pending=AsyncMock(return_value=[retained]))
     result=await collector.collect(TARGET)
-    assert result['pending_receipts']==[retained] and result['unresolved_receipts']==1
+    from ati_shared_sdk.common.options.broker_journal import JournalSyncReceipt
+    assert JournalSyncReceipt.model_validate(result).unresolved_receipts == 1
+    assert 'BROKER_CORRELATION_CONFLICT' in caplog.text and 'synthetic-native-receipt' in caplog.text
     collector.inbox.pending.assert_awaited_once_with(TARGET,limit=20)
     assert 'raw_payload' not in str(result)
