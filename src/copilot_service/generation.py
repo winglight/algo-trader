@@ -33,6 +33,7 @@ class StrategyGenerator:
         return {
             'version': WORKFLOW_LLM_CONTRACT_VERSION,
             'workflowSchema': StrategyStudioWorkflowDefinition.model_json_schema(by_alias=True),
+            'nativeCompilation':'Entry workflows require explicit subscriptions, trade_signal_batch output and executable exit protection. Strategy v3 requires explicit risk/exit specs; no implied risk budget.',
             'nodes': [node.model_dump(mode='json', by_alias=True) for node in self.engine.list_node_definitions()
                       if 'coded' not in node.node_type and 'python' not in node.node_type],
         }
@@ -54,6 +55,13 @@ class StrategyGenerator:
                            'message': error['msg']} for error in exc.errors(include_input=False, include_url=False))
             return candidate, issues
         issues.extend(issue.model_dump(mode='json', by_alias=True) for issue in self.engine.validate(workflow))
+        from .compiler import compile_workflow
+        try:
+            compiled=compile_workflow(workflow,engine=self.engine)
+            if workflow.entry_workflow and not compiled['adoptionEligible']:
+                issues.extend(dict(severity='error',path='nativeSpec',message=reason) for reason in compiled['adoptionBlockers'])
+        except (ValueError,TypeError,KeyError) as error:
+            issues.append(dict(severity='error',path='nativeSpec',message=str(error)))
         return workflow.model_dump(mode='json', by_alias=True), issues
 
     async def generate(self, request: GenerationRequest, *, request_id: str, on_event=None):
@@ -90,5 +98,8 @@ class StrategyGenerator:
                    'goal': request.goal, 'constraints': request.constraints,
                    'attempts': attempts, 'state': 'valid_candidate' if valid else 'invalid_candidate',
                    'executionAuthority': False, 'executionReady': False}
+        if valid:
+            from .compiler import compile_workflow
+            content.update(compile_workflow(previous,engine=self.engine))
         content['artifactHash'] = hashlib.sha256(canonical(content).encode()).hexdigest()
         return content
