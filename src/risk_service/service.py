@@ -439,6 +439,7 @@ class RiskService:
         self._spec_runtime_registry = spec_runtime_registry
         self._spec_runtime_loader: Callable[[str], Awaitable[bool]] | None = None
         self._spec_runtime_snapshot_unavailable: set[str] = set()
+        self._spec_runtime_read_failures: dict[str, tuple[datetime, int]] = {}
         self._spec_ee_state_store = spec_ee_state_store
         self._redis_manager = redis_manager
         self._audit_reporter = audit_reporter
@@ -655,6 +656,7 @@ class RiskService:
             previous_extended_hours = self._has_extended_hours_exit(symbol)
             refreshed[symbol] = await loader(symbol)
             self._spec_runtime_snapshot_unavailable.discard(symbol)
+            self._spec_runtime_read_failures.pop(symbol, None)
             if (previous_targets != self._spec_atr_subscription_targets_for_symbol(symbol)
                     or previous_extended_hours != self._has_extended_hours_exit(symbol)):
                 self._request_market_data_refresh()
@@ -5530,6 +5532,7 @@ class RiskService:
                 previous_extended_hours = self._has_extended_hours_exit(normalized_symbol)
                 await loader(normalized_symbol)
                 self._spec_runtime_snapshot_unavailable.discard(normalized_symbol)
+                self._spec_runtime_read_failures.pop(normalized_symbol, None)
                 if (previous_targets != self._spec_atr_subscription_targets_for_symbol(normalized_symbol)
                         or previous_extended_hours != self._has_extended_hours_exit(normalized_symbol)):
                     # Position arrival can restore latest_price while the HTTP
@@ -5540,10 +5543,19 @@ class RiskService:
                 raise
             except Exception:
                 self._spec_runtime_snapshot_unavailable.add(normalized_symbol)
-                LOGGER.exception(
-                    "Unable to load effective Strategy SPEC Risk/EE snapshot | symbol=%s",
-                    normalized_symbol,
-                )
+                # Keep first failure and periodic counts, never one traceback
+                # per market event. The unavailable gate is always set above.
+                now = datetime.now(timezone.utc)
+                previous = self._spec_runtime_read_failures.get(normalized_symbol)
+                count = (previous[1] if previous else 0) + 1
+                if previous is None or (now - previous[0]).total_seconds() >= 60:
+                    LOGGER.exception(
+                        "Unable to load effective Strategy SPEC Risk/EE snapshot | symbol=%s failures=%s",
+                        normalized_symbol, count,
+                    )
+                    self._spec_runtime_read_failures[normalized_symbol] = (now, 0)
+                else:
+                    self._spec_runtime_read_failures[normalized_symbol] = (previous[0], count)
                 return
         registry = self._spec_runtime_registry
         records = (

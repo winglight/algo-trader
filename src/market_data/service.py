@@ -7886,9 +7886,10 @@ class MarketDataService:
             subscription_id=subscription_id,
             stream=stream,
         )
-        if self._active_competing_live_sessions():
-            return
-        await self._clear_recent_service_restart_attempt()
+        # Native activity clears only this subscription/stream's recovery
+        # counters above. A healthy stream does not undo an accepted restart:
+        # retain its durable timestamps and confirmation for cross-process
+        # cooldowns, even when the originally stale stream has recovered.
 
     def _clear_competing_live_session(
         self,
@@ -8097,23 +8098,6 @@ class MarketDataService:
                     ),
                 )
             )
-
-    async def _clear_recent_service_restart_attempt(self) -> None:
-        async with self._recovery_state_lock:
-            state = self._read_recovery_attempt_state()
-            if state.service_restart_pending_escalation:
-                return
-            state.last_service_restart_requested_at = None
-            state.last_service_restart_reason = None
-            state.service_restart_confirmed = False
-            if (
-                state.last_ib_restart_requested_at is None
-                and state.last_broker_runner_restart_requested_at is None
-            ):
-                with suppress(FileNotFoundError):
-                    self._recovery_state_path.unlink()
-                return
-            self._write_recovery_attempt_state(state)
 
     async def _clear_service_restart_pending_escalation(self) -> None:
         async with self._recovery_state_lock:
