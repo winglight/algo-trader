@@ -15913,6 +15913,10 @@ class StrategySpecService:
             package_id=package_id, deployment_id=deployment_id,
             version_id=None, limit=200,
         ) if include_position_groups else []
+        from .current_positions import read_current_positions
+        current_positions, current_positions_quality = await read_current_positions(
+            self._orders_client, deployment, position_groups, snapshot["ledgerRevision"],
+        ) if include_position_groups else (None, {"status": "UNAVAILABLE", "code": "NOT_REQUESTED"})
         return StrategySpecPerformanceDetailResponse(
             scope=scope, packageId=package_id,
             versionId=int(deployment["version_id"]) if deployment else None,
@@ -15931,6 +15935,7 @@ class StrategySpecService:
                 unrealizedPnl=None, tradeCount=d["tradeCount"],
             ) for d in snapshot["byDay"]],
             recentOrders=recent, positionGroups=position_groups,
+            currentPositions=current_positions, currentPositionsQuality=current_positions_quality,
             openPositionGroupCount=sum(1 for g in position_groups if g["status"] == "open"),
             closedPositionGroupCount=sum(1 for g in position_groups if g["status"] != "open"),
             rangeStart=start_time, rangeEnd=end_time, ordersPage=page, ordersPageSize=page_size,
