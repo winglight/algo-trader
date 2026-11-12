@@ -1,0 +1,159 @@
+"""Optional Copilot HTTP service; browser traffic enters through backend."""
+from contextlib import asynccontextmanager
+from datetime import datetime,timezone
+import json
+import hashlib
+from typing import Any,Literal
+from fastapi import FastAPI,Depends,Request,Query
+from fastapi.responses import JSONResponse,StreamingResponse
+from pydantic import BaseModel,ConfigDict,Field,field_validator
+from ati_shared_sdk.common.http_security import AuthenticatedUser,get_current_user,verify_token,parse_authorization_header,InvalidTokenError
+from .repository import CopilotError
+from .generation import canonical
+
+
+class ScopeRequest(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    scope: dict[str,Any]
+
+    @field_validator('scope')
+    @classmethod
+    def scope_limit(cls,value):
+        if not value or len(canonical(value).encode())>8000:
+            raise ValueError('A bounded business scope is required')
+        return value
+
+
+class TurnRequest(BaseModel):
+    model_config=ConfigDict(extra='forbid',populate_by_name=True)
+    request_id: str=Field(alias='requestId',min_length=1,max_length=128)
+    text: str=Field(min_length=1,max_length=20000)
+    feature: Literal['chat','strategy.generate']='chat'
+    constraints: dict[str,Any]=Field(default_factory=dict)
+
+    @field_validator('constraints')
+    @classmethod
+    def constraints_limit(cls,value):
+        if len(canonical(value).encode())>16000:
+            raise ValueError('Context is too large')
+        return value
+
+    @field_validator('text')
+    @classmethod
+    def text_required(cls,value):
+        if not value.strip():
+            raise ValueError('Text is required')
+        return value
+
+
+def create_app(service,*,jwt_secret,start_callbacks=(),close_callbacks=()):
+    @asynccontextmanager
+    async def lifespan(app):
+        try:
+            for start in start_callbacks:
+                await start()
+            await service.start()
+            yield
+        finally:
+            await service.close()
+            for close in close_callbacks:
+                await close()
+
+    app=FastAPI(title='ATI Trading System Copilot',lifespan=lifespan)
+    app.state.auth_optional=False
+    app.state.copilot=service
+
+    @app.exception_handler(CopilotError)
+    async def domain_error(request,error):
+        return JSONResponse({'detail':{'code':error.code}},status_code=error.status,headers={'Cache-Control':'no-store'})
+
+    @app.middleware('http')
+    async def authenticate(request,call_next):
+        token=parse_authorization_header(request.headers.get('authorization'))
+        if token:
+            try:
+                claims=verify_token(token,jwt_secret)
+                request.state.user=AuthenticatedUser(username=str(claims['sub']),roles=tuple(claims.get('roles',[])),
+                    issued_at=datetime.fromtimestamp(claims['iat'],timezone.utc),expires_at=datetime.fromtimestamp(claims['exp'],timezone.utc))
+            except (InvalidTokenError,KeyError,ValueError,TypeError):
+                request.state.auth_error='Invalid local user credential'
+        response=await call_next(request)
+        response.headers['Cache-Control']='no-store'
+        return response
+
+    @app.get('/health')
+    async def health():
+        return JSONResponse({'ok':service.healthy},status_code=200 if service.healthy else 503)
+
+    @app.get('/copilot/capabilities')
+    async def capabilities(user=Depends(get_current_user)):
+        identity=await service.authority.authorize(user.username)
+        return dict(authorized=identity['authorized'],reasonCode=identity['reasonCode'],
+                    modes=['inference'],agentMode=False,agentUnavailableReason='AGENT_SESSION_PROTOCOL_REQUIRED',
+                    features=[dict(id='chat',title='问答',requires=['copilot']),dict(id='strategy.generate',title='生成策略候选',requires=['copilot'])])
+
+    @app.post('/copilot/sessions/resolve')
+    async def resolve(payload:ScopeRequest,user=Depends(get_current_user)):
+        identity=await service.authority.authorize(user.username)
+        if not identity['authorized']:
+            key=hashlib.sha256(canonical(payload.scope).encode()).hexdigest()
+            prior=await service.repository.fetch_one('SELECT id,scope_json,event_seq,active_turn FROM copilot_sessions WHERE owner=? AND scope_key=?',(identity['owner'],key))
+            if prior is None:
+                raise CopilotError(identity['reasonCode'],403)
+            return dict(id=prior['id'],scope=json.loads(prior['scope_json']),cursor=prior['event_seq'],activeTurn=prior['active_turn'])
+        return await service.repository.resolve(identity['owner'],payload.scope)
+
+    @app.get('/copilot/sessions/{identity}/messages')
+    async def messages(identity:str,before:str|None=None,limit:int=Query(30,ge=1,le=100),user=Depends(get_current_user)):
+        owner=await service.authority.authorize(user.username)
+        rows=await service.repository.history(owner['owner'],identity,before,limit)
+        return dict(items=rows,nextCursor=rows[-1]['id'] if len(rows)==limit else None)
+
+    @app.post('/copilot/sessions/{identity}/turns',status_code=202)
+    async def send(identity:str,payload:TurnRequest,user=Depends(get_current_user)):
+        owner=await service.authority.authorize(user.username,write=True)
+        body=payload.model_dump(exclude={'request_id'})
+        body.update(_principal=user.username,_authorizationRevision=owner['revision'],_productBinding=owner['binding'])
+        result=await service.repository.begin(owner['owner'],identity,payload.request_id,body)
+        service.wake.set()
+        return result
+
+    @app.post('/copilot/turns/{identity}/interrupt')
+    async def interrupt(identity:str,user=Depends(get_current_user)):
+        owner=await service.authority.authorize(user.username)
+        return await service.repository.interrupt(owner['owner'],identity)
+
+    @app.get('/copilot/artifacts/{identity}')
+    async def artifact(identity:str,user=Depends(get_current_user)):
+        owner=await service.authority.authorize(user.username)
+        return await service.repository.artifact(owner['owner'],identity)
+
+    @app.get('/copilot/sessions/{identity}/events')
+    async def events(identity:str,request:Request,cursor:int=Query(0,ge=0),user=Depends(get_current_user)):
+        owner=await service.authority.authorize(user.username)
+        parent=await service.repository.session(owner['owner'],identity)
+        raw=request.headers.get('Last-Event-ID')
+        if raw is not None:
+            if not raw.isdecimal() or len(raw)>20:
+                raise CopilotError('COPILOT_CURSOR_INVALID',400)
+            cursor=int(raw)
+        if cursor>parent['event_seq']:
+            raise CopilotError('COPILOT_CURSOR_INVALID',409)
+        async def stream():
+            after=cursor
+            # Subscribe before the initial durable read to avoid a lost event.
+            async with service.listen(identity) as queue:
+                yield ': connected\n\n'
+                while True:
+                    current=await service.authority.authorize(user.username)
+                    if user.is_expired or current['owner']!=owner['owner']:
+                        return
+                    rows=await service.repository.events(owner['owner'],identity,after)
+                    for row in rows:
+                        after=row['sequence']
+                        yield f'id: {after}\nevent: copilot\ndata: {canonical(row)}\n\n'
+                    if len(rows)==200:
+                        continue
+                    await queue.get()
+        return StreamingResponse(stream(),media_type='text/event-stream',headers={'X-Accel-Buffering':'no','Cache-Control':'no-store'})
+    return app

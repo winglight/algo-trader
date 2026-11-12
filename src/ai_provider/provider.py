@@ -92,6 +92,7 @@ class LocalLlmProviderTestResult(BaseModel):
 class LocalLlmRunRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
+    product_binding: dict[str, str] | None = Field(default=None, alias="productBinding")
     module: str
     variables: dict[str, Any]
     template_id: str | None = None

@@ -1,0 +1,75 @@
+"""Optional Copilot proxy on the existing authenticated backend origin."""
+import os
+from datetime import datetime,timezone
+from urllib.parse import quote
+import httpx
+from fastapi import APIRouter,Depends,HTTPException,Request
+from fastapi.responses import Response,StreamingResponse
+from ati_shared_sdk.common.http_security import AuthenticatedUser,create_access_token,get_current_user
+from ati_shared_sdk.shared.service_config import ServiceConfigResolver
+
+router=APIRouter(tags=['copilot'])
+
+
+def enabled():
+    return os.environ.get('ATI_COPILOT_ENABLED','false').strip().lower()=='true'
+
+
+@router.api_route('/copilot/{path:path}',methods=['GET','POST'])
+@router.api_route('/api/copilot/{path:path}',methods=['GET','POST'],include_in_schema=False)
+async def proxy(path:str,request:Request,user=Depends(get_current_user)):
+    if not isinstance(getattr(request.state,'user',None),AuthenticatedUser):
+        raise HTTPException(401,'Local login required')
+    if path=='status' and request.method=='GET':
+        return dict(enabled=enabled())
+    if not enabled():
+        raise HTTPException(410,detail={'code':'COPILOT_DISABLED'})
+    if any(part in {'.','..'} for part in path.split('/')):
+        raise HTTPException(404,'Not found')
+    resolver=getattr(request.app.state,'copilot_service_resolver',None)
+    if resolver is None:
+        discovery=getattr(request.app.state,'service_discovery',None)
+        if discovery is None:
+            raise HTTPException(503,detail={'code':'COPILOT_UNAVAILABLE'})
+        resolver=ServiceConfigResolver('copilot',discovery=discovery)
+        request.app.state.copilot_service_resolver=resolver
+    base=(await resolver.resolve()).base_url
+    if not base:
+        raise HTTPException(503,detail={'code':'COPILOT_UNAVAILABLE'})
+    remaining=min(60,int((user.expires_at-datetime.now(timezone.utc)).total_seconds()))
+    if remaining<=0:
+        raise HTTPException(401,'Token expired')
+    headers={'Authorization':'Bearer '+create_access_token(user.username,secret=request.app.state.settings.jwt_secret,
+                                                         expire_minutes=remaining/60,roles=user.roles)}
+    for key in ('accept','content-type','last-event-id'):
+        if value:=request.headers.get(key):
+            headers[key]=value
+    content=bytearray()
+    async for chunk in request.stream():
+        content.extend(chunk)
+        if len(content)>128*1024:
+            raise HTTPException(413,'Request exceeds 128 KiB')
+    client=httpx.AsyncClient(base_url=base,timeout=httpx.Timeout(30,read=None),trust_env=False,
+                             transport=getattr(request.app.state,'copilot_transport',None))
+    try:
+        outbound=client.build_request(request.method,'/copilot/'+quote(path,safe='/'),params=request.query_params,
+                                      content=bytes(content),headers=headers)
+        response=await client.send(outbound,stream=True)
+    except httpx.HTTPError:
+        await client.aclose()
+        raise HTTPException(503,detail={'code':'COPILOT_UNAVAILABLE'}) from None
+    if response.status_code==200 and 'text/event-stream' in response.headers.get('content-type',''):
+        async def stream():
+            try:
+                async for chunk in response.aiter_raw():
+                    yield chunk
+            finally:
+                await response.aclose()
+                await client.aclose()
+        return StreamingResponse(stream(),media_type='text/event-stream',headers={'Cache-Control':'no-store','X-Accel-Buffering':'no'})
+    try:
+        body=await response.aread()
+        return Response(body,status_code=response.status_code,headers={'content-type':response.headers.get('content-type','application/json'),'Cache-Control':'no-store'})
+    finally:
+        await response.aclose()
+        await client.aclose()

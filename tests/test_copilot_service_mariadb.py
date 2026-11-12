@@ -1,0 +1,151 @@
+"""Real same-DB API/worker/outbox tests; synthetic inference, no trading writes."""
+import asyncio,json,time
+from copy import deepcopy
+import httpx,pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives import serialization
+from ati_shared_sdk.common.product_grants import encode,sign_grant
+from ati_shared_sdk.common.http_security import create_access_token
+from src.copilot_service.authorization import ProductAuthority
+from src.copilot_service.repository import CopilotRepository
+from src.copilot_service.service import CopilotService
+from src.copilot_service.application import create_app
+from tests.mariadb_fixture import isolated_database
+
+
+def state_fixture(monkeypatch):
+    key=Ed25519PrivateKey.generate()
+    private=encode(key.private_bytes(serialization.Encoding.Raw,serialization.PrivateFormat.Raw,serialization.NoEncryption()))
+    public=encode(key.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw))
+    monkeypatch.setenv('ATI_PRODUCT_GRANT_PUBLIC_KEYS',json.dumps({'fixture':public}))
+    clock=int(time.time())
+    grant=sign_grant(dict(iss='ati-cloud-platform',aud='ati-local-products',installationId='fixture-install',environmentId='env',
+        tenantId='tenant',userId='cloud-user',leaseId='lease',bindingGeneration='generation',iat=clock,nbf=clock,exp=clock+600,
+        features={'copilot':True,'options':False}),private_key=private,key_id='fixture')
+    return dict(install_id='fixture-install',environment_id='env',license_state='active',runtime_lease=dict(
+        tenant_id='tenant',user_id='cloud-user',cloud_lease_id='lease',binding_generation='generation',license_status='active',product_grant=grant))
+
+
+class FakeAi:
+    def __init__(self):self.calls=[]
+    async def complete(self,**kwargs):
+        self.calls.append(kwargs)
+        if kwargs.get('purpose')=='copilot.chat':
+            return dict(answer='Synthetic response',missingInputs=['live market data'])
+        return dict(name='Synthetic draft',entryWorkflow=False,nodes=[dict(nodeId='bars',type='input.market_bars',title='Bars',config=dict(symbol='AAPL',timeframe='1d'))],outputNodeId='bars')
+
+
+@pytest.mark.integration
+def test_sessions_jobs_artifacts_isolation_and_revocation(monkeypatch):
+    state=state_fixture(monkeypatch)
+    async def check():
+        async with isolated_database() as db:
+            repo=CopilotRepository(db.session_factory())
+            authority=ProductAuthority(lambda:deepcopy(state))
+            ai=FakeAi()
+            service=CopilotService(repo,ai,authority,concurrency=1)
+            app=create_app(service,jwt_secret='fixture-secret')
+            token=create_access_token('local-user',secret='fixture-secret',roles=['admin'],expire_minutes=10)
+            async with app.router.lifespan_context(app):
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://copilot',headers={'Authorization':'Bearer '+token}) as client:
+                    resolved=await client.post('/copilot/sessions/resolve',json={'scope':{'domain':'chart','instrument':'synthetic'}})
+                    assert resolved.status_code==200,resolved.text
+                    identity=resolved.json()['id']
+                    assert (await client.post('/copilot/sessions/resolve',json={'scope':{'domain':'chart','instrument':'synthetic'}})).json()['id']==identity
+                    async def request(request_id,feature):
+                        async with service.listen(identity) as notifications:
+                            accepted=await client.post('/copilot/sessions/'+identity+'/turns',json={'requestId':request_id,'text':'Synthetic request','feature':feature})
+                            assert accepted.status_code==202,accepted.text
+                            while True:
+                                await asyncio.wait_for(notifications.get(),5)
+                                history=(await client.get('/copilot/sessions/'+identity+'/messages')).json()['items']
+                                current=next(item for item in history if item['id']==accepted.json()['id'])
+                                if current['state'] in {'completed','failed'}:break
+                            assert current['state']=='completed',current
+                            return accepted,current
+                    accepted,current=await request('chat-request','chat')
+                    assert current['result']['answer']=='Synthetic response'
+                    duplicate=await client.post('/copilot/sessions/'+identity+'/turns',json={'requestId':'chat-request','text':'Synthetic request','feature':'chat'})
+                    assert duplicate.json()['duplicate'] and len(ai.calls)==1
+                    assert (await client.post('/copilot/sessions/'+identity+'/turns',json={'requestId':'chat-request','text':'changed'})).status_code==409
+                    accepted,current=await request('draft-request','strategy.generate')
+                    artifact=await client.get('/copilot/artifacts/'+accepted.json()['id'])
+                    assert artifact.status_code==200 and artifact.json()['state']=='valid_candidate'
+                    assert artifact.json()['executionAuthority'] is False
+                    stranger=create_access_token('other-local-user',secret='fixture-secret',roles=['admin'],expire_minutes=10)
+                    assert (await client.get('/copilot/artifacts/'+accepted.json()['id'],headers={'Authorization':'Bearer '+stranger})).status_code==404
+                    state['runtime_lease']['license_status']='revoked'
+                    denied=await client.post('/copilot/sessions/'+identity+'/turns',json={'requestId':'denied','text':'new work'})
+                    assert denied.status_code==403
+                    assert (await client.get('/copilot/sessions/'+identity+'/messages')).status_code==200
+                    events=await repo.events((await authority.authorize('local-user'))['owner'],identity,0)
+                    assert events[-1]['type']=='turn.completed'
+                    assert [event['sequence'] for event in events]==list(range(1,len(events)+1))
+                    assert all('_principal' not in item['input'] for item in (await repo.history((await authority.authorize('local-user'))['owner'],identity)))
+    asyncio.run(check())
+
+
+@pytest.mark.integration
+def test_sse_disconnect_does_not_cancel_work_and_reconnect_replays(monkeypatch):
+    import socket
+    import uvicorn
+    state=state_fixture(monkeypatch)
+    async def check():
+        async with isolated_database() as db:
+            class HeldAi(FakeAi):
+                def __init__(self):
+                    super().__init__()
+                    self.started=asyncio.Event()
+                    self.release=asyncio.Event()
+                async def complete(self,**kwargs):
+                    self.started.set()
+                    await self.release.wait()
+                    return await super().complete(**kwargs)
+            ai=HeldAi()
+            repo=CopilotRepository(db.session_factory())
+            authority=ProductAuthority(lambda:deepcopy(state))
+            service=CopilotService(repo,ai,authority,concurrency=1)
+            app=create_app(service,jwt_secret='fixture-secret')
+            server=uvicorn.Server(uvicorn.Config(app,log_config=None,access_log=False,lifespan='on'))
+            sock=socket.socket()
+            sock.bind(('127.0.0.1',0))
+            sock.listen(128)
+            server_task=asyncio.create_task(server.serve(sockets=[sock]))
+            try:
+                async with asyncio.timeout(5):
+                    while not server.started:
+                        if server_task.done():await server_task
+                        await asyncio.sleep(.01)
+                token=create_access_token('local-user',secret='fixture-secret',roles=['admin'],expire_minutes=10)
+                async with httpx.AsyncClient(base_url=f'http://127.0.0.1:{sock.getsockname()[1]}',headers={'Authorization':'Bearer '+token},timeout=5) as client:
+                    identity=(await client.post('/copilot/sessions/resolve',json={'scope':{'domain':'sse-fixture'}})).json()['id']
+                    accepted=await client.post('/copilot/sessions/'+identity+'/turns',json={'requestId':'stream-fixture','text':'Synthetic request'})
+                    assert accepted.status_code==202
+                    await asyncio.wait_for(ai.started.wait(),5)
+                    cursor=0
+                    async with client.stream('GET','/copilot/sessions/'+identity+'/events') as stream:
+                        assert stream.status_code==200
+                        async for line in stream.aiter_lines():
+                            if line.startswith('id: '):cursor=int(line[4:])
+                            if line.startswith('data: ') and json.loads(line[6:])['type']=='turn.started':break
+                    assert cursor>0
+                    async with service.listen(identity) as notifications:
+                        ai.release.set()
+                        while True:
+                            await asyncio.wait_for(notifications.get(),5)
+                            rows=await repo.history((await authority.authorize('local-user'))['owner'],identity)
+                            if rows[0]['state']=='completed':break
+                    assert len(ai.calls)==1
+                    replay=[]
+                    async with client.stream('GET','/copilot/sessions/'+identity+'/events',headers={'Last-Event-ID':str(cursor)}) as stream:
+                        async for line in stream.aiter_lines():
+                            if line.startswith('data: '):
+                                replay.append(json.loads(line[6:]))
+                                if replay[-1]['type']=='turn.completed':break
+                    assert all(event['sequence']>cursor for event in replay)
+                    assert replay[-1]['payload']['state']=='completed'
+            finally:
+                server.should_exit=True
+                await asyncio.wait_for(server_task,10)
+                sock.close()
+    asyncio.run(check())

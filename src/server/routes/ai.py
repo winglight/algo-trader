@@ -76,13 +76,18 @@ async def inference(request: Request):
         )
     except OptionDomainError as exc:
         raise HTTPException(exc.status, detail={"code": exc.code}) from None
+    claims = None
     if principal == "copilot":
         from src.server.optional_products import require_product
-        await require_product(request, "copilot")
+        claims = await require_product(request, "copilot")
     try:
         payload = LocalLlmRunRequest.model_validate_json(await request.body())
     except ValidationError:
         raise HTTPException(422, "Invalid inference request") from None
+    if claims is not None:
+        fields = ('installationId','environmentId','tenantId','userId','leaseId','bindingGeneration')
+        if payload.product_binding != {field:claims.get(field) for field in fields}:
+            raise HTTPException(403,detail={'code':'PRODUCT_GRANT_BINDING_CHANGED'})
     result = await service(request).run(
         module=payload.module, variables=payload.variables,
         template_id=payload.template_id, request_id=payload.request_id,

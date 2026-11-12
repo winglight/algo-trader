@@ -12,14 +12,14 @@ class CoreAiClient:
             raise ValueError('COPILOT_SERVICE_CREDENTIAL_REQUIRED')
         self.transport = transport
 
-    async def complete(self, *, prompt, request_id, response_schema):
+    async def complete(self, *, prompt, request_id, response_schema, purpose="copilot.strategy-generation",expected_binding=None):
         base = await self.resolve_url()
         if not base:
             raise ValueError('CORE_AI_UNAVAILABLE')
         async with httpx.AsyncClient(base_url=base, transport=self.transport, timeout=300, trust_env=False) as client:
             response = await client.post('/internal/ai/inference',
                 headers={'Authorization': 'Bearer ' + self.token},
-                json={'module': 'copilot.strategy-generation', 'request_id': request_id,
+                json={'productBinding':expected_binding,'module': purpose, 'request_id': request_id,
                       'variables': {'_renderedPrompt': prompt}})
             response.raise_for_status()
             result = response.json()

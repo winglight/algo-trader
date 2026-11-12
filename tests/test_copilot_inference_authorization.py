@@ -37,7 +37,7 @@ def test_copilot_inference_accepts_only_the_current_signed_binding(monkeypatch):
     monkeypatch.setattr('src.server.optional_products.load_request_license_snapshot', snapshot)
     async def check():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app()), base_url='http://core') as client:
-            request = dict(headers={'Authorization': 'Bearer ' + 'c' * 32}, json={'module': 'copilot.test', 'variables': {}})
+            request = dict(headers={'Authorization': 'Bearer ' + 'c' * 32}, json={'module': 'copilot.test', 'variables': {},'productBinding':{field:claims[field] for field in ('installationId','environmentId','tenantId','userId','leaseId','bindingGeneration')}})
             assert (await client.post('/internal/ai/inference', **request)).status_code == 200
             state['runtime_lease']['binding_generation'] = 'new-owner'
             denied = await client.post('/internal/ai/inference', **request)
