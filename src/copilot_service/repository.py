@@ -137,7 +137,7 @@ class CopilotRepository(BaseRepository):
             row = await self._one(session,"SELECT session_id,lease_until FROM copilot_turns WHERE id=? AND worker_id=? AND state='running' FOR UPDATE",(turn,worker))
             if row is None or (expired and row['lease_until'] >= time.time()):
                 return False
-            state = 'outcome_unknown' if expired or error=='COPILOT_OUTCOME_UNKNOWN' else 'failed' if error else 'completed'
+            state = 'outcome_unknown' if expired or error in {'COPILOT_OUTCOME_UNKNOWN','COPILOT_ADOPTION_OUTCOME_UNKNOWN'} else 'failed' if error else 'completed'
             if result and 'artifactHash' in result:
                 await session.execute('INSERT INTO copilot_artifacts (id,session_id,turn_id,artifact_hash,payload_json,created_at) VALUES (?,?,?,?,?,?)',
                                       (turn,row['session_id'],turn,result['artifactHash'],canonical(result),time.time()))

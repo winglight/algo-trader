@@ -35,7 +35,8 @@ def create_runtime():
     discovery=RedisServiceDiscovery(redis)
     resolver=ServiceConfigResolver('api',discovery=discovery)
     client=CoreAiClient(resolver.endpoint.resolve,tokens=env.get('ATI_OPTIONS_SERVICE_TOKENS','{}'))
-    service=CopilotService(CopilotRepository(db.session_factory()),client,ProductAuthority())
+    from .native_spec import NativeSpecClient
+    service=CopilotService(CopilotRepository(db.session_factory()),client,ProductAuthority(),native=NativeSpecClient(resolver.endpoint.resolve,env['JWT_SECRET']))
     registrar=ServiceRegistrar(redis,ServiceRegistrationConfig(name='copilot',registry_key=env.get('SERVICE_REGISTRY_KEY','services:registry'),
         url=env.get('COPILOT_SERVICE_ADVERTISE_URL','http://copilot-service:8119'),metadata={'health_path':'/health','protocol':'copilot/1'}),retry_attempts=1)
     return create_app(service,jwt_secret=env['JWT_SECRET'],start_callbacks=(redis.init_pool,registrar.start),close_callbacks=(registrar.stop,db.dispose,redis.close))

@@ -808,6 +808,8 @@ def create_app(
     from .report_optimization_api import router as optimization_router
     app.include_router(optimization_router)
     app.include_router(local_llm_router)
+    from .copilot_adoption import router as copilot_adoption_router
+    app.include_router(copilot_adoption_router)
     return app
 
 

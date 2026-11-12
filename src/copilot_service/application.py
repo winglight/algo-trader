@@ -47,6 +47,13 @@ class TurnRequest(BaseModel):
         return value
 
 
+class AdoptVersion(BaseModel):
+    model_config=ConfigDict(extra='forbid',populate_by_name=True)
+    request_id:str=Field(alias='requestId',min_length=1,max_length=128)
+    version:int=Field(ge=1)
+    version_hash:str=Field(alias='versionHash',pattern=r'^[0-9a-f]{64}$')
+
+
 class EditCandidate(BaseModel):
     model_config=ConfigDict(extra='forbid',populate_by_name=True)
     request_id:str=Field(alias='requestId',min_length=1,max_length=128)
@@ -158,6 +165,34 @@ def create_app(service,*,jwt_secret,start_callbacks=(),close_callbacks=()):
         from .versions import edited_candidate
         result=edited_candidate(original,payload.workflow,payload.expected_version)
         return await service.repository.save_version(owner['owner'],identity,payload.request_id,payload.expected_version,payload.workflow,result)
+
+    @app.post('/copilot/artifacts/{identity}/adopt',status_code=202)
+    async def adopt_candidate(identity:str,payload:AdoptVersion,user=Depends(get_current_user)):
+        if service.native is None:
+            raise CopilotError('COPILOT_NATIVE_SPEC_UNAVAILABLE',503)
+        owner=await service.authority.authorize(user.username,write=True)
+        candidate=await service.repository.artifact(owner['owner'],identity,payload.version)
+        parent=await service.repository.session(owner['owner'],candidate['sessionId'])
+        required=products(json.loads(parent['scope_json']))
+        owner=await service.authority.authorize(user.username,write=True,products=required)
+        if candidate['versionHash']!=payload.version_hash:
+            raise CopilotError('COPILOT_VERSION_CONFLICT')
+        if candidate['state']!='valid_candidate' or not candidate.get('adoptionEligible'):
+            raise CopilotError('COPILOT_CANDIDATE_NOT_ADOPTABLE',422)
+        from .compiler import compile_workflow
+        current=compile_workflow(candidate['workflow'])
+        if not current['adoptionEligible'] or canonical(current['normalizedSpec'])!=canonical(candidate.get('normalizedSpec')):
+            raise CopilotError('COPILOT_CANDIDATE_REVALIDATION_REQUIRED')
+        # Native identity is stable across explicit recovery attempts. New
+        # browser request IDs never create another native package/version.
+        native=dict(requestId='adopt:'+identity+':'+str(payload.version),candidateId=identity,version=payload.version,
+                    versionHash=payload.version_hash,normalizedSpec=candidate['normalizedSpec'])
+        body=dict(feature='strategy.adopt',text=candidate['workflow']['name'],constraints=dict(artifactId=identity,version=payload.version),
+            _adoption=native,_principal=user.username,_principalRoles=list(user.roles),_products=required,
+            _authorizationRevision=owner['revision'],_productBinding=owner['binding'])
+        result=await service.repository.begin(owner['owner'],candidate['sessionId'],payload.request_id,body)
+        service.wake.set()
+        return result
 
     @app.get('/copilot/sessions/{identity}/events')
     async def events(identity:str,request:Request,cursor:int=Query(0,ge=0),user=Depends(get_current_user)):

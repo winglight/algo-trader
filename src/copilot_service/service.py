@@ -7,8 +7,9 @@ from .repository import CopilotError
 
 
 class CopilotService:
-    def __init__(self, repository, ai, authority, *, concurrency=2):
+    def __init__(self, repository, ai, authority, *, concurrency=2,native=None):
         self.repository,self.ai,self.authority = repository,ai,authority
+        self.native=native
         self.concurrency = max(1,min(concurrency,8))
         self.stopped = asyncio.Event()
         self.wake = asyncio.Event()
@@ -123,7 +124,11 @@ class CopilotService:
             return await self.ai.complete(**kwargs,expected_binding=payload['_productBinding'])
         async def event(value):
             await self.repository.emit(turn['id'],worker,value['type'],value)
-        if payload['feature'] == 'strategy.generate':
+        if payload['feature']=='strategy.adopt':
+            if self.native is None:
+                raise CopilotError('COPILOT_NATIVE_SPEC_UNAVAILABLE',503)
+            result=await self.native.adopt(payload['_adoption'],username=payload['_principal'],roles=payload['_principalRoles'],expected_binding=payload['_productBinding'])
+        elif payload['feature'] == 'strategy.generate':
             result = await StrategyGenerator(complete).generate(GenerationRequest(goal=payload['text'],constraints=payload.get('constraints',{})),
                                                    request_id=turn['request_id'],on_event=event)
         else:
