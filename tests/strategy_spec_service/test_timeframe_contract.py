@@ -62,3 +62,63 @@ def test_binding_transport_keys_are_canonical_without_mutating_signed_spec():
     assert binding['topic']=='md.bar.SPY.5m'
     assert binding['cacheKey']=='md:bars:SPY:5m'
     assert bundle.normalized_spec.model_dump()==before
+
+
+def legacy_clock_bundle():
+    bundle = bundle_for(['1h', '5m'])
+    bundle.normalized_spec.stage_graph_spec = {
+        'nodes': [
+            {'nodeId': 'five', 'title': 'Five', 'type': 'source.market_bars', 'config': {'timeframe': '5m'}},
+            {'nodeId': 'hour', 'title': 'Hour', 'type': 'source.market_bars', 'config': {'timeframe': '1h'}},
+            {'nodeId': 'features', 'title': 'Features', 'type': 'feature.indicator_pack'},
+            {'nodeId': 'join', 'title': 'Join', 'type': 'feature.asof_join'},
+            {'nodeId': 'state', 'title': 'State', 'type': 'feature.state_machine'},
+            {'nodeId': 'decision', 'title': 'Decision', 'type': 'decision.signal_rule_engine', 'config': {'anchorInput': 'entry'}},
+            {'nodeId': 'output', 'title': 'Output', 'type': 'execution.trade_signal_batch'},
+        ],
+        'edges': [
+            {'fromNodeId': 'five', 'toNodeId': 'features', 'toInputKey': 'bars'},
+            {'fromNodeId': 'features', 'toNodeId': 'join', 'toInputKey': 'primary'},
+            {'fromNodeId': 'hour', 'toNodeId': 'join', 'toInputKey': 'contextFeatures'},
+            {'fromNodeId': 'join', 'toNodeId': 'state', 'toInputKey': 'features'},
+            {'fromNodeId': 'state', 'toNodeId': 'decision', 'toInputKey': 'features', 'toInputAlias': 'entry'},
+            {'fromNodeId': 'hour', 'toNodeId': 'decision', 'toInputKey': 'features', 'toInputAlias': 'context'},
+            {'fromNodeId': 'decision', 'toNodeId': 'output', 'toInputKey': 'decision'},
+        ], 'outputNodeId': 'output',
+    }
+    from ati_shared_sdk.common.schemas.strategy_spec import StageGraphSpec
+    bundle.normalized_spec.stage_graph_spec = StageGraphSpec.model_validate(bundle.normalized_spec.stage_graph_spec)
+    return bundle
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_legacy_smc_clock_follows_declared_anchor_through_causal_primary(reverse):
+    bundle = legacy_clock_bundle()
+    if reverse:
+        bundle.normalized_spec.stage_graph_spec.nodes.reverse()
+        bundle.normalized_spec.stage_graph_spec.edges.reverse()
+        bundle.normalized_spec.data_subscription_spec.subscriptions.reverse()
+    before = bundle.normalized_spec.model_dump()
+    assert _resolve_spec_primary_timeframe(bundle) == '5m'
+    workflow = StrategySpecService._build_workflow_definition(StrategySpecService(), bundle, {})
+    assert workflow.execution_profile.timeframe == '5m'
+    assert bundle.normalized_spec.model_dump() == before
+
+
+@pytest.mark.parametrize('fault', ['missing_anchor', 'ambiguous_anchor', 'cycle', 'unsupported_node', 'disabled_source'])
+def test_legacy_clock_without_unique_cardinality_proof_is_rejected(fault):
+    bundle = legacy_clock_bundle()
+    graph = bundle.normalized_spec.stage_graph_spec
+    nodes = {node.node_id: node for node in graph.nodes}
+    if fault == 'missing_anchor':
+        nodes['decision'].config.clear()
+    elif fault == 'ambiguous_anchor':
+        graph.edges[5].to_input_alias = 'entry'
+    elif fault == 'cycle':
+        graph.edges[0].from_node_id = 'state'
+    elif fault == 'unsupported_node':
+        nodes['state'].type = 'feature.unspecified'
+    else:
+        nodes['five'].enabled = False
+    with pytest.raises(ValueError, match='Multi-timeframe StrategySpec requires'):
+        _resolve_spec_primary_timeframe(bundle)

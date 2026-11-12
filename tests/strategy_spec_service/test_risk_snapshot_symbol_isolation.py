@@ -143,3 +143,53 @@ async def test_skip_does_not_mutate_frozen_clock_or_redis_registration():
     assert candidate.normalized_spec.model_dump(mode='json') == before
     assert rows[0]['runtime_override'] == {}
     assert candidate.normalized_spec.primary_timeframe is None
+
+
+@pytest.mark.asyncio
+async def test_native_lot_snapshot_isolates_invalid_same_symbol_owner():
+    subject, rows = service(bundle(symbol='MES'))
+    unavailable = []
+    records = await subject.active_risk_runtime_records_for_symbol(
+        'MES', unavailable_deployments=unavailable,
+    )
+    assert [item['metadata']['deploymentId'] for item in records] == [10]
+    assert unavailable == [{'deploymentId': 9, 'versionId': 21, 'code': 'risk_ee_spec_invalid'}]
+    # Do not repair or invent the missing clock in the frozen strategy.
+    assert rows[0]['runtime_override'] == {}
+    from src.risk_service.spec_runtime import SpecRiskRuntimeRegistry, build_spec_runtime_record
+    registry = SpecRiskRuntimeRegistry()
+    registry.replace_for_symbol('MES', [build_spec_runtime_record(item) for item in records])
+    assert registry.resolve_by_strategy_identity(symbol='MES', identities=['spec-deployment:10']) is not None
+    assert registry.resolve_by_strategy_identity(symbol='MES', identities=['spec-deployment:9']) is None
+
+
+@pytest.mark.asyncio
+async def test_native_http_snapshot_reports_invalid_owner_and_never_false_empty():
+    subject, _ = service(bundle(symbol='MES'))
+    app = FastAPI()
+    app.state.strategy_spec_service = subject
+    app.include_router(router)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+        result = await client.get('/internal/runtime/risk-ee-spec', params={
+            'symbol': 'MES', 'isolate_invalid_deployments': 'true',
+        })
+        assert result.status_code == 200
+        assert result.json()['unavailableDeployments'][0]['deploymentId'] == 9
+        assert len(result.json()['records']) == 1
+        # The strict consumer still refuses the incomplete snapshot.
+        assert (await client.get('/internal/runtime/risk-ee-spec', params={'symbol': 'MES'})).status_code == 503
+        subject, _ = service(bundle())
+        app.state.strategy_spec_service = subject
+        assert (await client.get('/internal/runtime/risk-ee-spec', params={
+            'symbol': 'MNQ', 'isolate_invalid_deployments': 'true',
+        })).status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_native_isolation_does_not_hide_repository_outage():
+    subject, _ = service(bundle())
+    async def unavailable(_):
+        raise RuntimeError('database unavailable')
+    subject.repository.get_version_bundle = unavailable
+    with pytest.raises(RuntimeError, match='database unavailable'):
+        await subject.active_risk_runtime_records_for_symbol('MES', unavailable_deployments=[])

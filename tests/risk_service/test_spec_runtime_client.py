@@ -89,3 +89,37 @@ async def test_explicit_url_remains_supported_when_discovery_is_disabled():
     registry = SpecRiskRuntimeRegistry()
     assert not await client(lookup, registry, request).load('QQQ')
     assert calls[0].url.host == 'configured-host'
+
+
+@pytest.mark.asyncio
+async def test_native_snapshot_removes_invalid_owner_without_disabling_healthy_owner():
+    registry = SpecRiskRuntimeRegistry()
+    registry.register(build_spec_runtime_record(record('old')))
+    lookup = ServiceConfigResolver('strategy-spec', explicit_base_url='http://configured-host:8114')
+    def request(req):
+        assert req.url.params['isolate_invalid_deployments'] == 'true'
+        return httpx.Response(200, json={'records': [{**record(), 'metadata': {'symbols': ['QQQ'], 'deploymentId': 8}}],
+            'unavailableDeployments': [{'deploymentId': 9, 'versionId': 21, 'code': 'risk_ee_spec_invalid'}]})
+    service = SpecRuntimeClient(lookup, registry, isolate_invalid_deployments=True,
+        client_factory=lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(request), **kwargs))
+    assert await service.load('QQQ')
+    assert len(registry.records()) == 1
+    assert registry.records()[0].metadata['deploymentId'] == 8
+    assert registry.resolve_by_strategy_identity(symbol='QQQ', identities=['spec-deployment:9']) is None
+    assert service.unavailable_deployments['QQQ'][0]['deploymentId'] == 9
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('records,failed', [([], 9), ([{**record(), 'metadata': {'deploymentId': 9}}], 9)])
+async def test_native_snapshot_rejects_false_empty_and_conflicting_owners(records, failed):
+    registry = SpecRiskRuntimeRegistry()
+    old = build_spec_runtime_record(record('retained'))
+    registry.register(old)
+    lookup = ServiceConfigResolver('strategy-spec', explicit_base_url='http://configured-host:8114')
+    service = SpecRuntimeClient(lookup, registry, isolate_invalid_deployments=True,
+        client_factory=lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(lambda req:
+            httpx.Response(200, json={'records': records, 'unavailableDeployments': [
+                {'deploymentId': failed, 'code': 'risk_ee_spec_invalid'}]})), **kwargs))
+    with pytest.raises(ValueError):
+        await service.load('QQQ')
+    assert registry.records() == (old,)

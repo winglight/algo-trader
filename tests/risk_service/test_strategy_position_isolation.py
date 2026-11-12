@@ -138,6 +138,23 @@ async def test_price_exit_closes_only_triggered_strategy_through_real_queue():
 
 
 @pytest.mark.asyncio
+async def test_partial_native_snapshot_keeps_healthy_exit_and_never_borrows_invalid_owner():
+    service, context, repo, client, a, b = await setup()
+    try:
+        service._spec_runtime_registry.replace_for_symbol('MNQ', [a])
+        owned = await contexts(service, context, refresh=True)
+        assert [(row.position_owner_id, row.quantity) for row in owned] == [('spec-deployment:6', 1)]
+        await service.evaluate_position(context)
+        markets = [item for item in client.submissions if item.order_type == OrderType.MARKET]
+        assert len(markets) == 1
+        assert markets[0].deployment_id == 6
+        assert markets[0].quantity == 1
+        assert markets[0].raw_payload['metadata']['strategy_position_scope']['ownerId'] == 'spec-deployment:6'
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
 async def test_mnq_opening_fill_and_replay_dispatch_only_after_stop_crosses():
     service, context, repo, client, a, b = await setup()
     try:

@@ -8,10 +8,13 @@ from .spec_runtime import build_spec_runtime_record
 
 
 class SpecRuntimeClient:
-    def __init__(self, resolver, registry, *, client_factory=httpx.AsyncClient):
+    def __init__(self, resolver, registry, *, client_factory=httpx.AsyncClient,
+                 isolate_invalid_deployments=False):
         self.resolver = resolver
         self.registry = registry
         self.client_factory = client_factory
+        self.isolate_invalid_deployments = isolate_invalid_deployments
+        self.unavailable_deployments = {}
 
     async def _request(self, method, path, **kwargs):
         config = await self.resolver.resolve()
@@ -33,13 +36,27 @@ class SpecRuntimeClient:
         return response
 
     async def load(self, symbol: str) -> bool:
-        response = await self._request('GET', '/internal/runtime/risk-ee-spec', params={'symbol': symbol})
+        params = {'symbol': symbol}
+        if self.isolate_invalid_deployments:
+            params['isolate_invalid_deployments'] = 'true'
+        response = await self._request('GET', '/internal/runtime/risk-ee-spec', params=params)
         payload = response.json()
         values = payload.get('records') if isinstance(payload, Mapping) else None
         if not isinstance(values, list) or any(not isinstance(item, Mapping) for item in values):
             raise ValueError('Strategy SPEC Risk/EE snapshot contains invalid records')
         records = [build_spec_runtime_record(item) for item in values]
+        unavailable = payload.get('unavailableDeployments', [])
+        if (not isinstance(unavailable, list)
+                or any(not isinstance(item, Mapping) or type(item.get('deploymentId')) is not int
+                       or item['deploymentId'] <= 0 or item.get('code') != 'risk_ee_spec_invalid'
+                       for item in unavailable)
+                or (unavailable and (not self.isolate_invalid_deployments or not records))):
+            raise ValueError('Strategy SPEC Risk/EE snapshot contains invalid deployment diagnostics')
+        failed_ids = {item['deploymentId'] for item in unavailable}
+        if any(item.metadata.get('deploymentId') in failed_ids for item in records):
+            raise ValueError('Strategy SPEC Risk/EE snapshot contains conflicting owners')
         self.registry.replace_for_symbol(symbol, records)
+        self.unavailable_deployments[symbol.upper()] = tuple(dict(item) for item in unavailable)
         return bool(records)
 
     async def reload(self) -> None:

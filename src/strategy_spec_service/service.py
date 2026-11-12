@@ -230,6 +230,47 @@ def _resolve_spec_primary_timeframe(bundle: StrategyPackageBundle) -> str | None
     )
 
 
+def _graph_decision_timeframe(spec: StrategySpecDocument) -> str | None:
+    """Follow declared row-cardinality inputs in legacy graphs, never source order."""
+    graph = getattr(spec, "stage_graph_spec", None)
+    if graph is None:
+        return None
+    nodes = {node.node_id: node for node in graph.nodes if node.enabled}
+    visited: set[str] = set()
+
+    def follow(node_id: str | None) -> str | None:
+        if node_id not in nodes or node_id in visited:
+            return None
+        visited.add(node_id)
+        node = nodes[node_id]
+        if node.type == "source.market_bars":
+            token = node.config.get("timeframe")
+            if token is None:
+                return None
+            require_fixed_bar_timeframe_seconds(token)
+            return normalize_workflow_timeframe_token(token)
+        cardinality_inputs = {
+            "execution.trade_signal_batch": "decision",
+            "feature.indicator_pack": "bars",
+            "feature.state_machine": "features",
+            "feature.asof_join": "primary",
+            "feature.market_regime_classifier": "primary",
+        }
+        incoming = [edge for edge in graph.edges if edge.to_node_id == node_id]
+        if node.type == "decision.signal_rule_engine":
+            anchor = node.config.get("anchorInput")
+            if not isinstance(anchor, str) or not anchor.strip():
+                return None
+            incoming = [edge for edge in incoming if edge.to_input_alias == anchor]
+        elif node.type in cardinality_inputs:
+            incoming = [edge for edge in incoming if edge.to_input_key == cardinality_inputs[node.type]]
+        else:
+            return None
+        return follow(incoming[0].from_node_id) if len(incoming) == 1 else None
+
+    return follow(graph.output_node_id)
+
+
 def _resolve_exit_primary_timeframe(
     spec: StrategySpecDocument, *, universe: Mapping[str, Any] | None = None,
 ) -> str | None:
@@ -262,6 +303,9 @@ def _resolve_exit_primary_timeframe(
     if len(available) == 1:
         return next(iter(available))
     if available:
+        graph_primary = _graph_decision_timeframe(spec)
+        if graph_primary in available:
+            return graph_primary
         raise ValueError("Multi-timeframe StrategySpec requires explicit primaryTimeframe or one decision_clock subscription")
     return None
 
@@ -928,7 +972,8 @@ class StrategySpecService:
                 ):
                     continue
                 return False
-            processed_at = self._processed_bar_timestamp_for_binding(deployment, binding)
+            processed_at = (self._processed_bar_timestamp_for_binding(deployment, binding)
+                            if self._binding_is_decision_clock(deployment, binding) else None)
             pushed_at = self._parse_datetime(subscriber.get("pushed_at"))
             subscribed_at = self._parse_datetime(subscriber.get("subscribed_at"))
             if self._snapshot_has_only_open_newer_bar(
@@ -1016,6 +1061,12 @@ class StrategySpecService:
         ):
             return latest_bar_at
         return latest_processed_at
+
+    @staticmethod
+    def _binding_is_decision_clock(deployment, binding):
+        state = deployment.get("runtime_state") or {}
+        primary = _normalize_runtime_timeframe(state.get("primaryTimeframe"))
+        return primary is None or _normalize_runtime_timeframe(binding.get("timeframe")) == primary
 
     @classmethod
     def _subscription_bar_end(
@@ -2311,6 +2362,8 @@ class StrategySpecService:
             "startedAt": started_at,
             "lastHeartbeatAt": last_heartbeat_at,
         })
+        if isinstance(bundle.normalized_spec, StrategySpecDocument):
+            state["primaryTimeframe"] = _resolve_spec_primary_timeframe(bundle)
         return state
 
     async def _ensure_runtime_task(self, deployment_id: int) -> None:
@@ -4367,6 +4420,18 @@ class StrategySpecService:
                 return value
         return None
 
+    @staticmethod
+    def _decision_bar_bindings(bundle, bindings):
+        """Context bars warm inputs; only the declared decision clock executes the graph."""
+        if not isinstance(getattr(bundle, "normalized_spec", None), StrategySpecDocument):
+            return bindings
+        primary = _resolve_spec_primary_timeframe(bundle)
+        if primary is None:
+            return bindings
+        return [binding for binding in bindings
+                if isinstance(binding, Mapping)
+                and _normalize_runtime_timeframe(binding.get("timeframe")) == primary]
+
     async def _resolve_pending_bar_triggers(
         self,
         *,
@@ -4381,6 +4446,7 @@ class StrategySpecService:
             for item in bindings
             if str(item.get("stream") or "").strip().lower() == "bars"
         ]
+        bar_bindings = self._decision_bar_bindings(bundle, bar_bindings)
         if not bar_bindings:
             return None
         runtime_state = dict(deployment.get("runtime_state") or {})
@@ -8038,10 +8104,16 @@ class StrategySpecService:
                 f"{ml_target_position_node_id}-{decision_stamp}"
             )
             variables["__mlTargetPositionDecision__"] = ml_target_position_decision
-        workflow_run = await workflow_engine.run(
+        from .runtime_compute import run_prepared_workflow
+        compute_lock = getattr(self, "_workflow_compute_lock", None)
+        if compute_lock is None:
+            compute_lock = self._workflow_compute_lock = asyncio.Lock()
+        workflow_run = await run_prepared_workflow(
+            workflow_engine,
             workflow,
             inputs=workflow_inputs,
             variables=variables,
+            lock=compute_lock,
         )
         mark_stage("engine_run")
         await self._record_workflow_runtime_events(
@@ -11966,7 +12038,9 @@ class StrategySpecService:
                 return True
         return not candidates or symbol in candidates
 
-    async def active_risk_runtime_records_for_symbol(self, symbol: str) -> list[dict[str, Any]]:
+    async def active_risk_runtime_records_for_symbol(
+        self, symbol: str, *, unavailable_deployments: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
         """Build the authoritative active Risk/EE runtime snapshot for ``symbol``.
 
         This intentionally derives targets from each deployment's *effective*
@@ -11994,7 +12068,17 @@ class StrategySpecService:
                 if not self._risk_snapshot_may_target_symbol(bundle, projected, normalized_symbol):
                     continue
                 effective_spec = self._effective_spec_for_deployment(bundle, projected)
-            except Exception:
+            except (ValueError, ValidationError):
+                if unavailable_deployments is not None:
+                    # Native lot owners are resolved independently. An invalid
+                    # owner must stay unavailable without suppressing another
+                    # owner's valid protection on the same broker position.
+                    unavailable_deployments.append({
+                        "deploymentId": deployment.get("deployment_id"),
+                        "versionId": deployment.get("version_id"),
+                        "code": "risk_ee_spec_invalid",
+                    })
+                    continue
                 LOGGER.exception(
                     "Risk/EE snapshot for %s failed at deployment %s (version %s)",
                     normalized_symbol,
@@ -12012,6 +12096,10 @@ class StrategySpecService:
                     status="running",
                 )
             )
+        if unavailable_deployments and not records:
+            # Never turn a failed snapshot into an authoritative empty one;
+            # that could enable legacy asset protection for an unknown owner.
+            raise ValueError("No valid Risk/EE records for the requested symbol")
         return records
 
     async def _qualified_risk_calendar_deployment(self, bundle, deployment, spec):
@@ -14026,7 +14114,7 @@ class StrategySpecService:
                     reference_at=processed_at if processed_at is not None else pushed_at or subscribed_at,
                     now=now_utc,
                 )
-                if stream == "bars"
+                if stream == "bars" and self._binding_is_decision_clock(deployment, binding)
                 else False
             )
             open_newer_bar_pending = self._snapshot_has_only_open_newer_bar(
@@ -14078,6 +14166,7 @@ class StrategySpecService:
                 )
                 and not open_newer_bar_pending
                 and not processing_grace_active
+                and self._binding_is_decision_clock(deployment, binding)
             )
             history_update_due = self._history_snapshot_update_due(
                 binding,

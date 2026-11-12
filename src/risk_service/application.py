@@ -727,7 +727,9 @@ def create_app(
                 DiscoveredServiceClientSpec(
                     service_name="strategy-spec",
                     state_attr="spec_runtime_client",
-                    factory=lambda resolver: SpecRuntimeClient(resolver, spec_runtime_registry),
+                    factory=lambda resolver: SpecRuntimeClient(
+                        resolver, spec_runtime_registry, isolate_invalid_deployments=True,
+                    ),
                     explicit_base_url=os.getenv("STRATEGY_SPEC_SERVICE_URL"),
                     metadata_keys=("strategy_spec_base_url", "rest_base_url", "api_url", "url"),
                 ),
@@ -783,7 +785,7 @@ def create_app(
                     "strategy-spec", discovery=resources.service_discovery,
                     explicit_base_url=os.getenv("STRATEGY_SPEC_SERVICE_URL"),
                     metadata_keys=("strategy_spec_base_url", "rest_base_url", "api_url", "url"),
-                ), spec_runtime_registry,
+                ), spec_runtime_registry, isolate_invalid_deployments=True,
             )
         if resources.redis_manager is not None or resources.service_discovery is not None:
             client_bootstrap_task = asyncio.create_task(
@@ -931,7 +933,18 @@ def create_app(
 
         risk_service.set_orders_client(orders_client)
         async def _load_spec_runtime_for_symbol(symbol: str) -> bool:
-            return await app.state.spec_runtime_client.load(symbol)
+            client = app.state.spec_runtime_client
+            # Partial snapshots are safe only with exact native lot ownership.
+            client.isolate_invalid_deployments = callable(getattr(orders_client, "strategy_positions", None))
+            previous = client.unavailable_deployments.get(symbol.upper(), ())
+            loaded = await client.load(symbol)
+            unavailable = client.unavailable_deployments.get(symbol.upper(), ())
+            if unavailable and unavailable != previous:
+                risk_service._append_exit_log(
+                    symbol=symbol, event="risk.spec_snapshot.deployment_unavailable", level="ERROR",
+                    details={"unavailableDeployments": list(unavailable)},
+                )
+            return loaded
 
         risk_service.set_spec_runtime_loader(_load_spec_runtime_for_symbol)
         risk_service.set_account_client(account_client)

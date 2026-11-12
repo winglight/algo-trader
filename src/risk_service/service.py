@@ -983,7 +983,9 @@ class RiskService:
 
         expected_subscription_id = f"{normalized_symbol}|{source_stream}"
         try:
-            subscriptions = await helper.list_subscriptions()
+            history_reader = getattr(helper, "list_subscription_history", None)
+            subscriptions = (await history_reader(expected_subscription_id) if callable(history_reader)
+                             else await helper.list_subscriptions())
         except MarketDataServiceUnavailable as exc:
             LOGGER.warning(
                 "Subscription ATR seed unavailable for %s (%s): %s",
@@ -4624,9 +4626,19 @@ class RiskService:
             if stream == "latest_price" and self._has_extended_hours_exit(key[0]):
                 metadata = getattr(status, "metadata", None)
                 if not isinstance(metadata, Mapping) or metadata.get("bar_use_rth") is not False:
-                    # An owner alone does not prove its old RTH-only stream
-                    # implements the currently selected ETH protection policy.
-                    continue
+                    # The service also returns per-owner request metadata.
+                    # Stream diagnostics can occupy the top-level metadata;
+                    # only this owner's explicit ETH request is evidence.
+                    owners = getattr(status, "latest_price_subscribers", ()) or ()
+                    if not any(
+                        self._subscription_status_has_owner(SimpleNamespace(subscribers=[owner]), owner_id)
+                        and isinstance((owner.get("metadata") if isinstance(owner, Mapping)
+                                        else getattr(owner, "metadata", None)), Mapping)
+                        and (owner.get("metadata") if isinstance(owner, Mapping)
+                             else owner.metadata).get("bar_use_rth") is False
+                        for owner in owners
+                    ):
+                        continue
             if self._subscription_status_has_stream_owner(status, owner_id, stream):
                 return True
         return False
@@ -4900,6 +4912,13 @@ class RiskService:
                     # service restarts. Hydrate the local cache instead of
                     # re-subscribing every open position at once.
                     self._update_subscription_cache(key, rule_ids=rule_ids)
+                    if timeframe is not None and seed_atr_history:
+                        source_token = self._normalize_atr_timeframe(str(timeframe).replace("bar_", ""))
+                        for target_token in self.atr_targets_for_symbol_and_source(symbol, source_token):
+                            await self._seed_atr_from_subscription_cache(
+                                symbol=symbol, target_timeframe=target_token,
+                                source_timeframe=source_token,
+                            )
                     continue
             source_token = None
             bar_duration = None

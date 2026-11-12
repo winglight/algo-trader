@@ -123,3 +123,67 @@ async def test_explicit_deployment_reload_also_notifies_only_changed_atr_depende
     refresh.assert_called_once()
     await service.reload_spec_runtime_for_symbols(['MNQ'])
     refresh.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_existing_downstream_bar_owner_seeds_contract_atr_after_risk_restart():
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions({'positions': [{'symbol': 'MNQ', 'position': 1, 'avg_cost': 20000,
+                                                'contract_id': 123, 'local_symbol': 'MNQ-test'}]})
+    service = RiskService(RiskServiceSettings(), state_store=store, spec_runtime_registry=_trailing_registry())
+    service._market_data_subscription_open = lambda *_: (True, None)
+    bars = [{'timestamp': (datetime(2026, 10, 27, 12, tzinfo=timezone.utc) + timedelta(minutes=5*i)).isoformat(),
+             'high': 20010., 'low': 19990., 'close': 20000.} for i in range(16)]
+    statuses = [SimpleNamespace(symbol='MNQ', timeframe=timeframe,
+        subscription_id='MNQ' + ('|bar_5m' if timeframe else ''),
+        subscribers=[{'owner_id': 'risk-service'}],
+        latest_price_subscribers=[{'owner_id': 'risk-service'}] if not timeframe else [],
+        bar_subscribers=[{'owner_id': 'risk-service'}] if timeframe else [],
+        historical_bars=bars if timeframe else [], symbol_state={'contractId': 123, 'localSymbol': 'MNQ-test'})
+        for timeframe in (None, 'bar_5m')]
+    helper = SimpleNamespace(list_subscriptions=AsyncMock(return_value=statuses), ensure_subscription=AsyncMock())
+    service.configure_market_data_helper(helper, owner_id='risk-service')
+    await service.refresh_market_data_subscriptions(reconcile_downstream=True)
+    helper.ensure_subscription.assert_not_awaited()
+    assert await store.get_atr('MNQ', '5m', contract_id=123) == pytest.approx(20)
+
+
+@pytest.mark.parametrize('owner_metadata,expected', [({'bar_use_rth': False}, True), ({'bar_use_rth': True}, False), ({}, False)])
+def test_eth_owner_request_metadata_is_verified_without_trusting_other_owners(owner_metadata, expected):
+    service = RiskService(RiskServiceSettings())
+    service._has_extended_hours_exit = lambda symbol: True
+    status = SimpleNamespace(symbol='MNQ', subscription_id='MNQ',
+        metadata={'latest_price': {'diagnostics': {'active': True}}},
+        latest_price_subscribers=[{'owner_id': 'risk-service', 'metadata': owner_metadata},
+                                  {'owner_id': 'someone-else', 'metadata': {'bar_use_rth': False}}])
+    assert service._downstream_subscription_has_owner([status], ('MNQ', None),
+        owner_id='risk-service', stream='latest_price') is expected
+
+
+@pytest.mark.asyncio
+async def test_sdk_history_request_explicitly_loads_only_qualified_subscription():
+    import httpx
+    from ati_shared_sdk.common.market_data.api import MarketDataServiceClient
+    from ati_shared_sdk.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
+    calls = []
+    bars = [{'timestamp': (datetime(2026, 10, 27, 12, tzinfo=timezone.utc) + timedelta(minutes=5*i)).isoformat(),
+             'high': 20010., 'low': 19990., 'close': 20000.} for i in range(16)]
+    def handle(request):
+        calls.append(dict(request.url.params))
+        return httpx.Response(200, json=[{'subscription_id': 'MNQ|bar_5m', 'symbol': 'MNQ',
+            'symbol_metadata': {'symbol': 'MNQ', 'contractId': 123, 'localSymbol': 'MNQ-test'},
+            'historical_bars': bars if request.url.params.get('include_historical') == 'true' else None}])
+    client = MarketDataServiceClient('http://market', transport=httpx.MockTransport(handle))
+    helper = MarketDataSubscriptionBootstrapper('http://market', client=client)
+    service = RiskService(RiskServiceSettings(), state_store=RiskStateStore(position_epsilon=1e-6),
+                          spec_runtime_registry=_trailing_registry())
+    service.configure_market_data_helper(helper, owner_id='risk-service')
+    try:
+        await helper.list_subscriptions()
+        value = await service._seed_atr_from_subscription_cache(symbol='MNQ', target_timeframe='5m', source_timeframe='5m')
+        assert value == pytest.approx(20)
+        assert await service._state_store.get_atr('MNQ', '5m', contract_id=123) == pytest.approx(20)
+        assert calls == [{'include_historical': 'false'},
+                         {'include_historical': 'true', 'subscription_id': 'MNQ|bar_5m'}]
+    finally:
+        await client.aclose()

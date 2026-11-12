@@ -165,6 +165,7 @@ async def reload_running_risk_specs(request: Request) -> dict[str, bool]:
 async def active_risk_ee_specs_for_symbol(
     request: Request,
     symbol: str = Query(..., min_length=1),
+    isolate_invalid_deployments: bool = Query(False),
 ) -> dict[str, object]:
     """Return the current effective Risk/EE SPECs that explicitly target a symbol.
 
@@ -175,13 +176,22 @@ async def active_risk_ee_specs_for_symbol(
     service = _get_service(request)
     normalized_symbol = symbol.strip().upper()
     try:
-        records = await service.active_risk_runtime_records_for_symbol(normalized_symbol)
+        unavailable = [] if isolate_invalid_deployments else None
+        if unavailable is None:
+            records = await service.active_risk_runtime_records_for_symbol(normalized_symbol)
+        else:
+            records = await service.active_risk_runtime_records_for_symbol(
+                normalized_symbol, unavailable_deployments=unavailable,
+            )
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="risk_ee_spec_snapshot_unavailable",
         ) from exc
-    return {"symbol": normalized_symbol, "records": records}
+    result = {"symbol": normalized_symbol, "records": records}
+    if unavailable is not None:
+        result["unavailableDeployments"] = unavailable
+    return result
 
 
 @router.get("/service-info")
