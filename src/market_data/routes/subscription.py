@@ -26,6 +26,7 @@ from src.market_data.service import (
     SymbolSubscriptionNotFoundError,
 )
 from ati_shared_sdk.common.broker.contracts import ContractParams
+from ati_shared_sdk.common.broker.instrument_query import contract_descriptor
 from ati_shared_sdk.common.broker import BrokerCapabilityError
 
 __all__ = ["router"]
@@ -673,8 +674,9 @@ def _snapshot_to_status(
     contract_identity = (
         dict(configured_identity) if isinstance(configured_identity, Mapping) else {}
     )
+    contract_identity.update(contract_descriptor(contract) or {})
     for key, value in (
-        ("symbol", config.symbol),
+        ("symbol", getattr(contract, "symbol", None) or contract_identity.get("symbol") or config.symbol),
         ("secType", config.sec_type),
         ("exchange", config.exchange),
         ("currency", config.currency),

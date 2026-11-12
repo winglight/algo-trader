@@ -24,8 +24,18 @@ from .market_data import (
     MarketDataSymbolState,
 )
 from ati_shared_sdk.common.market_data.timeframes import coerce_supported_bar_timeframe as _coerce_supported_bar_timeframe
+from ati_shared_sdk.common.broker.contracts import INDEX_FUTURE_SYMBOLS
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _subscription_local_symbol(symbol: str, local_symbol: str | None) -> str | None:
+    # This coordinator accepts root symbols, not fixed-month selectors. A
+    # resolved index-future local symbol is display data, not a request to pin
+    # the old month across a reconnect or lease renewal.
+    if symbol.strip().upper() in INDEX_FUTURE_SYMBOLS:
+        return None
+    return local_symbol
 
 
 _RELEVANT_TOPICS = {
@@ -271,6 +281,7 @@ def _apply_symbol_state(
 ) -> None:
     record.symbol_state = symbol_state or getattr(template, "symbol_state", None)
     if record.symbol_state is not None:
+        record.metadata["contractIdentity"] = record.symbol_state.model_dump(exclude_none=True)
         record.sec_type = record.symbol_state.sec_type or record.sec_type
         record.exchange = record.symbol_state.exchange or record.exchange
         record.currency = record.symbol_state.currency or record.currency
@@ -819,6 +830,12 @@ class MarketSubscriptionCoordinator:
                     owner_id=owner_id,
                     source=owner_id,
                     symbol=symbol,
+                    contract=metadata.get("contractIdentity"),
+                    sec_type=_get_optional_field(template, "sec_type") or self._get_default_field(symbol, "sec_type"),
+                    exchange=_get_optional_field(template, "exchange") or self._get_default_field(symbol, "exchange"),
+                    currency=_get_optional_field(template, "currency") or self._get_default_field(symbol, "currency"),
+                    local_symbol=_subscription_local_symbol(symbol,
+                        _get_optional_field(template, "local_symbol") or self._get_default_field(symbol, "local_symbol")),
                     enable_dom=requested_dom,
                     enable_ticker=requested_ticker,
                     enable_latest_price=requested_latest_price,
@@ -927,6 +944,11 @@ class MarketSubscriptionCoordinator:
                         owner_id=owner_id,
                         source=owner_id,
                         symbol=record.symbol,
+                        contract=metadata.get("contractIdentity"),
+                        sec_type=record.sec_type,
+                        exchange=record.exchange,
+                        currency=record.currency,
+                        local_symbol=_subscription_local_symbol(record.symbol, record.local_symbol),
                         # Downstream aggregates owners itself. Never attach
                         # another client's streams to this owner's lease.
                         enable_dom=requested_dom,
@@ -1220,6 +1242,11 @@ class MarketSubscriptionCoordinator:
                         owner_id=owner_id,
                         source=owner_id,
                         symbol=record.symbol,
+                        contract=metadata.get("contractIdentity"),
+                        sec_type=record.sec_type,
+                        exchange=record.exchange,
+                        currency=record.currency,
+                        local_symbol=_subscription_local_symbol(record.symbol, record.local_symbol),
                         enable_dom=owner_state.dom > 0,
                         enable_ticker=owner_state.ticker > 0,
                         enable_latest_price=owner_state.latest_price > 0,
@@ -1592,6 +1619,10 @@ class MarketSubscriptionCoordinator:
         metadata: dict[str, Any] = {}
         if template and isinstance(template.metadata, Mapping):
             metadata.update(template.metadata)
+        if template and template.symbol_state is not None:
+            # The current state is one native identity, not a set of hints to
+            # mix with an older venue/conId/expiry from saved owner metadata.
+            metadata["contractIdentity"] = template.symbol_state.model_dump(exclude_none=True)
         if timeframe:
             metadata.setdefault("timeframe", timeframe)
         return metadata
