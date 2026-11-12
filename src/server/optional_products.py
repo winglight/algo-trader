@@ -6,7 +6,7 @@ from ati_shared_sdk.common.product_grants import verify_local_product, ProductGr
 from .license import load_request_license_snapshot
 
 
-async def require_product(request, product):
+async def require_product(request, product, *, return_state=False):
     try:
         keys = json.loads(os.environ.get('ATI_PRODUCT_GRANT_PUBLIC_KEYS', '{}'))
         if not isinstance(keys, dict) or not keys:
@@ -29,6 +29,7 @@ async def require_product(request, product):
             raise HTTPException(403,detail={'code':'PRODUCT_GRANT_BINDING_CHANGED'})
         snapshot=latest
     try:
-        return verify_local_product(snapshot, public_keys=keys, product=product)
+        claims=verify_local_product(snapshot, public_keys=keys, product=product)
+        return (claims,snapshot) if return_state else claims
     except ProductGrantError as exc:
         raise HTTPException(403, detail={'code': str(exc), 'product': product}) from None

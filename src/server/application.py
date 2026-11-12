@@ -1040,6 +1040,16 @@ def create_app(
                 app.state.ai_provider_service = LocalLlmService(LocalLlmProviderStore(
                     session_factory, encryption_secret=encryption_secret(),
                 ))
+                from src.agent_sessions.repository import AgentRepository
+                from src.agent_sessions.channel import AgentHub
+                async def agent_notification(identity):
+                    await app.state.websocket_hub.broadcast('agent.session.changed',{'sessionId':identity})
+                app.state.agent_session_hub=AgentHub(AgentRepository(session_factory),notify=agent_notification)
+                async def agent_credentials():
+                    from starlette.requests import Request
+                    from .routes.agent import credentials
+                    return await credentials(Request({'type':'http','method':'GET','path':'/agent/capabilities','headers':[],'app':app,'state':{}}))
+                app.state.agent_session_hub.credentials=agent_credentials
                 notification_repository = NotificationRepository(session_factory)
                 app.state.notification_repository = notification_repository
                 notification_settings_repository = NotificationSettingsRepository(session_factory)
@@ -1283,6 +1293,8 @@ def create_app(
         except asyncio.CancelledError:
             LOGGER.info("API service lifespan cancelled; shutting down")
         finally:
+            native_agent_hub=getattr(app.state,"agent_session_hub",None)
+            if native_agent_hub is not None:await native_agent_hub.close()
             options_proxy_client = getattr(app.state, "options_proxy_client", None)
             if options_proxy_client is not None:
                 await options_proxy_client.aclose()
