@@ -1,5 +1,6 @@
 """Independent fixed-plan review without an entry permit or market assertion."""
 from datetime import datetime, timezone
+import logging
 from algo_trader_broker_sdk import dataclass_to_payload
 from ati_shared_sdk.common.options.canonical import digest, utc_string, utc_datetime
 from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
@@ -40,4 +41,7 @@ async def review_preparation(service, raw):
         evidence=PlanPreparationEvidence.model_validate(dict(**body,evidence_hash=digest(body)))
         return PlanPreparationDecision(request_hash=digest(request.model_dump(mode='json')),prepared=True,reasons=[],evidence=evidence)
     except OptionDomainError as exc:
+        # Keep the native refusal reason on the owning service. The public
+        # decision remains a code-only read result with no authority.
+        logging.getLogger(__name__).warning('Native plan preparation refused code=%s reason=%s', exc.code, exc.message)
         return PlanPreparationDecision(request_hash=digest(request.model_dump(mode='json')),prepared=False,reasons=[exc.code],evidence=None)
