@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
 from src.server.routes.options import router, options_proxy_lifespan
 from tests.license_redis import make_license_manager
+from tests.product_fixture import authorize_products
 
 
 def test_options_namespace_preserves_commands_events_and_entitlement(monkeypatch):
@@ -24,7 +25,7 @@ def test_options_namespace_preserves_commands_events_and_entitlement(monkeypatch
             entitlements={"local_trading.enabled": True, "local_trading.monitoring.enabled": True},
             expires_at=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
             offline_hard_deadline_at=(datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()))
-    manager.save_state(state)
+    authorize_products(manager,monkeypatch,state=state)
     app.state.license_manager = manager
     app.state.options_service_resolver = SimpleNamespace(resolve=AsyncMock(return_value=SimpleNamespace(base_url="http://options")))
     def upstream(request):
@@ -110,8 +111,11 @@ def test_options_namespace_preserves_commands_events_and_entitlement(monkeypatch
     assert pooled.is_closed and app.state.options_proxy_client is None
 
 
-def test_chain_strategy_advice_has_time_for_market_data_and_ai():
+def test_chain_strategy_advice_has_time_for_market_data_and_ai(monkeypatch):
     app, seen = FastAPI(lifespan=options_proxy_lifespan), []
+    manager=make_license_manager('chain-advice')
+    authorize_products(manager,monkeypatch)
+    app.state.license_manager=manager
     app.state.options_service_resolver = SimpleNamespace(
         resolve=AsyncMock(return_value=SimpleNamespace(base_url='http://options')),
     )

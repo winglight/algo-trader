@@ -2,12 +2,13 @@
 
 from contextlib import asynccontextmanager
 import logging
+import json
 import os
 import time
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse,JSONResponse
 
 from ati_shared_sdk.common.http_security import create_access_token, get_current_user
 from ati_shared_sdk.shared.service_config import ServiceConfigResolver
@@ -38,6 +39,17 @@ def options_enabled():
 async def proxy_options(path: str, request: Request, user=Depends(get_current_user)):
     if not options_enabled():
         raise HTTPException(410, detail={'code': 'OPTIONS_DISABLED', 'message': 'Options are disabled in this deployment.'})
+    from ati_shared_sdk.common.options.product_policy import requires_product
+    if path!='mcp':
+        payload=None
+        if request.method=='POST' and path.endswith(('/controls','/intents')):
+            try:
+                payload=await request.json()
+            except ValueError:
+                pass
+        if requires_product(request.method,'/options-api/v1/'+path,payload):
+            from src.server.optional_products import require_product
+            await require_product(request,'options')
     started = time.perf_counter()
     read_only = request.method == 'GET'
     if path == 'mcp':
@@ -174,6 +186,20 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
         raise HTTPException(504, detail={"code": "OPTIONS_REQUEST_TIMEOUT", "message": "期权请求超时，请查询当前操作状态后重试"}) from None
     except httpx.HTTPError:
         raise HTTPException(503, detail={"code": "OPTIONS_UNAVAILABLE", "message": "期权服务暂不可用"}) from None
+    if delegated is not None and path=='mcp' and request.method=='POST' and (await request.json()).get('method')=='tools/list' and upstream.status_code==200:
+        from src.server.operation_registry import consented
+        raw=bytearray()
+        try:
+            async for chunk in upstream.aiter_bytes():
+                raw.extend(chunk)
+                if len(raw)>4*1024*1024:
+                    raise HTTPException(502,'Options catalog exceeds its bound')
+            document=json.loads(raw)
+            if isinstance(document.get('result',{}).get('tools'),list):
+                document['result']['tools']=[item for item in document['result']['tools'] if consented(delegated,item.get('name'))]
+            return JSONResponse(document,headers={'Cache-Control':'no-store'})
+        finally:
+            await upstream.aclose()
     async def response_body():
         try:
             async for chunk in upstream.aiter_bytes():

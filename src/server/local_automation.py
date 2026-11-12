@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse, Response
 from ati_shared_sdk.common.http_security import create_access_token
 from ati_shared_sdk.common.options.local_mcp import TOOLS as OPTION_TOOLS
 from ati_shared_sdk.common.options.oauth_scopes import TOOL_SCOPES as OPTION_TOOL_SCOPES
+from . import mcp_notifications
 from . import local_broker_tools as broker
 from . import local_automation_state as receipts
 from .local_mcp_policy import AUTOMATION_PATH, ALL_SCOPES, DEFAULT_RUNTIME_SCOPES, required_scopes
@@ -402,6 +403,18 @@ async def dispatch(request, name, args):
         raise
 
 
+@router.get(AUTOMATION_PATH)
+async def notifications(request:Request):
+    return await mcp_notifications.stream(request)
+
+
+@router.delete(AUTOMATION_PATH)
+async def close_notification_session(request:Request):
+    if not getattr(request.state,'local_mcp_oauth',None):
+        raise HTTPException(401,'Delegated OAuth required')
+    return Response(status_code=204)
+
+
 @router.post(AUTOMATION_PATH)
 async def mcp(request: Request):
     grant = getattr(request.state, "local_mcp_oauth", None)
@@ -422,12 +435,13 @@ async def mcp(request: Request):
             version = "2025-03-26"
         result = {
             "protocolVersion": version,
-            "capabilities": {"tools": {}},
+            "capabilities": {"tools": {"listChanged":version!='2024-11-05' and mcp_notifications.supported(request)}},
             "serverInfo": {"name": "ati-local-automation", "version": request.app.state.settings.version},
         }
     elif method == "tools/list":
         # Option schemas come from the running owner, never a stale Gateway copy.
-        tools = [item for item in catalog(grant["scopes"]) if item["name"] in BY_NAME]
+        from .operation_registry import consented
+        tools = [item for item in catalog(grant["scopes"]) if item["name"] in BY_NAME and consented(grant,item["name"])]
         result = {"tools": tools}
         if "local-options:connect" in grant["scopes"]:
             try:
@@ -446,7 +460,7 @@ async def mcp(request: Request):
                 tools.extend(
                     item
                     for item in native
-                    if item.get("name") in permitted and item.get("name") not in BY_NAME
+                    if item.get("name") in permitted and item.get("name") not in BY_NAME and consented(grant,item.get("name"))
                 )
             except Exception:
                 result["_meta"] = {"ati/optionsCatalogUnavailable": True}
@@ -534,7 +548,11 @@ async def management_catalog(request: Request):
         endpoint = origin(request) + AUTOMATION_PATH
     except HTTPException:
         endpoint = None
+    from .operation_registry import operations,product_rights,permitted_operation,revision
+    contracts=operations()
+    rights=await product_rights(request)
     return {
+        "modules":rights,"catalogPolicyRevision":revision(),
         "endpoint": endpoint,
         "configured": endpoint is not None and mcp_enabled(),
         "enabled": mcp_enabled(),
@@ -543,6 +561,8 @@ async def management_catalog(request: Request):
         "tools": [
             {
                 **item,
+                "operationId":contracts[item["name"]]["id"],
+                "module":contracts[item["name"]]["module"],
                 "requiredScopes": sorted(
                     required_scopes(
                         {
@@ -554,7 +574,7 @@ async def management_catalog(request: Request):
                     )
                 ),
             }
-            for item in catalog(available_scopes())
+            for item in catalog(available_scopes()) if permitted_operation(contracts[item["name"]],rights)
         ],
     }
 

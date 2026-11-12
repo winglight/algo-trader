@@ -77,9 +77,10 @@ async def inference(request: Request):
     except OptionDomainError as exc:
         raise HTTPException(exc.status, detail={"code": exc.code}) from None
     claims = None
+    from src.server.optional_products import require_product
+    product_claims = await require_product(request, principal)
     if principal == "copilot":
-        from src.server.optional_products import require_product
-        claims = await require_product(request, "copilot")
+        claims = product_claims
     try:
         payload = LocalLlmRunRequest.model_validate_json(await request.body())
     except ValidationError:

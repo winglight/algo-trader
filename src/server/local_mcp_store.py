@@ -17,6 +17,7 @@ from uuid import uuid4
 from ati_shared_sdk.common.oauth_security import consume_code, family_active, refresh_transition
 from ati_shared_sdk.common.options.oauth_scopes import SCOPES
 from .local_mcp_policy import resource_policy
+from . import operation_registry as operations
 from .browser_sessions import credential_version, RefreshInvalid, SessionUnavailable
 
 GRANT_DURATIONS = {
@@ -135,6 +136,9 @@ class LocalMCPStore:
 
     def consent(self, session, values, binding, settings, cookie):
         nonce = secrets.token_urlsafe(32)
+        values=deepcopy(values)
+        values.setdefault('offeredOperationIds',sorted(operations.ceiling(values.get('offeredScopes',values['scopes']),values['resource']).values()))
+        values['catalogPolicyRevision']=operations.revision()
 
         def op(state, db):
             current = self.sessions._authenticate_cookie(db, cookie, settings)
@@ -204,6 +208,8 @@ class LocalMCPStore:
             state["codes"] = [x for x in state["codes"] if x["expires"] > now]
             state["codes"].append(
                 dict(
+                    consentedOperationIds=sorted(set(values['offeredOperationIds']) & set(operations.ceiling(selected,values['resource']).values())),
+                    catalogPolicyRevision=values['catalogPolicyRevision'],
                     codeHash=hashed(code),
                     status="active",
                     expires=now + 120,
@@ -265,6 +271,8 @@ class LocalMCPStore:
                 "binding",
             )
         }
+        record.update(consentedOperationIds=deepcopy(source.get('consentedOperationIds',operations.legacy_ceiling(source['scopes'],source['resource']))),
+                      catalogPolicyRevision=source.get('catalogPolicyRevision','legacy-baseline-v1'))
         record.update(
             familyId=family or uuid4().hex,
             accessHash=hashed(access),
@@ -390,9 +398,12 @@ class LocalMCPStore:
                 )
             ):
                 return None
+            if 'consentedOperationIds' not in record:
+                record['consentedOperationIds']=operations.legacy_ceiling(record['scopes'],record['resource'])
+                record['catalogPolicyRevision']='legacy-baseline-v1'
             return {
                 k: deepcopy(record[k])
-                for k in ("username", "roles", "scopes", "issued", "expires", "familyId")
+                for k in ("username", "roles", "scopes", "issued", "expires", "familyId","consentedOperationIds","catalogPolicyRevision")
             }
 
         return self.transaction(op)

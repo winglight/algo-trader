@@ -410,6 +410,12 @@ def test_browser_strategy_proxy_exchanges_only_to_same_principal_bounded_ttl(cli
 
 
 def test_browser_options_proxy_preserves_identity_and_rejects_revoked_session(client, app, monkeypatch):
+    from tests.product_fixture import authorize_products
+    from tests.license_redis import make_license_manager
+    app.state.license_manager=make_license_manager('browser-options')
+    fixture=authorize_products(app.state.license_manager,monkeypatch)
+    fixture['eula']['records']=[dict(username=name,version=fixture['eula']['current_version']) for name in (app.state.settings.admin_username,'legacy')]
+    app.state.license_manager.save_state(fixture)
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
     import httpx

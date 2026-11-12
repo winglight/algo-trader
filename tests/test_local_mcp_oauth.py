@@ -84,7 +84,8 @@ def app(tmp_path, monkeypatch):
     state["eula"]["records"] = [
         dict(username="fixture-admin", version=state["eula"]["current_version"])
     ]
-    manager.save_state(state)
+    from tests.product_fixture import authorize_products
+    authorize_products(manager,monkeypatch,state=state)
     app.state.license_manager = manager
     app.state.auth_optional = False
     app.state.seen = []

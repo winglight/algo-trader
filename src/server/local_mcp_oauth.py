@@ -56,7 +56,7 @@ _MCP_DIAGNOSTIC_METHODS = frozenset({
     "server/discover",
 })
 _MCP_DIAGNOSTIC_REASONS = frozenset({
-    "invalid_token", "insufficient_scope", "unrecognized_request", "protocol_not_supported",
+    "invalid_token", "insufficient_scope", "unrecognized_request", "protocol_not_supported", "operation_not_consented",
     "local_mcp_binding_required", "eula_acceptance_required",
     "cloud_subscription_upgrade_required", "authorization_unavailable", "login_required",
     "local_mcp_oauth_unconfigured", "request_too_large", "downstream_unauthorized",
@@ -516,7 +516,9 @@ document.getElementById('login').addEventListener('submit',async e=>{e.preventDe
     # from the initial request, within this resource and client policy ceiling.
     # The exact selection is returned in the token response's scope field.
     offered = [scope for scope in resource_scopes if scope in allowed and scope in client_allowed]
-    values.update(issuer=issuer, scopes=scopes, offeredScopes=offered)
+    from .operation_registry import offered_ceiling
+    offered_operations=await offered_ceiling(request,offered,values['resource'])
+    values.update(issuer=issuer, scopes=scopes, offeredScopes=offered,offeredOperationIds=sorted(offered_operations.values()))
     csrf = await asyncio.to_thread(
         store(request).consent,
         session,
@@ -574,7 +576,7 @@ document.getElementById('login').addEventListener('submit',async e=>{e.preventDe
         if required:
             body += '<input type="hidden" name="scope_' + html.escape(connect_scope) + '" value="1">'
     body += (
-        '</div></fieldset><dl class="endpoints"><dt>MCP resource</dt><dd><code>'
+        '</div></fieldset><details><summary>Current operations ('+str(len(offered_operations))+')</summary><ul>'+''.join('<li>'+html.escape(name)+'</li>' for name in sorted(offered_operations))+'</ul><p>Only the displayed operation contracts are included. New or expanded tools require fresh authorization.</p></details><dl class="endpoints"><dt>MCP resource</dt><dd><code>'
         + html.escape(values["resource"])
         + "</code></dd><dt>Client callback</dt><dd><code>"
         + html.escape(values["redirect_uri"])
@@ -707,6 +709,8 @@ async def revoke(request: Request):
         if set(values) - {"token", "client_id", "token_type_hint"} or not values.get("client_id"):
             raise ValueError()
         await asyncio.to_thread(store(request).revoke, values.get("token", ""), values["client_id"])
+        if (hub:=getattr(request.app.state,'websocket_hub',None)) is not None:
+            await hub.broadcast('automation.catalog.changed',{})
         return Response(status_code=200, headers=SECURITY_HEADERS)
     except (ValueError, UnicodeError):
         return fail("invalid_request")
@@ -736,6 +740,8 @@ async def revoke_grant(family: str, request: Request):
     if session is None:
         return fail("login_required", status=401)
     await asyncio.to_thread(store(request).revoke_grant, family, session.username)
+    if (hub:=getattr(request.app.state,'websocket_hub',None)) is not None:
+        await hub.broadcast('automation.catalog.changed',{})
     return Response(status_code=204, headers=SECURITY_HEADERS)
 
 
@@ -795,6 +801,11 @@ async def authenticate(request, token):
             request, needed or {"local-runtime:connect" if request.url.path == AUTOMATION_PATH else "local-options:connect"}, status=403, code="insufficient_scope",
             diagnostic_reason="unrecognized_request" if needed is None else "insufficient_scope",
         )
+    if isinstance(payload,dict) and payload.get('method')=='tools/call':
+        from .operation_registry import consented
+        name=payload.get('params',{}).get('name')
+        if not consented(grant,name):
+            return challenge(request,needed,status=403,code='insufficient_scope',diagnostic_reason='operation_not_consented')
     await native_admission(request, needed, grant["username"])
     if unsupported_discovery:
         request.state.local_mcp_diagnostic_reason = "protocol_not_supported"
@@ -858,6 +869,10 @@ class LocalMCPAuthMiddleware(BaseHTTPMiddleware):
             return JSONResponse({"detail": {"code": "MCP_DISABLED"}}, status_code=410, headers=SECURITY_HEADERS)
         oauth_path = path.startswith(("/api/auth/mcp/", "/auth/mcp/", "/.well-known/oauth-"))
         try:
+            if path in {MCP_PATH,AUTOMATION_PATH} and request.headers.get('origin'):
+                allowed_origins={origin(request),*request.app.state.settings.browser_auth_allowed_origins}
+                if request.headers['origin'] not in allowed_origins:
+                    return fail('origin_rejected',status=403)
             if path == AUTOMATION_PATH and request.method != "OPTIONS" and (not token or not token.startswith("lmcp_")):
                 return challenge(request)
             if request.method != "OPTIONS" and token and token.startswith("lmcp_"):

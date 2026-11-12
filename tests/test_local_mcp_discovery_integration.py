@@ -36,13 +36,16 @@ def app(base_app):
 
 
 @pytest.fixture
-def actual_options(app):
+def actual_options(app,monkeypatch):
+    from tests.product_fixture import authorize_products
+    from ati_shared_sdk.common.product_access import ProductAccess
+    authorize_products(app.state.license_manager,monkeypatch)
     service = SimpleNamespace(
         guard=SimpleNamespace(current=AsyncMock(), guard=AsyncMock()),
         start=AsyncMock(),
         read=AsyncMock(),
     )
-    upstream = options_app(service, jwt_secret=app.state.settings.jwt_secret, worker_enabled=False)
+    upstream = options_app(service, jwt_secret=app.state.settings.jwt_secret, worker_enabled=False,product_access=ProductAccess(app.state.license_manager.snapshot))
     app.state.options_service_transport = httpx.ASGITransport(app=upstream)
     return service
 

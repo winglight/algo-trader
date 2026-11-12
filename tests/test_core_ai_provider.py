@@ -57,10 +57,11 @@ def test_settings_require_admin_and_validation_does_not_echo_credentials():
 
 def test_internal_inference_rejects_browser_and_wrong_service_credentials(monkeypatch):
     import json
+    monkeypatch.delenv("ATI_PRODUCT_GRANT_PUBLIC_KEYS",raising=False)
     monkeypatch.setenv("ATI_OPTIONS_SERVICE_TOKENS", json.dumps({"options": "o" * 32, "orders": "r" * 32}))
     async def check():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app()), base_url="http://test") as client:
-            for token, expected in (("browser-jwt", 401), ("r" * 32, 403), ("o" * 32, 200)):
+            for token, expected in (("browser-jwt", 401), ("r" * 32, 403), ("o" * 32, 503)):
                 result = await client.post("/internal/ai/inference", headers={"authorization": "Bearer " + token}, json={"module": "options.test", "variables": {}})
                 assert result.status_code == expected, result.text
     asyncio.run(check())
