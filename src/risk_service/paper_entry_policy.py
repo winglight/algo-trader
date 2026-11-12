@@ -6,6 +6,8 @@ outside the restricted paid-long model may collect the same exact what-if
 costs before open, without executable quotes, entry authority or certification.
 """
 import asyncio
+import json
+import logging
 from datetime import datetime, timedelta, timezone
 from decimal import localcontext
 
@@ -212,6 +214,13 @@ class PaperNativeEntryPolicies:
             except BrokerContractError as exc:
                 raise OptionDomainError('NATIVE_ENTRY_COST_INVALID',
                     'Native fee evidence belongs to another exact order or expired request.') from exc
+            if preview.estimated_fee_cash is None:
+                # Fee-only native projection: no credentials, account values or
+                # order payload. Preserve renamed TWS fields for diagnosis.
+                logging.getLogger(__name__).warning(
+                    'Native option fee unavailable phase=%s action=%s api=%s basis=%s fields=%s',
+                    request.assessment_phase, action, costs.api_version, costs.field_basis,
+                    json.loads(costs.raw_evidence_json)['native_fields'])
             require(preview.estimated_fee_cash is not None,
                 'FEE_ESTIMATE_UNAVAILABLE', 'Native opening and closing fee estimates are unavailable.')
             require(utc_datetime(native.valid_until) > utc_datetime(preview.observed_at)
