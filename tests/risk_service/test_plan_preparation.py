@@ -91,7 +91,9 @@ async def test_slow_account_download_does_not_age_short_lived_native_costs():
 @pytest.mark.asyncio
 async def test_source_lock_delay_gets_one_real_account_reread_without_changing_bound():
     from tests.risk_service.test_settings_backed_admission import snapshot
-    spec=saved_spec()
+    raw=saved_spec().model_dump(mode='json')
+    raw['risk_policy']['account_snapshot_max_age_ms']=3000
+    spec=OptionExecutionSpec.model_validate(raw)
     request=OptionEntryRequest(context=spec.execution_target,spec=spec,assessment_phase='PLAN_REVIEW',
         command_id='source-lock-delay',round_id='no-round',order_group_id='no-order',intent_id='no-intent')
     now=datetime.now(timezone.utc)
