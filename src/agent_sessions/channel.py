@@ -20,7 +20,7 @@ class AgentConnection:
         self.repository,self.receive,self.send,self.close_transport=repository,receive,send,close
         self.certificate,self.capabilities=certificate,capabilities
         self.device=digest([certificate['agentInstallationId'],certificate['agentDeviceGeneration'],certificate['targetInstallationId']])
-        self.pending={};self.lock=asyncio.Lock();self.closed=False;self.reader=None;self.notify=notify
+        self.pending={};self.inference_pending={};self.lock=asyncio.Lock();self.closed=False;self.draining=False;self.reader=None;self.notify=notify
 
     async def start(self):
         await self.write(dict(type='subscribe',after=await self.repository.cursor(self.device)))
@@ -42,12 +42,33 @@ class AgentConnection:
         except asyncio.TimeoutError:raise AgentError('AGENT_OUTCOME_UNKNOWN',503) from None
         finally:self.pending.pop(identity,None)
 
+    async def inference(self,messages,timeout):
+        if self.closed or self.draining:raise AgentError('AGENT_OFFLINE',503)
+        if self.capabilities.get('passiveInference') is not True:raise AgentError('LOCAL_AGENT_INFERENCE_UNAVAILABLE',503)
+        if len(self.inference_pending)>=8:raise AgentError('LOCAL_AGENT_BUSY',503)
+        identity=uuid4().hex;future=asyncio.get_running_loop().create_future();self.inference_pending[identity]=future
+        packet=dict(type='inference',id=identity,model=self.capabilities['provider'],messages=messages,timeout=timeout)
+        try:
+            if len(canonical(packet).encode())>=256000:raise AgentError('LOCAL_AGENT_INPUT_TOO_LARGE',413)
+            await self.write(packet)
+            async with asyncio.timeout(timeout):return await future
+        except asyncio.TimeoutError:raise AgentError('LOCAL_AGENT_TIMEOUT',503) from None
+        finally:self.inference_pending.pop(identity,None)
+
     async def _read(self):
         try:
             while not self.closed:
                 async with asyncio.timeout(35):packet=await self.receive()
                 if not isinstance(packet,dict):raise ValueError()
                 if packet.get('type')=='heartbeat':continue
+                if packet.get('type')=='draining':
+                    self.draining=True;continue
+                if packet.get('type')=='inference.result':
+                    result=packet.get('result')
+                    if not isinstance(result,dict) or set(result)-{'text','error'} or len(canonical(result).encode())>=480000:raise ValueError()
+                    future=self.inference_pending.get(packet.get('id'))
+                    if future and not future.done():future.set_result(result)
+                    continue
                 if packet.get('type')=='receipt':
                     if packet.get('state') not in {'completed','started','rejected','outcome_unknown'} or not isinstance(packet.get('result'),(dict,type(None))):raise ValueError()
                     future=self.pending.get(packet.get('id'))
@@ -68,7 +89,7 @@ class AgentConnection:
         except Exception:pass  # No native payloads or credentials in transport errors.
         finally:
             self.closed=True
-            for future in self.pending.values():
+            for future in [*self.pending.values(),*self.inference_pending.values()]:
                 if not future.done():future.set_exception(AgentError('AGENT_OUTCOME_UNKNOWN',503))
             with suppress(Exception):await self.close_transport()
             if self.notify:
@@ -165,7 +186,7 @@ class AgentHub:
     @staticmethod
     def matches(connection,binding,provider):
         claims=connection.certificate
-        return (not connection.closed and claims['exp']>time.time() and connection.capabilities['provider']==provider
+        return (not connection.closed and not connection.draining and claims['exp']>time.time() and connection.capabilities['provider']==provider
             and all(claims[claim]==binding[field] for claim,field in [('targetInstallationId','installationId'),('targetEnvironmentId','environmentId'),('targetBindingGeneration','bindingGeneration'),('tenantId','tenantId'),('userId','userId')]))
 
     async def connection(self,binding,grant,provider,selected=None):

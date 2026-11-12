@@ -1050,6 +1050,22 @@ def create_app(
                     from .routes.agent import credentials
                     return await credentials(Request({'type':'http','method':'GET','path':'/agent/capabilities','headers':[],'app':app,'state':{}}))
                 app.state.agent_session_hub.credentials=agent_credentials
+                async def native_completion(provider,messages,expected_binding):
+                    binding,grant,model,selected=await agent_credentials()
+                    if expected_binding is not None and binding!=expected_binding:
+                        raise RuntimeError('PRODUCT_GRANT_BINDING_CHANGED')
+                    current=await app.state.ai_provider_service._store.get()
+                    if current.config_digest!=provider.config_digest or model!=provider.model or selected!=provider.agent_session_device_id:
+                        raise RuntimeError('LOCAL_AGENT_PROVIDER_CHANGED')
+                    native=app.state.agent_session_hub
+                    await native.initialize()
+                    connection=await native.connection(binding,grant,provider.model,provider.agent_session_device_id)
+                    result=await connection.inference(messages,provider.timeout_seconds)
+                    if result.get('error'):raise RuntimeError(str(result['error']))
+                    text=result.get('text')
+                    if not isinstance(text,str) or not text.strip():raise RuntimeError('LOCAL_AGENT_INVALID_RESPONSE')
+                    return text
+                app.state.ai_provider_service.native_completion=native_completion
                 notification_repository = NotificationRepository(session_factory)
                 app.state.notification_repository = notification_repository
                 notification_settings_repository = NotificationSettingsRepository(session_factory)

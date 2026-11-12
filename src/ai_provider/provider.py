@@ -260,8 +260,9 @@ class LocalLlmProviderStore(BaseRepository):
 class LocalLlmService:
     """Basic one-shot local provider client compatible with existing LLM callers."""
 
-    def __init__(self, store: LocalLlmProviderStore) -> None:
+    def __init__(self, store: LocalLlmProviderStore, *, native_completion=None) -> None:
         self._store = store
+        self.native_completion = native_completion
 
     async def provider(self) -> dict[str, Any]:
         return (await self._store.get()).public()
@@ -346,6 +347,7 @@ class LocalLlmService:
         max_attempts: int | None = None,
         timeout_seconds: int | None = None,
         _provider: LocalLlmProviderConfig | None = None,
+        _binding: dict | None = None,
     ) -> LlmRunResult:
         del request_id, max_attempts
         started = time.perf_counter()
@@ -369,6 +371,7 @@ class LocalLlmService:
             content, model = await self._chat(
                 provider,
                 messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+                **({'expected_binding':_binding} if self.native_completion is not None and _binding is not None else {}),
             )
             parsed = _parse_json_object(content)
             return LlmRunResult(
@@ -391,13 +394,16 @@ class LocalLlmService:
             )
 
     async def _chat(
-        self, config: LocalLlmProviderConfig, *, messages: list[dict[str, str]]
+        self, config: LocalLlmProviderConfig, *, messages: list[dict[str, str]], expected_binding=None
     ) -> tuple[str, str | None]:
         if config.provider_type == "web_ai":
             raise RuntimeError("Web-to-AI is no longer supported. Select Local Agent, OpenAI, or OpenAI compatible and save the configuration.")
         if not config.enabled:
             raise RuntimeError("Local LLM provider is disabled")
         if config.provider_type == "local_agent" and config.base_url == INSTALLED_AGENT:
+            path=_agent_socket()
+            if self.native_completion is not None and (config.agent_session_device_id or not path or not Path(path).is_socket()):
+                return await self.native_completion(config,messages,expected_binding),config.model
             return await _chat_installed_agent(config, messages), config.model
         if not config.base_url:
             raise RuntimeError("Local LLM provider URL is not configured")

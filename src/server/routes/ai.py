@@ -129,6 +129,7 @@ async def inference(request: Request):
         module=payload.module, variables=payload.variables,
         template_id=payload.template_id, request_id=payload.request_id,
         _provider=snapshot,
+        **({'_binding':payload.product_binding} if isinstance(instance,LocalLlmService) else {}),
     )
     return JSONResponse({
         "ok": result.ok, "text": result.text, "json": result.json_payload,
