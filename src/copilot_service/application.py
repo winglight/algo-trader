@@ -108,10 +108,16 @@ def create_app(service,*,jwt_secret,start_callbacks=(),close_callbacks=()):
         return JSONResponse({'ok':service.healthy},status_code=200 if service.healthy else 503)
 
     @app.get('/copilot/capabilities')
-    async def capabilities(user=Depends(get_current_user)):
-        identity=await service.authority.authorize(user.username)
+    async def capabilities(scope:str|None=None,user=Depends(get_current_user)):
+        try:
+            parsed=json.loads(scope) if scope else {}
+            if not isinstance(parsed,dict) or len(canonical(parsed).encode())>8000:raise ValueError()
+        except ValueError:raise CopilotError('COPILOT_SCOPE_INVALID',400) from None
+        identity=await service.authority.authorize(user.username,products=products(parsed))
+        agent=await service.agent.capabilities(user.username,user.roles) if service.agent is not None and identity['authorized'] else dict(available=False,reasonCode='AGENT_SESSION_PROTOCOL_REQUIRED')
+        active=agent.get('available') is True
         return dict(authorized=identity['authorized'],reasonCode=identity['reasonCode'],
-                    modes=['inference'],agentMode=False,agentUnavailableReason='AGENT_SESSION_PROTOCOL_REQUIRED',
+                    modes=['inference','agent'] if active else ['inference'],agentMode=active,agentUnavailableReason=None if active else agent.get('reasonCode'),agentCapabilities=agent,
                     features=[dict(id='chat',title='问答',requires=['copilot']),dict(id='strategy.generate',title='生成策略候选',requires=['copilot'])]+([dict(id='strategy.adopt',title='采用候选',requires=['copilot'])] if service.native is not None else []))
 
     def products(scope):
