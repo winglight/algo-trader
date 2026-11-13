@@ -15,7 +15,11 @@ from src.market_data.options_service import OptionMarketService
 def query():
     spec = OptionExecutionSpec.model_validate(json.loads(
         (Path(__file__).parents[1] / 'orders/fixtures/options-journal.json').read_text())['spec'])
-    return OptionMarketQuery(context=spec.execution_target, legs=spec.legs, bindings=spec.bindings,
+    # The shared ledger fixture covers Alpaca; this regression exercises IBKR's
+    # shared catalog protection, whose native mutation constraint differs.
+    target = spec.execution_target.model_copy(update=dict(broker='IBKR'))
+    bindings = [binding.model_copy(update=dict(broker='IBKR')) for binding in spec.bindings]
+    return OptionMarketQuery(context=target, legs=spec.legs, bindings=bindings,
         purpose='RESEARCH', max_age_ms=5000, max_leg_skew_ms=2000)
 
 

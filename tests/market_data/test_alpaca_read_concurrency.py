@@ -24,9 +24,10 @@ async def test_slow_account_capture_does_not_hold_alpaca_quotes_but_ibkr_catalog
         account_started.set();await release.wait()
         raise RuntimeError('capture complete')
     async def quote(query):quoted.set();return 'native quote'
-    reader=RunnerAccountEvidence(N(option_account_state=AsyncMock(side_effect=account)))
+    reader=RunnerAccountEvidence(N(option_account_state=AsyncMock(side_effect=account),
+        option_recovery_context=AsyncMock(return_value=None)))
     market=OptionMarketService(None);market._snapshot=quote
-    first=asyncio.create_task(reader.option_account_observation(target));await account_started.wait()
+    first=asyncio.create_task(reader.option_account_observation(target));await asyncio.wait_for(account_started.wait(),1)
     second=asyncio.create_task(market.snapshot(OptionMarketQuery(context=target,legs=spec.legs,bindings=[b.model_copy(update=dict(broker=broker)) for b in spec.bindings],purpose='ENTRY',max_age_ms=3000,max_leg_skew_ms=1000)))
     try:
         if broker=='ALPACA':
