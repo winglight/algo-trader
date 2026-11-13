@@ -123,3 +123,16 @@ async def test_a_real_source_error_is_preserved_and_all_parallel_reads_finish():
     with patch('src.risk_service.options_entry_service.datetime', Clock), pytest.raises(RuntimeError, match='native funds unavailable'):
         await refresh_quote_cohort(service, request, 'query', account, market, old)
     assert sorted(completed) == ['costs', 'quote']
+
+
+
+@pytest.mark.asyncio
+async def test_mixed_fee_open_uses_the_same_bounded_source_refresh():
+    clock, Clock, request, service, account, market, old = fixture()
+    old = N(method='NATIVE_OPEN_REGISTERED_FEES',as_of=old.as_of,expires_at=old.expires_at)
+    old.model_dump=lambda **kw:dict(method=old.method,as_of=old.as_of,expires_at=old.expires_at)
+    with patch('src.risk_service.options_entry_service.datetime', Clock), \
+         patch('src.risk_service.options_entry_service.OptionEntryPolicyEvidence.model_validate', side_effect=lambda wire:N(**wire)):
+        _,_,costs=await refresh_quote_cohort(service,request,'query',account,market,old)
+    service.policies.policy.assert_awaited_once_with(request)
+    assert costs.as_of == utc_string(NOW) and old.as_of != costs.as_of
