@@ -79,7 +79,7 @@ def compare_days(records):
             matched.append(day)
     return {"comparable": not differences and bool(matched), "differences": differences,
             "commonDates": matched, "excludedDates": excluded,
-            "scope": "COMMON_COMPLETE_DAYS", "drawdownBasis": "DAILY_REALIZED_CLOSE",
+            "scope": "COMMON_COMPLETE_DAYS", "drawdownBasis": "FIVE_MINUTE_OPEN_CLOSE_EQUITY",
             "items": [{"comboId": row["combo_id"], "strategyName": row["strategy_name"],
                        "versionId": row["version_id"], "versionLabel": row["version_label"],
                        "availableCompleteDays": len(m),

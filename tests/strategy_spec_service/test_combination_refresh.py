@@ -313,3 +313,21 @@ async def test_candidate_instrument_evidence_uses_latest_causal_record_not_list_
     assert len(result.instances)==1
     assert prepare.await_args.kwargs['instrument_spec'] == good
 
+
+
+@pytest.mark.asyncio
+async def test_changed_engine_is_terminal_before_acquiring_inputs_or_reusing_prior_capital():
+    svc, row, _ = await service(selected=True)
+    svc._portfolio_capital = AsyncMock()
+    svc._read_archive = AsyncMock()
+    await svc.run_claimed({'job_id':'old-engine-job','combo_id':'c','session_date':DAY,
+        'lease_token':'lease','input_hash':'old-input',
+        'input_json':json.dumps({'engineDigest':'obsolete-engine'})})
+    svc.jobs.fail.assert_awaited_once()
+    assert svc.jobs.fail.call_args.kwargs['reason'] == 'REPORT_ENGINE_CHANGED'
+    assert svc.jobs.fail.call_args.kwargs['retryable'] is False
+    svc._portfolio_capital.assert_not_awaited()
+    svc._read_archive.assert_not_awaited()
+    svc.jobs.enqueue.assert_not_awaited()
+    svc.jobs.complete.assert_not_awaited()
+    assert svc.engine.runs == 0

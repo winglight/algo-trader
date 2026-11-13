@@ -27,6 +27,7 @@ def test_compare_only_common_complete_days_with_matching_evidence():
     result = compare_days([(row("orb"), [day("2026-11-02", "100"), day("2026-11-03", "-2")]),
                            (row("vwap"), [day("2026-11-03", "4")])])
     assert result["comparable"] is True
+    assert result["drawdownBasis"] == 'FIVE_MINUTE_OPEN_CLOSE_EQUITY'
     assert result["commonDates"] == ["2026-11-03"]
     assert [i["netRealizedPnl"] for i in result["items"]] == ["-2", "4"]
     assert [i["availableCompleteDays"] for i in result["items"]] == [2, 1]
