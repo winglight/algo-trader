@@ -1,0 +1,125 @@
+"""Rejected answers may be repaired once, without weakening evidence checks."""
+import asyncio
+import json
+from copy import deepcopy
+
+import httpx
+import pytest
+
+from src.copilot_service.chat import answer_chat
+from src.copilot_service.repository import CopilotError
+
+
+def snapshot():
+    ref = 'market.price:' + 'a' * 64
+    return dict(scope={'instrument': 'MNQ', 'timeframe': '5m'}, parts=[
+        dict(id=ref, data={'price': '100.25'})], evidenceRefs=[ref],
+        missingInputs=['MARKET_INDICATORS_TOO_LARGE'])
+
+
+def run(outputs, *, context=None):
+    calls = []
+    async def complete(**kwargs):
+        calls.append(kwargs)
+        output = outputs[len(calls) - 1]
+        if isinstance(output, Exception):
+            raise output
+        return deepcopy(output)
+    async def execute():
+        return await answer_chat(complete, request_id='user-request', user='Analyze the current chart.',
+                                 messages=[], constraints={}, context=context if context is not None else snapshot())
+    return execute, calls
+
+
+def test_invalid_citation_is_repaired_against_exact_same_snapshot():
+    context = snapshot()
+    ref = context['evidenceRefs'][0]
+    execute, calls = run([
+        dict(answer='Unsupported answer', evidenceRefs=['market.price']),
+        dict(answer='参考价 {{fact:price}}。指标证据不完整。', evidenceRefs=[ref],
+             facts=[dict(id='price', label='参考价', operation='value',
+                         sources=[dict(evidenceRef=ref, pointer='/price')])]),
+    ], context=context)
+    result = asyncio.run(execute())
+    assert result['answer'] == '参考价 100.25。指标证据不完整。'
+    assert result['evidenceRefs'] == [ref]
+    assert result['missingInputs'] == context['missingInputs']
+    assert result['executionAuthority'] is False
+    assert [call['request_id'] for call in calls] == ['user-request', 'user-request:repair:1']
+    prompts = [json.loads(call['prompt']) for call in calls]
+    assert prompts[0]['evidenceSnapshot'] == prompts[1]['evidenceSnapshot'] == context
+    assert prompts[1]['validationFeedback']['code'] == 'COPILOT_OUTPUT_EVIDENCE_INVALID'
+    assert prompts[0]['outputSchema']['properties']['evidenceRefs']['items']['enum'] == [ref]
+    assert calls[0]['response_schema'] == calls[1]['response_schema'] == prompts[0]['outputSchema']
+
+
+@pytest.mark.parametrize('output,code', [
+    (dict(answer='Bad reference', evidenceRefs=['invented']), 'COPILOT_OUTPUT_EVIDENCE_INVALID'),
+    (dict(answer='Current price is 9999'), 'COPILOT_OUTPUT_NUMERIC_EVIDENCE_REQUIRED'),
+    (dict(answer='{{fact:missing}}'), 'COPILOT_OUTPUT_FACT_INVALID'),
+    (dict(answer=''), 'COPILOT_OUTPUT_INVALID'),
+    (None, 'COPILOT_OUTPUT_INVALID'),
+])
+def test_repeated_invalid_outputs_are_rejected_after_one_repair(output, code):
+    execute, calls = run([output, output])
+    with pytest.raises(CopilotError) as error:
+        asyncio.run(execute())
+    assert error.value.code == code
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize('error', [httpx.ReadTimeout('unknown outcome'), CopilotError('COPILOT_AUTHORIZATION_CHANGED', 403)])
+def test_unknown_transport_outcome_and_authorization_failure_are_never_retried(error):
+    execute, calls = run([error])
+    with pytest.raises(type(error)):
+        asyncio.run(execute())
+    assert len(calls) == 1
+
+
+def test_valid_answer_and_explicit_missing_evidence_complete_once():
+    execute, calls = run([dict(answer='No current evidence is available.', evidenceRefs=[], facts=[])],
+                         context=dict(scope={}, parts=[], evidenceRefs=[], missingInputs=['NATIVE_CONTEXT_UNAVAILABLE']))
+    result = asyncio.run(execute())
+    assert result['missingInputs'] == ['NATIVE_CONTEXT_UNAVAILABLE']
+    assert result['facts'] == result['evidenceRefs'] == []
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('revoke', [False, True])
+def test_worker_captures_once_and_rechecks_binding_before_repair(revoke):
+    from types import SimpleNamespace
+    from src.copilot_service.service import CopilotService
+    captures, writes, calls, checks = [], [], [], []
+    context = dict(snapshot(), contextHash='frozen-hash')
+    async def authorize(*args, **kwargs):
+        checks.append(kwargs)
+        return dict(owner='owner', revision='changed' if revoke and len(checks) == 3 else 'original')
+    async def session(*args):
+        return dict(scope_json=json.dumps(context['scope']))
+    async def capture(*args, **kwargs):
+        captures.append(args)
+        return context
+    async def save_context(*args):
+        assert args[-1] == context
+    async def history(*args, **kwargs):
+        return []
+    async def finish(*args, **kwargs):
+        writes.append(kwargs['result'])
+    async def complete(**kwargs):
+        calls.append(kwargs)
+        return dict(answer='Unsupported reference', evidenceRefs=['invented']) if len(calls) == 1 else dict(answer='Coverage is incomplete.')
+    service = CopilotService(SimpleNamespace(session=session, save_context=save_context, history=history, finish=finish),
+        SimpleNamespace(complete=complete), SimpleNamespace(authorize=authorize), context=SimpleNamespace(capture=capture))
+    turn = dict(id='turn', session_id='session', request_id='user-request', input=dict(
+        _principal='user', _authorizationRevision='original', _productBinding={'bindingGeneration': 'current'},
+        feature='chat', text='Analyze the chart.'))
+    if revoke:
+        with pytest.raises(CopilotError, match='COPILOT_AUTHORIZATION_CHANGED'):
+            asyncio.run(service._execute(turn, 'worker'))
+        assert len(calls) == 1 and not writes
+    else:
+        asyncio.run(service._execute(turn, 'worker'))
+        assert len(calls) == 2
+        assert all(call['expected_binding'] == turn['input']['_productBinding'] for call in calls)
+        assert writes[0]['contextHash'] == 'frozen-hash' and writes[0]['contextId'] == 'turn'
+    assert len(captures) == 1
