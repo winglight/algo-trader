@@ -3370,7 +3370,7 @@ class MarketDataService:
         task = handle.ticker_task
         if task is None or task.done():
             return True
-        if self._display_only_stock_price(handle, self._subscription_owners.get(handle.config.subscription_id, {})):
+        if self._display_only_quote(handle, self._subscription_owners.get(handle.config.subscription_id, {})):
             return False
         last_push = self._stream_push_marks.get(
             handle.config.subscription_id,
@@ -5710,6 +5710,14 @@ class MarketDataService:
                 adapter_id = await self._active_broker_adapter_id()
                 if not adapter_id or adapter_id.lower() != 'ibkr_paper':
                     return
+                health_reader = getattr(self, 'health_snapshot', None)
+                if callable(health_reader):
+                    health = await health_reader()
+                    if (health.get('ib_connected') is True
+                            and health.get('active_subscription_count', 0) > health.get('stale_stream_count', 0)):
+                        LOGGER.warning('Contract qualification deferred while other broker streams remain healthy',
+                            extra={'subscription_id':config.subscription_id, 'symbol':config.symbol})
+                        return
                 await self._request_broker_runner_restart(reason='contract_qualification_unavailable',
                     details=dict(subscription_id=config.subscription_id,symbol=config.symbol,
                                  stream=_subscription_stream_label(config),error=str(exc)))
@@ -5718,6 +5726,7 @@ class MarketDataService:
             except Exception:
                 LOGGER.exception('Contract qualification recovery failed')
         self._qualification_recovery_task = asyncio.create_task(recover(),name='market-qualification-recovery')
+
 
     async def _resolve_contract(self, config: MarketDataSubscription) -> Any:
         if _is_default_index_future_root_config(config):
@@ -8940,13 +8949,13 @@ class MarketDataService:
         return True
 
     @staticmethod
-    def _display_only_stock_price(handle: Any, owners: Mapping[str, Any]) -> bool:
-        """Only explicitly tagged browser stock displays waive the price SLO.
+    def _display_only_quote(handle: Any, owners: Mapping[str, Any]) -> bool:
+        """Explicit browser stock/FX displays waive the executable-price SLO.
 
         Mixed, native execution and unknown owners keep strict monitoring.
         This never changes the retained price, clocks or consumer validation.
         """
-        if str(getattr(handle.config, 'sec_type', '') or '').upper() != 'STK':
+        if str(getattr(handle.config, 'sec_type', '') or '').upper() not in {'STK', 'CASH', 'FX'}:
             return False
         found = False
         for owner, state in owners.items():
@@ -8965,7 +8974,7 @@ class MarketDataService:
 
     def _monitored_streams_for_handle(self, handle: Any, owners: Mapping[str, Any]) -> dict[str, bool]:
         active = self._active_streams_for_handle(handle, owners)
-        if self._display_only_stock_price(handle, owners):
+        if self._display_only_quote(handle, owners):
             active['latest_price'] = False
         return active
 
