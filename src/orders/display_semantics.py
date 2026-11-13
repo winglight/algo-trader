@@ -2,12 +2,46 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping
 from math import isfinite
 
 from ati_shared_sdk.common.orders import OrderSide
 
 from .models import OrderRecord, PositionEffect
+
+
+# Risk's persisted Strategy EE message is also available for older orders whose
+# compact projection has no entry-price metadata. Match the actual action/reason
+# contract, rather than guessing from arbitrary mentions of a stop or target.
+_NATIVE_EE_EXIT_NOTE = re.compile(
+    r"^Strategy EE \S+ requested (EXIT_POSITION|PARTIAL_EXIT|PLACE_TAKE_PROFIT|MOVE_TAKE_PROFIT): "
+    r"([a-z][a-z0-9_]*)(?:[.;]|$)",
+    re.IGNORECASE,
+)
+_NATIVE_EE_EXIT_REASONS = {
+    "EXIT_POSITION": {
+        "hard_stop_crossed": "stop_loss",
+        "percent_hard_stop_crossed": "stop_loss",
+        "atr_hard_stop_crossed": "stop_loss",
+        "take_profit_fixed_points": "take_profit",
+        "take_profit_atr_multiple": "take_profit",
+        "take_profit_rr": "take_profit",
+        "take_profit_percent": "take_profit",
+        "take_profit_reference_price": "take_profit",
+        "time_stop_not_profitable": "timeout",
+        "time_stop_mfe_below_rr": "timeout",
+        "time_stop_max_holding": "timeout",
+        "reverse_signal": "strategy_reversal",
+        "session_close_flatten": "session_close",
+    },
+    "PARTIAL_EXIT": {
+        "partial_take_profit": "take_profit",
+        "reverse_signal": "strategy_reversal",
+    },
+    "PLACE_TAKE_PROFIT": {"initial_take_profit": "take_profit"},
+    "MOVE_TAKE_PROFIT": {"trail_take_profit": "take_profit"},
+}
 
 
 def _to_float(value: Any) -> float | None:
@@ -184,6 +218,13 @@ def resolve_exit_reason_semantic(record: OrderRecord) -> str | None:
     if (str(record.ee_rule_id or metadata.get("runtime_exit_trigger_id") or "") == "no_overnight_positions"
             or str(record.rule_id or "").split(":")[-1] == "no_overnight_positions"):
         return "session_close"
+
+    native_exit = _NATIVE_EE_EXIT_NOTE.match(str(record.notes or "").strip())
+    if native_exit:
+        action, reason = native_exit.groups()
+        semantic = _NATIVE_EE_EXIT_REASONS.get(action.upper(), {}).get(reason.lower())
+        if semantic:
+            return semantic
 
     entry = _entry_price(record, metadata)
     exit_price = _exit_price(record, metadata)
