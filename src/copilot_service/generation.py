@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -22,6 +22,7 @@ class GenerationRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
     goal: str = Field(min_length=1, max_length=20000)
     constraints: dict[str, Any] = Field(default_factory=dict)
+    usage: Literal["AUTO", "GENERAL", "SCREENER"] = "AUTO"
     max_repairs: int = Field(default=2, ge=0, le=2)
 
 
@@ -88,8 +89,10 @@ class StrategyGenerator:
                           'Preserve the user logic. Report unsupported semantics instead of replacing them.',
                           'Use only contract nodes and real supplied inputs. Never invent evidence, market prices or backtests.',
                           'Saving a candidate does not authorize importing, deploying or starting trading.',
+                          'Set workflow.metadata.usage to GENERAL for fixed-asset strategies or SCREENER for dynamic Screener-selected assets. Preserve an explicitly requested strategyUsage.',
+                          'SCREENER strategies run and replay in ATI Trading System, without Studio research qualification. Preserve selectedAt causality and cross-symbol risk scope. If the contract cannot express them, return explicit validation errors rather than substitute fixed symbols or per-symbol budgets.',
                           'No tools, external strategy generation services, Python code or network execution.'],
-                'goal': request.goal, 'constraints': request.constraints, 'contract': contract,
+                'goal': request.goal, 'strategyUsage': request.usage, 'constraints': request.constraints, 'contract': contract,
                 'previousCandidate': previous, 'validationIssues': issues,
             })
             if len(prompt.encode()) > 256000:
@@ -100,6 +103,8 @@ class StrategyGenerator:
             output = await self.complete(prompt=prompt, request_id=f'{request_id}:{attempt}',
                                          response_schema=contract['workflowSchema'])
             previous, issues = self.validate(output, workflow_id)
+            if request.usage != "AUTO" and isinstance(previous, dict) and previous.get("metadata", {}).get("usage") != request.usage:
+                issues.append(dict(severity="error", path="metadata.usage", message="Strategy usage must match the requested execution domain."))
             attempts.append({'attempt': attempt + 1, 'issues': issues})
             if not any(issue['severity'] == 'error' for issue in issues):
                 break

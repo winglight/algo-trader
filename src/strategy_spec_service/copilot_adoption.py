@@ -54,7 +54,12 @@ class NativeCandidateAdopter:
         # All package creation still traverses native validation below.
         owner=hashlib.sha256(username.encode()).hexdigest()
         operation=hashlib.sha256(canonical([username,payload.request_id]).encode()).hexdigest()
-        request_hash=hashlib.sha256(canonical(payload.model_dump(mode='json',by_alias=True,exclude={'request_id','product_binding'})).encode()).hexdigest()
+        request_document=payload.model_dump(mode='json',by_alias=True,exclude={'request_id','product_binding'})
+        # Preserve pre-usage pending adoption identities across additive schema upgrades.
+        metadata=request_document.get('normalizedSpec',{}).get('metadata',{})
+        if metadata.get('usage') is None:
+            metadata.pop('usage',None)
+        request_hash=hashlib.sha256(canonical(request_document).encode()).hexdigest()
         package_key='copilot-'+owner[:16]+'-'+payload.candidate_id
         version_label='candidate-v'+str(payload.version)
         lock='copilot_'+hashlib.sha256(canonical([owner,payload.candidate_id,payload.version]).encode()).hexdigest()[:56]

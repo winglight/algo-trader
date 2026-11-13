@@ -46,6 +46,11 @@ class LocalCombinationReplayEngine:
         if has_execution_feedback(bundle):
             raise ReportInputsUnavailable('REPORT_EXECUTION_FEEDBACK_UNSUPPORTED')
         spec = bundle.normalized_spec
+        if getattr(spec.metadata, "usage", None) == "SCREENER":
+            # Dedicated templates require the shared multi-instrument execution
+            # owner. Never publish the legacy sum of isolated fixed-size runs
+            # as the performance of a portfolio-constrained template.
+            raise ReportInputsUnavailable('REPORT_SCREENER_PORTFOLIO_RUNTIME_REQUIRED')
         subscriptions = spec.data_subscription_spec.subscriptions
         if (not subscriptions or any(item.stream != 'bars' for item in subscriptions)
                 or len({item.symbol for item in subscriptions}) != 1

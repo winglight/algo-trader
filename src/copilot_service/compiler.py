@@ -52,7 +52,7 @@ def compile_workflow(value,*,engine=None):
         defaults=ExecutionWiringSpec().model_dump(mode='json',by_alias=True)
         if any(key not in defaults or defaults[key]!=item for key,item in workflow.runtime_bindings.items()):
             raise ValueError('Custom execution wiring is not supported by Copilot generation.')
-    document=StrategySpecDocument.model_validate(dict(metadata=dict(workflowId=workflow.workflow_id,name=workflow.name.strip(),tags=[item.strip() for item in workflow.tags if item.strip()]),
+    document=StrategySpecDocument.model_validate(dict(metadata=dict(workflowId=workflow.workflow_id,name=workflow.name.strip(),usage=workflow.metadata.get("usage"),tags=[item.strip() for item in workflow.tags if item.strip()]),
         primaryTimeframe=timeframe,dataSubscriptionSpec=dict(subscriptions=subscriptions),
         stageGraphSpec=dict(nodes=nodes,edges=[item.model_dump(mode='json',by_alias=True,exclude_none=True) for item in workflow.edges],outputNodeId=workflow.output_node_id),
         riskManagementSpec=compiled_risk,exitEngineSpec=compiled_exit,runtimeSemanticsSpec=workflow.runtime_semantics_spec,

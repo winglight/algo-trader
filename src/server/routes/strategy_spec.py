@@ -177,6 +177,7 @@ def _requires_local_admin(method: str, normalized_path: str) -> bool:
         path.startswith("reports/v2/combinations")
         or path.startswith("reports/v2/optimization")
         or path == "reports/v2/mcp"
+        or path.startswith("screener-bindings")
         or path.startswith("deployments")
         or path == "cloud/workflows/import"
         or (path.startswith("packages/") and path.endswith("/install-update"))

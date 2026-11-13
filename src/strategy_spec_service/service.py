@@ -10773,6 +10773,10 @@ class StrategySpecService:
         if version is None or int(version["package_id"]) != request.package_id:
             raise ValueError("version does not belong to package")
         bundle = await self._get_version_bundle_or_raise(request.version_id)
+        if getattr(getattr(getattr(bundle, "normalized_spec", None), "metadata", None), "usage", None) == "SCREENER":
+            # A dynamic template must never fall through the legacy fixed-symbol
+            # or first-qualified one-shot path and acquire trading authority.
+            raise ValueError("screener_strategy_requires_portfolio_binding")
         self._require_trading_execution_capabilities(bundle)
         is_ml_package = (
             str(bundle.manifest.package_type or "").strip().upper()

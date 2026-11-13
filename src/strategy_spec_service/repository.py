@@ -572,7 +572,7 @@ class StrategySpecRepository(BaseRepository):
         )
         name = str(bundle.normalized_spec.metadata.name or "").strip()
         description = self._clean_text(bundle.manifest.metadata.get("description"))
-        metadata_json = self._dump_json(bundle.manifest.metadata)
+        metadata_json = self._dump_json({**bundle.manifest.metadata, "usage": bundle.normalized_spec.metadata.usage})
         if package is None:
             result = await self.execute(
                 """
@@ -749,6 +749,7 @@ class StrategySpecRepository(BaseRepository):
                 p.package_type,
                 p.lifecycle_status,
                 p.source_type,
+                p.metadata_json,
                 p.created_at,
                 p.updated_at,
                 v.id AS latest_version_id,
@@ -776,6 +777,7 @@ class StrategySpecRepository(BaseRepository):
                 p.package_type,
                 p.lifecycle_status,
                 p.source_type,
+                p.metadata_json,
                 p.created_at,
                 p.updated_at,
                 v.id AS latest_version_id,
@@ -804,6 +806,7 @@ class StrategySpecRepository(BaseRepository):
                 p.package_type,
                 p.lifecycle_status,
                 p.source_type,
+                p.metadata_json,
                 p.created_at,
                 p.updated_at,
                 v.id AS latest_version_id,
@@ -1165,6 +1168,7 @@ class StrategySpecRepository(BaseRepository):
             "package_type": str(row["package_type"]),
             "lifecycle_status": str(row["lifecycle_status"]),
             "source_type": str(row["source_type"]),
+            "usage": (json.loads(row["metadata_json"]).get("usage") or "GENERAL") if isinstance(row.get("metadata_json"), str) else "GENERAL",
             "latest_version_id": int(row["latest_version_id"]) if row.get("latest_version_id") is not None else None,
             "latest_version_no": int(row["latest_version_no"]) if row.get("latest_version_no") is not None else None,
             "latest_version_label": row.get("latest_version_label"),

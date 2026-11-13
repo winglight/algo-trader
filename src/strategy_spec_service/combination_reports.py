@@ -9,6 +9,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 from .combination_scan_coverage import normalize_candidate_coverage
+from .combination_comparison import day_metrics, compare_days
 
 from ati_shared_sdk.common.execution_templates import RUN_TEMPLATE_DEFAULT
 from fastapi import HTTPException
@@ -39,9 +40,17 @@ class CombinationReports:
                 history_start DATE NULL, revision BIGINT NOT NULL DEFAULT 1,
                 created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
                 updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-                UNIQUE KEY uq_report_pair (local_scope, screener_id, package_id)
+                UNIQUE KEY uq_report_pair_version (local_scope, screener_id, package_id, version_id)
             )
         """)
+        indexes = await self.repo.fetch_all("SHOW INDEX FROM report_combinations WHERE Key_name='uq_report_pair'")
+        if indexes:
+            # Atomic replacement preserves the old uniqueness until the new index exists.
+            try:
+                await self.repo.execute("ALTER TABLE report_combinations DROP INDEX uq_report_pair, ADD UNIQUE KEY uq_report_pair_version(local_scope,screener_id,package_id,version_id)")
+            except Exception:
+                if await self.repo.fetch_all("SHOW INDEX FROM report_combinations WHERE Key_name='uq_report_pair'"):
+                    raise
         await self.repo._ensure_table_columns("report_combinations", {
             "instrument_spec_policy": "VARCHAR(40) NOT NULL DEFAULT 'historical-only'",
         })
@@ -102,18 +111,27 @@ class CombinationReports:
                       if self._refresh_service is not None and self._refresh_service.engine is not None else None)
             strategies.append({"packageId": int(package["id"]), "name": package["name"],
                                "versionLabel": package["latest_version_label"],
+                               "versionId": int(package["latest_version_id"]),
                                **await self._availability(bundle=bundle)})
         return {
             "screeners": [{"screenerId": s["screener_id"], "name": s["name"]} for s in screeners],
             "strategies": strategies,
         }
 
-    async def preview(self, screener_id, package_id):
+    async def preview(self, screener_id, package_id, version_id=None):
         definition = await self._screeners_read("get_definition", screener_id)
         package = await self.repo.get_package(package_id)
         if package is None or not package.get("latest_version_id"):
             raise KeyError("Published strategy not found")
-        bundle = await self.repo.get_version_bundle(int(package["latest_version_id"]))
+        version_label = package["latest_version_label"]
+        if version_id is None:
+            version_id = int(package["latest_version_id"])
+        else:
+            version = await self.repo.get_version(version_id)
+            if version is None or int(version["package_id"]) != package_id:
+                raise ValueError("REPORT_STRATEGY_VERSION_MISMATCH")
+            version_label = version["version_label"]
+        bundle = await self.repo.get_version_bundle(version_id)
         if bundle is None:
             raise KeyError("Strategy bundle unavailable")
         spec = bundle.normalized_spec
@@ -126,8 +144,8 @@ class CombinationReports:
             )
         defaults = RUN_TEMPLATE_DEFAULT.defaults_by_run_type["backtest"]["execution"]
         snapshot = {
-            "versionId": int(package["latest_version_id"]),
-            "versionLabel": package["latest_version_label"],
+            "versionId": version_id,
+            "versionLabel": version_label,
             "packageId": package_id,
             "strategyName": package["name"],
             "screenerId": screener_id,
@@ -142,14 +160,14 @@ class CombinationReports:
         digest = hashlib.sha256(dump(snapshot).encode()).hexdigest()
         return snapshot, digest, bundle
 
-    async def create(self, screener_id, package_id, token, auto_update=False):
+    async def create(self, screener_id, package_id, token, auto_update=False, version_id=None):
         existing = await self.repo.fetch_one(
-            "SELECT combo_id FROM report_combinations WHERE local_scope = 'local' AND screener_id = ? AND package_id = ?",
-            (screener_id, package_id),
+            "SELECT combo_id FROM report_combinations WHERE local_scope = 'local' AND screener_id = ? AND package_id = ?" + (" AND version_id = ?" if version_id is not None else " ORDER BY created_at DESC LIMIT 1"),
+            (screener_id, package_id, version_id) if version_id is not None else (screener_id, package_id),
         )
         if existing:
             return await self.get(existing["combo_id"]), False
-        snapshot, digest, bundle = await self.preview(screener_id, package_id)
+        snapshot, digest, bundle = await self.preview(screener_id, package_id, version_id)
         if auto_update and not (await self._availability(bundle=bundle))["autoUpdateAvailable"]:
             raise ValueError("AUTO_UPDATE_UNAVAILABLE")
         if token != digest:
@@ -183,8 +201,8 @@ class CombinationReports:
             ),
         )
         row = await self.repo.fetch_one(
-            "SELECT combo_id FROM report_combinations WHERE local_scope = 'local' AND screener_id = ? AND package_id = ?",
-            (screener_id, package_id),
+            "SELECT combo_id FROM report_combinations WHERE local_scope = 'local' AND screener_id = ? AND package_id = ?" + (" AND version_id = ?" if version_id is not None else " ORDER BY created_at DESC LIMIT 1"),
+            (screener_id, package_id, version_id) if version_id is not None else (screener_id, package_id),
         )
         if auto_update and self._refresh_service is not None:
             self._refresh_service.wake()
@@ -197,6 +215,7 @@ SELECT d.*,r.gross_pnl,r.fees,r.price_view,h.desired_job_id AS job_id,
                     JSON_EXTRACT(result_job.input_json,'$.snapshotHash') AS result_snapshot_hash,
                     JSON_EXTRACT(result_job.input_json,'$.sessionDate') AS result_session_date,
                     JSON_EXTRACT(result_job.input_json,'$.selectionPolicy') AS selection_policy,
+                    JSON_EXTRACT(result_job.input_json,'$.consumedScanHashes') AS consumed_scan_hashes,
                     JSON_LENGTH(JSON_EXTRACT(result_job.input_json,'$.selection')) AS selection_count
                     ,JSON_EXTRACT(result_job.input_json,'$.instrumentReferences') AS instrument_references_json
                 FROM report_combination_days d
@@ -321,6 +340,8 @@ SELECT d.*,r.gross_pnl,r.fees,r.price_view,h.desired_job_id AS job_id,
                 return None
             return str(sum((Decimal(str(day[name])) for day in valid), Decimal(0)))
         return {
+            **day_metrics(days),
+            "versionId": int(row["version_id"]) if row.get("version_id") is not None else None,
             "comboId": identity,
             "screenerId": row["screener_id"],
             "packageId": int(row["package_id"]),
@@ -367,6 +388,29 @@ SELECT d.*,r.gross_pnl,r.fees,r.price_view,h.desired_job_id AS job_id,
             "SELECT combo_id FROM report_combinations WHERE local_scope = 'local' ORDER BY updated_at DESC,combo_id"
         )
         return [await self.get(r["combo_id"]) for r in rows]
+
+    async def compare(self, identities):
+        identities = list(dict.fromkeys(identities))
+        if len(identities) < 2:
+            raise ValueError("REPORT_COMPARISON_REQUIRES_MULTIPLE_COMBINATIONS")
+        records = []
+        # One transaction freezes all selected report revisions together.
+        async with self.repo.session_factory() as session:
+            for identity in sorted(identities):
+                row = (await session.execute(
+                    "SELECT * FROM report_combinations WHERE combo_id=? AND local_scope='local' FOR UPDATE",
+                    (identity,))).mappings().first()
+                if row is None:
+                    raise KeyError("Combination not found")
+                row = dict(row)
+                days = [dict(d) for d in (await session.execute(self._DAY_QUERY, (identity,))).mappings().all()]
+                # Preserve selection identities before presentation normalization pops them.
+                evidence = [{k: d.get(k) for k in ("scan_plan_hash", "selection_policy", "consumed_scan_hashes")} for d in days]
+                self._normalize_days(row, days)
+                for day, facts in zip(days, evidence):
+                    day.update(facts)
+                records.append((row, days))
+        return compare_days(records)
 
     async def set_auto_update(self, identity, enabled, expected_revision):
         if enabled:

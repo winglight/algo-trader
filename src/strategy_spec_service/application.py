@@ -304,6 +304,8 @@ def create_app(
                 await runtime_evaluation_repository.ensure_schema()
                 from .combination_reports import CombinationReports
                 await CombinationReports(repository).ensure_schema()
+                from .screener_bindings import ScreenerBindings
+                await ScreenerBindings(repository).ensure_schema()
                 local_llm_service = LocalLlmService(
                     LocalLlmProviderStore(
                         database_engine.session_factory(),
@@ -805,6 +807,8 @@ def create_app(
     install_audit_http_middleware(app, service="strategy_spec", reporter=audit_reporter)
     app.include_router(router)
     app.include_router(reports_router)
+    from .screener_bindings import router as screener_bindings_router
+    app.include_router(screener_bindings_router)
     from .report_optimization_api import router as optimization_router
     app.include_router(optimization_router)
     app.include_router(local_llm_router)

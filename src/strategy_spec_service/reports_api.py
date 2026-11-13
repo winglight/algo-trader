@@ -8,7 +8,7 @@ from datetime import date, datetime
 from typing import Any
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Path, Query, Request
 from pydantic import BaseModel, Field
 
 from ati_shared_sdk.common.accounting.performance import MARKET_TZ, period_bounds
@@ -54,6 +54,7 @@ def combinations(request: Request):
 class PairRequest(BaseModel):
     screenerId: str = Field(min_length=1, max_length=191)
     packageId: int = Field(gt=0)
+    versionId: int | None = Field(default=None, gt=0)
     snapshotToken: str | None = None
     autoUpdate: bool = False
 
@@ -72,7 +73,7 @@ async def combination_list(request: Request):
 async def combination_preview(payload: PairRequest, request: Request):
     try:
         snapshot, token, _ = await combinations(request).preview(
-            payload.screenerId, payload.packageId
+            payload.screenerId, payload.packageId, payload.versionId
         )
         return {"snapshot": snapshot, "snapshotToken": token}
     except KeyError as exc:
@@ -85,13 +86,27 @@ async def combination_preview(payload: PairRequest, request: Request):
 async def combination_create(payload: PairRequest, request: Request):
     try:
         result, created = await combinations(request).create(
-            payload.screenerId, payload.packageId, payload.snapshotToken, payload.autoUpdate
+            payload.screenerId, payload.packageId, payload.snapshotToken, payload.autoUpdate, payload.versionId
         )
         return {"combination": result, "created": created}
     except KeyError as exc:
         raise HTTPException(404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(409, detail=str(exc)) from exc
+
+
+class ComparisonRequest(BaseModel):
+    comboIds: list[str] = Field(min_length=2)
+
+
+@router.post("/combinations/compare")
+async def combination_compare(payload: ComparisonRequest, request: Request):
+    try:
+        return await combinations(request).compare(payload.comboIds)
+    except KeyError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
 
 
 @router.get("/combinations/{combo_id}")
@@ -158,6 +173,22 @@ async def combination_calculate(combo_id: str, payload: ReplanDayRequest, reques
         raise HTTPException(404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(409, detail=str(exc)) from exc
+
+
+@router.get("/combinations/{combo_id}/calculations/{request_id}")
+async def combination_calculation_receipt(combo_id: str, request: Request,
+    request_id: str = Path(min_length=16, max_length=64, pattern=r"^[a-zA-Z0-9-]+$")):
+    refresh = getattr(request.app.state, "combination_refresh_service", None)
+    if refresh is None:
+        raise HTTPException(503, detail="REPORT_HISTORICAL_ENGINE_UNAVAILABLE")
+    row = await repository(request).fetch_one(
+        "SELECT combo_id FROM report_combinations WHERE combo_id=? AND local_scope='local'", (combo_id,))
+    if row is None:
+        raise HTTPException(404, detail="Combination not found")
+    receipt = await refresh.jobs.calculation_result(combo_id, request_id)
+    # No receipt is not proof of failure: preparation may still be in flight.
+    return {"requestId": request_id, "state": "COMMITTED" if receipt else "UNKNOWN",
+            "result": receipt}
 
 
 @router.post("/combinations/{combo_id}/backfill", status_code=202)

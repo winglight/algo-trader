@@ -138,7 +138,7 @@ class CopilotService:
                 raise CopilotError('COPILOT_NATIVE_SPEC_UNAVAILABLE',503)
             result=await self.native.adopt(payload['_adoption'],username=payload['_principal'],roles=payload['_principalRoles'],expected_binding=payload['_productBinding'])
         elif payload['feature'] == 'strategy.generate':
-            result = await StrategyGenerator(complete).generate(GenerationRequest(goal=payload['text'],constraints=dict(userConstraints=payload.get('constraints',{}),evidenceSnapshot=context)),
+            result = await StrategyGenerator(complete).generate(GenerationRequest(goal=payload['text'],usage=payload.get('constraints',{}).get('strategyUsage','AUTO'),constraints=dict(userConstraints=payload.get('constraints',{}),evidenceSnapshot=context)),
                                                    request_id=turn['request_id'],on_event=event)
         else:
             history = await self.repository.history(identity['owner'],turn['session_id'],limit=10)

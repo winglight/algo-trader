@@ -82,6 +82,7 @@ class StrategySpecPackageSummary(BaseModel):
     package_type: str = Field(alias="packageType")
     lifecycle_status: str = Field(alias="lifecycleStatus")
     source_type: str = Field(alias="sourceType")
+    usage: Literal["GENERAL", "SCREENER"] = "GENERAL"
     latest_version_id: int | None = Field(default=None, alias="latestVersionId")
     latest_version_no: int | None = Field(default=None, alias="latestVersionNo")
     latest_version_label: str | None = Field(default=None, alias="latestVersionLabel")
