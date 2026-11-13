@@ -184,7 +184,11 @@ class OptionMarketService:
         from ati_shared_sdk.common.broker.option_catalog_lock import option_catalog_lock
         target = query.context
         coordination = (nullcontext() if target.broker == "ALPACA" else
-            option_catalog_lock(account_key(target), target.profile_id, target.expected_generation))
+            # Queue before collecting quote facts, matching qualification and
+            # Account reads. Independent baskets must not exhaust a five-second
+            # coordination wait behind one normal native account capture.
+            # Native quote/capability clocks and their age limits are unchanged.
+            option_catalog_lock(account_key(target), target.profile_id, target.expected_generation, wait_seconds=30))
         async with coordination:
             return await self._snapshot(query)
 
