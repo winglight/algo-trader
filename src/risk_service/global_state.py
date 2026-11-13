@@ -749,7 +749,28 @@ class GlobalRiskCache:
     async def load_halt_release(self) -> dict[str, Any]:
         client = await self._client()
         raw = await client.get(await self._key(_KEY_HALT_RELEASE))
-        return json.loads(raw) if raw else {}
+        try:
+            value = json.loads(raw) if raw else {}
+        except (TypeError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    @staticmethod
+    def halt_release_window(release: Mapping[str, Any]) -> dict[str, Any]:
+        try:
+            reset = datetime.fromisoformat(str(release["resetAt"]).replace("Z", "+00:00"))
+            if release.get("schemaVersion") != "account-halt-release.v2":
+                return {"active": False, "until": None}
+            until = datetime.fromisoformat(str(release["releaseUntil"]).replace("Z", "+00:00"))
+            now = datetime.now(timezone.utc)
+            if reset.tzinfo is None or until.tzinfo is None or until - reset != timedelta(hours=24):
+                return {"active": False, "until": None}
+            return {"active": reset <= now < until, "until": until.isoformat()}
+        except (KeyError, TypeError, ValueError):
+            return {"active": False, "until": None}
+
+    async def halt_release_status(self) -> dict[str, Any]:
+        return self.halt_release_window(await self.load_halt_release())
 
     async def get_trade_sequence(self) -> str | None:
         client = await self._client()
@@ -807,7 +828,9 @@ class GlobalRiskCache:
                     for name, key in inputs.items():
                         value = await pipe.get(key)
                         baseline[name] = value.decode() if isinstance(value, bytes) else value
-                    baseline["resetAt"] = datetime.now(timezone.utc).isoformat()
+                    reset_at = datetime.now(timezone.utc)
+                    baseline.update(schemaVersion="account-halt-release.v2", resetAt=reset_at.isoformat(),
+                                    releaseUntil=(reset_at + timedelta(hours=24)).isoformat())
                     pipe.multi()
                     pipe.delete(*keys)
                     pipe.set(release_key, json.dumps(baseline))
@@ -815,6 +838,8 @@ class GlobalRiskCache:
                         pipe.set(receipt_key, json.dumps({"scope": scope, "stateHashBefore": before,
                                  "resetAt": baseline["resetAt"]}), ex=30 * 86400)
                     await pipe.execute()
+                    if self.signals is not None:
+                        self.signals.notify('risk.global.release', scope)
                     return False
                 except WatchError:
                     continue
@@ -917,6 +942,7 @@ class GlobalRiskRuntime:
         self._pubsub = pubsub
         self._orders_client = orders_client
         self._event_sink = event_sink
+        self._release_timers: dict[str, tuple[str, asyncio.TimerHandle]] = {}
         self._tz = ZoneInfo(settings.market_timezone or "UTC")
         self._tasks: list[asyncio.Task[None]] = []
         self._shutdown = asyncio.Event()
@@ -1071,6 +1097,9 @@ class GlobalRiskRuntime:
         self._tasks.append(asyncio.create_task(self._day_boundary_watcher()))
 
     async def stop(self) -> None:
+        for _, timer in self._release_timers.values():
+            timer.cancel()
+        self._release_timers.clear()
         if self._weekend_timer is not None:
             self._weekend_timer.cancel()
             self._weekend_timer = None
@@ -1171,6 +1200,7 @@ class GlobalRiskRuntime:
             effective_reason_summary = snapshot_reason_summary
         return {
             "settings_status": "CONFIGURED" if settings else "ACCOUNT_RISK_SETTINGS_REQUIRED",
+            "haltRelease": await self._cache.halt_release_status(),
             "haltStateHash": await self._cache.halt_state_hash(),
             "evaluation_status": "EVALUATED" if settings else "NOT_EVALUATED",
             "settings_problem": getattr(self._cache, "settings_problem", None),
@@ -1468,12 +1498,95 @@ class GlobalRiskRuntime:
 
     async def _global_inputs(self):
         async def reconcile(keys):
+            # Restore one-shot expiry deadlines after restart/reconnect; normal
+            # notifications arm only their account, without periodic polling.
+            if keys is None:
+                client = await self._cache._client()
+                async for key in client.scan_iter(match=f"{_KEY_HALT_RELEASE}:*"):
+                    key = key.decode() if isinstance(key, bytes) else key
+                    await self._arm_halt_release_expiry(key[len(_KEY_HALT_RELEASE) + 1:])
+            else:
+                for key in keys:
+                    if key.startswith(("v2:", "account:")):
+                        await self._arm_halt_release_expiry(key)
             await self._cache.bind_active_scope()
             await self._evaluate_loss_streak_trades()
+            await self._arm_halt_release_expiry(await self._cache.active_scope())
             await self._arm_weekend_close()
         await run_change_worker(self.signals, reconcile,
-            topics={'orders.cash.native', 'orders.options.facts', 'risk.global.settings', 'risk.global.scope', 'risk.global.dependency'},
+            topics={'orders.cash.native', 'orders.options.facts', 'risk.global.settings', 'risk.global.scope', 'risk.global.dependency', 'risk.global.release'},
             registry_services={'orders', 'broker-runner'}, logger=LOGGER)
+
+    async def _arm_halt_release_expiry(self, scope: str | None) -> None:
+        if not scope:
+            return
+        previous_scope = self._cache._scope
+        self._cache._scope = scope
+        try:
+            release = await self._cache.load_halt_release()
+            window = self._cache.halt_release_window(release)
+        finally:
+            self._cache._scope = previous_scope
+        until = window["until"]
+        if not until or release.get("expiryEvaluatedAt"):
+            return
+        existing = self._release_timers.get(scope)
+        if existing and existing[0] == until:
+            return
+        if existing:
+            existing[1].cancel()
+        def reached():
+            self._release_timers.pop(scope, None)
+            task = asyncio.create_task(self._expire_halt_release(scope, release))
+            self._tasks.append(task)
+            def completed(done):
+                if done in self._tasks:
+                    self._tasks.remove(done)
+                if not done.cancelled() and done.exception() is not None:
+                    exc = done.exception()
+                    LOGGER.error('Halt release expiry awaits another source notification', exc_info=(type(exc), exc, exc.__traceback__))
+            task.add_done_callback(completed)
+        delay = max(0, (datetime.fromisoformat(until) - datetime.now(timezone.utc)).total_seconds())
+        self._release_timers[scope] = (until, asyncio.get_running_loop().call_later(delay, reached))
+
+    async def _expire_halt_release(self, scope: str, release: dict[str, Any]) -> None:
+        self._cache._scope = scope
+        if (await self._cache.load_halt_release() != release
+                or self._cache.halt_release_window(release)["active"]):
+            return
+        await self._evaluate_daily_halt()
+        settings = await self._load_account_settings()
+        if settings is None:
+            return  # A later configuration/dependency push retries this expiry.
+        days = await self._cache.get_loss_streak_days()
+        if (settings is not None and days >= settings.consecutive_loss_days_threshold
+                and not self._resolve_halt_window(await self._cache.get_halt_until())[0]):
+            # Recheck the retained day count, without counting the same day twice.
+            if await self._cache.load_halt_release() != release:
+                return
+            until = self._compute_halt_until(settings.halt_duration_days)
+            await self._cache.set_halt_until(until)
+            if await self._cache.load_halt_release() != release:
+                if (await self._cache.halt_release_status())["active"]:
+                    await self._cache.set_halt_until(None)
+                return
+            await self._persist_halt_snapshot(scope="global", until_iso=until)
+            await self._publish_global_halt_notification("global", until)
+        from redis.exceptions import WatchError
+        client = await self._cache._client()
+        key = await self._cache._key(_KEY_HALT_RELEASE)
+        async with client.pipeline(transaction=True) as pipe:
+            try:
+                await pipe.watch(key)
+                raw = await pipe.get(key)
+                if not raw or json.loads(raw) != release:
+                    return
+                pipe.multi()
+                pipe.set(key, json.dumps({**release, "expiryEvaluatedAt": datetime.now(timezone.utc).isoformat()}))
+                await pipe.execute()
+            except WatchError:
+                return
+        self.signals.notify('risk.global.scope', scope)
 
     async def _day_boundary_watcher(self) -> None:
         try:
@@ -1584,7 +1697,11 @@ class GlobalRiskRuntime:
             "loss_trades": loss_trades >= settings.max_loss_streak_trades,
             "daily_loss": settings.daily_max_loss is not None and daily_pnl < -abs(settings.daily_max_loss),
         }
-        if release:
+        if self._cache.halt_release_window(release)["active"]:
+            # This is the operator's explicit 24-hour release, scoped to the
+            # account. Continue recording actual metrics and preserve limits.
+            triggers = dict.fromkeys(triggers, False)
+        elif release and release.get("schemaVersion") != "account-halt-release.v2":
             # Missing/invalid policy never prevents a release. If configuration
             # is later repaired, evaluate it afresh instead of using that data.
             try:
@@ -1763,10 +1880,18 @@ class GlobalRiskRuntime:
             await self._cache.set_loss_streak_days(days)
             if day_key:
                 await self._cache.set_loss_streak_last_evaluated_day(day_key)
-            if settings is not None and days >= settings.consecutive_loss_days_threshold:
+            release = await self._cache.load_halt_release()
+            if (settings is not None and days >= settings.consecutive_loss_days_threshold
+                    and not self._cache.halt_release_window(release)["active"]):
                 until = self._compute_halt_until(settings.halt_duration_days)
                 previous_until = await self._cache.get_halt_until()
+                if await self._cache.load_halt_release() != release:
+                    return
                 await self._cache.set_halt_until(until)
+                if await self._cache.load_halt_release() != release:
+                    if (await self._cache.halt_release_status())["active"]:
+                        await self._cache.set_halt_until(None)
+                    return
                 if previous_until != until:
                     await self._persist_halt_snapshot(
                         scope="global",

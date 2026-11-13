@@ -114,6 +114,7 @@ async def get_global_status(
         "broker_account_id": broker_account_id,
         "adapter_id": adapter_id,
         "daily_halt": await cache.is_daily_halt(),
+        "haltRelease": await cache.halt_release_status(),
         "halt_until": await cache.get_halt_until(),
         "loss_streak_trades": await cache.get_loss_streak_trades(),
         "loss_streak_days": await cache.get_loss_streak_days(),
@@ -188,6 +189,7 @@ async def clear_global_halt(
             "currentAccountRiskStillApplies": still_applies,
             "resetScopeHash": reset_scope_hash, "targetChanged": target_changed,
             "resetRequestId": reset_request_id, "replayed": replayed,
+            "haltRelease": await cache.halt_release_status(),
             "haltStateHash": await cache.halt_state_hash()}
 
 
@@ -250,6 +252,7 @@ async def get_global_halt_diagnostics(
     loss_streak_days = await cache.get_loss_streak_days()
     return {
         "settings_status": "CONFIGURED" if settings else "ACCOUNT_RISK_SETTINGS_REQUIRED",
+        "haltRelease": await cache.halt_release_status(),
         "haltStateHash": await cache.halt_state_hash(),
         "evaluation_status": "EVALUATED" if settings else "NOT_EVALUATED",
         "settings_problem": getattr(cache, "settings_problem", None),

@@ -16,7 +16,9 @@ from test_account_identity_scope import Manager, runtime, snapshot
 
 
 async def redis_values(manager):
-    keys = await manager.client.keys('*')
+    # Transport notifications are not account financial state. Their async
+    # delivery may add a stream between this read and a reset assertion.
+    keys = [key for key in await manager.client.keys('*') if key != 'ati:runtime:changes']
     return dict(zip(keys, await manager.client.mget(keys))) if keys else {}
 
 
@@ -53,6 +55,19 @@ async def build_roundtrip(monkeypatch, *, old_risk=False, authenticated=True):
     app.state.risk_client = client
     async def profiles(): return {"profiles": [{"current_broker_account_id": "logical"}]}
     monkeypatch.setattr(broker_runtime, "_orchestrator", lambda request: SimpleNamespace(profiles=profiles))
+    # Account authorization now reads the native account identity catalog.
+    # Keep this roundtrip's profile fixture authoritative for that read too.
+    from src.server.routes import broker_accounts
+    from urllib.parse import unquote
+    async def catalog(request, method, path):
+        account = unquote(path.split('/')[-2])
+        for profile in (await broker_runtime._orchestrator(request).profiles())['profiles']:
+            allowed = {profile.get('current_broker_account_id'),
+                       *(item['id'] for item in profile.get('accounts', []))}
+            if account in allowed:
+                return 200, {'broker_account_id': account, 'profile_id': 'synthetic-profile'}, {}
+        raise HTTPException(status_code=404)
+    monkeypatch.setattr(broker_accounts, '_proxy', catalog)
     monkeypatch.setattr(gateway, "require_service_license", lambda *args, **kwargs: None)
     async def user():
         if not authenticated:

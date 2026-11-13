@@ -2996,6 +2996,7 @@ class StrategySpecService:
         if self._redis_manager is None:
             return
         from .deployment_events import wait_for_deployment_change, transport_failure
+        from .volume_profile_inputs import wait_for_input_change
         channel = PubSubChannel(self._redis_manager, heartbeat_interval=0.0)
         changes = getattr(self.repository, "signals", None) or self._deployment_changes
         cursor = await changes.open()
@@ -3009,27 +3010,35 @@ class StrategySpecService:
                         await wait_for_deployment_change(cursor, deployment_id)
                         continue
                     listener = await channel.listen(channels)
-                    changed = asyncio.create_task(wait_for_deployment_change(cursor, deployment_id))
+                    subjects = await self._volume_profile_history_subjects(deployment_id)
+                    changed = asyncio.create_task(wait_for_input_change(cursor, deployment_id, subjects))
                     incoming = asyncio.create_task(anext(listener))
                     pending = {changed, incoming}
+                    # One catch-up after attaching/reconnecting closes the gap
+                    # between a cache commit and subscription establishment.
+                    if subjects:
+                        await self._wake_volume_profile_for_history_change(deployment_id)
                     while True:
                         done, _ = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
                         if changed in done:
-                            changed.result()
-                            break
-                        try:
-                            payload = incoming.result()
-                        except StopAsyncIteration as exc:
-                            raise ConnectionError("Strategy bar event transport ended") from exc
-                        try:
-                            if await self._bar_payload_matches_running_deployment(deployment_id, payload):
-                                self._log_bar_wakeup_match(deployment_id, payload)
-                                await self._signal_deployment_for_bar_wakeup(deployment_id)
-                        except asyncio.CancelledError:
-                            raise
-                        except Exception:
-                            LOGGER.exception("Rejected Strategy Spec bar event for deployment %s", deployment_id)
-                        incoming = asyncio.create_task(anext(listener))
+                            if changed.result() == "deployment":
+                                break
+                            await self._wake_volume_profile_for_history_change(deployment_id)
+                            changed = asyncio.create_task(wait_for_input_change(cursor, deployment_id, subjects))
+                        if incoming in done:
+                            try:
+                                payload = incoming.result()
+                            except StopAsyncIteration as exc:
+                                raise ConnectionError("Strategy bar event transport ended") from exc
+                            try:
+                                if await self._bar_payload_matches_running_deployment(deployment_id, payload):
+                                    self._log_bar_wakeup_match(deployment_id, payload)
+                                    await self._signal_deployment_for_bar_wakeup(deployment_id)
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception:
+                                LOGGER.exception("Rejected Strategy Spec bar event for deployment %s", deployment_id)
+                            incoming = asyncio.create_task(anext(listener))
                         pending = {changed, incoming}
                 except asyncio.CancelledError:
                     raise
@@ -3054,6 +3063,62 @@ class StrategySpecService:
                 current = self._deployment_bar_wakeup_tasks.get(deployment_id)
                 if current is asyncio.current_task():
                     self._deployment_bar_wakeup_tasks.pop(deployment_id, None)
+
+    async def _volume_profile_history_subjects(self, deployment_id: int) -> set[str]:
+        from .history_events import history_subject
+        from .volume_profile_inputs import bindings
+        deployment = await self.repository.get_deployment(deployment_id)
+        if not deployment or deployment.get("status") != "running":
+            return set()
+        bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
+        workflow = self._build_workflow_definition(bundle, deployment)
+        return {history_subject(source["symbol"], source["timeframe"])
+                for _, sources in bindings(workflow) for source in sources.values()}
+
+    async def _wake_volume_profile_for_history_change(self, deployment_id: int) -> None:
+        from .volume_profile_inputs import changed_wait_inputs
+        deployment = await self.repository.get_deployment(deployment_id)
+        if not deployment or deployment.get("status") != "running":
+            return
+        bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
+        pending = await self._resolve_pending_bar_triggers(deployment=deployment, bundle=bundle)
+        if not pending:
+            return
+        wait = (deployment.get("runtime_state") or {}).get("inputAlignmentWait")
+        if (isinstance(wait, Mapping) and wait.get("versionId") == deployment["version_id"]
+                and all(self._runtime_trigger_payload(item) == wait.get("trigger") for item in pending)
+                and not await changed_wait_inputs(wait, self._history_bar_cache)):
+            return
+        await self._signal_deployment_for_bar_wakeup(deployment_id)
+
+    async def _record_volume_profile_input_wait(self, deployment, wait, trigger):
+        state = dict(deployment.get("runtime_state") or {})
+        wait = {**wait, "trigger": self._runtime_trigger_payload(trigger), "versionId": deployment["version_id"]}
+        if state.get("inputAlignmentWait") == wait:
+            return deployment
+        state["inputAlignmentWait"] = wait
+        updated = await self.repository.update_deployment_runtime(int(deployment["deployment_id"]), runtime_state=state)
+        await self.repository.record_event(
+            package_id=int(deployment["package_id"]), version_id=int(deployment["version_id"]),
+            deployment_id=int(deployment["deployment_id"]), run_id=str(deployment.get("run_id") or ""),
+            event_scope="runtime", event_type="deployment", event_name="workflow.inputs_waiting",
+            trace_type="workflow", trace_id=f"inputs:{deployment['deployment_id']}:{uuid.uuid4().hex[:12]}",
+            severity="warning", payload=wait)
+        return updated if updated is not None else {**deployment, "runtime_state": state}
+
+    async def _clear_volume_profile_input_wait(self, deployment):
+        state = dict(deployment.get("runtime_state") or {})
+        wait = state.pop("inputAlignmentWait", None)
+        if wait is None:
+            return deployment
+        updated = await self.repository.update_deployment_runtime(int(deployment["deployment_id"]), runtime_state=state)
+        await self.repository.record_event(
+            package_id=int(deployment["package_id"]), version_id=int(deployment["version_id"]),
+            deployment_id=int(deployment["deployment_id"]), run_id=str(deployment.get("run_id") or ""),
+            event_scope="runtime", event_type="deployment", event_name="workflow.inputs_ready",
+            trace_type="workflow", trace_id=f"inputs:{deployment['deployment_id']}:{uuid.uuid4().hex[:12]}",
+            severity="info", payload=wait)
+        return updated if updated is not None else {**deployment, "runtime_state": state}
 
     async def _bar_wakeup_channels_for_deployment(
         self,
@@ -7980,6 +8045,12 @@ class StrategySpecService:
             trigger_timeframe=trigger_timeframe or None,
         )
         mark_stage("build_inputs")
+        from .volume_profile_inputs import inspect_inputs, inspect_failed_inputs
+        alignment_wait = inspect_inputs(workflow, workflow_inputs)
+        if alignment_wait is not None:
+            deployment = await self._record_volume_profile_input_wait(deployment, alignment_wait, trigger)
+            log_flow("inputs_waiting", signal_count=0)
+            return deployment
         input_issues = self._workflow_market_input_issues(
             workflow=workflow,
             workflow_inputs=workflow_inputs,
@@ -8116,6 +8187,12 @@ class StrategySpecService:
             lock=compute_lock,
         )
         mark_stage("engine_run")
+        if workflow_run.status != "completed":
+            alignment_wait = inspect_failed_inputs(workflow, workflow_inputs, getattr(workflow_run, "node_runs", None))
+            if alignment_wait is not None:
+                deployment = await self._record_volume_profile_input_wait(deployment, alignment_wait, trigger)
+                log_flow("inputs_waiting", signal_count=0)
+                return deployment
         await self._record_workflow_runtime_events(
             deployment=deployment,
             workflow=workflow,
@@ -8218,6 +8295,7 @@ class StrategySpecService:
             deployment = await self._record_processed_bar_trigger(deployment, trigger)
             mark_stage("record_processed_trigger")
         if workflow_run.status == "completed":
+            deployment = await self._clear_volume_profile_input_wait(deployment)
             deployment = await self._record_processed_workflow_bars(
                 deployment,
                 workflow=workflow,

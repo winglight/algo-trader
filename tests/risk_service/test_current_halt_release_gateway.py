@@ -120,7 +120,7 @@ async def test_current_halt_release_preserves_existing_login_and_account_authori
 
 
 @pytest.mark.asyncio
-async def test_current_halt_release_retains_rules_and_can_be_triggered_by_new_observation(monkeypatch):
+async def test_current_halt_release_retains_rules_and_ignores_new_observations_for_24_hours(monkeypatch):
     app, sdk, manager, engine, scope, calls = await build_roundtrip(monkeypatch)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://gateway') as client:
         result = await client.post('/risk/global-halt/clear', params={'broker_account_id': 'logical'})
@@ -128,6 +128,9 @@ async def test_current_halt_release_retains_rules_and_can_be_triggered_by_new_ob
         readback = await client.get('/risk/global-status', params={'broker_account_id': 'logical'})
         assert readback.json()['daily_halt'] is False
     await engine._update_drawdown_from_account_snapshot(snapshot('synthetic-live', 50))
+    assert not await engine._cache.is_daily_halt()
+    from test_halt_release_reassessment import expire_release
+    await expire_release(engine)
     assert await engine._cache.is_daily_halt()
     assert await engine._cache.get_day_peak_equity() == 100
     await sdk.aclose()
