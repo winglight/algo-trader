@@ -29,6 +29,17 @@ COOKIE_NAME = "ati_trading_refresh"
 COOKIE_PATH = "/api/auth"
 GRACE_SECONDS = 10
 AUTH_CACHE_HEADERS = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+REFRESH_FAILURE_REASONS = frozenset({
+    "refresh_invalid", "refresh_cookie_missing", "refresh_credential_invalid",
+    "session_missing_or_expired", "session_revoked", "session_idle_expired",
+    "session_identity_changed", "session_expired", "refresh_rotation_mismatch",
+    "refresh_replay_rejected", "store_unavailable",
+})
+
+
+def refresh_failure_reason(value: Any) -> str:
+    """Only static categories may enter logs; never exception text or credentials."""
+    return value if isinstance(value, str) and value in REFRESH_FAILURE_REASONS else "refresh_invalid"
 
 
 class SessionUnavailable(Exception):
@@ -36,7 +47,9 @@ class SessionUnavailable(Exception):
 
 
 class RefreshInvalid(InvalidTokenError):
-    pass
+    def __init__(self, message: str = "Invalid refresh", *, reason: str = "refresh_invalid"):
+        super().__init__(message)
+        self.reason = refresh_failure_reason(reason)
 
 
 @dataclass(frozen=True)
@@ -93,7 +106,7 @@ def create_browser_access(settings: Any, session: Session) -> tuple[str, int]:
     now = int(time.time())
     seconds = session.access_expires - now
     if seconds <= 0:
-        raise RefreshInvalid("Session expired")
+        raise RefreshInvalid("Session expired", reason="session_expired")
     header = {"alg": "HS256", "typ": "ati-trading-browser+jwt"}
     payload = {"iss": ISSUER, "aud": AUDIENCE, "token_use": "access",
                "sub": session.username, "roles": list(session.roles), "sid": session.sid,
@@ -237,12 +250,23 @@ class BrowserSessionStore:
         sid, generation = self._verify_refresh(settings, token)
         now, token_hash = int(time.time()), _digest(token)
         invalid = False
+        invalid_reason = "refresh_invalid"
         result = None
         with self._transaction() as db:
             db.execute("DELETE FROM browser_session WHERE absolute_expires <= ?", (now,))
             row = db.execute("SELECT * FROM browser_session WHERE sid=?", (sid,)).fetchone()
             if not self._active(row, settings, now):
                 invalid = True
+                if row is None:
+                    # Cleanup already removes absolute-expired rows. Do not
+                    # pretend to distinguish those from a missing store row.
+                    invalid_reason = "session_missing_or_expired"
+                elif row["revoked"]:
+                    invalid_reason = "session_revoked"
+                elif now >= row["idle_expires"]:
+                    invalid_reason = "session_idle_expired"
+                else:
+                    invalid_reason = "session_identity_changed"
                 if row is not None:
                     db.execute("UPDATE browser_session SET revoked=1 WHERE sid=?", (row["sid"],))
             elif token_hash == row["current_hash"]:
@@ -265,12 +289,14 @@ class BrowserSessionStore:
                     result = self._session(row, child)
                 else:
                     invalid = True
+                    invalid_reason = "refresh_rotation_mismatch"
             else:
                 # A consumed token outside the bounded retry window signals replay.
                 db.execute("UPDATE browser_session SET revoked=1 WHERE sid=?", (row["sid"],))
                 invalid = True
+                invalid_reason = "refresh_replay_rejected"
         if invalid or result is None:
-            raise RefreshInvalid("Refresh expired or revoked")
+            raise RefreshInvalid("Refresh expired or revoked", reason=invalid_reason)
         return result
 
     @staticmethod
@@ -298,7 +324,7 @@ class BrowserSessionStore:
                 raise ValueError
             return sid, int(generation)
         except (ValueError, TypeError, UnicodeError) as exc:
-            raise RefreshInvalid("Invalid refresh") from exc
+            raise RefreshInvalid("Invalid refresh", reason="refresh_credential_invalid") from exc
 
     @staticmethod
     def _revoke_token(db, token: str, settings: Any) -> None:

@@ -84,6 +84,71 @@ def test_legacy_ttl(client, settings):
     assert response.json()["expires_in"] == 7200 and claims["exp"] - claims["iat"] == 7200
 
 
+@pytest.mark.parametrize("case,reason", [
+    ("missing_cookie", "refresh_cookie_missing"),
+    ("invalid_cookie", "refresh_credential_invalid"),
+    ("missing_store_row", "session_missing_or_expired"),
+    ("revoked", "session_revoked"),
+    ("identity_changed", "session_identity_changed"),
+    ("idle_expired", "session_idle_expired"),
+    ("consumed_parent", "refresh_replay_rejected"),
+])
+def test_refresh_failure_logs_only_static_reason(client, app, settings, tmp_path,
+                                                monkeypatch, caplog, case, reason):
+    import logging
+    login(client)
+    token = client.cookies.get(sessions.COOKIE_NAME)
+    store = sessions.get_session_store(app)
+    now = int(sessions.time.time())
+    client.cookies.clear()
+    if case == "invalid_cookie":
+        token = "synthetic-private-cookie-sentinel"
+    elif case == "missing_store_row":
+        app.state.browser_session_store = sessions.BrowserSessionStore(tmp_path / "empty.sqlite3")
+    elif case == "revoked":
+        store.revoke(token, settings)
+    elif case == "identity_changed":
+        app.state.settings = replace(settings, admin_password="synthetic-changed-password")
+    elif case == "idle_expired":
+        monkeypatch.setattr(sessions.time, "time", lambda: now + 8 * 86400)
+    elif case == "consumed_parent":
+        store.refresh(token, settings)
+        monkeypatch.setattr(sessions.time, "time", lambda: now + sessions.GRACE_SECONDS + 1)
+    if case != "missing_cookie":
+        client.cookies.set(sessions.COOKIE_NAME, token, path=sessions.COOKIE_PATH)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=auth.__name__):
+        response = client.post("/api/auth/refresh", headers=HEADERS)
+    assert response.status_code == 401
+    assert response.json() == {"detail": {"code": "refresh_invalid"}}
+    assert "set-cookie" not in response.headers
+    records = [r for r in caplog.records if r.getMessage() == "browser_session.refresh_rejected"]
+    assert len(records) == 1 and records[0].reason == reason
+    assert records[0].status_code == 401 and records[0].exc_info is None
+    for private in (token, LOGIN["username"], LOGIN["password"], settings.jwt_secret, str(tmp_path)):
+        assert private not in caplog.text
+
+
+@pytest.mark.parametrize("error_type,status_code,reason", [
+    (sessions.RefreshInvalid, 401, "refresh_invalid"),
+    (sessions.SessionUnavailable, 503, "store_unavailable"),
+])
+def test_refresh_diagnostics_never_log_exception_text(client, app, monkeypatch, caplog,
+                                                      error_type, status_code, reason):
+    login(client)
+    def fail(*args):
+        error = error_type("synthetic-private-exception-sentinel")
+        error.reason = "synthetic-private-category-sentinel"
+        raise error
+    monkeypatch.setattr(sessions.get_session_store(app), "refresh", fail)
+    caplog.clear()
+    response = client.post("/api/auth/refresh", headers=HEADERS)
+    assert response.status_code == status_code
+    records = [r for r in caplog.records if r.getMessage() == "browser_session.refresh_rejected"]
+    assert len(records) == 1 and records[0].reason == reason
+    assert "synthetic-private" not in caplog.text and records[0].exc_info is None
+
+
 @pytest.mark.parametrize("headers", [{}, {"Origin": "null", "X-ATI-CSRF": "1"},
     {"Origin": "https://evil.test", "X-ATI-CSRF": "1"},
     {"Origin": ORIGIN + ".evil.test", "X-ATI-CSRF": "1"},

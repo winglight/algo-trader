@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 import hmac
+import logging
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -16,6 +17,7 @@ from ati_shared_sdk.common.http_security import AuthenticatedUser, create_access
 from src.server.browser_sessions import (
     AUTH_CACHE_HEADERS, COOKIE_NAME, COOKIE_PATH, RefreshInvalid, SessionUnavailable, cookie_secure,
     create_browser_access, get_session_store, require_browser_origin, set_refresh_cookie,
+    refresh_failure_reason,
 )
 from ati_shared_sdk.common.user_preferences import get_user_preferences_repository
 
@@ -23,6 +25,14 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 public_router = APIRouter(tags=["auth"])
 compat_router = APIRouter(prefix="/api", tags=["auth"], include_in_schema=False)
 compat_public_router = APIRouter(prefix="/api", tags=["auth"], include_in_schema=False)
+LOGGER = logging.getLogger(__name__)
+
+
+def _log_refresh_rejection(reason: str, status_code: int) -> None:
+    LOGGER.warning("browser_session.refresh_rejected", extra={
+        "event": "browser_session.refresh_rejected",
+        "reason": refresh_failure_reason(reason), "status_code": status_code,
+    })
 
 
 class LoginRequest(BaseModel):
@@ -171,14 +181,17 @@ async def refresh(request: Request, response: Response) -> TokenResponse:
     response.headers["Pragma"] = "no-cache"
     token = request.cookies.get(COOKIE_NAME)
     if not token:
+        _log_refresh_rejection("refresh_cookie_missing", 401)
         raise HTTPException(401, detail={"code": "refresh_invalid"}, headers=AUTH_CACHE_HEADERS)
     try:
         session = await asyncio.to_thread(lambda: get_session_store(request.app).refresh(token, request.app.state.settings))
         access, seconds = create_browser_access(request.app.state.settings, session)
     except RefreshInvalid as exc:
+        _log_refresh_rejection(getattr(exc, "reason", "refresh_invalid"), 401)
         # Never delete/set a cookie on failed refresh: a newer concurrent login wins.
         raise HTTPException(401, detail={"code": "refresh_invalid"}, headers=AUTH_CACHE_HEADERS) from exc
     except SessionUnavailable as exc:
+        _log_refresh_rejection("store_unavailable", 503)
         raise HTTPException(503, detail={"code": "auth_unavailable"}, headers=AUTH_CACHE_HEADERS) from exc
     set_refresh_cookie(response, request, session)
     return TokenResponse(access_token=access, expires_in=seconds)
