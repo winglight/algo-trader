@@ -24,6 +24,7 @@ from ati_shared_sdk.common.orders_api import (
     OrderSyncResponse,
 )
 from src.server.order_views import order_list_view
+from src.server.trading_views import is_option_record
 from src.server.license import require_runtime_entitlement, require_service_license
 from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
 from ati_shared_sdk.common.account_api import (
@@ -501,6 +502,7 @@ async def list_orders(
         "page": page,
         "page_size": page_size,
         "include_deleted": include_deleted,
+        "exclude_options": True,
     }
     if view == "workspace":
         params["view"] = "workspace"
@@ -573,6 +575,8 @@ async def get_order(
         ) from exc
     except OrderServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    if is_option_record(record.model_dump(mode="json")):
+        raise HTTPException(404, detail="Order belongs to the options product")
     if view in {"detail", "pricing", "raw"}:
         payload = record.model_dump(by_alias=True, mode="json", exclude_none=True)
         if view == "detail":

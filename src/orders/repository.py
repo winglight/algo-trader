@@ -1412,6 +1412,14 @@ class OrderRepository(BaseRepository):
             conditions.append("is_deleted = 0")
         if not query.include_child_orders and "source" in available:
             conditions.append("COALESCE(source, '') <> 'child_fill'")
+        if query.exclude_options:
+            for column, values in (
+                ("sec_type", "'OPT', 'FOP', 'OPTION', 'FUTURE_OPTION'"),
+                ("asset_class", "'US_OPTION', 'OPTION', 'OPTIONS', 'FUTURE_OPTION'"),
+                ("order_source", "'OPTIONS', 'OPTION'"),
+            ):
+                if column in available:
+                    conditions.append(f"UPPER(TRIM(COALESCE({column}, ''))) NOT IN ({values})")
         if query.command_id and "command_id" in available:
             conditions.append("command_id = ?")
             params.append(query.command_id)

@@ -584,6 +584,8 @@ class OrderQuery:
     # Internal only: set after Broker Runner binding verification, never from
     # a caller-provided HTTP flag. Legacy account filters keep their semantics.
     exact_account_scope: bool = False
+    # Presentation boundary only; native account and execution reads keep all products.
+    exclude_options: bool = False
 
     def normalized_limit(self) -> int:
         return max(1, min(self.limit, 500))

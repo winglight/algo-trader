@@ -535,7 +535,11 @@ async def _fetch_account_positions(
             return _fallback_positions_response()
         raise _handle_response_error(exc) from exc
     _apply_warning(response, warning)
-    return positions
+    # Filter the browser view, never the Account service's native evidence.
+    from src.server.trading_views import trading_positions
+    return AccountPositionsResponse.model_validate(
+        trading_positions(positions.model_dump(mode="json"))
+    )
 
 
 @router.get(

@@ -469,6 +469,10 @@ class WebSocketHub:
                 await self.unregister_client(client_id)
 
     async def _safe_send(self, client_id: str, websocket: WebSocket, message: Mapping[str, Any]) -> None:
+        from .trading_views import trading_event
+        message = trading_event(message)
+        if message is None:
+            return
         if not await guard_browser_websocket(websocket):
             await self.unregister_client(client_id)
             return

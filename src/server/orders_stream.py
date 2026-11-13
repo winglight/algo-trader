@@ -71,6 +71,7 @@ class OrdersSnapshotBroadcaster:
             "page_size": 50,
             "include_deleted": False,
         })
+        self._default_params["exclude_options"] = True
         self._pubsub_factory = pubsub_factory
         self._listener_task: asyncio.Task | None = None
         self._refresh_task: asyncio.Task | None = None
@@ -269,6 +270,7 @@ class OrdersSnapshotBroadcaster:
 
     async def _publish_client_query(self, client_id, query, snapshots=None):
         params = query.model_dump(mode='json', exclude={'query_id'}, exclude_none=True)
+        params['exclude_options'] = True
         key = json.dumps(params, sort_keys=True)
         snapshots = snapshots if snapshots is not None else {}
         if key not in snapshots:

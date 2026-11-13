@@ -987,6 +987,7 @@ async def _account_history_scope(
 async def list_orders(
     request: Request,
     scope: Literal["all", "active", "pnl"] = Query("all", description="Apply the order panel scope before pagination"),
+    exclude_options: bool = Query(False, description="Exclude option records before pagination and counting for Trading System views"),
     include_spec_exit_capability: bool = Query(False, description="Include durable spec exit admission capability"),
     view: Literal["full", "workspace"] = Query("full", description="Filter workspace statuses after the authoritative read projection"),
     command_id: str | None = Query(None, description="Filter by command id"),
@@ -1073,6 +1074,7 @@ async def list_orders(
         include_deleted=include_deleted,
         include_child_orders=include_child_orders,
         active_only=scope == "active",
+        exclude_options=exclude_options,
         limit=page_size,
         offset=(page - 1) * page_size,
     )
