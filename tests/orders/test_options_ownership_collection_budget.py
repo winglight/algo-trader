@@ -1,22 +1,33 @@
 """Fresh Account funds must not wait on a recursive auxiliary Account fee read."""
 
 from contextlib import asynccontextmanager
+from hashlib import sha256
 from types import SimpleNamespace as N
 from unittest.mock import AsyncMock, call
 
 import pytest
 
 from ati_shared_sdk.common.options.account_evidence import OrdersOwnershipEvidence
-from ati_shared_sdk.common.options.broker_journal import JournalPage
+from ati_shared_sdk.common.options.broker_journal import JournalPage, journal_event_id
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.models import ExecutionTarget
 from src.orders import options_collector as module
 from src.orders.options_collector import OptionJournalCollector
-from src.orders.options_ownership_evidence import OptionOwnershipService
+from src.orders.options_ownership_evidence import OptionOwnershipService, OptionOwnershipRepository
 
 
 TARGET = ExecutionTarget(account_id='account', broker='ALPACA', environment='PAPER',
     profile_id='alpaca_paper', expected_generation=48)
+
+
+def lagging_native_page():
+    event = dict(kind='RAW', sequence=8, created_at='2026-10-26T14:13:42Z',
+        raw=dict(receipt_id='fixture-native-receipt', source='fixture', native_event_id=None,
+            observed_target=TARGET.model_dump(mode='json'), raw_payload_base64='e30=',
+            raw_hash=sha256(b'{}').hexdigest()))
+    event['event_id'] = journal_event_id(TARGET, event)
+    return JournalPage(context=TARGET, after_sequence=7, head_sequence=9,
+        next_sequence=8, has_more=True, events=[event])
 
 
 @pytest.mark.asyncio
@@ -28,6 +39,7 @@ async def test_auxiliary_fee_choice_preserves_journal_ingest_replay_and_pending_
 
     monkeypatch.setattr(module, 'lock_account', AsyncMock())
     monkeypatch.setattr(module, 'row', AsyncMock(return_value={'n': 2}))
+    monkeypatch.setattr('src.orders.options_progress.project_progress', AsyncMock())
     page = JournalPage(context=TARGET, after_sequence=7, head_sequence=7,
         next_sequence=7, has_more=False, events=[])
     client = N(option_journal_events=AsyncMock(return_value=page))
@@ -135,3 +147,59 @@ async def test_verified_current_native_head_avoids_only_unnecessary_foreground_r
         assert result is (first if state=='source_unavailable' else final)
         assert not result.complete
         assert repository.snapshot.await_args.kwargs['observed_runner_head']==8
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('pending', [False, True])
+async def test_known_native_lag_catches_up_before_one_full_ownership_projection(pending):
+    page = lagging_native_page()
+    runner = N(option_journal_events=AsyncMock(return_value=page))
+    evidence = N(complete=not pending, quality_reasons=['ORDER_EVENTS_UNRESOLVED'] if pending else [])
+    repository = N(delivery_cursor=AsyncMock(return_value=7), snapshot=AsyncMock(return_value=evidence))
+    # The collector's actual consumed head remains authoritative, including a
+    # newer head observed during catch-up. Pending facts never become complete.
+    collector = N(collect=AsyncMock(return_value=dict(
+        observed_runner_head=11, has_more=False, unresolved_receipts=int(pending))))
+    service = OptionOwnershipService(repository, N(), runner, collector)
+
+    result = await service.option_ownership(TARGET)
+
+    assert result is evidence and result.complete is not pending
+    repository.snapshot.assert_awaited_once_with(TARGET,
+        observed_runner_head=11, protection_query=None, research=False)
+    assert collector.collect.await_count == (5 if pending else 1)
+    assert runner.option_journal_events.await_args.args[0].after_sequence == 7
+
+
+@pytest.mark.asyncio
+async def test_concurrent_cursor_progress_still_requires_a_complete_locked_projection():
+    page = lagging_native_page()
+    runner = N(option_journal_events=AsyncMock(return_value=page))
+    evidence = N(complete=True)
+    repository = N(delivery_cursor=AsyncMock(side_effect=[7, 10]),
+        snapshot=AsyncMock(return_value=evidence))
+    collector = N(collect=AsyncMock())
+    service = OptionOwnershipService(repository, N(), runner, collector)
+
+    assert await service.option_ownership(TARGET) is evidence
+
+    repository.snapshot.assert_awaited_once_with(TARGET,
+        observed_runner_head=9, protection_query=None, research=False)
+    collector.collect.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_delivery_cursor_is_a_read_not_a_financial_account_lock(monkeypatch):
+    session = N()
+    @asynccontextmanager
+    async def sessions():
+        yield session
+    lock = AsyncMock()
+    monkeypatch.setattr('src.orders.options_ownership_evidence.lock_account', lock)
+    repository = OptionOwnershipRepository(sessions)
+    repository._cursor = AsyncMock(return_value=7)
+
+    assert await repository.delivery_cursor(TARGET) == 7
+
+    lock.assert_not_awaited()
+    repository._cursor.assert_awaited_once()

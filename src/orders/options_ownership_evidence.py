@@ -35,7 +35,11 @@ class OptionOwnershipRepository:
 
     async def delivery_cursor(self, target):
         async with self.sessions() as session:
-            await lock_account(session, target)
+            # This monotonic delivery position only bounds the next immutable
+            # Runner page; it is not ownership or admission authority. Do not
+            # queue this observation behind full financial projection writers.
+            # The final snapshot still verifies its cursor under the existing
+            # account lock against the independently observed Runner head.
             return await self._cursor(session, account_key(target))
 
     @staticmethod
@@ -301,10 +305,16 @@ class OptionOwnershipService:
             # Lag, unresolved frames or unknown source still take catch-up.
             head = await self._observed_head(target, collect=False)
             if head is not None:
-                current = await self.repository.snapshot(target, observed_runner_head=head,
-                    protection_query=None, research=False)
-                if current.complete:
-                    return current
+                consumed = await self.repository.delivery_cursor(target)
+                # A known lag cannot produce complete ownership. Replaying a
+                # whole locked financial projection before catch-up only ages
+                # Account's independent balances; use the same bounded native
+                # collector first and retain the final complete verification.
+                if consumed >= head:
+                    current = await self.repository.snapshot(target, observed_runner_head=head,
+                        protection_query=None, research=False)
+                    if current.complete:
+                        return current
         head = await self._observed_head(target, collect=True)
         return await self.repository.snapshot(target, observed_runner_head=head,
             protection_query=protection_query, research=research)
