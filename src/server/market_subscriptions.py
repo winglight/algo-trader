@@ -71,6 +71,14 @@ def _coerce_bar_timeframe(value: str | None) -> str | None:
         return None
     return _coerce_supported_bar_timeframe(value)
 
+
+def _set_price_usage(metadata, *, timeframe, dom, ticker, latest_price, bars):
+    # Quote-only browser widgets are best-effort displays. The native service
+    # applies this only to STK and only while every price owner is a display.
+    metadata.pop('price_usage', None)
+    if latest_price and timeframe is None and not (dom or ticker or bars):
+        metadata['price_usage'] = 'display'
+
 _DOM_THROTTLE_SECONDS = 0.1
 _TICKER_THROTTLE_SECONDS = 0.25
 _BAR_THROTTLE_SECONDS = 1.0
@@ -826,6 +834,8 @@ class MarketSubscriptionCoordinator:
             if record is None:
                 metadata = self._build_metadata(template, timeframe)
                 metadata["bar_use_rth"] = False
+                _set_price_usage(metadata, timeframe=timeframe, dom=requested_dom,
+                    ticker=requested_ticker, latest_price=requested_latest_price, bars=requested_bars)
                 request = MarketDataSubscriptionStartRequest(
                     owner_id=owner_id,
                     source=owner_id,
@@ -922,6 +932,9 @@ class MarketSubscriptionCoordinator:
                     requested_latest_price,
                     requested_bars,
                 ) = _topic_stream_flags(existing_topics_for_key | canonical_topics)
+
+                _set_price_usage(metadata, timeframe=timeframe, dom=requested_dom,
+                    ticker=requested_ticker, latest_price=requested_latest_price, bars=requested_bars)
 
                 owner_state = record.owners.get(owner_id)
                 needs_registration = owner_state is None or owner_state.reference_count == 0
@@ -1108,13 +1121,16 @@ class MarketSubscriptionCoordinator:
                             (record.symbol, owner_id, stream, record.timeframe if stream == "bars" else None)
                             for stream in disabled_streams
                         )
+                    metadata = dict(record.metadata)
+                    _set_price_usage(metadata, timeframe=record.timeframe, dom=remaining_flags[0],
+                        ticker=remaining_flags[1], latest_price=remaining_flags[2], bars=remaining_flags[3])
                     replacement = OwnerStreamState()
                     replacement.add_reference(
                         enable_dom=remaining_flags[0],
                         enable_ticker=remaining_flags[1],
                         enable_latest_price=remaining_flags[2],
                         enable_bars=remaining_flags[3],
-                        metadata=record.metadata,
+                        metadata=metadata,
                     )
                     record.owners[owner_id] = replacement
                 elif record is not None:
@@ -1236,6 +1252,11 @@ class MarketSubscriptionCoordinator:
                 if record.timeframe:
                     metadata.setdefault("timeframe", record.timeframe)
                     metadata.setdefault("bar_timeframe", record.timeframe)
+                # record.metadata is shared by clients. Re-derive this owner's
+                # priority from its own features on every lease renewal.
+                _set_price_usage(metadata, timeframe=record.timeframe, dom=owner_state.dom > 0,
+                    ticker=owner_state.ticker > 0, latest_price=owner_state.latest_price > 0,
+                    bars=owner_state.bars > 0)
                 requests.append(
                     MarketDataSubscriptionStartRequest(
                         subscription_id=record.subscription_id,
