@@ -1755,6 +1755,7 @@ class StrategySpecRepository(BaseRepository):
             params.append(run_id)
         if runtime_state is not None:
             assignments.append("runtime_state_json = ?")
+            state_parameter = len(params)
             params.append(self._dump_json(runtime_state))
         if subscription_bindings is not None:
             assignments.append("subscription_bindings_json = ?")
@@ -1765,15 +1766,32 @@ class StrategySpecRepository(BaseRepository):
         if len(assignments) == 1:
             return await self.get_deployment(deployment_id)
         params.append(deployment_id)
-        await self._execute_change(
-            f"""
-            UPDATE strategy_deployments
-            SET {", ".join(assignments)}
-            WHERE id = ?
-            """,
-            tuple(params),
-            change_deployment_id=deployment_id if status is not None or runtime_state is not None or subscription_bindings is not None else None,
-        )
+        statement = f"UPDATE strategy_deployments SET {', '.join(assignments)} WHERE id = ?"
+        if runtime_state is not None:
+            from .runtime_state import retain_runtime_cursors
+            # Recovery and heartbeat projections can have been read before an
+            # evaluation completed. Lock the current row so their full-state
+            # writes can never roll back its completion cursor.
+            async with self.session_factory() as session:
+                selected = await session.execute(
+                    "SELECT runtime_state_json, run_id FROM strategy_deployments WHERE id = ? FOR UPDATE",
+                    (deployment_id,),
+                )
+                current = selected.mappings().first()
+                if current is None:
+                    return None
+                if run_id is None or run_id == current.get("run_id"):
+                    previous = current.get("runtime_state_json")
+                    previous = json.loads(previous) if isinstance(previous, str) and previous else previous or {}
+                    params[state_parameter] = self._dump_json(retain_runtime_cursors(previous, runtime_state))
+                await session.execute(statement, tuple(params))
+                session.after_commit(lambda: self._deployment_changed(deployment_id))
+                await session.commit()
+        else:
+            await self._execute_change(
+                statement, tuple(params),
+                change_deployment_id=deployment_id if status is not None or subscription_bindings is not None else None,
+            )
         return await self.get_deployment(deployment_id)
 
     async def list_runtime_events(

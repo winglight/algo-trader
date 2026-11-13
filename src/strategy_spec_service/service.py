@@ -817,6 +817,7 @@ class StrategySpecService:
                 *self._deployment_tasks.values(),
                 *self._deployment_startup_tasks.values(),
                 *self._subscription_recovery_tasks.values(),
+                *getattr(self, "_input_repair_tasks", {}).values(),
             ]
             self._deployment_tasks.clear()
             self._deployment_startup_tasks.clear()
@@ -1341,9 +1342,6 @@ class StrategySpecService:
                 pushed_at is not None
                 and source_update_due
             ) or (
-                # A transport heartbeat/open-bar push is not proof that the
-                # required closed bars reached the cache. Recover this binding
-                # too, after allowing the normal close/processing grace.
                 pushed_at is not None and history_update_due
             ):
                 recoverable.append(dict(binding))
@@ -2178,7 +2176,7 @@ class StrategySpecService:
             # Despite the legacy field name, Market Data returns immediately;
             # True schedules its direct historical query in the background.
             # False only registers the target and leaves an empty Redis cache.
-            wait_for_warm=True,
+            wait_for_warm=wait_for_warm,
             targets=targets,
         )
         try:
@@ -2247,7 +2245,7 @@ class StrategySpecService:
         # builder retains compiler-derived bounded windows and symbol overrides;
         # Market Data merges owner demands and deduplicates active target warms.
         await self._sync_history_cache_targets(
-            deployment, active_bundle, wait_for_warm=False
+            deployment, active_bundle, wait_for_warm=True
         )
         return False
 
@@ -2256,6 +2254,20 @@ class StrategySpecService:
         deployment: Mapping[str, Any],
         bundle: StrategyPackageBundle,
     ) -> None:
+        # Read the exact strategy inputs first. The shared warmer's status can
+        # include broader owner ranges and is not this strategy's admission
+        # evidence. The normal builder and issue checker retain all compiler
+        # coverage and live freshness checks, before any signal calculation.
+        async def cached_inputs_ready():
+            workflow = self._build_workflow_definition(bundle, dict(deployment))
+            evaluation_at = datetime.now(timezone.utc)
+            available_inputs = await self._build_workflow_runtime_inputs(
+                workflow=workflow, deployment=deployment, end_at=evaluation_at)
+            return not self._workflow_market_input_issues(
+                workflow=workflow, workflow_inputs=available_inputs,
+                deployment=deployment, evaluation_at=evaluation_at)
+        if await cached_inputs_ready():
+            return
         status_reader = getattr(self._market_data_client, "list_history_cache_status", None)
         targets = self._build_history_cache_targets(bundle, deployment)
         target_keys = {
@@ -2271,12 +2283,27 @@ class StrategySpecService:
                     _DEPLOYMENT_STARTUP_HISTORY_TIMEOUT_SECONDS,
                     signals=getattr(self, "_history_change_signals", None),
                 ):
+                    if await cached_inputs_ready():
+                        break
                     try:
                         rows = await asyncio.wait_for(
                             status_reader(),
                             timeout=_MARKET_DATA_HISTORY_CACHE_TIMEOUT_SECONDS,
                         )
                     except Exception as exc:
+                        # The control-plane status endpoint can be busy while
+                        # committed bars are usable. Admit only through the
+                        # same feature coverage and freshness checks as a
+                        # normal live evaluation; never infer ready from HTTP.
+                        cached_workflow = self._build_workflow_definition(bundle, dict(deployment))
+                        cached_at = datetime.now(timezone.utc)
+                        cached_inputs = await self._build_workflow_runtime_inputs(
+                            workflow=cached_workflow, deployment=deployment, end_at=cached_at)
+                        cached_issues = self._workflow_market_input_issues(
+                            workflow=cached_workflow, workflow_inputs=cached_inputs,
+                            deployment=deployment, evaluation_at=cached_at)
+                        if not cached_issues:
+                            break
                         raise RuntimeError(
                             f"startup_history_cache_status_unavailable: {exc}"
                         ) from exc
@@ -3098,12 +3125,45 @@ class StrategySpecService:
         if (isinstance(wait, Mapping) and wait.get("versionId") == deployment["version_id"]
                 and all(self._runtime_trigger_payload(item) == wait.get("trigger") for item in pending)
                 and not await changed_wait_inputs(wait, self._history_bar_cache)):
+            self._queue_volume_profile_input_repair(deployment, wait)
             return
         await self._signal_deployment_for_bar_wakeup(deployment_id)
+
+    def _queue_volume_profile_input_repair(self, deployment, wait):
+        repair = getattr(self._market_data_client, "repair_history_cache_range", None)
+        if not callable(repair):
+            return
+        tasks = getattr(self, "_input_repair_tasks", None)
+        if tasks is None:
+            tasks = self._input_repair_tasks = {}
+        key = (int(deployment["deployment_id"]), wait["anchorStart"], wait["anchorEnd"])
+        if key in tasks and not tasks[key].done():
+            return
+        async def request_repair():
+            try:
+                response = await repair({
+                    "symbol": wait["sources"][0]["symbol"],
+                    "timeframes": sorted({s["timeframe"] for s in wait["sources"]}),
+                    "start": wait["anchorStart"], "end": wait["anchorEnd"],
+                })
+                if response.get("status") != "cooldown":
+                    await self.repository.record_event(
+                        package_id=int(deployment["package_id"]), version_id=int(deployment["version_id"]),
+                        deployment_id=int(deployment["deployment_id"]), run_id=deployment.get("run_id"),
+                        event_scope="runtime", event_type="deployment", event_name="workflow.inputs_repair_requested",
+                        severity="info", payload={**response, "anchorStart":wait["anchorStart"], "anchorEnd":wait["anchorEnd"]})
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                LOGGER.warning("Historical input repair temporarily unavailable for deployment %s", deployment["deployment_id"], exc_info=True)
+            finally:
+                tasks.pop(key, None)
+        tasks[key] = asyncio.create_task(request_repair(), name=f"input-repair-{key[0]}")
 
     async def _record_volume_profile_input_wait(self, deployment, wait, trigger):
         state = dict(deployment.get("runtime_state") or {})
         wait = {**wait, "trigger": self._runtime_trigger_payload(trigger), "versionId": deployment["version_id"]}
+        self._queue_volume_profile_input_repair(deployment, wait)
         if state.get("inputAlignmentWait") == wait:
             return deployment
         state["inputAlignmentWait"] = wait
@@ -3505,14 +3565,26 @@ class StrategySpecService:
             await self._register_risk_spec_runtime(deployment=deployment, bundle=bundle)
             await self._notify_risk_spec_runtime_reload(deployment=deployment, bundle=bundle)
             subscription_bindings = self._build_subscription_bindings(bundle, deployment)
-            await self._sync_history_cache_targets(deployment, bundle)
+            cache_covered = await self._ensure_workflow_history_coverage(deployment, bundle, warm_if_missing=False)
+            await self._sync_history_cache_targets(deployment, bundle, wait_for_warm=not cache_covered)
             deployment = await self._start_market_data_subscriptions(
                 deployment=deployment,
                 subscription_bindings=subscription_bindings,
             )
             await self._ensure_runtime_task(deployment_id)
             await self._wait_for_startup_history_ready(deployment, bundle)
-            await self._run_deployment_once(deployment_id)
+            # Remove a fulfilled startup error only after native cache
+            # admission succeeds. Keep unrelated runtime failures observable.
+            admitted = await self.repository.get_deployment(deployment_id)
+            if admitted is not None:
+                admitted_state = dict(admitted.get("runtime_state") or {})
+                previous_error = admitted_state.get("lastRuntimeRecoverableError") or {}
+                if str(previous_error.get("message") or "").startswith("startup_history_cache_"):
+                    admitted_state.pop("lastRuntimeRecoverableError", None)
+                admitted_state["startupHistoryReadyAt"] = datetime.now(timezone.utc).isoformat()
+                await self.repository.update_deployment_runtime(deployment_id, runtime_state=admitted_state)
+            # Startup and bar pushes share the same serialized execution path.
+            await self._signal_deployment_for_bar_wakeup(deployment_id)
             current = await self.repository.get_deployment(deployment_id)
             if current is not None and str(current.get("status") or "") == "running":
                 await self._publish_runtime_update(current, reason="deployment_started")
@@ -4680,6 +4752,7 @@ class StrategySpecService:
         succeeded_timestamps = dict(runtime_state.get("lastSucceededBarTimestamps") or {})
         succeeded_timestamps[subscription_id] = timestamp
         runtime_state["lastSucceededBarTimestamps"] = succeeded_timestamps
+        runtime_state["lastRuntimeSuccessfulAt"] = datetime.now(timezone.utc).isoformat()
         updated = await self.repository.update_deployment_runtime(
             int(deployment["deployment_id"]),
             runtime_state=runtime_state,
@@ -8078,6 +8151,7 @@ class StrategySpecService:
         if input_issues:
             self._queue_market_data_subscription_recovery(
                 deployment,
+                force_existing=False,
                 subscription_ids=[
                     str(issue.get("subscriptionId") or "").strip()
                     for issue in input_issues
@@ -14726,7 +14800,10 @@ class StrategySpecService:
             bypass_cooldown=False,
             force_existing=any(
                 self._canonical_market_data_subscription_id(binding) not in missing_ids
-                for binding in recoverable
+                for binding in self._recoverable_market_data_subscription_bindings(
+                    deployment, subscription_bindings=recoverable,
+                    snapshots=snapshots, history_snapshots={},
+                )
             ),
             subscription_ids=[
                 subscription_id
@@ -15015,7 +15092,7 @@ class StrategySpecService:
                     deployment,
                     raise_on_failure=True,
                     collect_history_snapshot=False,
-                    force=True,
+                    force=False,
                     wait_for_history_warm=False,
                     target_subscription_ids=subscription_ids,
                 )
@@ -15044,6 +15121,31 @@ class StrategySpecService:
                 **deployment,
                 "subscription_bindings": subscription_bindings,
             }
+            repair_range = getattr(self._market_data_client, "repair_history_cache_range", None)
+            source_current = not self._recoverable_market_data_subscription_bindings(
+                targeted_deployment, subscription_bindings=subscription_bindings,
+                snapshots=snapshots, history_snapshots={},
+            )
+            if not force_existing and source_current and callable(repair_range):
+                repaired = []
+                now = datetime.now(timezone.utc)
+                for binding in subscription_bindings:
+                    sid = self._canonical_market_data_subscription_id(binding)
+                    interval = self._timeframe_interval_delta(str(binding.get("timeframe") or ""))
+                    if (interval is None or interval > timedelta(hours=1)
+                            or not self._history_snapshot_update_due(binding, history_snapshots.get(sid), now=now)):
+                        continue
+                    seconds = interval.total_seconds()
+                    end_at = datetime.fromtimestamp(int(now.timestamp() // seconds) * seconds, timezone.utc)
+                    await repair_range({"symbol":binding["symbol"], "timeframes":[binding["timeframe"]],
+                        "start":(end_at-interval).isoformat(), "end":end_at.isoformat()})
+                    repaired.append(sid)
+                if repaired:
+                    await self._persist_subscription_recovery_state(deployment,
+                        self._subscription_recovery_payload(status=_SUBSCRIPTION_RECOVERY_IN_PROGRESS,
+                            reason="history_range_repair_requested", subscription_ids=repaired,
+                            cooldown_seconds=cooldown_seconds, next_allowed_at=next_allowed_at, attempt_count=attempt_count))
+                    return
             if not (
                 force_existing and self._recoverable_market_data_subscription_bindings(
                     targeted_deployment,

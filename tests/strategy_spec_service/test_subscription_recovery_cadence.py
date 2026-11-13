@@ -2138,7 +2138,7 @@ async def test_periodic_sync_automatically_recovers_only_stale_existing_binding(
     assert queued == [
         {
             "bypass_cooldown": False,
-            "force_existing": True,
+            "force_existing": not recent_push,
             "subscription_ids": [f"MNQ|bar_{stale_timeframe}"],
         }
     ]
