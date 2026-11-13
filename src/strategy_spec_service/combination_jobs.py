@@ -347,7 +347,7 @@ class CombinationJobRepository(BaseRepository):
                 if existing:
                     old = json.loads(existing["input_json"])
                     keys = ("engineDigest", "scanPlanHash", "consumedScanHashes", "selectionPolicy",
-                            "instrumentSpecPolicy", "instrumentReferenceRequest")
+                            "instrumentSpecPolicy", "instrumentReferenceRequest", "capitalDependencyRevisions")
                     if (existing["state"] not in {"FAILED", "CANCELLED", "WAITING_DATA", "SUPERSEDED"}
                             and all(old.get(k) == manifest.get(k) for k in keys)):
                         # This new intent has just verified the archive. Reuse
@@ -580,6 +580,25 @@ class CombinationJobRepository(BaseRepository):
                 (SELECT desired_job_id FROM report_combination_job_heads)
         """, codes)
 
+    async def resume_portfolio_dependencies(self):
+        # A completed predecessor is the event that releases the next day.
+        # Missing or failed market evidence remains a blocker, never zero PnL.
+        return await self.execute("""UPDATE report_combination_jobs AS j
+            SET state='QUEUED',next_retry_at=NULL,updated_at=UTC_TIMESTAMP(6)
+            WHERE j.state='WAITING_DATA' AND j.reason IN
+                ('REPORT_PORTFOLIO_PREVIOUS_DAY_PENDING','REPORT_PORTFOLIO_CAPITAL_CHANGED')
+            AND j.job_id IN (SELECT desired_job_id FROM report_combination_job_heads)
+            AND NOT EXISTS (SELECT 1 FROM report_combination_days d
+                LEFT JOIN report_combination_day_results r ON r.combo_id=d.combo_id
+                    AND r.session_date=d.session_date AND r.revision=d.active_revision
+                WHERE d.combo_id=j.combo_id AND d.session_date<j.session_date
+                AND (d.state NOT IN ('COMPLETE','COMPLETE_NO_SELECTION','COMPLETE_NO_TRADES')
+                    OR r.evidence_json IS NULL OR JSON_EXTRACT(r.evidence_json,'$.engineDigest') IS NULL
+                    OR JSON_EXTRACT(r.evidence_json,'$.engineDigest')<>JSON_EXTRACT(j.input_json,'$.engineDigest'))
+                AND COALESCE(d.reason,'') NOT LIKE 'SCAN_%'
+                AND COALESCE(d.reason,'') NOT IN ('REPORT_SCAN_ARCHIVE_UNAVAILABLE',
+                    'REPORT_SCREENER_REVISION_CHANGED','REPORT_BEFORE_FROZEN_ORIGIN'))""")
+
     async def next_lease_deadline(self, *, exclude=()):
         placeholders = ','.join('?' for _ in exclude)
         predicate = ' AND j.job_id NOT IN ('+placeholders+')' if exclude else ''
@@ -615,6 +634,15 @@ class CombinationJobRepository(BaseRepository):
             )).mappings().first()
             if combo is None or combo["snapshot_hash"] != job["snapshot_hash"]:
                 raise ValueError("REPORT_SNAPSHOT_CHANGED")
+            manifest = result.evidence.get('manifest', {})
+            portfolio = manifest.get('executionScope') == 'SCREENER_PORTFOLIO'
+            if portfolio:
+                from .combination_capital import CAPITAL_QUERY, capital_carry
+                prior = (await session.execute(CAPITAL_QUERY, (job['combo_id'], job['session_date']))).mappings().all()
+                expected = manifest['capitalCarry']
+                actual = capital_carry(prior, expected['initialCash'], result.evidence['engineDigest'])
+                if actual != expected:
+                    raise ValueError('REPORT_PORTFOLIO_CAPITAL_CHANGED')
             day = (await session.execute(
                 "SELECT active_revision FROM report_combination_days WHERE combo_id=? AND session_date=? FOR UPDATE",
                 (job["combo_id"], job["session_date"]),
@@ -642,6 +670,23 @@ class CombinationJobRepository(BaseRepository):
                 UPDATE report_combinations SET revision=revision+1,updated_at=UTC_TIMESTAMP(6)
                 WHERE combo_id=? AND local_scope='local'
             """, (job["combo_id"],))
+            if portfolio:
+                # Old later revisions remain archived, but cannot contribute
+                # trusted performance after their capital predecessor changes.
+                await session.execute("""UPDATE report_combination_jobs SET state='WAITING_DATA',
+                    reason='REPORT_PORTFOLIO_CAPITAL_CHANGED',lease_token=NULL,lease_until=NULL,next_retry_at=NULL
+                    WHERE job_id IN (SELECT h.desired_job_id FROM report_combination_job_heads h
+                        JOIN report_combination_days d ON d.combo_id=h.combo_id AND d.session_date=h.session_date
+                        WHERE h.combo_id=? AND h.session_date>?
+                        AND COALESCE(d.reason,'') NOT LIKE 'SCAN_%'
+                        AND COALESCE(d.reason,'') NOT IN ('REPORT_SCAN_ARCHIVE_UNAVAILABLE','REPORT_SCREENER_REVISION_CHANGED'))
+                    AND state IN ('COMPLETE','QUEUED','RUNNING','WAITING_DATA')""", (job['combo_id'],job['session_date']))
+                await session.execute("""UPDATE report_combination_days SET state='WAITING_DATA',
+                    reason='REPORT_PORTFOLIO_CAPITAL_CHANGED' WHERE combo_id=? AND session_date>?
+                    AND state IN ('COMPLETE','COMPLETE_NO_TRADES','COMPLETE_NO_SELECTION','QUEUED','RUNNING','WAITING_DATA')
+                    AND COALESCE(reason,'') NOT LIKE 'SCAN_%'
+                    AND COALESCE(reason,'') NOT IN ('REPORT_SCAN_ARCHIVE_UNAVAILABLE','REPORT_SCREENER_REVISION_CHANGED')""",
+                    (job['combo_id'],job['session_date']))
         await self._notify(job["combo_id"])
 
     async def fail(self, job: Mapping[str, Any], *, reason: str, retryable: bool = True,

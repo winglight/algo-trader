@@ -99,6 +99,13 @@ class LocalCombinationReplayEngine:
         if self.market_data_client_provider() is None:
             return ReportReplayCapability(False, 'REPORT_HISTORY_PROVIDER_UNAVAILABLE')
         try:
+            contract = getattr(bundle.normalized_spec, 'screener_strategy_spec', None)
+            if contract is not None:
+                from ati_shared_sdk.common.historical_runtime import screener
+                screener.validate_execution(execution)
+                if contract.risk.max_positions != 1:
+                    raise ReportInputsUnavailable('REPORT_SCREENER_V1_SINGLE_POSITION_REQUIRED')
+                return ReportReplayCapability(True, None, self._screener_engine_digest())
             workflow = self._workflow(bundle)
             result = self.kernel.capability(workflow, execution)
             reason = result.get('reason')
@@ -115,7 +122,8 @@ class LocalCombinationReplayEngine:
         capability = await asyncio.to_thread(self.capability, bundle, execution)
         if not capability.available:
             raise ReportInputsUnavailable(capability.reason or 'REPORT_REPLAY_UNSUPPORTED')
-        workflow = await asyncio.to_thread(self._workflow, bundle, symbol)
+        dedicated = getattr(bundle.normalized_spec, 'screener_strategy_spec', None)
+        workflow = None if dedicated else await asyncio.to_thread(self._workflow, bundle, symbol)
         metadata = instrument_spec
         if not isinstance(metadata, dict):
             raise ReportInputsUnavailable('REPORT_INSTRUMENT_EVIDENCE_MISSING')
@@ -141,15 +149,27 @@ class LocalCombinationReplayEngine:
         normalized_instrument = {'instrumentId': instrument_id, 'symbol': symbol,
             'assetClass': 'equity', 'currency': 'USD', 'pointValue': 1, 'tickSize': tick,
             'contract': instrument, 'metadataEvidence': metadata}
-        requirements = await asyncio.to_thread(self.kernel.history_requirements, workflow)
-        requirement = HistoryRequirement().union(*requirements.values())
+        requirements = {} if dedicated else await asyncio.to_thread(self.kernel.history_requirements, workflow)
+        requirement = HistoryRequirement.bars(15) if dedicated else HistoryRequirement().union(*requirements.values())
         client = self.market_data_client_provider()
         if client is None:
             raise ReportInputsUnavailable('REPORT_HISTORY_PROVIDER_UNAVAILABLE')
         history = await CachedReportHistoryProvider(client, calendar=self.calendar, clock=self.clock).prepare(
-            symbol=symbol, timeframe=workflow.execution_profile.timeframe, selected_at=selected_at,
-            session=calendar, requirement=requirement, history_anchor=history_anchor,
-            require_contiguous_context=any(n.type == "feature.state_machine" for n in workflow.nodes))
+            symbol=symbol, timeframe='5m' if dedicated else workflow.execution_profile.timeframe, selected_at=selected_at,
+            session=calendar, requirement=requirement,
+            history_anchor=datetime.fromisoformat(calendar['sessionOpen']) if dedicated else history_anchor,
+            rth_context_only=bool(dedicated),
+            require_contiguous_context=False if dedicated else any(n.type == "feature.state_machine" for n in workflow.nodes))
+        if dedicated:
+            from ati_shared_sdk.common.historical_runtime import screener
+            from .combination_jobs import input_digest
+            payload = {'contract': dedicated.model_dump(mode='json', by_alias=True), 'execution': execution,
+                'instrument': normalized_instrument, 'bars': list(history.bars),
+                'warmup_bars': list(history.warmup_bars), 'session': calendar, 'selected_at': selected_at.isoformat()}
+            return PreparedReportInstance(canonical(payload), {'preparedHash': input_digest(payload),
+                'engineVersion': screener.ENGINE_VERSION, 'engineDigest': capability.engine_digest,
+                'executionScope': 'SCREENER_PORTFOLIO', 'history': history.manifest,
+                'instrument': normalized_instrument, 'selectedAt': selected_at.isoformat()})
         payload = {'workflow': workflow.model_dump(mode='json', by_alias=True), 'execution': execution,
                    'instrument': normalized_instrument, 'bars': list(history.bars),
                    'warmup_bars': list(history.warmup_bars), 'session': calendar,
@@ -159,6 +179,31 @@ class LocalCombinationReplayEngine:
             raise ReportInputsUnavailable('REPORT_ENGINE_CHANGED_DURING_PREPARATION')
         return PreparedReportInstance(canonical(payload), {**manifest, 'history': history.manifest,
             'instrument': normalized_instrument, 'selectedAt': selected_at.isoformat()}, feature_checkpoint)
+
+    def _screener_engine_digest(self):
+        import hashlib
+        from ati_shared_sdk.common.historical_runtime.screener import ENGINE_VERSION
+        return hashlib.sha256((ENGINE_VERSION + self.kernel.engine_digest()).encode()).hexdigest()
+
+    def run_portfolio(self, instances, *, contract, execution, session, initial_cash, cancelled):
+        from ati_shared_sdk.common.historical_runtime import screener
+        from .combination_jobs import input_digest
+        digest = self._screener_engine_digest()
+        payloads = []
+        for instance in instances:
+            payload = json.loads(instance.payload_json)
+            if (instance.manifest.get('preparedHash') != input_digest(payload)
+                    or instance.manifest.get('engineDigest') != digest
+                    or payload['contract'] != contract or payload['execution'] != execution or payload['session'] != session):
+                raise ReportInputsUnavailable('REPORT_SCREENER_PORTFOLIO_PROVENANCE_MISMATCH')
+            payloads.append(payload)
+        try:
+            result = screener.run_portfolio(contract=contract, execution=execution, instances=payloads,
+                session=session, initial_cash=initial_cash, cancelled=cancelled)
+        except ValueError as exc:
+            code = str(exc)
+            raise ReportInputsUnavailable(code if code.startswith('REPORT_') else 'REPORT_SCREENER_EXECUTION_UNSUPPORTED') from exc
+        return {**result, 'engineDigest': digest}
 
     def run_prepared(self, instance, *, cancelled):
         payload = json.loads(instance.payload_json)

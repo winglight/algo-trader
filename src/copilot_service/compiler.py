@@ -8,6 +8,16 @@ from ati_shared_sdk.common.risk_ee_spec import require_executable_exit_engine_sp
 
 
 def compile_workflow(value,*,engine=None):
+    if isinstance(value, dict) and value.get('schemaVersion') == 'ati-screener-strategy.v1':
+        from ati_shared_sdk.common.screener_strategy import ScreenerStrategyContract
+        contract = ScreenerStrategyContract.model_validate(value)
+        document = StrategySpecDocument.model_validate(dict(
+            metadata=dict(workflowId=contract.workflow_id, name=contract.name.strip(), usage='SCREENER'),
+            primaryTimeframe=contract.timeframe,
+            screenerStrategySpec=contract.model_dump(mode='json', by_alias=True)))
+        document.spec_hash = compute_strategy_spec_hash(document)
+        return dict(normalizedSpec=document.model_dump(mode='json', by_alias=True),
+                    adoptionEligible=True, adoptionBlockers=[])
     workflow=StrategyStudioWorkflowDefinition.model_validate(value)
     engine=engine or StrategyStudioWorkflowEngine()
     definitions={item.node_type:item for item in engine.list_node_definitions()}

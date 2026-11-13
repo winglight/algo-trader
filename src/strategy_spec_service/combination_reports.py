@@ -153,6 +153,7 @@ class CombinationReports:
             "screenerRevision": definition["revision"],
             "definitionHash": definition["definition_hash"],
             "specHash": spec.spec_hash or bundle.release_metadata.spec_hash,
+            "usage": getattr(spec.metadata, 'usage', None) or 'GENERAL',
             "execution": defaults,
             "ruleVersion": "screener-combination.v1",
             "selection": {"cadenceMinutes": 20, "minAppearances": 3, "dailyLimit": 3},
@@ -210,6 +211,7 @@ class CombinationReports:
 
     _DAY_QUERY = """
 SELECT d.*,r.gross_pnl,r.fees,r.price_view,h.desired_job_id AS job_id,
+                    JSON_EXTRACT(r.evidence_json,'$.portfolioMetrics') AS portfolio_metrics_json,
                     JSON_EXTRACT(result_job.input_json,'$.scanCoverage') AS scan_coverage_json,
                     JSON_EXTRACT(result_job.input_json,'$.scanPlanHash') AS scan_plan_hash,
                     JSON_EXTRACT(result_job.input_json,'$.snapshotHash') AS result_snapshot_hash,
@@ -340,7 +342,7 @@ SELECT d.*,r.gross_pnl,r.fees,r.price_view,h.desired_job_id AS job_id,
                 return None
             return str(sum((Decimal(str(day[name])) for day in valid), Decimal(0)))
         return {
-            **day_metrics(days),
+            **day_metrics(days, initial_cash=json.loads(row['snapshot_json'])['execution'].get('initialCash')),
             "versionId": int(row["version_id"]) if row.get("version_id") is not None else None,
             "comboId": identity,
             "screenerId": row["screener_id"],
@@ -368,8 +370,6 @@ SELECT d.*,r.gross_pnl,r.fees,r.price_view,h.desired_job_id AS job_id,
                 day.get("price_view") == "provider-unspecified" for day in priced_days) else None,
             "currency": "USD",
             "tradeCount": sum(d["trade_count"] or 0 for d in valid),
-            "winRate": None,
-            "profitFactor": None,
             "sharpe": None,
             "lifetimeBacktestDays": len(valid),
             "completeDays": len(valid),

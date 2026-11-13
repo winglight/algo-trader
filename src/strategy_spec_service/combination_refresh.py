@@ -169,6 +169,7 @@ class CombinationRefreshService:
         event.set()
 
     async def _job_updated(self, combo_id, kind):
+        await self.jobs.resume_portfolio_dependencies()
         self._wake_workers()
         if self.signals is not None:
             self.signals.notify('reports.combination.jobs', combo_id)
@@ -200,7 +201,17 @@ class CombinationRefreshService:
             self._wake_workers()
 
     async def _job_changes(self, subjects):
+        await self.jobs.resume_portfolio_dependencies()
         self._wake_workers()
+
+    async def _portfolio_capital(self, row, day, engine_digest, *, require_complete=True):
+        from .combination_capital import CAPITAL_QUERY, capital_carry
+        rows = await self.repo.fetch_all(CAPITAL_QUERY, (row['combo_id'], day.isoformat()))
+        execution = json.loads(row['snapshot_json'])['execution']
+        try:
+            return capital_carry(rows, execution['initialCash'], engine_digest, require_complete=require_complete)
+        except ValueError as exc:
+            raise ReportInputsUnavailable(str(exc)) from exc
 
     async def _next_session_boundary(self):
         now = self.clock().astimezone(UTC)
@@ -353,6 +364,7 @@ class CombinationRefreshService:
         if not capability.available:
             raise ReportInputsUnavailable(capability.reason or "REPORT_REPLAY_UNSUPPORTED")
         archived = await self._archived_dates(row)
+        portfolio = json.loads(row['snapshot_json']).get('usage') == 'SCREENER'
         current = await self.jobs.current_inputs(combo_id)
         # Existing origins never slide. New combinations start at their earliest
         # eligible archived day; absence of evidence is not a replay result.
@@ -368,7 +380,9 @@ class CombinationRefreshService:
                     raise ReportInputsUnavailable("REPORT_SESSION_NOT_FINAL")
                 archive = await self._read_archive(row, day)
                 _, consumed = await asyncio.to_thread(self._selection, row, session, archive)
+                capital = await self._portfolio_capital(row, day, capability.engine_digest, require_complete=False) if portfolio else None
                 return {"schemaVersion": "report-day-input.v1", "comboId": combo_id,
+                        **({'executionScope': 'SCREENER_PORTFOLIO', 'capitalDependencyRevisions': capital['dependencies']} if portfolio else {}),
                         "instrumentSpecPolicy": instrument_policy(row),
                         **({"instrumentReferenceRequest": request_id} if instrument_policy(row) == CURRENT_REFERENCE else {}),
                         "snapshotHash": row["snapshot_hash"], "sessionDate": day.isoformat(),
@@ -569,6 +583,8 @@ class CombinationRefreshService:
         capability = await self.capability(bundle, snapshot["execution"])
         if not capability.available:
             raise ReportInputsUnavailable(capability.reason or "REPORT_REPLAY_UNSUPPORTED")
+        contract = getattr(bundle.normalized_spec, 'screener_strategy_spec', None)
+        capital = await self._portfolio_capital(row, session.session_date, capability.engine_digest) if contract else None
         archive = await self._read_archive(row, session.session_date)
         selection, consumed = await asyncio.to_thread(self._selection, row, session, archive)
         feature_checkpoints = {}
@@ -629,6 +645,10 @@ class CombinationRefreshService:
                           for item in selection.selections],
             "engineDigest": capability.engine_digest,
             "instances": [prepared.manifest for prepared in instances],
+            **({'executionScope': 'SCREENER_PORTFOLIO',
+                'portfolioContract': contract.model_dump(mode='json', by_alias=True),
+                'portfolioExecution': snapshot['execution'], 'capitalCarry': capital,
+                'capitalDependencyRevisions': capital['dependencies']} if contract else {}),
         }
         return PreparedReportDay(row, session, selection, tuple(instances), manifest)
 
@@ -732,10 +752,17 @@ class CombinationRefreshService:
 
     def _execute_prepared(self, prepared: PreparedReportDay, cancelled: threading.Event):
         outputs = []
-        for instance in prepared.instances:
+        portfolio = prepared.manifest.get('executionScope') == 'SCREENER_PORTFOLIO'
+        work = prepared.instances
+        if portfolio:
+            output = self.engine.run_portfolio(prepared.instances,
+                contract=prepared.manifest['portfolioContract'], execution=prepared.manifest['portfolioExecution'],
+                session=prepared.session.payload(), initial_cash=prepared.manifest['capitalCarry']['openingCash'], cancelled=cancelled)
+            work = (output,)
+        for instance in work:
             if cancelled.is_set():
                 raise ReportInputsUnavailable("REPORT_CANCELLED")
-            output = self.engine.run_prepared(instance, cancelled=cancelled)
+            output = instance if portfolio else self.engine.run_prepared(instance, cancelled=cancelled)
             if (output.get("complete") is not True
                     or output.get("engineDigest") != prepared.manifest["engineDigest"]
                     or not isinstance(output.get("tradeCount"), int)
@@ -749,11 +776,23 @@ class CombinationRefreshService:
         gross = sum((Decimal(str(value["grossRealizedPnl"])) for value in outputs), Decimal(0))
         fees = sum((Decimal(str(value["fees"])) for value in outputs), Decimal(0))
         trades = sum(value["tradeCount"] for value in outputs)
-        state = "COMPLETE_NO_SELECTION" if not outputs else "COMPLETE_NO_TRADES" if not trades else "COMPLETE"
+        state = "COMPLETE_NO_SELECTION" if not prepared.selection.selections else "COMPLETE_NO_TRADES" if not trades else "COMPLETE"
         price_view = "provider-unspecified" if outputs and all(
             value.get("priceView") == "provider-unspecified" for value in outputs) else None
+        metrics = None
+        if portfolio:
+            result = outputs[0]
+            values = [Decimal(str(item['netPnl'])) for item in result['trades']]
+            metrics = {'winningTrades': sum(value > 0 for value in values),
+                'losingTrades': sum(value < 0 for value in values),
+                'grossProfit': str(sum((value for value in values if value > 0), Decimal(0))),
+                'grossLoss': str(-sum((value for value in values if value < 0), Decimal(0))),
+                'initialCash': result['initialCash'], 'endingCash': result['endingCash'],
+                'equityPoints': result['equityCurve'], 'selectedCount': len(prepared.selection.selections),
+                'blockedReasons': result['blockedReasons']}
         return ReportDayResult(state, net, trades, {"inputHash": input_digest(prepared.manifest),
                               "engineDigest": prepared.manifest["engineDigest"],
+                              **({'portfolioMetrics': metrics} if metrics is not None else {}),
                               "manifest": prepared.manifest, "instances": outputs}, gross, fees, price_view)
 
     async def run_claimed(self, job):
@@ -812,6 +851,14 @@ class CombinationRefreshService:
                     "REPORT_SCAN_ARCHIVE_UNAVAILABLE", "REPORT_SCREENER_REVISION_CHANGED",
                     "REPORT_SOURCE_UNAVAILABLE", "REPORT_REPLAY_UNSUPPORTED", "REPORT_CANCELLED"},
                     retry_on_timer=exc.code in _TRANSIENT_INPUT_ERRORS)
+        except ValueError as exc:
+            code = str(exc)
+            capital_pending = code in {'REPORT_PORTFOLIO_PREVIOUS_DAY_PENDING','REPORT_PORTFOLIO_CAPITAL_CHANGED'}
+            if not capital_pending:
+                LOGGER.exception('Combination report execution rejected', extra={'job_id': job['job_id']})
+            with suppress(LostReportLease):
+                await self.jobs.fail(job, reason=code if capital_pending else 'REPORT_EXECUTION_FAILED',
+                                     retry_on_timer=not capital_pending)
         except Exception:
             LOGGER.exception("Combination report job failed", extra={"job_id": job["job_id"]})
             with suppress(LostReportLease):

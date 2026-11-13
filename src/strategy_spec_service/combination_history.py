@@ -35,7 +35,7 @@ def _utc(value):
     return value.astimezone(timezone.utc)
 
 
-def _validate_rows(payload, *, symbol, timeframe, interval, selected_at, session, requirement, request_start, sessions, require_contiguous_context=False):
+def _validate_rows(payload, *, symbol, timeframe, interval, selected_at, session, requirement, request_start, sessions, require_contiguous_context=False, rth_context_only=False):
     if (payload.symbol != symbol or normalize_workflow_timeframe_token(payload.timeframe) != timeframe
             or payload.count != len(payload.items)):
         raise ReportInputsUnavailable('REPORT_HISTORY_IDENTITY_MISMATCH')
@@ -86,6 +86,9 @@ def _validate_rows(payload, *, symbol, timeframe, interval, selected_at, session
         normalized.append(normalized_bar)
     scored = tuple(bar for bar in normalized if selected_at <= _utc(bar['start']) < close)
     warmup = tuple(bar for bar in normalized if _utc(bar['end']) <= selected_at)
+    if rth_context_only:
+        warmup = tuple(bar for bar in warmup if any(not day.closed
+            and day.session_open <= _utc(bar['start']) and _utc(bar['end']) <= day.session_close for day in sessions))
     expected = []
     stamp = selected_at
     if not opening <= stamp < close or (stamp - opening) % interval:
@@ -122,7 +125,7 @@ def _validate_rows(payload, *, symbol, timeframe, interval, selected_at, session
                 'sourceIdentity': {'symbol': symbol, 'timeframe': timeframe},
                 'request': {'start': request_start.isoformat(), 'end': close.isoformat(), 'scheduleBackfill': not source_proven, 'verifiedProviderRange': source_proven},
                 'normalizationVersion': 'explicit-interval-start.v1', 'closureEvidence': sorted(closures),
-                'sourceSessionPolicy': 'preserve-returned-causal-context',
+                'sourceSessionPolicy': 'cash-RTH-context-only' if rth_context_only else 'preserve-returned-causal-context',
                 'sourceCoverage': proof if source_proven else None,
                 'missingScoredSlots': len(expected)-len(scored),
                 'initialStatePolicy': 'canonical-initial-state-at-fixed-source-start' if require_contiguous_context else 'canonical-initial-state-at-source-start',
@@ -143,7 +146,7 @@ class CachedReportHistoryProvider:
         self.calendar = calendar or CashEquityCalendar()
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
-    async def prepare(self, *, symbol, timeframe, selected_at, session, requirement, history_anchor=None, require_contiguous_context=False):
+    async def prepare(self, *, symbol, timeframe, selected_at, session, requirement, history_anchor=None, require_contiguous_context=False, rth_context_only=False):
         selected_at = _utc(selected_at)
         timeframe = normalize_workflow_timeframe_token(timeframe)
         seconds = require_fixed_bar_timeframe_seconds(timeframe)
@@ -181,4 +184,4 @@ class CachedReportHistoryProvider:
         return await asyncio.to_thread(_validate_rows, payload, symbol=symbol, timeframe=timeframe,
             interval=timedelta(seconds=seconds), selected_at=selected_at, session=session,
             requirement=requirement, request_start=start, sessions=tuple(sessions),
-            require_contiguous_context=require_contiguous_context)
+            require_contiguous_context=require_contiguous_context, rth_context_only=rth_context_only)

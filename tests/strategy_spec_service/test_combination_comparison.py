@@ -56,3 +56,23 @@ def test_same_plan_with_changed_candidate_revisions_is_not_same_evidence():
     changed["consumed_scan_hashes"] = ["later-filtered-event"]
     result = compare_days([(row("orb"), [changed]), (row("vwap"), [day("2026-11-02", "4")])])
     assert result["comparable"] is False
+
+
+def test_portfolio_metrics_keep_actual_five_minute_equity_and_net_trade_results():
+    first = day('2026-11-02', '-10', gross_pnl='-8', fees='2', portfolio_metrics_json=json.dumps({
+        'initialCash': '10000', 'winningTrades': 0, 'grossProfit': '0', 'grossLoss': '10', 'selectedCount': 2,
+        'equityPoints': [{'at': '2026-11-02T15:00:00Z', 'equity': '9980'}, {'at': '2026-11-02T16:00:00Z', 'equity': '9990'}]}))
+    second = day('2026-11-03', '30', gross_pnl='32', fees='2', portfolio_metrics_json={
+        'initialCash': '9990', 'winningTrades': 1, 'grossProfit': '30', 'grossLoss': '0', 'selectedCount': 1,
+        'equityPoints': [{'at': '2026-11-03T15:00:00Z', 'equity': '10020'}]})
+    result = day_metrics([first, second], initial_cash=10000)
+    assert result['netRealizedPnl'] == '20' and result['returnPercent'] == .2
+    assert result['winRate'] == .5 and result['profitFactor'] == 3
+    assert result['maxDrawdown'] == '20' and result['dailyRealizedMaxDrawdown'] == '10'
+    assert result['grossRealizedPnl'] == '24' and result['fees'] == '4'
+    assert result['selectedCount'] == 3
+    assert result['equityCurve'][-1]['equity'] == '10020'
+    # Restricting comparison to the second day must exclude previous-day PnL.
+    common = day_metrics([second], initial_cash=10000)
+    assert common['equityCurve'][-1]['equity'] == '10030'
+    assert common['maxDrawdown'] == '0'

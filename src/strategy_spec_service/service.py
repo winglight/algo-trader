@@ -783,6 +783,16 @@ class StrategySpecService:
     async def _ensure_market_data_client(self) -> MarketDataServiceClient | None:
         return self._market_data_client
 
+    async def _publish_catalog_change(self, **identity) -> None:
+        publisher = getattr(self, '_event_publisher', None)
+        if publisher is None:
+            return
+        try:
+            await publisher.publish('strategy_spec.catalog', identity)
+        except Exception:
+            # The database commit remains authoritative; reconnect performs a read.
+            LOGGER.exception('Unable to publish strategy catalog change')
+
     def _invalidate_package_list_cache(self) -> None:
         self._package_list_cache = None
         self._package_list_cache_expires_at = 0.0
@@ -10237,11 +10247,25 @@ class StrategySpecService:
                 )
             )
 
+        if not local_user and bundle.normalized_spec.screener_strategy_spec is not None:
+            issues.append(StrategySpecImportIssue(severity="error",
+                path="bundle.normalizedSpec.screenerStrategySpec",
+                message="Screener templates are local-user strategies and cannot be imported as a Studio release"))
+
         if local_user:
             try:
-                if not bundle.normalized_spec.stage_graph_spec.nodes:
+                dedicated = bundle.normalized_spec.screener_strategy_spec
+                if dedicated is not None:
+                    from ati_shared_sdk.common.screener_strategy import ScreenerStrategyContract
+                    # This is a typed native rule program, with dynamic inputs;
+                    # the fixed-symbol graph validator is a different domain.
+                    ScreenerStrategyContract.model_validate(dedicated)
+                    if dedicated.risk.max_positions != 1:
+                        raise ValueError('screener_v1_single_position_portfolio_required')
+                elif not bundle.normalized_spec.stage_graph_spec.nodes:
                     raise ValueError("local_user_package_requires_executable_nodes")
-                self._validate_deployment_workflow(bundle, {})
+                else:
+                    self._validate_deployment_workflow(bundle, {})
             except ValueError as exc:
                 issues.append(StrategySpecImportIssue(severity="error",
                     path="bundle.normalizedSpec.stageGraphSpec", message=str(exc)))
@@ -10321,6 +10345,7 @@ class StrategySpecService:
             import_diagnostics=response.model_dump(by_alias=True, mode="json"),
         )
         self._invalidate_package_list_cache()
+        await self._publish_catalog_change(packageKey=bundle.release_metadata.package_key)
         return response
 
     async def list_packages(self) -> StrategySpecPackageListResponse:
@@ -10347,6 +10372,7 @@ class StrategySpecService:
         if package is None:
             return None
         agent_strategy = False
+        screener_strategy = None
         latest_version_id = self._coerce_int(package.get("latest_version_id"))
         if latest_version_id is not None:
             get_payload = getattr(self.repository, "get_version_bundle_payload", None)
@@ -10354,6 +10380,7 @@ class StrategySpecService:
                 payload = await get_payload(latest_version_id)
                 if payload is not None:
                     normalized = payload.get("normalizedSpec")
+                    screener_strategy = normalized.get("screenerStrategySpec") if isinstance(normalized, Mapping) else None
                     graph = normalized.get("stageGraphSpec") if isinstance(normalized, Mapping) else None
                     nodes = graph.get("nodes") if isinstance(graph, Mapping) else None
                     agent_strategy = isinstance(nodes, list) and any(
@@ -10364,10 +10391,13 @@ class StrategySpecService:
                 bundle = await self.repository.get_version_bundle(latest_version_id)
                 if bundle is not None:
                     agent_strategy = bool(self._agent_signal_nodes(bundle))
+                    contract = bundle.normalized_spec.screener_strategy_spec
+                    screener_strategy = contract.model_dump(mode="json", by_alias=True) if contract is not None else None
         return StrategySpecPackageDetailResponse(
             package=StrategySpecPackageSummary.model_validate(package),
             agentStrategy=agent_strategy,
             agentProviderRequired=agent_strategy,
+            screenerStrategy=screener_strategy,
         )
 
     async def delete_package(self, package_id: int) -> None:
@@ -10375,6 +10405,7 @@ class StrategySpecService:
         if not deleted:
             raise KeyError("package not found")
         self._invalidate_package_list_cache()
+        await self._publish_catalog_change(packageId=package_id, deleted=True)
 
     async def get_version(self, version_id: int) -> StrategySpecVersionSummary | None:
         row = await self.repository.get_version(version_id)
@@ -11238,6 +11269,7 @@ class StrategySpecService:
             raise KeyError("deployment not found")
         if current is not None:
             await self._sync_history_cache_targets(current, clear=True)
+        await self._publish_catalog_change(deploymentId=deployment_id, deleted=True)
 
     async def update_deployment(
         self,

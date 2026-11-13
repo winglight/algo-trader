@@ -57,6 +57,8 @@ class NativeCandidateAdopter:
         request_document=payload.model_dump(mode='json',by_alias=True,exclude={'request_id','product_binding'})
         # Preserve pre-usage pending adoption identities across additive schema upgrades.
         metadata=request_document.get('normalizedSpec',{}).get('metadata',{})
+        if request_document.get('normalizedSpec', {}).get('screenerStrategySpec') is None:
+            request_document['normalizedSpec'].pop('screenerStrategySpec', None)
         if metadata.get('usage') is None:
             metadata.pop('usage',None)
         request_hash=hashlib.sha256(canonical(request_document).encode()).hexdigest()
@@ -94,6 +96,7 @@ class NativeCandidateAdopter:
                     try:
                         await self.service.create_package_from_spec(StrategySpecCreateFromSpecRequest(packageKey=package_key,versionLabel=version_label,
                             name=spec.metadata.name,tags=spec.metadata.tags,normalizedSpec=spec,overwriteExisting=False,
+                            description=spec.screener_strategy_spec.description if spec.screener_strategy_spec else None,
                             compiledSpec=dict(copilotCandidateId=payload.candidate_id,copilotVersion=payload.version,copilotVersionHash=payload.version_hash)))
                     except Exception:
                         await self.repository.execute("UPDATE strategy_copilot_adoptions SET state='outcome_unknown',updated_at=? WHERE operation_id=?",(time.time(),operation))

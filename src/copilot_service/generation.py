@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ati_shared_sdk.common.workflow_runtime.schemas import StrategyStudioWorkflowDefinition
 from ati_shared_sdk.common.workflow_runtime.workflow_engine import StrategyStudioWorkflowEngine
 from ati_shared_sdk.common.workflow_runtime.llm_contract import WORKFLOW_LLM_CONTRACT_VERSION
+from ati_shared_sdk.common.screener_strategy import ScreenerStrategyContract, SCREENER_STRATEGY_VERSION
 from ati_shared_sdk.common.risk_ee_spec import (
     build_strategy_risk_overlay_v3_json_schema,
     build_strategy_exit_lifecycle_v3_json_schema,
@@ -39,6 +40,15 @@ class StrategyGenerator:
         return {
             'version': WORKFLOW_LLM_CONTRACT_VERSION,
             'workflowSchema': StrategyStudioWorkflowDefinition.model_json_schema(by_alias=True),
+            'screenerStrategySchema': ScreenerStrategyContract.model_json_schema(by_alias=True),
+            'screenerSemantics': {
+                'execution': 'Dynamic symbol and selectedAt come from the bound Screener; no fixed-symbol substitution. Five-minute completed bars, then next bar open. Entry windows include the start and exclude the end.',
+                'indicators': 'Wilder ATR14; RTH HLC3 volume-weighted VWAP. Frozen 09:30–09:45 ORH. Only complete post-selection bars may confirm an entry.',
+                'state': 'VWAP: first qualifying touch after selection is consumed even when two recovery bars expire. Consolidation: first valid non-overlapping three-rise/three-base formation; freeze its range for the next two bars.',
+                'portfolio': 'One shared cash/position/entry-count/loss-cooldown ledger across all selected symbols. Account daily loss includes realized net PnL and current unrealized loss. Native fees/slippage and actual entry price determine size and R.',
+                'supportedPatterns': ['ORB15', 'VWAP_FIRST_PULLBACK', 'CONSOLIDATION_BREAKOUT'],
+                'unsupported': 'Do not approximate another pattern using these three patterns. Return an invalid candidate if the user description cannot be preserved.',
+            },
             'nativeCompilation':'Entry workflows require explicit subscriptions, trade_signal_batch output and executable exit protection. For Strategy v3, runtimeSpecs.riskSpec and runtimeSpecs.eeSpec use the authoritative schemas in runtimeSpecSchemas below, rather than the generic object fields in workflowSchema. No implied risk budget.',
             'runtimeSpecSchemas': {
                 'riskSpec': build_strategy_risk_overlay_v3_json_schema(),
@@ -53,7 +63,18 @@ class StrategyGenerator:
         issues = []
         if not isinstance(value, dict):
             return None, [{'severity': 'error', 'path': '', 'message': 'Expected one workflow JSON object.'}]
+        if value.get('schemaVersion') == SCREENER_STRATEGY_VERSION:
+            candidate = dict(value, workflowId=workflow_id)
+            try:
+                contract = ScreenerStrategyContract.model_validate(candidate)
+                return contract.model_dump(mode='json', by_alias=True), []
+            except ValidationError as exc:
+                return candidate, [{'severity': 'error', 'path': '.'.join(map(str, error['loc'])),
+                                    'message': error['msg']} for error in exc.errors(include_input=False, include_url=False)]
         candidate = dict(value, workflowId=workflow_id, status='draft')
+        if candidate.get('metadata', {}).get('usage') == 'SCREENER':
+            issues.append({'severity': 'error', 'path': 'metadata.usage',
+                'message': 'Screener strategies require the typed dynamic-candidate portfolio contract; a fixed-symbol workflow cannot substitute for it.'})
         # Executable code is a separate explicitly reviewed extension, not an
         # automatic way around the supported native node contract.
         for index, node in enumerate(candidate.get('nodes', [])):
@@ -77,6 +98,14 @@ class StrategyGenerator:
 
     async def generate(self, request: GenerationRequest, *, request_id: str, on_event=None):
         contract = self.contract()
+        if request.usage == 'SCREENER':
+            response_schema = contract['screenerStrategySchema']
+        elif request.usage == 'GENERAL':
+            response_schema = contract['workflowSchema']
+        else:
+            ordinary, dedicated = contract['workflowSchema'], contract['screenerStrategySchema']
+            response_schema = {'$defs': {**ordinary.get('$defs', {}), **dedicated.get('$defs', {})},
+                'anyOf': [{key: item for key, item in schema.items() if key != '$defs'} for schema in (ordinary, dedicated)]}
         contract_hash = hashlib.sha256(canonical(contract).encode()).hexdigest()
         workflow_id = 'copilot_' + uuid4().hex
         attempts = []
@@ -89,7 +118,7 @@ class StrategyGenerator:
                           'Preserve the user logic. Report unsupported semantics instead of replacing them.',
                           'Use only contract nodes and real supplied inputs. Never invent evidence, market prices or backtests.',
                           'Saving a candidate does not authorize importing, deploying or starting trading.',
-                          'Set workflow.metadata.usage to GENERAL for fixed-asset strategies or SCREENER for dynamic Screener-selected assets. Preserve an explicitly requested strategyUsage.',
+                          'For fixed-asset strategies use workflowSchema and metadata.usage GENERAL. For dynamic Screener strategies use screenerStrategySchema and usage SCREENER. Preserve an explicitly requested strategyUsage.',
                           'SCREENER strategies run and replay in ATI Trading System, without Studio research qualification. Preserve selectedAt causality and cross-symbol risk scope. If the contract cannot express them, return explicit validation errors rather than substitute fixed symbols or per-symbol budgets.',
                           'No tools, external strategy generation services, Python code or network execution.'],
                 'goal': request.goal, 'strategyUsage': request.usage, 'constraints': request.constraints, 'contract': contract,
@@ -101,9 +130,9 @@ class StrategyGenerator:
             if on_event is not None:
                 await on_event({'type': 'generation.attempt', 'attempt': attempt + 1})
             output = await self.complete(prompt=prompt, request_id=f'{request_id}:{attempt}',
-                                         response_schema=contract['workflowSchema'])
+                                         response_schema=response_schema)
             previous, issues = self.validate(output, workflow_id)
-            if request.usage != "AUTO" and isinstance(previous, dict) and previous.get("metadata", {}).get("usage") != request.usage:
+            if request.usage != "AUTO" and isinstance(previous, dict) and previous.get('usage', previous.get("metadata", {}).get("usage")) != request.usage:
                 issues.append(dict(severity="error", path="metadata.usage", message="Strategy usage must match the requested execution domain."))
             attempts.append({'attempt': attempt + 1, 'issues': issues})
             if not any(issue['severity'] == 'error' for issue in issues):

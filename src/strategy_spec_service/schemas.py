@@ -132,6 +132,7 @@ class StrategySpecPackageDetailResponse(BaseModel):
     package: StrategySpecPackageSummary
     agent_strategy: bool = Field(default=False, alias="agentStrategy")
     agent_provider_required: bool = Field(default=False, alias="agentProviderRequired")
+    screener_strategy: dict[str, Any] | None = Field(default=None, alias="screenerStrategy")
 
 
 class StrategySpecUpdateCheckItem(BaseModel):
