@@ -72,7 +72,7 @@ class MarketDeadlines:
             states = service._subscription_owners.get(identity, {})
             if not states:
                 continue
-            for stream, enabled in service._active_streams_for_handle(handle, states).items():
+            for stream, enabled in service._monitored_streams_for_handle(handle, states).items():
                 if not enabled:
                     continue
                 paused, pause_seconds = service._live_market_data_paused(

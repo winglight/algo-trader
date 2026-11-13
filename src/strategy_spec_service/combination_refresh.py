@@ -584,6 +584,12 @@ class CombinationRefreshService:
         capability = await self.capability(bundle, snapshot["execution"])
         if not capability.available:
             raise ReportInputsUnavailable(capability.reason or "REPORT_REPLAY_UNSUPPORTED")
+        # A worker cannot substitute a newer runtime for a frozen calculation.
+        # Leave the old request terminal; a new user calculation pins the new
+        # engine and recomputes predecessors before carrying their capital.
+        frozen_engine = (frozen_inputs or {}).get('engineDigest')
+        if frozen_engine is not None and frozen_engine != capability.engine_digest:
+            raise ReportInputsUnavailable('REPORT_ENGINE_CHANGED')
         contract = getattr(bundle.normalized_spec, 'screener_strategy_spec', None)
         capital = await self._portfolio_capital(row, session.session_date, capability.engine_digest) if contract else None
         archive = await self._read_archive(row, session.session_date)
@@ -850,7 +856,7 @@ class CombinationRefreshService:
             with suppress(LostReportLease):
                 await self.jobs.fail(job, reason=exc.code, retryable=not exc.code.startswith("SCAN_") and exc.code not in {
                     "REPORT_SCAN_ARCHIVE_UNAVAILABLE", "REPORT_SCREENER_REVISION_CHANGED",
-                    "REPORT_SOURCE_UNAVAILABLE", "REPORT_REPLAY_UNSUPPORTED", "REPORT_CANCELLED"},
+                    "REPORT_SOURCE_UNAVAILABLE", "REPORT_REPLAY_UNSUPPORTED", "REPORT_CANCELLED", "REPORT_ENGINE_CHANGED"},
                     retry_on_timer=exc.code in _TRANSIENT_INPUT_ERRORS)
         except ValueError as exc:
             code = str(exc)

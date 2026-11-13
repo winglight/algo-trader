@@ -3370,6 +3370,8 @@ class MarketDataService:
         task = handle.ticker_task
         if task is None or task.done():
             return True
+        if self._display_only_quote(handle, self._subscription_owners.get(handle.config.subscription_id, {})):
+            return False
         last_push = self._stream_push_marks.get(
             handle.config.subscription_id,
             {},
@@ -4569,7 +4571,7 @@ class MarketDataService:
             if not owners:
                 continue
             bootstrap_task = self._bootstrap_tasks.get(subscription_id)
-            active_streams = self._active_streams_for_handle(handle, owners)
+            active_streams = self._monitored_streams_for_handle(handle, owners)
             for stream, enabled in active_streams.items():
                 if not enabled:
                     continue
@@ -5724,6 +5726,7 @@ class MarketDataService:
             except Exception:
                 LOGGER.exception('Contract qualification recovery failed')
         self._qualification_recovery_task = asyncio.create_task(recover(),name='market-qualification-recovery')
+
 
     async def _resolve_contract(self, config: MarketDataSubscription) -> Any:
         if _is_default_index_future_root_config(config):
@@ -8594,7 +8597,7 @@ class MarketDataService:
             if not owners:
                 continue
             bootstrap_task = self._bootstrap_tasks.get(subscription_id)
-            active_streams = self._active_streams_for_handle(handle, owners)
+            active_streams = self._monitored_streams_for_handle(handle, owners)
             for stream, enabled in active_streams.items():
                 if not enabled:
                     continue
@@ -8944,6 +8947,36 @@ class MarketDataService:
             },
         )
         return True
+
+    @staticmethod
+    def _display_only_quote(handle: Any, owners: Mapping[str, Any]) -> bool:
+        """Explicit browser stock/FX displays waive the executable-price SLO.
+
+        Mixed, native execution and unknown owners keep strict monitoring.
+        This never changes the retained price, clocks or consumer validation.
+        """
+        if str(getattr(handle.config, 'sec_type', '') or '').upper() not in {'STK', 'CASH', 'FX'}:
+            return False
+        found = False
+        for owner, state in owners.items():
+            if not getattr(state, 'latest_price', 0):
+                continue
+            references = getattr(state, '_references', None)
+            if not references:
+                return False
+            for reference in references:
+                if not reference.enable_latest_price:
+                    continue
+                found = True
+                if not owner.startswith('ws:') or reference.metadata.get('price_usage') != 'display':
+                    return False
+        return found
+
+    def _monitored_streams_for_handle(self, handle: Any, owners: Mapping[str, Any]) -> dict[str, bool]:
+        active = self._active_streams_for_handle(handle, owners)
+        if self._display_only_quote(handle, owners):
+            active['latest_price'] = False
+        return active
 
     def _active_streams_for_handle(
         self,
