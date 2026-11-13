@@ -158,6 +158,7 @@ async def test_sync_progress_exposes_bounded_native_pending_reasons_without_raw_
         yield N()
     monkeypatch.setattr(module, 'lock_account', AsyncMock())
     monkeypatch.setattr(module, 'row', AsyncMock(return_value={'n': 1}))
+    monkeypatch.setattr('src.orders.options_progress.project_progress', AsyncMock())
     page=N(context=TARGET,after_sequence=7,events=[],head_sequence=7)
     collector=OptionJournalCollector(sessions,N(option_journal_events=AsyncMock(return_value=page)),None)
     collector.replay=AsyncMock(return_value=[])
@@ -176,3 +177,34 @@ async def test_sync_progress_exposes_bounded_native_pending_reasons_without_raw_
     await collector.collect(TARGET)
     collector.inbox.get.assert_awaited_once_with(TARGET,'synthetic-native-receipt',include_raw=True)
     assert caplog.text.count('Native option receipt unresolved') == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('project', [False, True])
+async def test_empty_native_sync_reprojects_retained_group_progress_without_rewriting_receipts(monkeypatch, project):
+    session = N()
+    @asynccontextmanager
+    async def sessions():
+        yield session
+    lock = AsyncMock()
+    refresh = AsyncMock()
+    monkeypatch.setattr(module, 'lock_account', lock)
+    monkeypatch.setattr(module, 'row', AsyncMock(return_value={'n': 0}))
+    monkeypatch.setattr('src.orders.options_progress.project_progress', refresh)
+    page = N(context=TARGET, after_sequence=7, events=[], head_sequence=7)
+    collector = OptionJournalCollector(sessions, N(option_journal_events=AsyncMock(return_value=page)), None)
+    collector.replay = AsyncMock(return_value=[])
+    collector.ingest = AsyncMock(return_value=7)
+    collector._cursor = AsyncMock(return_value={'consumed_sequence': 7, 'replay_sequence': 0})
+    collector.inbox = N(pending=AsyncMock(), stage=AsyncMock(), receive=AsyncMock())
+    result = await collector.collect(TARGET, project=project)
+    assert result['consumed_sequence'] == result['observed_runner_head'] == 7
+    assert not result['has_more'] and result['unresolved_receipts'] == 0
+    if project:
+        refresh.assert_awaited_once_with(session, TARGET)
+    else:
+        refresh.assert_not_awaited()
+    collector.inbox.pending.assert_not_awaited()
+    collector.inbox.stage.assert_not_awaited()
+    collector.inbox.receive.assert_not_awaited()
+    assert lock.await_count == 2

@@ -219,6 +219,13 @@ class OptionJournalCollector:
                 LOGGER.exception("Option account fee collection failed")
         async with self.sessions() as session:
             await lock_account(session, target)
+            if project:
+                # Group progress is derived from retained native statuses and
+                # exact current leg fills. Reproject it even when this bounded
+                # page has no new facts, so a corrected projection can recover
+                # an already-applied cancel/fill race without altering receipts.
+                from .options_progress import project_progress
+                await project_progress(session, target)
             cursor = await self._cursor(session, target)
             pending = await row(session, """SELECT COUNT(*) AS n FROM option_order_raw_inbox
                 WHERE account_key=:key AND processing_state<>'APPLIED'""", {"key": account_key(target)})
