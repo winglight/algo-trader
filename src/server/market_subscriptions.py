@@ -71,6 +71,14 @@ def _coerce_bar_timeframe(value: str | None) -> str | None:
         return None
     return _coerce_supported_bar_timeframe(value)
 
+
+def _set_price_usage(metadata, *, timeframe, dom, ticker, latest_price, bars):
+    # Quote-only browser widgets are best-effort displays. The native service
+    # applies this only to STK and only while every price owner is a display.
+    metadata.pop('price_usage', None)
+    if latest_price and timeframe is None and not (dom or ticker or bars):
+        metadata['price_usage'] = 'display'
+
 _DOM_THROTTLE_SECONDS = 0.1
 _TICKER_THROTTLE_SECONDS = 0.25
 _BAR_THROTTLE_SECONDS = 1.0
@@ -826,6 +834,8 @@ class MarketSubscriptionCoordinator:
             if record is None:
                 metadata = self._build_metadata(template, timeframe)
                 metadata["bar_use_rth"] = False
+                _set_price_usage(metadata, timeframe=timeframe, dom=requested_dom,
+                    ticker=requested_ticker, latest_price=requested_latest_price, bars=requested_bars)
                 request = MarketDataSubscriptionStartRequest(
                     owner_id=owner_id,
                     source=owner_id,
@@ -922,6 +932,9 @@ class MarketSubscriptionCoordinator:
                     requested_latest_price,
                     requested_bars,
                 ) = _topic_stream_flags(existing_topics_for_key | canonical_topics)
+
+                _set_price_usage(metadata, timeframe=timeframe, dom=requested_dom,
+                    ticker=requested_ticker, latest_price=requested_latest_price, bars=requested_bars)
 
                 owner_state = record.owners.get(owner_id)
                 needs_registration = owner_state is None or owner_state.reference_count == 0
