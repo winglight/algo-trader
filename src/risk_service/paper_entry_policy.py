@@ -35,7 +35,8 @@ from ati_shared_sdk.common.options.semantics import structure_family, execution_
 class PaperNativeEntryPolicies:
     """Bounded immutable request cache; claim/send never reruns a what-if."""
 
-    def __init__(self, guardian, *, clock=None):
+    def __init__(self, guardian, *, clock=None, fee_sources=None):
+        self.fee_sources = fee_sources
         self.guardian = guardian
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self._cache = {}
@@ -45,6 +46,17 @@ class PaperNativeEntryPolicies:
         # Retained Risk records survive restart. Their original source identity
         # and validity are checked without collecting or relabelling new costs.
         checked = OptionEntryPolicyEvidence.model_validate(retained.model_dump(mode='json'))
+        if checked.method == 'NATIVE_OPEN_REGISTERED_FEES':
+            require(self.fee_sources is not None and checked.registered_fee_model is not None,
+                'FEE_POLICY_UNAVAILABLE', 'The original independent fee source is unavailable.')
+            self.fee_sources.validate_current(request.spec, checked.registered_fee_model.fee_policy, now=self.clock())
+            require(request.model_policy is None and checked.context == request.context
+                    and checked.plan_hash == content_hash('OptionExecutionSpec', request.spec.model_dump(mode='json'))
+                    and utc_datetime(checked.as_of) <= self.clock() < utc_datetime(checked.expires_at),
+                    'EXPOSURE_POLICY_CHANGED', 'The retained mixed-source proof differs or expired.')
+            require(getattr(getattr(self.guardian, 'admission_activation', None), 'runner', None) is not None,
+                'BROKER_PREVIEW_UNAVAILABLE', 'Native OPEN source is no longer configured.')
+            return
         native_review = checked.method == 'BROKER_WHAT_IF' and checked.source_ref.startswith('native-review-')
         native_entry = checked.method == 'BROKER_WHAT_IF' and checked.source_ref.startswith('native-entry-')
         require(request.model_policy is None and (checked.method == 'PAPER_MODEL_ESTIMATE' or native_entry or native_review)
@@ -88,7 +100,7 @@ class PaperNativeEntryPolicies:
             now = self.clock()
             self._cache = {key: value for key, value in self._cache.items()
                            if utc_datetime(value.expires_at) > now
-                           and (value.method != 'BROKER_WHAT_IF'
+                           and (value.method not in {'BROKER_WHAT_IF', 'NATIVE_OPEN_REGISTERED_FEES'}
                                 or now - utc_datetime(value.as_of) < timedelta(seconds=5))}
             if key in self._cache:
                 result = self._cache[key]
@@ -165,10 +177,16 @@ class PaperNativeEntryPolicies:
                         and (len(spec.legs) == 1 or shape.native_combo) for shape in capabilities.shapes),
             'NATIVE_OPERATION_UNAVAILABLE', 'This exact option structure needs a current native route.')
         plan_hash = content_hash('OptionExecutionSpec', spec.model_dump(mode='json'))
+        fee_source = self.fee_sources.resolve(spec, now=self.clock()) if self.fee_sources is not None else None
+        if fee_source is not None:
+            # This first version is intentionally paid-long/intraday only.
+            # Unsupported shapes cannot gain funding from an unrelated fee policy.
+            validate_paper_model_scope(spec, now=self.clock())
+            validate_paper_model_calendar(spec, calendar, now=self.clock())
         observed_requests, previews = {}, {}
         # Each observation has its own native request identity. CLOSE reverses
         # the actual leg vector, not merely the sign of a BAG parent summary.
-        for action in ('OPEN', 'CLOSE'):
+        for action in (('OPEN',) if fee_source is not None else ('OPEN', 'CLOSE')):
             identity = digest([request.command_id, plan_hash, action])
             # Decimal strings support more precision than the process default.
             # Reserve the exact ceiling; unary minus would also round here.
@@ -188,6 +206,18 @@ class PaperNativeEntryPolicies:
             observed_requests[action] = native
             previews[action] = await runner.preview_option_order(native)
         await runner.admission_fence(target, enforce=False)
+        if fee_source is not None:
+            from ati_shared_sdk.common.options.registered_fee_policy import NativeOpenRegisteredFeeEvidence
+            self.fee_sources.validate_current(spec, fee_source, now=self.clock())
+            proof = NativeOpenRegisteredFeeEvidence(spec=spec, calendar=calendar,
+                opening_request=dataclass_to_payload(observed_requests['OPEN']),
+                opening_preview=dataclass_to_payload(previews['OPEN']), fee_policy=fee_source)
+            values = proof.replay()
+            require(utc_datetime(values['as_of']) <= self.clock() < utc_datetime(values['expires_at']),
+                'EXPOSURE_ESTIMATE_EXPIRED', 'Mixed source evidence expired during acquisition.')
+            if native_entry or native_review:
+                self._validate_native_entry_calendar(request, calendar, review=native_review)
+            return OptionEntryPolicyEvidence(**values, registered_fee_model=proof)
         if native_entry or native_review:
             self._validate_native_entry_calendar(request, calendar, review=native_review)
             return self._native_entry_policy(request, observed_requests, previews, calendar, review=native_review)
