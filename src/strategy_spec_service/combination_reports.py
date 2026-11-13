@@ -153,7 +153,7 @@ class CombinationReports:
             "screenerRevision": definition["revision"],
             "definitionHash": definition["definition_hash"],
             "specHash": spec.spec_hash or bundle.release_metadata.spec_hash,
-            "usage": getattr(spec.metadata, 'usage', None) or 'GENERAL',
+            "usage": getattr(getattr(spec, 'metadata', None), 'usage', None) or 'GENERAL',
             "execution": defaults,
             "ruleVersion": "screener-combination.v1",
             "selection": {"cadenceMinutes": 20, "minAppearances": 3, "dailyLimit": 3},

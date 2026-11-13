@@ -6827,6 +6827,9 @@ class StrategySpecService:
         bundle: StrategyPackageBundle,
         deployment: Mapping[str, Any] | None = None,
     ) -> list[StrategyStudioWorkflowNode]:
+        if getattr(bundle.normalized_spec, 'screener_strategy_spec', None) is not None:
+            # A native dynamic rule program is not a fixed-subscription Agent graph.
+            return []
         workflow = self._build_workflow_definition(bundle, dict(deployment or {}))
         return [node for node in workflow.nodes if node.type == "decision.agent_signal"]
 
