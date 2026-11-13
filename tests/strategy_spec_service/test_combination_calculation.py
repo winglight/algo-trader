@@ -111,7 +111,7 @@ async def test_no_complete_archive_creates_no_zero_results_or_frozen_origin():
 
 
 def service():
-    row = {"combo_id": "c", "revision": 1, "snapshot_hash": "frozen"}
+    row = {"combo_id": "c", "revision": 1, "snapshot_hash": "frozen", "snapshot_json": json.dumps({"usage": "GENERAL"})}
     value = CombinationRefreshService(
         SimpleNamespace(session_factory=None, fetch_one=AsyncMock(return_value=row)),
         screeners_client=None,
@@ -188,3 +188,38 @@ async def test_changed_definition_is_a_visible_exclusion_not_a_replay_manifest()
     assert args['skipped'] == [{'sessionDate': START.isoformat(), 'reason':'REPORT_SCREENER_REVISION_CHANGED'}]
 
 
+
+
+@pytest.mark.asyncio
+async def test_preflight_status_updates_do_not_conflict_with_unchanged_user_configuration():
+    from src.strategy_spec_service.combination_jobs import calculation_configuration
+    db = db_with_receipts()
+    expected = calculation_configuration(dict(db.one('report_combinations')))
+    # A background day transition advances the public result revision only.
+    db.conn.execute("UPDATE report_combinations SET revision=revision+1")
+    result = await submit(db, expected_configuration=expected)
+    assert result['eligibleDays'] == 2
+    assert db.one('report_combinations')['revision'] == 3
+
+
+@pytest.mark.asyncio
+async def test_preflight_still_rejects_a_changed_configuration_atomically():
+    from src.strategy_spec_service.combination_jobs import calculation_configuration
+    db = db_with_receipts()
+    expected = calculation_configuration(dict(db.one('report_combinations')))
+    db.conn.execute("UPDATE report_combinations SET auto_update=1,revision=revision+1")
+    with pytest.raises(ValueError, match='OPERATION_CONFLICT'):
+        await submit(db, expected_configuration=expected)
+    assert db.conn.execute('SELECT COUNT(*) FROM report_combination_jobs').fetchone()[0] == 0
+
+
+@pytest.mark.asyncio
+async def test_market_updates_do_not_release_portfolio_predecessor_waits():
+    db = db_with_receipts()
+    await submit(db)
+    db.conn.execute("UPDATE report_combination_jobs SET state='WAITING_DATA',reason='REPORT_PORTFOLIO_PREVIOUS_DAY_PENDING'")
+    await db.repo.resume_waiting_inputs()
+    assert db.conn.execute("SELECT COUNT(*) FROM report_combination_jobs WHERE state='QUEUED'").fetchone()[0] == 0
+    db.conn.execute("UPDATE report_combination_jobs SET reason='REPORT_HISTORY_UNAVAILABLE' WHERE session_date=?", (START.isoformat(),))
+    await db.repo.resume_waiting_inputs()
+    assert db.conn.execute("SELECT COUNT(*) FROM report_combination_jobs WHERE state='QUEUED'").fetchone()[0] == 1

@@ -36,6 +36,14 @@ def input_digest(value: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical(value).encode()).hexdigest()
 
 
+def calculation_configuration(row):
+    """Freeze user-controlled inputs, separately from background result revisions."""
+    start = row.get('history_start')
+    return {'snapshotHash': row['snapshot_hash'], 'historyStart': str(start) if start is not None else None,
+            'instrumentSpecPolicy': row.get('instrument_spec_policy', 'historical-only'),
+            'autoUpdate': bool(row.get('auto_update', False))}
+
+
 def utc_sql(value: datetime) -> str:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("REPORT_CLOCK_INVALID")
@@ -317,7 +325,7 @@ class CombinationJobRepository(BaseRepository):
         return {**json.loads(row["result_json"]), "reused": True} if row else None
 
     async def enqueue_calculation(self, *, combo_id, snapshot_hash, manifests, skipped,
-                                  expected_revision, request_id, history_anchor):
+                                  expected_revision, request_id, history_anchor, expected_configuration=None):
         """One atomic user intent. Preserve origin and reuse unchanged day generations."""
         async with self.session_factory() as session:
             combo = (await session.execute(
@@ -330,7 +338,8 @@ class CombinationJobRepository(BaseRepository):
                 (combo_id, request_id))).mappings().first()
             if prior:
                 return {**json.loads(prior["result_json"]), "reused": True}
-            if combo["revision"] != expected_revision:
+            if (calculation_configuration(combo) != expected_configuration if expected_configuration is not None
+                    else combo["revision"] != expected_revision):
                 raise ValueError("OPERATION_CONFLICT")
             if combo["snapshot_hash"] != snapshot_hash:
                 raise ValueError("REPORT_SNAPSHOT_CHANGED")
@@ -574,7 +583,8 @@ class CombinationJobRepository(BaseRepository):
         await self.execute("""
             UPDATE report_combination_jobs
             SET state='QUEUED',next_retry_at=NULL,updated_at=UTC_TIMESTAMP(6)
-            WHERE (state='WAITING_DATA' OR
+            WHERE ((state='WAITING_DATA' AND COALESCE(reason,'') NOT IN
+                    ('REPORT_PORTFOLIO_PREVIOUS_DAY_PENDING','REPORT_PORTFOLIO_CAPITAL_CHANGED')) OR
                    (state='QUEUED' AND next_retry_at IS NOT NULL AND reason IN (
             """ + placeholders + """))) AND job_id IN
                 (SELECT desired_job_id FROM report_combination_job_heads)

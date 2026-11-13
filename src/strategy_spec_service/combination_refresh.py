@@ -29,7 +29,7 @@ from ati_shared_sdk.common.screener_report_replay import (
 from .combination_calendar import CashEquityCalendar, CashSession
 from .combination_input_queue import CombinationInputQueue
 from .combination_instruments import CURRENT_REFERENCE, HISTORICAL_ONLY, instrument_policy
-from .combination_jobs import CombinationJobRepository, LostReportLease, ReportDayResult, input_digest, TRANSIENT_INPUT_ERRORS
+from .combination_jobs import CombinationJobRepository, LostReportLease, ReportDayResult, input_digest, TRANSIENT_INPUT_ERRORS, calculation_configuration
 
 LOGGER = logging.getLogger(__name__)
 MARKET_TZ = ZoneInfo("America/New_York")
@@ -411,7 +411,8 @@ class CombinationRefreshService:
         result = await self.jobs.enqueue_calculation(
             combo_id=combo_id, snapshot_hash=row["snapshot_hash"], manifests=manifests,
             skipped=skipped, expected_revision=expected_revision, request_id=request_id,
-            history_anchor=origin.isoformat() if origin else None)
+            history_anchor=origin.isoformat() if origin else None,
+            expected_configuration=calculation_configuration(row))
         self.wake()
         return result
 

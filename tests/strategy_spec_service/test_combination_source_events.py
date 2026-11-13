@@ -20,7 +20,7 @@ def service():
     value.schedule_once = AsyncMock()
     value._next_session_boundary = AsyncMock(return_value=datetime.now(timezone.utc)+timedelta(hours=1))
     value.jobs = SimpleNamespace(claim=AsyncMock(return_value=None),
-        resume_waiting_inputs=AsyncMock(),next_lease_deadline=AsyncMock(return_value=None))
+        resume_waiting_inputs=AsyncMock(),resume_portfolio_dependencies=AsyncMock(),next_lease_deadline=AsyncMock(return_value=None))
     return value
 
 
