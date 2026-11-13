@@ -78,3 +78,25 @@ async def test_gateway_marks_quote_only_display_and_removes_tag_when_chart_joins
     assert client.starts[-1].metadata['price_usage'] == 'display'
     await coordinator.subscribe('watch', symbol='SPY', timeframe=None, topics=['market.dom-SPY'])
     assert 'price_usage' not in client.starts[-1].metadata
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('order', [('watch', 'chart'), ('chart', 'watch')])
+async def test_shared_record_lease_refresh_preserves_each_owners_price_priority(order):
+    client = _Client()
+    coordinator = MarketSubscriptionCoordinator(client)
+    for owner in order:
+        topics = ['market.price.latest-SPY']
+        if owner == 'chart':
+            topics += ['market.dom-SPY', 'market.ticker-SPY']
+        await coordinator.subscribe(owner, symbol='SPY', timeframe=None, topics=topics)
+    for owner in ('watch', 'chart'):
+        await coordinator.refresh_client_lease(owner)
+        request = client.starts[-1]
+        assert request.owner_id == 'ws:' + owner
+        assert request.metadata.get('price_usage') == ('display' if owner == 'watch' else None)
+    await coordinator.unsubscribe('chart', ['market.dom-SPY'])
+    record = await coordinator.get_subscription_record('SPY')
+    assert all('price_usage' not in item for item in record.owners['ws:chart'].metadata_items())
+    await coordinator.refresh_client_lease('chart')
+    assert 'price_usage' not in client.starts[-1].metadata

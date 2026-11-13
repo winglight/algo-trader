@@ -1121,13 +1121,16 @@ class MarketSubscriptionCoordinator:
                             (record.symbol, owner_id, stream, record.timeframe if stream == "bars" else None)
                             for stream in disabled_streams
                         )
+                    metadata = dict(record.metadata)
+                    _set_price_usage(metadata, timeframe=record.timeframe, dom=remaining_flags[0],
+                        ticker=remaining_flags[1], latest_price=remaining_flags[2], bars=remaining_flags[3])
                     replacement = OwnerStreamState()
                     replacement.add_reference(
                         enable_dom=remaining_flags[0],
                         enable_ticker=remaining_flags[1],
                         enable_latest_price=remaining_flags[2],
                         enable_bars=remaining_flags[3],
-                        metadata=record.metadata,
+                        metadata=metadata,
                     )
                     record.owners[owner_id] = replacement
                 elif record is not None:
@@ -1249,6 +1252,11 @@ class MarketSubscriptionCoordinator:
                 if record.timeframe:
                     metadata.setdefault("timeframe", record.timeframe)
                     metadata.setdefault("bar_timeframe", record.timeframe)
+                # record.metadata is shared by clients. Re-derive this owner's
+                # priority from its own features on every lease renewal.
+                _set_price_usage(metadata, timeframe=record.timeframe, dom=owner_state.dom > 0,
+                    ticker=owner_state.ticker > 0, latest_price=owner_state.latest_price > 0,
+                    bars=owner_state.bars > 0)
                 requests.append(
                     MarketDataSubscriptionStartRequest(
                         subscription_id=record.subscription_id,
