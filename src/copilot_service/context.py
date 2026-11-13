@@ -7,6 +7,7 @@ partial, future-dated or unavailable data never becomes an approval to trade.
 import asyncio
 from datetime import datetime,timedelta,timezone
 import hashlib
+import math
 import re
 from urllib.parse import quote
 import httpx
@@ -22,6 +23,34 @@ def parse_time(value):
         return result.astimezone(timezone.utc) if result.tzinfo is not None else None
     except ValueError:
         return None
+
+
+def project_indicators(value, *, now, interval):
+    """Retain native indicator values and clocks without copying full chart series."""
+    series = value.get('series')
+    if not isinstance(series, list):
+        raise ValueError('INDICATORS_PAYLOAD_INVALID')
+    projected = []
+    for item in series[:8]:
+        if not isinstance(item, dict) or not isinstance(item.get('points'), list):
+            raise ValueError('INDICATORS_PAYLOAD_INVALID')
+        closed = []
+        for point in item['points']:
+            if not isinstance(point, dict):
+                continue
+            stamp = point.get('time')
+            if isinstance(stamp, bool) or not isinstance(stamp, (int, float)) or not math.isfinite(stamp):
+                continue
+            if stamp + interval <= now.timestamp():
+                closed.append({key: point[key] for key in ('time', 'value') if key in point})
+        closed.sort(key=lambda point: point['time'])
+        projected.append({key: item[key] for key in ('id', 'title', 'method', 'resetPolicy') if key in item} |
+                         dict(points=closed[-24:], nativePointCount=len(item['points']),
+                              closedPointCount=len(closed), retainedPointCount=len(closed[-24:])))
+    return {key: value[key] for key in ('schemaVersion', 'symbol', 'timeframe', 'revision', 'asOf') if key in value} | dict(
+        series=projected, nativeSeriesCount=len(series), retainedSeriesCount=len(projected),
+        selection='last_24_conservatively_closed_points_per_series',
+        completionCheck='native point time + fixed interval <= capturedAt; values are not recalculated')
 
 
 def project_order(value,kind):
@@ -162,6 +191,11 @@ class NativeContextClient:
                                completionCheck='fixed interval end <= capturedAt; may omit calendar/session-specific closed bars')
                     if not closed:packet['missingInputs'].append('CLOSED_BARS_MISSING')
                     if len(closed)<64:packet['missingInputs'].append('BAR_LOOKBACK_PARTIAL')
+                if name=='market.indicators':
+                    try:
+                        value=project_indicators(value,now=now,interval=interval)
+                    except ValueError:
+                        packet['missingInputs'].append('INDICATORS_PAYLOAD_INVALID');continue
                 if name in {'market.news','market.provider_news'}:
                     items=[]
                     articles=value.get('items',value.get('articles',[]))
@@ -174,7 +208,8 @@ class NativeContextClient:
                             packet['missingInputs'].append('FUTURE_NEWS_EXCLUDED');continue
                         items.append({key:article[key] for key in ('article_id','articleId','provider_code','source','source_url','title','published_at','publishedAt','timestamp') if key in article})
                     value={key:value[key] for key in ('scope','symbol','coverage','as_of') if key in value}|dict(items=items[:8],coverageLimitation='Native subscribed feed only; absence is not proof that no market event exists.')
-                part(name,path,value,source='options' if name=='options.valuation' else 'market-data')
+                part(name,path,value,source='options' if name=='options.valuation' else 'market-data',
+                     limits=['Selected native indicator points only; original asOf and point times remain authoritative. Empty series provides no indicator value.'] if name=='market.indicators' else None)
         return self.finish(packet)
 
     @staticmethod

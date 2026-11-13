@@ -85,6 +85,22 @@ def test_valid_answer_and_explicit_missing_evidence_complete_once():
     assert len(calls) == 1
 
 
+def test_coverage_limits_are_retained_separately_from_missing_inputs():
+    execute, calls = run([dict(answer='The available bars support this analysis.', missingInputs=[],
+                              limitations=['Only the captured historical window is covered.'])])
+    result = asyncio.run(execute())
+    assert result['limitations'] == ['Only the captured historical window is covered.']
+    assert result['missingInputs'] == ['MARKET_INDICATORS_TOO_LARGE']
+    prompt = json.loads(calls[0]['prompt'])
+    assert any('Chart analysis does not require strategy rules or account risk settings' in rule for rule in prompt['rules'])
+
+
+def test_invalid_limitations_receive_bounded_validation_repair():
+    execute, calls = run([dict(answer='Analysis', limitations='bad shape'), dict(answer='Analysis', limitations=[])])
+    assert asyncio.run(execute())['limitations'] == []
+    assert len(calls) == 2
+
+
 @pytest.mark.parametrize('revoke', [False, True])
 def test_worker_captures_once_and_rechecks_binding_before_repair(revoke):
     from types import SimpleNamespace

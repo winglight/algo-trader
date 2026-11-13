@@ -67,3 +67,43 @@ def test_options_valuation_uses_native_leg_references_without_price_or_account_o
     assert valuation['data']['rows'][0]['quote_at'] is None
     assert 'MARKET_PRICE_UNAVAILABLE' in packet['missingInputs']
     assert packet['executionAuthority'] is False
+
+
+def test_large_indicator_series_retains_native_recent_closed_values_instead_of_discarding_snapshot():
+    original_points=[dict(time=int((NOW-timedelta(minutes=5*(600-index))).timestamp()),value=100+index/7) for index in range(600)]
+    original_points += [dict(time=int(NOW.timestamp()),value=9999),dict(time=int((NOW+timedelta(minutes=5)).timestamp()),value=99999)]
+    snapshot=dict(schemaVersion='market_indicator_series.v1',symbol='QQQ',timeframe='bar_5m',revision=42,
+                  asOf=(NOW-timedelta(minutes=2)).isoformat(),series=[
+                      dict(id='ema3',title='EMA 3',points=original_points),
+                      dict(id='rsi14',title='RSI 14',points=original_points),
+                      dict(id='cvd',title='CVD (DOM)',method='dom_ofi_cumulative',resetPolicy='cme_trading_session',points=[])])
+    assert len(canonical(snapshot).encode())>16000
+    def native(request):
+        return httpx.Response(200,json=snapshot) if request.url.path=='/market/indicators/snapshot' else httpx.Response(503)
+    async def resolve():return 'http://core'
+    client=NativeContextClient(resolve,'fixture-secret',transport=httpx.MockTransport(native),clock=lambda:NOW)
+    packet=asyncio.run(client.capture({'domain':'chart','instrument':'QQQ','timeframe':'5m'},username='owner',roles=[]))
+    part=next(part for part in packet['parts'] if part['kind']=='market.indicators')
+    data=part['data']
+    assert 'MARKET_INDICATORS_TOO_LARGE' not in packet['missingInputs']
+    assert data['asOf']==snapshot['asOf'] and data['revision']==42
+    assert data['series'][0]['points']==original_points[576:600]
+    assert data['series'][0]['nativePointCount']==602 and data['series'][0]['closedPointCount']==600
+    assert data['series'][0]['retainedPointCount']==24
+    assert data['series'][2]['points']==[] and data['series'][2]['resetPolicy']=='cme_trading_session'
+    assert len(canonical(data).encode())<16000
+    assert part['payloadHash']==hashlib.sha256(canonical(data).encode()).hexdigest()
+    assert part['id'] in packet['evidenceRefs']
+    assert snapshot['series'][0]['points']==original_points,'Native source must remain unchanged'
+
+
+def test_invalid_indicator_payload_is_reported_without_blocking_other_sources():
+    def native(request):
+        if request.url.path=='/market/indicators/snapshot':return httpx.Response(200,json={'series':None})
+        if request.url.path=='/market/price/latest':return httpx.Response(200,json={'price':100,'timestamp':NOW.isoformat()})
+        return httpx.Response(503)
+    async def resolve():return 'http://core'
+    client=NativeContextClient(resolve,'fixture-secret',transport=httpx.MockTransport(native),clock=lambda:NOW)
+    packet=asyncio.run(client.capture({'domain':'chart','instrument':'QQQ','timeframe':'5m'},username='owner',roles=[]))
+    assert 'INDICATORS_PAYLOAD_INVALID' in packet['missingInputs']
+    assert [part['kind'] for part in packet['parts']]==['market.price']
