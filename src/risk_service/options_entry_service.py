@@ -34,6 +34,39 @@ def fixed_quote_entry(request):
         and (scenario is None or scenario.algorithm == 'quote' and not scenario.opinion_enabled))
 
 
+async def refresh_quote_cohort(service, request, query, account, market, policy):
+    """Reacquire expired independent sources, without renewing their clocks.
+
+    Native costs can complete before a slow Account read or quote retry. Their
+    initial five-second acquisition window is separate from the fixed-LMT
+    handoff lifetime. Two bounded passes let the lagging sources catch up; the
+    ordinary assessment still rejects a cohort that cannot be current together.
+    """
+    if policy.method != 'BROKER_WHAT_IF':
+        return account, market, policy
+    for _ in range(2):
+        now = datetime.now(timezone.utc)
+        reads = {}
+        if (now - utc_datetime(account.observation.as_of)).total_seconds()*1000 >= request.spec.risk_policy.account_snapshot_max_age_ms:
+            reads['account'] = service.guardian.account.snapshot(request.context, refresh=True)
+        if utc_datetime(market.expires_at) <= now:
+            reads['market'] = service.guardian.market.snapshot(query)
+        if (now - utc_datetime(policy.as_of)).total_seconds() >= 5 or utc_datetime(policy.expires_at) <= now:
+            reads['policy'] = service.policies.policy(request)
+        if not reads:
+            break
+        results = await asyncio.gather(*reads.values(), return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+        current = dict(zip(reads, results))
+        account = current.get('account', account)
+        market = current.get('market', market)
+        if 'policy' in current:
+            policy = OptionEntryPolicyEvidence.model_validate(current['policy'].model_dump(mode='json'))
+    return account, market, policy
+
+
 def opening_command_expiry(request, evidence, lease):
     # A fixed, confirmed LMT price can rest during this bounded writer lease.
     # Source snapshots retain their original acquisition expiry. Risk checks
@@ -131,13 +164,13 @@ class OptionEntryService:
                 # Finish any quote reacquisition before the final funds read;
                 # otherwise that slow quote can consume the renewed funds TTL.
                 market = await self.guardian.market.snapshot(query)
-            if (datetime.now(timezone.utc)-utc_datetime(account.observation.as_of)).total_seconds() > 2:
-                # Native quotes/qualification can finish after the concurrent
-                # funds read. Recollect funds once instead of freezing an
-                # opening with less than three seconds left for handoff.
-                # Both the original source clocks and all freshness checks
-                # remain authoritative; this never extends either snapshot.
+            if (datetime.now(timezone.utc)-utc_datetime(account.observation.as_of)).total_seconds()*1000 >= spec.risk_policy.account_snapshot_max_age_ms:
+                # Reacquire genuinely expired funds. An arbitrary two-second
+                # threshold was spending a still-current fee cohort on another
+                # complete Account download. Claim/send independently refresh
+                # funds again; the saved Account validity is unchanged.
                 account = await self.guardian.account.snapshot(target, refresh=True)
+            account, market, policy = await refresh_quote_cohort(self, request, query, account, market, policy)
         underlying = None
         if spec.entry_policy.underlying_trigger is not None or spec.entry_policy.closed_bar_trigger is not None:
             from ati_shared_sdk.common.options.underlying_market import UnderlyingScope

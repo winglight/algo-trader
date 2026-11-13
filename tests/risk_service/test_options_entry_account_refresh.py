@@ -112,7 +112,7 @@ async def test_quote_entry_overlaps_native_account_and_market_and_joins_failures
         policy=AsyncMock(side_effect=costs)))
     request = SimpleNamespace(context=object(), model_policy=None, assessment_phase='ENTRY', spec=SimpleNamespace(
         legs=[], bindings=[], entry_policy=SimpleNamespace(schedule=None, underlying_trigger=None, closed_bar_trigger=None,
-            trade_date='2026-10-22', max_quote_age_ms=5000, max_leg_skew_ms=1000)))
+            trade_date='2026-10-22', max_quote_age_ms=5000, max_leg_skew_ms=1000), risk_policy=SimpleNamespace(account_snapshot_max_age_ms=5000)))
     with patch('src.risk_service.options_entry_service.OptionEntryPolicyEvidence.model_validate'), \
          patch('src.risk_service.options_entry_service.OptionMarketCalendarQuery'), \
          patch('src.risk_service.options_entry_service.OptionMarketQuery'), \
@@ -134,7 +134,7 @@ async def test_quote_entry_reacquires_an_expired_quote_after_slow_funds_read(old
     fresh = SimpleNamespace(expires_at=utc_string(datetime.now(timezone.utc)+timedelta(minutes=1)))
     calendar = SimpleNamespace(expires_at=fresh.expires_at)
     fresh_account=SimpleNamespace(observation=SimpleNamespace(as_of=utc_string(datetime.now(timezone.utc))))
-    old_account=SimpleNamespace(observation=SimpleNamespace(as_of=utc_string(datetime.now(timezone.utc)-timedelta(seconds=4))))
+    old_account=SimpleNamespace(observation=SimpleNamespace(as_of=utc_string(datetime.now(timezone.utc)-timedelta(seconds=6))))
     guardian = SimpleNamespace(account=SimpleNamespace(snapshot=AsyncMock(side_effect=[old_account if old_funds else fresh_account,fresh_account])),
         market=SimpleNamespace(calendar=AsyncMock(return_value=calendar), snapshot=AsyncMock(side_effect=[expired, fresh])),
         require_new_entry=lambda: None)
@@ -142,7 +142,7 @@ async def test_quote_entry_reacquires_an_expired_quote_after_slow_funds_read(old
         policy=AsyncMock(return_value=SimpleNamespace(model_dump=lambda **kw: {}))))
     request = SimpleNamespace(context=object(), model_policy=None, assessment_phase='ENTRY', spec=SimpleNamespace(
         legs=[], bindings=[], entry_policy=SimpleNamespace(schedule=None, underlying_trigger=None, closed_bar_trigger=None,
-            trade_date='2026-10-22', max_quote_age_ms=5000, max_leg_skew_ms=1000)))
+            trade_date='2026-10-22', max_quote_age_ms=5000, max_leg_skew_ms=1000), risk_policy=SimpleNamespace(account_snapshot_max_age_ms=5000)))
     with patch('src.risk_service.options_entry_service.OptionEntryPolicyEvidence.model_validate'), \
          patch('src.risk_service.options_entry_service.OptionMarketCalendarQuery'), \
          patch('src.risk_service.options_entry_service.OptionMarketQuery'), \
