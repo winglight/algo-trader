@@ -51,7 +51,6 @@ from ati_shared_sdk.common.account_api import (
     AccountServiceUnavailable,
 )
 from ati_shared_sdk.common.options.account_client import OptionAccountClient
-from ati_shared_sdk.common.broker.client import BrokerRunnerClient
 from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
 from ati_shared_sdk.common.options.market import OptionMarketClient
 from ati_shared_sdk.common.options.errors import OptionDomainError
@@ -960,9 +959,6 @@ def create_app(
             await app.state.spec_runtime_client.reload()
             LOGGER.info("Reloaded running Strategy SPEC risk registrations from dependency source")
 
-        from .spec_replay import run_spec_replay
-        background_tasks.append(asyncio.create_task(run_spec_replay(option_signals,
-            _reload_spec_runtime_after_start),name="risk-spec-runtime-source-replay"))
         if monitor is not None:
             app.state.risk_monitor = monitor
         if orders_client is not None:
@@ -1184,6 +1180,13 @@ def create_app(
                     signals=ChangeSignals(resources.redis_manager)).run(),
                     name="risk.account-budget"))
                 guardian.start()
+            # Strategy Spec replays registrations by calling back into Risk.
+            # Schedule that handshake only after all blocking initialization;
+            # starting it earlier can exhaust peer readiness while this
+            # lifespan still prevents the Risk API from serving requests.
+            from .spec_replay import run_spec_replay
+            background_tasks.append(asyncio.create_task(run_spec_replay(option_signals,
+                _reload_spec_runtime_after_start), name="risk-spec-runtime-source-replay"))
             yield
         except asyncio.CancelledError:
             LOGGER.info("Risk service lifespan cancelled; shutting down")
