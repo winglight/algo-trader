@@ -64,6 +64,8 @@ class Database:
         self.queries = []
         self.fail_result_insert = False
         self.now = datetime(2026, 10, 16, 21, tzinfo=timezone.utc)
+        self.conn.create_function("JSON_UNQUOTE", 1, lambda value:
+                                  json.loads(value) if isinstance(value, str) and value.startswith('"') else value)
         self.conn.create_function("JSON_LENGTH", 1, lambda value:
                                   len(json.loads(value)) if value is not None else None)
         self.conn.create_function("utc_now", 0, lambda: self.clock())
@@ -519,3 +521,26 @@ async def test_source_recovery_preserves_unrelated_execution_backoff():
     await db.repo.resume_waiting_inputs()
     assert await db.repo.claim() is None
     assert await db.repo.next_lease_deadline() == db.now + timedelta(seconds=300)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('engine,state,expected', [
+    ('verified-engine', 'COMPLETE_NO_TRADES', 'QUEUED'),
+    ('older-engine', 'COMPLETE_NO_TRADES', 'WAITING_DATA'),
+    ('verified-engine', 'WAITING_DATA', 'WAITING_DATA'),
+])
+async def test_portfolio_dependency_resumes_only_after_matching_published_predecessor(engine,state,expected):
+    db = Database()
+    await enqueue(db)
+    first = await db.repo.claim()
+    await db.repo.complete(first, result(first, net='0', state='COMPLETE_NO_TRADES', trades=0))
+    db.conn.execute("UPDATE report_combination_days SET state=? WHERE session_date='2026-10-16'", (state,))
+    db.conn.execute("UPDATE report_combination_day_results SET evidence_json=?", (json.dumps({'engineDigest':engine}),))
+    next_job = await db.repo.enqueue(combo_id='c',session_date=date(2026,10,19),snapshot_hash='frozen',
+        manifest={'engineDigest':'verified-engine'})
+    db.conn.execute("UPDATE report_combination_jobs SET state='WAITING_DATA',reason='REPORT_PORTFOLIO_CAPITAL_CHANGED' WHERE job_id=?", (next_job['job_id'],))
+    db.conn.execute("UPDATE report_combinations SET auto_update=0")
+    await db.repo.resume_portfolio_dependencies()
+    row = db.conn.execute("SELECT state FROM report_combination_jobs WHERE job_id=?",(next_job['job_id'],)).fetchone()
+    assert row['state'] == expected
+    assert db.one('report_combinations')['auto_update'] == 0

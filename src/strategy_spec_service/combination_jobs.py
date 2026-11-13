@@ -593,6 +593,8 @@ class CombinationJobRepository(BaseRepository):
     async def resume_portfolio_dependencies(self):
         # A completed predecessor is the event that releases the next day.
         # Missing or failed market evidence remains a blocker, never zero PnL.
+        # MariaDB can compare JSON scalar wrappers from different columns as
+        # unequal even for identical bytes. Compare the extracted hash text.
         return await self.execute("""UPDATE report_combination_jobs AS j
             SET state='QUEUED',next_retry_at=NULL,updated_at=UTC_TIMESTAMP(6)
             WHERE j.state='WAITING_DATA' AND j.reason IN
@@ -604,7 +606,7 @@ class CombinationJobRepository(BaseRepository):
                 WHERE d.combo_id=j.combo_id AND d.session_date<j.session_date
                 AND (d.state NOT IN ('COMPLETE','COMPLETE_NO_SELECTION','COMPLETE_NO_TRADES')
                     OR r.evidence_json IS NULL OR JSON_EXTRACT(r.evidence_json,'$.engineDigest') IS NULL
-                    OR JSON_EXTRACT(r.evidence_json,'$.engineDigest')<>JSON_EXTRACT(j.input_json,'$.engineDigest'))
+                    OR JSON_UNQUOTE(JSON_EXTRACT(r.evidence_json,'$.engineDigest'))<>JSON_UNQUOTE(JSON_EXTRACT(j.input_json,'$.engineDigest')))
                 AND COALESCE(d.reason,'') NOT LIKE 'SCAN_%'
                 AND COALESCE(d.reason,'') NOT IN ('REPORT_SCAN_ARCHIVE_UNAVAILABLE',
                     'REPORT_SCREENER_REVISION_CHANGED','REPORT_BEFORE_FROZEN_ORIGIN'))""")
