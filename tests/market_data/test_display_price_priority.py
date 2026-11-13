@@ -1,4 +1,4 @@
-"""Display-only stock quotes never own the executable-price freshness SLO."""
+"""Explicit stock/FX displays never own the executable-price freshness SLO."""
 import asyncio
 import json
 from dataclasses import replace
@@ -21,12 +21,16 @@ from src.server.market_subscriptions import MarketSubscriptionCoordinator
     (False, 'STK', 'display', 200), (True, 'STK', 'display', 503),
     (False, 'FUT', 'display', 503), (False, 'STK', None, 503),
     (False, 'STK', 'unknown', 503),
+    (False, 'CASH', 'display', 200), (False, 'FX', 'display', 200),
+    (True, 'CASH', 'display', 503), (True, 'FX', 'display', 503),
+    (False, 'CASH', None, 503), (False, 'FX', 'unknown', 503),
 ])
 async def test_display_age_does_not_fail_health_or_restart_but_critical_owners_do(critical, sec_type, usage, expected):
     service = MarketDataService(MarketDataServiceSettings(latest_price_max_delay_seconds=5))
     service._ib_client = SimpleNamespace(connection_state_snapshot=lambda: {'connected': True})
     service._live_market_data_paused = lambda **_: (False, 0)
-    config = MarketDataSubscription(symbol='UUUU', sec_type=sec_type, enable_latest_price=True,
+    symbol = 'USDCNH' if sec_type in {'CASH', 'FX'} else 'UUUU'
+    config = MarketDataSubscription(symbol=symbol, sec_type=sec_type, enable_latest_price=True,
         enable_dom=False, enable_ticker=False, enable_bars=False,
         metadata={'price_usage': usage} if usage is not None else {})
     handle = _SubscriptionHandle(service, config, object())
