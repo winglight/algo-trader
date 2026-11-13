@@ -156,6 +156,10 @@ def _request_timeout(
                 except (TypeError, ValueError):
                     requested_timeout = 120
         return max(default_timeout, float(long_timeout), float(requested_timeout + 5))
+    if re.fullmatch(r"/spec/reports/v2/combinations/[^/]+/(calculate|backfill)", upstream_path) or upstream_path == "/spec/reports/v2/combinations/compare":
+        # Calculation prepares frozen historical evidence before committing the
+        # idempotent receipt. It is not an ordinary small mutation.
+        return max(default_timeout, float(long_timeout), 65.0)
     if upstream_path.startswith("/spec/reports/v2/optimization") or upstream_path == "/spec/reports/v2/mcp":
         return max(default_timeout, float(long_timeout), 65.0)
     if upstream_path not in _LONG_REQUEST_PATHS:
@@ -271,7 +275,12 @@ async def _proxy_request(
                 "upstream_request_id": safe_request_id,
             },
         )
-        detail = str(exc).strip() or f"Strategy Spec service request failed via {base_url}{upstream_path}"
+        timeout_failure = isinstance(exc, httpx.TimeoutException)
+        detail = {
+            "code": "STRATEGY_SPEC_UPSTREAM_TIMEOUT" if timeout_failure else "STRATEGY_SPEC_UPSTREAM_UNAVAILABLE",
+            "message": "等待策略服务响应超时；请求结果尚不确定，请使用原请求编号恢复。" if timeout_failure else "暂时无法连接策略服务；请保留原请求编号后重试。",
+            "outcome": "UNKNOWN", "requestId": safe_request_id,
+        }
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail) from exc
 
     content_type = response.headers.get("content-type")

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+import pytest
+import httpx
+from fastapi import HTTPException
 
 from starlette.requests import Request
 
@@ -71,3 +74,40 @@ def test_local_admin_is_required_for_import_install_and_deployment_mutations() -
     assert _requires_local_admin("POST", "spec/deployments/9/start") is True
     assert _requires_local_admin("GET", "spec/deployments/9") is False
     assert _requires_local_admin("POST", "spec/runtime/reports") is False
+
+
+def test_historical_calculation_and_backfill_do_not_use_short_mutation_timeout():
+    request = _request("POST", long_timeout=90)
+    for action in ("calculate", "backfill"):
+        assert _request_timeout(request, f"/spec/reports/v2/combinations/combo-id/{action}", 10) == 90
+    assert _request_timeout(request, "/spec/reports/v2/combinations/compare", 10) == 90
+    assert _request_timeout(request, "/spec/reports/v2/combinations/combo-id", 10) == 10
+    assert _request_timeout(_request("GET"), "/spec/reports/v2/combinations/combo-id", 10) == 10
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure,code", [(httpx.ReadTimeout(""), "STRATEGY_SPEC_UPSTREAM_TIMEOUT"),
+    (httpx.ConnectError("private-upstream/credential-must-not-leak"), "STRATEGY_SPEC_UPSTREAM_UNAVAILABLE")])
+async def test_transport_failure_has_unknown_outcome_and_no_internal_url(monkeypatch, failure, code):
+    from src.server.routes import strategy_spec as module
+    from unittest.mock import AsyncMock
+    request = _request("POST")
+    request.state.request_id = "public-request-id"
+    monkeypatch.setattr(module, "require_service_license", lambda *a, **kw: None)
+    monkeypatch.setattr(module, "require_runtime_entitlement", lambda *a, **kw: None)
+    monkeypatch.setattr(module, "cloud_context_headers_from_request", lambda *a: {})
+    monkeypatch.setattr(module, "_resolve_service_url", AsyncMock(return_value=("http://private-upstream", 10, None)))
+    request._body = b"{}"
+    class Client:
+        def __init__(self, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        async def request(self, *args, **kwargs): raise failure
+    monkeypatch.setattr(module.httpx, "AsyncClient", Client)
+    with pytest.raises(HTTPException) as caught:
+        await module._proxy_request(request, "spec/reports/v2/combinations/combo-id/calculate", SimpleNamespace(roles=("admin",)))
+    assert caught.value.status_code == 503
+    assert caught.value.detail["code"] == code
+    assert caught.value.detail["outcome"] == "UNKNOWN"
+    assert caught.value.detail["requestId"] == "public-request-id"
+    assert "private-upstream" not in str(caught.value.detail)
