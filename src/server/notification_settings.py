@@ -509,7 +509,7 @@ class NotificationDispatcher:
         return outcomes
 
     async def dispatch_channel(
-        self, notification: "Notification", channel: str
+        self, notification: "Notification", channel: str, *, classify_ambiguous: bool = False
     ) -> dict[str, str]:
         """Dispatch one requested external channel without exposing credentials."""
 
@@ -534,10 +534,15 @@ class NotificationDispatcher:
                 await self._send_telegram(notification, settings)
             else:
                 await self._send_email(notification, settings)
-        except Exception:
+        except Exception as exc:
             self._logger.warning(
                 "Notification dispatch failed for channel %s", normalized, exc_info=True
             )
+            if classify_ambiguous:
+                not_sent = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+                rejected = isinstance(exc, httpx.HTTPStatusError) and 400 <= exc.response.status_code < 500
+                if not (not_sent or rejected):
+                    return {"status": "UNKNOWN", "code": "notification_delivery_outcome_unknown"}
             return {"status": "FAILED", "code": "notification_delivery_failed"}
         return {"status": "SENT", "code": "notification_delivered"}
 
@@ -577,3 +582,4 @@ try:  # pragma: no cover - avoid circular import at runtime
     from .notifications import Notification
 except Exception:  # pragma: no cover - type checking only
     Notification = Any  # type: ignore
+
