@@ -21,6 +21,7 @@ class GuardianRuntime:
         self.details, self.specs, self.warmers = {}, {}, {}
         self.watchers, self.jobs, self.refreshes = {}, {}, {}
         self.dirty_accounts, self.pending, self.queued = set(), {}, set()
+        self.account_pending = {}
         self.queue = asyncio.Queue()
         self.quote_times, self.spot_times, self.spot_required = {}, {}, {}
         self.coverage, self.covered = {}, set()
@@ -320,8 +321,10 @@ class GuardianRuntime:
         except OptionDomainError:
             pass
 
-    def enqueue(self, identity, *, observe=False):
+    def enqueue(self, identity, *, observe=False, account_observed=None):
         self.pending[identity] = self.pending.get(identity, False) or observe
+        if account_observed is not None:
+            self.account_pending[identity] = account_observed
         if identity not in self.jobs and identity not in self.queued:
             self.queued.add(identity)
             self.queue.put_nowait(identity)
@@ -337,10 +340,12 @@ class GuardianRuntime:
         try:
             while identity in self.pending and identity in self.details:
                 observe = self.pending.pop(identity)
+                account_observed = self.account_pending.pop(identity, None)
                 state = self.details[identity].session
                 try:
                     current = await self.guardian.repository.get(identity, state.execution_target)
-                    await self.guardian.advance(current, refresh_account=False, observe=observe, observation_only=True)
+                    await self.guardian.advance(current, refresh_account=False, observe=observe, observation_only=True,
+                        account_observed=account_observed)
                     current = await self.guardian.repository.get(identity, state.execution_target)
                     await self.track(current)
                 except OptionDomainError as exc:
@@ -358,25 +363,28 @@ class GuardianRuntime:
                 try:
                     while key in self.dirty_accounts:
                         self.dirty_accounts.discard(key)
+                        observed_account = False
                         try:
                             if self.guardian.account is not None:
                                 await self.guardian.account.snapshot(target, refresh=True)
+                                observed_account = True
                         except Exception as exc:
                             if isinstance(exc, asyncio.CancelledError):
                                 raise
                             LOGGER.warning('Guardian account collection awaits new evidence: %s', getattr(exc, 'code', type(exc).__name__))
                         for identity, details in list(self.details.items()):
                             if details.session.execution_target == target:
-                                self.enqueue(identity, observe=True)
+                                self.enqueue(identity, observe=True, account_observed=observed_account)
                 finally:
                     self.refreshes.pop(key, None)
             self.refreshes[key] = self.spawn(collect())
 
-    async def sync(self, keys=None, *, refresh=False, recover=False, renew_fences=False, review_changed=False):
+    async def sync(self, keys=None, *, refresh=False, recover=False, renew_fences=False, review_changed=False, account_changed=False):
         async with self.sync_lock:
-            await self._sync(keys, refresh=refresh, recover=recover, renew_fences=renew_fences, review_changed=review_changed)
+            await self._sync(keys, refresh=refresh, recover=recover, renew_fences=renew_fences, review_changed=review_changed,
+                account_changed=account_changed)
 
-    async def _sync(self, keys=None, *, refresh=False, recover=False, renew_fences=False, review_changed=False):
+    async def _sync(self, keys=None, *, refresh=False, recover=False, renew_fences=False, review_changed=False, account_changed=False):
         if recover:
             await self.guardian.recover_once()
         found, targets, after = set(), {}, ''
@@ -392,7 +400,7 @@ class GuardianRuntime:
                     await self.renew(identity)
                 if review_changed:
                     self.request_review(identity)
-                self.enqueue(identity, observe=True)
+                self.enqueue(identity, observe=True, account_observed=True if account_changed else None)
             if len(batch) < 100:
                 break
             after = batch[-1].session.protection_session_id
@@ -403,9 +411,10 @@ class GuardianRuntime:
             for target in targets.values():
                 self.refresh(target)
 
-    async def sync_notified(self, keys=None, *, refresh=False, recover=False, renew_fences=False, review_changed=False):
+    async def sync_notified(self, keys=None, *, refresh=False, recover=False, renew_fences=False, review_changed=False, account_changed=False):
         try:
-            await self.sync(keys, refresh=refresh, recover=recover, renew_fences=renew_fences, review_changed=review_changed)
+            await self.sync(keys, refresh=refresh, recover=recover, renew_fences=renew_fences, review_changed=review_changed,
+                account_changed=account_changed)
             self.ready.set()
         except asyncio.CancelledError:
             raise
@@ -436,7 +445,8 @@ class GuardianRuntime:
                             renew_fences=reset or any(topic in {'orders.options.emergency.progress', 'runner.options.context',
                                 'risk.options.command'} for topic, _ in hints),
                             review_changed=reset or any(topic in {'risk.options.command', 'risk.options.budget',
-                                'orders.options.facts', 'runner.options.financial', 'runner.options.context'} for topic, _ in hints))
+                                'orders.options.facts', 'runner.options.financial', 'runner.options.context'} for topic, _ in hints),
+                            account_changed=any(topic == 'options.account' for topic, _ in hints))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -463,7 +473,7 @@ class GuardianRuntime:
             if key[0] == identity:
                 timer.cancel()
                 self.timers.pop(key, None)
-        for store in (self.specs, self.quote_times, self.spot_times, self.spot_required, self.coverage, self.pending, self.stream_errors):
+        for store in (self.specs, self.quote_times, self.spot_times, self.spot_required, self.coverage, self.pending, self.account_pending, self.stream_errors):
             store.pop(identity, None)
         self.covered.discard(identity)
         self.fired = {token for token in self.fired if token[0] != identity}

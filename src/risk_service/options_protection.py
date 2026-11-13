@@ -28,6 +28,9 @@ from ati_shared_sdk.common.options.close_authorization import build_close_author
 from .exposure_repository import ExposureRequest, AccountScope
 
 EXIT_PRIORITY = {"RESIDUAL": 0, "ASSIGNMENT": 0, "GLOBAL_HALT": 0, "TIME": 1, "USER": 2, "STOP": 3, "TAKE_PROFIT": 4, 'PROFIT_STAGE':5}
+# Internal absence marker, never a snapshot or a wire value. None remains an
+# explicit failed/unavailable Account observation and clears that source.
+ACCOUNT_UNOBSERVED = object()
 
 
 def protection_progress(details):
@@ -473,12 +476,19 @@ class OptionProtectionRepository:
 
     async def record_inputs(self, orders, account, *, owner, epoch):
         orders = ProtectionOrdersEvidence.model_validate(orders.model_dump(mode="json"))
-        account = AccountEvidenceSnapshot.model_validate(account.model_dump(mode="json")) if account is not None else None
+        account_observed = account is not ACCOUNT_UNOBSERVED
+        if account_observed:
+            account = AccountEvidenceSnapshot.model_validate(account.model_dump(mode="json")) if account is not None else None
         query = orders.query
         async with self.sessions() as session:
             await self.exposure._lock(session, account_key(query.context))
             details = await self._read(session, query.protection_session_id, query.context)
             await self._writer(session, details, owner, epoch)
+            if not account_observed:
+                # Merge independent source observations under the same lock.
+                # The reducer below still checks the retained original clocks,
+                # completeness and ownership; omission grants no new authority.
+                account = details.account_evidence
             previous = details.orders_evidence
             if previous is not None:
                 versions = {item.order_group.order_group_id: item.resource_version for item in orders.groups}

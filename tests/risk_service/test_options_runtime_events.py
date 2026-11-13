@@ -93,6 +93,43 @@ async def test_idle_guardian_does_not_scan_and_ignores_its_own_state_output():
 
 
 @pytest.mark.asyncio
+async def test_actual_account_source_notification_is_kept_separate_from_quote_omission():
+    actor = runtime()
+    actor.sync_notified = AsyncMock()
+    task = asyncio.create_task(actor.changes())
+    try:
+        await until(lambda: actor.sync_notified.await_count == 1)
+        actor.signals.notify('options.account', 'account-key')
+        await until(lambda: actor.sync_notified.await_count == 2)
+        assert actor.sync_notified.await_args.kwargs['account_changed'] is True
+        actor.signals.notify('orders.options.state', 'account-key')
+        await until(lambda: actor.sync_notified.await_count == 3)
+        assert actor.sync_notified.await_args.kwargs['account_changed'] is False
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await actor.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failed', [False, True])
+async def test_independent_account_refresh_preserves_success_or_explicit_failure_in_the_input_queue(failed):
+    actor = runtime()
+    target = ExecutionTarget(broker='ALPACA', environment='PAPER', account_id='account', profile_id='fixture', expected_generation=1)
+    actor.details['session'] = N(session=N(execution_target=target))
+    if failed:
+        actor.guardian.account.snapshot.side_effect = OptionDomainError('ACCOUNT_SNAPSHOT_STALE', 'Synthetic failure')
+    actor.refresh(target)
+    async with asyncio.timeout(1):
+        await until(lambda: not actor.refreshes)
+    actor.guardian.account.snapshot.assert_awaited_once_with(target, refresh=True)
+    assert actor.account_pending['session'] is (not failed)
+    actor.enqueue('session', observe=False)
+    assert actor.account_pending['session'] is (not failed), 'A later quote omission cannot erase the explicit Account outcome.'
+    await actor.close()
+
+
+@pytest.mark.asyncio
 async def test_projection_failure_waits_for_actual_event_without_timer_retries():
     actor = runtime()
     actor.guardian.repository.active.side_effect = ConnectionError('projection database unavailable')
