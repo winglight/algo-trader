@@ -5710,6 +5710,14 @@ class MarketDataService:
                 adapter_id = await self._active_broker_adapter_id()
                 if not adapter_id or adapter_id.lower() != 'ibkr_paper':
                     return
+                health_reader = getattr(self, 'health_snapshot', None)
+                if callable(health_reader):
+                    health = await health_reader()
+                    if (health.get('ib_connected') is True
+                            and health.get('active_subscription_count', 0) > health.get('stale_stream_count', 0)):
+                        LOGGER.warning('Contract qualification deferred while other broker streams remain healthy',
+                            extra={'subscription_id':config.subscription_id, 'symbol':config.symbol})
+                        return
                 await self._request_broker_runner_restart(reason='contract_qualification_unavailable',
                     details=dict(subscription_id=config.subscription_id,symbol=config.symbol,
                                  stream=_subscription_stream_label(config),error=str(exc)))
@@ -5718,6 +5726,7 @@ class MarketDataService:
             except Exception:
                 LOGGER.exception('Contract qualification recovery failed')
         self._qualification_recovery_task = asyncio.create_task(recover(),name='market-qualification-recovery')
+
 
     async def _resolve_contract(self, config: MarketDataSubscription) -> Any:
         if _is_default_index_future_root_config(config):

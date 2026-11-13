@@ -77,3 +77,25 @@ async def sync_history_cache_targets(
 @router.get("/status")
 async def get_history_cache_status(request: Request) -> list[Mapping[str, Any]]:
     return await _get_manager(request).status()
+
+
+
+from datetime import datetime
+class HistoryCacheRepairRequest(BaseModel):
+    symbol: str = Field(min_length=1, max_length=64)
+    timeframes: list[str] = Field(min_length=1, max_length=6)
+    start: datetime
+    end: datetime
+
+
+@router.post('/repair', status_code=202)
+async def repair_history_cache(payload: HistoryCacheRepairRequest, request: Request):
+    from src.market_data.history_repair import schedule_history_repair
+    try:
+        return await schedule_history_repair(_get_manager(request), **payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(503, detail=str(exc)) from exc
+
+
