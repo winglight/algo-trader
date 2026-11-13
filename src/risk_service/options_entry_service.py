@@ -47,7 +47,7 @@ async def refresh_quote_cohort(service, request, query, account, market, policy)
     for _ in range(2):
         now = datetime.now(timezone.utc)
         reads = {}
-        if (now - utc_datetime(account.observation.as_of)).total_seconds()*1000 >= request.spec.risk_policy.account_snapshot_max_age_ms:
+        if (now - utc_datetime(account.observation.as_of)).total_seconds()*1000 >= min(5000, request.spec.risk_policy.account_snapshot_max_age_ms):
             reads['account'] = service.guardian.account.snapshot(request.context, refresh=True)
         if utc_datetime(market.expires_at) <= now:
             reads['market'] = service.guardian.market.snapshot(query)
@@ -164,13 +164,12 @@ class OptionEntryService:
                 # Finish any quote reacquisition before the final funds read;
                 # otherwise that slow quote can consume the renewed funds TTL.
                 market = await self.guardian.market.snapshot(query)
-            if (datetime.now(timezone.utc)-utc_datetime(account.observation.as_of)).total_seconds()*1000 >= spec.risk_policy.account_snapshot_max_age_ms:
+            if (datetime.now(timezone.utc)-utc_datetime(account.observation.as_of)).total_seconds()*1000 >= min(5000, spec.risk_policy.account_snapshot_max_age_ms):
                 # Reacquire genuinely expired funds. An arbitrary two-second
                 # threshold was spending a still-current fee cohort on another
                 # complete Account download. Claim/send independently refresh
                 # funds again; the saved Account validity is unchanged.
                 account = await self.guardian.account.snapshot(target, refresh=True)
-            account, market, policy = await refresh_quote_cohort(self, request, query, account, market, policy)
         underlying = None
         if spec.entry_policy.underlying_trigger is not None or spec.entry_policy.closed_bar_trigger is not None:
             from ati_shared_sdk.common.options.underlying_market import UnderlyingScope
@@ -182,6 +181,12 @@ class OptionEntryService:
             calendar = await self.guardian.market.calendar(calendar.query)
         if account is None:
             account = await self.guardian.account.snapshot(target, refresh=True)
+        if request.model_policy is None:
+            # Calendar/underlying reads may consume the initial cohort's TTL.
+            # Join the bounded refresh immediately before assessment; retain all
+            # original source clocks and let assessment reject any remaining
+            # stale calendar, underlying, quote, funds or fee evidence.
+            account, market, policy = await refresh_quote_cohort(self, request, query, account, market, policy)
         self.guardian.require_new_entry()
         now = datetime.now(timezone.utc)
         try:
@@ -319,3 +324,4 @@ class OptionEntryService:
         proof=await self.guardian._orders().retire_expired_unsent(command)
         await self.repository.retire_expired_unsent(proof)
         return proof
+
