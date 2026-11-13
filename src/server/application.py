@@ -64,6 +64,7 @@ except Exception:  # pragma: no cover - database optional
     create_session_factory = None  # type: ignore[assignment]
 
 from .notifications import NotificationManager, NotificationRepository
+from .forwarded_notifications import retry_worker as notification_retry_worker
 from .notification_settings import (
     NotificationDispatcher,
     NotificationSettingsManager,
@@ -616,6 +617,8 @@ async def _persist_forwarded_notification(app: FastAPI, topic: str, payload: Any
     if not isinstance(metadata, dict):
         metadata = {}
     try:
+        if await manager.forward_persisted_system_notification(payload):
+            return
         await manager.push(
             message,
             level=str(payload.get("level") or "info"),
@@ -1311,11 +1314,17 @@ def create_app(
         )
 
 
+        notification_retry_task = asyncio.create_task(
+            notification_retry_worker(app), name="notification-delivery-retry"
+        )
         try:
             yield
         except asyncio.CancelledError:
             LOGGER.info("API service lifespan cancelled; shutting down")
         finally:
+            notification_retry_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await notification_retry_task
             if api_registrar is not None:await api_registrar.stop()
             native_agent_hub=getattr(app.state,"agent_session_hub",None)
             if native_agent_hub is not None:await native_agent_hub.close()
@@ -2177,4 +2186,5 @@ def create_app(
     )
 
     return app
+
 

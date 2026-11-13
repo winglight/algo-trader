@@ -410,6 +410,43 @@ class NotificationManager:
                 logger.warning("Notification dispatch error: %s", exc)
         return notification
 
+    async def forward_persisted_system_notification(self, payload: Mapping[str, Any]) -> bool:
+        """Reuse a producer's persisted event; never persist its broadcast again.
+
+        Identity is the producer ID plus occurrence timestamp, not text/rounded
+        time. Recovery alerts intentionally reuse IDs after their cooldown.
+        """
+        if not self._use_redis_system_storage(str(payload.get("category") or "")):
+            return False
+        identifier = payload.get("id")
+        if not isinstance(identifier, str) or not self._is_system_notification_id(identifier):
+            return False
+        created_at = _deserialize_datetime(payload.get("created_at"))
+        if created_at is None:
+            return False
+        # Do not use the display loader, which catches read failures: a failed
+        # identity lookup must not fall back to inserting a second event.
+        client = await self._redis_manager.get_client()
+        raw_items = await client.lrange(self._system_redis_key, 0, -1)
+        existing = None
+        for raw in raw_items:
+            try:
+                item = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            if (isinstance(item, dict) and item.get("id") == identifier
+                    and _deserialize_datetime(item.get("created_at")) == created_at):
+                existing = self._notification_from_payload(item)
+                break
+        if existing is None:
+            return False
+        if self._dispatcher is not None:
+            from .forwarded_notifications import enqueue, deliver
+            occurrence = await enqueue(client, existing, self._system_ttl_seconds)
+            if occurrence is not None:
+                await deliver(client, self._dispatcher, existing, occurrence, self._system_ttl_seconds)
+        return True
+
     async def list(
         self,
         *,
@@ -744,3 +781,4 @@ class NotificationManager:
             await client.delete(self._system_redis_key)
         except Exception:
             logger.warning("Failed to clear system notifications from Redis", exc_info=True)
+
