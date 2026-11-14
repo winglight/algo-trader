@@ -176,6 +176,7 @@ class BrokerAccountRepository(BaseRepository):
         correlation_id: str | None,
         previous_revision: int | None = None,
         target_revision: int | None = None,
+        request_hash: str | None = None,
     ) -> tuple[Mapping[str, Any], bool]:
         operation_id = str(uuid4())
         result = await self.execute(
@@ -183,8 +184,8 @@ class BrokerAccountRepository(BaseRepository):
             INSERT IGNORE INTO broker_profile_operations (
                 operation_id, operation_type, profile_id, status, step,
                 idempotency_key, actor, correlation_id, previous_revision,
-                target_revision, created_at, updated_at
-            ) VALUES (?, ?, ?, 'running', 'accepted', ?, ?, ?, ?, ?, UTC_TIMESTAMP(6), UTC_TIMESTAMP(6))
+                target_revision, recovery_json, created_at, updated_at
+            ) VALUES (?, ?, ?, 'running', 'accepted', ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(6), UTC_TIMESTAMP(6))
             """,
             (
                 operation_id,
@@ -195,6 +196,7 @@ class BrokerAccountRepository(BaseRepository):
                 correlation_id,
                 previous_revision,
                 target_revision,
+                _dump({"request_hash": request_hash}) if request_hash else None,
             ),
         )
         row = await self.fetch_one(
@@ -204,6 +206,49 @@ class BrokerAccountRepository(BaseRepository):
         if row is None:
             raise RuntimeError("failed to persist broker profile operation")
         return row, bool(result.rowcount)
+
+    async def commit_option_fee_configuration(
+        self, *, operation_id: str, profile_id: str, expected_revision: int,
+        config: Mapping[str, Any], config_fingerprint: str, updated_by: str,
+    ) -> bool:
+        """The fee CAS and its completion receipt share one durable transaction.
+
+        The already-persisted exact request may resume after a crash before this
+        transaction. A rollback leaves it running, never a guessed success.
+        """
+        async with self.session_factory() as session:
+            try:
+                operation = (await session.execute(
+                    "SELECT status FROM broker_profile_operations WHERE operation_id = ? FOR UPDATE",
+                    (operation_id,),
+                )).mappings().first()
+                if operation is None:
+                    raise RuntimeError("Fee operation is unavailable")
+                if operation["status"] == "completed":
+                    await session.commit()
+                    return True
+                if operation["status"] != "running":
+                    await session.rollback()
+                    return False
+                result = await session.execute("""UPDATE broker_adapter_profiles SET
+                    config_json = ?, config_fingerprint = ?, updated_by = ?,
+                    connection_revision = COALESCE(connection_revision, revision),
+                    revision = revision + 1, updated_at = UTC_TIMESTAMP(6)
+                    WHERE profile_id = ? AND revision = ? AND deleted_at IS NULL""",
+                    (_dump(dict(config)), config_fingerprint, updated_by, profile_id, expected_revision))
+                if not result.rowcount:
+                    await session.rollback()
+                    return False
+                await session.execute("""UPDATE broker_profile_operations SET
+                    status = 'completed', step = 'completed', target_revision = ?,
+                    completed_at = UTC_TIMESTAMP(6), updated_at = UTC_TIMESTAMP(6)
+                    WHERE operation_id = ? AND status = 'running'""",
+                    (expected_revision + 1, operation_id))
+                await session.commit()
+                return True
+            except BaseException:
+                await session.rollback()
+                raise
 
     async def complete_operation(self, operation_id: str, *, target_revision: int | None) -> None:
         await self.execute(
@@ -221,14 +266,15 @@ class BrokerAccountRepository(BaseRepository):
             (profile_uuid, operation_id),
         )
 
-    async def fail_operation(self, operation_id: str, *, code: str, message: str) -> None:
+    async def fail_operation(self, operation_id: str, *, code: str, message: str, only_running: bool = False) -> None:
         await self.execute(
             """
             UPDATE broker_profile_operations SET status = 'failed', step = 'failed',
                 error_code = ?, secret_free_error_message = ?, completed_at = UTC_TIMESTAMP(6),
                 updated_at = UTC_TIMESTAMP(6) WHERE operation_id = ?
+                AND (? = 0 OR status = 'running')
             """,
-            (code, message, operation_id),
+            (code, message, operation_id, only_running),
         )
 
     async def get_operation(self, operation_id: str) -> Mapping[str, Any] | None:
@@ -258,10 +304,10 @@ class BrokerAccountRepository(BaseRepository):
                     id, profile_id, adapter_type, display_name, environment,
                     management_mode, enabled, lifecycle_status, configuration_status,
                     diagnostic_codes_json, config_schema_version, config_json,
-                    config_fingerprint, current_broker_account_id, revision,
+                    config_fingerprint, current_broker_account_id, revision, connection_revision,
                     created_by, updated_by, created_at, updated_at, deleted_at,
                     singleton_adapter_type
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     profile.id,
@@ -279,6 +325,7 @@ class BrokerAccountRepository(BaseRepository):
                     profile.config_fingerprint,
                     profile.current_broker_account_id,
                     profile.revision,
+                    profile.effective_connection_revision,
                     profile.created_by,
                     profile.updated_by,
                     _db_time(profile.created_at),
@@ -307,13 +354,16 @@ class BrokerAccountRepository(BaseRepository):
         config: Mapping[str, Any],
         config_fingerprint: str,
         updated_by: str,
+        connection_changed: bool = True,
     ) -> bool:
         result = await self.execute(
             """
             UPDATE broker_adapter_profiles SET
                 display_name = ?, enabled = ?, lifecycle_status = ?,
                 configuration_status = ?, diagnostic_codes_json = ?, config_json = ?,
-                config_fingerprint = ?, updated_by = ?, revision = revision + 1,
+                config_fingerprint = ?, updated_by = ?,
+                connection_revision = CASE WHEN ? THEN revision + 1 ELSE COALESCE(connection_revision, revision) END,
+                revision = revision + 1,
                 updated_at = UTC_TIMESTAMP(6)
             WHERE profile_id = ? AND revision = ? AND deleted_at IS NULL
             """,
@@ -326,6 +376,7 @@ class BrokerAccountRepository(BaseRepository):
                 _dump(dict(config)),
                 config_fingerprint,
                 updated_by,
+                connection_changed,
                 profile_id,
                 expected_revision,
             ),
@@ -346,8 +397,17 @@ class BrokerAccountRepository(BaseRepository):
         )
         return bool(result.rowcount)
 
+    async def ensure_profile_connection_storage(self) -> None:
+        """Add the native connection fence without changing any historical revision."""
+        await self.execute("""ALTER TABLE broker_adapter_profiles
+            ADD COLUMN IF NOT EXISTS connection_revision BIGINT NULL""")
+        # Backfill the authentic pre-fee revision once; later metadata edits retain it.
+        await self.execute("""UPDATE broker_adapter_profiles
+            SET connection_revision = revision WHERE connection_revision IS NULL""")
+
     async def ensure_account_storage(self) -> None:
         """Upgrade existing installations without keys or destructive history edits."""
+        await self.ensure_profile_connection_storage()
         await self.execute("""ALTER TABLE broker_accounts
             ADD COLUMN IF NOT EXISTS broker_account_ref VARCHAR(191) NULL""")
         # Existing profile environment is only a connection configuration hint.
@@ -430,7 +490,7 @@ class BrokerAccountRepository(BaseRepository):
                 """
                 UPDATE broker_adapter_profiles SET current_broker_account_id = ?,
                     lifecycle_status = 'ready', configuration_status = 'valid',
-                    diagnostic_codes_json = JSON_ARRAY(), revision = revision + 1,
+                    diagnostic_codes_json = JSON_ARRAY(), connection_revision = revision + 1, revision = revision + 1,
                     updated_by = ?, updated_at = UTC_TIMESTAMP(6)
                 WHERE id = ? AND revision = ? AND deleted_at IS NULL
                 """,
@@ -492,7 +552,7 @@ class BrokerAccountRepository(BaseRepository):
                 """
                 UPDATE broker_adapter_profiles SET current_broker_account_id = ?,
                     lifecycle_status = 'ready', configuration_status = 'valid',
-                    diagnostic_codes_json = JSON_ARRAY(), revision = revision + 1,
+                    diagnostic_codes_json = JSON_ARRAY(), connection_revision = revision + 1, revision = revision + 1,
                     updated_by = ?, updated_at = UTC_TIMESTAMP(6)
                 WHERE id = ? AND management_mode = 'deployment_singleton' AND deleted_at IS NULL
                 """,
@@ -799,6 +859,7 @@ class BrokerAccountRepository(BaseRepository):
                 else None
             ),
             revision=int(row["revision"]),
+            connection_revision=(int(row["connection_revision"]) if row.get("connection_revision") is not None else None),
             created_by=str(row["created_by"]),
             updated_by=str(row["updated_by"]),
             created_at=_utc(row["created_at"]),

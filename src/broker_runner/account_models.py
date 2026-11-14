@@ -103,6 +103,11 @@ class BrokerProfile:
     created_at: datetime
     updated_at: datetime
     deleted_at: datetime | None = None
+    connection_revision: int | None = None
+
+    @property
+    def effective_connection_revision(self) -> int:
+        return self.revision if self.connection_revision is None else self.connection_revision
 
     @property
     def configured(self) -> bool:
@@ -131,6 +136,7 @@ class BrokerProfile:
             "credentials": {"configured": secrets_configured},
             "current_broker_account_id": self.current_broker_account_id,
             "revision": self.revision,
+            "connection_revision": self.effective_connection_revision,
             "created_at": self.created_at.isoformat(),
             "updated_at": self.updated_at.isoformat(),
         }

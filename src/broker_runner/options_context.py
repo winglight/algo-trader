@@ -111,9 +111,10 @@ class RunnerOptionContext:
     @staticmethod
     def _matches(proof, current):
         _, profile, account, broker, connected, nonce = current
-        return (proof.profile_id, proof.profile_account_id, proof.profile_revision, proof.broker,
+        return (proof.profile_id, proof.profile_account_id,
+                proof.connection_revision if proof.connection_revision is not None else proof.profile_revision, proof.broker,
                 proof.environment, proof.connected_at, proof.connection_nonce) == (
-                profile.profile_id, profile.current_broker_account_id, profile.revision, broker,
+                profile.profile_id, profile.current_broker_account_id, getattr(profile, "effective_connection_revision", profile.revision), broker,
                 profile.environment, connected, nonce)
 
     async def establish(self, request: OptionContextRequest) -> OptionConnectionContext:
@@ -143,7 +144,8 @@ class RunnerOptionContext:
                 proof = VerifiedOptionConnection(broker=broker, environment=profile.environment,
                     native_identity_hash=account_ref_hash(f"options:{broker}:{profile.environment}", native),
                     profile_id=profile.profile_id, profile_account_id=profile.current_broker_account_id,
-                    profile_revision=profile.revision, runner_instance_id=self.instance,
+                    profile_revision=profile.revision, connection_revision=getattr(profile, "effective_connection_revision", profile.revision),
+                    runner_instance_id=self.instance,
                     connected_at=connected, connection_nonce=nonce)
                 checked = await self._current(request.profile_id)
                 require(checked[0] is active and self._matches(proof, checked), "EXECUTION_TARGET_CHANGED", "Connection changed during broker account verification.")

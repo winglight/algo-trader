@@ -15,6 +15,7 @@ class OrdinaryAccountScope:
     native_account: str
     adapter_id: str
     environment: str
+    # Historical field name; guard the connection revision, not editable fee metadata.
     profile_revision: object
     connected_since: datetime
     epoch: int
@@ -67,7 +68,7 @@ class OrdinaryAccountAuthority:
         require(native and native in candidates,
                 'BROKER_ACCOUNT_IDENTITY_MISMATCH', 'Native broker account differs from the selected profile.')
         result = OrdinaryAccountScope(profile_id, profile.current_broker_account_id, native, active.adapter_id,
-            profile.environment, getattr(profile, 'revision', None), state.connected_since, self._epoch, id(active))
+            profile.environment, getattr(profile, 'effective_connection_revision', getattr(profile, 'revision', None)), state.connected_since, self._epoch, id(active))
         require(before == (active.connection_state_snapshot().connected_since, self._epoch),
                 'EXECUTION_TARGET_CHANGED', 'Connection changed while observing the native account.')
         self.current(result)
