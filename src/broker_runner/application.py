@@ -43,6 +43,7 @@ from src.broker_runner.option_underlying_routes import router as option_underlyi
 from src.broker_runner.options_context import RunnerOptionContext
 from src.broker_runner.options_calendar_rules import BrokerCalendarRules
 from src.broker_runner.options_lifecycle import OptionLifecycleArchive
+from src.broker_runner.underlying_reference_store import UnderlyingReferenceStore
 from src.broker_runner.options_normalization import RunnerOptionNormalizer
 from src.broker_runner.options_backfill import RunnerOptionActivityBackfill
 from src.broker_runner.options_activity_interpretation import RunnerOptionActivityInterpreter
@@ -884,6 +885,8 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 app.state.option_journal.signals.notify('runner.options.journal')
                 app.state.option_journal.signals.notify('runner.options.context')
             app.state.option_lifecycle_archive = OptionLifecycleArchive(create_session_factory(database_engine))
+            app.state.underlying_reference_store = UnderlyingReferenceStore(create_session_factory(database_engine))
+            await app.state.underlying_reference_store.initialize()
             app.state.option_activity_backfill = RunnerOptionActivityBackfill(app.state.option_journal)
             app.state.option_activity_interpreter = RunnerOptionActivityInterpreter(app.state.option_journal)
         if database_engine is not None and broker_account_profile_service is not None:
@@ -1029,6 +1032,9 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 await app.state.option_journal.signals.close()
             app.state.option_journal = None
             app.state.option_lifecycle_archive = None
+            if app.state.underlying_reference_store is not None:
+                await app.state.underlying_reference_store.aclose()
+                app.state.underlying_reference_store = None
             app.state.option_activity_backfill = None
             app.state.option_activity_interpreter = None
             if app.state.option_context is not None:
@@ -1078,6 +1084,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     app.include_router(option_dispatch_router)
     app.state.option_journal = None
     app.state.option_lifecycle_archive = None
+    app.state.underlying_reference_store = None
     app.state.option_activity_backfill = None
     app.state.option_activity_interpreter = None
     app.state.options_service_auth = OptionServiceAuth.from_json(env_map.get("ATI_OPTIONS_SERVICE_TOKENS"))

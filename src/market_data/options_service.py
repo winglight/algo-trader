@@ -94,6 +94,15 @@ class OptionMarketService:
         await self.runner.guard_option_context(market_scope(query.context))
         return result.model_dump(mode="json")
 
+    async def underlying_research_reference(self, query):
+        from ati_shared_sdk.common.options.market_reads import market_scope
+        from ati_shared_sdk.common.options.underlying_reference import UnderlyingResearchQuery
+        require(type(query) is UnderlyingResearchQuery, 'UNDERLYING_REQUEST_INVALID', 'Only explicit research may read retained stock references.')
+        await self.runner.guard_option_context(market_scope(query.context))
+        result = await self.runner.underlying_research_reference(query)
+        await self.runner.guard_option_context(market_scope(query.context))
+        return result
+
     async def underlying_history(self, query):
         from ati_shared_sdk.common.options.market_reads import market_scope
         await self.runner.guard_option_context(market_scope(query.context))
