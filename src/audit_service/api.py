@@ -17,7 +17,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, status
 
 from src.config import load_project_env
 
-from .repository import AuditRepository
+from .repository import AuditGroupChanged, AuditRepository
 from .schemas import (
     AuditFunnelResponse,
     AuditFunnelExplainResponse,
@@ -33,6 +33,9 @@ from .schemas import (
     AuditIssueListResponse,
     AuditIssueResolveResponse,
     AuditIssueBulkResolveResponse,
+    AuditIssueGroupListResponse,
+    AuditIssueGroupResolveRequest,
+    AuditIssueGroupResolveResponse,
     AuditEventListResponse,
 )
 
@@ -1545,6 +1548,42 @@ async def list_issues(
         to_time=to_time,
     )
     return AuditIssueListResponse(items=items, total=len(items))
+
+
+@router.get("/audit/issue-groups", response_model=AuditIssueGroupListResponse)
+async def list_issue_groups(
+    request: Request,
+    status_filter: str | None = Query(None, alias="status"),
+    severity: str | None = Query(None),
+    stage: str | None = Query(None),
+    from_time: datetime | None = Query(None, alias="from"),
+    to_time: datetime | None = Query(None, alias="to"),
+    strategy_id: str | None = Query(None),
+    correlation_id: str | None = Query(None),
+    signature: str | None = Query(None),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=100),
+) -> AuditIssueGroupListResponse:
+    groups = await _get_repository(request).list_issue_groups(
+        status=status_filter, severity=severity, stage=stage,
+        from_time=from_time, to_time=to_time, strategy_id=strategy_id,
+        correlation_id=correlation_id, signature=signature,
+    )
+    return AuditIssueGroupListResponse(
+        items=groups[offset:offset + limit], total=len(groups),
+        total_issues=sum(group.count for group in groups),
+    )
+
+
+@router.post("/audit/issue-groups/resolve", response_model=AuditIssueGroupResolveResponse)
+async def resolve_issue_group(
+    payload: AuditIssueGroupResolveRequest, request: Request,
+) -> AuditIssueGroupResolveResponse:
+    try:
+        group, resolved_count = await _get_repository(request).resolve_issue_group(**payload.model_dump())
+    except AuditGroupChanged as exc:
+        raise HTTPException(409, detail={"code": "AUDIT_GROUP_CHANGED"}) from exc
+    return AuditIssueGroupResolveResponse(group=group, resolved_count=resolved_count)
 
 
 @router.post("/audit/issues/{issue_id}/resolve", response_model=AuditIssueResolveResponse)

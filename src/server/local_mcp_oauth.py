@@ -536,6 +536,8 @@ document.getElementById('login').addEventListener('submit',async e=>{e.preventDe
         "execute": "Start or stop native deployments within existing Risk controls",
         "admin": "Change the native broker connection configuration",
         "account-admin": "Activate server-configured account policy and manage native limits and privileged Risk controls",
+        "local-runtime:read": "Read native observations and Audit diagnostics",
+        "local-runtime:prepare": "Import research, prepare non-executing drafts and mark handled Audit groups Done",
     }
     body = (
         "<p><strong>"
@@ -561,7 +563,7 @@ document.getElementById('login').addEventListener('submit',async e=>{e.preventDe
             + '" value="1"'
             + (" checked disabled" if required else "")
             + '><span class="permission-text"><strong>'
-            + html.escape(scope.split(":")[0] + ": " + labels[scope.split(":")[1]])
+            + html.escape(scope.split(":")[0] + ": " + labels.get(scope, labels[scope.split(":")[1]]))
             + '</strong><small>'
             + ("Required to connect" if required else "Optional")
             + (

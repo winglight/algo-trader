@@ -113,6 +113,39 @@ class AuditIssueBulkResolveResponse(BaseModel):
     total: int = 0
 
 
+class AuditIssueGroup(BaseModel):
+    signature: str
+    count: int
+    open_count: int
+    latest: AuditIssue
+    group_hash: str
+
+
+class AuditIssueGroupListResponse(BaseModel):
+    items: list[AuditIssueGroup] = Field(default_factory=list)
+    total: int
+    total_issues: int
+
+
+class AuditIssueGroupResolveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    signature: str = Field(min_length=1, max_length=512)
+    expected_group_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    status: str | None = None
+    severity: str | None = None
+    stage: str | None = None
+    from_time: datetime | None = Field(default=None, alias="from")
+    to_time: datetime | None = Field(default=None, alias="to")
+    strategy_id: str | None = None
+    correlation_id: str | None = None
+
+
+class AuditIssueGroupResolveResponse(BaseModel):
+    group: AuditIssueGroup
+    resolved_count: int
+
+
 class AuditEventListResponse(BaseModel):
     items: list[AuditEvent] = Field(default_factory=list)
     total: int

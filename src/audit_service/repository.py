@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Iterable
 
 from .analysis import detect_issues
-from .schemas import AuditEvent, AuditFunnelResponse, AuditFunnelStage, AuditIssue
+from .schemas import AuditEvent, AuditFunnelResponse, AuditFunnelStage, AuditIssue, AuditIssueGroup
 
 _STAGE_ORDER = [
     "infra",
@@ -162,6 +164,34 @@ def _filter_list_events(
     return filtered[:limit] if limit > 0 else filtered
 
 
+def _issue_signature(issue: AuditIssue) -> str:
+    signature = issue.details.get("signature")
+    return signature if isinstance(signature, str) and signature else f"{issue.stage}|{issue.severity}|{issue.title}"
+
+
+def _group_issues(issues: list[AuditIssue]) -> list[AuditIssueGroup]:
+    grouped: dict[str, list[AuditIssue]] = {}
+    for issue in issues:
+        grouped.setdefault(_issue_signature(issue), []).append(issue)
+    groups = []
+    for signature, members in grouped.items():
+        # A compact review identity covers every member without returning its
+        # payload. New arrivals or any status change invalidate a pending Done.
+        identity = json.dumps(sorted((item.id, item.status) for item in members), separators=(",", ":"))
+        groups.append(AuditIssueGroup(
+            signature=signature,
+            count=len(members),
+            open_count=sum(item.status == "open" for item in members),
+            latest=members[0],
+            group_hash=hashlib.sha256(identity.encode()).hexdigest(),
+        ))
+    return groups
+
+
+class AuditGroupChanged(ValueError):
+    """The reviewed group no longer matches the current native anomalies."""
+
+
 def _filter_issue_snapshot(
     issues: list[AuditIssue],
     *,
@@ -170,6 +200,9 @@ def _filter_issue_snapshot(
     stage: str | None,
     from_time: datetime | None,
     to_time: datetime | None,
+    strategy_id: str | None = None,
+    correlation_id: str | None = None,
+    signature: str | None = None,
 ) -> list[AuditIssue]:
     filtered = [
         issue
@@ -179,8 +212,11 @@ def _filter_issue_snapshot(
         and (status is None or issue.status == status)
         and (severity is None or issue.severity == severity)
         and (stage is None or issue.stage == stage)
+        and (strategy_id is None or issue.details.get('strategy_id') == strategy_id)
+        and (correlation_id is None or issue.details.get('correlation_id') == correlation_id)
+        and (signature is None or _issue_signature(issue) == signature)
     ]
-    filtered.sort(key=lambda item: item.detected_at, reverse=True)
+    filtered.sort(key=lambda item: (item.detected_at, item.id), reverse=True)
     return filtered
 
 
@@ -454,6 +490,36 @@ class AuditRepository:
             issue.resolved_at = datetime.utcnow()
             self._issues[issue_id] = issue
             return issue
+
+    async def list_issue_groups(self, **filters) -> list[AuditIssueGroup]:
+        # Freeze mutable status while holding the same lock as Done, so a
+        # returned hash and representative describe one consistent snapshot.
+        async with self._lock:
+            snapshot = await asyncio.to_thread(
+                lambda: [issue.model_copy() for issue in self._issues.values()]
+            )
+        issues = await asyncio.to_thread(_filter_issue_snapshot, snapshot, **filters)
+        return await asyncio.to_thread(_group_issues, issues)
+
+    async def resolve_issue_group(
+        self, *, signature: str, expected_group_hash: str, **filters
+    ) -> tuple[AuditIssueGroup, int]:
+        async with self._lock:
+            issues = await asyncio.to_thread(
+                _filter_issue_snapshot, list(self._issues.values()), signature=signature, **filters
+            )
+            groups = await asyncio.to_thread(_group_issues, issues)
+            if not groups or groups[0].group_hash != expected_group_hash:
+                raise AuditGroupChanged(signature)
+            resolved_count = 0
+            resolved_at = datetime.now(timezone.utc)
+            for issue in issues:
+                if issue.status == "open":
+                    issue.status = "resolved"
+                    issue.resolved_at = resolved_at
+                    resolved_count += 1
+            group = (await asyncio.to_thread(_group_issues, issues))[0]
+            return group, resolved_count
 
     async def resolve_all_issues(
         self,

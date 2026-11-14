@@ -1,27 +1,27 @@
 {
   "schema": "ati.mcp-coverage/1",
-  "catalogRevision": "5a449843ba5aaa98cf850510598eff9f239cd85ff7628726418610a456fed8a3",
+  "catalogRevision": "7e4c2e24bc1fba7bd8e19a264a1be3509da7c21667e49f65bbd3c86ce20bccbc",
   "measurement": {
-    "toolCount": 179,
+    "toolCount": 182,
     "toolsByModule": {
-      "runtime": 70,
+      "runtime": 73,
       "copilot": 8,
       "options": 101
     },
-    "canonicalGatewayHttpOperations": 257,
+    "canonicalGatewayHttpOperations": 264,
     "gatewayExposure": {
       "PROTOCOL": 16,
-      "MAPPED": 54,
+      "MAPPED": 57,
       "NOT_EXPOSED": 34,
       "LOCAL_CONTROL": 35,
-      "LOCAL_SETTINGS": 4,
+      "LOCAL_SETTINGS": 6,
       "OPERATIONS_ADMINISTRATION": 16,
       "OWNER_PROXY_BOUNDARY": 41,
       "EXTERNAL_PUBLICATION": 6,
       "CONTROLLED_ALTERNATIVE": 6,
       "NATIVE_FACT_BOUNDARY": 3,
       "LOCAL_RISK_CONFIGURATION": 6,
-      "LOCAL_CONNECTION_CONFIGURATION": 29,
+      "LOCAL_CONNECTION_CONFIGURATION": 31,
       "JOURNAL_CONTENT": 7
     },
     "limitation": "Tool counts are not REST coverage percentages. Proxy child APIs, bounded replay and protocol receipts are distinct units. Dynamic deployment/product/consent filtering can only reduce this maximum catalog."
@@ -66,6 +66,48 @@
       "native": {
         "method": "GET",
         "path": "/account/watchlist"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_audit_events",
+      "module": "runtime",
+      "operationId": "local_audit_events@cb1061dc8c699ef3455a2f84d3507b1d67410c9af40eb109ec732fa0661f1251",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/audit/events"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_audit_issues",
+      "module": "runtime",
+      "operationId": "local_audit_issues@9f3c3ff9204a5d5a416fe6297506a792eae769c53332505b4c390afefa4aba41",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:read"
+      ],
+      "native": {
+        "method": "GET",
+        "path": "/audit/issue-groups"
+      },
+      "implementation": "native_handler"
+    },
+    {
+      "name": "local_audit_resolve_group",
+      "module": "runtime",
+      "operationId": "local_audit_resolve_group@3bd974a9f4a73ffd637f1e073b60c616f86abb83ed3324ceb46a1acf6824c355",
+      "scopes": [
+        "local-runtime:connect",
+        "local-runtime:prepare"
+      ],
+      "native": {
+        "method": "POST",
+        "path": "/audit/issue-groups/resolve"
       },
       "implementation": "native_handler"
     },
@@ -1571,7 +1613,7 @@
     {
       "name": "local_options_recover_connection",
       "module": "options",
-      "operationId": "local_options_recover_connection@5bb7b8598643d76c087380d364c7bc19cdb6ecdf40b60113a7c84e7d35fc4749",
+      "operationId": "local_options_recover_connection@465a5efb0c57203adf46d774d098f9208fc9b2d1ccb9ec665ba2cae9e460aca2",
       "scopes": [
         "local-options:connect",
         "local-options:trade"
@@ -2723,6 +2765,22 @@
       "reason": "Local authentication, product binding, credentials or native Agent transport has its own authority boundary."
     },
     {
+      "method": "GET",
+      "path": "/ai/assessment-policy",
+      "summary": "assessment_policy",
+      "exposure": "LOCAL_SETTINGS",
+      "tools": [],
+      "reason": "Provider credential writes and connection tests remain in shared local administrator settings."
+    },
+    {
+      "method": "PUT",
+      "path": "/ai/assessment-policy",
+      "summary": "assessment_policy",
+      "exposure": "LOCAL_SETTINGS",
+      "tools": [],
+      "reason": "Provider credential writes and connection tests remain in shared local administrator settings."
+    },
+    {
       "method": "DELETE",
       "path": "/ai/provider",
       "summary": "provider",
@@ -2865,6 +2923,36 @@
       "exposure": "OPERATIONS_ADMINISTRATION",
       "tools": [],
       "reason": "Operational logs, service lifecycle and notification configuration are outside the trading business contract."
+    },
+    {
+      "method": "GET",
+      "path": "/audit/events",
+      "summary": "Read native Audit events",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_audit_events"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "GET",
+      "path": "/audit/issue-groups",
+      "summary": "Read Audit anomalies grouped by signature",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_audit_issues"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
+    },
+    {
+      "method": "POST",
+      "path": "/audit/issue-groups/resolve",
+      "summary": "Mark one reviewed Audit group Done",
+      "exposure": "MAPPED",
+      "tools": [
+        "local_audit_resolve_group"
+      ],
+      "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
     },
     {
       "method": "DELETE",
@@ -4098,6 +4186,22 @@
       "method": "POST",
       "path": "/runtime/broker-accounts/{profile_id}/ib-account-mode/recover",
       "summary": "recover_ib_account_mode",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "GET",
+      "path": "/runtime/broker-accounts/{profile_id}/option-fees",
+      "summary": "get_broker_option_fees",
+      "exposure": "LOCAL_CONNECTION_CONFIGURATION",
+      "tools": [],
+      "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."
+    },
+    {
+      "method": "PATCH",
+      "path": "/runtime/broker-accounts/{profile_id}/option-fees",
+      "summary": "configure_broker_option_fees",
       "exposure": "LOCAL_CONNECTION_CONFIGURATION",
       "tools": [],
       "reason": "Broker/connection/credential configuration stays in native local controls; only separately mapped bounded contracts are delegated."

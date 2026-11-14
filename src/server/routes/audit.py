@@ -212,6 +212,30 @@ async def proxy_audit_root(
     return await _proxy_request(request, "")
 
 
+@router.get("/audit/events", summary="Read native Audit events")
+async def proxy_audit_events(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Response:
+    return await _proxy_request(request, "events")
+
+
+@router.get("/audit/issue-groups", summary="Read Audit anomalies grouped by signature")
+async def proxy_audit_issue_groups(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Response:
+    return await _proxy_request(request, "issue-groups")
+
+
+@router.post("/audit/issue-groups/resolve", summary="Mark one reviewed Audit group Done")
+async def proxy_audit_resolve_group(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Response:
+    return await _proxy_request(request, "issue-groups/resolve")
+
+
 @router.api_route(
     "/audit/{path:path}",
     methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
