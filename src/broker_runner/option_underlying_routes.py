@@ -3,22 +3,25 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import math
+import logging
 
 from fastapi import APIRouter, Request
 from pydantic import ValidationError
-from algo_trader_broker_sdk import BrokerContractError
+from algo_trader_broker_sdk import BrokerContractError, BrokerError, HistoricalTickBidAsk
 from ati_shared_sdk.common.options.canonical import strict_json_loads, utc_datetime, utc_string, decimal_string
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.market_reads import market_scope
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.underlying_market import (UnderlyingHistoryQuery, UnderlyingHistoryPage,
     UnderlyingSubscription, UnderlyingLease, UnderlyingControl, UnderlyingQuote, UnderlyingScope, UnderlyingSnapshot)
+from ati_shared_sdk.common.options.underlying_reference import UnderlyingResearchQuery
 
 from .options_routes import _authorize
 from .options_stream_routes import _manager
 
 router = APIRouter(prefix='/broker/options/v1/underlying', tags=['broker-options'])
 MARKET = frozenset({'market'})
+log = logging.getLogger(__name__)
 
 
 async def parse(request, model):
@@ -71,15 +74,66 @@ async def snapshot(request: Request):
         'UNDERLYING_DATA_INVALID', 'Native quote timestamp must have a timezone.')
     quote_at = utc_string(quote_at)
     try:
-        return UnderlyingSnapshot(context=query.context, underlying=query.underlying,
+        result = UnderlyingSnapshot(context=query.context, underlying=query.underlying,
             bid=price(native.get('bid')), ask=price(native.get('ask')), last=price(native.get('last')),
             bid_size=price(native.get('bidSize')), ask_size=price(native.get('askSize')),
             as_of=quote_at, observed_at=utc_string(datetime.now(timezone.utc)),
             feed=str(native.get('dataFeed') or 'UNKNOWN'), price_quality=native.get('dataQuality') or 'UNKNOWN',
             quote_time_basis='PROVIDER_QUOTE' if native.get('quoteTimestamp') else 'PROVIDER_SNAPSHOT',
-            source=query.context.broker+':native_stock_market').model_dump(mode='json')
+            source=query.context.broker+':native_stock_market')
     except ValidationError as exc:
         raise OptionDomainError('UNDERLYING_DATA_INVALID', 'Native underlying snapshot violates its time or price contract.', status=502) from exc
+
+    store = getattr(request.app.state, 'underlying_reference_store', None)
+    if store is not None:
+        try:
+            await store.retain(result)
+        except Exception:
+            # Persistence failure must not hide a valid native current quote.
+            log.warning('Complete underlying reference could not be retained; source clocks were not modified.')
+    return result.model_dump(mode='json')
+
+
+@router.post('/research-reference')
+async def research_reference(request: Request):
+    runtime = _authorize(request, MARKET)
+    query = await parse(request, UnderlyingResearchQuery)
+    active, _ = await runtime.guard(market_scope(query.context))
+    nonce = runtime._nonce
+    store = getattr(request.app.state, 'underlying_reference_store', None)
+    require(store is not None, 'UNDERLYING_REFERENCE_UNAVAILABLE', 'Retained stock research storage is unavailable.')
+
+    async def native_history():
+        require(query.context.broker == 'IBKR', 'UNDERLYING_QUOTE_MISSING',
+            'No retained paired stock BBO; this adapter has no supported historical BID_ASK reference path.')
+        now = datetime.now(timezone.utc)
+        try:
+            rows = await active.get_historical_ticks(contract(query.underlying), end_datetime=now,
+                number_of_ticks=1000, what_to_show='BID_ASK', use_rth=False, ignore_size=False)
+        except BrokerError as exc:
+            raise OptionDomainError('UNDERLYING_QUOTE_MISSING', 'Native historical stock BID_ASK is unavailable.', status=502) from exc
+        await checked(runtime, query, active, nonce)
+        valid = []
+        for row in rows:
+            if (not isinstance(row, HistoricalTickBidAsk) or not isinstance(row.time, datetime)
+                    or row.time.tzinfo is None or row.time.utcoffset() is None or row.time > now):
+                continue
+            try:
+                quote = UnderlyingSnapshot(context=query.context, underlying=query.underlying,
+                    bid=price(row.bid_price), ask=price(row.ask_price), last=None,
+                    bid_size=price(row.bid_size), ask_size=price(row.ask_size), as_of=utc_string(row.time),
+                    observed_at=utc_string(datetime.now(timezone.utc)), feed='IBKR_HISTORICAL_BID_ASK',
+                    price_quality='FROZEN', quote_time_basis='PROVIDER_QUOTE',
+                    source='IBKR:native_stock_market')
+                from ati_shared_sdk.common.options.underlying_reference import complete_reference
+                if complete_reference(quote):valid.append(quote)
+            except (ValueError, OptionDomainError):
+                continue
+        return max(valid, key=lambda item: utc_datetime(item.as_of)) if valid else None
+
+    result = await store.read(query, native_history)
+    await checked(runtime, query, active, nonce)
+    return result.model_dump(mode='json')
 
 
 

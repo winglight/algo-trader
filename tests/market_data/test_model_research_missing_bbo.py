@@ -73,7 +73,8 @@ async def test_missing_or_receipt_only_reference_is_not_fabricated_as_research_b
 
 
 @pytest.mark.asyncio
-async def test_complete_research_model_evidence_retains_reference_provenance(tmp_path,monkeypatch):
+@pytest.mark.parametrize('reference_kind',[None,'NATIVE_SNAPSHOT','HISTORICAL_BID_ASK'])
+async def test_complete_research_model_evidence_retains_reference_provenance(tmp_path,monkeypatch,reference_kind):
     from datetime import datetime,timezone
     from hashlib import sha256
     import ati_shared_sdk.common.options.canonical as canonical
@@ -82,6 +83,15 @@ async def test_complete_research_model_evidence_retains_reference_provenance(tmp
     from ati_shared_sdk.common.options.model_market import OptionModelInputQuery
     import src.market_data.model_inputs as module
     spec=OptionExecutionSpec.model_validate(json.loads((Path(__file__).parents[1]/'orders/fixtures/options-journal.json').read_text())['spec'])
+    original_context=spec.execution_target
+    if reference_kind=='HISTORICAL_BID_ASK':
+        original_context=original_context.model_copy(update={'broker':'IBKR'})
+        spec=spec.model_copy(update={'execution_target':original_context,
+            'bindings':[b.model_copy(update={'broker':'IBKR'}) for b in spec.bindings]})
+    if reference_kind:
+        spec=spec.model_copy(update={'execution_target':original_context.model_copy(update={
+            'expected_generation':original_context.expected_generation+1}),
+            'bindings':[b.model_copy(update={'generation':original_context.expected_generation+1}) for b in spec.bindings]})
     now=datetime(2026,10,5,14,tzinfo=timezone.utc)
     class Clock(datetime):
         @classmethod
@@ -110,18 +120,37 @@ async def test_complete_research_model_evidence_retains_reference_provenance(tmp
         missing_contract_ids=[],observed_at=stamp,expires_at=at,capability_revision='synthetic',capability_status='IMPLEMENTED',
         executable=False,quality_reasons=['RESEARCH_ONLY'])
     market=OptionMarketEvidence(**wire,snapshot_hash=canonical.digest(wire))
-    stock=UnderlyingSnapshot(context=spec.execution_target,underlying='SPY',bid='599.99',ask='600.01',last='600',
+    stock=UnderlyingSnapshot(context=original_context,underlying='SPY',bid='599.99',ask='600.01',last='600',
         as_of=at,observed_at=received,source=spec.execution_target.broker+':native_stock_market',feed='BROKER_FROZEN',
         price_quality='FROZEN',quote_time_basis='PROVIDER_QUOTE',bid_size='10',ask_size='10')
+    if reference_kind=='NATIVE_SNAPSHOT':
+        stock=stock.model_copy(update={'price_quality':'CURRENT','feed':'IBKR_LIVE','quote_time_basis':'PROVIDER_SNAPSHOT'})
+    if reference_kind=='HISTORICAL_BID_ASK':
+        stock=stock.model_copy(update={'feed':'IBKR_HISTORICAL_BID_ASK'})
     original=stock.model_dump(mode='json')
     service=N(snapshot=AsyncMock(return_value=market),underlying_snapshot=AsyncMock(return_value=stock),
         runner=N(guard_option_context=AsyncMock()))
+    if reference_kind:
+        from ati_shared_sdk.common.options.underlying_reference import UnderlyingResearchReference,UnderlyingResearchQuery
+        reference=UnderlyingResearchReference.from_observation(
+            UnderlyingResearchQuery(context=spec.execution_target,underlying='SPY'),stock,reference_kind,stamp)
+        service.underlying_snapshot=AsyncMock(side_effect=OptionDomainError('UNDERLYING_QUOTE_MISSING','Empty native snapshot'))
+        service.underlying_research_reference=AsyncMock(return_value=reference)
     result=await source.read(service,query)
     assert result.execution_authority is False and result.market.executable is False
     assert result.underlying.model_dump(mode='json')==original
     assert result.model_inputs.underlying_quote.as_of==at
     assert result.source['source_pin']['quote_basis']=='LAST_KNOWN_RESEARCH_OBSERVATION'
-    assert result.source['underlying_observation']==dict(feed='BROKER_FROZEN',price_quality='FROZEN',
-        quote_time_basis='PROVIDER_QUOTE',source_at=at,received_at=received,research_only=True)
+    assert result.source['underlying_observation']==dict(feed=stock.feed,price_quality=stock.price_quality,
+        quote_time_basis=stock.quote_time_basis,source_at=at,received_at=received,research_only=True)
     assert 'LAST_KNOWN_UNDERLYING_REFERENCE' in result.source['reason_codes']
     assert result.source['source_pin']['underlying_quote_at']==at
+    if reference_kind:
+        assert result.source['underlying_reference']==reference.model_dump(mode='json')
+        assert result.source['source_pin']['underlying_observation_hash']==reference.observation_hash
+        assert result.source['source_pin']['underlying_reference_age_ms']==7200000
+        assert result.underlying.context==original_context and result.query.context!=original_context
+        assert type(result).model_validate(result.model_dump(mode='json'))==result
+        changed={**result.model_dump(mode='json'),'query':query.model_copy(update={'purpose':'ENTRY'}).model_dump(mode='json')}
+        with pytest.raises(ValueError,match='Only research'):
+            type(result).model_validate(changed)

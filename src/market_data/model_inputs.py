@@ -14,6 +14,8 @@ from ati_shared_sdk.common.options.model_pricing import ModelResearchInputs, Und
 from ati_shared_sdk.common.options.model_sources import qualify, request_for, KINDS
 from ati_shared_sdk.common.options.reference_inputs import OptionReferenceInput
 from ati_shared_sdk.common.options.underlying_market import UnderlyingScope, UnderlyingSnapshot, current_underlying_quote
+from ati_shared_sdk.common.options.underlying_reference import (UnderlyingResearchQuery,
+    UnderlyingResearchReference, complete_reference)
 from ati_shared_sdk.common.options.valuation import implied_volatility, OptionValuationRequest
 from ati_shared_sdk.common.options.model_market import OptionModelInputQuery, OptionModelInputEvidence
 from ati_shared_sdk.common.options.market_reads import market_scope
@@ -26,19 +28,12 @@ class ReferenceFile(EvidenceModel):
 
 async def read_aligned_quotes(service, query):
     scope = UnderlyingScope(context=query.context, underlying=query.legs[0].contract.underlying)
-    tasks = [asyncio.create_task(service.snapshot(query.market_query())),
-        asyncio.create_task(service.underlying_snapshot(scope))]
-    try:
-        market, native = await asyncio.gather(*tasks)
-    except BaseException:
-        # Cancel only this caller's waiters, never a cohort owned by others.
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        raise
 
     def sourced_snapshot(value):
         snapshot = UnderlyingSnapshot.model_validate(value)
+        if query.purpose == 'RESEARCH':
+            require(complete_reference(snapshot), 'UNDERLYING_QUOTE_MISSING',
+                'Research needs a sourced paired underlying quote; last/bar values and incomplete sides are insufficient.')
         if query.purpose == 'RESEARCH' and not current_underlying_quote(snapshot):
             # A known old provider quote can support research. It never becomes
             # CURRENT, and receipt-only frozen data cannot invent source time.
@@ -56,7 +51,42 @@ async def read_aligned_quotes(service, query):
             'UNDERLYING_QUOTE_MISSING', 'Current native underlying feed is required; delayed, frozen and unknown feeds are not used.')
         return snapshot
 
-    native = sourced_snapshot(native)
+    async def reference_read(exc):
+        read = getattr(service, 'underlying_research_reference', None)
+        if (query.purpose != 'RESEARCH' or not callable(read)
+                or exc.code not in {'UNDERLYING_QUOTE_MISSING', 'UNDERLYING_DATA_INVALID'}):
+            raise exc
+        # A separate typed wrapper retains the old source context. Never
+        # cast a previous generation's observation into a current snapshot.
+        reference = UnderlyingResearchReference.model_validate(await read(
+            UnderlyingResearchQuery(context=scope.context, underlying=scope.underlying)))
+        require(reference.query.context == scope.context and reference.query.underlying == scope.underlying,
+            'UNDERLYING_REFERENCE_SCOPE_MISMATCH', 'Reference changed the research request.')
+        return reference
+
+    async def stock_read():
+        try:
+            return await service.underlying_snapshot(scope)
+        except OptionDomainError as exc:
+            return await reference_read(exc)
+
+    tasks = [asyncio.create_task(service.snapshot(query.market_query())), asyncio.create_task(stock_read())]
+    try:
+        market, native = await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+    if isinstance(native, UnderlyingResearchReference):
+        require(query.purpose == 'RESEARCH', 'UNDERLYING_REFERENCE_RESEARCH_ONLY',
+            'Entry and protection require a current snapshot, not a retained research reference.')
+        require(native.query.context == scope.context and native.query.underlying == scope.underlying,
+            'UNDERLYING_REFERENCE_SCOPE_MISMATCH', 'Reference changed the research request.')
+    if not isinstance(native, UnderlyingResearchReference):
+        try:
+            native = sourced_snapshot(native)
+        except OptionDomainError as exc:
+            native = await reference_read(exc)
     by_id = {quote.contract_id: quote for quote in market.quotes}
     quotes = [by_id.get(leg.contract.contract_id) for leg in query.legs]
     require(all(quote is not None for quote in quotes),
@@ -119,6 +149,9 @@ class ModelReferenceSource:
         records, pins, provenance = await self.acquire(service, query)
         target, underlying = query.context, query.legs[0].contract.underlying
         market, native = await read_aligned_quotes(service, query)
+        reference = native if isinstance(native, UnderlyingResearchReference) else None
+        if reference is not None:
+            native = reference.observation
         quotes = {quote.contract_id: quote for quote in market.quotes}
         now = utc_string(datetime.now(timezone.utc))
         source = dict(reference_inputs=pins, underlying_feeds=[native.feed])
@@ -186,6 +219,11 @@ class ModelReferenceSource:
         inputs = ModelResearchInputs(underlying_quote=dict(underlying=native.underlying,bid=native.bid,ask=native.ask,
             as_of=native.as_of,source=native.source),valuations=valuations,threshold=query.threshold,profit_cap=query.profit_cap,stress_cap=query.stress_cap)
         context['pin']['option_snapshot_hash'] = market.snapshot_hash
+        if reference is not None:
+            context['pin']['underlying_observation_hash'] = reference.observation_hash
+            context['pin']['underlying_reference_basis'] = reference.quote_basis
+            context['pin']['underlying_reference_read_at'] = reference.read_at
+            context['pin']['underlying_reference_age_ms'] = reference.observation_age_ms
         source_evidence = dict(source_pin=context['pin'],reference_file_sha256=self.content_sha256,
             input_basis='SERVER_REFERENCES_AND_NATIVE_QUOTES',underlying_quote_basis=native.quote_time_basis,
             research_only=True,execution_authority=False,
@@ -195,12 +233,14 @@ class ModelReferenceSource:
                 quote_time_basis=native.quote_time_basis,source_at=native.as_of,received_at=native.observed_at,
                 research_only=True)
         source_evidence['reference_provenance'] = provenance
+        if reference is not None:
+            source_evidence['underlying_reference'] = reference.model_dump(mode='json')
         if chain_calibrations:
             source_evidence['chain_display_calibrations'] = chain_calibrations
         if bar_calibrations:
             source_evidence['historical_iv_calibrations']=bar_calibrations
             source_evidence['reason_codes']=['HISTORICAL_NATIVE_BAR_IV','RESEARCH_ONLY']
-        if research and not current_underlying_quote(native):
+        if research and (reference is not None or not current_underlying_quote(native)):
             source_evidence['reason_codes'].append('LAST_KNOWN_UNDERLYING_REFERENCE')
 
         await service.runner.guard_option_context(market_scope(target))

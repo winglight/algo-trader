@@ -3286,3 +3286,15 @@ CREATE TABLE IF NOT EXISTS option_local_direct_control (
     INDEX ix_option_direct_control_order (order_id,created_at),
     FOREIGN KEY (order_id) REFERENCES option_local_direct_order(order_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS broker_underlying_reference (
+    scope_key CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    underlying VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    source_at DATETIME(6) NOT NULL,
+    observed_at DATETIME(6) NOT NULL,
+    raw_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    raw_payload MEDIUMBLOB NOT NULL,
+    received_at DATETIME(6) NOT NULL DEFAULT UTC_TIMESTAMP(6),
+    PRIMARY KEY (scope_key, underlying, raw_hash),
+    KEY latest_source (scope_key, underlying, source_at, observed_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
