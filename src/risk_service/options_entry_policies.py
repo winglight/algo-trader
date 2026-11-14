@@ -194,7 +194,7 @@ class OptionEntryPolicies:
 
     async def validate_current(self, request, retained):
         native_fallback = retained.method == 'BROKER_WHAT_IF' and retained.source_ref.startswith(('native-entry-', 'native-review-'))
-        if retained.method not in {'PAPER_MODEL_ESTIMATE', 'NATIVE_OPEN_REGISTERED_FEES'} and not native_fallback:
+        if retained.method not in {'PAPER_MODEL_ESTIMATE', 'NATIVE_OPEN_REGISTERED_FEES', 'NATIVE_OPEN_PROFILE_FEE_ESTIMATE'} and not native_fallback:
             require(await self.policy(request) == retained, 'EXPOSURE_POLICY_CHANGED',
                 'The prepared policy was changed or withdrawn.')
             return

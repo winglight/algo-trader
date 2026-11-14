@@ -46,6 +46,12 @@ class PaperNativeEntryPolicies:
         # Retained Risk records survive restart. Their original source identity
         # and validity are checked without collecting or relabelling new costs.
         checked = OptionEntryPolicyEvidence.model_validate(retained.model_dump(mode='json'))
+        if checked.method == 'NATIVE_OPEN_PROFILE_FEE_ESTIMATE':
+            from .profile_option_fees import validate_profile_fees
+            runner = getattr(getattr(self.guardian, 'admission_activation', None), 'runner', None)
+            require(runner is not None, 'BROKER_PREVIEW_UNAVAILABLE', 'Native OPEN source is no longer configured.')
+            await validate_profile_fees(runner, request, checked, now=self.clock())
+            return
         if checked.method == 'NATIVE_OPEN_REGISTERED_FEES':
             require(self.fee_sources is not None and checked.registered_fee_model is not None,
                 'FEE_POLICY_UNAVAILABLE', 'The original independent fee source is unavailable.')
@@ -100,7 +106,7 @@ class PaperNativeEntryPolicies:
             now = self.clock()
             self._cache = {key: value for key, value in self._cache.items()
                            if utc_datetime(value.expires_at) > now
-                           and (value.method not in {'BROKER_WHAT_IF', 'NATIVE_OPEN_REGISTERED_FEES'}
+                           and (value.method not in {'BROKER_WHAT_IF', 'NATIVE_OPEN_REGISTERED_FEES', 'NATIVE_OPEN_PROFILE_FEE_ESTIMATE'}
                                 or now - utc_datetime(value.as_of) < timedelta(seconds=5))}
             if key in self._cache:
                 result = self._cache[key]
@@ -177,7 +183,24 @@ class PaperNativeEntryPolicies:
                         and (len(spec.legs) == 1 or shape.native_combo) for shape in capabilities.shapes),
             'NATIVE_OPERATION_UNAVAILABLE', 'This exact option structure needs a current native route.')
         plan_hash = content_hash('OptionExecutionSpec', spec.model_dump(mode='json'))
-        fee_source = self.fee_sources.resolve(spec, now=self.clock()) if self.fee_sources is not None else None
+        from .profile_option_fees import current_profile_source, collect_profile_fees
+        profile_source = await current_profile_source(runner, target)
+        profile_fees, profile_problem = None, None
+        if profile_source is not None:
+            try:
+                if profile_source.config.routing == 'SMART':
+                    # Unknown future venue is not an entry prohibition. Keep
+                    # using genuine native fee observations where available,
+                    # without adding a redundant slow quote collection.
+                    raise OptionDomainError('PROFILE_FEE_ESTIMATE_INCOMPLETE',
+                        'SMART execution venue and exchange charges remain unknown in the profile model.')
+                profile_fees = await collect_profile_fees(runner, market, request, profile_source, now=self.clock())
+            except OptionDomainError as exc:
+                if exc.code not in {'PROFILE_FEE_ESTIMATE_INCOMPLETE', 'PROFILE_FEE_PREMIUM_UNAVAILABLE'}:
+                    raise
+                profile_problem, profile_source = exc, None
+        fee_source = (self.fee_sources.resolve(spec, now=self.clock())
+            if profile_source is None and self.fee_sources is not None else None)
         if fee_source is not None:
             # This first version is intentionally paid-long/intraday only.
             # Unsupported shapes cannot gain funding from an unrelated fee policy.
@@ -186,7 +209,7 @@ class PaperNativeEntryPolicies:
         observed_requests, previews = {}, {}
         # Each observation has its own native request identity. CLOSE reverses
         # the actual leg vector, not merely the sign of a BAG parent summary.
-        for action in (('OPEN',) if fee_source is not None else ('OPEN', 'CLOSE')):
+        for action in (('OPEN',) if fee_source is not None or profile_source is not None else ('OPEN', 'CLOSE')):
             identity = digest([request.command_id, plan_hash, action])
             # Decimal strings support more precision than the process default.
             # Reserve the exact ceiling; unary minus would also round here.
@@ -204,8 +227,30 @@ class PaperNativeEntryPolicies:
                 legs=tuple(OptionLegIntent(leg.leg_id, found[leg.contract_id].binding,
                     leg.side, action, leg.ratio_qty) for leg in execution_legs(spec.legs, action)))
             observed_requests[action] = native
-            previews[action] = await runner.preview_option_order(native)
+            try:
+                previews[action] = await runner.preview_option_order(native)
+            except OptionDomainError as exc:
+                if profile_problem is not None and action == 'CLOSE':
+                    exc.next_action += ' Independent IB profile estimate: ' + profile_problem.message
+                raise
         await runner.admission_fence(target, enforce=False)
+        if profile_source is not None:
+            from ati_shared_sdk.common.options.profile_fee_evidence import NativeOpenProfileFeeEvidence
+            require(await current_profile_source(runner, target) == profile_source,
+                'FEE_PROFILE_SOURCE_CHANGED', 'Profile fee assumptions changed during the native OPEN observation.')
+            snapshot, opening_fee, closing_fee = profile_fees
+            proof = NativeOpenProfileFeeEvidence(spec=spec, calendar=calendar, market=snapshot,
+                purpose=request.assessment_phase,
+                opening_request=dataclass_to_payload(observed_requests['OPEN']),
+                opening_preview=dataclass_to_payload(previews['OPEN']), profile_source=profile_source,
+                opening_fee_estimate=opening_fee, closing_fee_estimate=closing_fee,
+                closing_price_basis='CURRENT_NATIVE_BBO')
+            values = proof.replay()
+            require(utc_datetime(values['as_of']) <= self.clock() < utc_datetime(values['expires_at']),
+                'EXPOSURE_ESTIMATE_EXPIRED', 'Native OPEN and profile fee scenarios expired during acquisition.')
+            if native_entry or native_review:
+                self._validate_native_entry_calendar(request, calendar, review=native_review)
+            return OptionEntryPolicyEvidence(**values, profile_fee_model=proof)
         if fee_source is not None:
             from ati_shared_sdk.common.options.registered_fee_policy import NativeOpenRegisteredFeeEvidence
             self.fee_sources.validate_current(spec, fee_source, now=self.clock())
