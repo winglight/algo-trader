@@ -701,11 +701,25 @@ async def get_deployment_view(
                 ))
 
         async def read_performance():
-            return await _timed_view_read("performance", deployment_id, section,
-                service.get_deployment_performance(
-                    deployment_id, start_time=start_time, end_time=end_time,
-                    orders_page=orders_page, orders_page_size=orders_page_size if section == "trades" else 1,
-                ))
+            try:
+                return await _timed_view_read("performance", deployment_id, section,
+                    service.get_deployment_performance(
+                        deployment_id, start_time=start_time, end_time=end_time,
+                        orders_page=orders_page, orders_page_size=orders_page_size if section == "trades" else 1,
+                    ))
+            except HTTPException as exc:
+                code = (exc.detail.get("code") if isinstance(exc.detail, dict)
+                        else str(exc.detail).split(":", 1)[0])
+                unavailable = exc.status_code == 503 or (
+                    exc.status_code == 409 and code in {"ACCOUNT_SCOPE_CHANGED", "DAILY_METRICS_NOT_READY"}
+                )
+                if section != "overview" or not unavailable:
+                    raise
+                # Runtime/configuration inspection does not depend on the
+                # current account ledger. Preserve its rejection separately;
+                # never replace missing performance with zero or a cached scope.
+                result["performanceError"] = {"status": exc.status_code, "detail": exc.detail}
+                return None
 
         groups = performance = None
         if section == "overview":

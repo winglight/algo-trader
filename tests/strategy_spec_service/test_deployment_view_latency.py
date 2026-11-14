@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from fastapi import FastAPI
+from fastapi import HTTPException
 
 from ati_shared_sdk.common.schemas import StrategyPackageBundle
 from src.strategy_spec_service import api
@@ -59,6 +60,40 @@ def test_overview_independent_reads_overlap_without_dropping_response_fields():
         assert response.status_code == 200
         assert set(response.json()) == {'deployment', 'runtimeLogGroups', 'performance'}
         assert response.json()['performance']['netPnl'] == 123
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('status,detail', [
+    (409, {'code': 'ACCOUNT_SCOPE_CHANGED', 'reason': 'LEDGER_SCOPE_CHANGED'}),
+    (409, {'code': 'DAILY_METRICS_NOT_READY'}),
+    (409, 'ACCOUNT_SCOPE_CHANGED: LEDGER_SCOPE_CHANGED'),
+    (503, 'Orders performance service unavailable'),
+])
+def test_overview_keeps_runtime_readable_when_performance_is_unavailable(status, detail):
+    async def run():
+        service = _fake_service()
+        service.get_deployment_performance.side_effect = HTTPException(status, detail)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_app(service)), base_url='http://test') as client:
+            response = await client.get('/spec/deployments/7/view?section=overview')
+            strict = await client.get('/spec/deployments/7/view?section=performance')
+        assert response.status_code == 200
+        assert response.json()['deployment'] == {'deploymentId': 7}
+        assert 'runtimeLogGroups' in response.json()
+        assert 'performance' not in response.json()  # no zero or old account ledger
+        assert response.json()['performanceError'] == {'status': status, 'detail': detail}
+        assert strict.status_code == status
+        assert strict.json()['detail'] == detail
+    asyncio.run(run())
+
+
+def test_overview_does_not_hide_permission_or_unrecognized_performance_errors():
+    async def run():
+        for status, detail in [(403, 'Forbidden'), (409, {'code': 'OTHER_CONFLICT'}), (500, 'Internal error')]:
+            service = _fake_service()
+            service.get_deployment_performance.side_effect = HTTPException(status, detail)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_app(service)), base_url='http://test') as client:
+                response = await client.get('/spec/deployments/7/view?section=overview')
+            assert response.status_code == status
     asyncio.run(run())
 
 
