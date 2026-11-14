@@ -139,6 +139,26 @@ async def test_partial_profile_keeps_actual_close_rejection_and_explains_fee_gap
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('code,falls_back', [
+    ('FEE_SOURCE_VERSION_UNSUPPORTED', True), ('IBKR_FEE_CONTRACT_SCOPE_UNSUPPORTED', True),
+    ('FEE_EVIDENCE_CHANGED', False), ('BROKER_OPTIONS_TRANSPORT_UNAVAILABLE', False),
+])
+async def test_optional_model_coverage_never_hides_source_or_transport_errors(code, falls_back):
+    request, provider, guardian, source = scenario()
+    runner = guardian.admission_activation.runner
+    runner.current_option_fee_source = AsyncMock(return_value=N(
+        configured=True, profile_id=request.context.profile_id, profile_source=source))
+    runner.estimate_option_fees.side_effect = OptionDomainError(code, 'Synthetic source response.')
+    if falls_back:
+        assert (await provider.policy(request)).method == 'BROKER_WHAT_IF'
+        assert runner.preview_option_order.await_count == 2
+    else:
+        with pytest.raises(OptionDomainError, match=code):
+            await provider.policy(request)
+        runner.preview_option_order.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_retained_profile_model_requires_exact_unchanged_current_source():
     from ati_shared_sdk.common.options.contract import content_hash
     request, _, _, _ = fixture()

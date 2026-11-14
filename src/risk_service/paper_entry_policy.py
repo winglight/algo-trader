@@ -196,7 +196,8 @@ class PaperNativeEntryPolicies:
                         'SMART execution venue and exchange charges remain unknown in the profile model.')
                 profile_fees = await collect_profile_fees(runner, market, request, profile_source, now=self.clock())
             except OptionDomainError as exc:
-                if exc.code not in {'PROFILE_FEE_ESTIMATE_INCOMPLETE', 'PROFILE_FEE_PREMIUM_UNAVAILABLE'}:
+                if exc.code not in {'PROFILE_FEE_ESTIMATE_INCOMPLETE', 'PROFILE_FEE_PREMIUM_UNAVAILABLE',
+                                    'FEE_SOURCE_VERSION_UNSUPPORTED', 'IBKR_FEE_CONTRACT_SCOPE_UNSUPPORTED'}:
                     raise
                 profile_problem, profile_source = exc, None
         fee_source = (self.fee_sources.resolve(spec, now=self.clock())
