@@ -1646,7 +1646,7 @@ async def get_latest_price(
                 _raise_realtime_unavailable_http(fallback_exc)
         else:
             _raise_realtime_unavailable_http(exc)
-    if latest is None:
+    if latest is None or latest.get("price") is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="No latest price data available for symbol",
