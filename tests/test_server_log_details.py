@@ -76,11 +76,13 @@ def env(tmp_path, route_variant):
     app.state.auth_optional = False
     app.add_middleware(AuthMiddleware, secret=app.state.settings.jwt_secret)
     app.include_router(system.router)
+    # Existing tests verify the complete historical query contract explicitly.
+    # Progressive first-view behavior is covered separately below.
     return SimpleNamespace(app=app, client=TestClient(app), path=path, root=tmp_path / "logs")
 
 
 def listed(env, module=None):
-    params = {"summary_only": "true"}
+    params = {"summary_only": "true", "progressive": "false"}
     if module:
         params["module"] = module
     response = env.client.get("/system/logs", params=params, headers=headers())
@@ -523,7 +525,7 @@ def test_oversized_record_does_not_return_partial_total(env):
     archive = env.path.with_name(env.path.name + '.2026-10-28')
     with archive.open('wb') as handle:
         handle.truncate(32 * 1024 * 1024)
-    response = env.client.get('/system/logs', params={'summary_only': 'true', 'module': 'api'}, headers=headers())
+    response = env.client.get('/system/logs', params={'summary_only': 'true', 'module': 'api', 'progressive': 'false'}, headers=headers())
     assert response.status_code == 413
     assert response.json()['detail']['code'] == 'log_query_record_too_large'
     assert 'pagination' not in response.json()
@@ -537,7 +539,7 @@ def test_large_valid_archive_has_exact_indexed_pages_and_lazy_details(env, monke
             handle.write(json.dumps(record(f'archive-{index}', padding='x' * 50000,
                                            exc_info='archived real stack')) + '\n')
     assert archive.stat().st_size > 32 * 1024 * 1024
-    params = {'summary_only': 'true', 'module': 'all', 'page_size': 7, 'search': 'archive-'}
+    params = {'summary_only': 'true', 'module': 'all', 'page_size': 7, 'search': 'archive-', 'progressive': 'false'}
     response = env.client.get('/system/logs', params=params, headers=headers())
     assert response.status_code == 200, response.text
     data = response.json()
@@ -564,3 +566,68 @@ def test_index_symlink_is_rejected_without_following_target(env, tmp_path):
     response = env.client.get('/system/logs', params={'summary_only': 'true'}, headers=headers())
     assert response.status_code == 404
     assert target.read_text() == 'must remain unchanged'
+
+
+def test_recent_first_returns_filtered_page_while_index_is_blocked(env, monkeypatch):
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from src.server import log_preview
+    from src.server.log_index import IndexedLogReader
+    env.path.write_text(''.join(json.dumps(record(f'needle-{i}', request_id='wanted' if i % 2 else 'other')) + '\n'
+                                for i in range(4000)))
+    release, started = threading.Event(), threading.Event()
+    original = IndexedLogReader._sync
+    calls = []
+
+    def blocked(reader, db, opened):
+        calls.append(1)
+        started.set()
+        assert release.wait(10)
+        return original(reader, db, opened)
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        monkeypatch.setattr(log_preview, '_executor', worker)
+        monkeypatch.setattr(log_preview, '_jobs', {})
+        monkeypatch.setattr(IndexedLogReader, '_sync', blocked)
+        params = {'summary_only': 'true', 'progressive': 'true', 'module': 'api', 'page_size': 7,
+                  'request_id': 'wanted', 'search': 'needle', 'level': 'ERROR'}
+        try:
+            before = time.monotonic()
+            response = env.client.get('/system/logs', params=params, headers=headers())
+            elapsed = time.monotonic() - before
+            assert response.status_code == 200, response.text
+            first = response.json()
+            assert elapsed < 1
+            assert first['pagination']['total'] is None
+            assert first['query_status']['complete'] is False
+            assert len(first['entries']) == 7
+            assert all(e['request_id'] == 'wanted' and e['level'] == 'ERROR' for e in first['entries'])
+            assert started.wait(1)
+            changed = env.client.get('/system/logs', params={**params, 'request_id': 'other'}, headers=headers()).json()
+            assert all(e['request_id'] == 'other' for e in changed['entries'])
+            assert len(calls) == 1, 'filter changes share the same background source index'
+        finally:
+            release.set()
+        for future in list(log_preview._jobs.values()):
+            future.result(timeout=10)
+        # There is no push or frontend filtering: only this explicit new query
+        # observes the complete index and its exact matching count.
+        second = env.client.get('/system/logs', params=params, headers=headers()).json()
+        assert second['query_status']['complete'] is True
+        assert second['pagination']['total'] == 2000
+        assert all(e['request_id'] == 'wanted' for e in second['entries'])
+
+
+def test_recent_empty_subset_is_not_an_exhaustive_empty_result(env, monkeypatch):
+    from src.server import log_preview
+    monkeypatch.setattr(log_preview, '_start_index', lambda *_: None)
+    env.path.write_text(json.dumps(record('old needle')) + '\n' +
+                        ''.join(json.dumps(record('recent unrelated')) + '\n' for _ in range(2000)))
+    response = env.client.get('/system/logs', params={'summary_only': 'true', 'progressive': 'true',
+                                                    'search': 'old needle'}, headers=headers())
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload['entries'] == []
+    assert payload['pagination']['total'] is None
+    assert payload['query_status']['complete'] is False

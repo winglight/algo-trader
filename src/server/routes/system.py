@@ -550,9 +550,13 @@ async def read_logs(
     search: str | None = Query(None, min_length=1, max_length=200),
     module: str | None = Query(None, description="Log module name or 'all' for aggregation"),
     summary_only: bool = Query(False, description="Return lightweight summaries with lazy detail IDs"),
+    progressive: bool = Query(True, description="Return a bounded recent page while the full index builds"),
+    request_id: str | None = Query(None, max_length=255),
 ) -> dict:
     if summary_only is True:
         require_log_admin(request)
+    elif isinstance(request_id, str) and request_id.strip():
+        raise HTTPException(400, detail={"code": "request_id_requires_summary"})
     resources = getattr(request.app.state, "resources", None)
     logging_config = getattr(resources, "logging_config", None)
     if logging_config is None:
@@ -566,19 +570,30 @@ async def read_logs(
 
     available_modules = _list_available_log_modules(logging_config)
     readers = _prepare_log_readers(logging_config, module, retained=summary_only is True)
-    query = LogQuery(
+    from ..log_index import IndexedLogQuery
+    query = IndexedLogQuery(
         page=page,
         page_size=page_size,
         levels=tuple(levels),
         start=start,
         end=end,
         search=search,
+        request_id=request_id,
     )
     if summary_only is True:
         from ..log_index import IndexedLogReader
         indexed = IndexedLogReader(readers, Path(logging_config.log_dir).parent,
                                    budget=readers[0][1]._retained_budget)
-        result = await _fetch_retained_page(indexed, query, available_modules)
+        if progressive is True:
+            from ..log_preview import recent_page
+            class RecentReader:
+                def fetch(self, query):
+                    return recent_page(readers, Path(logging_config.log_dir).parent, query)
+            result, complete, index_error = await _fetch_retained_page(RecentReader(), query, available_modules)
+        else:
+            result = await _fetch_retained_page(indexed, query, available_modules)
+            complete = True
+            index_error = None
         entries = summary_entries(result.entries, readers, request)
         latest_sequence = next((entry.sequence for entry in result.entries if not entry.retained), None)
         source_payload = {
@@ -627,11 +642,15 @@ async def read_logs(
             "start": start.isoformat() if start else None,
             "end": end.isoformat() if end else None,
             "search": search.strip() if search else None,
+            "request_id": request_id.strip() if request_id else None,
         },
         "source": source_payload,
         "available_modules": available_modules,
         "generated_at": result.generated_at.isoformat(),
         "latest_sequence": latest_sequence,
+        "query_status": {"complete": complete, "coverage": "complete" if complete else "recent",
+                         "indexing": not complete and not index_error, "error": index_error}
+                         if summary_only is True else {"complete": True},
     }
 
 
