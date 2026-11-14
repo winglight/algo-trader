@@ -1735,6 +1735,55 @@ class StrategySpecRepository(BaseRepository):
             await session.commit()
         return await self.get_deployment(deployment_id)
 
+    async def commit_feature_runtime(
+        self, deployment_id: int, *, run_id: str, version_id: int,
+        expected_revision: int, runtime_state: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Atomically persist feature state and completion clocks in the existing slot."""
+        from .runtime_state import retain_runtime_cursors, _time
+        if type(expected_revision) is not int or expected_revision < 0:
+            raise ValueError("feature_checkpoint_revision_invalid")
+        feature = runtime_state.get("featureCheckpointState")
+        if not isinstance(feature, dict) or feature.get("revision") != expected_revision + 1:
+            raise ValueError("feature_checkpoint_revision_invalid")
+        async with self.session_factory() as session:
+            selected = await session.execute(
+                "SELECT runtime_state_json, run_id, version_id, status FROM strategy_deployments WHERE id = ? FOR UPDATE",
+                (deployment_id,),
+            )
+            row = selected.mappings().first()
+            if (row is None or row.get("run_id") != run_id
+                    or int(row.get("version_id") or 0) != version_id
+                    or row.get("status") != "running"):
+                raise RuntimeError("feature_checkpoint_deployment_changed")
+            previous = row.get("runtime_state_json")
+            previous = json.loads(previous) if isinstance(previous, str) and previous else previous or {}
+            for key in ("lastProcessedBarTimestamps", "lastSucceededBarTimestamps"):
+                proposal_clocks = runtime_state.get(key) or {}
+                for subscription, clock in (previous.get(key) or {}).items():
+                    if _time(clock) > _time(proposal_clocks.get(subscription)):
+                        raise RuntimeError("feature_checkpoint_completion_cursor_changed")
+            old_feature = previous.get("featureCheckpointState") or {}
+            if old_feature.get("revision", 0) != expected_revision:
+                raise RuntimeError("feature_checkpoint_write_conflict")
+            incoming = dict(previous)
+            for key in ("lastProcessedBarTimestamps", "lastSucceededBarTimestamps",
+                        "lastRuntimeSuccessfulAt"):
+                if key in runtime_state:
+                    incoming[key] = runtime_state[key]
+            merged = retain_runtime_cursors(previous, incoming)
+            merged["featureCheckpointState"] = feature
+            await session.execute(
+                "UPDATE strategy_deployments SET runtime_state_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (self._dump_json(merged), deployment_id),
+            )
+            session.after_commit(lambda: self._deployment_changed(deployment_id))
+            await session.commit()
+        updated = await self.get_deployment(deployment_id)
+        if updated is None:
+            raise RuntimeError("feature_checkpoint_deployment_missing_after_commit")
+        return updated
+
     async def update_deployment_runtime(
         self,
         deployment_id: int,
