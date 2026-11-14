@@ -18,6 +18,7 @@ from ati_shared_sdk.common.options.cancel import OptionCancelRequest
 from ati_shared_sdk.common.options.residual import close_selection
 
 LOGGER = logging.getLogger(__name__)
+ACCOUNT_READ = object()
 EXIT_INPUT_REFRESH = frozenset({
     'ACCOUNT_SNAPSHOT_STALE', 'ACCOUNT_CAPABILITIES_EXPIRED', 'OWNERSHIP_STALE',
     'POSITION_SNAPSHOT_STALE', 'QUOTE_EXPIRED',
@@ -99,6 +100,9 @@ class OptionGuardian:
 
     async def entry_authority(self, command, *, expected_version=None):
         from .options_entry import entry_authority
+        from .options_entry_diagnostics import log_source_timing
+        started = perf_counter()
+        phase = 'CLAIM' if expected_version is not None else 'SEND'
         self.require_new_entry()
         if self.require_worker_readiness:
             require(self._runtime is not None and self._runtime.has_quotes(command.order_group.protection_session_id),
@@ -123,7 +127,12 @@ class OptionGuardian:
         # Claim before SENDING uses new native funds. Runner's final authority
         # reads that same independently checked cache within its original 5s
         # limit; its own SENDING marker must not trigger another collection.
-        account = await self.account.snapshot(command.order_group.execution_target, refresh=expected_version is not None)
+        try:
+            account = await self.account.snapshot(command.order_group.execution_target, refresh=expected_version is not None)
+        except OptionDomainError as exc:
+            log_source_timing(None, details, command, phase=phase, stage='ACCOUNT_REQUEST_REFUSED', started=started, code=exc.code)
+            raise
+        log_source_timing(account, details, command, phase=phase, stage='ACCOUNT_RETURNED', started=started)
         if expected_version is not None:
             # A quote worker may have marked the previous cached Account stale
             # while this native refresh was running. Reconcile fresh Orders
@@ -133,8 +142,10 @@ class OptionGuardian:
             observed = await self._orders().protection_snapshot(ProtectionOrdersQuery(
                 context=state.execution_target, protection_session_id=state.protection_session_id,
                 basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash))
+            log_source_timing(account, details, command, phase=phase, stage='ORDERS_RETURNED', started=started)
             details = await self.repository.record_inputs(observed, account,
                 owner=self.instance_id, epoch=state.guardian_epoch)
+            log_source_timing(account, details, command, phase=phase, stage='INPUTS_RECORDED', started=started)
         orders = None
         if evidence is not None and evidence.request.replacement is not None:
             orders = await self._orders().protection_snapshot(details.replacement_receipt.request.query)
@@ -148,7 +159,11 @@ class OptionGuardian:
                 receipt=await optional_gate.retained('OPTIONS',subject_id,payload)
                 await optional_gate.validate('OPTIONS',subject_id,payload,receipt)
             except AssessmentError as error:raise OptionDomainError(error.code,'The optional native entry assessment is not valid.',status=409) from None
-        result = await entry_authority(self.repository, command, account, expected_version=expected_version, orders=orders)
+        try:
+            result = await entry_authority(self.repository, command, account, expected_version=expected_version, orders=orders)
+        except OptionDomainError as exc:
+            log_source_timing(account, details, command, phase=phase, stage='AUTHORITY_REFUSED', started=started, code=exc.code)
+            raise
         self.require_new_entry()
         return result
 
@@ -208,7 +223,7 @@ class OptionGuardian:
                 return
             after = batch[-1].session.protection_session_id
 
-    async def observe(self, details, *, refresh_account=True):
+    async def observe(self, details, *, refresh_account=True, account_update=ACCOUNT_READ):
         state = details.session
         await self._orders().sync_events(state.execution_target)
         query = ProtectionOrdersQuery(context=state.execution_target, protection_session_id=state.protection_session_id,
@@ -229,8 +244,9 @@ class OptionGuardian:
                 await self._orders().reconcile_allocations(ProtectionTerminalRequest(query=query,
                     guardian_instance_id=self.instance_id, guardian_epoch=state.guardian_epoch))
                 orders = await self._orders().protection_snapshot(query)
-        account = None
-        if self.account is not None:
+        from .options_protection import ACCOUNT_UNOBSERVED
+        account = ACCOUNT_UNOBSERVED if account_update is ACCOUNT_UNOBSERVED else None
+        if account_update is ACCOUNT_READ and self.account is not None:
             try:
                 account = await self.account.snapshot(state.execution_target, refresh=refresh_account)
                 # Native account reads can take several seconds and deliver
@@ -478,12 +494,20 @@ class OptionGuardian:
                 return
             after = targets[-1][0]
 
-    async def advance(self, details, *, refresh_account=True, observe=True, observation_only=False):
+    async def advance(self, details, *, refresh_account=True, observe=True, observation_only=False, account_observed=None):
         state = details.session
         if state.guardian_owner != self.instance_id or state.lease_expires_at is None or utc_datetime(state.lease_expires_at) <= datetime.now(timezone.utc):
             return
         try:
-            current = await self.observe(details, refresh_account=refresh_account) if observe else details
+            if observe:
+                kwargs = dict(refresh_account=refresh_account)
+                if observation_only and not refresh_account:
+                    from .options_protection import ACCOUNT_UNOBSERVED
+                    kwargs['account_update'] = (ACCOUNT_READ if account_observed is True else
+                        None if account_observed is False else ACCOUNT_UNOBSERVED)
+                current = await self.observe(details, **kwargs)
+            else:
+                current = details
             if current.orders_evidence is None:
                 return await self.evaluate(current, observation_only=observation_only)
             authority = current.close_authorization

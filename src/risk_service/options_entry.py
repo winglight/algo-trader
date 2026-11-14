@@ -7,7 +7,7 @@ from datetime import timedelta
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value, digest, utc_datetime, utc_string
 from ati_shared_sdk.common.options.entry_authorization import option_reservation_id
-from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.option_dispatch import OptionDispatchApproval
 
 from .exposure_repository import AccountScope
@@ -94,11 +94,17 @@ async def entry_authority(repository, command, account, *, expected_version=None
                     and orders.financial_sequence == proof.orders.financial_sequence and ready
                     and opening_remaining(details.spec, orders) == group.groups,
                     "REPLACEMENT_EVIDENCE_CHANGED", "Opening quantities changed after replacement assessment.")
-        require(authority is not None and authority.command == command and details.reservation_id == group.reservation_id
-                and ((terms is None and original_opening_ready(details, command) and not any(leg.signed_contracts for leg in state.actual_legs))
-                     or (terms is not None and state.status in {"PREPARED", "ARMED"} and not details.residual_exit))
-                and details.active_close_intent_id is None and state.active_close_group_id is None,
-                "PROTECTION_NOT_READY", "Opening requires its prepared, unchanged and flat Guardian session.")
+        try:
+            require(authority is not None and authority.command == command and details.reservation_id == group.reservation_id
+                    and ((terms is None and original_opening_ready(details, command) and not any(leg.signed_contracts for leg in state.actual_legs))
+                         or (terms is not None and state.status in {"PREPARED", "ARMED"} and not details.residual_exit))
+                    and details.active_close_intent_id is None and state.active_close_group_id is None,
+                    "PROTECTION_NOT_READY", "Opening requires its prepared, unchanged and flat Guardian session.")
+        except OptionDomainError as exc:
+            from .options_entry_diagnostics import log_source_timing
+            log_source_timing(account, details, command, phase='CLAIM' if expected_version is not None else 'SEND',
+                stage='CURRENT_PROTECTION_REFUSED', code=exc.code)
+            raise
         await repository._writer(session, details, state.guardian_owner, group.guardian_epoch)
         now = await repository._now(session)
         authority.check(details.spec, now)
