@@ -40,19 +40,27 @@ def supports_prepared_compute(engine, workflow, inputs):
     return True
 
 
-def _compute(workflow, inputs, variables, event_emitter):
+def _compute(workflow, inputs, variables, event_emitter, run_options):
     # This request-local engine has no broker, database, market-data client
     # or recorder. Order/Risk routing remains after the awaited result.
     isolated = StrategyStudioWorkflowEngine(event_emitter=event_emitter)
-    return asyncio.run(isolated.run(workflow, inputs=inputs, variables=variables))
+    return asyncio.run(isolated.run(workflow, inputs=inputs, variables=variables, **run_options))
 
 
-async def run_prepared_workflow(engine, workflow, *, inputs, variables, lock):
+async def run_prepared_workflow(engine, workflow, *, inputs, variables, lock,
+                                computation_replay_states=None,
+                                trusted_internal_replay=False):
+    run_options = {}
+    if computation_replay_states is not None:
+        if not trusted_internal_replay:
+            raise ValueError('feature_checkpoint_trusted_owner_required')
+        run_options = {'computation_replay_states': computation_replay_states,
+                       'trusted_internal_replay': True}
     if variables.get('runtimeMode') != 'realtime' or not supports_prepared_compute(engine, workflow, inputs):
-        return await engine.run(workflow, inputs=inputs, variables=variables)
+        return await engine.run(workflow, inputs=inputs, variables=variables, **run_options)
 
     async with lock:
-        task = asyncio.create_task(asyncio.to_thread(_compute, workflow, inputs, variables, engine._event_emitter))
+        task = asyncio.create_task(asyncio.to_thread(_compute, workflow, inputs, variables, engine._event_emitter, run_options))
         try:
             return await asyncio.shield(task)
         except asyncio.CancelledError:

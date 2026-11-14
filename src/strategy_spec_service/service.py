@@ -3354,6 +3354,9 @@ class StrategySpecService:
         deployment: Mapping[str, Any],
         trigger: Mapping[str, Any],
     ) -> bool:
+        pending = dict(deployment.get("runtime_state") or {}).get("featureCheckpointState") or {}
+        if pending.get("phase") == "pending" and pending.get("trigger") == dict(trigger):
+            return False
         subscription_id = str(trigger.get("subscriptionId") or "").strip()
         timestamp_at = self._parse_utc_datetime(trigger.get("timestamp"))
         if not subscription_id or timestamp_at is None:
@@ -4585,6 +4588,9 @@ class StrategySpecService:
         deployment: dict[str, Any],
         bundle: StrategyPackageBundle,
     ) -> list[dict[str, Any]] | None:
+        retained = dict(deployment.get("runtime_state") or {}).get("featureCheckpointState") or {}
+        if retained.get("phase") == "pending" and isinstance(retained.get("trigger"), Mapping):
+            return [dict(retained["trigger"])]
         bindings = list(deployment.get("subscription_bindings") or [])
         if not bindings:
             bindings = self._build_subscription_bindings(bundle, deployment)
@@ -8124,20 +8130,29 @@ class StrategySpecService:
                 variables["contractIdentity"] = runtime_contract_identity
                 variables["contract"] = runtime_contract_identity
         mark_stage("prepare_contract")
-        workflow_inputs = await self._build_workflow_runtime_inputs(
-            workflow=workflow,
-            deployment=deployment,
-            end_at=self._parse_utc_datetime(trigger_timestamp) if trigger_timestamp else None,
-            trigger_timeframe=trigger_timeframe or None,
-        )
+        from .feature_checkpoint_state import FeatureEvaluation, owns_checkpoint
+        saved_feature = (deployment.get("runtime_state") or {}).get("featureCheckpointState") or {}
+        restoring_feature = owns_checkpoint(workflow) and saved_feature.get("phase") == "pending"
+        if restoring_feature:
+            # Already accepted computation context, not a new market-data decision.
+            # Current dispatch/risk guards below still run; do not require old bars
+            # to remain in today's rolling cache or recompute the stored result.
+            workflow_inputs = FeatureEvaluation(workflow, deployment, {}, variables, trigger).restored_inputs()
+        else:
+            workflow_inputs = await self._build_workflow_runtime_inputs(
+                workflow=workflow,
+                deployment=deployment,
+                end_at=self._parse_utc_datetime(trigger_timestamp) if trigger_timestamp else None,
+                trigger_timeframe=trigger_timeframe or None,
+            )
         mark_stage("build_inputs")
         from .volume_profile_inputs import inspect_inputs, inspect_failed_inputs
-        alignment_wait = inspect_inputs(workflow, workflow_inputs)
+        alignment_wait = None if restoring_feature else inspect_inputs(workflow, workflow_inputs)
         if alignment_wait is not None:
             deployment = await self._record_volume_profile_input_wait(deployment, alignment_wait, trigger)
             log_flow("inputs_waiting", signal_count=0)
             return deployment
-        input_issues = self._workflow_market_input_issues(
+        input_issues = [] if restoring_feature else self._workflow_market_input_issues(
             workflow=workflow,
             workflow_inputs=workflow_inputs,
             deployment=deployment,
@@ -8266,13 +8281,25 @@ class StrategySpecService:
         compute_lock = getattr(self, "_workflow_compute_lock", None)
         if compute_lock is None:
             compute_lock = self._workflow_compute_lock = asyncio.Lock()
-        workflow_run = await run_prepared_workflow(
-            workflow_engine,
-            workflow,
-            inputs=workflow_inputs,
-            variables=variables,
-            lock=compute_lock,
-        )
+        from .feature_checkpoint_state import FeatureEvaluation, owns_checkpoint, save_snapshot
+        feature_evaluation = None
+        if owns_checkpoint(workflow):
+            feature_evaluation = FeatureEvaluation(workflow, deployment, workflow_inputs, variables, trigger)
+        workflow_run = feature_evaluation.restored_result() if feature_evaluation is not None else None
+        if workflow_run is None:
+            workflow_run = await run_prepared_workflow(
+                workflow_engine, workflow, inputs=workflow_inputs,
+                variables=feature_evaluation.variables(variables) if feature_evaluation is not None else variables,
+                lock=compute_lock,
+                computation_replay_states=(feature_evaluation.states['computations'] if feature_evaluation is not None else None),
+                trusted_internal_replay=feature_evaluation is not None,
+            )
+            if feature_evaluation is not None and workflow_run.status == "completed":
+                snapshot = feature_evaluation.proposal(workflow_run)
+                deployment = await save_snapshot(self.repository, deployment, snapshot, feature_evaluation.revision)
+                feature_evaluation.pending = snapshot
+                feature_evaluation.revision = snapshot['revision']
+
         mark_stage("engine_run")
         if workflow_run.status != "completed":
             alignment_wait = inspect_failed_inputs(workflow, workflow_inputs, getattr(workflow_run, "node_runs", None))
@@ -8378,18 +8405,24 @@ class StrategySpecService:
             payload=evaluation_payload,
         )
         mark_stage("record_evaluation_event")
-        if trigger is not None and workflow_run.status == "completed":
-            deployment = await self._record_processed_bar_trigger(deployment, trigger)
-            mark_stage("record_processed_trigger")
-        if workflow_run.status == "completed":
+        async def finish_completed_flow():
+            nonlocal deployment
+            if feature_evaluation is not None:
+                snapshot = dict(feature_evaluation.pending)
+                snapshot.update(phase="done", revision=feature_evaluation.revision + 1)
+                snapshot.pop("result", None)
+                snapshot.pop("inputs", None)
+                deployment = await save_snapshot(self.repository, deployment, snapshot,
+                    feature_evaluation.revision, complete=True)
+            elif trigger is not None:
+                deployment = await self._record_processed_bar_trigger(deployment, trigger)
             deployment = await self._clear_volume_profile_input_wait(deployment)
             deployment = await self._record_processed_workflow_bars(
-                deployment,
-                workflow=workflow,
-                workflow_inputs=workflow_inputs,
+                deployment, workflow=workflow, workflow_inputs=workflow_inputs,
                 workflow_node_runs=getattr(workflow_run, "node_runs", None),
             )
-            mark_stage("record_processed_workflow_bars")
+
+        submission_unknown = False
         if workflow_run.status != "completed" or not isinstance(workflow_run.output, Mapping):
             log_flow(str(workflow_run.status or "unknown"))
             return deployment
@@ -8590,6 +8623,7 @@ class StrategySpecService:
                 risk_decisions=parity_risk_decisions,
             )
             mark_stage("record_signal_not_generated")
+            await finish_completed_flow()
             log_flow("completed", signal_count=0)
             return deployment
 
@@ -8844,6 +8878,60 @@ class StrategySpecService:
                     "CLOSE" if signal_intent_type == "EXIT" else "OPEN"
                 )
             ).strip().upper()
+            signal_stamp = hashlib.sha1(
+                json.dumps(
+                    {
+                        "symbol": symbol,
+                        "side": side,
+                        "timestamp": signal.get("timestamp"),
+                        "reason": signal.get("reason"),
+                        "price": signal.get("entryPrice") or signal.get("price"),
+                        "contract": self._contract_identity_token(contract_identity),
+                    },
+                    sort_keys=True,
+                    ensure_ascii=False,
+                    default=str,
+                ).encode("utf-8")
+            ).hexdigest()[:12]
+            signal_id = f"signal-{deployment['deployment_id']}-{signal_node_id}-{signal_stamp}"
+            intent_id = f"intent-{deployment['deployment_id']}-{signal_node_id}-{signal_stamp}"
+            correlation_id = (
+                f"spec-corr-{deployment['deployment_id']}-{signal_node_id}-{signal_stamp}"
+            )
+            runtime_v2_identity = self._resolve_runtime_v2_order_identity(
+                deployment,
+                strategy_intent_ids=(
+                    self._string_or_none(signal.get("strategyIntentId")),
+                    signal_id,
+                    intent_id,
+                ),
+            )
+            from .signal_recovery import classify_generated_signal
+            receipts = {}
+            recovery = await classify_generated_signal(
+                self.repository, self._orders_client, signal_id=signal_id, intent_id=intent_id, receipts=receipts,
+            )
+            if recovery == "terminal":
+                continue
+            if recovery == "recorded":
+                from .signal_recovery import reconcile_recorded_signal
+                recovered = await reconcile_recorded_signal(self, receipts['order'],
+                    deployment=deployment, group=position_group, signal=signal,
+                    intent_id=intent_id, signal_id=signal_id, signal_node_id=signal_node_id,
+                    side=side, cooldown_seconds=cooldown_seconds)
+                if recovered is None:
+                    raise RuntimeError("workflow_signal_submission_unknown: local effects receipt incomplete")
+                deployment = recovered
+                continue
+            if recovery == "unknown":
+                raise RuntimeError("workflow_signal_submission_unknown:" + intent_id)
+            if recovery == "retry_before_submit":
+                current = await self.repository.get_deployment(int(deployment["deployment_id"]))
+                if (not current or current.get("status") != "running"
+                        or current.get("run_id") != deployment.get("run_id")
+                        or current.get("version_id") != deployment.get("version_id")):
+                    raise RuntimeError("workflow_signal_recovery_deployment_changed")
+                deployment = current
             sec_type = str(contract_identity.get("sec_type") or "").strip().upper()
             cooldown_block = (
                 self._resolve_entry_cooldown_block(
@@ -8895,40 +8983,6 @@ class StrategySpecService:
                     },
                 )
                 continue
-            signal_stamp = hashlib.sha1(
-                json.dumps(
-                    {
-                        "symbol": symbol,
-                        "side": side,
-                        "timestamp": signal.get("timestamp"),
-                        "reason": signal.get("reason"),
-                        "price": signal.get("entryPrice") or signal.get("price"),
-                        "contract": self._contract_identity_token(contract_identity),
-                    },
-                    sort_keys=True,
-                    ensure_ascii=False,
-                    default=str,
-                ).encode("utf-8")
-            ).hexdigest()[:12]
-            signal_id = f"signal-{deployment['deployment_id']}-{signal_node_id}-{signal_stamp}"
-            intent_id = f"intent-{deployment['deployment_id']}-{signal_node_id}-{signal_stamp}"
-            correlation_id = (
-                f"spec-corr-{deployment['deployment_id']}-{signal_node_id}-{signal_stamp}"
-            )
-            runtime_v2_identity = self._resolve_runtime_v2_order_identity(
-                deployment,
-                strategy_intent_ids=(
-                    self._string_or_none(signal.get("strategyIntentId")),
-                    signal_id,
-                    intent_id,
-                ),
-            )
-            if await self.repository.runtime_event_exists(
-                trace_type="signal",
-                trace_id=signal_id,
-                event_name="signal.generated",
-            ):
-                continue
             signal_payload = TradeSignal(
                 signalId=signal_id,
                 symbol=symbol,
@@ -8953,22 +9007,23 @@ class StrategySpecService:
             if workflow_trace is not None:
                 signal_payload["workflowTrace"] = workflow_trace
             signal_payload["rawSignal"] = dict(signal)
-            await self.repository.record_event(
-                package_id=int(deployment["package_id"]),
-                version_id=int(deployment["version_id"]),
-                deployment_id=int(deployment["deployment_id"]),
-                run_id=run_id,
-                event_scope="runtime",
-                event_type="signal",
-                event_name="signal.generated",
-                trace_type="signal",
-                trace_id=signal_id,
-                node_id=signal_node_id,
-                position_group_id=int(position_group["position_group_id"]),
-                correlation_id=correlation_id,
-                severity="info",
-                payload=signal_payload,
-            )
+            if recovery == "new":
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="runtime",
+                    event_type="signal",
+                    event_name="signal.generated",
+                    trace_type="signal",
+                    trace_id=signal_id,
+                    node_id=signal_node_id,
+                    position_group_id=int(position_group["position_group_id"]),
+                    correlation_id=correlation_id,
+                    severity="info",
+                    payload=signal_payload,
+                )
             package_name = (
                 str(
                 deployment.get("package_name")
@@ -9681,6 +9736,7 @@ class StrategySpecService:
             try:
                 command = await self._orders_client.submit_order_intent(intent_payload)
             except OrderServiceError as exc:
+                submission_unknown = True
                 reason = str(exc)
                 await self.repository.record_event(
                     package_id=int(deployment["package_id"]),
@@ -9711,6 +9767,7 @@ class StrategySpecService:
                 )
                 continue
             except Exception as exc:
+                submission_unknown = True
                 reason = str(exc)
                 await self.repository.record_event(
                     package_id=int(deployment["package_id"]),
@@ -9794,6 +9851,7 @@ class StrategySpecService:
                     **existing_metadata,
                     "signalNodeId": signal_node_id,
                     "lastIntentId": intent_id,
+                    "reconciledOrderFills": {**dict(existing_metadata.get("reconciledOrderFills") or {}), str(int(order.id)): filled_quantity},
                     "pendingOwnerRouteKey": None if fill_confirmed else signal.get("routeKey"),
                     "pendingRouteEpisodeId": None if fill_confirmed else signal.get("routeEpisodeId"),
                     "pendingProducerNodeId": None if fill_confirmed else signal.get("producerNodeId"),
@@ -9814,6 +9872,13 @@ class StrategySpecService:
                 },
                 close_group=completed_trade,
             )
+            await self.repository.record_event(
+                package_id=int(deployment['package_id']), version_id=int(deployment['version_id']),
+                deployment_id=int(deployment['deployment_id']), run_id=run_id,
+                event_scope='runtime', event_type='signal', event_name='signal.effects_applied',
+                trace_type='signal', trace_id=signal_id, node_id=signal_node_id, severity='info',
+                payload={'intentId': intent_id, 'orderId': int(order.id)},
+            )
             if completed_trade and await self._stop_deployment_if_completed_trade_limit_reached(
                 deployment
             ):
@@ -9825,6 +9890,9 @@ class StrategySpecService:
             signals=parity_signals,
             risk_decisions=parity_risk_decisions,
         )
+        if submission_unknown:
+            raise RuntimeError("workflow_signal_submission_unknown: reconciliation required")
+        await finish_completed_flow()
         return deployment
 
     async def _ensure_runtime_projection(

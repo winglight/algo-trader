@@ -21,6 +21,11 @@ def _time(value):
 def retain_runtime_cursors(current, incoming):
     """Only explicit deployment/version/run changes may reset these cursors."""
     result = dict(incoming)
+    # Only the row-locked checkpoint writer may replace feature state.
+    if "featureCheckpointState" in current:
+        result["featureCheckpointState"] = current["featureCheckpointState"]
+    else:
+        result.pop("featureCheckpointState", None)
     for key in CURSOR_KEYS:
         old = current.get(key) or {}
         merged = dict(result.get(key) or {})
