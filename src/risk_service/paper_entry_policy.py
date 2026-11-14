@@ -1,9 +1,8 @@
-"""Risk-owned PAPER funding from exact native what-if observations.
+"""Risk-owned PAPER funding from one exact native OPEN observation.
 
-This provider sends no executable orders and installs no account authority.
-RTH entries retain current native margin and fee estimates. Read-only plans
-outside the restricted paid-long model may collect the same exact what-if
-costs before open, without executable quotes, entry authority or certification.
+No executable order or reverse CLOSE what-if is sent. Fees retain the broker's
+reported OPEN estimate or unknown; local fee schedules are backtest-only.
+Read-only PLAN_REVIEW evidence cannot authorize ENTRY.
 """
 import asyncio
 from datetime import datetime, timedelta, timezone

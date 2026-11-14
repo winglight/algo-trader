@@ -127,9 +127,10 @@ async def test_a_real_source_error_is_preserved_and_all_parallel_reads_finish():
 
 
 @pytest.mark.asyncio
-async def test_mixed_fee_open_uses_the_same_bounded_source_refresh():
+@pytest.mark.parametrize('method', ['NATIVE_OPEN_REGISTERED_FEES', 'NATIVE_OPEN_BROKER_OBSERVED'])
+async def test_native_open_uses_the_same_bounded_source_refresh(method):
     clock, Clock, request, service, account, market, old = fixture()
-    old = N(method='NATIVE_OPEN_REGISTERED_FEES',as_of=old.as_of,expires_at=old.expires_at)
+    old = N(method=method,as_of=old.as_of,expires_at=old.expires_at)
     old.model_dump=lambda **kw:dict(method=old.method,as_of=old.as_of,expires_at=old.expires_at)
     with patch('src.risk_service.options_entry_service.datetime', Clock), \
          patch('src.risk_service.options_entry_service.OptionEntryPolicyEvidence.model_validate', side_effect=lambda wire:N(**wire)):
