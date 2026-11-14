@@ -5376,7 +5376,7 @@ class MarketDataService:
         # should omit the generic factory's provisional class and venue defaults.
         request = _subscription_contract_hint(config)
         inferred_type = infer_security_type(symbol, config.sec_type, config.metadata or {})
-        if request is None and inferred_type in {"CASH", "FX"}:
+        if request is None and inferred_type in {"CASH", "FX", "CMDTY"}:
             request = self._contract_factory.build(ContractParams(
                 symbol=symbol, sec_type=inferred_type, exchange=config.exchange,
                 currency=config.currency, local_symbol=config.local_symbol,

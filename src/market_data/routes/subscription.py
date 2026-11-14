@@ -1607,6 +1607,10 @@ async def get_latest_price(
             )
     except SymbolSubscriptionAmbiguousError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except ContractQualificationServiceUnavailableError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except ContractQualificationError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     except BrokerCapabilityError as exc:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
@@ -1625,6 +1629,14 @@ async def get_latest_price(
                     snapshot=snapshot,
                     force_refresh=force_refresh,
                 )
+            except ContractQualificationServiceUnavailableError as fallback_exc:
+                raise HTTPException(
+                    status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(fallback_exc)
+                ) from fallback_exc
+            except ContractQualificationError as fallback_exc:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(fallback_exc)
+                ) from fallback_exc
             except BrokerCapabilityError as fallback_exc:
                 raise HTTPException(
                     status.HTTP_409_CONFLICT,
