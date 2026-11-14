@@ -23,6 +23,7 @@ class VerifiedOptionConnection(BaseModel):
     profile_id: str = Field(min_length=1, max_length=128)
     profile_account_id: str = Field(min_length=1, max_length=128)
     profile_revision: int = Field(ge=1, le=2**53 - 1)
+    connection_revision: int | None = Field(default=None, ge=1, le=2**53 - 1)
     runner_instance_id: str = Field(min_length=1, max_length=128)
     connection_nonce: str = Field(min_length=1, max_length=128)
     connected_at: str
@@ -35,7 +36,7 @@ class VerifiedOptionConnection(BaseModel):
 
     @property
     def connection_id(self) -> str:
-        return digest(self.model_dump(mode="json"))
+        return digest(self.model_dump(mode="json", exclude_none=True))
 
 
 class OptionContextRepository:

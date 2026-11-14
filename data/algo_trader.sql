@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS broker_adapter_profiles (
     config_fingerprint CHAR(64) NOT NULL,
     current_broker_account_id CHAR(36) NULL,
     revision BIGINT NOT NULL DEFAULT 1,
+    connection_revision BIGINT NULL,
     created_by VARCHAR(191) NOT NULL,
     updated_by VARCHAR(191) NOT NULL,
     created_at DATETIME(6) NOT NULL,

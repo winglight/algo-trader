@@ -309,6 +309,37 @@ async def update_profile(
     return result
 
 
+class OptionFeeConfigurationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    config: dict[str, Any]
+
+
+@router.get("/profiles/{profile_id}/option-fees")
+async def get_option_fee_settings(profile_id: str, request: Request):
+    from .option_fee_profiles import IBOptionFeeProfiles
+    return await _domain(IBOptionFeeProfiles(_service(request)).settings(profile_id))
+
+
+@router.patch("/profiles/{profile_id}/option-fees")
+async def configure_option_fee_settings(
+    profile_id: str, payload: OptionFeeConfigurationRequest, request: Request, response: Response,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+):
+    from .option_fee_profiles import IBOptionFeeProfiles
+    from pydantic import ValidationError
+    try:
+        result = await _domain(IBOptionFeeProfiles(_service(request)).configure(
+            profile_id, payload.config, expected_revision=_revision(if_match), actor=_actor(request),
+            idempotency_key=_idempotency_key(idempotency_key),
+            correlation_id=str(getattr(request.state, "request_id", None) or "")))
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail={"code": "IB_OPTION_FEE_CONFIG_INVALID",
+            "message": "Fee assumptions must match the installed official schema."}) from exc
+    response.headers["ETag"] = f'"{result["revision"]}"'
+    return result
+
+
 @router.patch("/profiles/{profile_id}/flex")
 async def configure_flex(
     profile_id: str, payload: FlexConfigurationRequest, request: Request, response: Response,

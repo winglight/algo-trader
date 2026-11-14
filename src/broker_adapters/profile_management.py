@@ -47,7 +47,7 @@ def normalize_update_config(profile, config, *, changed):
             status_code=422,
         )
     if profile.adapter_type == "ibkr_paper" and changed:
-        config = validate_statement_config(config)
+        config = {**dict(profile.config), **validate_statement_config(config)}
     if profile.adapter_type == "projectx_topstep" and (
         bool(config.get("provider_api_activation_enabled"))
         or str(config.get("execution_mode") or "") == "provider_api"
@@ -109,6 +109,8 @@ def account_equity_source(adapter_type):
 
 
 def augment_profile_settings(adapter_type, profile_id, config, secrets, settings, state_root):
+    # Fee assumptions belong to Runner, never to the native connection settings.
+    settings.pop("ib_options_fees", None)
     if adapter_type == "ibkr_paper" and "ib_flex_query_id" in config:
         # Once managed in the credential store, clearing a token must not
         # silently restore an old deployment environment credential.

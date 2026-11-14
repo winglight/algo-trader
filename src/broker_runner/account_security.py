@@ -26,3 +26,8 @@ def config_fingerprint(config: Mapping[str, Any]) -> str:
         dict(config), sort_keys=True, separators=(",", ":"), ensure_ascii=False
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+def connection_config_fingerprint(config: Mapping[str, Any]) -> str:
+    """Metadata assumptions do not select or reconnect a native broker client."""
+    return config_fingerprint({key: value for key, value in config.items() if key != "ib_options_fees"})

@@ -24,6 +24,7 @@ from .account_models import (
 from .account_security import (
     account_ref_hash,
     config_fingerprint,
+    connection_config_fingerprint,
     mask_broker_account_ref,
 )
 from .database_registry import DatabaseProfileAdapterFactory
@@ -386,6 +387,9 @@ class BrokerAccountProfileService:
             diagnostic_codes=(),
             config=config,
             config_fingerprint=config_fingerprint(config),
+            connection_changed=(connection_config_fingerprint(config) != connection_config_fingerprint(profile.config)
+                                or secret_action != "keep"
+                                or bool(payload.get("enabled", profile.enabled)) != profile.enabled),
             updated_by=actor,
         )
         if not updated:

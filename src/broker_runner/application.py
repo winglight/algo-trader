@@ -1095,6 +1095,8 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     app.add_middleware(RequestIdMiddleware)
     app.include_router(broker_account_admin_router)
     app.include_router(broker_options_router)
+    from .option_fee_routes import router as option_fee_router
+    app.include_router(option_fee_router)
     app.include_router(option_stream_router)
     app.include_router(option_bar_stream_router)
     app.include_router(option_bar_capability_router)

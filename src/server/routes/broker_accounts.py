@@ -247,6 +247,32 @@ async def update_broker_account(
     return result
 
 
+@router.get("/broker-accounts/{profile_id}/option-fees")
+async def get_broker_option_fees(profile_id: str, request: Request,
+                                 user: AuthenticatedUser = Depends(get_current_user)):
+    _require_admin(user)
+    _, result, _ = await _proxy(request, "GET",
+        f"/broker/admin/profiles/{quote(profile_id, safe='')}/option-fees")
+    return result
+
+
+@router.patch("/broker-accounts/{profile_id}/option-fees")
+async def configure_broker_option_fees(
+    profile_id: str, payload: dict[str, Any], request: Request, response: Response,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    _require_admin(user)
+    _, result, headers = await _proxy(request, "PATCH",
+        f"/broker/admin/profiles/{quote(profile_id, safe='')}/option-fees", body=payload,
+        headers={"If-Match": str(if_match or ""), "Idempotency-Key": str(idempotency_key or "")})
+    if headers.get("etag"):
+        response.headers["ETag"] = headers["etag"]
+    await _publish_profile_operation(request, action="configure-option-fees", profile_id=profile_id, result=result)
+    return result
+
+
 @router.patch("/broker-accounts/{profile_id}/flex")
 async def configure_broker_account_flex(
     profile_id: str,
