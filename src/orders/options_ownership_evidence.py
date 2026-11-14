@@ -297,7 +297,7 @@ class OptionOwnershipService:
         return await self.repository.order_identity(checked)
 
     async def option_ownership(self, target, *, protection_query=None, research=False):
-        if (protection_query is None and not research and self.collector is not None
+        if (not research and self.collector is not None
                 and callable(getattr(self.runner, 'option_journal_events', None))):
             # A current native head plus a fully verified locked projection
             # already proves coverage. Do not run duplicate ingestion/replay
@@ -312,8 +312,13 @@ class OptionOwnershipService:
                 # collector first and retain the final complete verification.
                 if consumed >= head:
                     current = await self.repository.snapshot(target, observed_runner_head=head,
-                        protection_query=None, research=False)
-                    if current.complete:
+                        protection_query=protection_query, research=False)
+                    # Protection reads carry the same full locked ownership
+                    # proof, plus the original scoped groups/lots/fee checks.
+                    # A query-specific view is not a reason to replay an
+                    # already consumed, complete native boundary again.
+                    ownership = current.ownership if protection_query is not None else current
+                    if ownership.complete:
                         return current
         head = await self._observed_head(target, collect=True)
         return await self.repository.snapshot(target, observed_runner_head=head,
