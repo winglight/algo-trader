@@ -37,13 +37,26 @@ async def read_aligned_quotes(service, query):
         await asyncio.gather(*tasks, return_exceptions=True)
         raise
 
-    def live_snapshot(value):
+    def sourced_snapshot(value):
         snapshot = UnderlyingSnapshot.model_validate(value)
+        if query.purpose == 'RESEARCH' and not current_underlying_quote(snapshot):
+            # A known old provider quote can support research. It never becomes
+            # CURRENT, and receipt-only frozen data cannot invent source time.
+            require(snapshot.price_quality in {'FROZEN','DELAYED'}
+                and not any(kind in snapshot.feed.upper() for kind in ('UNKNOWN','DENIED','UNAVAILABLE'))
+                and snapshot.quote_time_basis == 'PROVIDER_QUOTE'
+                and snapshot.bid is not None and snapshot.ask is not None
+                and Decimal('0') < Decimal(snapshot.bid) <= Decimal(snapshot.ask)
+                and snapshot.bid_size is not None and snapshot.ask_size is not None
+                and min(Decimal(snapshot.bid_size),Decimal(snapshot.ask_size)) > 0,
+                'UNDERLYING_QUOTE_MISSING',
+                'Research needs a sourced paired underlying quote; last/bar values, unknown feeds and receipt-only frozen quotes are insufficient.')
+            return snapshot
         require(current_underlying_quote(snapshot),
             'UNDERLYING_QUOTE_MISSING', 'Current native underlying feed is required; delayed, frozen and unknown feeds are not used.')
         return snapshot
 
-    native = live_snapshot(native)
+    native = sourced_snapshot(native)
     by_id = {quote.contract_id: quote for quote in market.quotes}
     quotes = [by_id.get(leg.contract.contract_id) for leg in query.legs]
     require(all(quote is not None for quote in quotes),
@@ -59,7 +72,7 @@ async def read_aligned_quotes(service, query):
     # Resample only the older stock side once, retaining provider timestamps and
     # the same cross-instrument skew limit. An unchanged stale quote still fails.
     if max(utc_datetime(quote.as_of) for quote in quotes) - utc_datetime(native.as_of) > skew:
-        native = live_snapshot(await service.underlying_snapshot(scope))
+        native = sourced_snapshot(await service.underlying_snapshot(scope))
     require(all(abs(utc_datetime(quote.as_of) - utc_datetime(native.as_of)) <= skew for quote in quotes),
         'MODEL_QUOTE_TIME_SKEW', 'Option and underlying quotes must use the same pricing window.')
     return market, native
@@ -177,12 +190,18 @@ class ModelReferenceSource:
             input_basis='SERVER_REFERENCES_AND_NATIVE_QUOTES',underlying_quote_basis=native.quote_time_basis,
             research_only=True,execution_authority=False,
             reason_codes=['LAST_KNOWN_OPTION_IV','RESEARCH_ONLY'] if research else [])
+        if research:
+            source_evidence['underlying_observation'] = dict(feed=native.feed,price_quality=native.price_quality,
+                quote_time_basis=native.quote_time_basis,source_at=native.as_of,received_at=native.observed_at,
+                research_only=True)
         source_evidence['reference_provenance'] = provenance
         if chain_calibrations:
             source_evidence['chain_display_calibrations'] = chain_calibrations
         if bar_calibrations:
             source_evidence['historical_iv_calibrations']=bar_calibrations
             source_evidence['reason_codes']=['HISTORICAL_NATIVE_BAR_IV','RESEARCH_ONLY']
+        if research and not current_underlying_quote(native):
+            source_evidence['reason_codes'].append('LAST_KNOWN_UNDERLYING_REFERENCE')
 
         await service.runner.guard_option_context(market_scope(target))
         observed = datetime.now(timezone.utc)
