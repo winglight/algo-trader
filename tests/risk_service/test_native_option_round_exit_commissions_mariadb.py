@@ -75,7 +75,7 @@ async def test_native_fills_trigger_one_close_and_late_broker_fees_complete_net_
             data=dict.fromkeys(Quote.model_fields)
             data.update(contract_id=leg.contract.contract_id,bid=long_close if leg.ratio>0 else '0.9',
                 ask=str(Decimal(long_close)+Decimal('0.1')) if leg.ratio>0 else '1',bid_size=10,ask_size=10,
-                as_of=utc_string(now),received_at=utc_string(now),provider='IBKR',feed='OPRA',quality='CURRENT',
+                as_of=utc_string(now),received_at=utc_string(now),provider='IBKR',feed='OPRA',quality='EXECUTABLE',
                 reference_pricing_allowed=False)
             quotes.append(Quote.model_validate(data))
         market_query=OptionMarketQuery(context=target,legs=spec.legs,bindings=spec.bindings,purpose='PROTECTION',
