@@ -52,7 +52,7 @@ async def test_ten_distinct_model_quote_reads_keep_source_clocks_and_isolate_fai
         # Simulate a normal account capture beyond 5s, without a slow test.
         if wait_seconds <= 5:
             raise OptionDomainError('OPTION_CATALOG_BUSY', 'Native account capture owns catalog.', status=503)
-        if len(waits) == 10:
+        if len(waits) == 1:
             queued.set()
         await release.wait()
         async with native_lock:
@@ -85,11 +85,19 @@ async def test_ten_distinct_model_quote_reads_keep_source_clocks_and_isolate_fai
             quote_time_basis='PROVIDER_QUOTE', bid_size='10', ask_size='10')
 
     service._snapshot = native_snapshot
+    async def cohort(batch):
+        async with catalog(wait_seconds=30):
+            results=[]
+            for query in batch:
+                try:results.append(await native_snapshot(query))
+                except OptionDomainError as error:results.append(error)
+            return results
+    service.research_quotes.load = cohort
     service.underlying_snapshot = underlying
     tasks = [asyncio.create_task(read_aligned_quotes(service, q)) for q in queries]
     try:
         await asyncio.wait_for(queued.wait(), 1)
-        assert not observations and waits == [30] * 10
+        assert not observations and waits == [30]
         release.set()
         results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 1)
         assert maximum == 1 and len(results) == 10
@@ -120,7 +128,7 @@ async def test_model_catalog_timeout_does_not_start_native_quote_collection(monk
     monkeypatch.setattr('ati_shared_sdk.common.broker.option_catalog_lock.option_catalog_lock', busy)
     service = OptionMarketService(None)
     service._snapshot = AsyncMock(side_effect=AssertionError('No native read may start without the lock'))
-    service.underlying_snapshot = AsyncMock(side_effect=OptionDomainError('UNDERLYING_QUOTE_MISSING', 'No quote'))
+    service.underlying_snapshot = AsyncMock(return_value=N())
     with pytest.raises(OptionDomainError, match='bounded catalog wait'):
         await read_aligned_quotes(service, model_query(0))
     service._snapshot.assert_not_awaited()

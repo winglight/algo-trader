@@ -2,6 +2,7 @@
 
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
+import asyncio
 
 from algo_trader_broker_sdk.options import OptionContract, OptionContractKey, OptionScope, QualificationRequest, SnapshotRequest
 from algo_trader_broker_sdk import dataclass_to_payload
@@ -20,10 +21,19 @@ from ati_shared_sdk.common.options.semantics import execution_status_available
 
 class OptionMarketService:
     def __init__(self, runner, *, model_source=None):
-        from .option_read_cache import OptionReadCache
+        from .option_read_cache import OptionReadCache, NativeReadCohorts
         self.runner = runner
         self.model_source = model_source
         self.read_cache = OptionReadCache()
+        self.qualifications = NativeReadCohorts(self._qualify_cohort,
+            lambda request: (c.canonical_id for c in request.contracts))
+        self.research_quotes = NativeReadCohorts(self._research_cohort,
+            lambda query: (leg.contract.contract_id for leg in query.legs))
+
+    async def aclose(self):
+        await self.qualifications.aclose()
+        await self.research_quotes.aclose()
+        await self.read_cache.aclose()
 
     @staticmethod
     def _qualification_current(value):
@@ -33,7 +43,8 @@ class OptionMarketService:
                 240 if getattr(item.binding, 'adapter_id', None) == 'alpaca_paper' else 28)
             for item in value.results)
 
-    async def _native_cached(self, method, request):
+    async def _native_cached(self, method, request, *, owned=False):
+        require(not self.read_cache.closed,'OPTION_MARKET_UNAVAILABLE','Native read service is shutting down.')
         # Keys include the entire account/profile/generation, feed, contracts
         # and requested quality bounds. A hit never renews broker timestamps.
         key = (method, digest(dataclass_to_payload(request)))
@@ -57,6 +68,14 @@ class OptionMarketService:
                 for item in value.quotes)
         else:
             return await getattr(self.runner, method)(request)
+        if owned:
+            # Called by the actual catalog-lock owner: no shielded child may
+            # continue mutating qualification after this owner leaves its lock.
+            value = self.read_cache.cached(key, valid=valid)
+            if value is None:
+                value = await getattr(self.runner, method)(request)
+                self.read_cache.remember(key, value, ttl=ttl, valid=valid)
+            return value
         return await self.read_cache.read(key, lambda: getattr(self.runner, method)(request), ttl=ttl, valid=valid)
 
     async def model_inputs(self, query):
@@ -94,18 +113,121 @@ class OptionMarketService:
         scope = scope_of(request)
         await self.runner.guard_option_context(scope)
         if method == 'qualify_option_contracts':
-            from ati_shared_sdk.common.broker.option_catalog_lock import option_catalog_lock
             # Qualification starts before any quote/account admission proof.
             # Queue behind a slow account capture rather than making every
             # independent basket fail after the shorter execution-read wait.
             result = self.read_cache.cached((method,digest(dataclass_to_payload(request))), valid=self._qualification_current)
             if result is None:
-                async with option_catalog_lock(scope.execution_target, scope.profile_id, scope.expected_generation, wait_seconds=30):
-                    result = await self._native_cached(method, request)
+                result = await self.qualifications.read(digest(dataclass_to_payload(scope)), request)
         else:
             result = await self._native_cached(method, request)
         await self.runner.guard_option_context(scope)
         return result
+
+    async def _qualify_cohort(self, requests):
+        from dataclasses import replace
+        from algo_trader_broker_sdk.options import QualificationBatch
+        from ati_shared_sdk.common.broker.option_catalog_lock import option_catalog_lock
+        scope = scope_of(requests[0])
+        require(all(scope_of(request) == scope for request in requests),
+            'EXECUTION_TARGET_CHANGED', 'Qualification cohort changed scope.')
+        contracts = {}
+        for request in requests:
+            for contract in request.contracts:
+                require(contract.canonical_id not in contracts or contracts[contract.canonical_id].key == contract.key,
+                    'CONTRACT_MISMATCH', 'Conflicting economics for a native qualification identity.')
+                contracts[contract.canonical_id] = contract
+        union = replace(requests[0], contracts=tuple(contracts[key] for key in sorted(contracts)))
+        async def load():
+            async with asyncio.timeout(30):
+                async with option_catalog_lock(scope.execution_target, scope.profile_id, scope.expected_generation, wait_seconds=30):
+                    await self.runner.guard_option_context(scope)
+                    observed = await self.runner.qualify_option_contracts(union)
+                    await self.runner.guard_option_context(scope)
+                    return observed
+        # The actual fill, not a canceled waiter, owns the lock through cleanup.
+        observed = await self.read_cache.read(('qualify_option_contracts',digest(dataclass_to_payload(union))),
+            load,ttl=240,valid=self._qualification_current)
+        found = {item.canonical_id:item for item in observed.results}
+        replies = [QualificationBatch(tuple(found[c.canonical_id] for c in request.contracts), observed.observed_at)
+            for request in requests]
+        for request, reply in zip(requests, replies):
+            self.read_cache.remember(('qualify_option_contracts', digest(dataclass_to_payload(request))),
+                reply, ttl=240, valid=self._qualification_current)
+        return replies
+
+    async def _research_cohort(self, queries):
+        async def load():
+            async with asyncio.timeout(30):
+                return await self._collect_research_cohort(queries)
+        # In-flight ownership only. Completed research quotes are never cached.
+        return await self.read_cache.read(('research-cohort',digest([q.model_dump(mode='json') for q in queries])),
+            load,ttl=0,valid=lambda _:False)
+
+    async def _collect_research_cohort(self, queries):
+        from dataclasses import replace
+        from ati_shared_sdk.common.broker.option_catalog_lock import option_catalog_lock
+        from ati_shared_sdk.common.options.market_reads import select_option_feed, market_scope
+        first = queries[0]
+        signature = lambda q: (q.context, q.feed, q.max_age_ms, q.max_leg_skew_ms, q.purpose)
+        require(all(signature(q) == signature(first) and q.purpose == 'RESEARCH' for q in queries),
+            'MARKET_REQUEST_INVALID', 'Research cohort changed its exact scope or quality bounds.')
+        guard = market_scope(first.context)
+        scope = dataclass_to_payload(guard)
+        contracts = {leg.contract.contract_id:OptionContract(leg.contract.contract_id,
+            OptionContractKey(**leg.contract.model_dump(exclude={'contract_id'})), None,None,None,'UNKNOWN')
+            for query in queries for leg in query.legs}
+        async with option_catalog_lock(guard.execution_target, guard.profile_id, guard.expected_generation, wait_seconds=30):
+            await self.runner.guard_option_context(guard)
+            qualified = await self._native_cached('qualify_option_contracts',
+                QualificationRequest(**scope,contracts=tuple(contracts[key] for key in sorted(contracts))),owned=True)
+            capabilities = await self._native_cached('option_capabilities',guard,owned=True)
+            now = datetime.now(timezone.utc)
+            require(capabilities.scope == guard,'EXECUTION_TARGET_CHANGED','Market capabilities changed scope.')
+            require(utc_datetime(capabilities.observed_at) <= now < utc_datetime(capabilities.expires_at),
+                'CAPABILITY_EXPIRED','Market capabilities need refresh.')
+            require(capabilities.quotes.status not in {'UNSUPPORTED','UNKNOWN','DENIED','TEMPORARILY_UNAVAILABLE'},
+                'OPTIONS_QUOTES_UNAVAILABLE','This connection does not currently supply option quotes.')
+            feed = select_option_feed(capabilities, first.feed)
+            found = {item.canonical_id:item for item in qualified.results}
+            replies, selected, bindings = {}, {}, {}
+            for index, query in enumerate(queries):
+                try:
+                    frozen = {b.contract_id:b for b in query.bindings}
+                    current = []
+                    for leg in query.legs:
+                        row = found.get(leg.contract.contract_id)
+                        require(row is not None and row.status == 'EXACT' and row.binding is not None and row.contract is not None,
+                            'CONTRACT_QUALIFICATION_REQUIRED','Every frozen economic contract must resolve exactly.')
+                        bound, prior = row.binding, frozen[leg.contract.contract_id]
+                        require((bound.broker_contract_id,bound.local_symbol,bound.exchange) ==
+                            (prior.provider_contract_id,prior.local_symbol,prior.exchange)
+                            and (bound.adapter_id,bound.adapter_version) == (capabilities.adapter_id,capabilities.adapter_version),
+                            'CONTRACT_BINDING_CHANGED','Current qualification differs from the confirmed binding.')
+                        current.append(bound)
+                    selected[index] = {binding.canonical_id for binding in current}
+                    bindings.update({binding.canonical_id:binding for binding in current})
+                except OptionDomainError as error:
+                    replies[index] = error
+            if bindings:
+                recovery = await self.runner.option_recovery_context(guard)
+                # No completed research quote is retained as execution input.
+                native = await self.runner.option_snapshot(SnapshotRequest(**scope,
+                    bindings=tuple(bindings[key] for key in sorted(bindings)),feed=feed,purpose='RESEARCH',
+                    max_age_ms=first.max_age_ms,max_leg_skew_ms=first.max_leg_skew_ms))
+                await self.runner.guard_option_context(guard)
+                for index, wanted in selected.items():
+                    quotes = tuple(q for q in native.quotes if q.canonical_id in wanted)
+                    present = {q.canonical_id for q in quotes}
+                    missing = tuple(sorted(wanted-present))
+                    clocks = [utc_datetime(q.quote_at) for q in quotes]
+                    part = replace(native,quotes=quotes,missing_contract_ids=missing,complete=not missing,
+                        max_leg_skew_ms=int((max(clocks)-min(clocks)).total_seconds()*1000) if clocks else 0)
+                    try:
+                        replies[index] = self._snapshot_evidence(queries[index],capabilities,part,recovery,feed)
+                    except OptionDomainError as error:
+                        replies[index] = error
+            return [replies[index] for index in range(len(queries))]
 
     async def bar_stream_capability(self, request):
         from algo_trader_broker_sdk.options import option_from_payload
@@ -181,6 +303,10 @@ class OptionMarketService:
 
     async def snapshot(self, query):
         query = OptionMarketQuery.model_validate(query.model_dump(mode="json"))
+        if query.purpose == 'RESEARCH' and query.context.broker == 'IBKR':
+            key = digest(dict(context=query.context.model_dump(mode='json'),feed=query.feed,
+                max_age_ms=query.max_age_ms,max_leg_skew_ms=query.max_leg_skew_ms))
+            return await self.research_quotes.read(key, query)
         from ati_shared_sdk.common.broker.option_catalog_lock import option_catalog_lock
         target = query.context
         coordination = (nullcontext() if target.broker == "ALPACA" else
@@ -205,6 +331,10 @@ class OptionMarketService:
         native = await self._native_cached("option_snapshot", SnapshotRequest(**scope, bindings=tuple(bindings), feed=feed,
             purpose=query.purpose, max_age_ms=query.max_age_ms, max_leg_skew_ms=query.max_leg_skew_ms))
         await self.runner.guard_option_context(guard)
+        return self._snapshot_evidence(query, capabilities, native, recovery, feed)
+
+    def _snapshot_evidence(self, query, capabilities, native, recovery, feed):
+        target = query.context
         now = datetime.now(timezone.utc)
         quotes = [Quote(**dict(contract_id=item.canonical_id, as_of=item.quote_at,
             **{name: getattr(item, name) for name in Quote.model_fields if name not in {"contract_id", "as_of"}})) for item in native.quotes]

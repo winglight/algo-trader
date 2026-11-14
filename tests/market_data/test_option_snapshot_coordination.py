@@ -20,7 +20,7 @@ def query():
     target = spec.execution_target.model_copy(update=dict(broker='IBKR'))
     bindings = [binding.model_copy(update=dict(broker='IBKR')) for binding in spec.bindings]
     return OptionMarketQuery(context=target, legs=spec.legs, bindings=bindings,
-        purpose='RESEARCH', max_age_ms=5000, max_leg_skew_ms=2000)
+        purpose='ENTRY', max_age_ms=5000, max_leg_skew_ms=2000)
 
 
 def test_ten_quote_reads_wait_before_collecting_and_preserve_their_original_evidence(monkeypatch):
@@ -68,7 +68,7 @@ def test_ten_quote_reads_wait_before_collecting_and_preserve_their_original_evid
             assert len(calls) == 10 and maximum == 1
             assert all(reply is observation for reply in replies)
             assert observation['quote_at'] == '2026-11-13T14:46:47.116803Z'
-            assert all(call.max_age_ms == 5000 and call.purpose == 'RESEARCH' for call in calls)
+            assert all(call.max_age_ms == 5000 and call.purpose == 'ENTRY' for call in calls)
         finally:
             release.set()
             for task in tasks:

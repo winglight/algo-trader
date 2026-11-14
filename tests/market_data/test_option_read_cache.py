@@ -116,6 +116,12 @@ async def test_alpaca_static_metadata_survives_slow_account_without_renewing_qua
 @pytest.mark.asyncio
 async def test_retained_qualification_does_not_wait_for_a_native_catalog_write(monkeypatch):
     scope=OptionScope('options/1.0','a'*64,'profile',1,'account','paper')
+    from algo_trader_broker_sdk import dataclass_to_payload
+    from algo_trader_broker_sdk.options import QualificationRequest,OptionContract,OptionContractKey
+    from tests.market_data.test_model_catalog_concurrency import model_query
+    contract=model_query(0).legs[0].contract
+    scope=QualificationRequest(**dataclass_to_payload(scope),contracts=(OptionContract(contract.contract_id,
+        OptionContractKey(**contract.model_dump(exclude={'contract_id'})),None,None,None,'UNKNOWN'),))
     reply=N(results=[N(status='EXACT',binding=N(qualified_at=utc_string(datetime.now(timezone.utc))))])
     runner=N(qualify_option_contracts=AsyncMock(return_value=reply),guard_option_context=AsyncMock())
     service=OptionMarketService(runner)

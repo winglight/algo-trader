@@ -514,6 +514,8 @@ def create_app(
         except asyncio.CancelledError:
             LOGGER.info("Market data service lifespan cancelled; shutting down")
         finally:
+            if app.state.option_market_service is not None:
+                await app.state.option_market_service.aclose()
             app.state.option_market_service = None
             if resources.market_data_service is not None:
                 try:

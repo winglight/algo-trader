@@ -26,8 +26,16 @@ class ReferenceFile(EvidenceModel):
 
 async def read_aligned_quotes(service, query):
     scope = UnderlyingScope(context=query.context, underlying=query.legs[0].contract.underlying)
-    market, native = await asyncio.gather(service.snapshot(query.market_query()),
-        service.underlying_snapshot(scope))
+    tasks = [asyncio.create_task(service.snapshot(query.market_query())),
+        asyncio.create_task(service.underlying_snapshot(scope))]
+    try:
+        market, native = await asyncio.gather(*tasks)
+    except BaseException:
+        # Cancel only this caller's waiters, never a cohort owned by others.
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
     def live_snapshot(value):
         snapshot = UnderlyingSnapshot.model_validate(value)
