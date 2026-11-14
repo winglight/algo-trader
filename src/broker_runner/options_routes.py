@@ -40,6 +40,24 @@ def _log_native_read_failure(method, exc):
     return kind
 
 
+def _native_contract_failure(parsed, method, exc):
+    codes = exc.details.get('broker_error_codes')
+    if (method == 'preview_option_order' and type(parsed) is OptionExecutionRequest
+            and parsed.legs and all(leg.position_effect == 'CLOSE' for leg in parsed.legs)
+            and exc.details.get('provider_id') == 'IBKR'
+            and exc.details.get('operation') == 'OPTION_WHAT_IF'
+            and exc.details.get('position_effect') == 'CLOSE'
+            and type(codes) is list and codes and all(type(code) is int and code == 201 for code in codes)):
+        return OptionDomainError('BROKER_CLOSE_WHAT_IF_REJECTED_201',
+            'IB rejected the hypothetical CLOSE what-if (phase=CLOSE_WHAT_IF, broker_code=201). '
+            'This is a preview rejection, not an actual OPEN or CLOSE order rejection.', status=502)
+    if method == 'preview_option_order':
+        return OptionDomainError('BROKER_OPTIONS_CONTRACT_INVALID',
+            'Native option what-if preview failed. Inspect the retained original broker evidence; '
+            'the failure has not been classified as a CLOSE fee rejection.', status=502)
+    return OptionDomainError('BROKER_OPTIONS_CONTRACT_INVALID', str(exc), status=502)
+
+
 @router.post('/reference-inputs/read')
 async def reference_inputs(request: Request):
     from ati_shared_sdk.common.options.reference_collection import LocalReferenceQuery
@@ -150,7 +168,7 @@ async def read_native(app, runtime, parsed, response_type, method):
         raise OptionDomainError("BROKER_CONNECTION_UNAVAILABLE",
             f"Broker native read is unavailable (resource_kind={kind}).", status=503) from exc
     except BrokerContractError as exc:
-        raise OptionDomainError("BROKER_OPTIONS_CONTRACT_INVALID", str(exc), status=502) from exc
+        raise _native_contract_failure(parsed, method, exc) from exc
 
 
 @router.post("/context")
