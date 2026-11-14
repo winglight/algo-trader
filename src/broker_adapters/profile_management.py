@@ -111,6 +111,7 @@ def account_equity_source(adapter_type):
 def augment_profile_settings(adapter_type, profile_id, config, secrets, settings, state_root):
     # Fee assumptions belong to Runner, never to the native connection settings.
     settings.pop("ib_options_fees", None)
+    settings.pop("options_fee_source", None)
     if adapter_type == "ibkr_paper" and "ib_flex_query_id" in config:
         # Once managed in the credential store, clearing a token must not
         # silently restore an old deployment environment credential.

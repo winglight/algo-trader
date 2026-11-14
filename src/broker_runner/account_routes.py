@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hmac
 from datetime import date, datetime
-from typing import Any, Mapping
+from typing import Any, Mapping, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -311,7 +311,8 @@ async def update_profile(
 
 class OptionFeeConfigurationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    config: dict[str, Any]
+    config: dict[str, Any] | None = None
+    options_fee_source: Literal["BROKER"] | None = None
 
 
 @router.get("/profiles/{profile_id}/option-fees")
@@ -330,7 +331,8 @@ async def configure_option_fee_settings(
     from pydantic import ValidationError
     try:
         result = await _domain(IBOptionFeeProfiles(_service(request)).configure(
-            profile_id, payload.config, expected_revision=_revision(if_match), actor=_actor(request),
+            profile_id, payload.config, options_fee_source=payload.options_fee_source,
+            expected_revision=_revision(if_match), actor=_actor(request),
             idempotency_key=_idempotency_key(idempotency_key),
             correlation_id=str(getattr(request.state, "request_id", None) or "")))
     except ValidationError as exc:

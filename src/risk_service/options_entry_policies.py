@@ -169,7 +169,15 @@ class OptionEntryPolicies:
                         "EXPOSURE_POLICY_CONFLICT", "A saved policy revision cannot change its definition.")
         self.initialized = True
 
+    def _native_broker_source(self, request):
+        return (self.fallback is not None and request.context.broker == 'IBKR'
+                and request.context.environment == 'PAPER' and request.model_policy is None)
+
     async def policy(self, request):
+        if self._native_broker_source(request):
+            # User monetary limits remain independent Account/Risk checks.
+            # Local funding/fee tables cannot replace the current broker source.
+            return await self.fallback.policy(request)
         result = self.policies.get((account_key(request.context), content_hash("OptionExecutionSpec", request.spec.model_dump(mode="json"))))
         if result is not None:
             return result
@@ -193,6 +201,11 @@ class OptionEntryPolicies:
                 or any(rule.account.key == key for rule in self.rules))
 
     async def validate_current(self, request, retained):
+        if retained.method == 'NATIVE_OPEN_BROKER_OBSERVED':
+            require(self._native_broker_source(request), 'BROKER_PREVIEW_UNAVAILABLE',
+                'The current native broker cost source is no longer configured.')
+            await self.fallback.validate_current(request, retained)
+            return
         native_fallback = retained.method == 'BROKER_WHAT_IF' and retained.source_ref.startswith(('native-entry-', 'native-review-'))
         if retained.method not in {'PAPER_MODEL_ESTIMATE', 'NATIVE_OPEN_REGISTERED_FEES', 'NATIVE_OPEN_PROFILE_FEE_ESTIMATE'} and not native_fallback:
             require(await self.policy(request) == retained, 'EXPOSURE_POLICY_CHANGED',
@@ -204,3 +217,8 @@ class OptionEntryPolicies:
             'EXPOSURE_POLICY_CHANGED', 'Explicit current policy supersedes the retained PAPER model.')
         await self.fallback.validate_current(request, retained)
 
+
+    async def aclose(self):
+        close = getattr(self.fallback, 'aclose', None)
+        if close is not None:
+            await close()

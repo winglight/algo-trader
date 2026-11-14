@@ -203,7 +203,7 @@ class NativeMarket(Market):
                 local_symbol=b.local_symbol,
                 exchange="SMART",
                 qualified_at=b.qualified_at,
-                metadata_version="synthetic",
+                metadata_version=b.metadata_hash,
             )
             contract = OptionContract(
                 leg.contract.contract_id,
@@ -425,7 +425,7 @@ async def harness(scenario="fresh"):
 async def test_native_paper_strangle_reaches_preparation_without_second_amount_policy(
     claim_delay,
 ):
-    h = await harness()
+    h = await harness("fees_none")
 
     class Clock(datetime):
         @classmethod
@@ -436,16 +436,16 @@ async def test_native_paper_strangle_reaches_preparation_without_second_amount_p
         receipt, local, intake = await start_and_advance(h.service, h.spec, h.moment[0])
     assert receipt["state"] == "PREPARED", receipt
     assert local["state"] == "OPEN_ACCEPTED" and not local["entry_counted"]
-    assert len(h.runner.previews) == 2 and len(h.db.claims) == 1
+    assert len(h.runner.previews) == 1 and len(h.db.claims) == 1
     assert (await h.activation.readiness(TARGET)).reason_codes == []
     assert next(iter(h.db.limits.values()))["max_open_risk_cash"] == D("500")
     assert next(iter(h.db.limits.values()))["bp_limit_cash"] == D("90000")
     command = intake.await_args.args[0]
     details = await h.protection.get(command.order_group.protection_session_id, TARGET)
     policy = details.entry_authorization.risk_evidence.policy
-    assert policy.method == "BROKER_WHAT_IF" and policy.certification is None
-    assert policy.required_cash_bound == policy.incremental_risk_cash_bound == "253"
-    assert policy.opening_fee_cash == policy.closing_fee_cash == "1.5"
+    assert policy.method == "NATIVE_OPEN_BROKER_OBSERVED" and policy.certification is None
+    assert policy.required_cash_bound == policy.incremental_risk_cash_bound == "250"
+    assert policy.opening_fee_cash is None and policy.closing_fee_cash is None
     assert policy.paper_model is None
     if claim_delay:
         h.moment[0] += timedelta(seconds=claim_delay)
@@ -488,7 +488,7 @@ async def test_native_paper_strangle_reaches_preparation_without_second_amount_p
     assert approval.command_hash == command.payload_hash
     assert (await h.activation.readiness(TARGET)).reason_codes == []
     assert (
-        len(h.runner.previews) == 2
+        len(h.runner.previews) == 1
     )  # claim/send never refresh or extend cost evidence
     assert h.account.snapshot.await_args_list[-1].kwargs == {"refresh": False}
     # A process restart still validates the original retained proof, never mints a new TTL.
@@ -500,7 +500,7 @@ async def test_native_paper_strangle_reaches_preparation_without_second_amount_p
     with pytest.raises(OptionDomainError) as error:
         await h.guardian.entry_authority(command)
     assert error.value.code == "EXPOSURE_ESTIMATE_EXPIRED"
-    assert len(h.runner.previews) == 2
+    assert len(h.runner.previews) == 1
     h.runner.send.assert_not_awaited()
 
 
@@ -519,8 +519,8 @@ async def test_native_rth_routes_reach_guarded_orders_intake_with_actual_fee_est
     command = intake.await_args.args[0]
     details = await h.protection.get(command.order_group.protection_session_id, TARGET)
     policy = details.entry_authorization.risk_evidence.policy
-    assert policy.method == 'BROKER_WHAT_IF' and policy.paper_model is None
-    assert policy.opening_fee_cash == policy.closing_fee_cash == ('1.3' if scenario == 'sentinel' else '1.5')
+    assert policy.method == 'NATIVE_OPEN_BROKER_OBSERVED' and policy.paper_model is None
+    assert policy.opening_fee_cash == '1.3' and policy.closing_fee_cash is None
     assert policy.certification is None
     async def current_orders(query):
         body = dict(query=query.model_dump(mode='json'),
@@ -533,7 +533,7 @@ async def test_native_rth_routes_reach_guarded_orders_intake_with_actual_fee_est
     approval = await h.guardian.entry_authority(command)
     approval.check(command, h.moment[0])
     assert len(command.order_group.legs) == len(h.spec.legs)
-    assert len(h.runner.previews) == 2
+    assert len(h.runner.previews) == 1
     h.runner.send.assert_not_awaited()
 
 
@@ -541,10 +541,9 @@ async def test_native_rth_routes_reach_guarded_orders_intake_with_actual_fee_est
 @pytest.mark.parametrize(
     "scenario,expected",
     [
-        ("fees_none", "FEE_ESTIMATE_UNAVAILABLE"),
-        ("currency", "NATIVE_ENTRY_COST_INVALID"),
-        ("mismatch", "NATIVE_ENTRY_COST_INVALID"),
-        ("expired_native_request", "NATIVE_ENTRY_COST_INVALID"),
+        ("currency", "NATIVE_OPEN_SOURCE_INVALID"),
+        ("mismatch", "NATIVE_OPEN_ORDER_MISMATCH"),
+        ("expired_native_request", "NATIVE_OPEN_SOURCE_INVALID"),
         ("live", "PAPER_MODEL_SCOPE_UNSUPPORTED"),
         ("short_leg", "NATIVE_MARGIN_UNAVAILABLE"),
         ("limits", "ACCOUNT_RISK_EXCEEDED"),
@@ -821,7 +820,7 @@ async def test_mock_filled_paid_longs_keep_close_authority_and_attempt_limits(
             )
             assert (
                 retained.entry_authorization.risk_evidence.policy.closing_fee_cash
-                == "1.5"
+                is None
             )
             assert (
                 retained.entry_authorization.risk_evidence.policy.certification is None
@@ -834,5 +833,5 @@ async def test_mock_filled_paid_longs_keep_close_authority_and_attempt_limits(
             assert (
                 await h.protection.get(identity, TARGET)
             ).close_authorization == authority
-    assert len(h.runner.previews) == 2
+    assert len(h.runner.previews) == 1
     h.runner.send.assert_not_awaited()

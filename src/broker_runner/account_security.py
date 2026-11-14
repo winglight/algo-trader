@@ -30,4 +30,4 @@ def config_fingerprint(config: Mapping[str, Any]) -> str:
 
 def connection_config_fingerprint(config: Mapping[str, Any]) -> str:
     """Metadata assumptions do not select or reconnect a native broker client."""
-    return config_fingerprint({key: value for key, value in config.items() if key != "ib_options_fees"})
+    return config_fingerprint({key: value for key, value in config.items() if key not in {"ib_options_fees", "options_fee_source"}})

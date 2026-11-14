@@ -443,6 +443,7 @@ def create_app(
         account_client: AccountServiceClient | None = None
         exposure_account = resources.exposure_account_evidence
         exposure_service = None
+        entry_policies = None
         client_bootstrap: DiscoveredServiceClientBootstrap | None = None
         client_bootstrap_task: asyncio.Task[None] | None = None
         orders_config_resolver = resources.orders_config_resolver
@@ -555,10 +556,7 @@ def create_app(
             from .paper_entry_policy import PaperNativeEntryPolicies
             # Uses the same independently discovered clients after startup;
             # no duplicate per-plan environment policy or caller fee estimate.
-            from .registered_option_fees import RegisteredOptionFees
-            fee_sources = RegisteredOptionFees.from_json(os.getenv("RISK_OPTIONS_REGISTERED_FEE_POLICIES"))
-            await fee_sources.initialize(protection_repository.sessions)
-            entry_policies.fallback = PaperNativeEntryPolicies(guardian, fee_sources=fee_sources)
+            entry_policies.fallback = PaperNativeEntryPolicies(guardian)
         app.state.option_entry_service = OptionEntryService(guardian, policies=entry_policies)
         admission_policies = AccountAdmissionPolicies(os.getenv("RISK_OPTIONS_ACCOUNT_POLICIES"))
         admission_activation = AccountAdmissionActivation(exposure_service, policies=admission_policies,
@@ -1195,6 +1193,9 @@ def create_app(
             LOGGER.info("Risk service lifespan cancelled; shutting down")
         finally:
             await guardian.stop()
+            close_entry_policies = getattr(entry_policies, 'aclose', None)
+            if close_entry_policies is not None:
+                await close_entry_policies()
             if global_runtime is not None:
                 try:
                     await global_runtime.stop()

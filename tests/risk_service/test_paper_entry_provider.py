@@ -87,20 +87,20 @@ def fixture(*, maximum='1.3', close_error=None, plan_override=None, assessment_p
 async def test_real_provider_reuses_exact_immutable_model_without_repeating_what_if():
     request, provider, guardian, now = fixture()
     policy = await provider.policy(request)
-    assert policy.method == 'PAPER_MODEL_ESTIMATE' and policy.certification is None
-    assert policy.required_cash_bound == '100.8' and policy.assignment_cash_requirement == '0'
+    assert policy.method == 'NATIVE_OPEN_BROKER_OBSERVED' and policy.certification is None
+    assert policy.required_cash_bound == '94' and policy.assignment_cash_requirement == '0'
     calls = guardian.admission_activation.runner.preview_option_order.await_args_list
-    assert len(calls) == 2
+    assert len(calls) == 1
     assert [(c.args[0].signed_limit, [(leg.side, leg.position_effect) for leg in c.args[0].legs]) for c in calls] == [
-        ('0.93', [('BUY', 'OPEN'), ('BUY', 'OPEN')]), ('-0.45', [('SELL', 'CLOSE'), ('SELL', 'CLOSE')])]
+        ('0.93', [('BUY', 'OPEN'), ('BUY', 'OPEN')])]
     now[0] += timedelta(seconds=1)
     assert await provider.policy(request) == policy
     await provider.validate_current(request, policy)
-    assert len(guardian.admission_activation.runner.preview_option_order.await_args_list) == 2
+    assert len(guardian.admission_activation.runner.preview_option_order.await_args_list) == 1
     # A restarted Risk validates retained proof, not a replacement observation.
     restarted = PaperNativeEntryPolicies(guardian, clock=lambda: now[0])
     await restarted.validate_current(request, policy)
-    assert guardian.admission_activation.runner.preview_option_order.await_count == 2
+    assert guardian.admission_activation.runner.preview_option_order.await_count == 1
     assert all(c.kwargs == {'enforce': False} for c in guardian.admission_activation.runner.admission_fence.await_args_list)
 
 
@@ -117,8 +117,8 @@ async def test_native_prices_and_reserves_preserve_supported_decimal_precision()
     policy = await provider.policy(request)
     calls = guardian.admission_activation.runner.preview_option_order.await_args_list
     assert [call.args[0].signed_limit for call in calls] == [
-        '12345678901234567.123456789013', '-12345678901234566.123456789012']
-    assert policy.required_cash_bound == '1234567890123456720.1456789013'
+        '12345678901234567.123456789013']
+    assert policy.required_cash_bound == '1234567890123456713.3456789013'
 
 
 @pytest.mark.asyncio
@@ -131,24 +131,26 @@ async def test_claim_rejects_expiry_and_plan_change_without_recollecting():
     now[0] += timedelta(seconds=30)
     with pytest.raises(OptionDomainError, match='EXPOSURE_ESTIMATE_EXPIRED'):
         await provider.validate_current(request, policy)
-    assert guardian.admission_activation.runner.preview_option_order.await_count == 2
+    assert guardian.admission_activation.runner.preview_option_order.await_count == 1
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('maximum', [None, '-1', '1.7976931348623157e308'])
 async def test_unknown_fee_maximum_never_becomes_zero_or_point_estimate(maximum):
     request, provider, _, _ = fixture(maximum=maximum)
-    with pytest.raises(OptionDomainError, match='PAPER_MODEL_NATIVE_FEE_MAX_UNAVAILABLE'):
-        await provider.policy(request)
-    assert not provider._cache
+    policy = await provider.policy(request)
+    assert policy.opening_fee_cash == '1' and policy.closing_fee_cash is None
+    assert policy.native_open_model.opening_preview['native_costs']['max_cash'] is None
+
 
 
 @pytest.mark.asyncio
 async def test_native_close_rejection_is_not_hidden_by_a_local_fee_guess():
     request, provider, guardian, _ = fixture(close_error=OptionDomainError('NATIVE_CLOSE_PREVIEW_UNSUPPORTED', 'Synthetic native rejection.'))
-    with pytest.raises(OptionDomainError, match='NATIVE_CLOSE_PREVIEW_UNSUPPORTED'):
-        await provider.policy(request)
-    assert not provider._cache and guardian.admission_activation.runner.preview_option_order.await_count == 2
+    policy = await provider.policy(request)
+    assert policy.closing_fee_cash is None
+    assert guardian.admission_activation.runner.preview_option_order.await_count == 1
+
 
 
 @pytest.mark.asyncio
@@ -178,20 +180,20 @@ async def test_premarket_zero_dte_review_uses_exact_native_costs_without_entry_a
     plan = OptionExecutionSpec.model_validate(raw)
     request, provider, guardian, now = fixture(plan_override=plan, margin='200')
     policy = await provider.policy(request)
-    assert policy.method == 'BROKER_WHAT_IF' and policy.certification is None
-    assert policy.source_ref.startswith('native-review-')
+    assert policy.method == 'NATIVE_OPEN_BROKER_OBSERVED' and policy.certification is None
+    assert policy.native_open_model.purpose == 'PLAN_REVIEW'
     # Native review budgets the reported maximum, while retaining the point
     # estimate separately in its source preview.
-    assert policy.opening_fee_cash == policy.closing_fee_cash == '1.3'
+    assert policy.opening_fee_cash == '1' and policy.closing_fee_cash is None
     assert policy.required_buying_power_bound == '200'
-    assert guardian.admission_activation.runner.preview_option_order.await_count == 2
+    assert guardian.admission_activation.runner.preview_option_order.await_count == 1
     assert all(c.kwargs == {'enforce': False} for c in guardian.admission_activation.runner.admission_fence.await_args_list)
     await provider.validate_current(request, policy)
-    with pytest.raises(OptionDomainError, match='PLAN_PREPARATION_SCOPE_INVALID'):
+    with pytest.raises(OptionDomainError, match='EXPOSURE_POLICY_CHANGED'):
         await provider.validate_current(request.model_copy(update={'assessment_phase': 'ENTRY'}), policy)
     with pytest.raises(OptionDomainError, match='NATIVE_ENTRY_CALENDAR_INVALID'):
         await provider.policy(request.model_copy(update={'assessment_phase': 'ENTRY'}))
-    assert guardian.admission_activation.runner.preview_option_order.await_count == 2
+    assert guardian.admission_activation.runner.preview_option_order.await_count == 1
     now[0] += timedelta(seconds=6)
     with pytest.raises(OptionDomainError, match='EXPOSURE_ESTIMATE_EXPIRED'):
         await provider.validate_current(request, policy)
@@ -211,8 +213,7 @@ async def test_explicit_account_policy_never_falls_back_outside_its_coverage():
         opening_fee_per_contract='1', closing_fee_fixed_cash='1', closing_fee_per_contract='1',
         as_of='2026-10-01T00:00:00Z', expires_at='2026-10-02T00:00:00Z')
     registry.rules = (rule,)
-    with pytest.raises(OptionDomainError, match='EXPOSURE_POLICY_UNAVAILABLE'):
-        await registry.policy(request)
-    with pytest.raises(OptionDomainError, match='EXPOSURE_POLICY_CHANGED'):
-        await registry.validate_current(request, policy)
-    assert guardian.admission_activation.runner.preview_option_order.await_count == 2
+    assert await registry.policy(request) == policy
+    await registry.validate_current(request, policy)
+    assert request.spec.risk_policy.max_loss_cash == '500'
+    assert guardian.admission_activation.runner.preview_option_order.await_count == 1

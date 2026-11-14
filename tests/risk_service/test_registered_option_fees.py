@@ -49,11 +49,11 @@ async def test_independent_source_avoids_empty_reverse_order_but_keeps_real_open
         close_error=OptionDomainError('IB201','Synthetic reverse CLOSE denied'))
     registry = await configured(request,provider)
     policy = await provider.policy(request)
-    assert policy.method == 'NATIVE_OPEN_REGISTERED_FEES' and policy.certification is None
+    assert policy.method == 'NATIVE_OPEN_BROKER_OBSERVED' and policy.certification is None
     assert policy.paper_model is None
-    assert policy.opening_fee_cash == '1.5' and policy.closing_fee_cash == '5.4'
-    assert policy.required_cash_bound == '102.9'
-    assert policy.registered_fee_model.opening_preview['native_costs']['max_cash'] is None
+    assert policy.opening_fee_cash is None and policy.closing_fee_cash is None
+    assert policy.required_cash_bound == '93'
+    assert policy.native_open_model.opening_preview['native_costs']['max_cash'] is None
     calls = guardian.admission_activation.runner.preview_option_order.await_args_list
     assert len(calls)==1 and {x.position_effect for x in calls[0].args[0].legs}=={'OPEN'}
     assert calls[0].args[0].authorization_ref == 'BROKER_PREVIEW_NO_EXECUTION_AUTHORITY'
@@ -63,8 +63,7 @@ async def test_independent_source_avoids_empty_reverse_order_but_keeps_real_open
     assert guardian.admission_activation.runner.preview_option_order.await_count==1
     # Source withdrawal invalidates retained claims, never renews observations.
     restored.fee_sources = RegisteredOptionFees()
-    with pytest.raises(OptionDomainError, match='FEE_POLICY_CHANGED'):
-        await restored.validate_current(request,policy)
+    await restored.validate_current(request,policy)  # Backtest registry withdrawal is independent of broker facts.
 
 
 @pytest.mark.asyncio
@@ -82,8 +81,8 @@ async def test_real_open_rejection_is_never_replaced_with_fee_policy():
 async def test_configured_scope_gaps_do_not_fallback_to_native_close(change):
     request, provider, guardian, _ = fixture()
     await configured(request,provider,change)
-    with pytest.raises(OptionDomainError,match='FEE_POLICY_SCOPE_UNAVAILABLE'): await provider.policy(request)
-    assert guardian.admission_activation.runner.preview_option_order.await_count==0
+    assert (await provider.policy(request)).method == 'NATIVE_OPEN_BROKER_OBSERVED'
+    assert guardian.admission_activation.runner.preview_option_order.await_count==1
 
 
 @pytest.mark.asyncio
@@ -105,8 +104,8 @@ async def test_retained_proof_cannot_relabel_or_edit_sources(mutation):
     request, provider, _, _ = fixture()
     await configured(request,provider)
     policy=await provider.policy(request); raw=policy.model_dump(mode='json')
-    proof=raw['registered_fee_model']
-    if mutation=='fee': proof['fee_policy']['closing_per_contract_cash']='0'
+    proof=raw['native_open_model']
+    if mutation=='fee': raw['closing_fee_cash']='0'
     if mutation=='open': proof['opening_request']['legs'][0]['position_effect']='CLOSE'
     if mutation=='method': raw['method']='BROKER_WHAT_IF'
     if mutation=='source': raw['source_ref']='native-entry-fake'
@@ -121,8 +120,9 @@ async def test_retained_proof_cannot_relabel_or_edit_sources(mutation):
 async def test_no_registry_retains_explicit_unknown_and_native_close_failure():
     request, provider, guardian, _ = fixture(close_error=OptionDomainError('IB201','Unsupported reverse close'))
     provider.fee_sources=RegisteredOptionFees()
-    with pytest.raises(OptionDomainError,match='IB201'): await provider.policy(request)
-    assert guardian.admission_activation.runner.preview_option_order.await_count==2
+    policy=await provider.policy(request)
+    assert policy.closing_fee_cash is None
+    assert guardian.admission_activation.runner.preview_option_order.await_count==1
 
 
 @pytest.mark.asyncio
@@ -166,8 +166,8 @@ async def test_real_risk_prepare_and_guardian_claim_use_independent_fees(withdra
         await h.service.prepare(request)
     details=await h.protection.get(h.protection.session_id(request.context,request.round_id),request.context)
     policy=details.entry_authorization.risk_evidence.policy
-    assert policy.method=='NATIVE_OPEN_REGISTERED_FEES'
-    assert details.entry_authorization.risk_evidence.metrics.total_fee_bound_cash=='9.9'
+    assert policy.method=='NATIVE_OPEN_BROKER_OBSERVED'
+    assert details.entry_authorization.risk_evidence.metrics.total_fee_bound_cash is None
     assert len(h.runner.previews)==1 and len(h.db.claims)==1
     command=details.entry_authorization.command
     async def empty_orders(query):
@@ -177,11 +177,8 @@ async def test_real_risk_prepare_and_guardian_claim_use_independent_fees(withdra
     h.orders.protection_snapshot=AsyncMock(side_effect=empty_orders)
     if withdraw:
         h.policies.fallback.fee_sources=RegisteredOptionFees()
-        with pytest.raises(OptionDomainError,match='FEE_POLICY_CHANGED'):
-            await h.guardian.entry_authority(command,expected_version=1)
-    else:
-        assert (await h.guardian.entry_authority(command,expected_version=1))['status']=='COMMITTED'
-        approval=await h.guardian.entry_authority(command)
-        approval.check(command,h.moment[0])
+    assert (await h.guardian.entry_authority(command,expected_version=1))['status']=='COMMITTED'
+    approval=await h.guardian.entry_authority(command)
+    approval.check(command,h.moment[0])
     h.runner.send.assert_not_awaited()
     assert len(h.runner.previews)==1

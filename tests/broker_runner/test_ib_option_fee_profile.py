@@ -280,3 +280,114 @@ async def test_late_failure_cannot_overwrite_completed_fee_receipt(profile_servi
     await repo.fail_operation(result['operation_id'],code='LATE_FAILURE',message='fixture late writer',only_running=True)
     operation=await repo.get_operation(result['operation_id'])
     assert operation['status']=='completed' and operation['target_revision']==8 and operation['error_code'] is None
+
+@pytest.mark.asyncio
+async def test_explicit_context_response_uses_current_metadata_without_rebinding(profile_service):
+    from ati_shared_sdk.common.broker.options_validation import validate_read_response
+    repo=profile_service.repository; await repo.ensure_profile_connection_storage()
+    target=ExecutionTarget(broker='IBKR',environment='PAPER',account_id='oa-fixture',profile_id='profile-a',expected_generation=1)
+    durable=N(activate=AsyncMock(return_value=target),guard=AsyncMock())
+    context,request,adapter,_,_,_=runtime(durable,'fixture',broker='IBKR')
+    context.profiles=profile_service; request=replace(request,profile_revision=7)
+    repo.account['broker_account_ref']=adapter.native
+    first=await context.establish(request)
+    await IBOptionFeeProfiles(profile_service).configure('profile-a',fees.default_draft(),expected_revision=7,
+        actor='fixture',idempotency_key='explicit-context-fees',correlation_id='test')
+    current_request=replace(request,profile_revision=8)
+    response=await context.establish(current_request)
+    validate_read_response(current_request,response,adapter_id='ibkr_paper')
+    assert response.profile_revision==8
+    assert response.connection_id==first.connection_id and response.scope==first.scope
+    assert context._bound[0].profile_revision==7 and context._bound[0].connection_revision==7
+    assert adapter.summary_calls==1
+    durable.activate.assert_awaited_once()
+
+@pytest.mark.asyncio
+async def test_explicit_context_rejects_initial_and_stale_metadata_cas(profile_service):
+    repo=profile_service.repository; await repo.ensure_profile_connection_storage()
+    target=ExecutionTarget(broker='IBKR',environment='PAPER',account_id='oa-fixture',profile_id='profile-a',expected_generation=1)
+    durable=N(activate=AsyncMock(return_value=target),guard=AsyncMock())
+    context,request,adapter,_,_,_=runtime(durable,'fixture',broker='IBKR')
+    context.profiles=profile_service; request=replace(request,profile_revision=7)
+    repo.account['broker_account_ref']=adapter.native
+    with pytest.raises(OptionDomainError,match='EXECUTION_TARGET_CHANGED'):
+        await context.establish(replace(request,profile_revision=6))
+    durable.activate.assert_not_awaited(); assert adapter.summary_calls==0
+    first=await context.establish(request)
+    await IBOptionFeeProfiles(profile_service).configure('profile-a',fees.default_draft(),expected_revision=7,
+        actor='fixture',idempotency_key='stale-explicit-context',correlation_id='test')
+    with pytest.raises(OptionDomainError,match='EXECUTION_TARGET_CHANGED'):
+        await context.establish(request)
+    assert (await context.guard(first.scope))[0] is adapter
+    assert context._bound[0].connection_id==first.connection_id
+    durable.activate.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mutation',['fees','credentials','connection'])
+async def test_explicit_context_final_guard_race_preserves_true_connection_fences(profile_service,mutation):
+    from ati_shared_sdk.common.broker.options_validation import validate_read_response
+    repo=profile_service.repository; await repo.ensure_profile_connection_storage()
+    target=ExecutionTarget(broker='IBKR',environment='PAPER',account_id='oa-fixture',profile_id='profile-a',expected_generation=1)
+    durable=N(activate=AsyncMock(return_value=target),guard=AsyncMock())
+    context,request,adapter,_,_,_=runtime(durable,'fixture',broker='IBKR')
+    context.profiles=profile_service; request=replace(request,profile_revision=7)
+    repo.account['broker_account_ref']=adapter.native
+    first=await context.establish(request)
+    api=IBOptionFeeProfiles(profile_service)
+    await api.configure('profile-a',fees.default_draft(),expected_revision=7,
+        actor='fixture',idempotency_key='before-context-race',correlation_id='test')
+    calls=[0]
+    async def guarded(*args):
+        calls[0]+=1
+        if calls[0]!=2: return
+        if mutation=='fees':
+            await api.configure('profile-a',{**fees.default_draft(),'plan':'LITE'},expected_revision=8,
+                actor='fixture',idempotency_key='during-context-race',correlation_id='test')
+        elif mutation=='credentials':
+            await profile_service.update_profile('profile-a',{'secret_action':'clear'},expected_revision=8,actor='fixture')
+        else:
+            context.connection_changed()
+    durable.guard.side_effect=guarded
+    with pytest.raises(OptionDomainError,match='EXECUTION_TARGET_CHANGED'):
+        await context.establish(replace(request,profile_revision=8))
+    durable.guard.side_effect=None
+    if mutation=='fees':
+        # A metadata CAS retry sees the authentic newer revision without fencing the socket/proof.
+        current=replace(request,profile_revision=9)
+        response=await context.establish(current)
+        validate_read_response(current,response,adapter_id='ibkr_paper')
+        assert response.profile_revision==9 and response.connection_id==first.connection_id
+        assert response.scope==first.scope and context._bound[0].profile_revision==7
+        assert (await context.guard(first.scope))[0] is adapter
+        durable.activate.assert_awaited_once(); assert adapter.summary_calls==1
+    else:
+        with pytest.raises(OptionDomainError,match='EXECUTION_TARGET_CHANGED'):
+            await context.guard(first.scope)
+
+@pytest.mark.asyncio
+async def test_broker_fee_source_mode_preserves_backtest_rules_hash_and_connection(profile_service):
+    repo=profile_service.repository; await repo.ensure_profile_connection_storage()
+    api=IBOptionFeeProfiles(profile_service)
+    await api.configure('profile-a',fees.default_draft(),expected_revision=7,
+        actor='fixture',idempotency_key='saved-backtest-rules',correlation_id='test')
+    before=await repo.get_profile('profile-a');config_hash=(await api.source('profile-a'))['config_hash']
+    changed=await api.configure('profile-a',None,options_fee_source='BROKER',expected_revision=8,
+        actor='fixture',idempotency_key='broker-source-mode',correlation_id='test')
+    current=await repo.get_profile('profile-a')
+    assert changed['revision']==9 and current.connection_revision==7
+    assert current.config['ib_options_fees']==before.config['ib_options_fees']
+    assert current.config['options_fee_source']=='BROKER'
+    assert (await api.source('profile-a'))['config_hash']==config_hash
+    settings=await api.settings('profile-a')
+    assert settings['options_fee_source']=='BROKER' and settings['options_fee_source_saved']
+    assert settings['local_fee_usage']=='BACKTEST_ONLY'
+    await api.configure('profile-a',None,options_fee_source='BROKER',expected_revision=8,
+        actor='fixture',idempotency_key='broker-source-mode',correlation_id='test')
+    assert (await repo.get_profile('profile-a')).revision==9
+    with pytest.raises(BrokerAccountManagementError):
+        await api.configure('profile-a',None,options_fee_source='LOCAL',expected_revision=8,
+            actor='fixture',idempotency_key='broker-source-mode',correlation_id='test')
+    native=DatabaseProfileAdapterFactory().settings('ibkr_paper','fixture',current.config,{})
+    assert 'ib_options_fees' not in native and 'options_fee_source' not in native
+    assert all(native[k]==v for k,v in current.config.items() if k not in {'ib_options_fees','options_fee_source'})

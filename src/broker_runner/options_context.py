@@ -152,14 +152,16 @@ class RunnerOptionContext:
                 target = await self.repository.activate(proof)
                 self._bound = proof, target, native
                 self._bound_adapter = active
+            await self.repository.guard(target, proof.connection_id)
             checked = await self._current(request.profile_id)
             require(checked[0] is active and self._matches(proof, checked), "EXECUTION_TARGET_CHANGED", "Connection changed while acquiring generation.")
-            await self.repository.guard(target, proof.connection_id)
+            require(checked[1].revision == request.profile_revision, "EXECUTION_TARGET_CHANGED",
+                    "Profile revision changed while verifying the explicit context request.")
             require(self._nonce == proof.connection_nonce and self.active_adapter() is active,
                     "EXECUTION_TARGET_CHANGED", "Connection changed while checking its durable generation.")
             self._attach_events(active, target, native)
             return OptionConnectionContext(scope=self.scope(target), broker=target.broker,
-                profile_account_id=proof.profile_account_id, profile_revision=proof.profile_revision,
+                profile_account_id=proof.profile_account_id, profile_revision=checked[1].revision,
                 connection_id=proof.connection_id, observed_at=utc_string(datetime.now(timezone.utc)))
 
     def _attach_events(self, active, target, native):

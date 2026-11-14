@@ -42,7 +42,7 @@ async def refresh_quote_cohort(service, request, query, account, market, policy)
     handoff lifetime. Two bounded passes let the lagging sources catch up; the
     ordinary assessment still rejects a cohort that cannot be current together.
     """
-    if policy.method not in {'BROKER_WHAT_IF', 'NATIVE_OPEN_REGISTERED_FEES', 'NATIVE_OPEN_PROFILE_FEE_ESTIMATE'}:
+    if policy.method not in {'BROKER_WHAT_IF', 'NATIVE_OPEN_REGISTERED_FEES', 'NATIVE_OPEN_PROFILE_FEE_ESTIMATE', 'NATIVE_OPEN_BROKER_OBSERVED'}:
         return account, market, policy
     for _ in range(2):
         now = datetime.now(timezone.utc)

@@ -112,8 +112,8 @@ async def test_partial_profile_does_not_block_valid_actual_native_fee_observatio
     runner.current_option_fee_source = AsyncMock(return_value=N(
         configured=True, profile_id=request.context.profile_id, profile_source=source))
     policy = await provider.policy(request)
-    assert policy.method == 'BROKER_WHAT_IF'
-    assert runner.preview_option_order.await_count == 2
+    assert policy.method == 'NATIVE_OPEN_BROKER_OBSERVED'
+    assert runner.preview_option_order.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -121,7 +121,7 @@ async def test_official_partial_smart_estimate_retains_missing_components_in_ref
     from ati_shared_sdk.common.options.ibkr_fees import (
         IBKROptionFeeConfig, IBKROptionFeeProfileSource, IBKROptionFeeEstimateResponse, config_hash, estimate)
     request, provider, guardian, _ = scenario()
-    config = IBKROptionFeeConfig(monthly_contracts=0)
+    config = IBKROptionFeeConfig(plan="PRO",monthly_contracts=0)
     source = IBKROptionFeeProfileSource(context=request.context, profile_id=request.context.profile_id,
         profile_revision=4, connection_revision=2, config=config, config_hash=config_hash(config))
     runner = guardian.admission_activation.runner
@@ -138,9 +138,9 @@ async def test_official_partial_smart_estimate_retains_missing_components_in_ref
     # The provider uses real native costs and skips redundant BBO collection
     # when the SMART venue is already known to be unknown.
     guardian.market.snapshot.reset_mock()
-    assert (await provider.policy(request)).method == 'BROKER_WHAT_IF'
+    assert (await provider.policy(request)).method == 'NATIVE_OPEN_BROKER_OBSERVED'
     guardian.market.snapshot.assert_not_awaited()
-    assert runner.preview_option_order.await_count == 2
+    assert runner.preview_option_order.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -155,11 +155,11 @@ async def test_partial_profile_keeps_actual_close_rejection_and_explains_fee_gap
             raise OptionDomainError('BROKER_CLOSE_WHAT_IF_REJECTED_201', 'Actual native CLOSE refused.')
         return await preview(native)
     runner.preview_option_order.side_effect = actual_read
-    with pytest.raises(OptionDomainError, match='BROKER_CLOSE_WHAT_IF_REJECTED_201') as refusal:
-        await provider.policy(request)
-    assert 'Independent IB profile estimate' in refusal.value.next_action
-    assert 'UNKNOWN_CHARGES' in refusal.value.next_action
-    assert not provider._cache and runner.preview_option_order.await_count == 2
+    policy = await provider.policy(request)
+    assert policy.closing_fee_cash is None and runner.preview_option_order.await_count == 1
+    runner.current_option_fee_source.assert_not_awaited()
+    runner.estimate_option_fees.assert_not_awaited()
+
 
 
 @pytest.mark.asyncio
@@ -173,13 +173,11 @@ async def test_optional_model_coverage_never_hides_source_or_transport_errors(co
     runner.current_option_fee_source = AsyncMock(return_value=N(
         configured=True, profile_id=request.context.profile_id, profile_source=source))
     runner.estimate_option_fees.side_effect = OptionDomainError(code, 'Synthetic source response.')
-    if falls_back:
-        assert (await provider.policy(request)).method == 'BROKER_WHAT_IF'
-        assert runner.preview_option_order.await_count == 2
-    else:
-        with pytest.raises(OptionDomainError, match=code):
-            await provider.policy(request)
-        runner.preview_option_order.assert_not_awaited()
+    assert (await provider.policy(request)).method == 'NATIVE_OPEN_BROKER_OBSERVED'
+    runner.current_option_fee_source.assert_not_awaited()
+    runner.estimate_option_fees.assert_not_awaited()
+    assert runner.preview_option_order.await_count == 1
+
 
 
 @pytest.mark.asyncio

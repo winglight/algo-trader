@@ -18,9 +18,9 @@ def test_default_native_model_follows_discovered_guardian_but_explicit_provider_
     tree = ast.parse((Path(__file__).parents[2] / 'src/risk_service/application.py').read_text())
     parent = next(node for node in ast.walk(tree) if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef))
         and any(isinstance(child, ast.Assign) and any(isinstance(target, ast.Name) and target.id == 'entry_policies'
-            for target in child.targets) for child in node.body))
+            for target in child.targets) and not isinstance(child.value, ast.Constant) for child in node.body))
     index = next(i for i, node in enumerate(parent.body) if isinstance(node, ast.Assign)
-        and any(isinstance(target, ast.Name) and target.id == 'entry_policies' for target in node.targets))
+        and any(isinstance(target, ast.Name) and target.id == 'entry_policies' for target in node.targets) and not isinstance(node.value, ast.Constant))
     block = parent.body[index:index+3]
     assert isinstance(block[1], ast.If)
     program = ast.fix_missing_locations(ast.Module(body=[ast.AsyncFunctionDef(name='startup', args=ast.arguments(
