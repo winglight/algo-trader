@@ -1,12 +1,12 @@
 """Real OAuth -> unified Gateway -> Options catalog proxy; synthetic upstream only."""
 # ruff: noqa: F811 -- imported pytest fixtures are intentionally parameter names.
-from copy import deepcopy
 import json
+from copy import deepcopy
 
 import httpx
 import pytest
 
-from tests.test_local_automation import app, client, hub, delegated, rpc
+from tests.test_local_automation import app, client, delegated, hub, rpc  # noqa: F401 -- pytest fixture dependencies
 from tests.test_mcp_catalog import TOOL
 
 SCOPES = (

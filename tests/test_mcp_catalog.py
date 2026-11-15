@@ -1,13 +1,12 @@
 """Catalog transport regression tests; no services, accounts or trading."""
 import asyncio
-from copy import deepcopy
 import json
+from copy import deepcopy
 
 import pytest
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from src.server import mcp_catalog
-
 
 TOOL = {
     "name": "local_options_selection_prices",
@@ -82,7 +81,7 @@ def test_catalog_size_bound_applies_to_both_response_types(buffered, monkeypatch
     {"result": {}},
 ])
 def test_invalid_upstream_catalog_is_rejected(document):
-    with pytest.raises((ValueError, KeyError)):
+    with pytest.raises((ValueError, KeyError, TypeError)):
         asyncio.run(mcp_catalog.read_options_catalog(JSONResponse(document)))
 
 

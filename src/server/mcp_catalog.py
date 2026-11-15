@@ -28,6 +28,6 @@ async def read_options_catalog(response):
     document = json.loads(raw)
     tools = document["result"]["tools"]
     if not isinstance(tools, list):
-        raise ValueError("invalid_options_catalog")
+        raise TypeError("invalid_options_catalog")
     # Forward the owner's full contract; never reconstruct a permissive schema.
     return tools
