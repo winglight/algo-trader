@@ -1854,8 +1854,18 @@ class MarketDataSubscription:
         if isinstance(self.bar_what_to_show, str) and self.bar_what_to_show.strip():
             return self.bar_what_to_show.strip().upper()
 
+        # Discovery/restored configs can retain a provisional STK type after
+        # the resolver has qualified a CMDTY/CASH/CRYPTO contract. Select the
+        # default for the contract actually sent to the broker.
+        contract = self.contract
+        native_type = (
+            contract.get("secType") or contract.get("sec_type")
+            if isinstance(contract, Mapping)
+            else getattr(contract, "secType", None) or getattr(contract, "sec_type", None)
+        )
+        native_type = native_type.strip() if isinstance(native_type, str) else None
+        sec_type = (native_type or self.sec_type or "").strip().upper()
         # Use AGGTRADES for crypto instruments when unspecified
-        sec_type = (self.sec_type or "").strip().upper()
         if sec_type == "CRYPTO":
             return "AGGTRADES"
         # IBKR CMDTY contracts (e.g. XAUUSD) expose quoted historical bars,
