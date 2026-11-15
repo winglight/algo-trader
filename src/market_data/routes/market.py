@@ -33,6 +33,7 @@ from src.market_data.service import (
     MarketDataService,
     MarketDataServiceError,
     SymbolSubscriptionError,
+    _historical_chunk_max_span,
 )
 from src.market_data.perpetual import PerpetualMarketDataError
 
@@ -971,6 +972,25 @@ def _detect_historical_gap_ranges(
     return [(start, end) for start, end in missing if end > start]
 
 
+def _daily_backfill_ranges(
+    *, timeframe: str, start: datetime, end: datetime,
+) -> list[tuple[datetime, datetime]]:
+    """Bound long daily work so each completed provider window is retained."""
+    if _coerce_supported_bar_timeframe(timeframe) != "bar_1d":
+        return [(start, end)]
+    max_span = _historical_chunk_max_span(timedelta(days=1))
+    ranges: list[tuple[datetime, datetime]] = []
+    cursor = start
+    while end - cursor > max_span:
+        boundary = cursor + max_span
+        ranges.append((cursor, boundary))
+        # Share the boundary: native daily session labels need not align with
+        # the request's time of day. The cache deduplicates overlapping bars.
+        cursor = boundary
+    ranges.append((cursor, end))
+    return ranges
+
+
 async def _run_historical_backfill_task(
     request: Request,
     *,
@@ -1007,14 +1027,24 @@ async def _run_historical_backfill_task(
                 )
                 continue
 
-            fetch_result = await _fetch_ib_bars(request, symbol=symbol, timeframe=timeframe,
-                start=start, end=end, timezone=timezone)
-            if fetch_result.items:
-                await _cache_ib_historical_records(request, symbol=symbol, timeframe=timeframe,
-                    items=fetch_result.items)
-            if fetch_result.timed_out:
-                LOGGER.warning('Historical range awaits another explicit request | symbol=%s timeframe=%s start=%s end=%s',
-                    symbol,timeframe,start,end)
+            # Keep the whole pending range ACTIVE while processing its work
+            # units, so cache pushes cannot enqueue duplicate remaining work.
+            for chunk_start, chunk_end in _daily_backfill_ranges(
+                timeframe=timeframe, start=start, end=end,
+            ):
+                fetch_result = await _fetch_ib_bars(
+                    request, symbol=symbol, timeframe=timeframe,
+                    start=chunk_start, end=chunk_end, timezone=timezone,
+                )
+                if fetch_result.items:
+                    await _cache_ib_historical_records(
+                        request, symbol=symbol, timeframe=timeframe, items=fetch_result.items,
+                    )
+                if fetch_result.timed_out:
+                    LOGGER.warning(
+                        "Historical range awaits another explicit request | symbol=%s timeframe=%s start=%s end=%s",
+                        symbol, timeframe, chunk_start, chunk_end,
+                    )
     except asyncio.CancelledError:
         raise
     except Exception:
