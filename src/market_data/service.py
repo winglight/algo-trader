@@ -5424,10 +5424,10 @@ class MarketDataService:
             )
         if isinstance(manifest, Mapping):
             self._broker_manifest_cache = manifest
-        # Native futures aliases (e.g. VX -> VIX) and CASH base symbols must
+        # Native futures aliases (e.g. VX -> VIX) and currency-pair base symbols must
         # not rename the subscription/event routing identity.
         config.symbol = (symbol if sec_type == "FUT" or (
-            sec_type in {"CASH", "FX"} and symbol == qualified_symbol + (currency or "")
+            sec_type in {"CASH", "FX", "CRYPTO"} and symbol == qualified_symbol + (currency or "")
         ) else qualified_symbol)
         config.sec_type = sec_type
         config.exchange = exchange
@@ -11028,7 +11028,16 @@ def _config_matches(
     local_symbol: str | None,
 ) -> bool:
     if config.symbol.upper() != symbol:
-        return False
+        # Previously qualified pair subscriptions may have been stored under
+        # the broker base symbol (BTC) instead of the requested pair (BTCUSD).
+        # Match only the explicit native asset class and quote currency; never
+        # strip arbitrary suffixes or map equities/futures to a different asset.
+        if not (
+            config.sec_type in {"CASH", "FX", "CRYPTO"}
+            and config.currency
+            and symbol == config.symbol.upper() + config.currency.upper()
+        ):
+            return False
     if sec_type is not None and config.sec_type != sec_type:
         return False
     if exchange is not None and (config.exchange or None) != exchange:
