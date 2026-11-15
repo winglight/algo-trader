@@ -4104,11 +4104,30 @@ class MarketDataService:
         except SymbolSubscriptionNotFoundError:
             pass
 
-        if config is not None and not ensure_snapshot:
-            return await self.get_latest_bar(
-                config.subscription_id, force_refresh=False
-            )
         if not ensure_snapshot:
+            if config is not None:
+                latest = await self.get_latest_bar(config.subscription_id, force_refresh=False)
+                if latest is not None:
+                    return latest
+            # Chart backfills also retain bars without an active bars owner.
+            # Only unfiltered, explicitly timed reads can use that symbol-keyed
+            # dataset; it cannot prove a requested native contract identity.
+            timeframe_key = _coerce_supported_bar_timeframe(timeframe) if timeframe else None
+            if timeframe_key and all(value is None for value in (sec_type, exchange, currency, local_symbol)):
+                manager = getattr(self, "_history_cache_manager", None)
+                reader = getattr(manager, "latest_bar", None)
+                if callable(reader):
+                    try:
+                        latest = await reader(symbol=symbol, timeframe=timeframe_key)
+                    except Exception as exc:
+                        raise RealTimeDataUnavailableError(
+                            "Historical bar cache is unavailable", reason="cache_unavailable",
+                        ) from exc
+                    if latest is not None:
+                        return {
+                            **latest, "symbol": symbol.strip().upper(),
+                            "subscription_id": f"{symbol.strip().upper()}|{timeframe_key}",
+                        }
             return None
         if not symbol:
             raise RealTimeDataUnavailableError(
@@ -4991,7 +5010,10 @@ class MarketDataService:
                 # actual subscription/reconnection source. Empty history waits
                 # for native push or a new source instead of repeated reads.
                 self._maybe_start_bar_stream_after_bootstrap(handle)
-                await self._bootstrap_subscription(handle)
+                if reason == "ib_reconnect":
+                    await self._bootstrap_subscription(handle, backfill_only_if_empty=True)
+                else:
+                    await self._bootstrap_subscription(handle)
             except asyncio.CancelledError:
                 raise
             except Exception:  # pragma: no cover - defensive background logging
@@ -5050,7 +5072,9 @@ class MarketDataService:
         )
         return config
 
-    async def _bootstrap_subscription(self, handle: _SubscriptionHandle) -> bool:
+    async def _bootstrap_subscription(
+        self, handle: _SubscriptionHandle, *, backfill_only_if_empty: bool = False,
+    ) -> bool:
         if not handle.config.enable_bars:
             async with self._state_lock:
                 self._enforce_bar_history_limit(handle.config)
@@ -5096,7 +5120,9 @@ class MarketDataService:
             end_time,
             timeframe,
         )
-        if cached_strategy_bars:
+        if cached_strategy_bars or (backfill_only_if_empty and local_bars):
+            # Reconnection hydrates retained history before asking the provider.
+            # A closed-market tail is not a reason to re-download warm history.
             needs_backfill = False
 
         new_bars: list[dict[str, Any]] = []
@@ -5654,6 +5680,13 @@ class MarketDataService:
         handles_to_restart: list[_SubscriptionHandle] = []
         for handle in handles:
             try:
+                # A task waiting on the old connection must not suppress the
+                # new source event through bootstrap's per-subscription dedup.
+                previous_bootstrap = self._bootstrap_tasks.get(handle.config.subscription_id)
+                self._cancel_bootstrap_task(handle.config.subscription_id)
+                if previous_bootstrap is not None and not previous_bootstrap.done():
+                    with suppress(asyncio.CancelledError):
+                        await previous_bootstrap
                 stopped = await handle.stop(reason="ib_reconnect")
             except Exception:  # pragma: no cover - defensive logging
                 LOGGER.exception(
@@ -5677,8 +5710,20 @@ class MarketDataService:
 
         restarted = 0
         for handle in handles_to_restart:
+            if self._subscriptions.get(handle.config.subscription_id) is not handle:
+                continue
             try:
                 await handle.start()
+                if (
+                    self._subscriptions.get(handle.config.subscription_id) is handle
+                    and handle.config.enable_bars
+                    and not self._latest_bar.get(handle.config.subscription_id)
+                    and not self._historical_bars.get(handle.config.subscription_id)
+                ):
+                    # First subscription may have skipped history while the
+                    # broker was offline. Recover once on this actual connection
+                    # event, including while live streams pause for market close.
+                    self._ensure_bootstrap_task(handle, reason="ib_reconnect")
             except Exception:  # pragma: no cover - defensive logging
                 LOGGER.exception(
                     "Failed to restart subscription %s after IB reconnect",
