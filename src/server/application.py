@@ -46,6 +46,7 @@ from .config import (
 )
 from .environment import ensure_server_env_loaded
 from .anyio_compat import register_asyncio_loop
+from .request_timing import ChartApplicationTiming, ChartRequestTiming, discovery_timing
 from .middleware import (
     AuthMiddleware,
     CredentialedWildcardCORSMiddleware,
@@ -1802,7 +1803,8 @@ def create_app(
         resolver: ServiceConfigResolver,
     ) -> Callable[[], Awaitable[str | None]]:
         async def _resolve() -> str | None:
-            config = await resolver.resolve()
+            with discovery_timing():
+                config = await resolver.resolve()
             return config.base_url
 
         return _resolve
@@ -1982,7 +1984,8 @@ def create_app(
                 runtime_service_resolvers[name] = (discovery, resolver)
             else:
                 resolver = cached[1]
-            config = await resolver.resolve()
+            with discovery_timing():
+                config = await resolver.resolve()
             return config.base_url
 
         async def _resolve_orders_base_url() -> str | None:
@@ -2117,6 +2120,7 @@ def create_app(
         and "*" in settings.cors_allow_origins
     )
 
+    app.add_middleware(ChartApplicationTiming)
     app.add_middleware(RequestIdMiddleware)
     app.add_middleware(DemoModeMiddleware)
     install_audit_http_middleware(app, service="api", reporter=audit_reporter)
@@ -2179,6 +2183,7 @@ def create_app(
     from .local_mcp_oauth import LocalMCPAuthMiddleware, protect_access_logs
     protect_access_logs()
     app.add_middleware(LocalMCPAuthMiddleware)
+    app.add_middleware(ChartRequestTiming)
     include_routes(app)
 
     configure_docs_ui(
