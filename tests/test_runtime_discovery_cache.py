@@ -9,6 +9,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import importlib.util
+_spec = importlib.util.spec_from_file_location("request_timing", Path(__file__).parents[1] / "src/server/request_timing.py")
+_timing = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_timing)
 
 from ati_shared_sdk.common.discovery import ServiceInstance
 from ati_shared_sdk.shared.service_config import ServiceConfigResolver
@@ -19,7 +23,7 @@ def callback(discovery):
     tree = ast.parse(path.read_text())
     body = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef)
                 and n.name == '_resolve_discovered_service_url')
-    env = dict(ServiceConfigResolver=ServiceConfigResolver,
+    env = dict(discovery_timing=_timing.discovery_timing, ServiceConfigResolver=ServiceConfigResolver,
                resources=SimpleNamespace(service_discovery=discovery),
                settings=SimpleNamespace(service_discovery_enabled=True),
                runtime_service_resolvers={})
@@ -116,3 +120,23 @@ def test_cache_is_owned_by_app_not_recreated_when_clients_rebind():
     rebind = next(i for i, n in enumerate(owner.body)
                   if isinstance(n, ast.FunctionDef) and n.name == '_ensure_runtime_dependencies')
     assert cache < rebind
+
+@pytest.mark.asyncio
+async def test_actual_callback_records_request_discovery_span(caplog):
+    discovery = Discovery(delay=.005)
+    _, resolve = callback(discovery)
+    async def endpoint(scope, receive, send):
+        await resolve('market-data')
+        await send({'type': 'http.response.start', 'status': 200, 'headers': []})
+    caplog.set_level('INFO')
+    messages = []
+    async def send(message):
+        messages.append(message)
+    async def receive():
+        return {'type': 'http.request', 'body': b''}
+    await _timing.ChartRequestTiming(_timing.ChartApplicationTiming(endpoint))(
+        {'type': 'http', 'method': 'GET', 'path': '/account/watchlist'}, receive, send)
+    assert 'discovery_calls=1' in caplog.text
+    import re
+    match = re.search(rb'discovery;dur=([0-9.]+)', messages[0]['headers'][-1][1])
+    assert match and float(match[1]) >= 5
