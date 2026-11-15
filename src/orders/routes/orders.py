@@ -1213,6 +1213,17 @@ async def get_order(order_id: int, request: Request) -> dict[str, Any]:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"order {order_id} not found")
     response = {"order": _record_payload(record)}
     await enrich_order_payloads(repository, [record], [response["order"]])
+    from src.orders.execution_diagnostics import read_order_execution_diagnostics
+    try:
+        response["order"]["execution_diagnostics"] = await read_order_execution_diagnostics(repository, record)
+    except Exception:
+        # Diagnostics cannot hide an otherwise readable retained order. Never
+        # expose database exceptions, connection strings or raw fill metadata.
+        response["order"]["execution_diagnostics"] = {
+            "schemaVersion": "order-execution-diagnostics.v1",
+            "status": "UNAVAILABLE", "orderId": order_id, "notPnlOrRepair": True,
+        }
+
     if scoped:
         response["scopeVerified"] = "spec-exit.v1"
     return response
@@ -1692,4 +1703,5 @@ async def sync_orders(request: Request) -> dict[str, Any]:
         "status": sync_state,
         "received_at": datetime.now(timezone.utc).isoformat(),
     }
+
 
