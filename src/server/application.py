@@ -1926,6 +1926,10 @@ def create_app(
             name="server-service-client-bootstrap",
         )
 
+    # Preserve the SDK refresh window/single-flight across HTTP calls and
+    # client rebinding. A new resolver per request defeats both protections.
+    runtime_service_resolvers: dict[str, tuple[object, ServiceConfigResolver]] = {}
+
     def _ensure_runtime_dependencies() -> None:
         nonlocal settings
 
@@ -1972,7 +1976,12 @@ def create_app(
             discovery = resources.service_discovery
             if discovery is None or not settings.service_discovery_enabled:
                 return None
-            resolver = ServiceConfigResolver(name, discovery=discovery)
+            cached = runtime_service_resolvers.get(name)
+            if cached is None or cached[0] is not discovery:
+                resolver = ServiceConfigResolver(name, discovery=discovery)
+                runtime_service_resolvers[name] = (discovery, resolver)
+            else:
+                resolver = cached[1]
             config = await resolver.resolve()
             return config.base_url
 
@@ -2186,5 +2195,6 @@ def create_app(
     )
 
     return app
+
 
 
