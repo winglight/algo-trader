@@ -461,14 +461,9 @@ async def mcp(request: Request):
                 from .routes.options import proxy_options
 
                 response = await proxy_options("mcp", request, request.state.user)
-                raw = bytearray()
-                async for chunk in response.body_iterator:
-                    raw.extend(chunk)
-                    if len(raw) > 4 * 1024 * 1024:
-                        raise ValueError("catalog_too_large")
-                if response.status_code != 200:
-                    raise ValueError("options_unavailable")
-                native = json.loads(raw)["result"]["tools"]
+                from .mcp_catalog import read_options_catalog
+
+                native = await read_options_catalog(response)
                 permitted = {item["name"] for item in catalog(grant["scopes"])}
                 tools.extend(
                     item
