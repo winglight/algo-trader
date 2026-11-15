@@ -6,6 +6,8 @@ from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from typing import Any
 
+from ati_shared_sdk.common.market_data.timeframes import coerce_supported_bar_timeframe
+
 __all__ = ["MarketDataQueryService", "MarketDataQueryError"]
 
 
@@ -114,35 +116,48 @@ class MarketDataQueryService:
 
         timeframe_value = timeframe or self._default_timeframe
         normalised_symbol = symbol.strip().upper()
-        for item in await self._history_cache.status():
-            if (
-                str(item.get("symbol") or "").upper() == normalised_symbol
-                and str(item.get("timeframe") or "").lower() == timeframe_value.lower()
-            ):
-                bar_count = max(0, int(item.get("bar_count") or 0))
-                raw_status = str(item.get("status") or "").strip().lower()
-                if bar_count <= 0 or raw_status == "empty":
-                    availability_status = "missing"
-                elif raw_status == "degraded":
-                    availability_status = "unknown"
-                else:
-                    availability_status = "ready"
-                return {
-                    "symbol": normalised_symbol,
-                    "data_type": timeframe_value,
-                    # Redis stores one logical list per symbol/timeframe rather than
-                    # disk shards. Preserve the public availability contract while
-                    # reporting whether that logical cache dataset exists.
-                    "file_count": 1 if bar_count > 0 else 0,
-                    "total_size": 0,
-                    "start": item.get("first_bar_at"),
-                    "end": item.get("last_bar_at"),
-                    "status": availability_status,
-                    "suggested_start": None,
-                    "suggested_end": None,
-                    "pending_backfill": False,
-                    "backfill_job_id": None,
-                }
+        timeframe_key = coerce_supported_bar_timeframe(timeframe_value) or timeframe_value.lower()
+        item = next((
+            row for row in await self._history_cache.status()
+            if str(row.get("symbol") or "").upper() == normalised_symbol
+            and (
+                coerce_supported_bar_timeframe(str(row.get("timeframe") or ""))
+                or str(row.get("timeframe") or "").lower()
+            ) == timeframe_key
+        ), None)
+        if item is None:
+            # UI backfills can retain bars without a strategy target. Inspect
+            # that exact dataset; a missing owner is not missing market data.
+            summary_reader = getattr(self._history_cache, "bar_summary", None)
+            if callable(summary_reader):
+                summary = await summary_reader(symbol=normalised_symbol, timeframe=timeframe_value)
+                if int(summary.get("bar_count") or 0) > 0:
+                    item = summary
+        if item is not None:
+            bar_count = max(0, int(item.get("bar_count") or 0))
+            raw_status = str(item.get("status") or "").strip().lower()
+            if bar_count <= 0:
+                availability_status = "missing"
+            elif raw_status == "degraded":
+                availability_status = "unknown"
+            else:
+                availability_status = "ready"
+            return {
+                "symbol": normalised_symbol,
+                "data_type": timeframe_value,
+                # Redis stores one logical list per symbol/timeframe rather than
+                # disk shards. Preserve the public availability contract while
+                # reporting whether that logical cache dataset exists.
+                "file_count": 1 if bar_count > 0 else 0,
+                "total_size": 0,
+                "start": item.get("first_bar_at"),
+                "end": item.get("last_bar_at"),
+                "status": availability_status,
+                "suggested_start": None,
+                "suggested_end": None,
+                "pending_backfill": False,
+                "backfill_job_id": None,
+            }
 
         now = datetime.now(UTC)
         return {

@@ -428,6 +428,45 @@ class HistoryCacheManager:
         bars.sort(key=lambda item: item["timestamp"])
         return bars
 
+    async def latest_bar(self, *, symbol: str, timeframe: str) -> dict[str, Any] | None:
+        """Read the actual retained tail without provider IO or freshness changes."""
+        client = await self._redis_client()
+        if client is None:
+            raise ConnectionError("Redis history cache is unavailable")
+        payloads = await client.lrange(redis_bar_key(symbol, timeframe), -1, -1)
+        if not payloads:
+            return None
+        try:
+            decoded = deserialize_message(payloads[-1])
+        except Exception:
+            return None
+        if not isinstance(decoded, Mapping):
+            return None
+        record = _normalise_bar(decoded, symbol=symbol)
+        if record is None:
+            return None
+        timestamp = _parse_timestamp(record.get("timestamp"))
+        if timestamp is None:
+            return None
+        interval = _timeframe_interval(timeframe)
+        if interval < timedelta(days=1) and record.get("start") is None and record.get("end") is None:
+            record["start"] = timestamp.isoformat()
+            record["end"] = (timestamp + interval).isoformat()
+        return record
+
+    async def bar_summary(self, *, symbol: str, timeframe: str) -> dict[str, Any]:
+        """Inspect one retained dataset without registering an owner or loading bars."""
+        client = await self._redis_client()
+        if client is None:
+            return {"bar_count": 0, "first_bar_at": None, "last_bar_at": None}
+        key = redis_bar_key(symbol, timeframe)
+        count = max(0, int(await client.llen(key) or 0))
+        first, last = (
+            await self._bar_time_bounds(client, key=key, symbol=symbol)
+            if count else (None, None)
+        )
+        return {"bar_count": count, "first_bar_at": first, "last_bar_at": last}
+
     async def status(self) -> list[dict[str, Any]]:
         client = await self._redis_client()
         if client is None:
