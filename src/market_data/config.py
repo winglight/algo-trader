@@ -1858,7 +1858,10 @@ class MarketDataSubscription:
         sec_type = (self.sec_type or "").strip().upper()
         if sec_type == "CRYPTO":
             return "AGGTRADES"
-        if sec_type in {"CASH", "FX"}:
+        # IBKR CMDTY contracts (e.g. XAUUSD) expose quoted historical bars,
+        # not the global TRADES default. Request broker MIDPOINT bars rather
+        # than fabricating trade OHLC or silently accepting an empty response.
+        if sec_type in {"CASH", "FX", "CMDTY"}:
             return "MIDPOINT"
 
         # Fallback to global default
@@ -2078,3 +2081,4 @@ def load_market_data_api_settings(
     defaults = _market_data_api_defaults()
     resolved = _resolve_market_data_api_settings(env_map, defaults=defaults)
     return MarketDataApiSettings(**resolved)
+
