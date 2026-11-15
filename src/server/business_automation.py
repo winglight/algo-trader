@@ -43,7 +43,7 @@ TOOLS=[
  tool('local_account_summary','/account/summary','Read the system current connection summary; preserved native warning means incomplete data, never a zero balance. No account or broker selector.'),
  tool('local_account_positions','/account/positions','Read positions from the system current connection. Preserve native warnings and timestamps; an unavailable source is not a flat position.'),
  tool('local_orders_list','/orders','Read native order summaries before loading one order detail.',{'symbol':SYMBOL,'scope':{'enum':['all','active','pnl']},'page':INTEGER,'page_size':LIMIT},fixed={'view':'workspace'}),
- tool('local_order_detail','/orders/{orderId}','Read an owned native order including original execution and request IDs.',{'orderId':INTEGER},['orderId'],path_fields=['orderId'],fixed={'view':'detail'}),
+ tool('local_order_detail','/orders/{orderId}','Read an owned native order including original execution and request IDs plus bounded persisted fill diagnostics (version, captured ownership and entry links). Diagnostics never repair fills or compute missing PnL.',{'orderId':INTEGER},['orderId'],path_fields=['orderId'],fixed={'view':'detail'}),
  tool('local_order_cancel','/orders/{orderId}','Cancel one existing native order using original ownership and execution controls. Never closes a position. Recover uncertain outcomes before a new command.',{'orderId':INTEGER,'reason':{'type':'string','maxLength':400},'idempotencyKey':KEY},['orderId','idempotencyKey'],method='DELETE',scope='execute',path_fields=['orderId']),
  tool('local_order_modify_stop','/orders/modify_stop','Modify the existing native stop by order ID. Native ownership, stop validation and risk controls remain authoritative.',{'id':INTEGER,'stop_price':{'type':'number','exclusiveMinimum':0},'reason':{'type':'string','maxLength':400},'idempotencyKey':KEY},['id','stop_price','idempotencyKey'],method='POST',scope='execute'),
  tool('local_risk_overview','/risk/overview','Read native rules, metrics and recent risk events.',{'limit':LIMIT}),
@@ -181,3 +181,4 @@ class NativeRefused(RuntimeError):
         self.code=code if isinstance(code,str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}',code) else 'NATIVE_OPERATION_REFUSED'
         super().__init__(self.code)
     def public(self):return dict(code=self.code,nativeStatus=self.status,executionAuthority=False)
+
