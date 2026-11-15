@@ -10780,7 +10780,11 @@ def _duration_from_bounds(start: datetime, end: datetime) -> str:
         return f"{weeks} W"
     if total_seconds <= 365 * 86400:
         months = math.ceil(total_seconds / (30 * 86400))
-        return f"{months} M"
+        # TWS accepts at most 12 calendar months. A 365-day backfill chunk
+        # used to become the unsupported 13 M. Use the supported year unit
+        # beyond 12 months without shortening the requested history window.
+        if months <= 12:
+            return f"{months} M"
     years = math.ceil(total_seconds / (365 * 86400))
     return f"{years} Y"
 
