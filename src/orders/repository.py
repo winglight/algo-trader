@@ -47,6 +47,17 @@ class OrderRepository(BaseRepository):
             signals.notify('orders.cash.record', str(order_id))
 
     async def deactivate_unidentified(self, order_id, *, cutoff):
+        # Legacy databases may not have durable exit flags. Never weaken the
+        # atomic predicates or infer an entry from missing persisted evidence.
+        available = await self._get_available_columns()
+        missing = {"reduce_only", "position_effect"} - available
+        if missing:
+            self._LOGGER.warning(
+                "Unidentified order retained: exit protection columns unavailable "
+                "| order_id=%s missing=%s",
+                order_id, ",".join(sorted(missing)),
+            )
+            return await self.get_by_id(order_id)
         reason = 'Auto-inactive: zombie order (no broker ID)'
         async with self.session_factory() as session:
             result = await session.execute(
