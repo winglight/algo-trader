@@ -9440,7 +9440,8 @@ class OrderExecutionService:
         # Passive ledger attribution comes from the native lifecycle callback,
         # never a pre-submission account lookup or a trading prerequisite.
         if not order.account:
-            native_account = self._extract_trade_match_context(update).account
+            match_context = self._extract_trade_match_context(update)
+            native_account = match_context.account if match_context is not None else None
             if native_account:
                 updates['account'] = native_account
                 order.account = native_account
