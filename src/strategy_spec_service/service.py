@@ -8424,6 +8424,10 @@ class StrategySpecService:
 
         submission_unknown = False
         if workflow_run.status != "completed" or not isinstance(workflow_run.output, Mapping):
+            if workflow_run.status == "completed":
+                # A completed workflow without an output has no dispatch effects
+                # to reconcile, but must still clear waits and commit its cursor.
+                await finish_completed_flow()
             log_flow(str(workflow_run.status or "unknown"))
             return deployment
         workflow_summary = (
