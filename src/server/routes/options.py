@@ -17,6 +17,29 @@ from .cloud_gateway import cloud_context_headers_from_request, cloud_gateway_url
 
 LOGGER = logging.getLogger(__name__)
 
+def _log_options_transport_failure(error, method, path):
+    # Never log exception text, URL, query, body, headers, or arbitrary class names.
+    # Error messages may contain credentials; command outcomes remain unknown.
+    category = next((name for cls, name in (
+        (httpx.ConnectTimeout, "connect_timeout"),
+        (httpx.ReadTimeout, "read_timeout"),
+        (httpx.WriteTimeout, "write_timeout"),
+        (httpx.PoolTimeout, "pool_timeout"),
+        (httpx.ConnectError, "connect_error"),
+        (httpx.ReadError, "read_error"),
+        (httpx.WriteError, "write_error"),
+        (httpx.RemoteProtocolError, "remote_protocol_error"),
+        (httpx.LocalProtocolError, "local_protocol_error"),
+    ) if isinstance(error, cls)), "http_error")
+    operation = path if path in {
+        "research/fixed-quotes", "direct/order-list/events", "research/history",
+        "research/advice", "research/prices", "workbench/prices",
+    } else "other"
+    safe_method = method if method in {"GET", "POST", "DELETE"} else "other"
+    LOGGER.warning("Options gateway upstream transport failed category=%s method=%s operation=%s",
+                   category, safe_method, operation)
+
+
 @asynccontextmanager
 async def options_proxy_lifespan(app):
     try:
@@ -182,9 +205,11 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
     upstream_started = time.perf_counter()
     try:
         upstream = await client.send(forwarded, stream=True)
-    except httpx.TimeoutException:
+    except httpx.TimeoutException as exc:
+        _log_options_transport_failure(exc, request.method, path)
         raise HTTPException(504, detail={"code": "OPTIONS_REQUEST_TIMEOUT", "message": "期权请求超时，请查询当前操作状态后重试"}) from None
-    except httpx.HTTPError:
+    except httpx.HTTPError as exc:
+        _log_options_transport_failure(exc, request.method, path)
         raise HTTPException(503, detail={"code": "OPTIONS_UNAVAILABLE", "message": "期权服务暂不可用"}) from None
     if delegated is not None and path=='mcp' and request.method=='POST' and (await request.json()).get('method')=='tools/list' and upstream.status_code==200:
         from src.server.operation_registry import consented
@@ -215,4 +240,5 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
         f"license_read;dur={getattr(request.state, 'license_read_ms', 0):.1f}"]
     headers["Server-Timing"] = ", ".join(value for value in timing if value)
     return StreamingResponse(response_body(), status_code=upstream.status_code, headers=headers)
+
 
