@@ -13,7 +13,7 @@ async def test_expired_unaccepted_successor_is_proved_absent_before_replacing_pr
         protection_session_id='session', execution_target=object(), status='EXIT_WORKING',
         actual_legs=[N(signed_contracts=1)], active_close_group_id='previous')
     command = N(expires_at=utc_string(now-timedelta(seconds=1)), order_group=N(order_group_id='never-accepted'))
-    current = N(session=state, orders_evidence=N(groups=[N(order_group=N(order_group_id='previous',
+    current = N(session=state, reservation_id='reservation', orders_evidence=N(groups=[N(order_group=N(order_group_id='previous',
         action='CLOSE',status='CANCELED'))]), close_authorization=N(command=command),
         entry_authorization=None, residual_exit=False, active_close_intent_id='close')
     async def retire(*args, **kwargs):

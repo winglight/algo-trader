@@ -537,15 +537,28 @@ class OptionGuardian:
                 # A terminal predecessor with a user price instruction is
                 # not the end of this round. Orders owns the successor.
                 return
-            if openings and ((current.active_close_intent_id is not None and (current.reservation_id is not None or owns_exposure))
-                    or (current.reservation_id is not None and not within_entry_window(current.spec, utc_datetime(current.orders_evidence.ownership.as_of)))
-                    or (current.entry_authorization is not None and
-                        utc_datetime(current.entry_authorization.command.expires_at) <= utc_datetime(current.orders_evidence.ownership.as_of))):
-                for item in openings:
-                    if item.order_group.status != "CANCEL_PENDING":
+            cancel_openings = bool(openings) and (current.active_close_intent_id is not None
+                and (current.reservation_id is not None or owns_exposure))
+            entry_window_closed = bool(openings) and not within_entry_window(current.spec, utc_datetime(current.orders_evidence.ownership.as_of))
+            cancel_requested = False
+            for item in openings:
+                # The command expiry fences a native send, not the lifetime
+                # of an already-sent DAY order. SENDING/UNKNOWN must recover
+                # their original receipt; a proved-unsent attempt returns to
+                # PENDING in Orders before it can be retired here. Never use
+                # a predecessor's expired credential to cancel its successor.
+                authority = current.entry_authorization
+                unsent_expired = (item.order_group.status == 'PENDING' and authority is not None
+                    and authority.command.order_group.order_group_id == item.order_group.order_group_id
+                    and utc_datetime(authority.command.expires_at) <= utc_datetime(current.orders_evidence.ownership.as_of))
+                if cancel_openings or entry_window_closed or unsent_expired:
+                    cancel_requested = True
+                    if item.order_group.status != 'CANCEL_PENDING':
                         await self._orders().cancel_group(item.order_group.order_group_id, OptionCancelRequest(
                             context=state.execution_target, command_id="entry-cancel-" + str(uuid4()),
-                            expected_version=item.resource_version, reason=current.close_reason or "ENTRY_DEADLINE"))
+                            expected_version=item.resource_version, reason=current.close_reason or
+                                ('ENTRY_DEADLINE' if entry_window_closed else 'EXPIRED_BEFORE_SEND')))
+            if cancel_requested:
                 return
             if (current.orders_evidence.groups and not any(leg.signed_contracts for leg in current.session.actual_legs)
                     and all(item.order_group.status in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}

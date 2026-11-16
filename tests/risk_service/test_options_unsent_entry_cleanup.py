@@ -17,9 +17,9 @@ async def test_expired_unsent_entry_cancels_then_finalizes_flat_terminal_group()
         protection_session_id='session', execution_target=ExecutionTarget(broker='IBKR', environment='PAPER',
             account_id='paper', profile_id='ibkr_paper', expected_generation=1), actual_legs=[], status='PREPARED')
     group = NS(action='OPEN', status='PENDING', order_group_id='group')
-    current = NS(session=state, orders_evidence=NS(groups=[NS(order_group=group, resource_version=1)],
+    current = NS(session=state, reservation_id='reservation', orders_evidence=NS(groups=[NS(order_group=group, resource_version=1)],
         ownership=NS(as_of=utc_string(now))), active_close_intent_id=None, close_reason=None,
-        entry_authorization=NS(command=NS(expires_at=utc_string(now-timedelta(seconds=1)))),
+        entry_authorization=NS(command=NS(expires_at=utc_string(now-timedelta(seconds=1)), order_group=NS(order_group_id='group'))),
         spec=NS(entry_policy=NS(schedule=None,trade_date=ny_date(now),valid_from=utc_string(now-timedelta(hours=1)),
             entry_deadline=utc_string(now+timedelta(hours=1)))), residual_exit=False, close_authorization=None)
     repository = NS(active=AsyncMock(return_value=[current]))
