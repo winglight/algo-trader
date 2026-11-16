@@ -34,6 +34,25 @@ transactional session, pending-result recovery, lost responses, current risk
 refusal, incomplete receipts, normal/recovery crashes, cumulative fills and EXIT
 recovery. These are not a real MariaDB concurrency test.
 
+`test_feature_state_mariadb.py` separately runs the production repository method
+and SDK session against disposable MariaDB 11.4/InnoDB. Four opt-in cases verify
+competing row-lock/CAS writers, durable pending input/result and completion-clock
+JSON, a server SQL failure after UPDATE rolling back the whole transaction, and
+loss of the response after a real COMMIT. A fresh repository reads the committed
+revision; retrying the old revision is rejected. Changed run/version/status and
+advanced completion clocks remain fenced, and unrelated risk projections survive.
+Only deployment joins and notifications are replaced in this narrow DB fixture;
+it does not dispatch a signal, connect to a broker, or prove exactly-once delivery.
+The existing offline service tests cover the dispatch control flow separately.
+
+```sh
+ATI_AI_TEST_DB_CONTAINER=<disposable-mariadb-container> \
+  python -m pytest -q tests/test_feature_state_mariadb.py
+```
+
+The shared fixture creates and drops a random database inside the explicitly
+selected test container. Without that opt-in, these four tests skip.
+
 The real `runtime_compute` wrapper and extracted production service method run the
 executable multi-timeframe graph from raw source inputs, with actual ATR/SMA/EMA,
 daily EMA and backward ASOF. Every emitted feature row across 600 main bars matches
