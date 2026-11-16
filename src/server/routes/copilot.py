@@ -5,6 +5,7 @@ from urllib.parse import quote
 import httpx
 from fastapi import APIRouter,Depends,HTTPException,Request
 from fastapi.responses import Response,StreamingResponse
+from starlette.requests import ClientDisconnect
 from ati_shared_sdk.common.http_security import AuthenticatedUser,create_access_token,get_current_user
 from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 
@@ -45,10 +46,14 @@ async def proxy(path:str,request:Request,user=Depends(get_current_user)):
         if value:=request.headers.get(key):
             headers[key]=value
     content=bytearray()
-    async for chunk in request.stream():
-        content.extend(chunk)
-        if len(content)>512*1024:
-            raise HTTPException(413,'Request exceeds 512 KiB')
+    try:
+        async for chunk in request.stream():
+            content.extend(chunk)
+            if len(content)>512*1024:
+                raise HTTPException(413,'Request exceeds 512 KiB')
+    except ClientDisconnect:
+        # Never forward a request whose body was interrupted by the caller.
+        return Response(status_code=499,headers={'Cache-Control':'no-store'})
     client=httpx.AsyncClient(base_url=base,timeout=httpx.Timeout(30,read=None),trust_env=False,
                              transport=getattr(request.app.state,'copilot_transport',None))
     try:
