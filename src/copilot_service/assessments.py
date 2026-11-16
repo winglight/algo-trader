@@ -1,6 +1,7 @@
 """Copilot-owned, tools-off opinion against immutable native event subjects."""
 import asyncio
 import json
+import logging
 import time
 from typing import Annotated,Literal
 from pydantic import BaseModel,ConfigDict,Field,StringConstraints
@@ -93,6 +94,8 @@ class AssessmentService:
             evidenceVersion=evidence.get('evidenceVersion') if evidence else None,validUntil=expiry,executionAuthority=False)
         await self.repository.execute("UPDATE copilot_assessments SET state='COMPLETED',result=?,result_json=?,evidence_json=?,provider_version=?,provider_revision=?,expires_at=? WHERE id=? AND state='RUNNING'",
             (result['result'],canonical(result),canonical(evidence) if evidence else None,provider,receipt.get('providerRevision'),expiry,row['id']))
+
+        logging.getLogger(__name__).info('copilot.assessment.completed',extra={'copilot.event_id':subject['event_id'],'copilot.subject_id':subject['subject_id'],'copilot.event_type':subject['event_type'],'copilot.mode':policy.mode,'copilot.policy_revision':policy.revision,'copilot.result':result['result'],'copilot.reason_codes':result['reasonCodes']})
 
     async def validate(self,role,assessment_id,event_id,version):
         subject,identity=await self.owned(role,event_id,version)

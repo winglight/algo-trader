@@ -27,6 +27,7 @@ class OptionJournalCollector:
         self._reported_pending = {}
         self.account_fees = None
         self.signals = signals
+        self.copilot = None
 
     async def _cursor(self, session, target):
         await session.execute("""INSERT INTO option_broker_feed_cursor (account_key) VALUES (:key)
@@ -250,6 +251,13 @@ class OptionJournalCollector:
             if len(self._reported_pending) >= 256:
                 self._reported_pending.pop(next(iter(self._reported_pending)))
             self._reported_pending[item['receipt_id']] = marker
+        if applied and self.copilot is not None:
+            for receipt in applied:
+                result=receipt.get('result_ref') or {}
+                for fact in result.get('components',[result]):
+                    if fact.get('fill_id') and fact.get('order_group_id'):
+                        try:await self.copilot.fill(target,fact['order_group_id'],fact['fill_id'])
+                        except Exception:LOGGER.exception('copilot.options.fill_assessment.unavailable')
         return {"context": target.model_dump(mode="json"), "consumed_sequence": max(consumed, cursor["consumed_sequence"]),
             "observed_runner_head": page.head_sequence, "has_more": cursor["consumed_sequence"] < page.head_sequence,
             "replayed_receipts": len(applied), "unresolved_receipts": pending["n"], "replay_sequence": cursor["replay_sequence"]}

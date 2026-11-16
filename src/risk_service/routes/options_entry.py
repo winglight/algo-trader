@@ -19,6 +19,26 @@ def guardian(request):
     return result
 
 
+from typing import Literal
+from pydantic import BaseModel,ConfigDict,Field
+
+class CopilotAssessmentRequest(BaseModel):
+    model_config=ConfigDict(extra='forbid',populate_by_name=True)
+    request:OptionEntryRequest
+    event_type:Literal['ORDER_INTENT','ORDER_EVENT']=Field(alias='eventType')
+    event_key:str|None=Field(None,alias='eventKey',max_length=191)
+    order_ids:list[int]=Field(default_factory=list,alias='orderIds',max_length=16)
+    event_data:dict=Field(default_factory=dict,alias='eventData')
+
+@router.post('/copilot-assessment')
+async def copilot_assessment(request:Request):
+    from ..option_copilot import assess
+    value=await body(request,CopilotAssessmentRequest)
+    from ati_shared_sdk.common.copilot_assessments import canonical
+    require(len(canonical(value.event_data).encode())<=65536,'ASSESSMENT_EVENT_TOO_LARGE','Native event evidence must not exceed 64 KiB.')
+    return await assess(entry_service(request),value.request,event_type=value.event_type,event_key=value.event_key,order_ids=value.order_ids,event_data=value.event_data)
+
+
 @router.post("/authorize-dispatch")
 async def authorize_dispatch(request: Request):
     return await guardian(request).entry_authority(await body(request, OptionOrderGroupCommand))

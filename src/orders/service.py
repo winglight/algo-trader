@@ -2342,14 +2342,8 @@ class OrderExecutionService:
                 return existing_spec_exit
 
         command_id = submission.command_id or str(uuid4())
+        from .copilot_assessment import asset_class as asset_class_for_assessment
         assessment_receipt=None;assessment_subject=None
-        if self._assessment_gate is not None and not submission.reduce_only:
-            from .copilot_assessment import subject as assessment_projection,asset_class
-            from ati_shared_sdk.common.copilot_assessments import AssessmentError
-            assessment_subject=assessment_projection(submission,sec_type)
-            try:
-                assessment_receipt=await self._assessment_gate.admit(asset_class(sec_type),command_id,assessment_subject,reducing=bool(submission.reduce_only))
-            except AssessmentError as error:raise OrderExecutionError(error.code) from None
         if not self._normalise_identifier(submission.client_order_id):
             # Persist a stable idempotency key before the adapter call.  UUID
             # length is within Alpaca's client_order_id limit and remains safe
@@ -2409,8 +2403,10 @@ class OrderExecutionService:
             if self._assessment_gate is not None and not submission.reduce_only:
                 from .copilot_assessment import subject as assessment_projection,asset_class
                 from ati_shared_sdk.common.copilot_assessments import AssessmentError
+                current_subject=assessment_projection(submission,sec_type)
+                current_subject.update(orderId=pending_record.id,orderReference=command_id)
                 try:
-                    await self._assessment_gate.validate(asset_class(sec_type),command_id,assessment_projection(submission,sec_type),assessment_receipt,reducing=bool(submission.reduce_only))
+                    await self._assessment_gate.validate(asset_class(sec_type),command_id,current_subject,assessment_receipt,reducing=bool(submission.reduce_only))
                 except AssessmentError as error:raise OrderExecutionError(error.code) from None
                 # The optional opinion never replaces the native final gate.
                 await self._enforce_global_risk_gate(submission)
@@ -2443,6 +2439,14 @@ class OrderExecutionService:
                     tif=tif,
                 )
         try:
+            if self._assessment_gate is not None and not submission.reduce_only and await self._assessment_gate.covers(asset_class_for_assessment(sec_type),required=True):
+                from .copilot_assessment import subject as assessment_projection
+                from ati_shared_sdk.common.copilot_assessments import AssessmentError
+                assessment_subject=assessment_projection(submission,sec_type)
+                assessment_subject.update(orderId=pending_record.id,orderReference=command_id)
+                try:
+                    assessment_receipt=await self._assessment_gate.admit(asset_class_for_assessment(sec_type),command_id,assessment_subject)
+                except AssessmentError as error:raise OrderExecutionError(error.code) from None
             if submission.reduce_only:
                 await self._admit_close_submission(submission, pending_record, active_adapter_id)
             else:
@@ -2541,6 +2545,8 @@ class OrderExecutionService:
         self._reset_ib_gateway_failure_streak()
 
         self._maybe_schedule_market_timeout(final_order)
+        from .copilot_assessment import post_event
+        if not submission.reduce_only:await post_event(self._assessment_gate,final_order,'SUBMITTED')
 
         return final_order
 
@@ -11018,6 +11024,8 @@ class OrderExecutionService:
                 self._trade_update_source(update) or "unknown",
             )
             return
+        from .copilot_assessment import post_event
+        await post_event(self._assessment_gate,record,'FILL',event_time=event_time.isoformat(),fill_delta=fill_delta)
         if self._change_signals is not None:
             self._change_signals.notify('orders.cash.native', record.execution_target_id or '*')
         if not self._publisher or not self._settings.enable_status_events:

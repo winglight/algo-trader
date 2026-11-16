@@ -1213,6 +1213,11 @@ async def get_order(order_id: int, request: Request) -> dict[str, Any]:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"order {order_id} not found")
     response = {"order": _record_payload(record)}
     await enrich_order_payloads(repository, [record], [response["order"]])
+    from ati_shared_sdk.common.copilot_assessments import AssessmentRepository
+    try:
+        response['order']['copilot_assessments']=await AssessmentRepository(repository.session_factory).order_results(record.id,record.command_id)
+    except Exception:
+        response['order']['copilot_assessments_status']='UNAVAILABLE'
     from src.orders.execution_diagnostics import read_order_execution_diagnostics
     try:
         response["order"]["execution_diagnostics"] = await read_order_execution_diagnostics(repository, record)

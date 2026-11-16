@@ -63,7 +63,7 @@ def test_native_submission_mode_and_reduction_matrix(mode,reducing):
             gate.admit.assert_not_awaited();gate.validate.assert_not_awaited()
             assert store.reads==0;model.assert_not_awaited();broker.check_trading_gate.assert_not_awaited()
         else:
-            gate.admit.assert_awaited_once();gate.validate.assert_awaited_once()
+            assert gate.admit.await_count==(0 if mode=='OFF' else 1);gate.validate.assert_awaited_once()
             assert model.await_count==(0 if mode=='OFF' else 1)
             assert broker.check_trading_gate.await_count==2
         await gate.close()
@@ -71,12 +71,11 @@ def test_native_submission_mode_and_reduction_matrix(mode,reducing):
 
 
 @pytest.mark.parametrize('opinion',['BLOCK','REVIEW','UNKNOWN','UNAVAILABLE'])
-def test_required_refusal_never_persists_or_dispatches_an_order(opinion):
+def test_required_refusal_is_recorded_without_dispatching_an_order(opinion):
     async def check():
         service,gate,*_=scenario('REQUIRED',opinion)
-        with pytest.raises(OrderExecutionError,match='COPILOT_ASSESSMENT_'+opinion):
-            await service.submit_order(OrderSubmission(symbol='FIXTURE',side=OrderSide.BUY,quantity=1,order_type=OrderType.MARKET,sec_type='STK',command_id='native-fixture-intent'))
-        service._create_pending_record.assert_not_awaited();service._submit_to_ib.assert_not_awaited()
+        await service.submit_order(OrderSubmission(symbol='FIXTURE',side=OrderSide.BUY,quantity=1,order_type=OrderType.MARKET,sec_type='STK',command_id='native-fixture-intent'))
+        service._create_pending_record.assert_awaited_once();service._mark_submission_failed.assert_awaited_once();service._submit_to_ib.assert_not_awaited()
         await gate.close()
     asyncio.run(check())
 

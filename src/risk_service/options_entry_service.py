@@ -265,7 +265,7 @@ class OptionEntryService:
             from .copilot_assessment import subject
             from ati_shared_sdk.common.copilot_assessments import AssessmentError
             try:
-                receipt=await optional_gate.admit('OPTIONS',request.command_id,subject(request,evidence))
+                receipt=await optional_gate.admit('OPTIONS',request.command_id,subject(request,evidence),defer_advisory=True)
                 if receipt is not None:
                     # Model latency never extends an executable quote/funds
                     # permit. Reacquire native Risk evidence after the opinion.

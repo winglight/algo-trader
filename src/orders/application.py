@@ -625,6 +625,10 @@ def create_app(
             assessment_gate=assessment_gate,
         )
 
+        from .option_copilot import OptionCopilot
+        option_copilot=OptionCopilot(option_sessions,assessment_gate,option_risk)
+        app.state.option_group_service.copilot=option_copilot
+        app.state.option_journal_collector.copilot=option_copilot
         app.state.order_service = service
         from src.orders.performance_service import (
             persisted_account_scope_provider, active_adapter_provider, active_manifest_provider,
