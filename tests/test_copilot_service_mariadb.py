@@ -99,7 +99,11 @@ def test_frozen_native_context_survives_invalid_model_citations_and_is_owner_sco
                 assert snapshot['parts'][0]['data']['timestamp']=='2026-11-12T00:00:00Z'
                 assert 'MARKET_NEWS_UNAVAILABLE' in snapshot['missingInputs']
                 assert json.loads(ai.calls[0]['prompt'])['evidenceSnapshot']==snapshot
-                assert len(calls)==5 and len(ai.calls)==1
+                assert len(calls)==5 and len(ai.calls)==2
+                # One bounded output repair reuses the frozen evidence; it
+                # must neither recapture market context nor invent a source.
+                assert json.loads(ai.calls[1]['prompt'])['evidenceSnapshot']==snapshot
+                assert ai.calls[1]['request_id']=='bad-reference:repair:1'
                 stranger=create_access_token('other-user',secret='fixture-secret',roles=['admin'],expire_minutes=10)
                 assert (await client.get('/copilot/contexts/'+row['contextId'],headers={'Authorization':'Bearer '+stranger})).status_code==404
                 state['runtime_lease']['license_status']='revoked'

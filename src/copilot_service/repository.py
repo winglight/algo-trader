@@ -253,6 +253,12 @@ class CopilotRepository(BaseRepository):
             raise CopilotError('COPILOT_NOT_FOUND',404)
         return json.loads(row['payload_json'])
 
+    async def chat_turn(self, owner, identity):
+        row=await self.fetch_one("SELECT t.* FROM copilot_turns t JOIN copilot_sessions s ON s.id=t.session_id WHERE t.id=? AND s.owner=? AND t.feature='chat' AND t.state='completed'",(identity,owner))
+        if row is None:
+            raise CopilotError('COPILOT_NOT_FOUND',404)
+        return dict(id=row['id'],sessionId=row['session_id'],input=json.loads(row['input_json']),result=json.loads(row['result_json']))
+
     async def event_head(self):
         row = await self.fetch_one('SELECT MAX(event_id) AS head FROM copilot_events')
         return int(row['head'] or 0)

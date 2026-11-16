@@ -2,6 +2,7 @@
 from .facts import resolve_facts
 from .generation import canonical
 from .repository import CopilotError
+from .trade_plans import PlanProposal, resolve_plans
 
 
 def response_schema(context):
@@ -18,6 +19,7 @@ def response_schema(context):
                                  'items': {'type': 'string', 'maxLength': 400}},
                 'limitations': {'type': 'array', 'maxItems': 50,
                                 'items': {'type': 'string', 'maxLength': 400}},
+                'tradePlans': {'type': 'array', 'maxItems': 4, 'items': PlanProposal.model_json_schema()},
                 'facts': {'type': 'array', 'maxItems': 30, 'items': {
                     'type': 'object', 'additionalProperties': False,
                     'required': ['id', 'label', 'sources', 'operation'], 'properties': {
@@ -45,7 +47,9 @@ def validate_answer(result, context):
         grounded = resolve_facts(result, context)
         result = dict(result, **grounded)
         refs = sorted(set(refs + grounded['evidenceRefs']))
+    plans = resolve_plans(result.get('tradePlans', []), result.get('facts', []), context)
     return dict(answer=result['answer'], facts=result.get('facts', []), evidenceRefs=refs,
+                **({'tradePlans': plans} if plans else {}),
                 missingInputs=sorted(set(missing + (context or {}).get('missingInputs', ['NATIVE_CONTEXT_UNAVAILABLE']))),
                 limitations=list(dict.fromkeys(limitations)), executionAuthority=False)
 
@@ -59,6 +63,7 @@ async def answer_chat(complete, *, request_id, user, messages, constraints, cont
                'Every numeric assertion in answer must be a {{fact:key}} placeholder. facts entries use non-numeric labels and sources with exact evidenceRef and an RFC6901 pointer into that part.data. Use one source for value, two for arithmetic. The server resolves values and computes arithmetic; never supply a guessed value. If no source exists, state the gap in words instead of inventing numbers.',
                'Write answer in Markdown: use concise headings, short bullet lists, and a compact table for conditional trading-plan stages when relevant (direction, evidence-based trigger, invalidation/SL, targets/TP). Bold BUY/SELL and SL/TP labels with their fact placeholders so the interface can emphasize them. Do not use raw HTML or images.',
                'Keep every numeric claim as its exact fact placeholder, including table cells; the server displays numeric facts to two decimal places without changing their source values. Preserve identifiers, timestamps, versions and code literally. Do not invent an entry, stop or target without supporting evidence; describe unsupported levels as unavailable.',
+               'For each actionable conditional trading plan, also return tradePlans with a distinct id, buy/sell side, trigger close_break (a completed candle closes beyond entry) or close_break_retest (a completed candle breaks, then a later completed candle touches the level and closes back on the breakout side), entryFact, stopFact and targetFacts. Reference the same price fact IDs used in the answer, never literal or rounded prices. The interface offers a separate explicit execution action with user-confirmed size, expiry and target. These are one-entry plans, not automatic trade authority. Do not encode other conditions using these triggers; explain unsupported conditions and return no executable plan for them.',
                'State missing coverage and stale/unknown clocks. Never infer complete news coverage or a trade permission from missing data.',
                'Use missingInputs for concrete data gaps needed to answer this question. Put scope limits (selected historical window, subscribed news coverage, non-atomic snapshot, freshness beyond capture) in limitations, without claiming they are missing prerequisites. Chart analysis does not require strategy rules or account risk settings; mention those only if the user asks about strategy compliance, position sizing or trading authorization. Do not imply that chart analysis requires complete market/news history. Keep reference IDs in evidenceRefs and fact sources, not inline in answer.'],
         outputSchema=schema, messages=messages, user=user, contextReferences=constraints,
@@ -74,7 +79,7 @@ async def answer_chat(complete, *, request_id, user, messages, constraints, cont
             return validate_answer(result, context)
         except CopilotError as error:
             if attempt or error.code not in {'COPILOT_OUTPUT_INVALID', 'COPILOT_OUTPUT_EVIDENCE_INVALID',
-                                            'COPILOT_OUTPUT_FACT_INVALID', 'COPILOT_OUTPUT_NUMERIC_EVIDENCE_REQUIRED'}:
+                                            'COPILOT_OUTPUT_FACT_INVALID', 'COPILOT_OUTPUT_NUMERIC_EVIDENCE_REQUIRED', 'COPILOT_OUTPUT_PLAN_INVALID'}:
                 raise
             prompt['validationFeedback'] = dict(code=error.code,
                 instruction='The previous completed response was rejected. Regenerate a complete answer against the SAME frozen evidence and outputSchema. Copy exact allowed references and valid pointers; omit unsupported assertions and explain missing evidence in words. Do not invent facts or shorten references.')

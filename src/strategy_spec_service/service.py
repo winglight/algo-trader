@@ -9639,7 +9639,7 @@ class StrategySpecService:
                 quantity=quantity,
                 orderType=order_type,
                 ts=str(signal.get("timestamp") or datetime.now(timezone.utc).isoformat()),
-                source="studio",
+                source="copilot" if dict(deployment.get("runtime_override") or {}).get("_copilotPlan") else "studio",
                 limitPrice=limit_price if order_type in {"limit", "stop_limit"} else None,
                 stopPrice=stop_price if order_type in {"stop", "stop_limit"} else None,
                 localSymbol=self._string_or_none(contract_identity.get("local_symbol")),
@@ -9658,6 +9658,8 @@ class StrategySpecService:
                     "decisionTraceId": correlation_id,
                 },
                 metadata={
+                    **({"copilotContext": dict(deployment['runtime_override']['_copilotPlan'])}
+                       if dict(deployment.get("runtime_override") or {}).get("_copilotPlan") else {}),
                     "packageId": int(deployment["package_id"]),
                     "packageVersionId": int(deployment["version_id"]),
                     "deploymentId": int(deployment["deployment_id"]),

@@ -128,12 +128,21 @@ class CopilotService:
         async def event(value):
             await self.repository.emit(turn['id'],worker,value['type'],value)
         context=None
-        if self.context is not None and payload['feature']!='strategy.adopt':
+        if payload['feature']=='plan.prepare':
+            source=await self.repository.chat_turn(identity['owner'],str(payload.get('constraints',{}).get('sourceTurnId') or ''))
+            if source['sessionId']!=turn['session_id']:
+                raise CopilotError('COPILOT_NOT_FOUND',404)
+            context=await self.repository.context(identity['owner'],source['id'])
+            await self.repository.save_context(turn['id'],worker,context)
+        elif self.context is not None and payload['feature']!='strategy.adopt':
             parent=await self.repository.session(identity['owner'],turn['session_id'])
             import json
             context=await self.context.capture(json.loads(parent['scope_json']),username=payload['_principal'],roles=payload.get('_principalRoles',[]))
             await self.repository.save_context(turn['id'],worker,context)
-        if payload['feature']=='strategy.adopt':
+        if payload['feature']=='plan.prepare':
+            from .trade_plans import prepare_existing_plans
+            result=await prepare_existing_plans(complete,source,context,request_id=turn['request_id'])
+        elif payload['feature']=='strategy.adopt':
             if self.native is None:
                 raise CopilotError('COPILOT_NATIVE_SPEC_UNAVAILABLE',503)
             result=await self.native.adopt(payload['_adoption'],username=payload['_principal'],roles=payload['_principalRoles'],expected_binding=payload['_productBinding'])

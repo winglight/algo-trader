@@ -175,6 +175,7 @@ def _requires_local_admin(method: str, normalized_path: str) -> bool:
         return False
     return (
         path.startswith("reports/v2/combinations")
+        or path.startswith("copilot/plans")
         or path.startswith("reports/v2/optimization")
         or path == "reports/v2/mcp"
         or path.startswith("screener-bindings")

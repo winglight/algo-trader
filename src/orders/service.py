@@ -2313,7 +2313,7 @@ class OrderExecutionService:
             )
         submission.currency = currency
 
-        if submission.order_source is OrderSource.STRATEGY and order_type in {OrderType.MARKET, OrderType.LIMIT}:
+        if submission.order_source in {OrderSource.STRATEGY, OrderSource.COPILOT} and order_type in {OrderType.MARKET, OrderType.LIMIT}:
             await self._apply_execution_preferences(submission)
             order_type = submission.order_type
             tif = submission.tif

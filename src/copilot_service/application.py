@@ -40,7 +40,7 @@ class TurnRequest(BaseModel):
     model_config=ConfigDict(extra='forbid',populate_by_name=True)
     request_id: str=Field(alias='requestId',min_length=1,max_length=128)
     text: str=Field(min_length=1,max_length=20000)
-    feature: Literal['chat','strategy.generate']='chat'
+    feature: Literal['chat','strategy.generate','plan.prepare']='chat'
     constraints: dict[str,Any]=Field(default_factory=dict)
 
     @field_validator('constraints')

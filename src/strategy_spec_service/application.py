@@ -814,6 +814,8 @@ def create_app(
     app.include_router(local_llm_router)
     from .copilot_adoption import router as copilot_adoption_router
     app.include_router(copilot_adoption_router)
+    from .copilot_plans import router as copilot_plans_router
+    app.include_router(copilot_plans_router)
     return app
 
 
