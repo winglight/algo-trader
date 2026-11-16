@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -35,6 +36,29 @@ def _build_record() -> OrderRecord:
         remaining_quantity=1.0,
         limit_price=5250.0,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ui_events", [False, True])
+async def test_fill_assessment_runs_on_committed_fill_not_status_change(monkeypatch, ui_events):
+    post_event = AsyncMock()
+    monkeypatch.setattr("src.orders.copilot_assessment.post_event", post_event)
+    gate = object()
+    publisher = _Publisher()
+    service = OrderExecutionService(repository=object(),
+        settings=OrdersServiceSettings(enable_status_events=ui_events, enable_fill_events=ui_events),
+        publisher=publisher, assessment_gate=gate)
+    previous = _build_record()
+    current = service._snapshot_order(previous)
+    current.status = OrderStatus.FILLED
+    current.filled_quantity = 1.0
+    current.remaining_quantity = 0.0
+    now = datetime.now(timezone.utc)
+    await service._maybe_publish_status(current, now, True, None, previous_record=previous)
+    post_event.assert_not_awaited()
+    await service._maybe_publish_fill(current, now, 1.0, None)
+    post_event.assert_awaited_once_with(gate, current, "FILL",
+        event_time=now.isoformat(), fill_delta=1.0)
 
 
 @pytest.mark.asyncio

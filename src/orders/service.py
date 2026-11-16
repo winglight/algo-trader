@@ -11025,8 +11025,6 @@ class OrderExecutionService:
                 self._trade_update_source(update) or "unknown",
             )
             return
-        from .copilot_assessment import post_event
-        await post_event(self._assessment_gate,record,'FILL',event_time=event_time.isoformat(),fill_delta=fill_delta)
         if self._change_signals is not None:
             self._change_signals.notify('orders.cash.native', record.execution_target_id or '*')
         if not self._publisher or not self._settings.enable_status_events:
@@ -11237,6 +11235,9 @@ class OrderExecutionService:
         fill_delta: float,
         update: TradeUpdate | None,
     ) -> None:
+        from .copilot_assessment import post_event
+        await post_event(self._assessment_gate, record, 'FILL',
+            event_time=event_time.isoformat(), fill_delta=fill_delta)
         if self._change_signals is not None:
             self._change_signals.notify('orders.cash.native', record.execution_target_id or '*')
         if not self._publisher or not self._settings.enable_fill_events:
