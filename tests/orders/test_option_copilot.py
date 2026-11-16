@@ -5,12 +5,14 @@ import pytest
 from ati_shared_sdk.common.options.confirmed_open import ConfirmedOptionOpen
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.models import ExecutionTarget
+from src.orders.option_copilot import OptionCopilot
 from src.orders.options_group_service import OptionGroupService
 from tests.orders.test_options_groups_mariadb import inputs
 
 @pytest.mark.asyncio
 async def test_confirmed_option_open_checks_saved_copilot_gate_before_intake_and_at_native_boundary():
  target=ExecutionTarget(account_id='fixture',broker='ALPACA',environment='PAPER',profile_id='fixture',expected_generation=1)
+ assert OptionCopilot(None,None,None).gate is None
  spec,_=inputs(target)
  wire=spec.model_dump(mode='json');wire['entry_policy'].update(mode='MANUAL_START',trigger='IMMEDIATE_WHEN_ELIGIBLE');wire['confirmation']['manual_override_reason']='USER_FIXED_PER_LEG_LIMIT_PRICES'
  spec=type(spec).model_validate(wire)

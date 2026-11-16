@@ -56,6 +56,7 @@ from .options_ownership_evidence import OptionOwnershipRepository, OptionOwnersh
 from .options_lifecycle_allocation import OptionLifecycleAllocationService
 from .options_groups import OptionOrderGroupRepository
 from .options_group_service import OptionGroupService
+from .option_copilot import OptionCopilot
 from ati_shared_sdk.common.options.protection import OptionProtectionClient
 from ati_shared_sdk.common.options.account_client import OptionAccountClient
 from ati_shared_sdk.common.options.market import OptionMarketClient
@@ -625,7 +626,6 @@ def create_app(
             assessment_gate=assessment_gate,
         )
 
-        from .option_copilot import OptionCopilot
         option_copilot=OptionCopilot(option_sessions,assessment_gate,option_risk)
         app.state.option_group_service.copilot=option_copilot
         app.state.option_journal_collector.copilot=option_copilot
