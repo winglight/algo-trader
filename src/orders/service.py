@@ -1792,6 +1792,7 @@ class OrderExecutionService:
             rule_id=self._metadata_text(metadata, "rule_id", "ruleId"),
             notes=metadata_notes,
             raw_payload={
+                "agent_task_run_id": intent.trace.run_id if runtime_source == "agent" else None,
                 "intent_id": intent.intent_id,
                 "schema_version": intent.schema_version,
                 "ts": intent.ts,

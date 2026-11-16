@@ -18,9 +18,9 @@ def test_exact_native_paths_bounded_history_and_no_broker_or_metadata_overrides(
     assert method=='GET' and 'symbol=ES%26symbol%3Dother' in path and 'schedule_backfill=false' in path and body is None
     with pytest.raises(ValueError):business.request_parts('local_market_bars',dict(symbol='ES',timeframe='5m',start='2025-01-01T00:00:00Z',end='2026-11-02T00:00:00Z'))
     with pytest.raises(jsonschema.ValidationError):business.request_parts('local_account_positions',{'account':'injected'})
-    intent=dict(intentId='original-key',symbol='QQQ',side='buy',quantity=1,orderType='limit',limitPrice=1,ts='2026-11-12T00:00:00Z',source='manual')
+    intent=dict(intentId='original-key',symbol='QQQ',side='buy',quantity=1,orderType='limit',limitPrice=1,ts='2026-11-12T00:00:00Z',source='agent')
     assert business.request_parts('local_order_intent',dict(intent=intent,idempotencyKey='original-key'))==('POST','/orders/intent',intent)
-    for changed in [dict(intent,account='injected'),dict(intent,source='risk'),dict(intent,metadata={'risk_override':True})]:
+    for changed in [dict(intent,account='injected'),dict(intent,source='risk'),dict(intent,source='manual'),dict(intent,trace={'strategyId':'system-strategy'}),dict(intent,metadata={'risk_override':True})]:
         with pytest.raises(jsonschema.ValidationError):business.request_parts('local_order_intent',dict(intent=changed,idempotencyKey='original-key'))
     with pytest.raises(ValueError):business.request_parts('local_order_intent',dict(intent=intent,idempotencyKey='different-key'))
     legacy=set(legacy_ceiling(RUNTIME_SCOPES,ORIGIN+AUTOMATION_PATH))

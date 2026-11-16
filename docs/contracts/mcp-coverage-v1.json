@@ -1,6 +1,6 @@
 {
   "schema": "ati.mcp-coverage/1",
-  "catalogRevision": "7e4c2e24bc1fba7bd8e19a264a1be3509da7c21667e49f65bbd3c86ce20bccbc",
+  "catalogRevision": "28802a12297e7c44e78302a4da1e7512ffae6ea16bce08a1e09ff8cb84efaad7",
   "measurement": {
     "toolCount": 182,
     "toolsByModule": {
@@ -2091,7 +2091,7 @@
     {
       "name": "local_order_detail",
       "module": "runtime",
-      "operationId": "local_order_detail@593ffce6736dcb702a5d5042fcd619e0c31c9892cef3d17ba422610b3f734732",
+      "operationId": "local_order_detail@0f9a3dbc4e7ee58dcb64f014f3a1d0ea465011bda05eb5190c4cf33f6b4a72ba",
       "scopes": [
         "local-runtime:connect",
         "local-runtime:read"
@@ -2119,7 +2119,7 @@
     {
       "name": "local_order_intent",
       "module": "runtime",
-      "operationId": "local_order_intent@9a452b3621541218bb1965e281929d9973e65c087e09be07a4319c490ab40b36",
+      "operationId": "local_order_intent@75eb6da413e07cb5c42a5dab17ad5dd260f104274db3b94d54ad6ba46b4e5897",
       "scopes": [
         "local-runtime:connect",
         "local-runtime:execute"

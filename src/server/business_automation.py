@@ -73,13 +73,17 @@ def body_tool(name,path,model,description,*,field,scope='execute',method='POST',
     schema['additionalProperties']=False
     if field in {'intent','exit'}:
         schema['properties']['metadata']={'type':'object','additionalProperties':False,'maxProperties':0}
-    if field=='intent':schema['properties']['source']={'const':'manual'}
+    if field=='intent':schema['properties']['source']={'const':'agent'}
+    if name=='local_order_intent':
+        trace=deepcopy(definitions['RuntimeTraceContext'])
+        for key in ('workflowId','strategyId','nodeId'):trace['properties'][key]={'type':'null'}
+        schema['properties']['trace']=trace
     item=tool(name,path,description,{field:schema,'idempotencyKey':KEY,**(properties or {})},[field,'idempotencyKey',*path_fields],method=method,scope=scope,path_fields=path_fields,body_field=field)
     if definitions:item['inputSchema']['$defs']=definitions
     return item
 
 TOOLS.extend([
- body_tool('local_order_intent','/orders/intent',OrderIntent,'Submit a manual native order intent through original ownership, Risk and execution checks. intentId must equal idempotencyKey. No connection/account selector or metadata override.',field='intent'),
+ body_tool('local_order_intent','/orders/intent',OrderIntent,'Submit an Agent-owned native order through original ownership, Risk and execution checks. source must be agent; no system strategy/workflow/node or metadata override. trace.runId may identify the Agent task run. intentId must equal idempotencyKey. Recover uncertain outcomes before another order.',field='intent'),
  body_tool('local_order_exit','/orders/exit',ExitSignal,'Submit a native reduce/close intent. exitId must equal idempotencyKey. Never selects a broker or overrides native protection.',field='exit'),
  body_tool('local_risk_rule_create','/risk/rules',RiskRuleCreatePayload,'Create a native risk rule with explicit supplied limits. No trading is started. Inspect the receipt and native rule before retrying an uncertain write.',field='rule',scope='admin'),
  body_tool('local_risk_rule_update','/risk/rules/{ruleId}',RiskRulePayload,'Replace one native risk rule with explicit supplied limits. rule.id must match ruleId; native validation remains authoritative.',field='rule',scope='admin',method='PUT',path_fields=['ruleId'],properties={'ruleId':IDENTITY}),
@@ -128,7 +132,7 @@ def request_parts(name,args):
     if 'requestId' in value and value['requestId']!=args.get('idempotencyKey'):raise ValueError('native_request_key_mismatch')
     if name=='local_risk_rule_update' and value['rule'].get('id')!=args['ruleId']:raise ValueError('native_rule_identity_mismatch')
     if name in {'local_order_intent','local_order_exit'}:
-        field='intent' if name=='local_order_intent' else 'exit'
+        field='exit' if name=='local_order_exit' else 'intent'
         identity='intentId' if field=='intent' else 'exitId'
         if value[field][identity]!=args['idempotencyKey']:raise ValueError('native_request_key_mismatch')
     if name=='local_market_bars':

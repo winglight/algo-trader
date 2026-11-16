@@ -109,7 +109,7 @@ def test_http_native_mapping_real_channel_database_writer_fencing_and_recovery(m
                 try:
                     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://backend') as client:
                         caps=(await client.get('/agent/capabilities')).json()
-                        assert caps['available'] and caps['deviceId']=='local-device' and caps['durableScheduler'] is False
+                        assert caps['available'] and caps['deviceId']=='local-device' and caps['durableScheduler'] is True
                         writer='11111111-1111-1111-1111-111111111111'
                         other='22222222-2222-2222-2222-222222222222'
                         resolved=(await client.post('/agent/sessions/resolve',json=dict(contextKey='owned-copilot-session',writerId=writer))).json()

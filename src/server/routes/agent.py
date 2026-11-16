@@ -63,7 +63,7 @@ class Command(BaseModel):
     request_id:str=Field(alias='requestId',min_length=1,max_length=128,pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:-]*$')
     writer_id:str=Field(alias='writerId',pattern=r'^[0-9a-f-]{32,40}$')
     writer_epoch:int=Field(alias='writerEpoch',ge=1)
-    method:Literal['session.create','session.read','session.resume','turn.start','turn.interrupt','request.reply','writer.takeover']
+    method:Literal['session.create','session.read','session.resume','turn.start','turn.interrupt','request.reply','writer.takeover','task.list','task.create','task.update','task.cancel']
     params:dict[str,Any]=Field(default_factory=dict)
     @field_validator('params')
     @classmethod
