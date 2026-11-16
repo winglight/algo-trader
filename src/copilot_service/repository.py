@@ -178,7 +178,7 @@ class CopilotRepository(BaseRepository):
 
     async def history(self, owner, identity, before=None, limit=30):
         await self.session(owner,identity)
-        query = 'SELECT id,request_id,feature,state,input_json,result_json,error_code,created_at,(SELECT MAX(v.version) FROM copilot_candidate_versions v WHERE v.artifact_id=copilot_turns.id) AS candidate_version,(SELECT c.id FROM copilot_context_snapshots c WHERE c.id=copilot_turns.id) AS context_id FROM copilot_turns WHERE session_id=?'
+        query = 'SELECT id,request_id,feature,state,input_json,result_json,error_code,created_at,updated_at,(SELECT MAX(v.version) FROM copilot_candidate_versions v WHERE v.artifact_id=copilot_turns.id) AS candidate_version,(SELECT c.id FROM copilot_context_snapshots c WHERE c.id=copilot_turns.id) AS context_id FROM copilot_turns WHERE session_id=?'
         params = [identity]
         if before:
             cursor = await self.fetch_one('SELECT created_at,id FROM copilot_turns WHERE id=? AND session_id=?',(before,identity))
@@ -189,7 +189,7 @@ class CopilotRepository(BaseRepository):
         rows = await self.fetch_all(query+' ORDER BY created_at DESC,id DESC LIMIT ?',tuple(params+[limit]))
         return [dict(id=row['id'],requestId=row['request_id'],feature=row['feature'],state=row['state'],contextId=row['context_id'],
                      input={key:value for key,value in json.loads(row['input_json']).items() if not key.startswith('_')},
-                     result=(dict(self.summary(json.loads(row['result_json'])),currentVersion=row['candidate_version']) if row['feature']=='strategy.generate' else json.loads(row['result_json'])) if row['result_json'] else None,errorCode=row['error_code'],createdAt=row['created_at']) for row in rows]
+                     result=(dict(self.summary(json.loads(row['result_json'])),currentVersion=row['candidate_version']) if row['feature']=='strategy.generate' else json.loads(row['result_json'])) if row['result_json'] else None,errorCode=row['error_code'],createdAt=row['created_at'],respondedAt=row.get('updated_at') if row['result_json'] else None) for row in rows]
 
     async def interrupt(self, owner, turn):
         async with self.session_factory() as session:

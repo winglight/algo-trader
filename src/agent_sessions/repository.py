@@ -117,9 +117,9 @@ class AgentRepository(BaseRepository):
 
     async def events(self,owner,identity,after=0,limit=100):
         await self.session(owner,identity)
-        rows=await self.fetch_all('SELECT event_id,payload_json FROM agent_native_events WHERE session_id=? AND event_id>? ORDER BY event_id LIMIT ?',
+        rows=await self.fetch_all('SELECT event_id,payload_json,created_at FROM agent_native_events WHERE session_id=? AND event_id>? ORDER BY event_id LIMIT ?',
             (identity,after,min(limit,100)))
-        return [dict(sequence=row['event_id'],payload=json.loads(row['payload_json'])) for row in rows]
+        return [dict(sequence=row['event_id'],payload=json.loads(row['payload_json']),createdAt=row['created_at']) for row in rows]
 
     async def event_head(self):
         row=await self.fetch_one('SELECT COALESCE(MAX(event_id),0) AS head FROM agent_native_events')
@@ -127,11 +127,11 @@ class AgentRepository(BaseRepository):
 
     async def history(self,owner,identity,before=None,limit=100):
         await self.session(owner,identity)
-        sql='SELECT event_id,payload_json FROM agent_native_events WHERE session_id=?'
+        sql='SELECT event_id,payload_json,created_at FROM agent_native_events WHERE session_id=?'
         params=[identity]
         if before is not None:sql+=' AND event_id<?';params.append(before)
         rows=await self.fetch_all(sql+' ORDER BY event_id DESC LIMIT ?',tuple(params+[min(limit,100)]))
-        return dict(items=[dict(sequence=row['event_id'],payload=json.loads(row['payload_json'])) for row in reversed(rows)],
+        return dict(items=[dict(sequence=row['event_id'],payload=json.loads(row['payload_json']),createdAt=row['created_at']) for row in reversed(rows)],
                     nextCursor=rows[-1]['event_id'] if len(rows)==min(limit,100) else None)
 
     async def notifications(self,after):
