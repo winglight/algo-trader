@@ -397,6 +397,7 @@ class HistoryCacheManager:
         payloads = await client.lrange(key, 0, -1)
         start_utc = start.astimezone(UTC) if start and start.tzinfo else start.replace(tzinfo=UTC) if start else None
         end_utc = end.astimezone(UTC) if end and end.tzinfo else end.replace(tzinfo=UTC) if end else None
+        interval = _timeframe_interval(timeframe)
         bars: list[dict[str, Any]] = []
         for payload in payloads or []:
             try:
@@ -404,6 +405,16 @@ class HistoryCacheManager:
             except Exception:
                 continue
             if not isinstance(decoded, Mapping):
+                continue
+            # Redis retains the full strategy window. A chart usually asks for
+            # only its recent tail; reject excluded clocks before normalising
+            # OHLC and constructing boundaries for every retained row.
+            timestamp = _parse_timestamp(decoded.get("timestamp"))
+            if timestamp is None:
+                continue
+            if start_utc is not None and timestamp < start_utc:
+                continue
+            if end_utc is not None and timestamp > end_utc:
                 continue
             normalised = _normalise_bar(decoded, symbol=symbol)
             if normalised is None:
@@ -416,14 +427,10 @@ class HistoryCacheManager:
             # Bind legacy historical rows here, where their cache provenance is
             # known, before the generic response decorator can treat them as
             # end-labelled observations.
-            if (_timeframe_interval(timeframe) < timedelta(days=1)
+            if (interval < timedelta(days=1)
                     and normalised.get("start") is None and normalised.get("end") is None):
                 normalised["start"] = timestamp.isoformat()
-                normalised["end"] = (timestamp + _timeframe_interval(timeframe)).isoformat()
-            if start_utc is not None and timestamp < start_utc:
-                continue
-            if end_utc is not None and timestamp > end_utc:
-                continue
+                normalised["end"] = (timestamp + interval).isoformat()
             bars.append(normalised)
         bars.sort(key=lambda item: item["timestamp"])
         return bars

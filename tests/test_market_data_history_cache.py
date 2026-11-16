@@ -171,6 +171,63 @@ def test_history_cache_keeps_registered_runtime_data_without_ttl() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("timeframe", ["bar_1m", "bar_1d"])
+async def test_bounded_history_read_preserves_clocks_and_skips_excluded_prices(
+    monkeypatch, timeframe: str,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+    from src.market_data import history_cache as module
+
+    redis = _FakeRedis()
+    key = redis_bar_key("MNQ", timeframe)
+    first = datetime(2026, 11, 12, 12, tzinfo=UTC)
+    records = [
+        {"timestamp": (first + timedelta(minutes=i)).isoformat(),
+         "open": 10, "high": 12, "low": 9, "close": 11, "volume": 3}
+        for i in range(1000)
+    ]
+    # Offset and naive clocks, explicit live boundaries, invalid selected OHLC,
+    # and unordered source rows retain the existing read contract.
+    records[498]["timestamp"] = "2026-11-13T04:18:00+08:00"
+    records[499]["timestamp"] = "2026-11-12T20:19:00"
+    records[500].update(start="explicit-open", end="explicit-close", is_closed=False)
+    records[501]["open"] = "invalid"
+    redis.lists[key] = [serialize_message(row) for row in reversed(records)]
+    redis.lists[key].extend([b"not-json", serialize_message({"timestamp": "bad"})])
+    manager = HistoryCacheManager(redis_manager=_FakeRedisManager(redis))
+    full = await manager.read_bars(symbol="MNQ", timeframe=timeframe)
+    start, end = first + timedelta(minutes=498), first + timedelta(minutes=502)
+    expected = [row for row in full if start.isoformat() <= row["timestamp"] <= end.isoformat()]
+
+    normalized = []
+    native_normalize, native_interval = module._normalise_bar, module._timeframe_interval
+    intervals = []
+
+    def normalize(record, *, symbol):
+        normalized.append(record["timestamp"])
+        return native_normalize(record, symbol=symbol)
+
+    def interval(value):
+        intervals.append(value)
+        return native_interval(value)
+
+    monkeypatch.setattr(module, "_normalise_bar", normalize)
+    monkeypatch.setattr(module, "_timeframe_interval", interval)
+    actual = await manager.read_bars(symbol="MNQ", timeframe=timeframe, start=start, end=end)
+    assert actual == expected
+    assert len(actual) == 4 and len(normalized) == 5
+    assert intervals == [timeframe]
+    assert actual[2]["is_closed"] is False
+    assert actual[2]["start"] == "explicit-open" and actual[2]["end"] == "explicit-close"
+    assert ("start" in actual[0]) == (timeframe == "bar_1m")
+    # Every read still takes fresh Redis evidence, including corrections.
+    corrected = dict(records[500], close=10.5)
+    redis.lists[key][499] = serialize_message(corrected)
+    actual = await manager.read_bars(symbol="MNQ", timeframe=timeframe, start=start, end=end)
+    assert actual[2]["close"] == 10.5
+
+
+@pytest.mark.asyncio
 async def test_history_cache_upserts_individual_bars_without_expiring_runtime_data() -> None:
     redis = _FakeRedis()
     key = redis_bar_key("AAPL", "bar_5m")
