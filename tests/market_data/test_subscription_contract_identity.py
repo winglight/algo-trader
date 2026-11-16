@@ -22,6 +22,19 @@ VX_IDENTITY = {
 }
 
 
+def test_status_does_not_overwrite_native_venue_with_generic_config_default():
+    identity = deepcopy(VX_IDENTITY)
+    config = MarketDataSubscription(symbol="VX", sec_type="FUT", exchange="CME",
+        currency="USD", contract=identity)
+    status = _snapshot_to_status(ActiveSubscriptionSnapshot(config=config))
+    assert status.exchange == "CFE"
+    assert status.local_symbol == "VXX6"
+    assert status.symbol_metadata["exchange"] == "CFE"
+    assert status.symbol_metadata["conId"] == identity["conId"]
+    assert status.symbol == "VX"
+    assert identity == VX_IDENTITY
+
+
 def make_service(result=None):
     qualifier = AsyncMock(return_value=deepcopy(result if result is not None else VX_IDENTITY))
     service = MarketDataService(MarketDataServiceSettings())

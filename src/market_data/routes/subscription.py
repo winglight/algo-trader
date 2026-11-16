@@ -686,15 +686,17 @@ def _snapshot_to_status(
         ("assetClass", config_metadata.get("assetClass")),
         ("marketDataTargetId", config_metadata.get("marketDataTargetId")),
     ):
-        if value not in (None, ""):
+        # The contract descriptor is native identity. Generic subscription
+        # defaults must not corrupt it during status/restore or lease refresh.
+        if contract_identity.get(key) in (None, "") and value not in (None, ""):
             contract_identity[key] = value
     return SubscriptionStatus(
         subscription_id=config.subscription_id,
         symbol=config.symbol,
-        sec_type=config.sec_type,
-        exchange=config.exchange,
-        currency=config.currency,
-        local_symbol=local_symbol,
+        sec_type=contract_identity.get("secType") or config.sec_type,
+        exchange=contract_identity.get("exchange") or config.exchange,
+        currency=contract_identity.get("currency") or config.currency,
+        local_symbol=contract_identity.get("localSymbol") or local_symbol,
         symbol_metadata=contract_identity or None,
         metadata=config_metadata or None,
         timeframe=timeframe,

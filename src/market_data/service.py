@@ -8995,12 +8995,12 @@ class MarketDataService:
 
     @staticmethod
     def _display_only_quote(handle: Any, owners: Mapping[str, Any]) -> bool:
-        """Explicit browser stock/FX displays waive the executable-price SLO.
+        """Explicit browser quote displays waive the executable-price SLO.
 
         Mixed, native execution and unknown owners keep strict monitoring.
         This never changes the retained price, clocks or consumer validation.
         """
-        if str(getattr(handle.config, 'sec_type', '') or '').upper() not in {'STK', 'CASH', 'FX'}:
+        if str(getattr(handle.config, 'sec_type', '') or '').upper() not in {'STK', 'CASH', 'FX', 'FUT'}:
             return False
         found = False
         for owner, state in owners.items():

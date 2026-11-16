@@ -1,4 +1,4 @@
-"""Explicit stock/FX displays never own the executable-price freshness SLO."""
+"""Explicit quote displays never own the executable-price freshness SLO."""
 import asyncio
 import json
 from dataclasses import replace
@@ -19,7 +19,9 @@ from src.server.market_subscriptions import MarketSubscriptionCoordinator
 @pytest.mark.asyncio
 @pytest.mark.parametrize('critical,sec_type,usage,expected', [
     (False, 'STK', 'display', 200), (True, 'STK', 'display', 503),
-    (False, 'FUT', 'display', 503), (False, 'STK', None, 503),
+    (False, 'FUT', 'display', 200), (True, 'FUT', 'display', 503),
+    (False, 'FUT', None, 503), (False, 'FUT', 'unknown', 503),
+    (False, 'STK', None, 503),
     (False, 'STK', 'unknown', 503),
     (False, 'CASH', 'display', 200), (False, 'FX', 'display', 200),
     (True, 'CASH', 'display', 503), (True, 'FX', 'display', 503),
