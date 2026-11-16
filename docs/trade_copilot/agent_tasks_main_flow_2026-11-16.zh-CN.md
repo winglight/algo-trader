@@ -23,3 +23,9 @@ https://github.com/openai/codex/blob/rust-v0.160.0/codex-rs/tui/src/bottom_pane/
 - 重启后原生轮次 ID 和取消状态一致。
 
 Agent 任务/协议测试 4 项、共享数据库原生通道测试 2 项、MCP 原生合同测试 5 项、订单 Agent 来源测试通过；前端任务与 MCP 审批 DOM 测试、类型检查、构建通过。没有声称完成真实券商成交。Claude 不属于本次原生实测范围。
+
+## 现网页面实测
+
+2026-11-16 通过现网页面创建 `00d233beb8254298ac66f2f66ca0dc43`，保存回执 enabled=false；单独启用后，关闭 Copilot 面板，Agent 在指定时间独立执行，仅回复指定文字，没有调用工具或下单。原生 session 为 `01a1e453-a9d9-7b12-aef7-5048e1801019`，原生 turn 为 `01a1e455-f18c-7251-a75f-f96d66d769c2`；回读为 completed，原生错误为空。
+
+现网回读同时发现：证书正常续期重连后，backend 只推送断开/业务事件，没有推送空闲连接已就绪，页面会缓存离线状态。补齐反向握手成功后的 transport 推送；真实 TLS WebSocket/MariaDB 回归验证初次连接和空闲重连均发出就绪通知，原生 turn 不重放。页面据此单次补读，不增加状态轮询。

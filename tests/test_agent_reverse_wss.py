@@ -49,7 +49,9 @@ def test_reverse_wss_resumes_same_native_session_replays_lost_tail_without_repea
                 async def start():return native
                 runtime=NativeSessionRuntime(journal,root/'workspace',start_client=start);await runtime.start()
                 channel=SessionChannel(runtime,certificate,lambda:{'fixture':public})
-                hub=AgentHub(AgentRepository(db.session_factory()),unix_path='');await hub.initialize()
+                notices=[]
+                async def notify(identity):notices.append(identity)
+                hub=AgentHub(AgentRepository(db.session_factory()),unix_path='',notify=notify);await hub.initialize()
                 app=FastAPI()
                 from fastapi import WebSocket
                 # Keep annotation local import visible to FastAPI's global resolver.
@@ -80,6 +82,7 @@ def test_reverse_wss_resumes_same_native_session_replays_lost_tail_without_repea
                     await wait_for(server_ready)
                     device=asyncio.create_task(reverse_channel(channel,f'wss://127.0.0.1:{listener.getsockname()[1]}/agent/connect'))
                     await wait_for(connected)
+                    assert notices and notices[-1] is None,'Initial transport readiness is pushed without a model event'
                     first=await hub.connection(binding,grant,'codex')
                     assert await hub.connection(binding,grant,'codex','local-device') is first
                     with pytest.raises(AgentError,match='AGENT_SELECTED_DEVICE_OFFLINE'):
@@ -94,9 +97,11 @@ def test_reverse_wss_resumes_same_native_session_replays_lost_tail_without_repea
                     await native.queue.put(dict(method='item/agentMessage/delta',params={'threadId':created['result']['nativeSessionId'],'delta':'before disconnect'}))
                     async def first_saved():return await hub.repository.cursor(first.device)>=1
                     await wait_for(first_saved);await first.close()
+                    before_reconnect=notices.count(None)
                     await native.queue.put(dict(method='item/agentMessage/delta',params={'threadId':created['result']['nativeSessionId'],'delta':'lost tail while offline'}))
                     async def reconnected():return await connected() and hub.connections['local-device'] is not first
                     await wait_for(reconnected)
+                    assert notices.count(None)>before_reconnect,'An idle reconnect pushes readiness to restore disabled page controls'
                     second=await hub.connection(binding,grant,'codex')
                     assert second.device==first.device
                     assert (await second.command(owner,command('session.resume','resume')))['result']['nativeSessionId']==created['result']['nativeSessionId']

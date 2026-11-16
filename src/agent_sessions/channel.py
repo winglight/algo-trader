@@ -248,7 +248,11 @@ class AgentHub:
             connection=await AgentConnection(self.repository,receive,send,close,confirmed,capabilities,notify=self.notify).start()
             self.connections[identity]=connection
             self.connection_changed.set()
-            try:await connection.reader
+            # An idle reconnect has no native event to wake the page. Publish
+            # transport readiness so controls recover after proof renewal.
+            try:
+                if self.notify:await self.notify(None)
+                await connection.reader
             finally:
                 if self.connections.get(identity) is connection:self.connections.pop(identity,None)
         finally:self.reverse_reservations.discard(identity)
