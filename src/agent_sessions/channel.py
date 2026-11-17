@@ -94,7 +94,8 @@ class AgentConnection:
             # Class names and counts diagnose dropped inference without logging
             # native frames, evidence, credentials or exception messages.
             import logging
-            logging.getLogger(__name__).warning(
+            log=logging.getLogger(__name__).warning if self.pending or self.inference_pending else logging.getLogger(__name__).info
+            log(
                 'Agent channel closed exception=%s pending_commands=%s pending_inferences=%s draining=%s age=%.1f frames=%s last_type=%s close_code=%s',
                 type(error).__name__, len(self.pending), len(self.inference_pending), self.draining,
                 time.monotonic()-started,frames,last_type,
@@ -116,6 +117,8 @@ class AgentConnection:
 
 class AgentHub:
     def __init__(self,repository,*,notify=None,unix_path=None):
+        from .passive_http import PassiveHttpInference
+        self.passive_http=PassiveHttpInference()
         self.repository,self.notify=repository,notify
         self.credentials=None;self.tasks=[];self.initialized=False;self.closed=False
         self.unix_path=unix_path if unix_path is not None else os.environ.get('ATI_AGENT_SESSION_SOCKET','')
@@ -271,6 +274,7 @@ class AgentHub:
 
     async def close(self):
         self.closed=True
+        self.passive_http.close()
         for task in self.tasks:task.cancel()
         await asyncio.gather(*self.tasks,return_exceptions=True)
         peers=list(self.connections.values())+([self.local] if self.local else [])

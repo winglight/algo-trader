@@ -6,7 +6,7 @@ import os
 import json
 from typing import Any,Literal
 from fastapi import APIRouter,Depends,HTTPException,Request,WebSocket
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse,JSONResponse
 from pydantic import BaseModel,ConfigDict,Field,field_validator
 from ati_shared_sdk.common.http_security import get_current_user
 from src.agent_sessions.repository import AgentError,canonical,digest
@@ -15,6 +15,65 @@ from src.server.license import load_request_license_snapshot
 from .ai import service as ai_service
 
 router=APIRouter(tags=['agent-sessions'])
+
+
+class PassivePeer(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    challenge:str=Field(min_length=32,max_length=128)
+    certificate:dict
+
+
+class PassiveResult(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    id:str=Field(pattern=r'^[a-f0-9]{32}$')
+    result:dict
+
+
+async def passive_context(request):
+    if os.environ.get('ATI_AGENT_REVERSE_ENABLED','false').lower()!='true':
+        raise HTTPException(410,detail={'code':'AGENT_SESSION_UNAVAILABLE'})
+    runtime=hub(request)
+    binding,grant,model,selected=await credentials(request)
+    return runtime,binding,model,selected
+
+
+@router.get('/agent/inference/challenge')
+async def passive_challenge(request:Request):
+    runtime,binding,_,_=await passive_context(request)
+    try:return JSONResponse(runtime.passive_http.challenge(binding),headers={'Cache-Control':'no-store'})
+    except AgentError as error:raise HTTPException(error.status,detail={'code':error.code}) from None
+
+
+@router.post('/agent/inference/session')
+async def passive_session(payload:PassivePeer,request:Request):
+    runtime,binding,model,selected=await passive_context(request)
+    if len(canonical(payload.certificate).encode())>16000:raise HTTPException(413,'Peer proof too large')
+    try:
+        result=runtime.passive_http.open(payload.challenge,payload.certificate,binding,model,selected,runtime.proof)
+        return JSONResponse(result,headers={'Cache-Control':'no-store'})
+    except AgentError as error:raise HTTPException(error.status,detail={'code':error.code}) from None
+
+
+@router.post('/agent/inference/claim')
+async def passive_claim(request:Request):
+    runtime,binding,model,selected=await passive_context(request)
+    try:
+        session=runtime.passive_http.authenticate(request.headers.get('authorization'),binding,model,selected)
+        packet=await runtime.passive_http.claim(session)
+        # Recheck the actual binding after the worker wait, before exposing data.
+        _,fresh,active_model,device=await passive_context(request)
+        runtime.passive_http.authenticate(request.headers.get('authorization'),fresh,active_model,device)
+        return JSONResponse({'request':packet},headers={'Cache-Control':'no-store'})
+    except AgentError as error:raise HTTPException(error.status,detail={'code':error.code}) from None
+
+
+@router.post('/agent/inference/result')
+async def passive_result(payload:PassiveResult,request:Request):
+    runtime,binding,model,selected=await passive_context(request)
+    try:
+        session=runtime.passive_http.authenticate(request.headers.get('authorization'),binding,model,selected)
+        return JSONResponse(runtime.passive_http.complete(session,payload.id,payload.result),headers={'Cache-Control':'no-store'})
+    except AgentError as error:raise HTTPException(error.status,detail={'code':error.code}) from None
 
 
 def hub(request):

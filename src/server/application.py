@@ -1070,8 +1070,12 @@ def create_app(
                         raise RuntimeError('LOCAL_AGENT_PROVIDER_CHANGED')
                     native=app.state.agent_session_hub
                     await native.initialize()
-                    connection=await native.wait_connection(binding,grant,provider.model,provider.agent_session_device_id)
-                    result=await connection.inference(messages,provider.timeout_seconds)
+                    peer=native.connections.get(selected) if selected else None
+                    if selected and (native.passive_http.known(selected) or peer and peer.capabilities.get('passiveInferenceHttp') is True):
+                        result=await native.passive_http.request(binding,model,selected,messages,provider.timeout_seconds)
+                    else:
+                        connection=await native.wait_connection(binding,grant,provider.model,provider.agent_session_device_id)
+                        result=await connection.inference(messages,provider.timeout_seconds)
                     if result.get('error'):raise RuntimeError(str(result['error']))
                     text=result.get('text')
                     if not isinstance(text,str) or not text.strip():raise RuntimeError('LOCAL_AGENT_INVALID_RESPONSE')
