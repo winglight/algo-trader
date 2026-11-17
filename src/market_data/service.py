@@ -9000,7 +9000,7 @@ class MarketDataService:
         Mixed, native execution and unknown owners keep strict monitoring.
         This never changes the retained price, clocks or consumer validation.
         """
-        if str(getattr(handle.config, 'sec_type', '') or '').upper() not in {'STK', 'CASH', 'FX', 'FUT'}:
+        if str(getattr(handle.config, 'sec_type', '') or '').upper() not in {'STK', 'CASH', 'FX', 'FUT', 'CMDTY'}:
             return False
         found = False
         for owner, state in owners.items():
