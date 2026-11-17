@@ -13,7 +13,7 @@ def expected_scope(record: Any, position: Any, *, opened_at: Any = None,
              "expected_deployment_id": record.metadata.get("deploymentId"),
              "expected_workflow_id": record.workflow_id,
              "expected_spec_hash": record.spec_hash}
-    if record.metadata.get('kind') == 'copilot_order_protection':
+    if record.metadata.get('kind') in {'copilot_order_protection','screener_binding'}:
         value.pop('expected_deployment_id')
         value['expected_metrics_owner_id'] = record.metadata['metricsOwnerId']
     if opened_at is not None:

@@ -1193,7 +1193,8 @@ async def get_order(order_id: int, request: Request) -> dict[str, Any]:
                 raise ValueError
             if 'expected_metrics_owner_id' in scope:
                 owner = scope['expected_metrics_owner_id']
-                if not isinstance(owner, str) or re.fullmatch(r'copilot-plan:[0-9a-f]{64}', owner) is None:
+                from src.native_strategy_owners import standalone_spec_owner
+                if not standalone_spec_owner(owner):
                     raise ValueError
             if any(not isinstance(scope[key], str) or not scope[key].strip()
                    for key in required - {"expected_deployment_id"}):
