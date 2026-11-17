@@ -246,8 +246,8 @@ class OptionJournalCollector:
                             native_status=(raw.get('state') or {}).get('status')).items():
                         if isinstance(value, str) and value.isalnum() and len(value) <= 32:
                             metadata[key] = value
-            LOGGER.warning('Native option receipt unresolved receipt=%s state=%s reason=%s frame=%s',
-                item['receipt_id'], item['processing_state'], item.get('reason'), metadata)
+            LOGGER.warning('Native option receipt unresolved receipt=%s state=%s reason=%s source=%s frame=%s',
+                item['receipt_id'], item['processing_state'], item.get('reason'), item.get('source'), metadata)
             if len(self._reported_pending) >= 256:
                 self._reported_pending.pop(next(iter(self._reported_pending)))
             self._reported_pending[item['receipt_id']] = marker

@@ -167,7 +167,7 @@ async def test_known_native_lag_catches_up_before_one_full_ownership_projection(
     assert result is evidence and result.complete is not pending
     repository.snapshot.assert_awaited_once_with(TARGET,
         observed_runner_head=11, protection_query=None, research=False)
-    assert collector.collect.await_count == (5 if pending else 1)
+    assert collector.collect.await_count == 1
     assert runner.option_journal_events.await_args.args[0].after_sequence == 7
 
 

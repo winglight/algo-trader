@@ -333,7 +333,10 @@ class OptionOwnershipService:
                 # Avoid the Account -> Orders -> Account fee-read cycle.
                 progress = await self.collector.collect(target, limit=100, collect_account_fees=False)
                 for _ in range(4):
-                    if not progress['has_more'] and not progress['unresolved_receipts']:
+                    # No further source page can normalize an already delivered
+                    # unresolved frame. The native interpreter owns that work;
+                    # retain its incomplete proof without five identical passes.
+                    if not progress['has_more']:
                         break
                     progress = await self.collector.collect(target, limit=100, collect_account_fees=False)
                 return progress['observed_runner_head']
