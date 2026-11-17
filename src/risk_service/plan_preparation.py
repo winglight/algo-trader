@@ -50,6 +50,12 @@ async def review_preparation(service, raw):
             if any((at-utc_datetime(value)).total_seconds()*1000>spec.risk_policy.account_snapshot_max_age_ms
                     for value in source_times):
                 account=await service.guardian.account.snapshot(target,refresh=True)
+        # Preparation has no executable quote. It still needs the same bounded
+        # Account/native-cost cohort as entry: refreshing only Account can age
+        # an earlier what-if beyond its original five-second source window.
+        # Reuse actual source reacquisition; never renew the retained clocks.
+        from .options_entry_service import refresh_quote_cohort
+        account,_,policy=await refresh_quote_cohort(service,request,None,account,None,policy)
         now=datetime.now(timezone.utc)
         metrics=assess_preparation(request,account,calendar,policy,capabilities,now=now)
         await service.repository.exposure.evaluate_requirements(account,metrics)

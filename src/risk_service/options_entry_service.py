@@ -42,14 +42,14 @@ async def refresh_quote_cohort(service, request, query, account, market, policy)
     handoff lifetime. Two bounded passes let the lagging sources catch up; the
     ordinary assessment still rejects a cohort that cannot be current together.
     """
-    if policy.method not in {'BROKER_WHAT_IF', 'NATIVE_OPEN_REGISTERED_FEES', 'NATIVE_OPEN_PROFILE_FEE_ESTIMATE', 'NATIVE_OPEN_BROKER_OBSERVED'}:
+    if getattr(policy,'method',None) not in {'BROKER_WHAT_IF', 'NATIVE_OPEN_REGISTERED_FEES', 'NATIVE_OPEN_PROFILE_FEE_ESTIMATE', 'NATIVE_OPEN_BROKER_OBSERVED'}:
         return account, market, policy
     for _ in range(2):
         now = datetime.now(timezone.utc)
         reads = {}
         if (now - utc_datetime(account.observation.as_of)).total_seconds()*1000 >= min(5000, request.spec.risk_policy.account_snapshot_max_age_ms):
             reads['account'] = service.guardian.account.snapshot(request.context, refresh=True)
-        if utc_datetime(market.expires_at) <= now:
+        if market is not None and utc_datetime(market.expires_at) <= now:
             reads['market'] = service.guardian.market.snapshot(query)
         if (now - utc_datetime(policy.as_of)).total_seconds() >= 5 or utc_datetime(policy.expires_at) <= now:
             reads['policy'] = service.policies.policy(request)

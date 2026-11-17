@@ -11,6 +11,7 @@ from ati_shared_sdk.common.options.market_reads import market_scope
 from ati_shared_sdk.common.options.models import OptionExecutionSpec
 from tests.broker_runner.test_options_certification import native
 from src.risk_service.plan_preparation import review_preparation
+import asyncio
 
 
 def saved_spec():
@@ -115,3 +116,52 @@ async def test_source_lock_delay_gets_one_real_account_reread_without_changing_b
             await review_preparation(service,request)
     assert account.snapshot.await_count==2
     service.policies.policy.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('source_stays_stale',[False,True])
+async def test_review_reacquires_costs_that_finished_before_slow_funds_without_a_quote_or_new_clock(source_stays_stale):
+    from ati_shared_sdk.common.options.errors import OptionDomainError
+    spec=saved_spec()
+    request=OptionEntryRequest(context=spec.execution_target,spec=spec,assessment_phase='PLAN_REVIEW',
+        command_id='stale-native-cost',round_id='no-round',order_group_id='no-order',intent_id='no-intent')
+    clock=[datetime.now(timezone.utc)];initial=clock[0];cost_ready=asyncio.Event()
+    class Clock:
+        @staticmethod
+        def now(tz):return clock[0]
+    def cost(at):
+        values=dict(method='BROKER_WHAT_IF',as_of=utc_string(at),expires_at=utc_string(at+timedelta(seconds=5)))
+        return N(**values,model_dump=lambda **kw:values.copy())
+    original=cost(initial)
+    calls=[]
+    async def costs(*args):
+        calls.append(clock[0])
+        cost_ready.set()
+        return original if len(calls)==1 or source_stays_stale else cost(clock[0])
+    async def funds(*args,**kwargs):
+        await cost_ready.wait()
+        clock[0]=initial+timedelta(seconds=10)
+        return N(observation=N(as_of=utc_string(clock[0])))
+    calendar=N(expires_at=utc_string(initial+timedelta(minutes=1)))
+    caps=replace(native(market_scope(spec.execution_target)),observed_at=utc_string(initial),expires_at=calendar.expires_at)
+    market=N(calendar=AsyncMock(return_value=calendar),capabilities=AsyncMock(return_value=caps),snapshot=AsyncMock())
+    service=N(guardian=N(market=market,account=N(snapshot=AsyncMock(side_effect=funds))),policies=N(policy=AsyncMock(side_effect=costs)))
+    def assess(req,account,cal,policy,capabilities,*,now):
+        if source_stays_stale:
+            assert policy.as_of==original.as_of
+            raise OptionDomainError('EXPOSURE_POLICY_UNAVAILABLE','Actual costs remained expired.')
+        assert policy.as_of==utc_string(clock[0]) and original.as_of==utc_string(initial)
+        raise RuntimeError('actual fresh cost reached strict assessment')
+    with patch('src.risk_service.plan_preparation.datetime',Clock), \
+            patch('src.risk_service.options_entry_service.datetime',Clock), \
+            patch('src.risk_service.options_entry_service.OptionEntryPolicyEvidence.model_validate',side_effect=lambda wire:N(**wire)), \
+            patch('src.risk_service.plan_preparation.assess_preparation',side_effect=assess):
+        if source_stays_stale:
+            result=await review_preparation(service,request)
+            assert not result.prepared and result.reasons==['EXPOSURE_POLICY_UNAVAILABLE']
+        else:
+            with pytest.raises(RuntimeError,match='actual fresh cost'):
+                await review_preparation(service,request)
+    assert len(calls)==(3 if source_stays_stale else 2)
+    service.guardian.account.snapshot.assert_awaited_once()
+    market.snapshot.assert_not_awaited()
