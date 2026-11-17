@@ -119,7 +119,7 @@ class OptionFeeReviewService:
             return None
         targets = {}
         for record in records:
-            command = retained_command(payload(record["request"]))
+            command = retained_command(record["request"])
             group = command.order_group
             target = group.execution_target
             require(command.payload_hash == record["payload_hash"] and group.basket_id == basket_id

@@ -139,9 +139,8 @@ class OptionOwnershipRepository:
             account, states, groups, projection, facts, allocations = await ownership_projection(session, target)
             for state in states:
                 group = groups[state["group_id"]]
-                request, frozen = payload(state["request"]), payload(state["frozen_spec"])
-                require(retained_command_hash(request) == state["payload_hash"] == request["payload_hash"] and
-                        retained_spec_hash(frozen) == state["plan_hash"] == group.plan_hash and
+                require(retained_command_hash(state["request"]) == state["payload_hash"] and
+                        retained_spec_hash(state["frozen_spec"]) == state["plan_hash"] == group.plan_hash and
                         (state["group_id"], state["basket_id"], state["round_id"], state["action"], state["session_id"]) ==
                         (group.order_group_id, group.basket_id, group.round_id, group.action, group.protection_session_id),
                         "GROUP_AUTHORITY_CONFLICT", "Owned group identity differs from its immutable command or plan.")

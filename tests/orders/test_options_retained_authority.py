@@ -42,3 +42,28 @@ def test_changed_stored_spec_and_malformed_command_are_not_hidden_by_cache():
     wire['payload_hash'] = '0' * 64
     with pytest.raises(ValidationError, match='CONTENT_HASH_CONFLICT'):
         authority.retained_command(wire)
+
+
+@pytest.mark.parametrize('as_bytes',[False,True])
+def test_exact_database_json_avoids_reencoding_and_still_detects_changed_authority(as_bytes):
+    authority._validated.cache_clear()
+    command=deepcopy(FIXTURE['commands'][0])
+    encode=lambda value:json.dumps(value).encode() if as_bytes else json.dumps(value)
+    raw=encode(command)
+    first=authority.retained_command(raw)
+    with patch.object(authority, '_validate', wraps=authority._validate) as validate, \
+            patch.object(authority, 'canonical_bytes', side_effect=AssertionError('Exact raw JSON should not be reencoded')):
+        second=authority.retained_command(raw)
+        assert second==first and second is not first and second.bindings is not first.bindings
+        assert authority.retained_command_hash(raw)==command['payload_hash']
+        validate.assert_not_called()
+        command['payload_hash']='0'*64
+        with pytest.raises(ValidationError,match='CONTENT_HASH_CONFLICT'):
+            authority.retained_command(encode(command))
+        validate.assert_called_once()
+
+
+@pytest.mark.parametrize('raw',['{"x":1,"x":2}','{"number":1.1}'])
+def test_unsafe_raw_database_json_is_never_cached_as_authority(raw):
+    from ati_shared_sdk.common.options.errors import OptionDomainError
+    with pytest.raises(OptionDomainError):authority.retained_command(raw)

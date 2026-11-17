@@ -19,10 +19,11 @@ def _validated(name, wire):
 
 
 def _authority(name, value):
-    # Canonicalization still rejects unsafe JSON on every call. Changed bytes
-    # must undergo complete schema and economic validation again. Bound both
-    # entry count and entry size; oversized evidence is validated uncached.
-    wire = canonical_bytes(value)
+    # Read the DB bytes every time. Exact retained JSON can reuse its pure
+    # validation without parsing/canonicalizing the whole historical ledger
+    # again under the account lock. Changed bytes still undergo strict JSON,
+    # schema, economic and content-hash validation before entering the cache.
+    wire = value.encode('utf-8') if isinstance(value, str) else value if isinstance(value, bytes) else canonical_bytes(value)
     return (_validated if len(wire) <= 65536 else _validate)(name, wire)
 
 
