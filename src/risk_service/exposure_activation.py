@@ -241,7 +241,7 @@ class AccountAdmissionActivation:
                         else:
                             self._flat_paper_renewal(current, retained['policy'], policy, account, bound.clock())
                         claims = await bound._row(session, """SELECT COUNT(*) AS n FROM account_exposure_claims
-                            WHERE account_key=:key AND status IN ('HELD','COMMITTED','REFLECTED')""", {'key':scope.key})
+                            WHERE account_key=:key AND owner_domain='OPTIONS' AND status IN ('HELD','COMMITTED','REFLECTED')""", {'key':scope.key})
                         require(claims['n']==0,'ACCOUNT_RECOVERY_REQUIRED','Policy renewal cannot replace active exposure claims.')
                         evidence_hash=digest(proof)
                         await session.execute("""UPDATE account_exposure_budget SET generation=:generation,
@@ -254,7 +254,7 @@ class AccountAdmissionActivation:
                         evidence_hash=digest(proof)
                     elif current["generation"] != target.expected_generation:
                         claims = await bound._row(session, """SELECT COUNT(*) AS n FROM account_exposure_claims
-                            WHERE account_key=:key AND status IN ('HELD','COMMITTED','REFLECTED')""", {"key": scope.key})
+                            WHERE account_key=:key AND owner_domain='OPTIONS' AND status IN ('HELD','COMMITTED','REFLECTED')""", {"key": scope.key})
                         require(claims["n"] == 0, "ACCOUNT_RECOVERY_REQUIRED", "Reconnect must reconcile existing exposure first.")
                         evidence_hash = digest(proof)
                         await session.execute("""UPDATE account_exposure_budget SET generation=:generation,
@@ -263,7 +263,7 @@ class AccountAdmissionActivation:
                              "proof": canonical_bytes(proof).decode(), "hash": evidence_hash})
                 else:
                     claims = await bound._row(session, """SELECT COUNT(*) AS n FROM account_exposure_claims
-                        WHERE account_key=:key AND status IN ('HELD','COMMITTED','REFLECTED')""", {"key": scope.key})
+                        WHERE account_key=:key AND owner_domain='OPTIONS' AND status IN ('HELD','COMMITTED','REFLECTED')""", {"key": scope.key})
                     require(claims["n"] == 0 and current["generation"] <= target.expected_generation,
                             "ACTIVE_EXPOSURE_REQUIRES_ADMISSION", "Activation cannot reset existing claims or an older connection.")
                     evidence_hash = digest(proof)
@@ -293,7 +293,7 @@ class AccountAdmissionActivation:
         orders = OrdersAdmissionEvidence.model_validate((await self.orders.admission_readiness(target)).model_dump(mode="json"))
         enforced_before = RunnerAdmissionFence.model_validate((await self.runner.admission_fence(target, enforce=True)).model_dump(mode="json"))
         account = AccountEvidenceSnapshot.model_validate((await self.exposure.account.snapshot(target, refresh=True)).model_dump(mode="json"))
-        # Re-read coverage after draining ordinary writes and refreshing Account.
+        # Re-read option-writer coverage after refreshing Account.
         orders = OrdersAdmissionEvidence.model_validate((await self.orders.admission_readiness(target)).model_dump(mode="json"))
         # Collection may outlast the five-second writer observation. Retain
         # proof enforcement preceded Account, then read its current state.
@@ -304,36 +304,31 @@ class AccountAdmissionActivation:
     @staticmethod
     def _flat_paper_phase_change(current,old,policy,account):
         observation=account.observation
-        stocks=observation.stock_inventory
         require(observation.execution_target.environment=='PAPER' and policy.account.environment=='PAPER'
             and old['account']==policy.account.model_dump(mode='json')
             and old.get('cash_estimator_certification')==policy.cash_estimator_certification
             and old.get('paper_phase')!=policy.paper_phase
             and decimal_value(policy.baseline_open_risk_cash)==Decimal(str(current['open_risk_cash']))==0
-            and not observation.positions and not observation.unresolved_positions and not observation.open_order_refs
-            and stocks is not None and stocks.complete and not stocks.positions,
+            and not observation.positions and not observation.unresolved_positions and not observation.open_order_refs,
             'ADMISSION_POLICY_CONFLICT','A configured PAPER phase change needs independent flatness and the same account. Active claims are never replaced.')
 
     @staticmethod
     def _flat_paper_revision(current, old, policy, account):
         """Apply a newer configured PAPER budget without inventing a new phase."""
         observation=account.observation
-        stocks=observation.stock_inventory
         require(observation.execution_target.environment==policy.account.environment=='PAPER'
             and old['account']==policy.account.model_dump(mode='json')
             and old['policy_id']==policy.policy_id and policy.revision>old['revision']
             and old.get('paper_phase')==policy.paper_phase
             and old.get('cash_estimator_certification')==policy.cash_estimator_certification
             and decimal_value(policy.baseline_open_risk_cash)==Decimal(str(current['open_risk_cash']))==0
-            and not observation.positions and not observation.unresolved_positions and not observation.open_order_refs
-            and stocks is not None and stocks.complete and not stocks.positions,
+            and not observation.positions and not observation.unresolved_positions and not observation.open_order_refs,
             'ADMISSION_POLICY_CONFLICT','A newer configured PAPER budget revision requires the same flat account and phase.')
 
     @staticmethod
     def _flat_paper_renewal(current, old, policy, account, now):
         """Renew proof for a flat PAPER account without overriding user settings."""
         observation=account.observation
-        stocks=observation.stock_inventory
         require(observation.execution_target.environment=='PAPER'
             and utc_datetime(old['expires_at'])<=now
             and old['account']==policy.account.model_dump(mode='json')
@@ -342,8 +337,7 @@ class AccountAdmissionActivation:
             and (current.get('_limits') is not None or
                 (decimal_value(policy.max_open_risk_cash)<=Decimal(str(current['max_open_risk_cash']))
                  and decimal_value(policy.bp_limit_cash)<=Decimal(str(current['bp_limit_cash']))))
-            and not observation.positions and not observation.unresolved_positions and not observation.open_order_refs
-            and stocks is not None and stocks.complete and not stocks.positions,
+            and not observation.positions and not observation.unresolved_positions and not observation.open_order_refs,
             'ADMISSION_POLICY_CONFLICT','Renewal requires an expired policy and independently flat PAPER account; unconfigured accounts retain non-increasing policy limits.')
 
     @staticmethod

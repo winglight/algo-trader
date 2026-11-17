@@ -1,8 +1,7 @@
-"""Admission from persisted user amounts and independent flat-account evidence.
+"""Option-domain admission from user amounts and native option inventory.
 
-This is not an estimator certification or an environment-policy fallback. It
-only derives a zero *existing* exposure baseline from proven empty inventory.
-Non-flat inventory needs a separate trustworthy baseline valuation provider.
+Stock inventory, orders and strategies do not belong to this baseline. Native
+available cash and buying power remain actual broker observations.
 """
 from datetime import timezone
 from decimal import Decimal
@@ -59,25 +58,14 @@ def policy_for(settings, scope):
     return SettingsAdmissionPolicy(**identity, settings_hash=settings_hash, source_ref='account-settings-'+settings_hash)
 
 
-def require_stock_baseline(account, now):
-    """Inventory alone cannot value an external holding; unknown is never zero."""
-    stocks = account.observation.stock_inventory
-    require(stocks is not None and stocks.complete and not stocks.reason_codes,
-        'BASELINE_RISK_EVIDENCE_UNAVAILABLE', 'Independent complete stock inventory is required to establish existing exposure.')
-    require(0 <= (now - utc_datetime(stocks.as_of)).total_seconds() <= 5,
-        'BASELINE_RISK_EVIDENCE_STALE', 'Existing stock inventory evidence must be current.')
-    require(not any(decimal_value(item.signed_quantity) != 0 for item in stocks.positions), 'BASELINE_RISK_EVIDENCE_UNAVAILABLE',
-        'Existing stock holdings require independent baseline risk valuation; user limits are already saved.')
-
-
 def require_flat_baseline(account, now):
+    """The legacy source label means flat options, never a flat stock account."""
     account.require_fresh(now)
     observation = account.observation
     require(account.complete and not any(item.signed_contracts != 0 for item in observation.positions) and not observation.unresolved_positions
         and not observation.open_order_refs and not observation.unowned_order_refs
         and not any(item.signed_remaining_contracts != 0 for item in account.ownership.lots),
         'BASELINE_RISK_EVIDENCE_UNAVAILABLE', 'Existing exposure requires an independent baseline risk valuation.')
-    require_stock_baseline(account, now)
 
 
 def ready(budget, proof, now):
@@ -107,7 +95,7 @@ def ready(budget, proof, now):
         'Settings admission requires independent current Account evidence.')
     account = AccountEvidenceSnapshot.model_validate(wire)
     require(account_key(account.observation.execution_target)==scope.key, 'ACCOUNT_EVIDENCE_MISMATCH', 'Current financial evidence belongs to another ledger.')
-    require_stock_baseline(account, now.replace(tzinfo=timezone.utc))
+    account.require_fresh(now.replace(tzinfo=timezone.utc))
 
 
 async def activate(activation, request, settings):
@@ -148,7 +136,7 @@ async def activate(activation, request, settings):
                 require_flat_baseline(account, bound.clock())
                 receipt_policy = policy
                 claims = await bound._row(session, """SELECT COUNT(*) AS n FROM account_exposure_claims
-                    WHERE account_key=:key AND status IN ('HELD','COMMITTED','REFLECTED')""", {'key':scope.key})
+                    WHERE account_key=:key AND owner_domain='OPTIONS' AND status IN ('HELD','COMMITTED','REFLECTED')""", {'key':scope.key})
                 require(claims['n']==0, 'ACTIVE_EXPOSURE_REQUIRES_ADMISSION',
                     'Settings-backed activation cannot reset outstanding exposure claims.')
                 evidence_hash = digest(proof)

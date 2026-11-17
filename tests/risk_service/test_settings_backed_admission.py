@@ -20,7 +20,7 @@ from ati_shared_sdk.common.options.errors import OptionDomainError
 from src.risk_service.exposure_activation import AccountAdmissionActivation, AccountAdmissionPolicies
 from src.risk_service.exposure_repository import ExposureRepository, AccountScope
 from src.risk_service.exposure_service import ExposureService
-from src.risk_service.account_settings_admission import require_flat_baseline, require_stock_baseline
+from src.risk_service.account_settings_admission import require_flat_baseline
 from tests.risk_service.test_account_limits_decoupled import MemoryDB, TARGET, NOW, request
 
 
@@ -156,16 +156,17 @@ def stock():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('input,code',[
-    (dict(stock_positions=[stock()]),'BASELINE_RISK_EVIDENCE_UNAVAILABLE'),
-    (dict(stocks_complete=False),'BASELINE_RISK_EVIDENCE_UNAVAILABLE'),
-    (dict(stock_age=6),'BASELINE_RISK_EVIDENCE_STALE'),
+@pytest.mark.parametrize('input',[
+    dict(stock_positions=[stock()]),
+    dict(stock_positions=[stock() | dict(signed_quantity='-40')]),
+    dict(stocks_complete=False),
+    dict(stock_age=6),
 ])
-async def test_existing_stock_inventory_is_not_zero_risk_or_second_amount_policy(input,code):
+async def test_stock_inventory_has_no_place_in_option_admission(input):
     db,repo,activation=await setup(account=snapshot(**input))
-    with pytest.raises(OptionDomainError) as error:await activation.activate(command())
-    assert error.value.code==code
-    assert not next(iter(db.budgets.values()))['options_enabled']
+    await activation.activate(command())
+    assert next(iter(db.budgets.values()))['options_enabled']
+    assert (await activation.readiness(TARGET)).reason_codes == []
     assert (await repo.account_limits(TARGET)).max_open_risk_cash=='500'
 
 
@@ -194,12 +195,12 @@ async def test_settings_do_not_bypass_runtime_authority_or_concurrent_edits(issu
 
 
 @pytest.mark.asyncio
-async def test_later_unknown_stock_holding_cannot_hide_behind_flat_activation_baseline():
+async def test_later_stock_holding_does_not_change_option_baseline():
     db,repo,activation=await setup()
     await activation.activate(command())
     await repo.refresh_account(snapshot(stock_positions=[stock()]))
     state=await activation.readiness(TARGET)
-    assert state.reason_codes==['BASELINE_RISK_EVIDENCE_UNAVAILABLE']
+    assert state.reason_codes==[]
 
 
 @pytest.mark.asyncio

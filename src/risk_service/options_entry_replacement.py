@@ -123,10 +123,10 @@ async def replace_entry(service, request):
                 "ENTRY_CLAIM_INVALID", "The original reservation is no longer available for this successor.")
         totals = await exposure._row(session, """SELECT COALESCE(SUM(remaining_bp_cash),0) AS bp,
             COALESCE(SUM(remaining_cash),0) AS cash, COALESCE(SUM(held_risk_cash),0) AS risk
-            FROM account_exposure_claims WHERE account_key=:key AND reservation_id<>:id
+            FROM account_exposure_claims WHERE account_key=:key AND reservation_id<>:id AND owner_domain='OPTIONS'
             AND status IN ('HELD','COMMITTED','REFLECTED')""", {"key": key, "id": current.reservation_id})
         exposure._capacity(budget, totals, *(decimal_value(value) for value in
-            (metrics.required_buying_power, metrics.required_cash, metrics.incremental_max_loss_cash)))
+            (metrics.required_buying_power, metrics.required_cash, metrics.incremental_max_loss_cash)), options_only=True)
         # Preserve the entire old claim/binding in the immutable receipt journal.
         # The new COMMITTED claim covers the whole possible round, including
         # existing fills, while its contract delta contains only the remainder.

@@ -26,7 +26,7 @@ async def view(repository, session, target):
     totals = None
     if available:
         totals = await repository._row(session, """SELECT COALESCE(SUM(remaining_bp_cash),0) AS bp,
-            COALESCE(SUM(held_risk_cash),0) AS risk FROM account_exposure_claims WHERE account_key=:key AND
+            COALESCE(SUM(held_risk_cash),0) AS risk FROM account_exposure_claims WHERE account_key=:key AND owner_domain='OPTIONS' AND
             (status IN ('COMMITTED','REFLECTED') OR (status='HELD' AND expires_at>:now))""",
             {'key': key, 'now': repository._now()})
     cash = lambda value: decimal_string(Decimal(str(value)))
@@ -36,7 +36,9 @@ async def view(repository, session, target):
         bp_limit_cash=cash(limits['bp_limit_cash']) if limits else None,
         # Deprecated policy ceilings are not user settings or editing bounds.
         server_max_open_risk_cash=None, server_bp_limit_cash=None,
-        open_risk_cash=cash(budget['open_risk_cash']) if available else None,
+        # Owned option positions retain their risk in OPTIONS claims; an old
+        # ordinary-product baseline is not option exposure.
+        open_risk_cash='0' if available else None,
         claimed_risk_cash=cash(totals['risk']) if totals else None,
         claimed_bp_cash=cash(totals['bp']) if totals else None,
         updated_by=limits['updated_by'] if limits else None,

@@ -132,7 +132,7 @@ async def test_matching_budget_is_diagnostic_only_and_missing_settings_are_not_p
     empty=await repo.account_limits(TARGET)
     assert empty.budget_available and not empty.configured
     assert empty.max_open_risk_cash is empty.bp_limit_cash is None
-    assert empty.open_risk_cash=='4' and empty.claimed_bp_cash=='2'
+    assert empty.open_risk_cash=='0' and empty.claimed_bp_cash=='2'
     saved=await repo.update_account_limits(request(max_open_risk_cash='0',bp_limit_cash='0'))
     assert saved.max_open_risk_cash==saved.bp_limit_cash=='0'
 
@@ -219,7 +219,7 @@ def test_configured_renewal_ignores_obsolete_policy_ceilings_but_unconfigured_do
     assert error.value.code=='ADMISSION_POLICY_CONFLICT'
 
 
-@pytest.mark.parametrize('mutation',['not_expired','wrong_account','certification','live','baseline','positions','unresolved','orders','stocks','incomplete_stocks'])
+@pytest.mark.parametrize('mutation',['not_expired','wrong_account','certification','live','baseline','positions','unresolved','orders'])
 def test_user_configuration_does_not_bypass_nonmonetary_renewal_proofs(mutation):
     from datetime import timedelta
     from ati_shared_sdk.common.options.canonical import utc_string

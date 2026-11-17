@@ -93,7 +93,7 @@ async def test_native_unowned_order_refusal_reaches_evaluate_and_local_round(sou
     local=LocalOptionsService.__new__(LocalOptionsService)
     local.worker_lock=lambda _:asyncio.Lock()
     local.repository=N(round=AsyncMock(return_value=state),transition=AsyncMock())
-    local.guard=N(guard=AsyncMock());local.new_entry_enabled=True;local.risk=client
+    local.guard=N(guard=AsyncMock());local.new_entry_enabled=True;local.risk=client;local.product_access=None
     async def resolve(_,incoming,**kwargs):
         return OptionEntryOutcome.create(incoming,kwargs['state'],reasons=kwargs['reasons']) if kwargs else None
     with patch('src.risk_service.options_entry_resolution.resolve',AsyncMock(side_effect=resolve)) as fence:
@@ -181,14 +181,14 @@ async def test_incomplete_account_wait_does_not_outlive_confirmed_entry_window(m
 
 @pytest.mark.asyncio
 async def test_new_baseline_facts_continue_same_local_command_without_another_grant(monkeypatch):
-    from src.risk_service.account_settings_admission import require_stock_baseline
+    from src.risk_service.account_evidence_errors import require_complete_account
     request, _, risk = service_for('assessment', monkeypatch)
-    current = [snapshot(target=request.context, now=NOW, stocks_complete=False)]
+    current = [incomplete_account(request.context)]
     checked = []
     async def prepare(incoming):
         assert incoming == request
         # Exercise the actual baseline-fact guard with validated native fixtures.
-        require_stock_baseline(current[0], NOW)
+        require_complete_account(current[0], phase='option_entry')
         checked.append(current[0].checkpoint)
         # Fresh baseline evidence is not a license to bypass a price trigger.
         raise OptionDomainError('ENTRY_TRIGGER_NOT_MET', 'Awaiting the frozen entry trigger.')
@@ -201,12 +201,12 @@ async def test_new_baseline_facts_continue_same_local_command_without_another_gr
     local = LocalOptionsService.__new__(LocalOptionsService)
     local.worker_lock = lambda _: asyncio.Lock()
     local.repository = N(round=AsyncMock(return_value=state), transition=AsyncMock())
-    local.guard = N(guard=AsyncMock()); local.new_entry_enabled = True
+    local.guard = N(guard=AsyncMock()); local.new_entry_enabled = True; local.product_access = None
     local.risk = N(prepare_outcome=AsyncMock(side_effect=prepare_outcome))
     local.grants = N(claim=AsyncMock())
     with patch('src.risk_service.options_entry_resolution.resolve', AsyncMock(return_value=None)) as fence:
         waiting = await local.advance(request.round_id)
-        assert waiting['state'] == 'PREPARING' and waiting['reasons'] == ['BASELINE_RISK_EVIDENCE_UNAVAILABLE']
+        assert waiting['state'] == 'PREPARING' and waiting['reasons'] == ['ACCOUNT_RECONCILIATION_REQUIRED','UNOWNED_ORDERS']
         assert not checked
         current[0] = snapshot(target=request.context, now=NOW, sequence=2)
         resumed = await local.advance(request.round_id)
