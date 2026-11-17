@@ -113,7 +113,11 @@ class OptionGroupService:
             if authority is not None:
                 return *authority, "EMERGENCY"
         require(self.risk is not None, "PROTECTION_UNAVAILABLE", "Orders must independently query Risk authority.")
+        started = perf_counter()
         details = await self.risk.get(group.protection_session_id, group.execution_target)
+        if perf_counter()-started > .3:
+            LOGGER.warning('Option close Risk read timing group=%s elapsed_ms=%s',
+                group.order_group_id, int((perf_counter()-started)*1000))
         require(details.close_authorization is not None and details.close_authorization.command == command,
                 "CLOSE_PERMIT_MISMATCH", "Risk has not authorized this exact closing command.")
         # The authenticated current ProtectionDetails already contains the

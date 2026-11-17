@@ -9,6 +9,8 @@ from contextlib import asynccontextmanager
 from collections import OrderedDict
 from hashlib import sha256
 from copy import copy
+import logging
+from time import perf_counter
 from datetime import timezone
 from uuid import uuid4
 from pydantic import ValidationError
@@ -33,6 +35,7 @@ EXIT_PRIORITY = {"RESIDUAL": 0, "ASSIGNMENT": 0, "GLOBAL_HALT": 0, "TIME": 1, "U
 # Internal absence marker, never a snapshot or a wire value. None remains an
 # explicit failed/unavailable Account observation and clears that source.
 ACCOUNT_UNOBSERVED = object()
+LOGGER = logging.getLogger(__name__)
 
 
 def protection_progress(details):
@@ -103,13 +106,16 @@ class OptionProtectionRepository:
         return (result,row['payload_hash'],omitted) if closed_archive else result
 
     async def _save(self, session, details, kind, *, create=False):
+        started = perf_counter()
         details = ProtectionDetails.model_validate(details.model_dump(mode="json"))
+        validated = perf_counter()
         state = details.session
         wire = details.model_dump(mode='json')
         encoded = canonical_bytes(wire)
         params = dict(id=state.protection_session_id, key=account_key(state.execution_target), round=state.round_id,
             version=state.resource_version, status=state.status, payload=encoded.decode(),
             hash=sha256(encoded).hexdigest())
+        serialized = perf_counter()
         if create:
             await session.execute("""INSERT INTO option_protection_session
                 (session_id,account_key,round_id,resource_version,status,payload,payload_hash,updated_at)
@@ -120,8 +126,13 @@ class OptionProtectionRepository:
         # A rolled-back write cannot hit this entry: _read also compares the
         # exact database bytes and hash, not just a version or identity.
         self._remember(params['id'], params['hash'], params['payload'], details)
+        written = perf_counter()
         await self.exposure._event(session, params["key"], params["id"], kind,
             {"session_id": params["id"], "resource_version": params["version"], "state": wire})
+        if kind in {'CLOSE_PERMIT_ISSUED', 'CLOSE_REPLACEMENT_AUTHORIZED'}:
+            LOGGER.warning('Option close persistence timing kind=%s validation_ms=%s encoding_ms=%s write_ms=%s event_ms=%s bytes=%s',
+                kind, int((validated-started)*1000), int((serialized-validated)*1000),
+                int((written-serialized)*1000), int((perf_counter()-written)*1000), len(encoded))
         # Ordinary lease keepalives are writes, not new financial inputs.
         # Do not turn them into periodic downstream projection reads.
         if kind != 'GUARDIAN_LEASE_OBSERVED':
