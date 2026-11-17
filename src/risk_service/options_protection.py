@@ -6,6 +6,7 @@ cannot install balances, positions, a frozen plan, or writer authority here.
 
 from ati_shared_sdk.common.options.schedule import protection_deadline
 from contextlib import asynccontextmanager
+from collections import OrderedDict
 from copy import copy
 from datetime import timezone
 from uuid import uuid4
@@ -43,6 +44,14 @@ class OptionProtectionRepository:
     def __init__(self, exposure):
         self.exposure = exposure
         self.sessions = exposure.sessions
+        self._validated = OrderedDict()
+
+    def _remember(self, identity, payload_hash, payload, details):
+        key = (identity, payload_hash, payload)
+        self._validated[key] = details.model_copy(deep=True)
+        self._validated.move_to_end(key)
+        while len(self._validated) > 32:
+            self._validated.popitem(last=False)
 
     async def _now(self, session):
         return (await self.exposure._row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
@@ -51,8 +60,14 @@ class OptionProtectionRepository:
         row = await self.exposure._row(session, "SELECT * FROM option_protection_session WHERE session_id=:id", {"id": identity})
         if row is None:
             raise OptionDomainError("PROTECTION_NOT_FOUND", "Protection session does not exist.", status=404)
-        data = strict_json_loads(row["payload"])
-        require(digest(data) == row["payload_hash"], "PROTECTION_STATE_CONFLICT", "Stored protection state changed.")
+        # Only identical retained bytes reuse structural validation. Every
+        # read still goes to the database; current writer/freshness checks are
+        # separate. Detached copies prevent mutation of cached nested lists.
+        cached = None if closed_archive else self._validated.get((identity, row['payload_hash'], row['payload']))
+        data = None
+        if cached is None:
+            data = strict_json_loads(row["payload"])
+            require(digest(data) == row["payload_hash"], "PROTECTION_STATE_CONFLICT", "Stored protection state changed.")
         omitted=[]
         if closed_archive:
             retained=ProtectionSession.model_validate(data.get('session'))
@@ -67,7 +82,8 @@ class OptionProtectionRepository:
                 omitted=['account_evidence']
                 data=dict(data,account_evidence=None)
         try:
-            result = ProtectionDetails.model_validate(data,context={'closed_archive_financial_evidence':True} if closed_archive else None)
+            result = cached.model_copy(deep=True) if cached is not None else ProtectionDetails.model_validate(
+                data,context={'closed_archive_financial_evidence':True} if closed_archive else None)
         except ValidationError as exc:
             first=exc.errors(include_input=False,include_url=False)[0]
             path='/'+ '/'.join(str(part) for part in first['loc'])
@@ -81,6 +97,8 @@ class OptionProtectionRepository:
                 "PROTECTION_STATE_CONFLICT", "Stored protection identity or frozen plan changed.")
         if target is not None:
             require(state.execution_target == target, "EXECUTION_TARGET_CHANGED", "Protection belongs to another execution context.")
+        if cached is None and not closed_archive:
+            self._remember(identity, row['payload_hash'], row['payload'], result)
         return (result,row['payload_hash'],omitted) if closed_archive else result
 
     async def _save(self, session, details, kind, *, create=False):
@@ -96,6 +114,9 @@ class OptionProtectionRepository:
         else:
             await session.execute("""UPDATE option_protection_session SET resource_version=:version,status=:status,
                 payload=:payload,payload_hash=:hash,updated_at=UTC_TIMESTAMP(6) WHERE session_id=:id""", params)
+        # A rolled-back write cannot hit this entry: _read also compares the
+        # exact database bytes and hash, not just a version or identity.
+        self._remember(params['id'], params['hash'], params['payload'], details)
         await self.exposure._event(session, params["key"], params["id"], kind,
             {"session_id": params["id"], "resource_version": params["version"], "state": details.model_dump(mode="json")})
         # Ordinary lease keepalives are writes, not new financial inputs.
@@ -118,9 +139,13 @@ class OptionProtectionRepository:
 
     @staticmethod
     def _change(details, **updates):
-        payload = details.model_dump(mode="json")
+        # Preserve unchanged validated evidence children. Changed fields and
+        # envelope invariants are validated below; _save additionally performs
+        # full serialized validation before any durable write.
+        payload = {name: getattr(details, name) for name in type(details).model_fields}
         session_updates = updates.pop("session", {})
         payload.update(updates)
+        payload['session'] = details.session.model_dump(mode='json')
         payload["session"].update(session_updates)
         payload["session"]["resource_version"] += 1
         return ProtectionDetails.model_validate(payload)
