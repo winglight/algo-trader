@@ -370,6 +370,16 @@ class OptionGroupService:
                 issuer=issuer,
                 guardian_instance_id=authority.guardian_instance_id, adapter_id=adapter_id, close_permit=permit, replacement_receipt=replacement)
         await self.guard.guard(group.execution_target)
+        if self.runner is not None:
+            try:
+                # Intake is already durable. Use the same serialized dispatch
+                # path now instead of spending BBO lifetime on event delivery.
+                # Its native gates, unknown recovery and no-send proof remain
+                # identical; the committed receipt survives any send failure.
+                await self.dispatch(command)
+            except Exception as exc:
+                LOGGER.warning('Admitted option close awaits native recovery group=%s reason=%s',
+                    group.order_group_id, getattr(exc, 'code', type(exc).__name__))
         return receipt
 
     async def _closing_replacement(self, group, details):

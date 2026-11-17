@@ -42,12 +42,22 @@ def check_account_scope(spec, account):
 def validate_preparation(estimate, spec, lease, authority, account, now):
     authority.check(spec, now)
     group, claim = authority.command.order_group, estimate.source_claim
+    lease_limit = utc_datetime(lease.expires_at)
+    if authority.risk_evidence is not None:
+        from .options_entry_service import fixed_quote_entry, opening_command_expiry
+        evidence = authority.risk_evidence
+        if fixed_quote_entry(evidence.request):
+            # The writer is renewable and checked independently at claim/send.
+            # Keep a new fixed-LMT command within its original native policy,
+            # calendar and 30-second handoff, rather than its first heartbeat.
+            lease_limit = opening_command_expiry(evidence.request, evidence, lease)
     require(claim is not None and authority.claim_hash == digest(claim.model_dump(mode="json"))
             and claim.owner_domain == "OPTIONS" and claim.owner_id == group.round_id
             and estimate.order_payload_hash == authority.command.payload_hash
             and group.reservation_id == option_reservation_id(spec.execution_target, estimate.command_id)
             and group.protection_session_id == lease.protection_session_id and group.guardian_epoch == lease.guardian_epoch
-            and utc_datetime(authority.command.expires_at) <= min(utc_datetime(claim.expires_at), utc_datetime(lease.expires_at)),
+            and utc_datetime(lease.expires_at) > now
+            and utc_datetime(authority.command.expires_at) <= min(utc_datetime(claim.expires_at), lease_limit),
             "ENTRY_COMMAND_MISMATCH", "Verified estimate, reservation, writer and opening command must agree.")
     expected = {leg.contract_id: group.groups * leg.ratio_qty * (1 if leg.side == "BUY" else -1) for leg in group.legs}
     require(len(claim.contract_deltas) == len(expected) and all(delta.asset_class == "US_OPTION"

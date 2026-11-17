@@ -24,7 +24,7 @@ async def test_claim_joins_independent_current_sources_without_spending_funds_tt
         await asyncio.gather(*(event.wait() for event in entered.values()))
         finished.append(key)
         if key=='account' and fail_account:raise RuntimeError('Native account unavailable')
-        return object()
+        return SimpleNamespace(require_fresh=lambda *args:None) if key=='account' else object()
     details=SimpleNamespace(entry_authorization=None,spec=SimpleNamespace(basket_id='basket'),
         session=SimpleNamespace(execution_target=object(),protection_session_id='session',round_id='round',
             plan_hash='hash',guardian_epoch=1))
@@ -55,7 +55,7 @@ async def test_claim_recaptures_one_newer_scoped_orders_proof_after_a_recording_
     details=SimpleNamespace(entry_authorization=None,spec=SimpleNamespace(basket_id='basket'),
         session=SimpleNamespace(execution_target=target,protection_session_id='session',round_id='round',
             plan_hash='hash',guardian_epoch=1))
-    account,older,newer=object(),object(),object()
+    account,older,newer=SimpleNamespace(require_fresh=lambda *args:None),object(),object()
     repository=SimpleNamespace(get=AsyncMock(return_value=details),record_inputs=AsyncMock(side_effect=[
         OptionDomainError('PROTECTION_EVIDENCE_STALE','Newer native proof recorded'),details]))
     guardian=OptionGuardian(repository,account=SimpleNamespace(snapshot=AsyncMock(return_value=account)),
@@ -82,7 +82,7 @@ def test_fixed_limit_handoff_keeps_source_expiry_and_writer_deadline_separate(dy
             expires_at=utc_string(now+timedelta(minutes=5)), entry_deadline=utc_string(now+timedelta(minutes=5))),
         policy=SimpleNamespace(expires_at=utc_string(now+timedelta(minutes=5))))
     with patch('src.risk_service.options_entry_service.entry_window', return_value=(now-timedelta(minutes=1), now+timedelta(minutes=5))):
-        assert opening_command_expiry(request, evidence, SimpleNamespace(expires_at=lease_expiry)) == utc_datetime(source_expiry if dynamic else lease_expiry)
+        assert opening_command_expiry(request, evidence, SimpleNamespace(expires_at=lease_expiry)) == (utc_datetime(source_expiry) if dynamic else now+timedelta(seconds=30))
         request.entry_expires_at=utc_string(now+timedelta(milliseconds=500))
         assert opening_command_expiry(request, evidence, SimpleNamespace(expires_at=lease_expiry)) == utc_datetime(request.entry_expires_at)
     assert evidence.expires_at == source_expiry
@@ -94,9 +94,9 @@ async def test_entry_claim_refreshes_funds_but_native_authority_keeps_the_checke
     target = ExecutionTarget(broker='ALPACA', environment='PAPER', account_id='account', profile_id='profile', expected_generation=1)
     details = SimpleNamespace(entry_authorization=None, spec=SimpleNamespace(basket_id='basket'), session=SimpleNamespace(
         execution_target=target, protection_session_id='session', round_id='round', plan_hash='a'*64, guardian_epoch=1))
-    account = SimpleNamespace(snapshot=AsyncMock(return_value=object()))
+    account = SimpleNamespace(snapshot=AsyncMock(return_value=SimpleNamespace(require_fresh=lambda *args:None)))
     repository = SimpleNamespace(get=AsyncMock(return_value=details), record_inputs=AsyncMock(return_value=details))
-    orders = SimpleNamespace(protection_snapshot=AsyncMock(return_value=object()))
+    orders = SimpleNamespace(protection_snapshot=AsyncMock(return_value=SimpleNamespace(require_fresh=lambda *args:None)))
     guardian = OptionGuardian(repository, account=account, orders=orders, instance_id='guardian')
     command = SimpleNamespace(order_group=SimpleNamespace(protection_session_id='session', execution_target=target))
     result = object()
@@ -119,7 +119,7 @@ async def test_first_review_collects_account_instead_of_requiring_warm_cache():
     target = object()
     account = SimpleNamespace(snapshot=AsyncMock(side_effect=RuntimeError('current account requested')))
     guardian = SimpleNamespace(account=account, market=SimpleNamespace(
-        calendar=AsyncMock(return_value=object()), snapshot=AsyncMock(return_value=object())), require_new_entry=lambda: None)
+        calendar=AsyncMock(return_value=object()), snapshot=AsyncMock(return_value=SimpleNamespace(require_fresh=lambda *args:None))), require_new_entry=lambda: None)
     policies = SimpleNamespace(policy=AsyncMock(return_value=SimpleNamespace(model_dump=lambda **kw: {})))
     service = OptionEntryService(guardian, policies=policies)
     request = SimpleNamespace(context=target, model_policy=None, assessment_phase="ENTRY", spec=SimpleNamespace(legs=[], bindings=[],

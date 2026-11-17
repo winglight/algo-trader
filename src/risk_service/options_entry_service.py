@@ -68,15 +68,16 @@ async def refresh_quote_cohort(service, request, query, account, market, policy)
 
 
 def opening_command_expiry(request, evidence, lease):
-    # A fixed, confirmed LMT price can rest during this bounded writer lease.
+    # A fixed, confirmed LMT uses the bounded native-policy handoff. The
+    # current renewable writer lease is checked independently at claim/send.
     # Source snapshots retain their original acquisition expiry. Risk checks
     # fresh independent funds again when Orders claims this exact reservation.
     limits = [utc_datetime(evidence.evaluated_at)+timedelta(seconds=30),
         entry_window(request.spec, evidence.calendar.query.trade_date)[1],
         utc_datetime(evidence.calendar.entry_deadline), utc_datetime(evidence.calendar.expires_at),
-        utc_datetime(evidence.policy.expires_at), utc_datetime(lease.expires_at)]
+        utc_datetime(evidence.policy.expires_at)]
     if not fixed_quote_entry(request):
-        limits.append(utc_datetime(evidence.expires_at))
+        limits.extend((utc_datetime(evidence.expires_at), utc_datetime(lease.expires_at)))
     if request.entry_expires_at:
         limits.append(utc_datetime(request.entry_expires_at))
     return min(limits)

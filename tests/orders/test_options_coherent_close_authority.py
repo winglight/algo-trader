@@ -84,3 +84,28 @@ async def test_close_admission_joins_current_authority_and_capabilities_before_a
                 service.repository.accept.assert_awaited_once_with(command,details.spec,issuer='risk',
                     guardian_instance_id='guardian',adapter_id='fixture-adapter',close_permit=permit,replacement_receipt=None)
     assert set(finished)=={'authority','capabilities'}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failed', [False, True])
+async def test_durable_close_uses_existing_dispatch_path_before_ack_and_keeps_original_receipt_on_unknown(failed):
+    service,command,details,permit=fixture()
+    command.order_group.action='CLOSE'
+    command.model_dump=lambda **kw:{}
+    details.close_authorization.replaces_group_id=None
+    details.spec=object()
+    service.guard=N(guard=AsyncMock())
+    service.runner=object()
+    service.repository.accepted=AsyncMock(return_value=None)
+    service.repository.accept=AsyncMock(return_value='original-durable-receipt')
+    service._adapter_identity=AsyncMock(return_value='synthetic-adapter')
+    async def send(actual):
+        assert actual is command and service.repository.accept.await_count == 1
+        if failed:raise OptionDomainError('OPTION_DISPATCH_RESPONSE_INVALID','Unknown native reply')
+    service.dispatch=AsyncMock(side_effect=send)
+    with patch('src.orders.options_group_service.OptionOrderGroupCommand.model_validate',return_value=command):
+        assert await service.accept_close(command) == 'original-durable-receipt'
+        service.dispatch.assert_awaited_once_with(command)
+        service.repository.accepted.return_value='original-durable-receipt'
+        assert await service.accept_close(command) == 'original-durable-receipt'
+        assert service.dispatch.await_count == 1
