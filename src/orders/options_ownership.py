@@ -1,6 +1,8 @@
 """Owned lots derived transactionally from exact fills and allocated lifecycle facts."""
 
 from decimal import Decimal
+import logging
+from time import perf_counter
 from ati_shared_sdk.common.change_workers import notify_committed
 
 from ati_shared_sdk.common.options.account_evidence import account_key
@@ -42,11 +44,13 @@ async def group_event(session, state, kind, value):
 
 async def ownership_projection(session, target, *, exclude_lifecycle_activity=None):
     """Read the financial authority under the caller's stable account lock."""
+    started = perf_counter()
     key = account_key(target)
     account = await row(session, "SELECT * FROM option_order_account WHERE account_key=:key", {"key": key})
     states = await rows(session, "SELECT * FROM option_order_group WHERE account_key=:key", {"key": key})
     commands = {state["group_id"]: retained_command(state["request"]) for state in states}
     groups = {identity: command.order_group for identity, command in commands.items()}
+    commands_done = perf_counter()
     facts = await rows(session, """SELECT e.payload,e.payload_hash,e.fill_id,e.order_fill_id,f.order_id,f.adapter_execution_id,
         f.quantity_decimal,f.price_decimal,f.price_multiplier_decimal,l.group_id AS linked_group,l.leg_id AS linked_leg
         FROM option_execution_identity e JOIN order_fills f ON f.id=e.order_fill_id
@@ -66,6 +70,7 @@ async def ownership_projection(session, target, *, exclude_lifecycle_activity=No
                     "FILL_IDENTITY_CONFLICT", "Financial order is not the journal's immutable leg.")
         fills.append(fill)
         by_fill[fill.fill_id] = fact
+    fills_done = perf_counter()
     allocation_rows = await rows(session, """SELECT a.* FROM option_close_allocation a
         JOIN option_order_group g ON g.group_id=a.group_id WHERE g.account_key=:key""", {"key": key})
     from .options_allocation_reconciliation import verify_consumption
@@ -83,10 +88,19 @@ async def ownership_projection(session, target, *, exclude_lifecycle_activity=No
             baseline = await verify_consumption(session, allocation, target=target, receipts=receipts)
             if baseline is not None:
                 released_consumed[(allocation["group_id"], allocation["lot_id"])] = int(baseline)
+    allocations_done = perf_counter()
     projection = project_owned_lots(target, groups, fills, allocations=allocations, released_groups=frozenset(released),
         released_consumed=released_consumed)
     from .options_lifecycle_allocation import apply_lifecycle_projection
     await apply_lifecycle_projection(session, target, projection, exclude_activity=exclude_lifecycle_activity)
+    if perf_counter()-started > .3:
+        from .options_retained_authority import _validated
+        cache = _validated.cache_info()
+        logging.getLogger(__name__).warning(
+            "Option ownership projection timing groups=%s fills=%s allocations=%s commands_ms=%s fills_ms=%s allocations_ms=%s lifecycle_ms=%s cache_size=%s cache_hits=%s cache_misses=%s",
+            len(states), len(fills), len(allocation_rows), int((commands_done-started)*1000),
+            int((fills_done-commands_done)*1000), int((allocations_done-fills_done)*1000),
+            int((perf_counter()-allocations_done)*1000), cache.currsize, cache.hits, cache.misses)
     return account, states, groups, projection, by_fill, allocation_rows
 
 
