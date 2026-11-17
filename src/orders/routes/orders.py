@@ -1182,12 +1182,19 @@ async def get_order(order_id: int, request: Request) -> dict[str, Any]:
     if scoped:
         # The expected account is deliberately kept out of URLs and audit query
         # metadata. This header verifies identity; it is not an auth credential.
-        required = {"expected_account", "expected_deployment_id", "expected_workflow_id", "expected_spec_hash"}
+        required = {"expected_account", "expected_workflow_id", "expected_spec_hash"}
         optional = {"expected_contract_id", "expected_local_symbol", "expected_adapter_id", "expected_opened_at"}
+        optional |= {"expected_deployment_id", "expected_metrics_owner_id"}
         try:
             scope = json.loads(scope_header)
             if not isinstance(scope, dict) or set(scope) - required - optional or not required <= set(scope):
                 raise ValueError
+            if ('expected_deployment_id' in scope) == ('expected_metrics_owner_id' in scope):
+                raise ValueError
+            if 'expected_metrics_owner_id' in scope:
+                owner = scope['expected_metrics_owner_id']
+                if not isinstance(owner, str) or re.fullmatch(r'copilot-plan:[0-9a-f]{64}', owner) is None:
+                    raise ValueError
             if any(not isinstance(scope[key], str) or not scope[key].strip()
                    for key in required - {"expected_deployment_id"}):
                 raise ValueError

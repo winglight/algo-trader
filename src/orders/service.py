@@ -2042,7 +2042,9 @@ class OrderExecutionService:
                 or not self._normalize_account(submission.account)
                 or not submission.workflow_id or not submission.spec_hash
                 or len(submission.workflow_id) > 191 or len(submission.spec_hash) > 191
-                or not submission.deployment_id or submission.deployment_id <= 0
+                or ((not submission.deployment_id or submission.deployment_id <= 0)
+                    and not (submission.deployment_id is None and submission.strategy == 'copilot'
+                             and re.fullmatch(r'copilot-plan:[0-9a-f]{64}', str(submission.metrics_owner_id or ''))))
                 or str(submission.sec_type or "").upper() in {"CRYPTO", "CRYPTO_SPOT", "CRYPTO_PERPETUAL"}
                 or (self._contract_id_from_submission(submission) is None
                     and not submission.local_symbol)):
@@ -2572,8 +2574,14 @@ class OrderExecutionService:
             return False
         if scope.get("expected_adapter_id") is not None and record.adapter_id != scope["expected_adapter_id"]:
             return False
-        deployment = scope["expected_deployment_id"]
+        deployment = scope.get("expected_deployment_id")
         owner = f"spec-deployment:{deployment}"
+        if deployment is None:
+            owner = scope.get('expected_metrics_owner_id')
+            if (not isinstance(owner, str) or re.fullmatch(r'copilot-plan:[0-9a-f]{64}', owner) is None
+                    or record.deployment_id is not None or record.metrics_owner_id != owner
+                    or record.workflow_id != scope['expected_workflow_id'] or record.spec_hash != scope['expected_spec_hash']):
+                return False
         if record.deployment_id is not None and record.deployment_id != deployment:
             return False
         if str(record.metrics_owner_id or "").startswith("spec-deployment:") and record.metrics_owner_id != owner:
@@ -2784,6 +2792,8 @@ class OrderExecutionService:
                 "expected_local_symbol": submission.local_symbol,
                 "expected_opened_at": metadata["expected_position_opened_at"],
             }
+            if pending.deployment_id is None and str(pending.metrics_owner_id or '').startswith('copilot-plan:'):
+                original_scope['expected_metrics_owner_id'] = pending.metrics_owner_id
             if owned_scope is not None:
                 # Native cycle validation above proves scale-ins belong to this
                 # lifecycle even though individual fills have different times.
@@ -11264,6 +11274,8 @@ class OrderExecutionService:
             return
         payload = {
             "id": record.id,
+            "command_id": record.command_id,
+            "metrics_owner_id": record.metrics_owner_id,
             "adapter_order_id": record.adapter_order_id,
             "symbol": record.symbol,
             "side": record.side.value if record.side is not None else record.action,

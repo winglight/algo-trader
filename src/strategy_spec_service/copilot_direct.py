@@ -1,9 +1,14 @@
 """Explicit Copilot entry through native Risk/Orders, with a frozen retry payload."""
 from datetime import datetime, timezone
 import math
+import time
 from fastapi import HTTPException
 from ati_shared_sdk.common.schemas import OrderIntent
 from ati_shared_sdk.common.risk_api import OrderEvaluationRequest
+
+
+def workflow_id(spec):
+    return spec.workflow_id if hasattr(spec, 'workflow_id') else spec.metadata.workflow_id
 
 
 def order_snapshot(order):
@@ -36,17 +41,17 @@ async def prepare(service, plan, payload, deployment, spec, operation, provenanc
     from ati_shared_sdk.common.pretrade_risk import resolve_pretrade_risk_distance
     distance = resolve_pretrade_risk_distance(signal, spec.exit_engine_spec, None)
     intent_id = 'copilot-plan:'+operation
-    metadata = dict(packageId=deployment['package_id'], packageVersionId=deployment['version_id'],
-        deploymentId=deployment['deployment_id'], workflowId=spec.metadata.workflow_id,
-        specHash=spec.spec_hash, metricsOwnerId=f"spec-deployment:{deployment['deployment_id']}",
+    from .copilot_order_protection import context_notes
+    metadata = dict(workflowId=workflow_id(spec),
+        specHash=spec.spec_hash, metricsOwnerId=deployment.get('metrics_owner_id') or f"spec-deployment:{deployment['deployment_id']}",
         strategyId=deployment['package_key'], strategyName=deployment.get('package_name'),
         intentType='ENTRY', positionEffect='OPEN', ibOpenClose='O',
-        entrySignal=signal, copilotContext=provenance, **contract)
+        entrySignal=signal, copilotContext=provenance, notes=context_notes(provenance), **contract)
     intent = OrderIntent(intentId=intent_id, symbol=plan['symbol'], side=plan['side'],
         quantity=payload.quantity, orderType=kind, limitPrice=entry if kind=='limit' else None,
         ts=stamp, source='copilot', localSymbol=contract.get('local_symbol'),
         contractId=contract.get('contract_id'), lastTradeDate=contract.get('last_trade_date'),
-        trace=dict(strategyId=deployment['package_key'], workflowId=spec.metadata.workflow_id,
+        trace=dict(strategyId=deployment['package_key'], workflowId=workflow_id(spec),
                    correlationId=intent_id, decisionTraceId=intent_id), metadata=metadata)
     return dict(status='prepared', executionMode='direct', intent=intent.model_dump(by_alias=True, mode='json'),
         marketPrice=price, entryPrice=entry, orderType=kind, riskDistance=distance,
@@ -59,14 +64,16 @@ async def submit(service, prepared, deployment, spec):
     retained = await service._orders_client.list_orders({'command_id': intent['intentId'], 'page_size': 2})
     if retained.items:
         return order_snapshot(retained.items[0])
+    if prepared.get('expiresAt', float('inf')) <= time.time():
+        raise HTTPException(409, detail={'code':'COPILOT_PLAN_EXPIRED'})
     signal = intent['metadata']['entrySignal']
     decision = await service._risk_client.evaluate_order(OrderEvaluationRequest(
         symbol=intent['symbol'], side=intent['side'].upper(), quantity=intent['quantity'],
         entryPrice=signal['entryPrice'], stopPrice=float(prepared['stopLossPrice']),
         riskDistance=prepared['riskDistance'], referenceLevels=signal['referenceLevels'],
         localSymbol=intent.get('localSymbol'), contractId=intent.get('contractId'),
-        workflowId=spec.metadata.workflow_id, strategyId=deployment['package_key'],
-        deploymentId=deployment['deployment_id'], specHash=spec.spec_hash,
+        workflowId=workflow_id(spec), strategyId=deployment['package_key'],
+        deploymentId=deployment.get('deployment_id'), specHash=spec.spec_hash,
         decisionTraceId=intent['intentId'], timestamp=datetime.now(timezone.utc).isoformat(),
         riskManagementSpec=spec.risk_management_spec.model_dump(by_alias=True, mode='json'),
         exitEngineSpec=spec.exit_engine_spec.model_dump(by_alias=True, mode='json')))
@@ -74,21 +81,17 @@ async def submit(service, prepared, deployment, spec):
         return dict(status='Rejected', rejectionReason=decision.reason)
     command = await service._orders_client.submit_order_intent(intent)
     order = order_snapshot(command.order)
-    await service.repository.record_event(package_id=deployment['package_id'], version_id=deployment['version_id'],
-        deployment_id=deployment['deployment_id'], run_id=deployment.get('run_id'),
-        event_scope='order', event_type='order', event_name='order.submitted', trace_type='order_intent',
-        trace_id=intent['intentId'], order_id=order['id'], correlation_id=intent['intentId'],
-        severity='info', payload=dict(orderId=order['id'], orderType=prepared['orderType'],
-                                      marketPrice=prepared['marketPrice'], executionMode='direct'))
     return order
 
 
 async def observe(service, receipt):
     """Bounded native read, used on opening, user refresh, or pushed order events."""
-    if not receipt.get('deploymentId'):
+    if not receipt.get('deploymentId') and not receipt.get('operationId'):
         return receipt
     try:
-        response = await service._orders_client.list_orders({'deployment_id': receipt['deploymentId'], 'page_size': 20})
+        scope = ({'deployment_id':receipt['deploymentId']} if receipt.get('deploymentId') else
+                 {'metrics_owner_id':'copilot-plan:'+receipt['operationId']})
+        response = await service._orders_client.list_orders({**scope, 'page_size': 20})
         orders = []
         for order in response.items:
             if str(order.status).lower() in {'rejected', 'inactive', 'failed'}:

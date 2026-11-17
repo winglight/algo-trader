@@ -3299,7 +3299,7 @@ CREATE TABLE IF NOT EXISTS broker_underlying_reference (
     KEY latest_source (scope_key, underlying, source_at, observed_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
--- One explicit native activation per owned Copilot conditional plan.
+-- One explicit order receipt per owned Copilot plan; legacy deployment links retained.
 CREATE TABLE IF NOT EXISTS strategy_copilot_plan_executions (
     operation_id CHAR(64) PRIMARY KEY,
     owner CHAR(64) NOT NULL,

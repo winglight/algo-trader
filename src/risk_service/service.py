@@ -7036,7 +7036,7 @@ class RiskService:
             rule_params=rule_params,
         )
         metrics: dict[str, float | int | str | None] = {
-            "origin_strategy_id": owner_id,
+            "origin_strategy_id": 'copilot' if record.metadata.get('kind') == 'copilot_order_protection' else owner_id,
             "origin_metrics_owner_id": owner_id,
             "origin_strategy_name": self._to_text(record.metadata.get("strategyName"))
             or self._to_text(record.metadata.get("strategy_name")),
@@ -7046,6 +7046,7 @@ class RiskService:
             "ee_rule_id": ee_rule_id,
             "ee_action_type": action_type,
             "ee_reason": reason,
+            "copilot_context_notes": record.metadata.get('orderContextNotes') if record.metadata.get('kind') == 'copilot_order_protection' else None,
             **dict(decision.get("_specExitIntent") or {}),
             "account": context.account,
             "contract_id": context.contract_id,
@@ -7107,6 +7108,9 @@ class RiskService:
             return None
         deployment_id = self._to_int(metadata.get("deploymentId") or metadata.get("deployment_id"))
         if deployment_id is None:
+            owner = str(metadata.get('metricsOwnerId') or '')
+            if metadata.get('kind') == 'copilot_order_protection' and owner.startswith('copilot-plan:'):
+                return owner
             return None
         return f"spec-deployment:{deployment_id}"
 
@@ -7149,16 +7153,19 @@ class RiskService:
         )
         if not crossed:
             return None
+        copilot = record.metadata.get('kind') == 'copilot_order_protection'
         return {
             "action": {
                 "type": "EXIT_POSITION",
-                "reason": "virtual_futures_take_profit_crossed",
+                "reason": "take_profit_reference_price" if copilot else "virtual_futures_take_profit_crossed",
                 "targetPrice": target_price,
                 "quantity": abs(float(context.quantity)),
             },
             "source": {
                 "layer": "profit",
-                "ruleId": "virtual_futures_take_profit",
+                # The virtual futures target is the same selected order TP,
+                # so its later quote must retain the original exit identity.
+                "ruleId": "copilot-target" if copilot else "virtual_futures_take_profit",
                 "priority": 100,
             },
             "explanation": {
@@ -8929,6 +8936,8 @@ class RiskService:
             if trigger_tag not in note_parts:
                 note_parts.append(trigger_tag)
 
+        if (event.metrics or {}).get('copilot_context_notes'):
+            note_parts.append(str(event.metrics['copilot_context_notes']))
         notes = " | ".join(note_parts) if note_parts else None
 
         extra_kwargs: dict[str, object] = {}

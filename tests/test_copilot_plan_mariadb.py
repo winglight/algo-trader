@@ -1,6 +1,8 @@
-"""Real SQL locks/import/deployment recovery; native trading start is simulated."""
+"""Real SQL locks and order receipt recovery; no native trading is performed."""
 import asyncio
 import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 from src.copilot_service.chat import validate_answer
@@ -13,7 +15,7 @@ from tests.test_copilot_trade_plans import grounded
 
 
 @pytest.mark.integration
-def test_native_plan_concurrency_and_lost_receipt_recover_one_deployment():
+def test_native_plan_concurrency_and_lost_receipt_recover_one_order_without_deployment():
     async def check():
         async with isolated_database() as db:
             repository = StrategySpecRepository(db.session_factory())
@@ -34,13 +36,21 @@ def test_native_plan_concurrency_and_lost_receipt_recover_one_deployment():
             payload = ExecutePlan(turnId=turn['id'],planId='long',quantity=1,targetIndex=0,expiresAt=time.time()+3600)
             identity = dict(owner='owner',binding={})
             entered, release = asyncio.Event(), asyncio.Event()
-            starts = []
-            async def synthetic_start(deployment_id):
-                starts.append(deployment_id)
-                await repository.update_deployment_status(deployment_id,status='running')
+            from ati_shared_sdk.common.orders_api import OrderRecordPayload
+            order=OrderRecordPayload(id=10,adapter_id='fixture',symbol='QQQ',side='BUY',status='Submitted',quantity=1,filled_quantity=0)
+            orders = []
+            async def synthetic_submit(intent):
+                orders.append(order)
                 entered.set()
                 await release.wait()
-            service.start_deployment = synthetic_start
+                return SimpleNamespace(order=order)
+            service.create_deployment=AsyncMock();service.start_deployment=AsyncMock()
+            service._orders_client=SimpleNamespace(list_orders=AsyncMock(side_effect=lambda _:SimpleNamespace(items=orders)),
+                submit_order_intent=AsyncMock(side_effect=synthetic_submit),
+                get_current_strategy_positions=AsyncMock(return_value={'schemaVersion':'strategy-positions.v1','positions':[{'ownerId':'placeholder'}]}))
+            service._ensure_market_data_client=AsyncMock(return_value=SimpleNamespace(fetch_latest_price=AsyncMock(return_value=SimpleNamespace(price=101))))
+            service._resolve_strategy_runtime_contract_identity=AsyncMock(return_value={'local_symbol':'QQQ'})
+            service._risk_client=SimpleNamespace(evaluate_order=AsyncMock(return_value=SimpleNamespace(permitted=True)))
             original_execute = repository.execute
             lose_receipt = True
             async def execute(sql, params=()):
@@ -62,10 +72,15 @@ def test_native_plan_concurrency_and_lost_receipt_recover_one_deployment():
                 await first
             receipt = await execute_plan(service,payload,identity,'local-owner')
             assert await execute_plan(service,payload,identity,'local-owner') == receipt
-            assert starts == [receipt['deploymentId']]
-            for table in ('strategy_packages','strategy_package_versions','strategy_deployments','strategy_copilot_plan_executions'):
-                assert (await repository.fetch_one('SELECT COUNT(*) AS count FROM '+table))['count']==1
+            assert len(orders)==1 and 'deploymentId' not in receipt
+            service.create_deployment.assert_not_awaited();service.start_deployment.assert_not_awaited()
+            for table in ('strategy_packages','strategy_package_versions','strategy_deployments'):
+                assert (await repository.fetch_one('SELECT COUNT(*) AS count FROM '+table))['count']==0
+            assert (await repository.fetch_one('SELECT COUNT(*) AS count FROM strategy_copilot_plan_executions'))['count']==1
             assert receipt['stopLossPrice']=='98.25' and receipt['takeProfitPrice']=='104.875'
             assert receipt['context']['turnId']==turn['id']
-            assert receipt['orderOutcome']=='not_observed'
+            assert receipt['orderOutcome']=='Submitted'
+            from src.strategy_spec_service.copilot_order_protection import active_records
+            service._orders_client.get_current_strategy_positions.return_value['positions'][0]['ownerId']='copilot-plan:'+receipt['operationId']
+            assert await active_records(service,'QQQ') == [receipt['orderProtection']]
     asyncio.run(check())

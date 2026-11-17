@@ -33,6 +33,7 @@ def service(bad, **extra):
     rows = [dict(deployment_id=9, version_id=21, package_id=1, package_key='bad', status='running', runtime_override={}, **extra),
             dict(deployment_id=10, version_id=22, package_id=2, package_key='good', status='running', runtime_override={})]
     class Repo:
+        async def fetch_all(self, *args): return []
         async def list_deployments(self): return rows
         async def get_version_bundle(self, version):
             return bad if version == 21 else bundle(symbol='MES', primary='1m')

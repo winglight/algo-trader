@@ -28,6 +28,9 @@ class Repository:
 
     async def fetch_one(self,sql,args=()):
         row=self.db.execute(sql,args).fetchone();return dict(row) if row else None
+    async def fetch_all(self,sql,args=()):
+        self.db.create_function('JSON_UNQUOTE',1,lambda x:x)
+        return [dict(row) for row in self.db.execute(sql,args).fetchall()]
     async def execute(self,sql,args=()):
         if sql==api.SCHEMA:return
         if sql.startswith('SELECT GET_LOCK'):return [{'acquired':1}]
@@ -46,13 +49,23 @@ class Repository:
 def setup(monkeypatch):
     repository=Repository()
     adopter=SimpleNamespace(adopt=AsyncMock(return_value={'packageId':7,'versionId':9}))
-    monkeypatch.setattr(api,'NativeCandidateAdopter',lambda service:adopter)
+    monkeypatch.setattr(api,'NativeCandidateAdopter',lambda service:adopter,raising=False)
     service=SimpleNamespace(repository=repository)
     async def create(payload):
         repository.db.execute('INSERT INTO strategy_deployments VALUES (1,?,?,?,?)',(payload.package_id,payload.version_id,'draft',json.dumps(payload.runtime_override)))
         return SimpleNamespace(deployment_id=1)
     async def start(identity):repository.db.execute("UPDATE strategy_deployments SET status='running' WHERE id=?",(identity,))
     service.create_deployment=AsyncMock(side_effect=create);service.start_deployment=AsyncMock(side_effect=start)
+    from ati_shared_sdk.common.orders_api import OrderRecordPayload
+    retained=[]
+    async def submit(intent):
+        order=OrderRecordPayload(id=10,adapter_id='fixture',symbol='QQQ',side='BUY',status='Submitted',quantity=2,filled_quantity=0)
+        retained.append(order);return SimpleNamespace(order=order)
+    service._orders_client=SimpleNamespace(list_orders=AsyncMock(side_effect=lambda _:SimpleNamespace(items=retained)),
+        submit_order_intent=AsyncMock(side_effect=submit))
+    service._ensure_market_data_client=AsyncMock(return_value=SimpleNamespace(fetch_latest_price=AsyncMock(return_value=SimpleNamespace(price=101))))
+    service._resolve_strategy_runtime_contract_identity=AsyncMock(return_value={'local_symbol':'QQQ'})
+    service._risk_client=SimpleNamespace(evaluate_order=AsyncMock(return_value=SimpleNamespace(permitted=True)))
     payload=api.ExecutePlan(turnId='1'*32,planId='long',quantity=2,targetIndex=0,expiresAt=time.time()+3600)
     return service,adopter,payload,dict(owner='owner',binding={})
 
@@ -63,15 +76,14 @@ async def test_owned_plan_activation_is_once_and_keeps_exact_context_and_protect
     receipt=await api.execute_plan(service,payload,identity,'operator')
     again=await api.execute_plan(service,payload,identity,'operator')
     assert again==receipt
-    service.create_deployment.assert_awaited_once();service.start_deployment.assert_awaited_once()
+    service.create_deployment.assert_not_awaited();service.start_deployment.assert_not_awaited();adopter.adopt.assert_not_awaited()
     assert receipt['context']['question']=='Original chart question'
     assert receipt['context']['turnId']=='1'*32
     assert receipt['orderSource']=='copilot'
     assert receipt['stopLossPrice']=='98.25' and receipt['takeProfitPrice']=='104.875'
-    created=service.create_deployment.await_args.args[0]
-    assert created.runtime_override['_copilotPlan']==receipt['context']
-    assert created.runtime_override['quantity']==2
-    spec=adopter.adopt.await_args.args[0].normalized_spec
+    assert 'deploymentId' not in receipt
+    from src.strategy_spec_service.copilot_order_protection import restore
+    spec=restore(receipt['orderProtection'])
     assert {rule.params.get('reference') for rule in spec.exit_engine_spec.strategy_ee_spec.layers.risk+spec.exit_engine_spec.strategy_ee_spec.layers.profit}=={'copilotStop','copilotTarget'}
     with pytest.raises(HTTPException) as changed:
         await api.execute_plan(service,payload.model_copy(update={'quantity':3}),identity,'operator')
@@ -79,24 +91,26 @@ async def test_owned_plan_activation_is_once_and_keeps_exact_context_and_protect
 
 
 @pytest.mark.asyncio
-async def test_unknown_receipt_recovers_running_deployment_without_restarting(setup):
+async def test_unknown_receipt_recovers_retained_order_without_new_deployment(setup):
     service,_,payload,identity=setup;service.repository.fail_receipt=True
     with pytest.raises(RuntimeError):await api.execute_plan(service,payload,identity,'operator')
     result=await api.execute_plan(service,payload,identity,'operator')
-    assert result['deploymentId']==1
-    service.create_deployment.assert_awaited_once();service.start_deployment.assert_awaited_once()
+    assert result['order']['id']==10 and 'deploymentId' not in result
+    service._orders_client.submit_order_intent.assert_awaited_once()
+    service.create_deployment.assert_not_awaited();service.start_deployment.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_crash_after_native_creation_recovers_existing_deployment(setup):
+async def test_crash_after_native_submission_recovers_existing_order(setup):
     service,_,payload,identity=setup
-    original=service.create_deployment.side_effect
+    original=service._orders_client.submit_order_intent.side_effect
     async def lost(payload):await original(payload);raise RuntimeError('unknown create outcome')
-    service.create_deployment.side_effect=lost
+    service._orders_client.submit_order_intent.side_effect=lost
     with pytest.raises(RuntimeError):await api.execute_plan(service,payload,identity,'operator')
     result=await api.execute_plan(service,payload,identity,'operator')
-    assert result['deploymentId']==1
-    service.create_deployment.assert_awaited_once();service.start_deployment.assert_awaited_once()
+    assert result['order']['id']==10
+    service._orders_client.submit_order_intent.assert_awaited_once()
+    service.create_deployment.assert_not_awaited();service.start_deployment.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -112,7 +126,7 @@ async def test_owner_expiry_and_stopped_plan_do_not_start_an_order(setup):
     await api.execute_plan(service,payload,identity,'operator')
     service.repository.db.execute("UPDATE strategy_deployments SET status='stopped' WHERE id=1")
     await api.execute_plan(service,payload,identity,'operator')
-    service.start_deployment.assert_awaited_once()
+    service.start_deployment.assert_not_awaited()
 
 
 def test_plan_api_retains_native_admin_boundary_and_rejects_browser_price_or_connection_overrides(setup):
@@ -165,8 +179,8 @@ def test_real_app_service_authentication_and_owned_execution(setup, monkeypatch)
     assert first.headers['cache-control'] == 'no-store'
     assert client.post(path, json=body, headers=headers).json() == first.json()
     authority.assert_awaited_with('operator', write=True)
-    service.create_deployment.assert_awaited_once()
-    service.start_deployment.assert_awaited_once()
+    service.create_deployment.assert_not_awaited()
+    service.start_deployment.assert_not_awaited()
 
 
 @pytest.mark.parametrize('extra', [{'aud': 'trading-browser'}, {'sid': 'browser-session'}, {'token_use': 'access'}, {'iss': 'another-service'}])
@@ -238,9 +252,11 @@ async def test_direct_entry_submits_now_with_native_risk_and_frozen_recovery(set
     assert risk.reference_levels==intent['metadata']['entrySignal']['referenceLevels']
     assert intent['source']=='copilot' and intent['metadata']['copilotContext']['turnId']=='1'*32
     assert 'broker' not in intent and 'account' not in intent
-    # Native background replay can never emit another entry for this direct plan.
-    spec=adopter.adopt.await_args.args[0].normalized_spec
-    assert 'False' in canonical_spec(spec)
+    # There is no background runner or saved strategy for an order plan.
+    adopter.adopt.assert_not_awaited();service.create_deployment.assert_not_awaited()
+    assert intent['trace']['strategyId']=='copilot'
+    assert intent['metadata']['notes'].startswith('copilot | turn=')
+    assert risk.deployment_id is None
 
 
 def canonical_spec(spec):
@@ -293,12 +309,13 @@ async def test_user_confirmed_prices_and_optional_split_are_saved_without_rewrit
     assert receipt['confirmedStopLossPrice']=='97.5'
     assert receipt['confirmedTakeProfitPrices']==['105','109'] and receipt['firstTakeProfitQuantity']==1
     assert receipt['context']['executionOverrides']['source']=='user_confirmed'
-    spec=adopter.adopt.await_args.args[0].normalized_spec
+    from src.strategy_spec_service.copilot_order_protection import restore
+    spec=restore(receipt['orderProtection'])
     rules=spec.exit_engine_spec.strategy_ee_spec.layers.profit
     assert next(rule for rule in rules if rule.params.get('reference')=='copilotPartialTarget').params['closeQuantity']==1
     assert (await service.repository.fetch_one('SELECT result_json FROM copilot_turns'))==before
     assert await api.execute_plan(service,payload,identity,'operator')==receipt
-    service.start_deployment.assert_awaited_once()
+    service.start_deployment.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -307,7 +324,8 @@ async def test_single_target_with_multiple_units_does_not_enable_partial_exit(se
     payload=payload.model_copy(update={'stop_loss_price':97.5,'take_profit_prices':[105]})
     receipt=await api.execute_plan(service,payload,identity,'operator')
     assert receipt['firstTakeProfitQuantity'] is None and receipt['confirmedTakeProfitPrices']==['105']
-    rules=adopter.adopt.await_args.args[0].normalized_spec.exit_engine_spec.strategy_ee_spec.layers.profit
+    from src.strategy_spec_service.copilot_order_protection import restore
+    rules=restore(receipt['orderProtection']).exit_engine_spec.strategy_ee_spec.layers.profit
     assert len(rules)==1
 
 
@@ -324,3 +342,27 @@ async def test_invalid_user_prices_and_split_do_not_arm_or_submit(setup,change):
         await api.execute_plan(service,payload.model_copy(update=change),identity,'operator')
     assert failure.value.status_code==422
     service.create_deployment.assert_not_awaited();service.start_deployment.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_conditional_request_cannot_create_another_background_plan(setup):
+    service,_,payload,identity=setup
+    with pytest.raises(HTTPException) as blocked:
+        await api.execute_plan(service,payload.model_copy(update={'execution_mode':'conditional'}),identity,'operator')
+    assert blocked.value.detail['code']=='COPILOT_PLAN_DIRECT_EXECUTION_REQUIRED'
+    service.create_deployment.assert_not_awaited()
+    service._orders_client.submit_order_intent.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_expired_unknown_dispatch_can_recover_but_cannot_submit_a_new_order(setup, monkeypatch):
+    service,_,payload,identity=setup
+    service._orders_client.submit_order_intent.side_effect=RuntimeError('outcome unknown')
+    with pytest.raises(RuntimeError,match='outcome unknown'):
+        await api.execute_plan(service,payload,identity,'operator')
+    monkeypatch.setattr(api.time,'time',lambda:payload.expires_at+1)
+    with pytest.raises(HTTPException) as expired:
+        await api.execute_plan(service,payload,identity,'operator')
+    assert expired.value.detail['code']=='COPILOT_PLAN_EXPIRED'
+    service._orders_client.submit_order_intent.assert_awaited_once()
+    service._risk_client.evaluate_order.assert_awaited_once()

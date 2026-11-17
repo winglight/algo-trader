@@ -12397,6 +12397,8 @@ class StrategySpecService:
                     status="running",
                 )
             )
+        from .copilot_order_protection import active_records as copilot_order_records
+        records.extend(await copilot_order_records(self, normalized_symbol))
         if unavailable_deployments and not records:
             # Never turn a failed snapshot into an authoritative empty one;
             # that could enable legacy asset protection for an unknown owner.

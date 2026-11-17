@@ -52,7 +52,11 @@ async def calendar_snapshot(
             503 if code == "ACCOUNT_SCOPE_UNAVAILABLE" else 409,
             detail=exc.detail if "reason" in exc.detail else code,
         ) from None
-    owners = None if strategy_filter in {None, "", "all"} else {strategy_filter}
+    def reporting_owner(owner):
+        return 'copilot' if str(owner).startswith('copilot-plan:') else owner
+    owner_options = sorted({reporting_owner(e['owner']) for e in ledger.events})
+    owners = None if strategy_filter in {None, "", "all"} else {
+        e['owner'] for e in ledger.events if reporting_owner(e['owner']) == strategy_filter or e['owner'] == strategy_filter}
     # Base-symbol filters only affect presentation/query scope, never lot match.
     matching_symbols = None
     if symbol_filter:
@@ -70,13 +74,13 @@ async def calendar_snapshot(
         return unavailable_calendar(
             snap,
             month_anchor=month_anchor,
-            strategy_options=sorted({e["owner"] for e in ledger.events}),
+            strategy_options=owner_options,
             base_symbols=sorted({e["symbol"] for e in ledger.events}),
         )
     return build_calendar(
         snap,
         month_anchor=month_anchor,
-        strategy_options=sorted({e["owner"] for e in ledger.events}),
+        strategy_options=owner_options,
         base_symbols=sorted({e["symbol"] for e in ledger.events}),
         rounds_by_id=ledger.rounds,
     )
