@@ -238,10 +238,6 @@ class ExposureRepository:
             budget = await self._lock(session, scope.key)
             self._ready(budget, self._now(), reducing=reducing, delivery_evidence=delivery_evidence)
             evidence.require_fresh(self.clock())
-            if not reducing and budget.get('admission_evidence'):
-                from .account_settings_admission import is_settings_policy, require_stock_baseline
-                if is_settings_policy(strict_json_loads(budget['admission_evidence']).get('policy')):
-                    require_stock_baseline(evidence, self.clock())
             if isinstance(delivery_evidence, DeliveryReductionEvidence):
                 require_delivery_account(evidence, delivery_evidence, now=self.clock())
             else:
@@ -483,7 +479,7 @@ class ExposureRepository:
                 'DELIVERY_REDUCE_ONLY_REQUIRED', 'Concurrent admitted stock exits exceed the current native inventory.')
 
     @staticmethod
-    def _capacity(budget, totals, bp, cash, risk, *, reducing=False):
+    def _capacity(budget, totals, bp, cash, risk, *, reducing=False, options_only=False):
         limits = budget if reducing else budget.get('_limits') or budget
         maximum_risk = limits['max_open_risk_cash']
         maximum_bp = limits['bp_limit_cash']
@@ -491,7 +487,8 @@ class ExposureRepository:
             context.prec = 160
             require(totals["bp"] + bp <= min(budget["free_bp_cash"], maximum_bp), "ACCOUNT_BP_EXCEEDED", "Shared account buying power is insufficient.")
             require(totals["cash"] + cash <= budget["cash_available"], "ACCOUNT_CASH_EXCEEDED", "Shared account cash is insufficient.")
-            require((reducing and risk == 0) or totals["risk"] + risk + budget["open_risk_cash"] <= maximum_risk, "ACCOUNT_RISK_EXCEEDED", "Shared account risk budget is insufficient.")
+            baseline = Decimal(0) if options_only else budget['open_risk_cash']
+            require((reducing and risk == 0) or totals["risk"] + risk + baseline <= maximum_risk, "ACCOUNT_RISK_EXCEEDED", "Product risk budget is insufficient.")
 
     def _reduction(self, stored, proof):
         source = stored.get("source_claim")
@@ -524,10 +521,10 @@ class ExposureRepository:
             await repository.verify_account_evidence(evidence)
             totals = await self._row(session, """SELECT COALESCE(SUM(remaining_bp_cash),0) AS bp,
                 COALESCE(SUM(remaining_cash),0) AS cash, COALESCE(SUM(held_risk_cash),0) AS risk
-                FROM account_exposure_claims WHERE account_key=:key AND
+                FROM account_exposure_claims WHERE account_key=:key AND owner_domain='OPTIONS' AND
                 (status IN ('COMMITTED','REFLECTED') OR (status='HELD' AND expires_at>:now))""", {"key": key, "now": self._now()})
             self._capacity(budget, totals, *(decimal_value(value) for value in
-                (metrics.required_buying_power, metrics.required_cash, metrics.incremental_max_loss_cash)))
+                (metrics.required_buying_power, metrics.required_cash, metrics.incremental_max_loss_cash)), options_only=True)
 
     async def account_limits(self, target):
         from .account_limits import read_limits
@@ -537,15 +534,15 @@ class ExposureRepository:
         from .account_limits import update_limits
         return await update_limits(self, request)
 
-    async def _check_pending_limits(self, session, budget, *, reducing=False):
+    async def _check_pending_limits(self, session, budget, *, reducing=False, options_only=False):
         if reducing or budget.get('_limits') is None:
             return
         totals = await self._row(session, """SELECT COALESCE(SUM(remaining_bp_cash),0) AS bp,
             COALESCE(SUM(remaining_cash),0) AS cash, COALESCE(SUM(held_risk_cash),0) AS risk
-            FROM account_exposure_claims WHERE account_key=:key AND
+            FROM account_exposure_claims WHERE account_key=:key AND (:domain IS NULL OR owner_domain=:domain) AND
             (status IN ('COMMITTED','REFLECTED') OR (status='HELD' AND expires_at>:now))""",
-            {'key': budget['account_key'], 'now': self._now()})
-        self._capacity(budget, totals, Decimal(0), Decimal(0), Decimal(0))
+            {'key': budget['account_key'], 'now': self._now(), 'domain': 'OPTIONS' if options_only else None})
+        self._capacity(budget, totals, Decimal(0), Decimal(0), Decimal(0), options_only=options_only)
 
     async def reserve(self, request: ExposureRequest, *, reduction_evidence=None) -> dict:
         request = ExposureRequest.model_validate(request.model_dump(mode="json"))
@@ -572,16 +569,19 @@ class ExposureRepository:
                     "ACCOUNT_CHECKPOINT_CHANGED", "Re-evaluate against the current Account checkpoint.")
             # Only HELD, provably unclaimed rows can expire. COMMITTED/REFLECTED never do.
             result = await session.execute("""SELECT * FROM account_exposure_claims
-                WHERE account_key=:key AND status='HELD' AND expires_at<=:now""", {"key": key, "now": now})
+                WHERE account_key=:key AND (:domain IS NULL OR owner_domain=:domain) AND status='HELD' AND expires_at<=:now""",
+                {"key": key, "now": now, 'domain': 'OPTIONS' if request.owner_domain == 'OPTIONS' else None})
             for row in result.mappings().all():
                 await session.execute("""UPDATE account_exposure_claims SET status='EXPIRED',remaining_bp_cash=0,
                     remaining_cash=0,resource_version=resource_version+1 WHERE reservation_id=:id""", {"id": row["reservation_id"]})
                 await self._event(session, key, row["reservation_id"], "RESERVATION_EXPIRED", {"reservation_id": row["reservation_id"]})
             totals = await self._row(session, """SELECT COALESCE(SUM(remaining_bp_cash),0) AS bp,
                 COALESCE(SUM(remaining_cash),0) AS cash, COALESCE(SUM(held_risk_cash),0) AS risk
-                FROM account_exposure_claims WHERE account_key=:key AND status IN ('HELD','COMMITTED','REFLECTED')""", {"key": key})
+                FROM account_exposure_claims WHERE account_key=:key AND (:domain IS NULL OR owner_domain=:domain)
+                AND status IN ('HELD','COMMITTED','REFLECTED')""",
+                {"key": key, 'domain': 'OPTIONS' if request.owner_domain == 'OPTIONS' else None})
             self._capacity(budget, totals, *(decimal_value(getattr(request, field)) for field in
-                ("required_bp_cash", "required_cash", "incremental_risk_cash")), reducing=reducing)
+                ("required_bp_cash", "required_cash", "incremental_risk_cash")), reducing=reducing, options_only=request.owner_domain == 'OPTIONS')
             reservation_id = (option_reservation_id(request.source_claim.execution_target, request.command_id)
                 if request.owner_domain == "OPTIONS" and request.source_claim is not None else str(uuid4()))
             await session.execute("""INSERT INTO account_exposure_claims
@@ -630,10 +630,11 @@ class ExposureRepository:
                     "ACCOUNT_CHECKPOINT_CHANGED", "Adjustment differs from the current account context or checkpoint.")
             totals = await self._row(session, """SELECT COALESCE(SUM(remaining_bp_cash),0) AS bp,
                 COALESCE(SUM(remaining_cash),0) AS cash, COALESCE(SUM(held_risk_cash),0) AS risk FROM account_exposure_claims
-                WHERE account_key=:key AND reservation_id<>:id AND
-                    (status IN ('COMMITTED','REFLECTED') OR (status='HELD' AND expires_at>:now))""", {"key": key, "id": reservation_id, "now": now})
+                WHERE account_key=:key AND reservation_id<>:id AND (:domain IS NULL OR owner_domain=:domain) AND
+                    (status IN ('COMMITTED','REFLECTED') OR (status='HELD' AND expires_at>:now))""",
+                {"key": key, "id": reservation_id, "now": now, 'domain': 'OPTIONS' if request.owner_domain == 'OPTIONS' else None})
             self._capacity(budget, totals, *(decimal_value(getattr(request, field)) for field in
-                ("required_bp_cash", "required_cash", "incremental_risk_cash")))
+                ("required_bp_cash", "required_cash", "incremental_risk_cash")), options_only=request.owner_domain == 'OPTIONS')
             await session.execute("""UPDATE account_exposure_claims SET request_hash=:request_hash,order_payload_hash=:order_hash,
                 source_claim=:source,claim_hash=:claim_hash,held_bp_cash=:bp,remaining_bp_cash=:bp,
                 held_cash=:cash,remaining_cash=:cash,held_risk_cash=:risk,account_checkpoint=:checkpoint,
@@ -673,7 +674,7 @@ class ExposureRepository:
             require(row["status"] == "HELD" and row["expires_at"] > self._now(), "RESERVATION_EXPIRED", "Only an unexpired HELD claim can be committed.")
             self._ready(budget, self._now(), reducing=reducing, delivery_evidence=reduction_evidence)
             await self._stock_close_capacity(session, budget, self._read(row)['source_claim'])
-            await self._check_pending_limits(session, budget, reducing=reducing)
+            await self._check_pending_limits(session, budget, reducing=reducing, options_only=row['owner_domain'] == 'OPTIONS')
             require(row["owner_domain"] == "OPTIONS" or budget["account_checkpoint"] == row["account_checkpoint"], "ACCOUNT_CHECKPOINT_CHANGED",
                     "Account changed after reservation; obtain a new admission decision.")
             require(row["owner_domain"] != "OPTIONS" or protection_ready is True,

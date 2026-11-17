@@ -494,7 +494,7 @@ async def start_and_advance(service, spec, moment):
     [
         "missing_policy",
         "fresh",
-        "stale_new_input",
+        "stale_stock_input",
         "missing_closing_fee",
         "saved_limit",
     ],
@@ -511,11 +511,11 @@ async def test_stale_readiness_does_not_preempt_fresh_prepare(scenario):
     current.setdefault("snapshot_id", "initial")
     current.setdefault("snapshot_hash", "initial")
     assert (await activation.readiness(TARGET)).reason_codes == [
-        "BASELINE_RISK_EVIDENCE_STALE"
+        "ACCOUNT_SNAPSHOT_STALE"
     ]
     spec = spec_for(moment[0])
     fresh = snapshot(
-        now=moment[0], sequence=2, stock_age=6 if scenario == "stale_new_input" else 0
+        now=moment[0], sequence=2, stock_age=6 if scenario == "stale_stock_input" else 0
     )
     if scenario == "saved_limit":
         next(iter(db.limits.values()))["max_open_risk_cash"] = D("100")
@@ -570,19 +570,19 @@ async def test_stale_readiness_does_not_preempt_fresh_prepare(scenario):
         def now(cls, tz=None):
             return moment[0] if tz else moment[0].replace(tzinfo=None)
 
-    with patch("src.risk_service.options_entry_service.datetime", Clock):
+    with patch("src.risk_service.options_entry_service.datetime", Clock), patch("src.risk_service.options_entry_resolution.datetime", Clock):
         receipt, local, intake = await start_and_advance(service, spec, moment[0])
     if scenario == "missing_policy":
         assert receipt["state"] == "REJECTED" and receipt["reasons"] == [
             "EXPOSURE_POLICY_UNAVAILABLE"
         ]
         assert not db.claims and not db.protection
-        account.snapshot.assert_not_awaited()
+        account.snapshot.assert_awaited_once_with(TARGET, refresh=True)
         orders.claim_writer.assert_not_awaited()
-        assert not market.calls
+        assert market.calls == ['calendar','quote']
         assert local["state"] == "BLOCKED" and not local["entry_counted"]
         intake.assert_not_awaited()
-    elif scenario == "fresh":
+    elif scenario in {"fresh", "stale_stock_input"}:
         assert receipt["state"] == "PREPARED"
         assert len(db.claims) == len(db.protection) == 1
         assert next(iter(db.claims.values()))["status"] == "HELD"
@@ -595,16 +595,15 @@ async def test_stale_readiness_does_not_preempt_fresh_prepare(scenario):
         intake.assert_awaited_once()
     else:
         code = {
-            "stale_new_input": "BASELINE_RISK_EVIDENCE_STALE",
             "missing_closing_fee": "FEE_ESTIMATE_UNAVAILABLE",
             "saved_limit": "ACCOUNT_RISK_EXCEEDED",
         }[scenario]
-        assert receipt["state"] == "REJECTED" and receipt["reasons"] == [code]
+        assert receipt["state"] == ('WAITING' if scenario == 'missing_closing_fee' else 'REJECTED') and receipt["reasons"] == [code]
         assert not db.claims and not db.protection
         assert next(iter(db.limits.values()))["max_open_risk_cash"] == (
             D("100") if scenario == "saved_limit" else D("500")
         )
-        assert local["state"] == "BLOCKED" and not local["entry_counted"]
+        assert local["state"] == ('PREPARING' if scenario == 'missing_closing_fee' else 'BLOCKED') and not local["entry_counted"]
         intake.assert_not_awaited()
 
 

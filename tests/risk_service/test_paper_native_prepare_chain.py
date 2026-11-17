@@ -374,7 +374,7 @@ async def harness(scenario="fresh"):
     repo.admission_policies = activation.policies
     activation.exposure.repository = repo
     assert (await activation.readiness(target)).reason_codes == [
-        "BASELINE_RISK_EVIDENCE_STALE"
+        "ACCOUNT_SNAPSHOT_STALE"
     ]
     spec = strangle(moment[0], scenario)
     market = NativeMarket(moment[0], spec)
@@ -450,7 +450,7 @@ async def test_native_paper_strangle_reaches_preparation_without_second_amount_p
     if claim_delay:
         h.moment[0] += timedelta(seconds=claim_delay)
         assert (await h.activation.readiness(TARGET)).reason_codes == [
-            "BASELINE_RISK_EVIDENCE_STALE"
+            "ACCOUNT_SNAPSHOT_STALE"
         ]
         h.account.snapshot.return_value = snapshot(
             target=TARGET, now=h.moment[0], sequence=3

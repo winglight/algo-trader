@@ -117,7 +117,7 @@ async def entry_authority(repository, command, account, *, expected_version=None
         await exposure.refresh_account(account)
         budget = await exposure._lock(session, account_key(target))
         await exposure.verify_account_evidence(account)
-        await exposure._check_pending_limits(session, budget)
+        await exposure._check_pending_limits(session, budget, options_only=True)
         stored = await exposure.get(scope, group.reservation_id)
         require(stored is not None and stored["owner_domain"] == "OPTIONS" and stored["owner_id"] == group.round_id
                 and stored["claim_hash"] == authority.claim_hash and stored["order_payload_hash"] == command.payload_hash,

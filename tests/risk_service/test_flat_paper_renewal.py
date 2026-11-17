@@ -25,7 +25,7 @@ def test_expired_flat_paper_renewal_can_only_narrow_configured_limits():
     assert values[:2]==before
 
 
-@pytest.mark.parametrize('issue',['live','not_expired','positions','orders','stock','stock_unknown','open_risk','increase','certification','other_account'])
+@pytest.mark.parametrize('issue',['live','not_expired','positions','orders','open_risk','increase','certification','other_account'])
 def test_policy_renewal_rejects_exposure_authority_changes_or_unproven_flatness(issue):
     current,old,policy,account,now=case();o=account.observation
     if issue=='live':o.execution_target.environment='LIVE'

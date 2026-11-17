@@ -71,10 +71,10 @@ def request(scope, *, command=None, owner="OPTIONS", **overrides):
     return ExposureRequest(**values)
 
 
-def test_stocks_and_options_compete_for_one_transactionally_locked_budget():
+def test_options_compete_for_one_transactionally_locked_option_budget():
     async def scenario():
         async with database() as (repo, scope, now, sessions):
-            results = await asyncio.gather(repo.reserve(request(scope, owner="LEGACY")), repo.reserve(request(scope)), return_exceptions=True)
+            results = await asyncio.gather(repo.reserve(request(scope)), repo.reserve(request(scope)), return_exceptions=True)
             assert sum(isinstance(result, dict) for result in results) == 1
             denied = next(result for result in results if isinstance(result, OptionDomainError))
             assert denied.code == "ACCOUNT_BP_EXCEEDED"
