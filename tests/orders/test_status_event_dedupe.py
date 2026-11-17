@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from ati_shared_sdk.common.orders import OrderSide
+from ati_shared_sdk.common.broker import OrderResult
 from ati_shared_sdk.common.trade_update import TradeUpdate
 from src.orders.config import OrdersServiceSettings
 from src.orders.models import OrderRecord, OrderStatus, OrderType
-from src.orders.service import OrderExecutionService
+from src.orders.service import OrderExecutionService, OrderSubmission
 
 
 class _Publisher:
@@ -59,6 +61,61 @@ async def test_fill_assessment_runs_on_committed_fill_not_status_change(monkeypa
     await service._maybe_publish_fill(current, now, 1.0, None)
     post_event.assert_awaited_once_with(gate, current, "FILL",
         event_time=now.isoformat(), fill_delta=1.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ui_events", [False, True])
+@pytest.mark.parametrize("filled", [0, 40])
+async def test_native_ack_finalization_returns_receipt_without_replaying_a_fill(monkeypatch, ui_events, filled):
+    """BUG-856: a native ack must survive status publication after persistence."""
+    post_event = AsyncMock()
+    monkeypatch.setattr("src.orders.copilot_assessment.post_event", post_event)
+    order = replace(_build_record(), symbol="QQQ", sec_type="STK", side=OrderSide.SELL,
+                    action="SELL", quantity=40, remaining_quantity=40,
+                    order_type=OrderType.MARKET, status=OrderStatus.PENDING_SUBMIT)
+
+    class Repository:
+        current = order
+
+        async def get_by_id(self, identity):
+            assert identity == order.id
+            return self.current
+
+        async def get_by_adapter_order_id(self, adapter_id, identity):
+            return self.current if self.current.adapter_order_id == identity else None
+
+        async def update_fields(self, identity, fields):
+            assert identity == order.id
+            self.current = replace(self.current, **fields)
+            return self.current
+
+    repository, publisher, gate = Repository(), _Publisher(), object()
+    service = OrderExecutionService(repository=repository,
+        settings=OrdersServiceSettings(enable_status_events=ui_events, enable_fill_events=ui_events),
+        publisher=publisher, assessment_gate=gate)
+    submission = OrderSubmission(symbol="QQQ", side=OrderSide.SELL, quantity=40,
+                                 order_type=OrderType.MARKET, sec_type="STK")
+    ack = OrderResult(adapter_id=order.adapter_id, adapter_order_id="fixture-native-order",
+        status="Filled" if filled else "Submitted", filled=filled, remaining=40-filled,
+        avg_fill_price=665.1 if filled else None, contract={},
+        adapter_metadata={"schemaVersion": 1, "native": {}, "diagnostics": {}, "extensions": {}})
+    service._inflight_submission_ids.add(order.id)
+    receipt = await service._finalise_submission(order, submission, ack, "STK", "SMART", "DAY")
+    assert receipt.id == order.id and receipt.adapter_order_id == ack.adapter_order_id
+    assert receipt.status is (OrderStatus.FILLED if filled else OrderStatus.SUBMITTED)
+    assert receipt.filled_quantity == filled
+    assert order.id not in service._inflight_submission_ids
+    if filled:
+        post_event.assert_awaited_once()
+        assert post_event.await_args.args == (gate, receipt, "FILL")
+        assert post_event.await_args.kwargs["fill_delta"] == filled
+    else:
+        post_event.assert_not_awaited()
+    # A second native acknowledgement reads the already persisted fill and
+    # must not assess it twice or lose the original receipt.
+    repeated = await service._finalise_submission(order, submission, ack, "STK", "SMART", "DAY")
+    assert repeated.id == receipt.id and repeated.filled_quantity == filled
+    assert post_event.await_count == (1 if filled else 0)
 
 
 @pytest.mark.asyncio
