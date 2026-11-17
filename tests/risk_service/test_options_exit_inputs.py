@@ -265,3 +265,26 @@ async def test_exit_refreshes_nearly_expired_ownership_before_freezing_close_per
     assert guardian.market.snapshot.await_count == (2 if short_quote else 1)
     guardian.account.snapshot.assert_awaited_once()
     assert old_orders.ownership.as_of == utc_string(now-timedelta(seconds=4))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('same_scope', [False, True])
+async def test_observation_keeps_owned_fills_when_cached_account_head_is_another_generation(same_scope):
+    target = ExecutionTarget(account_id='synthetic', broker='IBKR', environment='PAPER',
+        profile_id='paper', expected_generation=1)
+    other = target if same_scope else target.model_copy(update=dict(expected_generation=2))
+    details = N(session=N(execution_target=target, protection_session_id='session', round_id='round',
+        plan_hash='hash', guardian_epoch=1), spec=N(basket_id='basket'))
+    orders = N(ownership=N(quality_reasons=[]))
+    account = N(observation=N(execution_target=other, as_of='unchanged-original-source-time'))
+    repository = N(record_inputs=AsyncMock(return_value='observed-owned-fills'))
+    client = N(sync_events=AsyncMock(), protection_snapshot=AsyncMock(return_value=orders))
+    guardian = OptionGuardian(repository, orders=client, account=N(snapshot=AsyncMock(return_value=account)),
+        instance_id='guardian')
+    with patch('src.risk_service.options_guardian.ProtectionOrdersQuery'):
+        assert await guardian.observe(details, refresh_account=False) == 'observed-owned-fills'
+    observed_orders, observed_account = repository.record_inputs.await_args.args
+    assert observed_orders is orders
+    assert observed_account is (account if same_scope else None)
+    assert account.observation.execution_target == other
+    assert account.observation.as_of == 'unchanged-original-source-time'

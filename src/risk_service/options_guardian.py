@@ -268,7 +268,10 @@ class OptionGuardian:
         account = ACCOUNT_UNOBSERVED if account_update is ACCOUNT_UNOBSERVED else None
         if account_update is ACCOUNT_READ and self.account is not None:
             try:
-                account = await self.account.snapshot(state.execution_target, refresh=refresh_account)
+                observed_account = await self.account.snapshot(state.execution_target, refresh=refresh_account)
+                require(observed_account.observation.execution_target == state.execution_target,
+                    'EXECUTION_TARGET_CHANGED', 'Cached Account evidence differs from this protection scope.')
+                account = observed_account
                 # Native account reads can take several seconds and deliver
                 # executions. Observe the resulting journal after that read,
                 # rather than submitting an already stale ownership view.
