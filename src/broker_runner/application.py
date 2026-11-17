@@ -2135,6 +2135,16 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         manager = _stream_manager(app)
         contract = payload.get("contract", payload)
         snapshot = bool(payload.get("snapshot", False))
+        owner_id = str(payload.get("owner_id", "") or "").strip() or None
+        heartbeat_timeout = None
+        if owner_id is not None:
+            try:
+                heartbeat_timeout = float(payload.get("heartbeat_timeout_seconds", 90.0))
+                if not math.isfinite(heartbeat_timeout) or heartbeat_timeout <= 0:
+                    raise ValueError()
+            except (TypeError, ValueError):
+                raise BrokerContractError("Price stream owner timeout must be finite and positive") from None
+            heartbeat_timeout = max(1.0, heartbeat_timeout)
 
         async def stream_factory() -> Any:
             return await _active_adapter().stream_real_time_price(
@@ -2147,6 +2157,9 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             stream,
             req_id=getattr(stream, "req_id", None),
             retry_factory=stream_factory,
+            owner_id=owner_id,
+            heartbeat_timeout_seconds=heartbeat_timeout,
+            require_owner_activation=owner_id is not None,
         )
         return dataclass_to_payload(handle)
 
