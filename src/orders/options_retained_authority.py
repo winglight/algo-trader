@@ -13,7 +13,7 @@ def _validate(name, wire):
     return model, content_hash(name, value)
 
 
-@lru_cache(maxsize=512)
+@lru_cache(maxsize=2048)
 def _validated(name, wire):
     return _validate(name, wire)
 
@@ -24,7 +24,10 @@ def _authority(name, value):
     # again under the account lock. Changed bytes still undergo strict JSON,
     # schema, economic and content-hash validation before entering the cache.
     wire = value.encode('utf-8') if isinstance(value, str) else value if isinstance(value, bytes) else canonical_bytes(value)
-    return (_validated if len(wire) <= 65536 else _validate)(name, wire)
+    # Keep the same 32 MiB upper bound on raw cache keys while accommodating
+    # a longer journal of ordinary small commands. Larger evidence is still
+    # fully validated, simply without retaining it in this pure-result cache.
+    return (_validated if len(wire) <= 16384 else _validate)(name, wire)
 
 
 def retained_command(value):

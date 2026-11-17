@@ -67,3 +67,18 @@ def test_exact_database_json_avoids_reencoding_and_still_detects_changed_authori
 def test_unsafe_raw_database_json_is_never_cached_as_authority(raw):
     from ati_shared_sdk.common.options.errors import OptionDomainError
     with pytest.raises(OptionDomainError):authority.retained_command(raw)
+
+
+def test_repeated_history_larger_than_512_commands_does_not_revalidate_every_prior_record():
+    authority._validated.cache_clear()
+    retained=[]
+    for index in range(600):
+        wire=deepcopy(FIXTURE['commands'][0])
+        wire['order_group']['command_id']+='-'+str(index)
+        wire['order_group']['order_group_id']+='-'+str(index)
+        wire['payload_hash']=content_hash('OptionOrderGroupCommand',wire)
+        retained.append(json.dumps(wire))
+    with patch.object(authority,'_validate',wraps=authority._validate) as validate:
+        for raw in retained:authority.retained_command(raw)
+        for raw in retained:authority.retained_command_hash(raw)
+    assert validate.call_count==len(retained)
