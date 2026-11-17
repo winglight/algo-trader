@@ -25,6 +25,7 @@ class OptionMarketService:
         self.runner = runner
         self.model_source = model_source
         self.read_cache = OptionReadCache()
+        self.snapshot_slots = asyncio.Semaphore(8)
         self.qualifications = NativeReadCohorts(self._qualify_cohort,
             lambda request: (c.canonical_id for c in request.contracts))
         self.research_quotes = NativeReadCohorts(self._research_cohort,
@@ -68,15 +69,23 @@ class OptionMarketService:
                 for item in value.quotes)
         else:
             return await getattr(self.runner, method)(request)
+        async def load():
+            if method == 'option_snapshot':
+                # The actual cache-fill task owns the slot, including after
+                # a waiter disconnects. Native BBO I/O needs no catalog lease
+                # once its exact immutable contract bindings are captured.
+                async with self.snapshot_slots:
+                    return await getattr(self.runner, method)(request)
+            return await getattr(self.runner, method)(request)
         if owned:
             # Called by the actual catalog-lock owner: no shielded child may
             # continue mutating qualification after this owner leaves its lock.
             value = self.read_cache.cached(key, valid=valid)
             if value is None:
-                value = await getattr(self.runner, method)(request)
+                value = await load()
                 self.read_cache.remember(key, value, ttl=ttl, valid=valid)
             return value
-        return await self.read_cache.read(key, lambda: getattr(self.runner, method)(request), ttl=ttl, valid=valid)
+        return await self.read_cache.read(key, load, ttl=ttl, valid=valid)
 
     async def model_inputs(self, query):
         require(self.model_source is not None, "MODEL_SOURCE_UNCONFIGURED", "Market model references are not configured.")
@@ -292,7 +301,7 @@ class OptionMarketService:
         contracts = tuple(OptionContract(canonical_id=leg.contract.contract_id,
             key=OptionContractKey(**leg.contract.model_dump(exclude={"contract_id"})), last_trade_at=None,
             exercise_cutoff_at=None, calendar_version=None, status="UNKNOWN") for leg in query.legs)
-        qualified = await self._native_cached("qualify_option_contracts", QualificationRequest(**scope, contracts=contracts))
+        qualified = await self.native_read(QualificationRequest(**scope, contracts=contracts), 'qualify_option_contracts')
         capabilities = await self._native_cached("option_capabilities", guard)
         now = datetime.now(timezone.utc)
         require(utc_datetime(capabilities.observed_at) <= now < utc_datetime(capabilities.expires_at),
@@ -316,16 +325,12 @@ class OptionMarketService:
             key = digest(dict(context=query.context.model_dump(mode='json'),feed=query.feed,
                 max_age_ms=query.max_age_ms,max_leg_skew_ms=query.max_leg_skew_ms))
             return await self.research_quotes.read(key, query)
-        from ati_shared_sdk.common.broker.option_catalog_lock import option_catalog_lock
-        target = query.context
-        coordination = (nullcontext() if target.broker == "ALPACA" else
-            # Queue before collecting quote facts, matching qualification and
-            # Account reads. Independent baskets must not exhaust a five-second
-            # coordination wait behind one normal native account capture.
-            # Native quote/capability clocks and their age limits are unchanged.
-            option_catalog_lock(account_key(target), target.profile_id, target.expected_generation, wait_seconds=30))
-        async with coordination:
-            return await self._snapshot(query)
+        # Qualification uses the existing shielded native cohort/catalog lock.
+        # Do not retain that mutation lock across independent BBO acquisition:
+        # Account must be able to capture current funds while quotes arrive.
+        # Runner still checks exact current native bindings and connection on
+        # both sides of its request; no source clock or age bound is changed.
+        return await self._snapshot(query)
 
     async def _snapshot(self, query):
         guard, capabilities, bindings = await self._qualified(query)
