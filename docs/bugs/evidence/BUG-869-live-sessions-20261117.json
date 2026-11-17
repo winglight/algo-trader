@@ -1,0 +1,242 @@
+{
+  "schema": "bug869.live-session-read.v1",
+  "endpoint": "https://ati-trading.broyustudio.com/copilot/sessions",
+  "method": "GET",
+  "client_timezone": "Asia/Shanghai",
+  "capture_method": "Authenticated existing Chrome session; DevTools Network sanitized HAR; no automatic request generation",
+  "browser_assets": [
+    "index-CVuibDiG.js",
+    "dashboard-core-BHKAUYov.js"
+  ],
+  "git_revision_of_running_instance": "not independently established; Server-Timing extension is present",
+  "samples": [
+    {
+      "started_at": "2026-11-17T13:26:22.410Z",
+      "duration_ms": 968.16,
+      "status": 200,
+      "timings_ms": {
+        "blocked": 4.78,
+        "send": 0.527,
+        "wait": 954.481,
+        "receive": 8.372
+      },
+      "server_timing": {
+        "auth_ms": 2.05,
+        "query_ms": 19.42
+      },
+      "initiator": [
+        {
+          "functionName": "Lh.window.fetch",
+          "url": "https://ati-trading.broyustudio.com/assets/index-CVuibDiG.js",
+          "lineNumber": 9,
+          "columnNumber": 2725
+        },
+        {
+          "functionName": "kn",
+          "url": "https://ati-trading.broyustudio.com/assets/dashboard-core-BHKAUYov.js",
+          "lineNumber": 1,
+          "columnNumber": 349615
+        },
+        {
+          "functionName": "Ee",
+          "url": "https://ati-trading.broyustudio.com/assets/dashboard-core-BHKAUYov.js",
+          "lineNumber": 7,
+          "columnNumber": 42554
+        },
+        {
+          "functionName": "onClick",
+          "url": "https://ati-trading.broyustudio.com/assets/dashboard-core-BHKAUYov.js",
+          "lineNumber": 6,
+          "columnNumber": 28599
+        }
+      ]
+    },
+    {
+      "started_at": "2026-11-17T13:30:45.987Z",
+      "duration_ms": 963.236,
+      "status": 200,
+      "timings_ms": {
+        "blocked": 4.032,
+        "send": 0.914,
+        "wait": 956.414,
+        "receive": 1.876
+      },
+      "server_timing": {
+        "auth_ms": 2.2,
+        "query_ms": 9.69
+      },
+      "initiator": [
+        {
+          "functionName": "Lh.window.fetch",
+          "url": "https://ati-trading.broyustudio.com/assets/index-CVuibDiG.js",
+          "lineNumber": 9,
+          "columnNumber": 2725
+        },
+        {
+          "functionName": "kn",
+          "url": "https://ati-trading.broyustudio.com/assets/dashboard-core-BHKAUYov.js",
+          "lineNumber": 1,
+          "columnNumber": 349615
+        },
+        {
+          "functionName": "Ee",
+          "url": "https://ati-trading.broyustudio.com/assets/dashboard-core-BHKAUYov.js",
+          "lineNumber": 7,
+          "columnNumber": 42554
+        },
+        {
+          "functionName": "onClick",
+          "url": "https://ati-trading.broyustudio.com/assets/dashboard-core-BHKAUYov.js",
+          "lineNumber": 6,
+          "columnNumber": 28599
+        }
+      ]
+    },
+    {
+      "started_at": "2026-11-17T13:30:58.137Z",
+      "duration_ms": 474.122,
+      "status": 200,
+      "timings_ms": {
+        "blocked": 2.159,
+        "send": 0.241,
+        "wait": 469.69,
+        "receive": 2.032
+      },
+      "server_timing": {
+        "auth_ms": 2.39,
+        "query_ms": 7.23
+      },
+      "initiator": [
+        {
+          "functionName": "Lh.window.fetch",
+          "url": "https://ati-trading.broyustudio.com/assets/index-CVuibDiG.js",
+          "lineNumber": 9,
+          "columnNumber": 2725
+        },
+        {
+          "functionName": "kn",
+          "url": "https://ati-trading.broyustudio.com/assets/dashboard-core-BHKAUYov.js",
+          "lineNumber": 1,
+          "columnNumber": 349615
+        },
+        {
+          "functionName": "Ee",
+          "url": "https://ati-trading.broyustudio.com/assets/dashboard-core-BHKAUYov.js",
+          "lineNumber": 7,
+          "columnNumber": 42554
+        },
+        {
+          "functionName": "onClick",
+          "url": "https://ati-trading.broyustudio.com/assets/dashboard-core-BHKAUYov.js",
+          "lineNumber": 6,
+          "columnNumber": 28599
+        }
+      ]
+    },
+    {
+      "started_at": "2026-11-17T13:31:08.610Z",
+      "duration_ms": 681.975,
+      "status": 200,
+      "timings_ms": {
+        "blocked": 2.628,
+        "send": 0.423,
+        "wait": 614.699,
+        "receive": 64.225
+      },
+      "server_timing": {
+        "auth_ms": 2.33,
+        "query_ms": 6.75
+      },
+      "initiator": [
+        {
+          "functionName": "Lh.window.fetch",
+          "url": "https://ati-trading.broyustudio.com/assets/index-CVuibDiG.js",
+          "lineNumber": 9,
+          "columnNumber": 2725
+        },
+        {
+          "functionName": "kn",
+          "url": "https://ati-trading.broyustudio.com/assets/dashboard-core-BHKAUYov.js",
+          "lineNumber": 1,
+          "columnNumber": 349615
+        },
+        {
+          "functionName": "Ee",
+          "url": "https://ati-trading.broyustudio.com/assets/dashboard-core-BHKAUYov.js",
+          "lineNumber": 7,
+          "columnNumber": 42554
+        },
+        {
+          "functionName": "onClick",
+          "url": "https://ati-trading.broyustudio.com/assets/dashboard-core-BHKAUYov.js",
+          "lineNumber": 6,
+          "columnNumber": 28599
+        }
+      ]
+    },
+    {
+      "started_at": "2026-11-17T13:31:34.624Z",
+      "duration_ms": 438.498,
+      "status": 200,
+      "timings_ms": {
+        "blocked": 4.339,
+        "send": 0.892,
+        "wait": 432.551,
+        "receive": 0.716
+      },
+      "server_timing": {
+        "auth_ms": 2.06,
+        "query_ms": 13.63
+      },
+      "initiator": [
+        {
+          "functionName": "Lh.window.fetch",
+          "url": "https://ati-trading.broyustudio.com/assets/index-CVuibDiG.js",
+          "lineNumber": 9,
+          "columnNumber": 2725
+        },
+        {
+          "functionName": "kn",
+          "url": "https://ati-trading.broyustudio.com/assets/dashboard-core-BHKAUYov.js",
+          "lineNumber": 1,
+          "columnNumber": 349615
+        },
+        {
+          "functionName": "Ee",
+          "url": "https://ati-trading.broyustudio.com/assets/dashboard-core-BHKAUYov.js",
+          "lineNumber": 7,
+          "columnNumber": 42554
+        },
+        {
+          "functionName": "onClick",
+          "url": "https://ati-trading.broyustudio.com/assets/dashboard-core-BHKAUYov.js",
+          "lineNumber": 6,
+          "columnNumber": 28599
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "count": 5,
+    "minimum_ms": 438.498,
+    "median_ms": 681.975,
+    "maximum_ms": 968.16,
+    "all_status_200": true,
+    "all_below_1000ms": true
+  },
+  "observation": {
+    "total_requests_in_network_panel": 9,
+    "finished_requests_in_HAR": 8,
+    "events_requests_in_network_panel": 1,
+    "events_displayed_time": "8.8 min",
+    "network_timeline_displayed_ms": 652530,
+    "spontaneous_reads_of_deployments_exit_summary_daily_metrics": 0
+  },
+  "raw_har_sha256": "83b800b74061764f07e99b57ba5398f41ded1760a3bd55c4df75af8cb32d1885",
+  "privacy": "Only timings, public asset stack frames and endpoint names retained. Raw HAR, request headers, credentials and response bodies are not committed.",
+  "limits": [
+    "Five samples at one authenticated client, not a global latency SLA.",
+    "Historical screenshot has no request stack or corresponding websocket trace; its exact historical disconnect trigger cannot be proved from that image.",
+    "New callback-delivery repair is source-only until separately released; current production measurements do not prove that new commit is deployed."
+  ]
+}
