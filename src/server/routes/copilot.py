@@ -67,6 +67,11 @@ async def proxy(path:str,request:Request,user=Depends(get_current_user)):
     except httpx.HTTPError:
         await client.aclose()
         raise HTTPException(503,detail={'code':'COPILOT_UNAVAILABLE'}) from None
+    except BaseException:
+        # Until send returns, no response/stream owns this client. Release it
+        # on cancellation or other failures, preserving the original outcome.
+        await client.aclose()
+        raise
     if response.status_code==200 and 'text/event-stream' in response.headers.get('content-type',''):
         async def stream():
             try:

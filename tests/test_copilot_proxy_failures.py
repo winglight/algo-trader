@@ -66,3 +66,47 @@ def test_programming_error_in_discovery_is_not_hidden_as_transport_failure(monke
     with pytest.raises(ValueError, match="bad fixture"):
         asyncio.run(request_messages(app, "GET", "/copilot/capabilities", [
             {"type": "http.request", "body": b"", "more_body": False}]))
+
+
+@pytest.mark.parametrize("failure", [asyncio.CancelledError, RuntimeError])
+def test_interrupted_outbound_send_closes_client_without_replaying(monkeypatch, failure):
+    app = fixture_app(monkeypatch)
+    original_client = copilot.httpx.AsyncClient
+    clients, requests = [], []
+
+    class RecordingClient(original_client):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            clients.append(self)
+
+    monkeypatch.setattr(copilot.httpx, "AsyncClient", RecordingClient)
+
+    async def check():
+        sending = asyncio.Event()
+
+        async def native(request):
+            requests.append(request)
+            sending.set()
+            if failure is RuntimeError:
+                raise RuntimeError("offline interrupted sender")
+            await asyncio.Event().wait()
+
+        app.state.copilot_transport = httpx.MockTransport(native)
+        task = asyncio.create_task(request_messages(app, "POST", "/copilot/sessions/resolve", [
+            {"type": "http.request", "body": b'{"scope":{}}', "more_body": False}]))
+        try:
+            await asyncio.wait_for(sending.wait(), 1)
+            if failure is asyncio.CancelledError:
+                task.cancel()
+            with pytest.raises(failure):
+                await task
+            assert len(requests) == len(clients) == 1
+            assert clients[0].is_closed, "Every interrupted proxy owns and closes its upstream client"
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            # Close the pre-fix leaked fixture too; no test resource may escape.
+            for client in clients:
+                await client.aclose()
+
+    asyncio.run(check())
