@@ -20,6 +20,12 @@ from .options_store import lock_account, row
 LOGGER = logging.getLogger(__name__)
 
 
+def require_open_reprice(request, instruction):
+    if request.purpose == 'OPEN_REPLACE' and instruction is None:
+        raise OptionDomainError('REPLACEMENT_NOT_READY',
+            'Opening replacement waits for its retained price instruction.',status=409)
+
+
 def same_reconciliation_projection(before, after):
     """Applied duplicate broker frames may advance raw sequence, not authority.
 
@@ -173,6 +179,7 @@ class OptionTerminalService:
                 terminal_groups=terminal, allocations=retained, checked_at=utc_string(now))
             reprice = await row(session, "SELECT request_payload,request_hash,command_id FROM option_reprice_request WHERE account_key=:key AND group_id=:id AND phase='PENDING'",
                 {"key": key, "id": request.order_group_id})
+            require_open_reprice(request,reprice)
             if reprice is not None and request.purpose in {"REPLACE", "OPEN_REPLACE"}:
                 instruction = payload(reprice["request_payload"])
                 require(reprice["request_hash"] == digest([request.order_group_id, "options" if opening else "risk", instruction])

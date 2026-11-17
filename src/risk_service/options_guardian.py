@@ -298,7 +298,8 @@ class OptionGuardian:
             basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)
         selected_legs=close_selection(details,residual=details.residual_exit)[0] if getattr(details,'selected_leg_ids',None) or getattr(details,'managed_leg_exits',False) else details.spec.legs
         market_query = OptionMarketQuery(context=state.execution_target, legs=selected_legs,
-            bindings=[b for b in details.spec.bindings if b.leg_id in {l.leg_id for l in selected_legs}], purpose='PROTECTION', max_age_ms=5000,
+            bindings=[b for b in details.spec.bindings if b.leg_id in {l.leg_id for l in selected_legs}], purpose='PROTECTION',
+            max_age_ms=details.spec.entry_policy.max_quote_age_ms,
             max_leg_skew_ms=details.spec.entry_policy.max_leg_skew_ms)
 
         async def account_input(reuse):
@@ -531,7 +532,7 @@ class OptionGuardian:
             openings = [item for item in current.orders_evidence.groups
                 if item.order_group.action == "OPEN" and item.order_group.status not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}]
             owns_exposure = any(leg.signed_contracts for leg in current.session.actual_legs)
-            if (current.reservation_id is None and not owns_exposure
+            if (not owns_exposure and current.active_close_intent_id is None
                     and datetime.now(timezone.utc) < utc_datetime(current.spec.entry_policy.entry_deadline)
                     and any(item.reprice_request is not None for item in current.orders_evidence.groups)):
                 # A terminal predecessor with a user price instruction is

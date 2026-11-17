@@ -60,7 +60,7 @@ async def test_exit_collects_independent_sources_concurrently_and_joins_failed_r
     target = object()
     details = N(session=N(execution_target=target, protection_session_id='session', round_id='round',
                           plan_hash='hash', guardian_epoch=2), spec=N(basket_id='basket', legs=[], bindings=[],
-                          entry_policy=N(max_leg_skew_ms=1000)))
+                          entry_policy=N(max_leg_skew_ms=1000,max_quote_age_ms=3000)))
     repository = N(record_inputs=AsyncMock(return_value=details), evaluate=AsyncMock())
     orders_snapshot = N(ownership=N(as_of=original_account_clock))
     async def orders_read(*a):
@@ -75,13 +75,14 @@ async def test_exit_collects_independent_sources_concurrently_and_joins_failed_r
         market=N(snapshot=AsyncMock(side_effect=market_read)))
     guardian.underlying_input = AsyncMock(return_value=None)
     with patch('src.risk_service.options_guardian.ProtectionOrdersQuery'), \
-         patch('src.risk_service.options_guardian.OptionMarketQuery'):
+         patch('src.risk_service.options_guardian.OptionMarketQuery') as market_query:
         async with asyncio.timeout(2):
             if failure:
                 with pytest.raises(RuntimeError, match=failure + ' failed'):
                     await guardian.exit_inputs(details)
             else:
                 assert await guardian.exit_inputs(details) == (details, market)
+    assert market_query.call_args.kwargs['max_age_ms'] == 3000
     assert set(finished) == {'account', 'market', 'orders'}
     if failure:
         repository.record_inputs.assert_not_awaited()
@@ -105,7 +106,7 @@ async def test_slow_exit_inputs_recollect_sources_once_without_changing_original
     target = object()
     details = N(session=N(execution_target=target, protection_session_id='session', round_id='round',
                           plan_hash='hash', guardian_epoch=2), spec=N(basket_id='basket', legs=[], bindings=[],
-                          entry_policy=N(max_leg_skew_ms=1000)))
+                          entry_policy=N(max_leg_skew_ms=1000,max_quote_age_ms=3000)))
     repository = N(record_inputs=AsyncMock(return_value=details), evaluate=AsyncMock())
     orders = N(ownership=N(as_of=utc_string(now)))
     guardian = OptionGuardian(repository, orders=N(protection_snapshot=AsyncMock(return_value=orders)),
@@ -152,7 +153,7 @@ async def test_exit_recaptures_short_quotes_and_reuses_fresh_replacement_funds(s
     account = N(complete=True, blocking_reasons=[], observation=N(as_of=utc_string(now)), require_fresh=Mock())
     details = N(session=N(execution_target=object(), protection_session_id='session', round_id='round',
                           plan_hash='hash', guardian_epoch=2), spec=N(basket_id='basket', legs=[], bindings=[],
-                          entry_policy=N(max_leg_skew_ms=1000)))
+                          entry_policy=N(max_leg_skew_ms=1000,max_quote_age_ms=3000)))
     repository = N(record_inputs=AsyncMock(return_value=details), evaluate=AsyncMock())
     orders = N(ownership=N(as_of=utc_string(now)))
     guardian = OptionGuardian(repository, orders=N(protection_snapshot=AsyncMock(return_value=orders)),
@@ -181,7 +182,7 @@ async def test_exit_does_not_hand_off_account_evidence_that_expired_during_recor
     orders = N(ownership=N(as_of=utc_string(now)))
     details = N(session=N(execution_target=object(), protection_session_id='session', round_id='round',
                           plan_hash='hash', guardian_epoch=2), spec=N(basket_id='basket', legs=[], bindings=[],
-                          entry_policy=N(max_leg_skew_ms=1000)))
+                          entry_policy=N(max_leg_skew_ms=1000,max_quote_age_ms=3000)))
     repository = N(record_inputs=AsyncMock(side_effect=['expired', 'fresh']))
     guardian = OptionGuardian(repository, orders=N(protection_snapshot=AsyncMock(return_value=orders)),
         account=N(snapshot=AsyncMock(side_effect=[account, replacement])),
@@ -203,7 +204,7 @@ async def test_exit_refreshes_nearly_expired_ownership_before_freezing_close_per
     account = N(complete=True, blocking_reasons=[], observation=N(as_of=utc_string(now)), require_fresh=Mock())
     details = N(session=N(execution_target=object(), protection_session_id='session', round_id='round',
                           plan_hash='hash', guardian_epoch=2), spec=N(basket_id='basket', legs=[], bindings=[],
-                          entry_policy=N(max_leg_skew_ms=1000)))
+                          entry_policy=N(max_leg_skew_ms=1000,max_quote_age_ms=3000)))
     repository = N(record_inputs=AsyncMock(return_value=details))
     guardian = OptionGuardian(repository,
         orders=N(protection_snapshot=AsyncMock(side_effect=[old_orders, new_orders])),
