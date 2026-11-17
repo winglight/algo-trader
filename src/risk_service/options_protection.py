@@ -6,6 +6,7 @@ cannot install balances, positions, a frozen plan, or writer authority here.
 
 from ati_shared_sdk.common.options.schedule import protection_deadline
 from contextlib import asynccontextmanager
+from asyncio import to_thread
 from collections import OrderedDict
 from hashlib import sha256
 from copy import copy
@@ -86,7 +87,7 @@ class OptionProtectionRepository:
                 omitted=['account_evidence']
                 data=dict(data,account_evidence=None)
         try:
-            result = cached.model_copy(deep=True) if cached is not None else ProtectionDetails.model_validate(
+            result = cached.model_copy(deep=True) if cached is not None else await to_thread(ProtectionDetails.model_validate,
                 data,context={'closed_archive_financial_evidence':True} if closed_archive else None)
         except ValidationError as exc:
             first=exc.errors(include_input=False,include_url=False)[0]
@@ -107,7 +108,10 @@ class OptionProtectionRepository:
 
     async def _save(self, session, details, kind, *, create=False):
         started = perf_counter()
-        details = ProtectionDetails.model_validate(details.model_dump(mode="json"))
+        # Validation is pure, but large immutable proofs can occupy the event
+        # loop for hundreds of milliseconds. Keep current authority reads and
+        # lease heartbeats responsive; all DB writes and fences stay here.
+        details = await to_thread(ProtectionDetails.model_validate, details.model_dump(mode="json"))
         validated = perf_counter()
         state = details.session
         wire = details.model_dump(mode='json')
