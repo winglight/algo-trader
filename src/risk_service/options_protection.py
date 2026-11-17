@@ -7,6 +7,7 @@ cannot install balances, positions, a frozen plan, or writer authority here.
 from ati_shared_sdk.common.options.schedule import protection_deadline
 from contextlib import asynccontextmanager
 from collections import OrderedDict
+from hashlib import sha256
 from copy import copy
 from datetime import timezone
 from uuid import uuid4
@@ -104,9 +105,11 @@ class OptionProtectionRepository:
     async def _save(self, session, details, kind, *, create=False):
         details = ProtectionDetails.model_validate(details.model_dump(mode="json"))
         state = details.session
+        wire = details.model_dump(mode='json')
+        encoded = canonical_bytes(wire)
         params = dict(id=state.protection_session_id, key=account_key(state.execution_target), round=state.round_id,
-            version=state.resource_version, status=state.status, payload=canonical_bytes(details.model_dump(mode="json")).decode(),
-            hash=digest(details.model_dump(mode="json")))
+            version=state.resource_version, status=state.status, payload=encoded.decode(),
+            hash=sha256(encoded).hexdigest())
         if create:
             await session.execute("""INSERT INTO option_protection_session
                 (session_id,account_key,round_id,resource_version,status,payload,payload_hash,updated_at)
@@ -118,7 +121,7 @@ class OptionProtectionRepository:
         # exact database bytes and hash, not just a version or identity.
         self._remember(params['id'], params['hash'], params['payload'], details)
         await self.exposure._event(session, params["key"], params["id"], kind,
-            {"session_id": params["id"], "resource_version": params["version"], "state": details.model_dump(mode="json")})
+            {"session_id": params["id"], "resource_version": params["version"], "state": wire})
         # Ordinary lease keepalives are writes, not new financial inputs.
         # Do not turn them into periodic downstream projection reads.
         if kind != 'GUARDIAN_LEASE_OBSERVED':

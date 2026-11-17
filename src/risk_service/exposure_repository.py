@@ -13,6 +13,7 @@ from typing import Callable, Literal
 from uuid import uuid4
 from contextlib import asynccontextmanager
 from copy import copy
+from hashlib import sha256
 from ati_shared_sdk.common.change_workers import notify_committed
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator, model_serializer
@@ -252,11 +253,12 @@ class ExposureRepository:
                     "ACCOUNT_BUDGET_EVIDENCE_MISMATCH", "Installed financial amounts differ from Account evidence.")
 
     async def _event(self, session, account_key, aggregate_id, event_type, payload):
+        encoded = canonical_bytes(payload)
         await session.execute("""INSERT INTO risk_exposure_outbox
             (event_id,account_key,aggregate_id,event_type,payload_hash,payload,created_at)
             VALUES (:id,:key,:aggregate,:kind,:hash,:payload,:now)""",
             {"id": str(uuid4()), "key": account_key, "aggregate": aggregate_id, "kind": event_type,
-             "hash": digest(payload), "payload": canonical_bytes(payload).decode(), "now": self._now()})
+             "hash": sha256(encoded).hexdigest(), "payload": encoded.decode(), "now": self._now()})
         if event_type == 'ACCOUNT_CHECKPOINT':
             notify_committed(session, 'risk.options.authority', account_key)
 

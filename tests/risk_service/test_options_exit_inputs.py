@@ -12,6 +12,53 @@ from ati_shared_sdk.common.options.models import ExecutionTarget
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('funds_expire_during_quote', [False, True])
+async def test_recording_latency_recaptures_actual_quote_and_rechecks_original_funds(monkeypatch,funds_expire_during_quote):
+    import src.risk_service.options_guardian as module
+    original=datetime.now(timezone.utc)
+    clock=[original]
+    class Clock(datetime):
+        @classmethod
+        def now(cls,tz=None):return clock[0]
+    monkeypatch.setattr(module,'datetime',Clock)
+    def fresh(*a):
+        if (clock[0]-original).total_seconds()>=5:
+            raise OptionDomainError('ACCOUNT_SNAPSHOT_STALE','Original funds expired')
+    account=N(complete=True,blocking_reasons=[],observation=N(as_of=utc_string(original)),require_fresh=fresh)
+    old=N(expires_at=utc_string(original+timedelta(seconds=3)))
+    captured=[]
+    async def quote(*a):
+        if not captured:
+            captured.append(old)
+            return old
+        if funds_expire_during_quote and len(captured)==1:
+            clock[0]+=timedelta(seconds=3)
+        value=N(expires_at=utc_string(clock[0]+timedelta(seconds=3)))
+        captured.append(value)
+        return value
+    details=N(session=N(execution_target=object(),protection_session_id='session',round_id='round',
+        plan_hash='hash',guardian_epoch=2),spec=N(basket_id='basket',legs=[],bindings=[],
+        entry_policy=N(max_leg_skew_ms=1000,max_quote_age_ms=3000)))
+    async def record(*a,**kw):
+        clock[0]+=timedelta(seconds=3)
+        return details
+    repository=N(record_inputs=AsyncMock(side_effect=record))
+    guardian=OptionGuardian(repository,orders=N(protection_snapshot=AsyncMock(return_value=N(
+        ownership=N(as_of=utc_string(original))))),account=N(snapshot=AsyncMock(return_value=account)),
+        market=N(snapshot=AsyncMock(side_effect=quote)),instance_id='guardian')
+    with patch.object(module,'ProtectionOrdersQuery'),patch.object(module,'OptionMarketQuery'):
+        if funds_expire_during_quote:
+            with pytest.raises(OptionDomainError,match='ACCOUNT_SNAPSHOT_STALE'):
+                await guardian.exit_inputs(details)
+        else:
+            observed,market=await guardian.exit_inputs(details)
+            assert observed is details and market is captured[1] and market is not old
+    repository.record_inputs.assert_awaited_once()
+    assert account.observation.as_of==utc_string(original)
+    assert old.expires_at==utc_string(original+timedelta(seconds=3))
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('failure', ['WRITER_EPOCH_CONFLICT', 'WRITER_LEASE_BUSY'])
 async def test_guardian_reacquires_with_orders_epoch_after_a_lost_claim_receipt(failure):
     target = ExecutionTarget(account_id='paper', broker='ALPACA', environment='PAPER', profile_id='paper', expected_generation=1)

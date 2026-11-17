@@ -14,6 +14,61 @@ from src.risk_service.options_guardian import OptionGuardian
 from src.risk_service.options_entry_service import opening_command_expiry
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fail_account',[False,True])
+async def test_claim_joins_independent_current_sources_without_spending_funds_ttl_serially(fail_account):
+    entered={key:asyncio.Event() for key in ('account','orders')}
+    finished=[]
+    async def read(key):
+        entered[key].set()
+        await asyncio.gather(*(event.wait() for event in entered.values()))
+        finished.append(key)
+        if key=='account' and fail_account:raise RuntimeError('Native account unavailable')
+        return object()
+    details=SimpleNamespace(entry_authorization=None,spec=SimpleNamespace(basket_id='basket'),
+        session=SimpleNamespace(execution_target=object(),protection_session_id='session',round_id='round',
+            plan_hash='hash',guardian_epoch=1))
+    repository=SimpleNamespace(get=AsyncMock(return_value=details),record_inputs=AsyncMock(return_value=details))
+    async def account_read(*a,**k):return await read('account')
+    async def orders_read(*a):return await read('orders')
+    guardian=OptionGuardian(repository,account=SimpleNamespace(snapshot=AsyncMock(side_effect=account_read)),
+        orders=SimpleNamespace(protection_snapshot=AsyncMock(side_effect=orders_read)))
+    command=SimpleNamespace(order_group=SimpleNamespace(protection_session_id='session',execution_target=object()))
+    with patch('src.risk_service.options_guardian.ProtectionOrdersQuery'),patch(
+        'src.risk_service.options_entry.entry_authority',AsyncMock()) as authority:
+        async with asyncio.timeout(2):
+            if fail_account:
+                with pytest.raises(RuntimeError,match='Native account unavailable'):
+                    await guardian.entry_authority(command,expected_version=1)
+                repository.record_inputs.assert_not_awaited()
+                authority.assert_not_awaited()
+            else:
+                await guardian.entry_authority(command,expected_version=1)
+                repository.record_inputs.assert_awaited_once()
+    assert set(finished)=={'account','orders'}
+
+
+@pytest.mark.asyncio
+async def test_claim_recaptures_one_newer_scoped_orders_proof_after_a_recording_race():
+    from ati_shared_sdk.common.options.errors import OptionDomainError
+    target=object()
+    details=SimpleNamespace(entry_authorization=None,spec=SimpleNamespace(basket_id='basket'),
+        session=SimpleNamespace(execution_target=target,protection_session_id='session',round_id='round',
+            plan_hash='hash',guardian_epoch=1))
+    account,older,newer=object(),object(),object()
+    repository=SimpleNamespace(get=AsyncMock(return_value=details),record_inputs=AsyncMock(side_effect=[
+        OptionDomainError('PROTECTION_EVIDENCE_STALE','Newer native proof recorded'),details]))
+    guardian=OptionGuardian(repository,account=SimpleNamespace(snapshot=AsyncMock(return_value=account)),
+        orders=SimpleNamespace(protection_snapshot=AsyncMock(side_effect=[older,newer])))
+    command=SimpleNamespace(order_group=SimpleNamespace(protection_session_id='session',execution_target=target))
+    with patch('src.risk_service.options_guardian.ProtectionOrdersQuery'),patch(
+        'src.risk_service.options_entry.entry_authority',AsyncMock()) as authority:
+        await guardian.entry_authority(command,expected_version=1)
+    assert guardian.orders.protection_snapshot.await_count==2
+    assert [call.args for call in repository.record_inputs.await_args_list]==[(older,account),(newer,account)]
+    authority.assert_awaited_once_with(repository,command,account,expected_version=1,orders=None)
+
+
 @pytest.mark.parametrize('dynamic', [False, True])
 def test_fixed_limit_handoff_keeps_source_expiry_and_writer_deadline_separate(dynamic):
     now = datetime.now(timezone.utc)

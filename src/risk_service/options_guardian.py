@@ -128,7 +128,20 @@ class OptionGuardian:
         # reads that same independently checked cache within its original 5s
         # limit; its own SENDING marker must not trigger another collection.
         try:
-            account = await self.account.snapshot(command.order_group.execution_target, refresh=expected_version is not None)
+            if expected_version is None:
+                account = await self.account.snapshot(command.order_group.execution_target, refresh=False)
+            else:
+                state = details.session
+                reads = await asyncio.gather(
+                    self.account.snapshot(command.order_group.execution_target, refresh=True),
+                    self._orders().protection_snapshot(ProtectionOrdersQuery(
+                        context=state.execution_target, protection_session_id=state.protection_session_id,
+                        basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)),
+                    return_exceptions=True)
+                for result in reads:
+                    if isinstance(result, BaseException):
+                        raise result
+                account, observed = reads
         except OptionDomainError as exc:
             log_source_timing(None, details, command, phase=phase, stage='ACCOUNT_REQUEST_REFUSED', started=started, code=exc.code)
             raise
@@ -136,15 +149,22 @@ class OptionGuardian:
         if expected_version is not None:
             # A quote worker may have marked the previous cached Account stale
             # while this native refresh was running. Reconcile fresh Orders
-            # facts after that refresh before checking PREPARED, rather than
-            # letting an obsolete health flag reject the current evidence.
+            # facts joined with that refresh before checking PREPARED. If a
+            # newer native observation won the recording race, read its current
+            # scoped proof once; never overwrite it with the earlier snapshot.
             state = details.session
-            observed = await self._orders().protection_snapshot(ProtectionOrdersQuery(
-                context=state.execution_target, protection_session_id=state.protection_session_id,
-                basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash))
             log_source_timing(account, details, command, phase=phase, stage='ORDERS_RETURNED', started=started)
-            details = await self.repository.record_inputs(observed, account,
-                owner=self.instance_id, epoch=state.guardian_epoch)
+            try:
+                details = await self.repository.record_inputs(observed, account,
+                    owner=self.instance_id, epoch=state.guardian_epoch)
+            except OptionDomainError as exc:
+                if exc.code != 'PROTECTION_EVIDENCE_STALE':
+                    raise
+                observed = await self._orders().protection_snapshot(ProtectionOrdersQuery(
+                    context=state.execution_target, protection_session_id=state.protection_session_id,
+                    basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash))
+                details = await self.repository.record_inputs(observed, account,
+                    owner=self.instance_id, epoch=state.guardian_epoch)
             log_source_timing(account, details, command, phase=phase, stage='INPUTS_RECORDED', started=started)
         orders = None
         if evidence is not None and evidence.request.replacement is not None:
@@ -352,12 +372,24 @@ class OptionGuardian:
                         'OWNERSHIP_STALE', 'Closing needs a current Orders snapshot.')
                 acquired = perf_counter()
                 observed = await self.repository.record_inputs(orders, account, owner=self.instance_id, epoch=state.guardian_epoch)
+                record_ms = int((perf_counter()-acquired)*1000)
                 now = datetime.now(timezone.utc)
                 funds_age = int((now-utc_datetime(account.observation.as_of)).total_seconds()*1000)
                 quote_remaining = int((utc_datetime(market.expires_at)-now).total_seconds()*1000)
+                if quote_remaining <= 2000:
+                    # Durable input recording can itself consume the quote's
+                    # short lifetime. Market is frozen only by authorize_close,
+                    # so reacquire it now without changing a retained command.
+                    market = await self.market.snapshot(market_query)
+                    now = datetime.now(timezone.utc)
+                    quote_remaining = int((utc_datetime(market.expires_at)-now).total_seconds()*1000)
+                    funds_age = int((now-utc_datetime(account.observation.as_of)).total_seconds()*1000)
+                    account.require_fresh(now)
+                    require(0 <= (now-utc_datetime(orders.ownership.as_of)).total_seconds() < 5,
+                            'OWNERSHIP_STALE', 'Closing needs current Orders after quote reacquisition.')
                 if funds_age > 2000 or quote_remaining < 2000:
                     LOGGER.warning('Option exit input handoff short: session=%s funds_age_ms=%s quote_remaining_ms=%s record_ms=%s',
-                        state.protection_session_id, funds_age, quote_remaining, int((perf_counter()-acquired)*1000))
+                        state.protection_session_id, funds_age, quote_remaining, record_ms)
                 account.require_fresh(now)
                 require(quote_remaining > 0, 'QUOTE_EXPIRED', 'Closing quote expired during input recording.')
             except OptionDomainError as exc:
