@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from src.native_strategy_owners import screener_binding_owner
+
 import asyncio
 import contextlib
 import hashlib
@@ -6016,7 +6018,7 @@ class RiskService:
         for identity in identities:
             token = str(identity or "").strip().lower()
             if (
-                token.startswith("spec-deployment:")
+                token.startswith(("spec-deployment:","screener-binding:"))
                 or token.startswith("spec-package:")
                 or token.startswith("wf-")
                 or "__wf-" in token
@@ -7036,7 +7038,8 @@ class RiskService:
             rule_params=rule_params,
         )
         metrics: dict[str, float | int | str | None] = {
-            "origin_strategy_id": 'copilot' if record.metadata.get('kind') == 'copilot_order_protection' else owner_id,
+            "origin_strategy_id": ('copilot' if record.metadata.get('kind') == 'copilot_order_protection'
+                                   else record.strategy_id if record.metadata.get('kind') == 'screener_binding' else owner_id),
             "origin_metrics_owner_id": owner_id,
             "origin_strategy_name": self._to_text(record.metadata.get("strategyName"))
             or self._to_text(record.metadata.get("strategy_name")),
@@ -7109,6 +7112,8 @@ class RiskService:
         deployment_id = self._to_int(metadata.get("deploymentId") or metadata.get("deployment_id"))
         if deployment_id is None:
             owner = str(metadata.get('metricsOwnerId') or '')
+            if metadata.get('kind') == 'screener_binding' and screener_binding_owner(owner):
+                return owner
             if metadata.get('kind') == 'copilot_order_protection' and owner.startswith('copilot-plan:'):
                 return owner
             return None

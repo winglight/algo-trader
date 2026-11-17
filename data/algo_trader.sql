@@ -3315,3 +3315,30 @@ CREATE TABLE IF NOT EXISTS strategy_copilot_plan_executions (
     created_at DOUBLE NOT NULL,
     UNIQUE KEY copilot_plan_once (owner, turn_id, plan_id)
 );
+
+-- Dedicated version-pinned Screener automatic execution, separate from report combinations.
+CREATE TABLE IF NOT EXISTS screener_strategy_bindings (
+    binding_id VARCHAR(64) PRIMARY KEY,screener_id VARCHAR(191) NOT NULL,
+    package_id BIGINT UNSIGNED NOT NULL,version_id BIGINT UNSIGNED NOT NULL,
+    definition_hash VARCHAR(64) NOT NULL,spec_hash VARCHAR(64) NOT NULL,
+    selection_policy VARCHAR(80) NOT NULL,enabled BOOLEAN NOT NULL DEFAULT 0,
+    enabled_at DATETIME(6) NULL,revision BIGINT NOT NULL DEFAULT 1,
+    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    UNIQUE KEY uq_screener_strategy_version(screener_id,package_id,version_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS screener_strategy_execution (
+        binding_id VARCHAR(64) NOT NULL PRIMARY KEY,
+        state_json LONGTEXT NOT NULL, error_code VARCHAR(512) NULL,
+        updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS screener_strategy_intents (
+        intent_id VARCHAR(128) NOT NULL PRIMARY KEY, binding_id VARCHAR(64) NOT NULL,
+        session_date DATE NOT NULL, instrument_id VARCHAR(191) NOT NULL,
+        request_json LONGTEXT NOT NULL, protection_json LONGTEXT NOT NULL,
+        state VARCHAR(32) NOT NULL, result_json LONGTEXT NULL, expires_at DATETIME(6) NOT NULL,
+        created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+        updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+        KEY idx_screener_intents_binding(binding_id,session_date,intent_id),
+        UNIQUE KEY uq_screener_entry(binding_id,session_date,instrument_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

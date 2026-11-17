@@ -1,5 +1,6 @@
 """Order submission and execution coordination for the Orders service."""
 
+from src.native_strategy_owners import standalone_spec_owner, standalone_strategy_matches
 
 import asyncio
 import contextlib
@@ -2043,8 +2044,8 @@ class OrderExecutionService:
                 or not submission.workflow_id or not submission.spec_hash
                 or len(submission.workflow_id) > 191 or len(submission.spec_hash) > 191
                 or ((not submission.deployment_id or submission.deployment_id <= 0)
-                    and not (submission.deployment_id is None and submission.strategy == 'copilot'
-                             and re.fullmatch(r'copilot-plan:[0-9a-f]{64}', str(submission.metrics_owner_id or ''))))
+                    and not (submission.deployment_id is None
+                             and standalone_strategy_matches(submission.metrics_owner_id,submission.strategy)))
                 or str(submission.sec_type or "").upper() in {"CRYPTO", "CRYPTO_SPOT", "CRYPTO_PERPETUAL"}
                 or (self._contract_id_from_submission(submission) is None
                     and not submission.local_symbol)):
@@ -2132,7 +2133,7 @@ class OrderExecutionService:
             # mutate the caller's original intent if it retries the same object.
             submission = replace(submission)
         submission.reduce_only = self._is_reduce_only_submission(submission)
-        strategy_owned = str(self._resolve_submission_metrics_owner(submission) or "").startswith("spec-deployment:")
+        strategy_owned = str(self._resolve_submission_metrics_owner(submission) or "").startswith(("spec-deployment:","screener-binding:"))
         self.active_submissions += 1
         try:
             if submission.reduce_only or strategy_owned:
@@ -2578,7 +2579,7 @@ class OrderExecutionService:
         owner = f"spec-deployment:{deployment}"
         if deployment is None:
             owner = scope.get('expected_metrics_owner_id')
-            if (not isinstance(owner, str) or re.fullmatch(r'copilot-plan:[0-9a-f]{64}', owner) is None
+            if (not standalone_spec_owner(owner)
                     or record.deployment_id is not None or record.metrics_owner_id != owner
                     or record.workflow_id != scope['expected_workflow_id'] or record.spec_hash != scope['expected_spec_hash']):
                 return False
@@ -2792,7 +2793,7 @@ class OrderExecutionService:
                 "expected_local_symbol": submission.local_symbol,
                 "expected_opened_at": metadata["expected_position_opened_at"],
             }
-            if pending.deployment_id is None and str(pending.metrics_owner_id or '').startswith('copilot-plan:'):
+            if pending.deployment_id is None and standalone_spec_owner(pending.metrics_owner_id):
                 original_scope['expected_metrics_owner_id'] = pending.metrics_owner_id
             if owned_scope is not None:
                 # Native cycle validation above proves scale-ins belong to this

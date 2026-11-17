@@ -263,6 +263,7 @@ def create_app(
         app.state.strategy_spec_repository = None
         app.state.strategy_spec_runtime_evaluation_service = None
         app.state.combination_refresh_service = None
+        app.state.screener_execution = None
         app.state.resume_pending_llm_evaluations_task = None
         app.state.llm_service = None
         app.state.local_llm_service = None
@@ -306,6 +307,8 @@ def create_app(
                 await CombinationReports(repository).ensure_schema()
                 from .screener_bindings import ScreenerBindings
                 await ScreenerBindings(repository).ensure_schema()
+                from .screener_execution_store import ExecutionStore
+                await ExecutionStore(repository).ensure_schema()
                 local_llm_service = LocalLlmService(
                     LocalLlmProviderStore(
                         database_engine.session_factory(),
@@ -603,6 +606,16 @@ def create_app(
                 return (await ServiceConfigResolver("screeners", discovery=discovery).resolve()).base_url
 
             app.state.screeners_client = ScreenersServiceClient(base_url_resolver=_resolve_report_screeners)
+            from .screener_execution import ScreenerExecution
+            from .screener_execution_native import NativeScreenerExecution
+            from .combination_calendar import CashEquityCalendar
+            screener_calendar = CashEquityCalendar()
+            app.state.screener_execution = ScreenerExecution(repository,
+                NativeScreenerExecution(app.state.strategy_spec_service,app.state.screeners_client,
+                    broker_capability_client,calendar=screener_calendar,
+                    fee_profile_id=env_map.get('SCREENER_EXECUTION_FEE_PROFILE_ID','fee_profile.ibkr_default.v2')),
+                signals=deployment_changes,calendar=screener_calendar)
+            app.state.screener_execution.start()
             engine = report_replay_engine or create_report_replay_engine(
                 workflow_builder=app.state.strategy_spec_service._build_workflow_definition,
                 market_data_client_provider=lambda: getattr(app.state, "market_data_client", None),
@@ -694,6 +707,9 @@ def create_app(
             )
         yield
 
+        screener_execution = getattr(app.state,'screener_execution',None)
+        if screener_execution is not None:
+            await screener_execution.close()
         report_refresh = getattr(app.state, "combination_refresh_service", None)
         if report_refresh is not None:
             await report_refresh.stop()

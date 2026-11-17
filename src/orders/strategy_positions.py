@@ -29,7 +29,7 @@ async def current_owned_positions(service: Any, ledger: Any, order: Any, *, quan
 
 async def admit_strategy_entry(service: Any, order: Any) -> None:
     """An opposite entry cannot net somebody else's native or pending inventory."""
-    if not str(getattr(order, "metrics_owner_id", None) or "").startswith(("spec-deployment:", "copilot-plan:")):
+    if not str(getattr(order, "metrics_owner_id", None) or "").startswith(("spec-deployment:", "copilot-plan:", "screener-binding:")):
         return
     from .models import OrderStatus
     from .service import _is_auto_inactive_zombie_reason

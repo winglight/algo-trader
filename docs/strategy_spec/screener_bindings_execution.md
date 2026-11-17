@@ -1,0 +1,15 @@
+# Screener strategy execution
+
+The Trading strategies tab binds immutable SCREENER package versions and arms a dedicated live owner. Saving does not immediately place an order. The owner uses the shared candidate selection contract and shared pattern/portfolio state; report combinations and legacy one-shot deployments remain independent. Existing disabled bindings stay disabled until explicitly saved again.
+
+The worker receives committed candidate and Orders changes, real closed five-minute bars, and exact session/entry deadlines. Historical bars initialize indicators only. It does not execute missed historical proposals. Selection retains the existing twenty-minute checkpoints, three distinct candidate appearances, current visibility and three daily symbols; there is no binding-count quota. Each binding shares its declared risk capacity across all selected symbols.
+
+Native Orders executions, including partial fills and fees, determine entries, losses, inventory and cooldowns. Missing fill evidence holds capacity. Durable PREPARED intents commit before submission; native command IDs recover an unknown response without creating another order. Entries use a matching timestamped ask no older than ten seconds, and price-bounded entries expire after thirty seconds; cancellation and pause preserve protection for filled inventory. Final admission rechecks binding identity and current native Risk. Brokers, accounts and execution environments are selected only by Broker Runner.
+
+Stop/target and session protection are frozen in binding-owned Risk/EE records. Pattern failure, session flattening and the declared account daily-loss stop close only surviving native lots of this binding, with explicit CLOSE semantics and native entry links. Pausing stops new orders and cancels unfilled entry orders; it does not discard protection for existing fills. Resume by saving the same validated immutable binding again.
+
+`SCREENER_EXECUTION_FEE_PROFILE_ID` selects a versioned SDK fee estimate for entry budgeting; the default is `fee_profile.ibkr_default.v2`, consistent with the local USD equity estimate. This does not select an execution connection. Actual PnL and commission always come from native Orders. Missing quotes, current available funds, daily PnL, frozen inputs or Risk/Orders availability produce a visible HELD state rather than invented values.
+
+Execution tables are `screener_strategy_bindings`, `screener_strategy_execution` and `screener_strategy_intents`. Startup initializes these tables and adds nullable `enabled_at` to existing bindings; it never arms old disabled rows. Current engine work is serialized per process, with InnoDB row locks also fencing multiple processes. It creates no strategy deployment and writes no report combination.
+
+Engineering validation uses the disposable loopback `SCREENER_TEST_MARIADB_URL` schema prefix `screener_test_bug865_`. Broker, market, Risk and Orders I/O must be mocked. Source/test changes do not authorize production deployment or real trading.

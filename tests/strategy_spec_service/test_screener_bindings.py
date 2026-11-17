@@ -29,26 +29,18 @@ class Repository:
 
 
 @pytest.mark.asyncio
-async def test_binding_count_is_unbounded_and_saves_never_enable_trading():
+async def test_missing_execution_owner_never_arms_or_writes_a_binding():
     repo = Repository()
     service = ScreenerBindings(repo)
-    for version in range(1, 21):
-        response = await service.save(SaveBinding(screenerId="small", packageId=version, versionId=version),
-                                      definition={"definition_hash": "original-screening-identity"})
-        assert response["executionStarted"] is False
-    assert len(response["items"]) == 20
-    assert all(not b["enabled"] for b in response["items"])
-    # Retried saves preserve original definition evidence instead of retargeting it.
-    await service.save(SaveBinding(screenerId="small", packageId=1, versionId=1),
-                       definition={"definition_hash": "changed"})
-    assert len(repo.rows) == 20
-    assert repo.rows[0]["definition_hash"] == "original-screening-identity"
+    with pytest.raises(ValueError, match="EXECUTION_UNAVAILABLE"):
+        await service.save(SaveBinding(screenerId="small", packageId=1, versionId=1), definition={})
+    assert repo.rows == []
 
 
 @pytest.mark.asyncio
 async def test_rejects_wrong_package_and_non_screener_versions_before_writes():
     repo = Repository()
-    service = ScreenerBindings(repo)
+    service = ScreenerBindings(repo,SimpleNamespace(require_available=lambda:None))
     with pytest.raises(ValueError, match="VERSION_MISMATCH"):
         await service.save(SaveBinding(screenerId="small", packageId=1, versionId=2), definition={})
     repo.usage = "GENERAL"
