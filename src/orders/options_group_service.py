@@ -76,7 +76,7 @@ class OptionGroupService:
             try:
                 receipt = await self.runner.submit_option_group(original, recover=True)
             except OptionDomainError as recovery_error:
-                if recovery_error.code != 'OPTION_DISPATCH_NOT_FOUND':
+                if recovery_error.code not in {'OPTION_DISPATCH_NOT_FOUND', 'OPTION_DISPATCH_NOT_STARTED'}:
                     raise
                 changed = await self.dispatches.expire_not_started(original)
                 if not changed:
