@@ -5414,6 +5414,11 @@ class MarketDataService:
         except ContractQualificationServiceUnavailableError:
             raise
         except Exception as exc:
+            if _is_contract_qualification_service_unavailable(exc):
+                self._schedule_qualification_recovery(config, exc)
+                raise ContractQualificationServiceUnavailableError(
+                    f"Adapter contract qualification unavailable for {symbol}: {exc}"
+                ) from exc
             LOGGER.warning("Adapter contract qualification failed for %s: %s", symbol, exc)
             return
         qualified = contract_descriptor(qualified)
