@@ -573,6 +573,8 @@ class OptionGuardian:
             # Otherwise other rounds keep rewriting the shared Risk account
             # while the current round's funds and three-second BBO age out.
             async with self._exit_input_locks.setdefault(key, asyncio.Lock()):
+                details = await self.repository.get(details.session.protection_session_id,
+                    details.session.execution_target)
                 return await self._advance_current(details, **kwargs)
         return await self._advance_current(details, **kwargs)
 

@@ -8,7 +8,7 @@ from src.risk_service.options_guardian import OptionGuardian
 
 
 def details(account='synthetic', generation=1):
-    return N(session=N(execution_target=ExecutionTarget(account_id=account, broker='IBKR',
+    return N(session=N(protection_session_id=f'synthetic-{account}-{generation}',execution_target=ExecutionTarget(account_id=account, broker='IBKR',
         environment='PAPER', profile_id='paper', expected_generation=generation)))
 
 
@@ -75,6 +75,10 @@ async def test_other_round_cannot_rewrite_observations_during_current_exit_hando
         started.set()
         await release.wait()
     guardian._advance_current = AsyncMock(side_effect=observe_and_send)
+    refreshed = {v.session.protection_session_id:v for v in (first,other)}
+    renewed = N(session=other.session,active_close_intent_id=other.active_close_intent_id)
+    refreshed[other.session.protection_session_id] = renewed
+    guardian.repository.get = AsyncMock(side_effect=lambda identity,target:refreshed[identity])
     task = asyncio.create_task(guardian.advance(first))
     await started.wait()
     waiting = asyncio.create_task(guardian.advance(other))
@@ -83,7 +87,7 @@ async def test_other_round_cannot_rewrite_observations_during_current_exit_hando
         assert captured == [first]
         release.set()
         await asyncio.gather(task, waiting)
-        assert captured == [first, other]
+        assert captured == [first, renewed]
     finally:
         release.set()
         await asyncio.gather(task, waiting, return_exceptions=True)

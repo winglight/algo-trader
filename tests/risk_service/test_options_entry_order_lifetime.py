@@ -87,6 +87,7 @@ def test_retained_full_close_uses_fresh_exit_checks_without_rewriting_trigger_st
     if case == 'profit_stage': current.close_reason = 'PROFIT_STAGE'
     if case == 'partial': current.requested_groups = 1
     guardian.close = AsyncMock()
+    guardian.repository.get = AsyncMock(return_value=current)
     asyncio.run(guardian.advance(current, observe=False))
     guardian.close.assert_awaited_once_with(current)
     if case == 'full': guardian.evaluate.assert_not_awaited()

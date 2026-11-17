@@ -23,7 +23,7 @@ async def test_expired_unaccepted_successor_is_proved_absent_before_replacing_pr
         current.close_authorization = None
         return current
     proof = object()
-    repository = N(retire_unaccepted_close=AsyncMock(side_effect=retire))
+    repository = N(retire_unaccepted_close=AsyncMock(side_effect=retire),get=AsyncMock(return_value=current))
     orders = N(prove_unaccepted_close=AsyncMock(return_value=proof))
     guardian = OptionGuardian(repository, orders=orders, instance_id='guardian')
     guardian.observe = AsyncMock(return_value=current)
