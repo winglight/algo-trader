@@ -104,6 +104,8 @@ def test_fresh_financial_observations_survive_connection_counter_resets():
             assert await repo.latest(original) == latest
             assert await repo.latest(current, checkpoint=live['checkpoint']) == live
             assert await repo.latest(original, checkpoint=latest['checkpoint']) == latest
+            assert await repo.latest(current, exact_context=True) == live
+            assert await repo.latest(original, exact_context=True) == latest
             old = evidence(current, now[0]-timedelta(seconds=1))
             # Exact retries remain immutable; changing old source evidence is stale.
             with pytest.raises(OptionDomainError, match='ACCOUNT_SNAPSHOT_STALE'):
@@ -490,4 +492,19 @@ def test_archived_lifecycle_and_ownership_survive_reconnect_without_relabelling_
             assert await repo.by_checkpoint(changed,first['checkpoint'])==first
             page=await repo.lifecycle_events(changed)
             assert page['events'][0]['event']['delivered_shares']==-100
+    asyncio.run(scenario())
+
+
+def test_scoped_cached_read_does_not_renew_an_older_generation_clock():
+    async def scenario():
+        async with database() as (repo, original, now, sessions):
+            first = await repo.record(*evidence(original, now[0]))
+            current = copy(original, expected_generation=2)
+            now[0] += timedelta(seconds=6)
+            head = await repo.record(*evidence(current, now[0]))
+            assert await repo.latest(original) == head  # Financial reporting remains account scoped.
+            assert await repo.latest(current, exact_context=True) == head
+            with pytest.raises(OptionDomainError, match='ACCOUNT_SNAPSHOT_STALE'):
+                await repo.latest(original, exact_context=True)
+            assert first['observation']['as_of'] != head['observation']['as_of']
     asyncio.run(scenario())

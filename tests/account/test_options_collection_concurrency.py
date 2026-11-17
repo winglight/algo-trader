@@ -29,7 +29,7 @@ async def test_parallel_refresh_shares_one_capture_but_each_caller_keeps_its_own
         await release.wait()
         return N(execution_target=value, as_of='unchanged-native-time')
     actor.broker.option_account_observation.side_effect = capture
-    def latest(value, *, max_age_ms, checkpoint=None):
+    def latest(value, *, max_age_ms, checkpoint=None, exact_context=False):
         if max_age_ms < 100:
             raise OptionDomainError('ACCOUNT_SNAPSHOT_STALE', 'Immutable source is older than this caller allows.')
         return {'as_of':'unchanged-native-time'}
@@ -125,7 +125,7 @@ async def test_refresh_returns_its_exact_capture_when_another_generation_publish
     actor, target = service()
     captured = {'checkpoint':'captured-original-scope'}
     actor.repository.record.return_value = captured
-    async def latest(value, *, max_age_ms, checkpoint=None):
+    async def latest(value, *, max_age_ms, checkpoint=None, exact_context=False):
         # A concurrent current-generation publication now owns the global head.
         if checkpoint is None:
             return {'checkpoint':'different-generation-head'}

@@ -109,7 +109,7 @@ class OptionAccountEvidenceService:
         # Another recovery generation can publish after our capture completes.
         # Return the exact persisted capture we awaited, with the same original
         # freshness checks, instead of accidentally switching its source scope.
-        payload = await self.repository.latest(target, max_age_ms=max_age_ms,
+        payload = await self.repository.latest(target, max_age_ms=max_age_ms, exact_context=True,
             **({'checkpoint': collected['checkpoint']} if refresh else {}))
         return payload
 

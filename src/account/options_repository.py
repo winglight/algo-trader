@@ -178,16 +178,23 @@ class OptionAccountRepository:
                 "snapshot_id": observation.snapshot_id, "complete": not reasons, "blocking_reasons": sorted(reasons)})
             return payload
 
-    async def latest(self, target: ExecutionTarget, *, max_age_ms: int = 5000, checkpoint: str | None = None) -> dict:
+    async def latest(self, target: ExecutionTarget, *, max_age_ms: int = 5000, checkpoint: str | None = None,
+                     exact_context: bool = False) -> dict:
         require(type(max_age_ms) is int and 0 < max_age_ms <= 5000, "ACCOUNT_FRESHNESS_INVALID", "Account entry evidence age is at most 5000ms.")
         key = account_key(target)
         async with self.sessions() as session:
             predicate = ' AND checkpoint=:checkpoint' if checkpoint is not None else ''
+            if exact_context:
+                predicate += ' AND profile_id=:profile AND generation=:generation'
             row = await self._row(session, """SELECT * FROM option_account_snapshot
                 WHERE account_key=:key""" + predicate + ' ORDER BY account_sequence DESC LIMIT 1',
-                {'key': key, **({'checkpoint': checkpoint} if checkpoint is not None else {})})
+                {'key': key, **({'checkpoint': checkpoint} if checkpoint is not None else {}),
+                 **({'profile': target.profile_id, 'generation': target.expected_generation} if exact_context else {})})
             self._scope(row, target)
             payload = self._payload(row["payload"])
+            if exact_context:
+                require(payload['observation']['execution_target'] == target.model_dump(mode='json'),
+                    'EXECUTION_TARGET_CHANGED', 'The cached source differs from the requested option context.')
             now = self.clock()
             require(0 <= (now - utc_datetime(payload["observation"]["as_of"])).total_seconds() * 1000 <= max_age_ms,
                     "ACCOUNT_SNAPSHOT_STALE", "Stored account snapshot needs broker refresh.")
