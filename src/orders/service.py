@@ -2884,6 +2884,23 @@ class OrderExecutionService:
         submission.pricing_trace_json = {**plan, "instrumentId": instrument_id}
         submission.raw_payload = {**raw, "executionSettings": submission.pricing_trace_json}
 
+    def _native_position_effect(self, submission: OrderSubmission) -> str | None:
+        """Preserve explicit close intent when restoring legacy order payloads."""
+        effect = self._normalise_position_effect(submission.position_effect)
+        raw = submission.raw_payload if isinstance(submission.raw_payload, Mapping) else {}
+        metadata = raw.get("metadata") if isinstance(raw.get("metadata"), Mapping) else {}
+        for container in (raw, metadata):
+            effect = effect or self._normalise_position_effect(
+                container.get("position_effect") or container.get("positionEffect")
+            )
+        if self._is_reduce_only_submission(submission):
+            if effect in {PositionEffect.OPEN, PositionEffect.REVERSE}:
+                raise OrderExecutionError(f"reduce_only_conflicts_with_{effect.value.lower()}")
+            # Native OPEN/CLOSE describes the execution direction, including a
+            # partial reduction. Runner still checks actual side and capacity.
+            return "CLOSE"
+        return effect.value if effect is not None else None
+
     async def _submit_to_ib(
         self,
         *,
@@ -2895,6 +2912,7 @@ class OrderExecutionService:
         adapter_order_id: str | None = None,
         admission_intent=None,
     ) -> OrderResult:
+        position_effect = self._native_position_effect(submission)
         client = await self._ensure_ib_client() if admission_intent is None else None
         if admission_intent is not None:
             require(sec_type == "STK" and self._guarded_runner_client is not None and self._exposure_admission is not None,
@@ -2923,7 +2941,7 @@ class OrderExecutionService:
                 tif=tif,
                 account=submission.account if submission.reduce_only else None,
                 client_order_id=submission.client_order_id,
-                position_effect=(submission.position_effect.value if isinstance(submission.position_effect, PositionEffect) else submission.position_effect),
+                position_effect=position_effect,
                 adapter_order_id=adapter_order_id,
                 adapter_parameters=adapter_parameters,
             )
@@ -2949,7 +2967,7 @@ class OrderExecutionService:
                 account=None,
                 client_order_id=submission.client_order_id,
                 outside_rth=submission.outside_rth,
-                position_effect=(submission.position_effect.value if isinstance(submission.position_effect, PositionEffect) else submission.position_effect),
+                position_effect=position_effect,
                 adapter_order_id=adapter_order_id,
                 adapter_parameters=adapter_parameters,
             )
@@ -2968,7 +2986,7 @@ class OrderExecutionService:
             account=None,
             client_order_id=submission.client_order_id,
             outside_rth=submission.outside_rth,
-            position_effect=(submission.position_effect.value if isinstance(submission.position_effect, PositionEffect) else submission.position_effect),
+            position_effect=position_effect,
             adapter_order_id=adapter_order_id,
             adapter_parameters=adapter_parameters,
         )
