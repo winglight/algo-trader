@@ -13,7 +13,7 @@ from tests.orders.test_options_journal_push import until
 
 def service():
     target = ExecutionTarget(broker='opaque-provider', environment='LIVE', account_id='account', profile_id='profile', expected_generation=1)
-    repo = N(record=AsyncMock(), latest=AsyncMock(return_value={'checkpoint':'original', 'as_of':'original-source-time'}))
+    repo = N(record=AsyncMock(return_value={"checkpoint":"original"}), latest=AsyncMock(return_value={'checkpoint':'original', 'as_of':'original-source-time'}))
     broker = N(guard_target=AsyncMock(), current_target=AsyncMock(return_value=target),
         option_account_observation=AsyncMock(return_value=N(execution_target=target)),
         option_account_capabilities=AsyncMock(return_value=N(execution_target=target)))
@@ -29,7 +29,7 @@ async def test_parallel_refresh_shares_one_capture_but_each_caller_keeps_its_own
         await release.wait()
         return N(execution_target=value, as_of='unchanged-native-time')
     actor.broker.option_account_observation.side_effect = capture
-    def latest(value, *, max_age_ms):
+    def latest(value, *, max_age_ms, checkpoint=None):
         if max_age_ms < 100:
             raise OptionDomainError('ACCOUNT_SNAPSHOT_STALE', 'Immutable source is older than this caller allows.')
         return {'as_of':'unchanged-native-time'}
@@ -118,3 +118,27 @@ async def test_full_profile_generation_scope_isolation_and_shutdown_owns_read_ta
     assert all(isinstance(result, asyncio.CancelledError) for result in results)
     assert not actor._collections
     actor.repository.record.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_refresh_returns_its_exact_capture_when_another_generation_publishes():
+    actor, target = service()
+    captured = {'checkpoint':'captured-original-scope'}
+    actor.repository.record.return_value = captured
+    async def latest(value, *, max_age_ms, checkpoint=None):
+        # A concurrent current-generation publication now owns the global head.
+        if checkpoint is None:
+            return {'checkpoint':'different-generation-head'}
+        assert checkpoint == captured['checkpoint'] and value == target
+        if max_age_ms < 100:
+            raise OptionDomainError('ACCOUNT_SNAPSHOT_STALE', 'The captured source remains subject to its original age.')
+        return {'checkpoint':checkpoint, 'as_of':'unchanged-native-time'}
+    actor.repository.latest.side_effect = latest
+    try:
+        answer = await actor.snapshot(target, refresh=True, max_age_ms=3000)
+        assert answer == {'checkpoint':captured['checkpoint'],'as_of':'unchanged-native-time'}
+        with pytest.raises(OptionDomainError, match='original age'):
+            await actor.snapshot(target, refresh=True, max_age_ms=1)
+        assert await actor.snapshot(target, refresh=False) == {'checkpoint':'different-generation-head'}
+    finally:
+        await actor.close()

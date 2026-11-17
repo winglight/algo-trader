@@ -103,10 +103,14 @@ class OptionAccountEvidenceService:
                     if not done.cancelled():
                         done.exception()
                 task.add_done_callback(finished)
-            await asyncio.shield(task)
+            collected = await asyncio.shield(task)
         # Cached reads never queue behind a slow native activity collection.
         # Every caller still checks its own age limit against original evidence.
-        payload = await self.repository.latest(target, max_age_ms=max_age_ms)
+        # Another recovery generation can publish after our capture completes.
+        # Return the exact persisted capture we awaited, with the same original
+        # freshness checks, instead of accidentally switching its source scope.
+        payload = await self.repository.latest(target, max_age_ms=max_age_ms,
+            **({'checkpoint': collected['checkpoint']} if refresh else {}))
         return payload
 
     async def _collect(self, target):
@@ -147,7 +151,7 @@ class OptionAccountEvidenceService:
                     "EXECUTION_TARGET_CHANGED", "Collected evidence differs from the requested scope.")
             await self.guard(target)
             guarded = perf_counter()
-            await self.repository.record(observation, ownership, capabilities)
+            collected = await self.repository.record(observation, ownership, capabilities)
             if isinstance(observation, BrokerAccountObservation):
                 age = (datetime.now(timezone.utc)-utc_datetime(observation.as_of)).total_seconds()*1000
                 if age > 2000:
@@ -155,6 +159,7 @@ class OptionAccountEvidenceService:
                         'Option account collection source age_ms=%s capture_ms=%s ownership_ms=%s guard_ms=%s record_ms=%s',
                         int(age), int((captured-started)*1000), int((owned-captured)*1000),
                         int((guarded-owned)*1000), int((perf_counter()-guarded)*1000))
+            return collected
 
     async def checkpoint(self, target: ExecutionTarget, checkpoint: str) -> dict:
         await self.guard(target)

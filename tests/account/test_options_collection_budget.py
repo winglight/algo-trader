@@ -26,6 +26,7 @@ async def test_orders_ownership_is_collected_after_slow_native_history():
         return N(execution_target=value, as_of=clock[0])
     async def record(observed, owned, capabilities):
         assert observed.as_of == owned.as_of == clock[0]
+        return {"checkpoint":"original"}
     repo = N(record=AsyncMock(side_effect=record), latest=AsyncMock(return_value={"complete": True}))
     broker = N(guard_target=AsyncMock(), option_account_capabilities=AsyncMock(return_value=N(execution_target=target)),
         option_account_observation=observation)
@@ -58,7 +59,7 @@ async def test_permissions_and_native_capture_overlap_but_ownership_stays_last()
         assert steps==['native-finished']
         steps.append('ownership')
         return N(execution_target=value)
-    repo=N(record=AsyncMock(),latest=AsyncMock(return_value={'complete':True}))
+    repo=N(record=AsyncMock(return_value={"checkpoint":"original"}),latest=AsyncMock(return_value={'complete':True}))
     broker=N(guard_target=AsyncMock(),option_account_observation=observation,option_account_capabilities=capabilities)
     service=OptionAccountEvidenceService(repo,broker=broker,orders=N(option_ownership=ownership))
     assert await asyncio.wait_for(service.snapshot(target,refresh=True),2)=={'complete':True}
@@ -74,7 +75,7 @@ async def test_near_expiry_permissions_are_refreshed_without_reminting_native_fi
     fresh=N(execution_target=target,valid_until=(now+timedelta(seconds=30)).isoformat().replace('+00:00','Z'))
     observed=N(execution_target=target,as_of='2026-10-20T20:00:00Z')
     owned=N(execution_target=target)
-    repo=N(record=AsyncMock(),latest=AsyncMock(return_value={'complete':True}))
+    repo=N(record=AsyncMock(return_value={"checkpoint":"original"}),latest=AsyncMock(return_value={'complete':True}))
     broker=N(guard_target=AsyncMock(),option_account_observation=AsyncMock(return_value=observed),
         option_account_capabilities=AsyncMock(side_effect=[original,fresh]))
     service=OptionAccountEvidenceService(repo,broker=broker,orders=N(option_ownership=AsyncMock(return_value=owned)))
@@ -134,7 +135,7 @@ async def test_serial_native_ib_permissions_do_not_age_balances_before_ownership
         require((clock[0]-captured[-1].as_of).total_seconds()<=3,
                 'ACCOUNT_SNAPSHOT_STALE','Original native balances exceeded the unchanged three-second bound.')
         return {'complete':True}
-    repo=N(record=AsyncMock(),latest=latest)
+    repo=N(record=AsyncMock(return_value={"checkpoint":"original"}),latest=latest)
     service=OptionAccountEvidenceService(repo,
         broker=N(guard_target=AsyncMock(),option_account_observation=observation,option_account_capabilities=capabilities),
         orders=N(option_ownership=ownership))

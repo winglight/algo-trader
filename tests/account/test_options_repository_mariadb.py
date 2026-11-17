@@ -102,6 +102,8 @@ def test_fresh_financial_observations_survive_connection_counter_resets():
             assert latest['observation']['execution_target'] == original.model_dump(mode='json')
             assert await repo.latest(current) == latest
             assert await repo.latest(original) == latest
+            assert await repo.latest(current, checkpoint=live['checkpoint']) == live
+            assert await repo.latest(original, checkpoint=latest['checkpoint']) == latest
             old = evidence(current, now[0]-timedelta(seconds=1))
             # Exact retries remain immutable; changing old source evidence is stale.
             with pytest.raises(OptionDomainError, match='ACCOUNT_SNAPSHOT_STALE'):
