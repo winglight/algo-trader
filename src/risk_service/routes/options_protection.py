@@ -78,7 +78,7 @@ def close_authority_projection(details):
     # every field consumed by Orders' unchanged admission/send checks. The
     # full ledger, entry proof and account history remain in Risk storage.
     fields = {'session', 'spec', 'reservation_id', 'health_reasons', 'active_close_intent_id',
-        'close_reason', 'requested_groups', 'close_authorization', 'replacement_receipt'}
+        'close_reason', 'requested_groups', 'close_authorization'}
     if details.close_authorization is None or details.close_authorization.market is None:
         fields.add('market_evidence')
     from ati_shared_sdk.common.options.protection import ProtectionDetails

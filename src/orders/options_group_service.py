@@ -365,15 +365,38 @@ class OptionGroupService:
                     raise result
             (details, permit, issuer), adapter_id = reads
             authority = details.close_authorization
-            replacement = details.replacement_receipt if authority.replaces_group_id is not None else None
-            require(authority.replaces_group_id is None or (replacement is not None
-                    and replacement.request.order_group_id == authority.replaces_group_id and replacement.receipt_hash == authority.reconciliation_hash),
-                    "REPLACEMENT_EVIDENCE_INVALID", "Risk replacement authority must retain the exact Orders reconciliation.")
+            replacement = await self._closing_replacement(group, details)
             receipt = await self.repository.accept(command, details.spec,
                 issuer=issuer,
                 guardian_instance_id=authority.guardian_instance_id, adapter_id=adapter_id, close_permit=permit, replacement_receipt=replacement)
         await self.guard.guard(group.execution_target)
         return receipt
+
+    async def _closing_replacement(self, group, details):
+        authority = details.close_authorization
+        if authority.replaces_group_id is None:
+            return None
+        replacement = details.replacement_receipt
+        if replacement is None:
+            # Risk's current permit binds this exact immutable receipt hash.
+            # Orders already owns its full original reconciliation; loading
+            # it locally avoids transmitting nested Account/history records
+            # back from Risk during the three-second quote handoff.
+            from ati_shared_sdk.common.options.account_evidence import account_key
+            from ati_shared_sdk.common.options.protection import ProtectionReplacementReceipt
+            from .options_ownership import payload
+            async with self.repository.sessions() as session:
+                stored = await row(session, '''SELECT payload FROM option_close_reconciliation
+                    WHERE account_key=:key AND group_id=:id AND receipt_hash=:hash''',
+                    dict(key=account_key(group.execution_target), id=authority.replaces_group_id,
+                         hash=authority.reconciliation_hash))
+            require(stored is not None, 'REPLACEMENT_EVIDENCE_INVALID', 'Orders has no exact retained reconciliation.')
+            replacement = ProtectionReplacementReceipt.model_validate(payload(stored['payload']))
+        require(replacement.request.order_group_id == authority.replaces_group_id
+                and replacement.receipt_hash == authority.reconciliation_hash
+                and replacement.request.query.context == group.execution_target,
+                'REPLACEMENT_EVIDENCE_INVALID', 'The current permit and retained reconciliation differ.')
+        return replacement
 
     async def accept_open(self, command):
         command = OptionOrderGroupCommand.model_validate(command.model_dump(mode="json"))

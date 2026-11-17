@@ -62,3 +62,58 @@ async def test_current_projection_uses_the_same_exact_command_and_writer_checks(
     details.session.guardian_epoch += 1
     with pytest.raises(OptionDomainError, match='WRITER_FENCED'):
         await service._authority(command)
+
+
+def replacement_source():
+    from datetime import datetime, timezone
+    from ati_shared_sdk.common.options.canonical import digest, utc_string
+    from ati_shared_sdk.common.options.protection import ProtectionOrdersEvidence, ProtectionReplacementReceipt
+    original, target = source()
+    spec, opening = inputs(target)
+    now = datetime.now(timezone.utc)
+    account = snapshot(target=target, now=now)
+    previous = opening.order_group.model_copy(update=dict(status='CANCELED'))
+    query = dict(context=target.model_dump(mode='json'),protection_session_id=previous.protection_session_id,
+        basket_id=previous.basket_id,round_id=previous.round_id,plan_hash=previous.plan_hash)
+    wire = dict(query=query,ownership=account.ownership.model_dump(mode='json'),financial_sequence=1,raw_sequence=1,
+        groups=[dict(order_group=previous.model_dump(mode='json'),resource_version=1,active_close=False,progress_reasons=[])],lots=[])
+    orders = ProtectionOrdersEvidence(**wire,checkpoint=digest(wire))
+    body = dict(request=dict(query=query,guardian_instance_id='guardian',guardian_epoch=1,
+        order_group_id=previous.order_group_id,purpose='FLATTEN'),orders=orders.model_dump(mode='json'),
+        account=account.model_dump(mode='json'),terminal_groups=[dict(group_id=previous.order_group_id,
+            status='CANCELED',effective_at=utc_string(now),raw_receipt_id='synthetic-native-terminal')],
+        allocations=[],checked_at=utc_string(now))
+    receipt = ProtectionReplacementReceipt(**body,receipt_hash=digest(body))
+    authority = original.close_authorization.model_copy(update=dict(replaces_group_id=previous.order_group_id,
+        reconciliation_hash=receipt.receipt_hash))
+    return original.model_copy(update=dict(close_authorization=authority,replacement_receipt=receipt)), receipt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure', [None,'missing','changed_hash','changed_reference'])
+async def test_current_permit_reference_loads_and_validates_orders_original_receipt(failure):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace as N
+    from unittest.mock import patch
+    from ati_shared_sdk.common.options.canonical import digest
+    from src.orders.options_group_service import OptionGroupService
+    original, receipt = replacement_source()
+    projected = close_authority_projection(original)
+    assert projected.replacement_receipt is None
+    assert original.replacement_receipt is receipt
+    assert projected.close_authorization.reconciliation_hash == receipt.receipt_hash
+    data = receipt.model_dump(mode='json')
+    if failure == 'changed_hash':data['receipt_hash'] = '0'*64
+    if failure == 'changed_reference':
+        projected = projected.model_copy(update=dict(close_authorization=projected.close_authorization.model_copy(
+            update=dict(reconciliation_hash='0'*64))))
+    @asynccontextmanager
+    async def sessions():yield object()
+    service = OptionGroupService(N(sessions=sessions),guard=None,risk=None)
+    with patch('src.orders.options_group_service.row',AsyncMock(return_value=None if failure=='missing' else dict(payload=canonical_bytes(data).decode()))) as read:
+        if failure:
+            with pytest.raises((OptionDomainError, ValueError)):
+                await service._closing_replacement(projected.close_authorization.command.order_group,projected)
+        else:
+            assert await service._closing_replacement(projected.close_authorization.command.order_group,projected) == receipt
+        assert read.await_args.args[2]['hash'] == projected.close_authorization.reconciliation_hash
