@@ -246,6 +246,15 @@ class OptionJournalCollector:
                             native_status=(raw.get('state') or {}).get('status')).items():
                         if isinstance(value, str) and value.isalnum() and len(value) <= 32:
                             metadata[key] = value
+                elif item.get('source') == 'IB_OPTION_SUBMISSION':
+                    raw = payload(retained['raw_payload'])
+                    observations = raw.get('observations', [])
+                    metadata['native_statuses'] = sorted({status for observation in observations
+                        if isinstance(observation, dict)
+                        and isinstance(status := (observation.get('state') or {}).get('status'), str)
+                        and status.isalnum() and len(status) <= 32})
+                    metadata['broker_codes'] = sorted({observation['code'] for observation in observations
+                        if isinstance(observation, dict) and type(observation.get('code')) is int})
             LOGGER.warning('Native option receipt unresolved receipt=%s state=%s reason=%s source=%s frame=%s',
                 item['receipt_id'], item['processing_state'], item.get('reason'), item.get('source'), metadata)
             if len(self._reported_pending) >= 256:
