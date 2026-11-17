@@ -4,13 +4,15 @@ from unittest.mock import AsyncMock
 import pytest
 from ati_shared_sdk.common.options.canonical import utc_string
 from src.risk_service.options_guardian import OptionGuardian
+from ati_shared_sdk.common.options.models import ExecutionTarget
 
 
 @pytest.mark.asyncio
 async def test_expired_unaccepted_successor_is_proved_absent_before_replacing_prior_terminal_group():
     now = datetime.now(timezone.utc)
     state = N(guardian_owner='guardian', guardian_epoch=3, lease_expires_at=utc_string(now+timedelta(seconds=20)),
-        protection_session_id='session', execution_target=object(), status='EXIT_WORKING',
+        protection_session_id='session', execution_target=ExecutionTarget(account_id='synthetic',broker='IBKR',
+            environment='PAPER',profile_id='paper',expected_generation=1), status='EXIT_WORKING',
         actual_legs=[N(signed_contracts=1)], active_close_group_id='previous')
     command = N(expires_at=utc_string(now-timedelta(seconds=1)), order_group=N(order_group_id='never-accepted'))
     current = N(session=state, reservation_id='reservation', orders_evidence=N(groups=[N(order_group=N(order_group_id='previous',

@@ -39,6 +39,7 @@ class OptionGuardian:
         self.entry_policy_provider = None
         self.signals, self.pubsub, self._runtime = signals, pubsub, None
         self._exit_locks = {}
+        self._exit_input_locks = {}
 
     def require_new_entry(self):
         if not self.new_entry_enabled:
@@ -545,6 +546,19 @@ class OptionGuardian:
             after = targets[-1][0]
 
     async def advance(self, details, *, refresh_account=True, observe=True, observation_only=False, account_observed=None):
+        kwargs = dict(refresh_account=refresh_account, observe=observe,
+            observation_only=observation_only, account_observed=account_observed)
+        if details.active_close_intent_id is not None and any(leg.signed_contracts for leg in details.session.actual_legs):
+            from ati_shared_sdk.common.options.account_evidence import account_key
+            key = account_key(details.session.execution_target)
+            # Queue before observation writes as well as source acquisition.
+            # Otherwise other rounds keep rewriting the shared Risk account
+            # while the current round's funds and three-second BBO age out.
+            async with self._exit_input_locks.setdefault(key, asyncio.Lock()):
+                return await self._advance_current(details, **kwargs)
+        return await self._advance_current(details, **kwargs)
+
+    async def _advance_current(self, details, *, refresh_account=True, observe=True, observation_only=False, account_observed=None):
         state = details.session
         if state.guardian_owner != self.instance_id or state.lease_expires_at is None or utc_datetime(state.lease_expires_at) <= datetime.now(timezone.utc):
             return

@@ -59,3 +59,31 @@ async def test_different_accounts_remain_independent_and_cancellation_releases_s
     finally:
         for task in tasks: task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_other_round_cannot_rewrite_observations_during_current_exit_handoff():
+    guardian = OptionGuardian(N())
+    started, release = asyncio.Event(), asyncio.Event()
+    captured = []
+    first, other = details(generation=1), details(generation=2)
+    for value in (first, other):
+        value.active_close_intent_id = 'synthetic-close'
+        value.session.actual_legs = [N(signed_contracts=1)]
+    async def observe_and_send(value, **kwargs):
+        captured.append(value)
+        started.set()
+        await release.wait()
+    guardian._advance_current = AsyncMock(side_effect=observe_and_send)
+    task = asyncio.create_task(guardian.advance(first))
+    await started.wait()
+    waiting = asyncio.create_task(guardian.advance(other))
+    try:
+        await asyncio.sleep(.01)
+        assert captured == [first]
+        release.set()
+        await asyncio.gather(task, waiting)
+        assert captured == [first, other]
+    finally:
+        release.set()
+        await asyncio.gather(task, waiting, return_exceptions=True)
