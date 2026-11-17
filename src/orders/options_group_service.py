@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from time import perf_counter
 from datetime import datetime, timezone
 
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
@@ -163,10 +164,23 @@ class OptionGroupService:
         # account, complete the native acknowledgement before marking another
         # group SENDING; otherwise each final guard can see the other's
         # unresolved send and both commands expire without reaching the broker.
+        queued = perf_counter()
         async with self._account_dispatch_locks.setdefault(key, asyncio.Lock()):
-            return await self._dispatch_current(command)
+            entered = perf_counter()
+            result = 'RETURNED'
+            try:
+                return await self._dispatch_current(command)
+            except BaseException as exc:
+                result = getattr(exc, 'code', type(exc).__name__)
+                raise
+            finally:
+                if perf_counter()-queued > 1 or result != 'RETURNED':
+                    LOGGER.warning('Option dispatch timing group=%s lock_ms=%s active_ms=%s result=%s',
+                        command.order_group.order_group_id,int((entered-queued)*1000),
+                        int((perf_counter()-entered)*1000),result)
 
     async def _dispatch_current(self, command):
+        started = perf_counter()
         require(self.runner is not None and self.guard is not None, "OPTION_DISPATCH_UNAVAILABLE", "An authenticated Runner transport is required.")
         group = command.order_group
         state = await self.repository.details(group.execution_target, group.order_group_id)
@@ -175,6 +189,11 @@ class OptionGroupService:
         # the original connection generation has retired. A NOT_FOUND result
         # can expire an attempt only through the existing atomic no-send proof.
         if not recover:
+            # A queued, expired command cannot start a send. Reject before
+            # current broker/funding reads or a full financial projection;
+            # SENDING/UNKNOWN attempts still take their read-only recovery.
+            require(datetime.now(timezone.utc) < utc_datetime(command.expires_at),
+                    'QUOTE_EXPIRED', 'The queued order command expired before dispatch.')
             await self.guard.guard(group.execution_target)
         require(recover or (state["order_group"]["status"] == "PENDING" and state["admission_phase"] == "PENDING"),
                 "DISPATCH_NOT_PENDING", "A canceled or terminal group cannot claim funds or start sending.")
@@ -205,6 +224,9 @@ class OptionGroupService:
                     expected_version=state["resource_version"], reason=exc.code), issuer="options", details=None)
                 return None
         try:
+            LOGGER.info('Option dispatch native handoff group=%s pre_native_ms=%s remaining_ms=%s recover=%s',
+                group.order_group_id,int((perf_counter()-started)*1000),
+                int((utc_datetime(command.expires_at)-datetime.now(timezone.utc)).total_seconds()*1000),recover)
             receipt = await self.runner.submit_option_group(command, recover=recover)
             await self.dispatches.finish(command, receipt)
             if self.copilot is not None:

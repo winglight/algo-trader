@@ -1,6 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime,timedelta,timezone
 from types import SimpleNamespace as N
 from unittest.mock import AsyncMock
 
@@ -8,13 +8,42 @@ import pytest
 
 from src.orders.options_group_service import OptionGroupService
 from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.canonical import utc_string
 from tests.orders.test_options_journal_push import Signals, until
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('status',['PENDING','SENDING','SUBMISSION_UNKNOWN'])
+async def test_expired_queue_never_collects_new_funds_but_unknown_native_attempts_still_recover(status):
+    command=N(expires_at=utc_string(datetime.now(timezone.utc)-timedelta(seconds=1)),order_group=N(
+        order_group_id='group',action='OPEN',reservation_id='reservation',execution_target=N(
+            account_id='account',broker='ALPACA',environment='PAPER')))
+    receipt=object()
+    service=OptionGroupService(N(sessions=None,details=AsyncMock(return_value={
+        'order_group':{'status':status},'admission_phase':'PENDING'})),guard=N(guard=AsyncMock()),
+        runner=N(submit_option_group=AsyncMock(return_value=receipt)),
+        risk=N(entry_reservation=AsyncMock(),claim_entry=AsyncMock()))
+    service.dispatches=N(begin=AsyncMock(),finish=AsyncMock())
+    if status=='PENDING':
+        with pytest.raises(OptionDomainError,match='QUOTE_EXPIRED'):
+            await service.dispatch(command)
+        service.runner.submit_option_group.assert_not_awaited()
+        service.dispatches.finish.assert_not_awaited()
+    else:
+        assert await service.dispatch(command) is receipt
+        service.runner.submit_option_group.assert_awaited_once_with(command,recover=True)
+        service.dispatches.finish.assert_awaited_once_with(command,receipt)
+    service.guard.guard.assert_not_awaited()
+    service.risk.entry_reservation.assert_not_awaited()
+    service.risk.claim_entry.assert_not_awaited()
+    service.dispatches.begin.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('retained', [False, True])
 async def test_failed_initial_send_recovers_same_attempt_once_without_a_second_submit(retained):
     command = N(order_group=N(order_group_id='group', protection_session_id='session', execution_target=N(account_id='account', broker='ALPACA', environment='PAPER'), action='OPEN', reservation_id='reservation'))
+    command.expires_at=utc_string(datetime.now(timezone.utc)+timedelta(minutes=1))
     receipt = object()
     failure = OptionDomainError('QUOTE_EXPIRED', 'Expired before native dispatch.')
     recovered = receipt if retained else OptionDomainError('OPTION_DISPATCH_NOT_FOUND', 'No native attempt.')
@@ -46,6 +75,7 @@ async def test_failed_initial_send_recovers_same_attempt_once_without_a_second_s
 async def test_local_send_transition_still_requires_current_risk_at_native_boundary():
     command = N(order_group=N(order_group_id='group', protection_session_id='session', action='OPEN', reservation_id='reservation',
         execution_target=N(account_id='account', broker='ALPACA', environment='PAPER')))
+    command.expires_at=utc_string(datetime.now(timezone.utc)+timedelta(minutes=1))
     service = OptionGroupService(N(sessions=None, details=AsyncMock(return_value={
         'order_group': {'status': 'PENDING'}, 'admission_phase': 'PENDING'})), guard=N(guard=AsyncMock()),
         risk=N(entry_reservation=AsyncMock(return_value=N(resource_version=1)), claim_entry=AsyncMock(),
@@ -71,6 +101,7 @@ async def test_local_send_transition_still_requires_current_risk_at_native_bound
 async def test_close_uses_local_fence_then_rechecks_risk_at_native_boundary():
     command = N(order_group=N(order_group_id='group', protection_session_id='session', action='CLOSE',
         execution_target=N(account_id='account', broker='ALPACA', environment='PAPER')))
+    command.expires_at=utc_string(datetime.now(timezone.utc)+timedelta(minutes=1))
     service = OptionGroupService(N(sessions=None, details=AsyncMock(return_value={
         'order_group': {'status': 'PENDING'}, 'admission_phase': 'PENDING'})),
         guard=N(guard=AsyncMock()), risk=None)
@@ -98,6 +129,7 @@ async def test_close_uses_local_fence_then_rechecks_risk_at_native_boundary():
 async def test_confirmed_open_dispatch_does_not_contact_risk():
     command=N(order_group=N(action='OPEN',reservation_id=None,order_group_id='confirmed',execution_target=N(
         account_id='account',broker='ALPACA',environment='PAPER')))
+    command.expires_at=utc_string(datetime.now(timezone.utc)+timedelta(minutes=1))
     service=OptionGroupService(N(sessions=None,details=AsyncMock(return_value={
         'order_group':{'status':'PENDING'},'admission_phase':'PENDING'})),
         guard=N(guard=AsyncMock()),risk=None)
