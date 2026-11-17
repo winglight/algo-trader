@@ -212,7 +212,7 @@ class OptionGroupService:
                 except Exception:LOGGER.exception('copilot.options.post_assessment.unavailable')
             return receipt
         except BaseException as exc:
-            if recover and getattr(exc, 'code', None) == 'OPTION_DISPATCH_NOT_FOUND':
+            if recover and getattr(exc, 'code', None) in {'OPTION_DISPATCH_NOT_FOUND', 'OPTION_DISPATCH_NOT_STARTED'}:
                 await self.dispatches.expire_not_started(command)
             if not recover:
                 await self.dispatches.finish(command)
@@ -225,7 +225,7 @@ class OptionGroupService:
                     try:
                         receipt = await self.runner.submit_option_group(command, recover=True)
                     except Exception as recovery_error:
-                        if getattr(recovery_error, 'code', None) == 'OPTION_DISPATCH_NOT_FOUND':
+                        if getattr(recovery_error, 'code', None) in {'OPTION_DISPATCH_NOT_FOUND', 'OPTION_DISPATCH_NOT_STARTED'}:
                             await self.dispatches.expire_not_started(command)
                     else:
                         await self.dispatches.finish(command, receipt)

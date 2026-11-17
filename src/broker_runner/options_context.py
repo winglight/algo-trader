@@ -394,7 +394,7 @@ class RunnerOptionContext:
             await self.repository.invalidate(self._bound[0].connection_id)
 
     async def guarded_option_order(self, scope, request, *, authorize, check_authority, cancel_original=None,
-                                   retain_native=None, option_shape=None):
+                                   retain_native=None, option_shape=None, on_unconsumed=None):
         active, verified = await self.current_account(scope)
         require(scope == self.scope(self._bound[1]) or cancel_original is not None
             or bool(request.legs) and all(leg.position_effect == 'CLOSE' for leg in request.legs),
@@ -428,5 +428,16 @@ class RunnerOptionContext:
                 await active.cancel_option_order_guarded(request, gate, original=cancel_original))
             require(gate.consumed, "BROKER_SUBMISSION_GUARD_UNAVAILABLE", "Adapter did not consume the option submission gate.")
             return result
+        except BaseException:
+            # Cancel first under the gate's lock. A queued adapter worker can
+            # no longer race this no-send observation by consuming afterward.
+            gate.cancel()
+            if not gate.consumed and on_unconsumed is not None:
+                try:
+                    await on_unconsumed()
+                except Exception:
+                    import logging
+                    logging.getLogger(__name__).exception('Could not retain fenced native no-effect proof')
+            raise
         finally:
             gate.cancel()

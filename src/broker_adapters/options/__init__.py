@@ -3,6 +3,12 @@ from ati_shared_sdk.common.options.errors import require
 from .base import OptionHostExtension
 
 
+def provider_extension(provider_id):
+    from .ibkr.extension import IBOptionHostExtension
+    from .alpaca.extension import AlpacaOptionHostExtension
+    return {'IBKR': IBOptionHostExtension, 'ALPACA': AlpacaOptionHostExtension}.get(provider_id, OptionHostExtension)()
+
+
 def state_extension(adapter):
     # Built-in wiring belongs to the adapter boundary, never a trading service.
     from .ibkr.extension import IBOptionHostExtension

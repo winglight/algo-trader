@@ -17,6 +17,12 @@ class NativePreparationProof:
 class OptionHostExtension:
     provider_id = None
 
+    async def observe_dispatch(self, adapter, scope, native, prepared, retain):
+        return None
+
+    def verify_dispatch_absence(self, proof, command, native, prepared, created):
+        raise OptionDomainError('NATIVE_NO_EFFECT_UNAVAILABLE', 'The provider does not attest this absence proof.')
+
     async def process_source(self, sessions, target, raw):
         return None
 

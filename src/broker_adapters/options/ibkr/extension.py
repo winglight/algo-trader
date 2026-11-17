@@ -7,6 +7,18 @@ from ati_shared_sdk.common.options.errors import require
 class IBOptionHostExtension(OptionHostExtension):
     provider_id = 'IBKR'
 
+    async def observe_dispatch(self, adapter, scope, native, prepared, retain):
+        from .dispatch_recovery import observe
+        return await observe(adapter, scope, native, prepared, retain)
+
+    def verify_dispatch_absence(self, proof, command, native, prepared, created):
+        from .dispatch_recovery import verify
+        try:
+            return verify(proof, command, native, prepared, created)
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            from ati_shared_sdk.common.options.errors import OptionDomainError
+            raise OptionDomainError('NATIVE_NO_EFFECT_INVALID', 'Native recovery evidence is incomplete or malformed.') from exc
+
     def preparation(self, payload, *, cancel=False):
         code='NATIVE_CANCEL_INVALID' if cancel else 'NATIVE_PREPARATION_INVALID'
         require(type(payload) is bytes and 0 < len(payload) <= 1024*1024,code,'Native preparation must contain bounded original bytes.')

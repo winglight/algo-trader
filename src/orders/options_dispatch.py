@@ -175,9 +175,14 @@ class OptionGroupDispatchRepository:
             await require_no_native_effect(session, state)
             # Recheck the durable Runner ledger under the same transaction;
             # NOT_FOUND is never enough for an unexpired in-flight request.
-            native = await row(session, 'SELECT group_id FROM broker_option_dispatch WHERE account_key=:key AND group_id=:id',
+            native = await row(session, '''SELECT d.*,n.proof AS no_effect_proof,n.proof_hash AS no_effect_hash
+                FROM broker_option_dispatch d LEFT JOIN broker_option_no_effect n
+                ON n.account_key=d.account_key AND n.group_id=d.group_id WHERE d.account_key=:key AND d.group_id=:id''',
                                {'key':state['account_key'],'id':group.order_group_id})
-            require(native is None, 'ORDER_MAY_HAVE_BEEN_SENT', 'A retained Runner attempt requires native reconciliation.')
+            if native is not None:
+                from src.broker_adapters.options.no_effect import validate_no_effect
+                require(native['no_effect_proof'] is not None, 'ORDER_MAY_HAVE_BEEN_SENT', 'A retained Runner attempt requires native reconciliation.')
+                validate_no_effect(native, command)
             state['resource_version'] += 1
             await session.execute("UPDATE option_order_group SET status='PENDING',admission_phase='PENDING',resource_version=:version WHERE group_id=:id",
                                   {'version':state['resource_version'],'id':group.order_group_id})

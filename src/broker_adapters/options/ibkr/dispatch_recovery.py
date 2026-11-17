@@ -1,0 +1,116 @@
+"""IB current-day native observations for an exact retired API submission."""
+from dataclasses import asdict
+from datetime import timedelta
+from hashlib import sha256
+
+from ati_shared_sdk.common.options.canonical import strict_json_loads, utc_datetime
+from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.models import ExecutionTarget
+
+
+def matches_order(row, native, prepared):
+    order = row['order']
+    return (order.get('orderRef') == native.client_order_id or
+        order.get('clientId') == prepared['client_id'] and row.get('order_id', order.get('orderId')) == prepared['order_id'])
+
+
+def matches_execution(row, native, prepared):
+    execution = row['execution']
+    return (execution.get('orderRef') == native.client_order_id or
+        (execution.get('clientId'), execution.get('orderId')) == (prepared['client_id'], prepared['order_id']))
+
+
+async def observe(adapter, scope, native, prepared, retain):
+    if prepared is None:
+        return None
+    sources = {}
+    async def archive(raw):
+        reference = sha256(raw).hexdigest()
+        require(await retain(raw) == reference, 'NATIVE_NO_EFFECT_INVALID', 'Native archive changed original bytes.')
+        sources[reference] = raw
+        return reference
+    state = await adapter.option_account_state(scope, retain_lifecycle=archive)
+    require(state.scope == scope and state.source_checkpoint in sources,
+        'NATIVE_NO_EFFECT_INVALID', 'Native recovery changed account scope or omitted its source.')
+    raw = sources[state.source_checkpoint]
+    snapshot = strict_json_loads(raw)
+    completed = snapshot.get('completed_orders')
+    require(completed is not None, 'NATIVE_HISTORY_UNAVAILABLE', 'Exact submission recovery needs the native completed-order end marker.')
+    rows = snapshot['orders']['orders'] + completed['orders']
+    matched = [row for row in rows if matches_order(row, native, prepared)]
+    # A terminal observation following the working-order download supersedes
+    # that earlier observation of the same permanent parent.
+    by_parent = {row['order']['permId']: row for row in matched}
+    require(len(by_parent) <= 1, 'NATIVE_ORDER_CONFLICT', 'More than one native parent matches the original request.')
+    order = None
+    if by_parent:
+        from algo_trader_broker_adapter_ibkr_paper.options_reconciliation import order_state
+        order = order_state(native, next(iter(by_parent.values())), snapshot['executions']['executions'], prepared['native_account_ref'])
+    return dict(snapshot_raw=raw.decode(), snapshot_ref=state.source_checkpoint, order=order)
+
+
+def verify(proof, command, native, prepared, created):
+    require(proof.source == 'BROKER_RETIRED_CONNECTION_ABSENCE_V1' and prepared is not None,
+        'NATIVE_NO_EFFECT_INVALID', 'IB absence needs its exact retained native preparation.')
+    evidence = proof.evidence
+    raw = evidence.get('snapshot_raw')
+    require(type(raw) is str and 0 < len(raw.encode()) <= 1024*1024
+        and sha256(raw.encode()).hexdigest() == evidence.get('snapshot_ref'),
+        'NATIVE_NO_EFFECT_INVALID', 'The native snapshot bytes/hash differ.')
+    snapshot = strict_json_loads(raw)
+    current = ExecutionTarget.model_validate(evidence.get('current_context'))
+    original = command.order_group.execution_target
+    require(original.broker == current.broker == 'IBKR' and original.environment == current.environment == 'PAPER'
+        and (original.account_id, original.profile_id) == (current.account_id, current.profile_id)
+        and current.expected_generation > original.expected_generation,
+        'NATIVE_NO_EFFECT_INVALID', 'Absence recovery requires a retired connection of the same IB PAPER account.')
+    from ati_shared_sdk.common.options.market_reads import market_scope
+    require(snapshot.get('source') == 'IB_ACCOUNT_SNAPSHOT'
+        and snapshot.get('native_scope') == asdict(market_scope(current))
+        and snapshot.get('native_client_id') == prepared['client_id'],
+        'NATIVE_NO_EFFECT_INVALID', 'The original API client must be observed on the current verified connection.')
+    connected = utc_datetime(snapshot.get('native_connected_at'))
+    observed = utc_datetime(proof.observed_at)
+    require(created < connected <= observed and utc_datetime(command.expires_at) < observed,
+        'NATIVE_NO_EFFECT_INVALID', 'The old connection and command must be retired before recovery.')
+    account = prepared['native_account_ref']
+    expected = {'orders': 'IB_ALL_OPEN_ORDERS', 'completed_orders': 'IB_COMPLETED_ORDERS', 'executions': 'IB_EXECUTIONS'}
+    for key, source in expected.items():
+        page = snapshot.get(key)
+        require(type(page) is dict and page.get('source') == source and page.get('account') == account,
+            'NATIVE_HISTORY_UNAVAILABLE', 'Complete native working/completed/execution pages are required.')
+        start, end = utc_datetime(page['started_at']), utc_datetime(page['completed_at'])
+        require(connected <= start <= end <= observed and observed-start <= timedelta(minutes=2),
+            'NATIVE_HISTORY_UNAVAILABLE', 'Native recovery pages must finish on the current connection.')
+    rows = snapshot['orders']['orders'] + snapshot['completed_orders']['orders']
+    executions = snapshot['executions']['executions']
+    require(not any(matches_order(row, native, prepared) for row in rows)
+        and not any(matches_execution(row, native, prepared) for row in executions),
+        'ORDER_MAY_HAVE_BEEN_SENT', 'Native order or execution evidence prevents an absence certificate.')
+    # IB completed orders cover the current broker day. Do not assume its
+    # midnight/timezone, or turn an empty page into historical completeness.
+    # A completed parent with an independently returned earlier execution is
+    # a native overlap witness placing this exact request inside that day.
+    parents = {row['order']['permId']: row for row in snapshot['completed_orders']['orders']
+        if row['order'].get('account') == account and row['order'].get('permId', 0) > 0
+        and row['order'].get('whatIf') is False and row['order'].get('orderRef')}
+    witnesses = []
+    for row in executions:
+        execution = row['execution']
+        parent = parents.get(execution.get('permId'))
+        if (parent and execution.get('acctNumber') == account and execution.get('clientId') == prepared['client_id']
+                and execution.get('orderRef') == parent['order']['orderRef']):
+            at = utc_datetime(execution['time'])
+            if created-timedelta(hours=24) < at <= created:
+                witnesses.append(at)
+    require(bool(witnesses), 'NATIVE_HISTORY_WINDOW_UNPROVEN',
+        'The completed-order window has no native overlap witness before this exact attempt.')
+    # An unidentified native order with the same economic vector is ambiguous,
+    # even if the expected orderRef is absent. Never infer absence from it.
+    expected_ids = sorted(leg.binding.broker_contract_id for leg in native.legs)
+    for row in rows:
+        if row['order'].get('orderRef') or row['order'].get('whatIf'):
+            continue
+        contract = row['contract']
+        ids = sorted(str(leg['conId']) for leg in contract.get('comboLegs', [])) if contract.get('secType') == 'BAG' else [str(contract.get('conId'))]
+        require(ids != expected_ids, 'NATIVE_ORDER_CONFLICT', 'An unidentified native order could match the original economics.')

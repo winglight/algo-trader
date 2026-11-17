@@ -1,13 +1,14 @@
 """Durable normal option sends through the existing verified connection."""
 
 import logging
+import asyncio
 from datetime import datetime, timezone
 
 from algo_trader_broker_sdk import dataclass_to_payload
 from algo_trader_broker_sdk.submission_gate import order_fingerprint
 from algo_trader_broker_sdk.options import OptionExecutionRequest, OptionLegIntent, option_from_payload
 from ati_shared_sdk.common.options.account_evidence import account_key
-from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_datetime
+from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_datetime, utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import EconomicLeg, OptionOrderGroupCommand
 from ati_shared_sdk.common.options.option_dispatch import OptionDispatchReceipt
@@ -23,6 +24,86 @@ LOGGER = logging.getLogger(__name__)
 class OptionDispatchRepository:
     def __init__(self, sessions):
         self.sessions = sessions
+        self._schema_ready = False
+        self._schema_lock = asyncio.Lock()
+
+    async def ensure_schema(self):
+        if self._schema_ready:
+            return
+        async with self._schema_lock:
+            if self._schema_ready:
+                return
+            async with self.sessions() as session:
+                await session.execute('''CREATE TABLE IF NOT EXISTS broker_option_no_effect (
+                    account_key CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+                    group_id VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+                    command_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+                    proof JSON NOT NULL, proof_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+                    created_at DATETIME(6) NOT NULL DEFAULT UTC_TIMESTAMP(6),
+                    PRIMARY KEY(account_key,group_id),
+                    FOREIGN KEY(account_key,group_id) REFERENCES broker_option_dispatch(account_key,group_id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin''')
+            self._schema_ready = True
+
+    async def recorded(self, command):
+        await self.ensure_schema()
+        async with self.sessions() as session:
+            stored = await _row(session, '''SELECT d.*,n.proof AS no_effect_proof,n.proof_hash AS no_effect_hash
+                FROM broker_option_dispatch d LEFT JOIN broker_option_no_effect n
+                ON n.account_key=d.account_key AND n.group_id=d.group_id
+                WHERE d.account_key=:key AND d.group_id=:id''',
+                dict(key=account_key(command.order_group.execution_target), id=command.order_group.order_group_id))
+        if stored is not None:
+            require(stored['command_hash'] == command.payload_hash
+                and strict_json_loads(stored['request_payload']) == command.model_dump(mode='json'),
+                'IDEMPOTENCY_CONFLICT', 'The retained native command changed.')
+        return stored
+
+    async def no_effect(self, command, source, evidence):
+        from src.broker_adapters.options.no_effect import NativeNoEffectProof, validate_no_effect
+        await self.ensure_schema()
+        group = command.order_group
+        async with self.sessions() as session:
+            saved = await _row(session, '''SELECT d.*,n.proof AS no_effect_proof,n.proof_hash AS no_effect_hash
+                FROM broker_option_dispatch d LEFT JOIN broker_option_no_effect n
+                ON n.account_key=d.account_key AND n.group_id=d.group_id
+                WHERE d.account_key=:key AND d.group_id=:id FOR UPDATE''',
+                dict(key=account_key(group.execution_target), id=group.order_group_id))
+            if saved is None:
+                return False
+            if saved['no_effect_proof'] is not None:
+                validate_no_effect(saved, command)
+                return True
+            require(saved['phase'] in {'SENDING','UNKNOWN'} and saved['receipt_payload'] is None,
+                'ORDER_MAY_HAVE_BEEN_SENT', 'A native acknowledgement prevents no-effect recovery.')
+            now = (await _row(session, 'SELECT UTC_TIMESTAMP(6) AS now', {}))['now'].replace(tzinfo=timezone.utc)
+            proof = NativeNoEffectProof(source=source, command_hash=command.payload_hash,
+                native_request_hash=digest(strict_json_loads(saved['native_payload'])),
+                native_preparation_hash=saved['prepared_native_hash'], observed_at=utc_string(now), evidence=evidence)
+            wire = proof.model_dump(mode='json')
+            candidate = dict(saved, no_effect_proof=canonical_bytes(wire).decode(), no_effect_hash=digest(wire))
+            validate_no_effect(candidate, command)
+            await session.execute('''INSERT INTO broker_option_no_effect
+                (account_key,group_id,command_hash,proof,proof_hash) VALUES (:key,:id,:command,:proof,:hash)''',
+                dict(key=account_key(group.execution_target), id=group.order_group_id, command=command.payload_hash,
+                    proof=candidate['no_effect_proof'], hash=candidate['no_effect_hash']))
+            await session.execute("UPDATE broker_option_dispatch SET phase='UNKNOWN',updated_at=UTC_TIMESTAMP(6) WHERE account_key=:key AND group_id=:id",
+                dict(key=account_key(group.execution_target), id=group.order_group_id))
+        return True
+
+    async def recovered(self, command, receipt):
+        receipt.check(command)
+        wire = receipt.model_dump(mode='json')
+        await self.ensure_schema()
+        async with self.sessions() as session:
+            result = await session.execute('''UPDATE broker_option_dispatch d SET phase='ACKNOWLEDGED',
+                receipt_payload=:receipt,receipt_hash=:hash,updated_at=UTC_TIMESTAMP(6)
+                WHERE account_key=:key AND group_id=:id AND command_hash=:command AND phase IN ('SENDING','UNKNOWN')
+                AND NOT EXISTS (SELECT 1 FROM broker_option_no_effect n WHERE n.account_key=d.account_key AND n.group_id=d.group_id)''',
+                dict(key=account_key(command.order_group.execution_target), id=command.order_group.order_group_id,
+                    command=command.payload_hash, receipt=canonical_bytes(wire).decode(), hash=digest(wire)))
+            require(result.rowcount == 1, 'NATIVE_RECOVERY_CONFLICT', 'The native attempt changed during recovery.')
+        return receipt
 
     async def native_request(self, scope, client_order_id):
         """Recover identity for a read; expired authority never permits a send."""
@@ -46,18 +127,18 @@ class OptionDispatchRepository:
         return native
 
     async def receipt(self, command):
-        async with self.sessions() as session:
-            stored = await _row(session, "SELECT * FROM broker_option_dispatch WHERE account_key=:key AND group_id=:id",
-                {"key": account_key(command.order_group.execution_target), "id": command.order_group.order_group_id})
-            if stored is None:
-                return None
-            require(stored["command_hash"] == command.payload_hash and strict_json_loads(stored["request_payload"]) == command.model_dump(mode="json"),
-                    "IDEMPOTENCY_CONFLICT", "Native option command cannot be changed.")
-            require(stored["phase"] == "ACKNOWLEDGED", "OPTION_DISPATCH_UNKNOWN", "Native outcome requires reconciliation; the command cannot be resent.")
-            receipt = OptionDispatchReceipt.model_validate(strict_json_loads(stored["receipt_payload"]))
-            require(digest(receipt.model_dump(mode="json")) == stored["receipt_hash"], "DISPATCH_RECEIPT_INVALID", "Stored native receipt changed.")
-            receipt.check(command)
-            return receipt
+        from src.broker_adapters.options.no_effect import validate_no_effect
+        stored = await self.recorded(command)
+        if stored is not None and stored['no_effect_proof'] is not None:
+            validate_no_effect(stored, command)
+            raise OptionDomainError('OPTION_DISPATCH_NOT_STARTED', 'The exact native attempt has a retained no-effect proof.')
+        if stored is None:
+            return None
+        require(stored["phase"] == "ACKNOWLEDGED", "OPTION_DISPATCH_UNKNOWN", "Native outcome requires reconciliation; the command cannot be resent.")
+        receipt = OptionDispatchReceipt.model_validate(strict_json_loads(stored["receipt_payload"]))
+        require(digest(receipt.model_dump(mode="json")) == stored["receipt_hash"], "DISPATCH_RECEIPT_INVALID", "Stored native receipt changed.")
+        receipt.check(command)
+        return receipt
 
     async def begin(self, command, approval, native):
         group = command.order_group
@@ -108,11 +189,59 @@ class OptionDispatchRepository:
 class GuardedOptionDispatch:
     def __init__(self, repository, context, *, orders=None):
         self.repository, self.context, self.orders = repository, context, orders
+        self._recovery_locks = {}
 
     async def recover(self, command):
-        receipt = await self.repository.receipt(command)
+        try:
+            receipt = await self.repository.receipt(command)
+        except OptionDomainError as exc:
+            if exc.code != 'OPTION_DISPATCH_UNKNOWN' or not isinstance(self.context, RunnerOptionContext):
+                raise
+            async with self._recovery_locks.setdefault(command.order_group.order_group_id, asyncio.Lock()):
+                return await self._recover_native(command)
         require(receipt is not None, "OPTION_DISPATCH_NOT_FOUND", "No native attempt is retained for this command.")
         return receipt
+
+    async def _recover_native(self, command):
+        # This path only observes the exact original request. It never calls
+        # an order/cancel send or acquires new financial authority.
+        try:
+            current_receipt = await self.repository.receipt(command)
+        except OptionDomainError as exc:
+            if exc.code != 'OPTION_DISPATCH_UNKNOWN':
+                raise
+        else:
+            require(current_receipt is not None, 'OPTION_DISPATCH_NOT_FOUND', 'No original attempt remains.')
+            return current_receipt
+        saved = await self.repository.recorded(command)
+        original = command.order_group.execution_target
+        current = await self.context.current_target()
+        require(current.broker == original.broker and current.environment == original.environment == 'PAPER'
+            and (current.account_id,current.profile_id) == (original.account_id,original.profile_id)
+            and current.expected_generation > original.expected_generation,
+            'OPTION_DISPATCH_UNKNOWN', 'Native recovery waits for the same account on a newer verified connection.')
+        scope = RunnerOptionContext.scope(current)
+        active, verified = await self.context.current_account(scope)
+        active.bind_option_account(verified)
+        native = await self.repository.native_request(scope, saved['client_order_id'])
+        prepared = strict_json_loads(saved['prepared_native_payload']) if saved['prepared_native_payload'] is not None else None
+        from .options_lifecycle import OptionLifecycleArchive
+        from src.broker_adapters.options import state_extension
+        archive = OptionLifecycleArchive(self.repository.sessions)
+        async def retain(raw):
+            return await archive.retain(scope, raw)
+        observed = await state_extension(active).observe_dispatch(active, scope, native, prepared, retain)
+        require(observed is not None, 'OPTION_DISPATCH_UNKNOWN', 'The provider has no exact native recovery observation.')
+        checked, after = await self.context.current_account(scope)
+        require(checked is active and after == verified and await self.context.current_target() == current,
+            'EXECUTION_TARGET_CHANGED', 'The native connection changed during receipt recovery.')
+        if observed['order'] is not None:
+            receipt = OptionDispatchReceipt(command_hash=command.payload_hash, native=dataclass_to_payload(observed['order']))
+            return await self.repository.recovered(command, receipt)
+        await self.repository.no_effect(command, 'BROKER_RETIRED_CONNECTION_ABSENCE_V1',
+            dict(snapshot_raw=observed['snapshot_raw'], snapshot_ref=observed['snapshot_ref'],
+                current_context=current.model_dump(mode='json')))
+        raise OptionDomainError('OPTION_DISPATCH_NOT_STARTED', 'The original request has a retained native absence certificate.')
 
     async def submit(self, command):
         command = OptionOrderGroupCommand.model_validate(command.model_dump(mode="json"))
@@ -168,7 +297,7 @@ class GuardedOptionDispatch:
             valid_until=command.expires_at, capability_revision=caps.revision, groups=group.groups, order_type="LMT",
             signed_limit=group.signed_limit, tif=group.time_in_force, max_slippage="0",
             legs=tuple(OptionLegIntent(leg.leg_id, bindings[leg.contract_id], leg.side, leg.position_intent.split("_TO_")[1], leg.ratio_qty) for leg in group.legs))
-        started = False
+        started, not_sent = False, False
         def check():
             require(approval is not None, 'DISPATCH_AUTHORITY_UNAVAILABLE',
                     'Contract preparation is not permission to send an order.')
@@ -193,12 +322,17 @@ class GuardedOptionDispatch:
             started = True
         try:
             native_options = {}
+            if isinstance(self.context, RunnerOptionContext):
+                async def unconsumed():
+                    nonlocal not_sent
+                    not_sent = await self.repository.no_effect(command, 'RUNNER_UNCONSUMED_GATE_V1', {'gate_consumed':False})
+                native_options['on_unconsumed'] = unconsumed
             if getattr(active, "option_native_preparation_version", None) == 1:
                 async def retain_native(payload):
                     from src.broker_adapters.options import state_extension
                     proof = state_extension(active).preparation(payload)
                     await self.repository.retain_native(command, native, payload, proof=proof)
-                native_options = dict(retain_native=retain_native, option_shape=shape)
+                native_options.update(retain_native=retain_native, option_shape=shape)
             result = await self.context.guarded_option_order(scope, native, authorize=authorize, check_authority=check, **native_options)
             require(result.status != "SUBMISSION_UNKNOWN", "OPTION_DISPATCH_UNKNOWN",
                     "Native submission has no conclusive acknowledgement; reconcile without resending.")
@@ -207,7 +341,7 @@ class GuardedOptionDispatch:
             await self.repository.finish(command, receipt)
             return receipt
         except BaseException as exc:
-            if started:
+            if started and not not_sent:
                 try:
                     await self.repository.finish(command)
                 except Exception:
