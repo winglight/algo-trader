@@ -513,6 +513,37 @@ class OptionProtectionRepository:
                 "WRITER_FENCED", "Only the current Guardian may advance protection evidence.")
         require(state.status != "CLOSED", "PROTECTION_CLOSED", "A closed session needs an explicit lifecycle recovery.")
 
+    async def _merge_inputs(self, session, details, orders, account):
+        orders = ProtectionOrdersEvidence.model_validate(orders.model_dump(mode="json"))
+        account_observed = account is not ACCOUNT_UNOBSERVED
+        if account_observed:
+            account = AccountEvidenceSnapshot.model_validate(account.model_dump(mode="json")) if account is not None else None
+        require(orders.query.protection_session_id == details.session.protection_session_id
+                and orders.query.context == details.session.execution_target,
+                "PROTECTION_SCOPE_CONFLICT", "Exit inputs belong to another session.")
+        if not account_observed:
+            # Merge independent source observations under the same lock.
+            # The reducer below still checks the retained original clocks,
+            # completeness and ownership; omission grants no new authority.
+            account = details.account_evidence
+        previous = details.orders_evidence
+        if previous is not None:
+            versions = {item.order_group.order_group_id: item.resource_version for item in orders.groups}
+            require(orders.financial_sequence >= previous.financial_sequence and orders.raw_sequence >= previous.raw_sequence
+                    and utc_datetime(orders.ownership.as_of) >= utc_datetime(previous.ownership.as_of)
+                    and all(versions.get(item.order_group.order_group_id, 0) >= item.resource_version for item in previous.groups),
+                    "PROTECTION_EVIDENCE_STALE", "An older Orders observation cannot replace protection facts.")
+        if account is not None and details.account_evidence is not None:
+            require(account.account_sequence >= details.account_evidence.account_sequence,
+                    "PROTECTION_EVIDENCE_STALE", "Account evidence cannot move backwards.")
+        updates, reasons = reconcile_protection(details, orders, account, now=await self._now(session))
+        updates.update(orders_checkpoint=orders.checkpoint,
+            account_checkpoint=account.checkpoint if account is not None else details.session.account_checkpoint)
+        result = self._change(details, session=updates, health_reasons=reasons,
+                              orders_evidence=orders.model_dump(mode="json"),
+                              account_evidence=account.model_dump(mode="json") if account is not None else None)
+        return result
+
     async def record_inputs(self, orders, account, *, owner, epoch):
         orders = ProtectionOrdersEvidence.model_validate(orders.model_dump(mode="json"))
         account_observed = account is not ACCOUNT_UNOBSERVED
@@ -523,27 +554,7 @@ class OptionProtectionRepository:
             await self.exposure._lock(session, account_key(query.context))
             details = await self._read(session, query.protection_session_id, query.context)
             await self._writer(session, details, owner, epoch)
-            if not account_observed:
-                # Merge independent source observations under the same lock.
-                # The reducer below still checks the retained original clocks,
-                # completeness and ownership; omission grants no new authority.
-                account = details.account_evidence
-            previous = details.orders_evidence
-            if previous is not None:
-                versions = {item.order_group.order_group_id: item.resource_version for item in orders.groups}
-                require(orders.financial_sequence >= previous.financial_sequence and orders.raw_sequence >= previous.raw_sequence
-                        and utc_datetime(orders.ownership.as_of) >= utc_datetime(previous.ownership.as_of)
-                        and all(versions.get(item.order_group.order_group_id, 0) >= item.resource_version for item in previous.groups),
-                        "PROTECTION_EVIDENCE_STALE", "An older Orders observation cannot replace protection facts.")
-            if account is not None and details.account_evidence is not None:
-                require(account.account_sequence >= details.account_evidence.account_sequence,
-                        "PROTECTION_EVIDENCE_STALE", "Account evidence cannot move backwards.")
-            updates, reasons = reconcile_protection(details, orders, account, now=await self._now(session))
-            updates.update(orders_checkpoint=orders.checkpoint,
-                account_checkpoint=account.checkpoint if account is not None else details.session.account_checkpoint)
-            result = self._change(details, session=updates, health_reasons=reasons,
-                                  orders_evidence=orders.model_dump(mode="json"),
-                                  account_evidence=account.model_dump(mode="json") if account is not None else None)
+            result = await self._merge_inputs(session, details, orders, account)
             if protection_progress(details) != protection_progress(result):
                 notify_committed(session, 'risk.options.progress', account_key(query.context))
             return await self._save(session, result, "PROTECTION_INPUTS_OBSERVED")
@@ -749,7 +760,7 @@ class OptionProtectionRepository:
             return await self._save(session, self._change(details, close_authorization=None,
                 unaccepted_close_proof=proof.model_dump(mode='json')), 'UNACCEPTED_CLOSE_RETIRED')
 
-    async def authorize_close(self, identity, target, *, owner, epoch, market=None):
+    async def authorize_close(self, identity, target, *, owner, epoch, market=None, inputs=None):
         async with self.sessions() as session:
             await self.exposure._lock(session, account_key(target))
             details = await self._read(session, identity, target)
@@ -758,6 +769,8 @@ class OptionProtectionRepository:
             # unknown command requires Orders reconciliation, never a new ID.
             if details.close_authorization is not None:
                 return details.close_authorization
+            if inputs is not None:
+                details = await self._merge_inputs(session, details, *inputs)
             authorization = build_close_authorization(details, now=await self._now(session),
                 group_id="group-" + str(uuid4()), command_id="command-" + str(uuid4()), permit_id="permit-" + str(uuid4()), market_override=market)
             await self._save(session, self._change(details, close_authorization=authorization.model_dump(mode="json")), "CLOSE_PERMIT_ISSUED")
@@ -789,13 +802,15 @@ class OptionProtectionRepository:
                 close_reason=details.close_reason or "RESIDUAL")
             return await self._save(session, result, "RESIDUAL_EXIT_REQUESTED")
 
-    async def authorize_replacement(self, receipt, *, owner, epoch, market=None):
+    async def authorize_replacement(self, receipt, *, owner, epoch, market=None, inputs=None):
         receipt = ProtectionReplacementReceipt.model_validate(receipt.model_dump(mode="json"))
         query = receipt.request.query
         async with self.sessions() as session:
             await self.exposure._lock(session, account_key(query.context))
             details = await self._read(session, query.protection_session_id, query.context)
             await self._writer(session, details, owner, epoch)
+            if inputs is not None:
+                details = await self._merge_inputs(session, details, *inputs)
             previous = receipt.previous_group
             require((query.basket_id, query.round_id, query.plan_hash) == (details.spec.basket_id, details.session.round_id, details.session.plan_hash)
                     and (receipt.request.purpose == "FLATTEN" or details.active_close_intent_id == previous.intent_id),

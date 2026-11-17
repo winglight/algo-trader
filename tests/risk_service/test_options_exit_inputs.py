@@ -184,12 +184,12 @@ async def test_close_freezes_the_captured_quote_once_and_never_reprices_an_ambig
     guardian.exit_inputs = AsyncMock(return_value=(details, market))
     assert await guardian.close(details) == 'accepted'
     repository.authorize_close.assert_awaited_once_with('session', target, owner='guardian', epoch=2,
-                                                      market=None if retained else market)
+                                                      market=None if retained else market, inputs=None if retained else details)
     orders.submit_group.assert_awaited_once_with(command)
     if retained:
         guardian.exit_inputs.assert_not_awaited()
     else:
-        guardian.exit_inputs.assert_awaited_once_with(details)
+        guardian.exit_inputs.assert_awaited_once_with(details, persist=False)
 
 
 @pytest.mark.asyncio
