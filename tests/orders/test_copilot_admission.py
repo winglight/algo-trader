@@ -7,7 +7,7 @@ import pytest
 from ati_shared_sdk.common.copilot_assessments import AssessmentPolicy,AssessmentError,NativeAssessmentGate,canonical,digest,subject_version
 from ati_shared_sdk.common.orders import OrderSide
 from src.orders.config import OrdersServiceSettings
-from src.orders.models import OrderRecord,OrderType
+from src.orders.models import OrderRecord,OrderType,PositionEffect
 from src.orders.service import OrderExecutionService,OrderSubmission,OrderExecutionError
 
 
@@ -60,6 +60,7 @@ def test_native_submission_mode_and_reduction_matrix(mode,reducing):
         service._submit_to_ib.assert_awaited_once()
         if gate.tasks:await asyncio.gather(*gate.tasks)
         if reducing:
+            assert service._submit_to_ib.await_args.kwargs['submission'].position_effect is PositionEffect.CLOSE
             gate.admit.assert_not_awaited();gate.validate.assert_not_awaited()
             assert store.reads==0;model.assert_not_awaited();broker.check_trading_gate.assert_not_awaited()
         else:

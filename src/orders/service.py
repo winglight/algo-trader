@@ -2240,6 +2240,7 @@ class OrderExecutionService:
         submission.position_effect = (
             self._normalise_position_effect(submission.position_effect)
             or self._normalise_position_effect(raw_effect)
+            or (PositionEffect.CLOSE if submission.reduce_only else None)
         )
 
         if submission.reduce_only and submission.position_effect is PositionEffect.REVERSE:

@@ -413,6 +413,7 @@ def _build_order_from_position(
         payload["strategy"] = "close order"
         payload["close_position"] = True
         payload["reduce_only"] = True
+        payload["position_effect"] = "CLOSE"
 
     sec_type = (position.sec_type or "STK").strip().upper()
     if sec_type:

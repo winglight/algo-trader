@@ -10,6 +10,7 @@ from src.server.routes.orders import (
 def test_order_payload_normalizes_executed_at_like_other_timestamps() -> None:
     payload = {
         "id": 1,
+        "adapter_id": "fixture-adapter",
         "symbol": "MNQ",
         "status": "Filled",
         "created_at": "2026-02-12 00:27:32",
@@ -65,6 +66,32 @@ def test_build_close_position_payload_marks_reduce_only_flags() -> None:
     )
     assert payload["close_position"] is True
     assert payload["reduce_only"] is True
+    assert payload["position_effect"] == "CLOSE"
+
+
+def test_manual_stock_close_keeps_close_semantics_through_orders_and_runner() -> None:
+    import asyncio
+    from unittest.mock import AsyncMock
+    from src.orders.config import OrdersServiceSettings
+    from src.orders.models import PositionEffect
+    from src.orders.routes.orders import OrderSubmissionPayload
+    from src.orders.service import OrderExecutionService
+
+    position = SimpleNamespace(symbol='QQQ', position=-40, sec_type='STK', account=None,
+        currency='USD', exchange='SMART', contract_id=320227571)
+    wire = _normalise_submission_payload(_build_order_from_position(position,
+        requested_symbol='QQQ', double_quantity=False, source_tag='close-position'))
+    submission = OrderSubmissionPayload.model_validate(wire).to_submission()
+    assert submission.reduce_only and submission.position_effect is PositionEffect.CLOSE
+    broker = SimpleNamespace(place_stock_order=AsyncMock(return_value='native-ack'))
+    service = OrderExecutionService(SimpleNamespace(), OrdersServiceSettings())
+    service._ensure_ib_client = AsyncMock(return_value=broker)
+    result = asyncio.run(service._submit_to_ib(submission=submission, sec_type='STK',
+        exchange='SMART', currency='USD', tif='DAY'))
+    assert result == 'native-ack'
+    request = broker.place_stock_order.await_args.args[0]
+    assert request.position_effect == 'CLOSE'
+    assert request.side == 'BUY' and request.quantity == 40
 
 
 def test_build_close_position_payload_preserves_contract_identity() -> None:
