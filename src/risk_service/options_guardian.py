@@ -38,6 +38,7 @@ class OptionGuardian:
         self._input_task = None
         self.entry_policy_provider = None
         self.signals, self.pubsub, self._runtime = signals, pubsub, None
+        self._exit_locks = {}
 
     def require_new_entry(self):
         if not self.new_entry_enabled:
@@ -403,6 +404,12 @@ class OptionGuardian:
             return observed, market
 
     async def close(self, details):
+        from ati_shared_sdk.common.options.account_evidence import account_key
+        key = account_key(details.session.execution_target)
+        async with self._exit_locks.setdefault(key, asyncio.Lock()):
+            return await self._close_current(details)
+
+    async def _close_current(self, details):
         details = await self.repository.get(details.session.protection_session_id,details.session.execution_target)
         market = None
         if details.close_authorization is None:
@@ -435,6 +442,12 @@ class OptionGuardian:
             owner=self.instance_id, epoch=state.guardian_epoch)
 
     async def replace_close(self, details):
+        from ati_shared_sdk.common.options.account_evidence import account_key
+        key = account_key(details.session.execution_target)
+        async with self._exit_locks.setdefault(key, asyncio.Lock()):
+            return await self._replace_close_current(details)
+
+    async def _replace_close_current(self, details):
         state = details.session
         query = ProtectionOrdersQuery(context=state.execution_target, protection_session_id=state.protection_session_id,
             basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)

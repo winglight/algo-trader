@@ -172,7 +172,9 @@ async def test_slow_exit_inputs_recollect_sources_once_without_changing_original
 @pytest.mark.asyncio
 @pytest.mark.parametrize('retained', [False, True])
 async def test_close_freezes_the_captured_quote_once_and_never_reprices_an_ambiguous_retained_command(retained):
-    command, market, target = object(), object(), object()
+    command, market = object(), object()
+    target = ExecutionTarget(account_id='synthetic', broker='IBKR', environment='PAPER',
+        profile_id='paper', expected_generation=1)
     details = N(close_authorization=object() if retained else None,
                 session=N(protection_session_id='session', execution_target=target, guardian_epoch=2))
     authority = N(command=command)
