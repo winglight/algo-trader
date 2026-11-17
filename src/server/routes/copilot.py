@@ -7,6 +7,7 @@ from fastapi import APIRouter,Depends,HTTPException,Request
 from fastapi.responses import Response,StreamingResponse
 from starlette.requests import ClientDisconnect
 from ati_shared_sdk.common.http_security import AuthenticatedUser,create_access_token,get_current_user
+from ati_shared_sdk.common.discovery import ServiceDiscoveryError
 from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 
 router=APIRouter(tags=['copilot'])
@@ -34,7 +35,10 @@ async def proxy(path:str,request:Request,user=Depends(get_current_user)):
             raise HTTPException(503,detail={'code':'COPILOT_UNAVAILABLE'})
         resolver=ServiceConfigResolver('copilot',discovery=discovery)
         request.app.state.copilot_service_resolver=resolver
-    base=(await resolver.resolve()).base_url
+    try:
+        base=(await resolver.resolve()).base_url
+    except (ServiceDiscoveryError, httpx.TransportError):
+        raise HTTPException(503,detail={'code':'COPILOT_UNAVAILABLE'}) from None
     if not base:
         raise HTTPException(503,detail={'code':'COPILOT_UNAVAILABLE'})
     remaining=min(60,int((user.expires_at-datetime.now(timezone.utc)).total_seconds()))
@@ -75,6 +79,10 @@ async def proxy(path:str,request:Request,user=Depends(get_current_user)):
     try:
         body=await response.aread()
         return Response(body,status_code=response.status_code,headers={'content-type':response.headers.get('content-type','application/json'),'Cache-Control':'no-store'})
+    except httpx.TransportError:
+        # A failed body read is an unavailable response, never a partially
+        # successful command. Close it below and leave recovery to the caller.
+        raise HTTPException(503,detail={'code':'COPILOT_UNAVAILABLE'}) from None
     finally:
         await response.aclose()
         await client.aclose()
