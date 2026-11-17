@@ -288,3 +288,25 @@ async def test_observation_keeps_owned_fills_when_cached_account_head_is_another
     assert observed_account is (account if same_scope else None)
     assert account.observation.execution_target == other
     assert account.observation.as_of == 'unchanged-original-source-time'
+
+
+@pytest.mark.asyncio
+async def test_exit_reacquires_ownership_before_its_remaining_window_is_spent_on_authority():
+    now = datetime.now(timezone.utc)
+    original = utc_string(now-timedelta(seconds=2.5))
+    old = N(ownership=N(as_of=original))
+    fresh = N(ownership=N(as_of=utc_string(now)))
+    account = N(complete=True, blocking_reasons=[], observation=N(as_of=utc_string(now)), require_fresh=Mock())
+    market = N(expires_at=utc_string(now+timedelta(seconds=3)))
+    details = N(session=N(execution_target=object(), protection_session_id='session', round_id='round',
+        plan_hash='hash', guardian_epoch=2), spec=N(basket_id='basket', legs=[], bindings=[],
+        entry_policy=N(max_leg_skew_ms=1000,max_quote_age_ms=3000)))
+    repository = N(record_inputs=AsyncMock(return_value=details))
+    guardian = OptionGuardian(repository, orders=N(protection_snapshot=AsyncMock(side_effect=[old,fresh])),
+        account=N(snapshot=AsyncMock(return_value=account)), market=N(snapshot=AsyncMock(return_value=market)),
+        instance_id='guardian')
+    with patch('src.risk_service.options_guardian.ProtectionOrdersQuery'), patch('src.risk_service.options_guardian.OptionMarketQuery'):
+        assert await guardian.exit_inputs(details) == (details, market)
+    assert repository.record_inputs.await_args.args[0] is fresh
+    assert old.ownership.as_of == original
+    guardian.market.snapshot.assert_awaited_once()

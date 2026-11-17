@@ -357,7 +357,7 @@ class OptionGuardian:
                 # The close permit is bounded by Orders' original five-second
                 # ownership clock as well as the quote. Refresh a nearly spent
                 # ownership window before freezing that permit, just like BBO.
-                orders_old = (now-utc_datetime(orders.ownership.as_of)).total_seconds() >= 5-minimum
+                orders_old = (now-utc_datetime(orders.ownership.as_of)).total_seconds() >= 2
                 # Account can finish a long collection with fresh balances
                 # after the faster quote or ownership read has already aged out.
                 if quote_short and orders_old:
@@ -391,8 +391,9 @@ class OptionGuardian:
                     require(0 <= (now-utc_datetime(orders.ownership.as_of)).total_seconds() < 5,
                             'OWNERSHIP_STALE', 'Closing needs current Orders after quote reacquisition.')
                 if funds_age > 2000 or quote_remaining < 2000:
-                    LOGGER.warning('Option exit input handoff short: session=%s funds_age_ms=%s quote_remaining_ms=%s record_ms=%s',
-                        state.protection_session_id, funds_age, quote_remaining, record_ms)
+                    LOGGER.warning('Option exit input handoff short: session=%s funds_age_ms=%s quote_remaining_ms=%s record_ms=%s orders_age_ms=%s',
+                        state.protection_session_id, funds_age, quote_remaining, record_ms,
+                        int((now-utc_datetime(orders.ownership.as_of)).total_seconds()*1000))
                 account.require_fresh(now)
                 require(quote_remaining > 0, 'QUOTE_EXPIRED', 'Closing quote expired during input recording.')
             except OptionDomainError as exc:
