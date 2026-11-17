@@ -168,8 +168,10 @@ class OptionGuardian:
                 details = await self.repository.record_inputs(observed, account,
                     owner=self.instance_id, epoch=state.guardian_epoch)
             log_source_timing(account, details, command, phase=phase, stage='INPUTS_RECORDED', started=started)
+            admission_clock = getattr(getattr(self.repository, 'exposure', None), 'clock', None)
+            handoff_now = admission_clock() if callable(admission_clock) else datetime.now(timezone.utc)
             try:
-                account.require_fresh(datetime.now(timezone.utc) + timedelta(seconds=3))
+                account.require_fresh(handoff_now + timedelta(seconds=3))
             except OptionDomainError as exc:
                 if exc.code not in {'ACCOUNT_SNAPSHOT_STALE', 'ACCOUNT_CAPABILITIES_EXPIRED'}:
                     raise
@@ -181,7 +183,7 @@ class OptionGuardian:
                 require(refreshed.observation.execution_target == command.order_group.execution_target
                     and refreshed.ownership.lots == account.ownership.lots,
                     'ACCOUNT_CHECKPOINT_CHANGED', 'Owned quantities changed during the entry handoff.')
-                refreshed.require_fresh()
+                refreshed.require_fresh(admission_clock() if callable(admission_clock) else datetime.now(timezone.utc))
                 account = refreshed
                 log_source_timing(account, details, command, phase=phase, stage='ACCOUNT_RETURNED', started=started)
         orders = None
