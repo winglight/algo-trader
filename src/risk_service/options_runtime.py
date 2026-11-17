@@ -32,6 +32,7 @@ class GuardianRuntime:
         self.sync_lock = asyncio.Lock()
         self.stream_errors = {}
         self.review_tasks, self.review_dirty = {}, set()
+        self.quote_deadlines = {}
 
     def spawn(self, operation):
         task = asyncio.create_task(operation)
@@ -181,7 +182,23 @@ class GuardianRuntime:
         def fire():
             self.timers.pop(key, None)
             self.fired.add(token)
-            self.spawn(self.deadline(identity, kind))
+            if kind == 'quote_expiry':
+                # A busy feed can deliver a new, already expired source clock
+                # while the previous failure write waits for the account lock.
+                # One stale condition needs one in-flight write, not an
+                # unbounded database task for every tick. Current quote clocks
+                # are still checked by deadline and every financial action.
+                self.fired.difference_update(t for t in tuple(self.fired)
+                    if t[:2] == key and t != token)
+                if identity not in self.quote_deadlines:
+                    async def expire():
+                        try:
+                            await self.deadline(identity, kind)
+                        finally:
+                            self.quote_deadlines.pop(identity, None)
+                    self.quote_deadlines[identity] = self.spawn(expire())
+            else:
+                self.spawn(self.deadline(identity, kind))
         delay = max(0, (at-datetime.now(timezone.utc)).total_seconds())
         self.timers[key] = (at, asyncio.get_running_loop().call_later(delay, fire))
 

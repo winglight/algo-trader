@@ -522,6 +522,12 @@ class OptionProtectionRepository:
                 # Price availability is a health flag, not loss of the known
                 # inventory, exit intent or active closing-order state.
                 reasons.add("EXIT_BLOCKED_PRICE")
+            status = details.session.status if price_only or price_blocked else 'RECOVERING'
+            if sorted(reasons) == sorted(details.health_reasons) and status == details.session.status:
+                # Repeated source failures do not create a new financial fact.
+                # Keep the original receipt/version and avoid flooding SSE and
+                # the shared account journal with unchanged health flags.
+                return details
             result = self._change(details, session={} if price_only or price_blocked else {"status": "RECOVERING"},
                 health_reasons=sorted(reasons))
             return await self._save(session, result, "PROTECTION_INPUTS_UNAVAILABLE")

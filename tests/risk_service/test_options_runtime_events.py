@@ -200,6 +200,40 @@ async def test_deadline_is_scheduled_once_and_never_polls_quote_or_account():
 
 
 @pytest.mark.asyncio
+async def test_expired_quote_burst_cannot_flood_database_while_one_failure_is_waiting():
+    actor = runtime()
+    actor.coverage['session'] = asyncio.Event()
+    actor.details['session'] = N(session=N(execution_target=object(), guardian_epoch=1))
+    actor.has_quotes = Mock(return_value=False)
+    started, release = asyncio.Event(), asyncio.Event()
+    async def blocked(*args, **kwargs):
+        started.set()
+        await release.wait()
+    actor.guardian.repository.input_failure.side_effect = blocked
+    try:
+        now = datetime.now(timezone.utc)
+        actor.schedule('session', 'quote_expiry', now-timedelta(seconds=1))
+        await asyncio.wait_for(started.wait(), 1)
+        for tick in range(200):
+            actor.schedule('session', 'quote_expiry', now-timedelta(microseconds=tick))
+            await asyncio.sleep(0)
+        assert actor.guardian.repository.input_failure.await_count == 1
+        assert len(actor.quote_deadlines) == 1
+        assert len([t for t in actor.fired if t[:2] == ('session', 'quote_expiry')]) == 1
+        release.set()
+        await until(lambda: not actor.quote_deadlines)
+        actor.has_quotes.return_value = True
+        actor.schedule('session', 'quote_expiry', datetime.now(timezone.utc))
+        await until(lambda: not actor.timers and not actor.quote_deadlines)
+        assert actor.guardian.repository.input_failure.await_count == 1, 'New source quotes supersede the expired condition.'
+        actor.guardian.account.snapshot.assert_not_awaited()
+        actor.guardian.market.snapshot.assert_not_awaited()
+    finally:
+        release.set()
+        await actor.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('model', [False, True])
 async def test_preparation_subscribes_before_account_and_waits_for_each_native_leg_and_required_spot(model):
     actor = runtime()
