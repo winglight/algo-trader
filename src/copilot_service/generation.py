@@ -27,8 +27,7 @@ class GenerationRequest(BaseModel):
     max_repairs: int = Field(default=2, ge=0, le=2)
 
 
-def canonical(value):
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
+from ati_shared_sdk.common.copilot.contracts import canonical
 
 
 class StrategyGenerator:

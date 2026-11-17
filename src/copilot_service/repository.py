@@ -8,10 +8,7 @@ from ati_shared_sdk.database import BaseRepository
 from .generation import canonical
 
 
-class CopilotError(ValueError):
-    def __init__(self, code, status=409):
-        self.code, self.status = code, status
-        super().__init__(code)
+from ati_shared_sdk.common.copilot.contracts import CopilotError
 
 
 SCHEMA = (

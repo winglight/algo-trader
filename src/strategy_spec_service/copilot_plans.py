@@ -6,11 +6,11 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from ati_shared_sdk.common.http_security import get_current_user
-from src.copilot_service.authorization import ProductAuthority
-from src.copilot_service.compiler import compile_workflow
-from src.copilot_service.generation import canonical
-from src.copilot_service.repository import CopilotError
-from src.copilot_service.trade_plans import PlanProposal, resolve_plans, plan_workflow
+from ati_shared_sdk.common.copilot.authorization import ProductAuthority
+from ati_shared_sdk.common.copilot.compiler import compile_workflow
+from ati_shared_sdk.common.copilot.contracts import canonical
+from ati_shared_sdk.common.copilot.contracts import CopilotError
+from ati_shared_sdk.common.copilot.trade_plans import PlanProposal, resolve_plans, plan_workflow
 from .copilot_adoption import AdoptCandidate, NativeCandidateAdopter
 from .schemas import StrategySpecDeploymentCreateRequest
 
