@@ -168,6 +168,22 @@ class OptionGuardian:
                 details = await self.repository.record_inputs(observed, account,
                     owner=self.instance_id, epoch=state.guardian_epoch)
             log_source_timing(account, details, command, phase=phase, stage='INPUTS_RECORDED', started=started)
+            try:
+                account.require_fresh(datetime.now(timezone.utc) + timedelta(seconds=3))
+            except OptionDomainError as exc:
+                if exc.code not in {'ACCOUNT_SNAPSHOT_STALE', 'ACCOUNT_CAPABILITIES_EXPIRED'}:
+                    raise
+                # Retaining the protection observation can consume most of
+                # the original funds window. Capture actual balances again
+                # before claiming, without another protection write. Current
+                # quantities must still agree; no old timestamp is renewed.
+                refreshed = await self.account.snapshot(command.order_group.execution_target, refresh=True)
+                require(refreshed.observation.execution_target == command.order_group.execution_target
+                    and refreshed.ownership.lots == account.ownership.lots,
+                    'ACCOUNT_CHECKPOINT_CHANGED', 'Owned quantities changed during the entry handoff.')
+                refreshed.require_fresh()
+                account = refreshed
+                log_source_timing(account, details, command, phase=phase, stage='ACCOUNT_RETURNED', started=started)
         orders = None
         if evidence is not None and evidence.request.replacement is not None:
             orders = await self._orders().protection_snapshot(details.replacement_receipt.request.query)

@@ -19,7 +19,7 @@ def account():
     return N(observation=N(as_of=utc_string(NOW-timedelta(seconds=4)), received_at=utc_string(NOW-timedelta(seconds=3)),
         cash_available='SECRET_BALANCE', account_id='SECRET_ID'),
         ownership=N(as_of=utc_string(NOW-timedelta(seconds=1))),
-        capabilities=N(valid_until=utc_string(NOW+timedelta(seconds=30))))
+        capabilities=N(valid_until=utc_string(NOW+timedelta(seconds=30))), require_fresh=lambda *args:None)
 
 
 def test_source_projection_exposes_only_clocks_and_fixed_state_codes():

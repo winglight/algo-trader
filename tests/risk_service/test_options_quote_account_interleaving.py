@@ -1,7 +1,7 @@
 """A deterministic in-memory interleaving of the production reducers; no DB/broker IO."""
 import asyncio
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta
 import json
 from pathlib import Path
 from types import SimpleNamespace as N
@@ -60,9 +60,13 @@ def scenario():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('explicit_failure', [False, True])
-async def test_quote_omission_preserves_fresh_claim_but_explicit_failure_clears_it_before_prepared_guard(explicit_failure):
+async def test_quote_omission_preserves_fresh_claim_but_explicit_failure_clears_it_before_prepared_guard(explicit_failure, monkeypatch):
     repository, observed, fresh, command, guardian = scenario()
     details, spec = repository.value, repository.value.spec
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):return utc_datetime(fresh.observation.as_of)
+    monkeypatch.setattr('src.risk_service.options_guardian.datetime', Clock)
     saved, overwritten = asyncio.Event(), asyncio.Event()
     original_record = repository.record_inputs
     async def record(orders, account, **kwargs):
