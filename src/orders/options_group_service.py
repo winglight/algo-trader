@@ -115,7 +115,25 @@ class OptionGroupService:
         details = await self.risk.get(group.protection_session_id, group.execution_target)
         require(details.close_authorization is not None and details.close_authorization.command == command,
                 "CLOSE_PERMIT_MISMATCH", "Risk has not authorized this exact closing command.")
-        permit = await self.risk.close_permit(group.intent_id, group.close_permit_id, group.execution_target)
+        # The authenticated current ProtectionDetails already contains the
+        # exact bound permit. Re-reading it by intent spends the same short
+        # quote window on another network/database round trip. Apply the same
+        # current-session checks to this single coherent source response;
+        # Orders still fences the writer and reserved lots atomically during
+        # acceptance/begin/final dispatch, with unchanged expiry checks.
+        authority, state = details.close_authorization, details.session
+        permit = authority.permit
+        now = datetime.now(timezone.utc)
+        require(details.active_close_intent_id == group.intent_id and permit.permit_id == group.close_permit_id,
+                'CLOSE_PERMIT_NOT_FOUND', 'The current intent does not have this close permit.')
+        require(state.guardian_owner == authority.guardian_instance_id
+                and state.guardian_epoch == permit.guardian_epoch and state.lease_expires_at is not None
+                and utc_datetime(state.lease_expires_at) > now,
+                'WRITER_FENCED', 'Only the current Guardian may authorize a close.')
+        require(state.status != 'CLOSED', 'PROTECTION_CLOSED', 'A closed session cannot authorize another close.')
+        require(now < utc_datetime(permit.expires_at), 'CLOSE_PERMIT_EXPIRED', 'The close permit expired.')
+        require(state.active_close_group_id in {None, group.order_group_id, authority.replaces_group_id},
+                'ACTIVE_CLOSE_EXISTS', 'Another closing group holds this session.')
         return details, permit, "risk"
 
     async def authorize_dispatch(self, command):
