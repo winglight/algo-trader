@@ -805,6 +805,8 @@ def create_app(
         title=settings.app_name,
     )
     install_audit_http_middleware(app, service="strategy_spec", reporter=audit_reporter)
+    from .copilot_auth import install_copilot_authentication
+    install_copilot_authentication(app, secret=env_map.get("JWT_SECRET"))
     app.include_router(router)
     app.include_router(reports_router)
     from .screener_bindings import router as screener_bindings_router

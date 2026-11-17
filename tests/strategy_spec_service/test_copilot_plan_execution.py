@@ -13,7 +13,7 @@ from tests.test_copilot_trade_plans import grounded
 
 class Repository:
     def __init__(self):
-        self.db=sqlite3.connect(':memory:',isolation_level=None);self.db.row_factory=sqlite3.Row
+        self.db=sqlite3.connect(':memory:',isolation_level=None,check_same_thread=False);self.db.row_factory=sqlite3.Row
         self.db.executescript('''CREATE TABLE copilot_sessions(id TEXT,owner TEXT);
           CREATE TABLE copilot_turns(id TEXT,session_id TEXT,input_json TEXT,result_json TEXT,feature TEXT,state TEXT);
           CREATE TABLE copilot_context_snapshots(id TEXT,payload_json TEXT);
@@ -127,3 +127,66 @@ def test_plan_api_retains_native_admin_boundary_and_rejects_browser_price_or_con
     assert client.post('/spec/copilot/plans/execute',json=body).status_code==403
     assert client.post('/spec/copilot/plans/execute',json={**body,'broker':'override','stopLossPrice':1}).status_code==422
     service.create_deployment.assert_not_awaited();service.start_deployment.assert_not_awaited()
+
+
+def test_real_app_service_authentication_and_owned_execution(setup, monkeypatch):
+    from fastapi.testclient import TestClient
+    from ati_shared_sdk.common.http_security import create_access_token
+    from src.strategy_spec_service import application
+
+    service, _, payload, identity = setup
+    monkeypatch.setattr(application, '_load_strategy_spec_env', lambda: {'JWT_SECRET': 'fixture-service-key'})
+    app = application.create_app()
+    app.state.strategy_spec_service = service
+    authority = AsyncMock(return_value=identity)
+    app.state.copilot_plan_authority = SimpleNamespace(authorize=authority)
+    client = TestClient(app)
+    path = '/spec/copilot/plans/execute'
+    body = payload.model_dump(by_alias=True)
+
+    for token in (None, 'malformed',
+                  create_access_token('operator', secret='wrong-key', expire_minutes=1, roles=['admin']),
+                  create_access_token('operator', secret='fixture-service-key', expire_minutes=-1, roles=['admin'])):
+        headers = {'Authorization': 'Bearer ' + token} if token else {}
+        assert client.post(path, json=body, headers=headers).status_code == 401
+    authority.assert_not_awaited()
+    member = create_access_token('member', secret='fixture-service-key', expire_minutes=1, roles=['user'])
+    assert client.post(path, json=body, headers={'Authorization': 'Bearer ' + member}).status_code == 403
+    service.create_deployment.assert_not_awaited()
+    token = create_access_token('operator', secret='fixture-service-key', expire_minutes=1, roles=['admin'])
+    headers = {'Authorization': 'Bearer ' + token}
+    assert client.post(path, json={**body, 'broker': 'override'}, headers=headers).status_code == 422
+    authority.return_value = {**identity, 'owner': 'different-owner'}
+    assert client.post(path, json=body, headers=headers).status_code == 404
+    service.create_deployment.assert_not_awaited()
+    authority.return_value = identity
+    first = client.post(path, json=body, headers=headers)
+    assert first.status_code == 200, first.text
+    assert first.headers['cache-control'] == 'no-store'
+    assert client.post(path, json=body, headers=headers).json() == first.json()
+    authority.assert_awaited_with('operator', write=True)
+    service.create_deployment.assert_awaited_once()
+    service.start_deployment.assert_awaited_once()
+
+
+@pytest.mark.parametrize('extra', [{'aud': 'trading-browser'}, {'sid': 'browser-session'}, {'token_use': 'access'}, {'iss': 'another-service'}])
+def test_real_app_rejects_browser_or_other_audience_credentials(setup, monkeypatch, extra):
+    import base64
+    import hashlib
+    import hmac
+    from fastapi.testclient import TestClient
+    from src.strategy_spec_service import application
+
+    service, _, payload, _ = setup
+    monkeypatch.setattr(application, '_load_strategy_spec_env', lambda: {'JWT_SECRET': 'fixture-service-key'})
+    app = application.create_app()
+    app.state.strategy_spec_service = service
+    app.state.copilot_plan_authority = SimpleNamespace(authorize=AsyncMock())
+    encode = lambda value: base64.urlsafe_b64encode(value).rstrip(b'=')
+    claims = dict(sub='operator', roles=['admin'], iat=int(time.time()), exp=int(time.time()) + 60, **extra)
+    message = encode(b'{"alg":"HS256","typ":"JWT"}') + b'.' + encode(json.dumps(claims).encode())
+    token = (message + b'.' + encode(hmac.new(b'fixture-service-key', message, hashlib.sha256).digest())).decode()
+    response = TestClient(app).post('/spec/copilot/plans/execute', json=payload.model_dump(by_alias=True), headers={'Authorization': 'Bearer ' + token})
+    assert response.status_code == 401
+    app.state.copilot_plan_authority.authorize.assert_not_awaited()
+    service.create_deployment.assert_not_awaited()
