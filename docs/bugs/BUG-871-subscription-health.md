@@ -1,0 +1,15 @@
+# BUG-871: subscription health presentation
+
+On an active deployment with subscription bindings, an absent current-run subscription event produced `unknown` rows but `warning=false`. The alert aggregator then returned no subscription alert. Separately, the detail modal preferred dashboard log groups for the alert while using its own loaded log groups for the subscription rows. Even the same deployment, version and run could therefore show contradictory states.
+
+The frontend now marks an eventless running subscription as unknown and requiring attention, with an explanation that its current status is unavailable. It does not infer a stale feed, fabricate an event, or trigger recovery. Proven active/idle subscriptions, stopped deployments and deployments without bindings retain their existing behavior. Explicit stale/missing/unknown reasons and configuration-blocking errors remain intact.
+
+The modal derives its subscription rows and alert from the same loaded deployment and log groups. Dashboard data no longer overrides the detail alert. Existing request/version/close guards and WebSocket updates remain in place; no polling or additional reconciliation request is added.
+
+Frontend source: [ati-frontend PR #92](https://github.com/winglight/ati-frontend/pull/92), merged as `ba337fe87004fdbe8049ac293d78f8236cceb533`. The parent repository must pin that commit to include the fix in its main checkout.
+
+Validation: 4 health-contract tests and 12 modal tests pass, including dashboard-active/detail-unknown and dashboard-stale/detail-active cases, duplicate tab clicks, failed reads/retry, version changes, close/reopen and late responses. The original health helper fails 2 of the 4 new contract tests. An isolated original-modal test also fails the dashboard-active/detail-unknown assertion. Type checking/build and lint of all four changed frontend files pass. Full frontend lint reports 6 errors and 3 warnings in unchanged Copilot, report and SpecRuntimePage files; its complete output matches an original-main lint run byte for byte. The full frontend test script stops at the existing `positionsLayoutContracts` assertion against the unchanged `DashboardPage.tsx`; an isolated rerun reproduces the same failure. Neither full check is reported as green.
+
+Read-only native snapshots on 2026-11-17 around 14:41 UTC showed deployment 43 (version 29, run `spec-deployment-1e95c1b3af40`) and deployment 9 (version 21, run `spec-deployment-cc711b82ce8f`) with a successful processed 5m bar at 14:40 UTC. Deployment 9's 1h processed bar was 14:00 UTC. These are current observations only. They do not establish why the reported 04:10–07:52 ET recovery loop occurred or prove its resolution.
+
+Keep BUG-871 in repair until the original queue → subscription start outcome → first bar → processed bar timeline and loaded revision have been established. This patch addresses the demonstrated presentation defects; no production deployment, strategy start/stop, subscription restart or recovery-threshold change was performed.
