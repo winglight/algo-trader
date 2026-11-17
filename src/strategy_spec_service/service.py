@@ -22,6 +22,8 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from pydantic import ValidationError
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from ati_shared_sdk.common.license_state import (
     LocalLicenseManager,
@@ -316,6 +318,10 @@ class CloudAuthorizationRequiredError(RuntimeError):
 
 class CloudAuthorizationForbiddenError(RuntimeError):
     """Raised when the bound cloud account is authenticated but not allowed."""
+
+
+class _HistoryCacheTransportUnavailable(RuntimeError):
+    """A pre-evaluation, read-only bar-cache transport failure."""
 
 
 class StrategySpecService:
@@ -3641,6 +3647,8 @@ class StrategySpecService:
 
     @staticmethod
     def _is_recoverable_runtime_error(exc: Exception) -> bool:
+        if isinstance(exc, _HistoryCacheTransportUnavailable):
+            return True
         if isinstance(exc, RuntimeError) and str(exc).startswith(
             ("history_cache_not_ready", "startup_history_cache_not_ready", "startup_history_cache_warm_timeout", "startup_history_cache_status_unavailable")
         ):
@@ -4712,11 +4720,21 @@ class StrategySpecService:
         timeframe: str,
         processed_at: datetime | None,
     ) -> list[dict[str, Any]]:
-        bars = await self._history_bar_cache.read_bars(
-            symbol=symbol,
-            timeframe=timeframe,
-            limit=5,
-        )
+        try:
+            bars = await self._history_bar_cache.read_bars(
+                symbol=symbol,
+                timeframe=timeframe,
+                limit=5,
+            )
+        except (RedisConnectionError, RedisTimeoutError) as exc:
+            # Only this pre-evaluation read is safe to retry on a later wakeup.
+            # Authentication/authorization subclasses and failures in order or
+            # state writes must retain their existing terminal handling.
+            if type(exc) not in (RedisConnectionError, RedisTimeoutError):
+                raise
+            raise _HistoryCacheTransportUnavailable(
+                "history_cache_transport_unavailable: " + type(exc).__name__
+            ) from exc
         if not bars:
             return []
         now = datetime.now(timezone.utc)
