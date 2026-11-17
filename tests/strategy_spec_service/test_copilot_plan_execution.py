@@ -190,3 +190,95 @@ def test_real_app_rejects_browser_or_other_audience_credentials(setup, monkeypat
     assert response.status_code == 401
     app.state.copilot_plan_authority.authorize.assert_not_awaited()
     service.create_deployment.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('price,kind', [(99.0,'limit'),(100.125,'market'),(101.0,'market')])
+async def test_direct_entry_submits_now_with_native_risk_and_frozen_recovery(setup, price, kind):
+    from ati_shared_sdk.common.orders_api import OrderRecordPayload
+    service,adopter,payload,identity=setup
+    payload=payload.model_copy(update={'execution_mode':'direct'})
+    original_get=service.repository.get_deployment
+    async def get(identifier):
+        row=await original_get(identifier)
+        return {**row,'deployment_id':identifier,'package_key':'copilot-fixture','package_name':'Copilot BUY QQQ'}
+    service.repository.get_deployment=get
+    service.repository.record_event=AsyncMock()
+    service._get_version_bundle_or_raise=AsyncMock(return_value=object())
+    service._effective_spec_for_deployment=lambda *_:adopter.adopt.await_args.args[0].normalized_spec
+    market=SimpleNamespace(fetch_latest_price=AsyncMock(return_value=SimpleNamespace(price=price)))
+    service._ensure_market_data_client=AsyncMock(return_value=market)
+    service._resolve_strategy_runtime_contract_identity=AsyncMock(return_value={'local_symbol':'QQQ'})
+    service._risk_client=SimpleNamespace(evaluate_order=AsyncMock(return_value=SimpleNamespace(permitted=True)))
+    order=OrderRecordPayload(id=10,adapter_id='fixture',symbol='QQQ',side='BUY',status='Submitted',quantity=2,filled_quantity=0)
+    retained=[]
+    async def submit(intent):
+        retained.append(order)
+        return SimpleNamespace(order=order)
+    service._orders_client=SimpleNamespace(list_orders=AsyncMock(side_effect=lambda _:SimpleNamespace(items=retained)),
+        submit_order_intent=AsyncMock(side_effect=submit))
+    service._publish_runtime_update=AsyncMock()
+    service.repository.fail_receipt=True
+    with pytest.raises(RuntimeError,match='receipt connection lost'):
+        await api.execute_plan(service,payload,identity,'operator')
+    # Recover a lost receipt after native dispatch; neither a new quote nor
+    # another Risk admission can turn it into a second order.
+    receipt=await api.execute_plan(service,payload,identity,'operator')
+    assert receipt['status']=='submitted' and receipt['order']['id']==10
+    assert receipt['order']['status']=='Submitted' and receipt['order']['filled_quantity']==0
+    assert receipt['orderType']==kind
+    service._orders_client.submit_order_intent.assert_awaited_once()
+    service._risk_client.evaluate_order.assert_awaited_once()
+    market.fetch_latest_price.assert_awaited_once()
+    intent=service._orders_client.submit_order_intent.await_args.args[0]
+    assert intent['orderType']==kind
+    assert intent['limitPrice']==(100.125 if kind=='limit' else None)
+    assert intent['metadata']['entrySignal']['referenceLevels']=={'copilotStop':98.25,'copilotTarget':104.875}
+    risk=service._risk_client.evaluate_order.await_args.args[0]
+    assert risk.reference_levels==intent['metadata']['entrySignal']['referenceLevels']
+    assert intent['source']=='copilot' and intent['metadata']['copilotContext']['turnId']=='1'*32
+    assert 'broker' not in intent and 'account' not in intent
+    # Native background replay can never emit another entry for this direct plan.
+    spec=adopter.adopt.await_args.args[0].normalized_spec
+    assert 'False' in canonical_spec(spec)
+
+
+def canonical_spec(spec):
+    return spec.model_dump_json(by_alias=True)
+
+
+@pytest.mark.asyncio
+async def test_direct_risk_refusal_does_not_submit_or_claim_a_fill(setup):
+    from src.strategy_spec_service.copilot_direct import submit
+    service,_,_,_=setup
+    service._orders_client=SimpleNamespace(list_orders=AsyncMock(return_value=SimpleNamespace(items=[])),submit_order_intent=AsyncMock())
+    service._risk_client=SimpleNamespace(evaluate_order=AsyncMock(return_value=SimpleNamespace(permitted=False,reason='native risk refused')))
+    from src.copilot_service.compiler import compile_workflow
+    from src.copilot_service.trade_plans import plan_workflow
+    plan=dict(symbol='QQQ',side='buy',timeframe='5m',trigger='close_break',entryPrice='100',stopLossPrice='90',takeProfitPrices=['110'])
+    spec=compile_workflow(plan_workflow(plan,identity='fixture',armed_at=time.time(),expires_at=time.time()+3600,target_index=0,direct=True))['normalizedSpec']
+    from ati_shared_sdk.common.schemas import StrategySpecDocument
+    spec=StrategySpecDocument.model_validate(spec)
+    result=await submit(service,dict(intent=dict(intentId='synthetic-direct',symbol='QQQ',side='buy',quantity=1,metadata={'entrySignal':{'entryPrice':100,'referenceLevels':{'copilotStop':90,'copilotTarget':110}}}),
+        stopLossPrice='90',riskDistance=10),dict(deployment_id=1,package_key='fixture'),spec)
+    assert result=={'status':'Rejected','rejectionReason':'native risk refused'}
+    service._orders_client.submit_order_intent.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('side,price,kind', [('sell',99,'market'),('sell',100,'market'),('sell',101,'limit'),('buy',99,'limit'),('buy',100,'market'),('buy',101,'market'),('buy',111,'market'),('sell',89,'market')])
+async def test_direct_routing_is_symmetric_and_uses_exact_planned_limit(setup,side,price,kind):
+    from src.strategy_spec_service.copilot_direct import prepare
+    from src.copilot_service.compiler import compile_workflow
+    from src.copilot_service.trade_plans import plan_workflow
+    from ati_shared_sdk.common.schemas import StrategySpecDocument
+    service,_,payload,_=setup
+    plan=dict(symbol='QQQ',side=side,timeframe='5m',trigger='close_break',entryPrice='100',stopLossPrice='110' if side=='sell' else '90',takeProfitPrices=['90' if side=='sell' else '110'])
+    spec=StrategySpecDocument.model_validate(compile_workflow(plan_workflow(plan,identity='fixture',armed_at=time.time(),expires_at=time.time()+3600,target_index=0,direct=True))['normalizedSpec'])
+    service._orders_client=object();service._risk_client=object()
+    service._ensure_market_data_client=AsyncMock(return_value=SimpleNamespace(fetch_latest_price=AsyncMock(return_value=SimpleNamespace(price=price))))
+    service._resolve_strategy_runtime_contract_identity=AsyncMock(return_value={'local_symbol':'QQQ'})
+    result=await prepare(service,plan,payload,dict(package_id=7,version_id=9,deployment_id=1,package_key='fixture'),spec,'synthetic-operation',{})
+    assert result['orderType']==kind
+    assert result['intent']['limitPrice']==(100 if kind=='limit' else None)
+    assert result['intent']['side']==side

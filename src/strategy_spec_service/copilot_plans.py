@@ -2,6 +2,7 @@
 import hashlib
 import json
 import time
+from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from ati_shared_sdk.common.http_security import get_current_user
@@ -29,6 +30,7 @@ class ExecutePlan(BaseModel):
     quantity: float = Field(gt=0)
     target_index: int = Field(alias='targetIndex', ge=0, le=3)
     expires_at: float = Field(alias='expiresAt', gt=0)
+    execution_mode: Literal['conditional', 'direct'] = Field(default='conditional', alias='executionMode')
 
 
 async def authority(request, user, *, write):
@@ -76,7 +78,10 @@ async def execute_plan(service, payload, identity, username):
     if payload.target_index >= len(plan['takeProfitPrices']):
         raise HTTPException(422,detail={'code':'COPILOT_PLAN_TARGET_INVALID'})
     operation = operation_id(identity['owner'],payload.turn_id,payload.plan_id)
-    request_hash = hashlib.sha256(canonical(payload.model_dump()).encode()).hexdigest()
+    request_values = payload.model_dump()
+    if payload.execution_mode == 'conditional':
+        request_values.pop('execution_mode')  # Preserve legacy request hashes.
+    request_hash = hashlib.sha256(canonical(request_values).encode()).hexdigest()
     await repository.execute(SCHEMA)
     async with repository.session_factory() as session:
         rows = await repository._consume(await session.execute('SELECT GET_LOCK(?,0) AS acquired',('copilot_plan_'+operation[:48],)),many=False)
@@ -98,7 +103,8 @@ async def execute_plan(service, payload, identity, username):
                     (operation,identity['owner'],payload.turn_id,payload.plan_id,request_hash,canonical(payload.model_dump(by_alias=True)),now,payload.expires_at,now))
                 prior = dict(armed_at=now,expires_at=payload.expires_at,deployment_id=None)
             workflow = plan_workflow(plan,identity=operation[:24],armed_at=prior['armed_at'],
-                expires_at=prior['expires_at'],target_index=payload.target_index)
+                expires_at=prior['expires_at'],target_index=payload.target_index,
+                direct=payload.execution_mode=='direct')
             compiled = compile_workflow(workflow)
             if not compiled['adoptionEligible']:
                 raise HTTPException(422,detail={'code':'COPILOT_PLAN_NOT_EXECUTABLE'})
@@ -121,6 +127,18 @@ async def execute_plan(service, payload, identity, username):
                 deployment_id = deployment.deployment_id
             await repository.execute('UPDATE strategy_copilot_plan_executions SET deployment_id=? WHERE operation_id=?',(deployment_id,operation))
             current = await repository.get_deployment(deployment_id)
+            prepared = None
+            execution_spec = compiled['normalizedSpec']
+            if payload.execution_mode == 'direct':
+                from .copilot_direct import prepare, submit
+                bundle = await service._get_version_bundle_or_raise(adopted['versionId'])
+                execution_spec = service._effective_spec_for_deployment(bundle, current)
+                prepared = json.loads(prior.get('receipt_json') or 'null')
+                if prepared is None:
+                    prepared = await prepare(service, plan, payload, current, execution_spec, operation, provenance)
+                    # Freeze the exact native intent before any order can be sent.
+                    await repository.execute('UPDATE strategy_copilot_plan_executions SET receipt_json=? WHERE operation_id=?',
+                        (canonical(prepared), operation))
             if current['status'] == 'draft':
                 if prior['expires_at'] <= time.time():
                     raise HTTPException(409,detail={'code':'COPILOT_PLAN_EXPIRED','deploymentId':deployment_id})
@@ -133,7 +151,14 @@ async def execute_plan(service, payload, identity, username):
                 quantity=payload.quantity,stopLossPrice=plan['stopLossPrice'],
                 takeProfitPrice=plan['takeProfitPrices'][payload.target_index],expiresAt=payload.expires_at,
                 context=provenance,orderOutcome='not_observed')
+            if prepared is not None:
+                order = await submit(service, prepared, current, execution_spec)
+                receipt.update(executionMode='direct', status='submitted' if order.get('id') else 'rejected',
+                    order=order, orderOutcome=order['status'], orderType=prepared['orderType'],
+                    marketPrice=prepared['marketPrice'], entryPrice=prepared['entryPrice'])
             await repository.execute("UPDATE strategy_copilot_plan_executions SET state='started',receipt_json=? WHERE operation_id=?",(canonical(receipt),operation))
+            if prepared is not None:
+                await service._publish_runtime_update(current, reason='copilot.plan.submitted')
             return receipt
         finally:
             await session.execute('SELECT RELEASE_LOCK(?)',('copilot_plan_'+operation[:48],))
@@ -160,8 +185,9 @@ async def read(turn_id:str,plan_id:str,request:Request,user=Depends(get_current_
         (operation_id(identity['owner'],turn_id,plan_id),))
     if row is None:
         return dict(status='not_started')
-    receipt = json.loads(row['receipt_json']) if row.get('receipt_json') else dict(status='pending',deploymentId=row.get('deployment_id'),request=json.loads(row['request_json']))
+    receipt = json.loads(row['receipt_json']) if row.get('receipt_json') and row['state']=='started' else dict(status='pending',deploymentId=row.get('deployment_id'),request=json.loads(row['request_json']))
     if row.get('deployment_id'):
         deployment = await repository.get_deployment(row['deployment_id'])
         receipt['deploymentStatus'] = deployment['status'] if deployment else 'unavailable'
-    return receipt
+    from .copilot_direct import observe
+    return await observe(request.app.state.strategy_spec_service, receipt)

@@ -1231,6 +1231,11 @@ async def get_order(order_id: int, request: Request) -> dict[str, Any]:
 
     if scoped:
         response["scopeVerified"] = "spec-exit.v1"
+        # Only the verified internal consumer receives the original entry
+        # references. General order projections continue to redact raw payloads.
+        metadata = (record.raw_payload or {}).get("metadata") or {}
+        if isinstance(metadata.get("entrySignal"), Mapping):
+            response["order"]["entrySignal"] = metadata["entrySignal"]
     return response
 
 

@@ -6283,6 +6283,10 @@ class RiskService:
         unrealized_points = explanation_float("unrealizedPnLPoints", "unrealized_pnl_points")
         allowed_profit_points = explanation_float("allowedProfitPoints", "allowed_profit_points")
         giveback_points = explanation_float("givebackPoints", "giveback_points")
+        if reason in {"required_reference_stop_missing", "required_reference_take_profit_missing",
+                      "invalid_reference_stop", "invalid_reference_take_profit"}:
+            # A liquidation price is not a configured stop threshold.
+            target_price = None
         breach_points: float | None = None
         if market_price is not None and target_price is not None:
             breach_points = (
@@ -6805,6 +6809,8 @@ class RiskService:
         await self._restore_spec_ee_state(
             record=record, context=context, strict=signal_requested,
         )
+        from .entry_references import restore as restore_entry_references
+        await restore_entry_references(self, record, context)
         if context.signal_batch_id is not None:
             try:
                 receipt = await read_receipt(self, context.signal_batch_id)

@@ -84,3 +84,12 @@ def test_explicit_open_and_session_reasons_keep_precedence():
     assert resolve_exit_reason_semantic(native_order(position_effect=PositionEffect.OPEN)) is None
     order = native_order(ee_rule_id="no_overnight_positions")
     assert resolve_exit_reason_semantic(order) == "session_close"
+
+
+@pytest.mark.parametrize('reason', ['required_reference_stop_missing','required_reference_take_profit_missing',
+                                  'invalid_reference_stop','invalid_reference_take_profit'])
+def test_protection_failure_is_not_labelled_as_normal_stop_loss(reason):
+    order=native_order(f'Strategy EE copilot-stop requested EXIT_POSITION: {reason}.',
+        raw_payload={'metadata':{'avg_cost':27385.5}},side=OrderSide.BUY,fill_price=27386.25)
+    assert resolve_exit_reason_semantic(order)=='protection_failure'
+    assert order_list_view(_record_list_payload(order))['exit_reason_semantic']=='protection_failure'

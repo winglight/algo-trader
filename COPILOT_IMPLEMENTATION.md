@@ -167,3 +167,14 @@ This validates committed source through actual model/API/database execution, not
 published installation package or production deployment. No import, deployment,
 broker operation or order was performed; `executionAuthority` and `executionReady`
 remained false. Existing unrelated working-tree changes were excluded via `git archive`.
+
+
+## BUG-858: explicit plan execution and retained protection references
+
+The plan execution dialog sends `executionMode: direct`: at confirmation, native Market Data determines market versus limit (BUY at/above entry and SELL at/below entry use market; otherwise the saved entry is the limit). Native Risk, Orders, and Broker Runner remain authoritative. The adapter adds no extra current-price interception; native Risk and broker refusals remain authoritative. The selected order payload is durably frozen before dispatch, and receipt recovery finds its original command before rerunning admission. Legacy conditional requests retain their original hashes and behavior; reopening them cannot switch execution mode or restart them. Request validity does not cancel an already submitted limit order.
+
+Direct plans retain a native SPEC deployment for position protection. Its background workflow cannot emit entries. Orders persist the original signal references; only the scope-verified internal opening-order read exposes them to Risk. The shared EE binder initializes the exact lifecycle's initial stop and target, retaining them through state persistence and tighter stop updates. Missing or invalid protection remains a fail-safe exit and is labelled `protection_failure`, without claiming a price threshold was crossed.
+
+The dialog shows native order IDs, statuses, quantities and fills and refreshes only on opening, explicit actions, order/runtime pushes or reconnect. The exact matching Markdown plan table is replaced by the executable table; other tables and stored answers are retained. During generation, the composer send control becomes Stop; the chart suggestion focuses the composer.
+
+Incident evidence (2026-11-17, original UTC clocks): deployment 47 was accepted at 03:54:31; MNQ SELL order 1565 filled at 04:00:15 at 27385.50. Its linked BUY close 1566 filled at 04:00:23 at 27386.25. The actual close reason was `required_reference_stop_missing`, not a crossing of the saved 27445.00 stop or 27374.75 target. The saved close notes incorrectly used the 27384.25 observation as a stop threshold. Historical execution evidence is preserved; the display derives the corrected failure classification from its original reason.

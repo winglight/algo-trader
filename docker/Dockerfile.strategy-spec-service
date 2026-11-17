@@ -16,6 +16,7 @@ RUN pip install --no-cache-dir --timeout "${PIP_DEFAULT_TIMEOUT}" --retries 5 \
 
 COPY src/__init__.py ./src/__init__.py
 COPY src/config.py ./src/config.py
+COPY src/performance_cache.py ./src/performance_cache.py
 COPY src/ai_provider ./src/ai_provider
 COPY src/strategy_spec_service ./src/strategy_spec_service
 

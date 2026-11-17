@@ -40,10 +40,10 @@ def test_unsupported_conditions_invalid_levels_and_non_prices_are_not_executable
     with pytest.raises(CopilotError):validate_answer(answer,context)
 
 
-async def replay(side='buy',*,trigger='close_break_retest',expired=False,split=False):
+async def replay(side='buy',*,trigger='close_break_retest',expired=False,split=False,direct=False):
     at=datetime(2026,11,16,14,30,tzinfo=timezone.utc)
     plan=dict(symbol='QQQ',timeframe='5m',entryPrice='100',stopLossPrice='90' if side=='buy' else '110',takeProfitPrices=['110' if side=='buy' else '90'],side=side,trigger=trigger)
-    raw=plan_workflow(plan,identity='fixture',armed_at=at.timestamp(),expires_at=(at+timedelta(minutes=6 if expired else 60)).timestamp(),target_index=0)
+    raw=plan_workflow(plan,identity='fixture',armed_at=at.timestamp(),expires_at=(at+timedelta(minutes=6 if expired else 60)).timestamp(),target_index=0,direct=direct)
     assert compile_workflow(raw)['adoptionEligible']
     workflow=StrategyStudioWorkflowDefinition.model_validate(raw)
     values=[(99,103,102),(99,103,102),(101,103,102),(99,103,101),(99,103,101)] if side=='buy' else [(97,101,98),(97,101,98),(97,99,98),(97,101,99),(97,101,99)]
@@ -120,3 +120,36 @@ async def test_service_prepares_owned_archived_answer_without_recapturing_market
     result=repository.finish.await_args.kwargs['result']
     assert result['answer']==source['result']['answer']
     assert result['contextHash']==context['contextHash'] and result['contextId']=='synthetic-prepared'
+
+
+@pytest.mark.parametrize('side,entry,stop,target,market',[
+    ('short',27385.5,27445.0,27374.75,27384.25),
+    ('long',100.125,98.25,104.875,101.0),
+])
+def test_entry_references_survive_fill_and_restore_without_spurious_exit(side,entry,stop,target,market):
+    from ati_shared_sdk.common.ee_engine import EEContext, EEPosition, EEMarketSnapshot, bind_ee_entry_references, evaluate_ee
+    plan=dict(symbol='MNQ',side='sell' if side=='short' else 'buy',timeframe='5m',trigger='close_break',
+        entryPrice=str(entry),stopLossPrice=str(stop),takeProfitPrices=[str(target)])
+    from ati_shared_sdk.common.schemas import StrategySpecDocument
+    spec=StrategySpecDocument.model_validate(compile_workflow(plan_workflow(plan,identity='synthetic',armed_at=1,expires_at=3601,target_index=0))['normalizedSpec']).exit_engine_spec
+    context=EEContext(position=EEPosition(symbol='MNQ',side=side,quantity=1,entryPrice=entry))
+    missing=evaluate_ee(spec,context.model_copy(deep=True),EEMarketSnapshot(price=market))
+    assert missing.action.reason=='required_reference_stop_missing'
+    bind_ee_entry_references(spec,context,{'referenceLevels':{'copilotStop':stop,'copilotTarget':target}})
+    context=EEContext.model_validate_json(context.model_dump_json(by_alias=True))
+    normal=evaluate_ee(spec,context,EEMarketSnapshot(price=market))
+    assert normal.action.type!='EXIT_POSITION'
+    assert context.risk.initial_stop_price==stop and context.risk.initial_take_profit_price==target
+    # A later signal cannot overwrite the original immutable references.
+    bind_ee_entry_references(spec,context,{'referenceLevels':{'copilotStop':stop+100,'copilotTarget':target+100}})
+    assert context.risk.initial_stop_price==stop and context.risk.initial_take_profit_price==target
+    stopped=evaluate_ee(spec,context.model_copy(deep=True),EEMarketSnapshot(price=stop))
+    profit=evaluate_ee(spec,context.model_copy(deep=True),EEMarketSnapshot(price=target))
+    assert stopped.action.type=='EXIT_POSITION' and stopped.action.reason in {'reference_stop_crossed','current_stop_crossed'}
+    assert profit.action.type=='EXIT_POSITION' and profit.action.reason=='take_profit_reference_price'
+
+
+@pytest.mark.parametrize('side',['buy','sell'])
+@pytest.mark.parametrize('split',[False,True])
+def test_direct_execution_never_reenters_on_background_bars(side,split):
+    assert asyncio.run(replay(side,split=split,direct=True))==[]

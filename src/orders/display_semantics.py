@@ -21,6 +21,11 @@ _NATIVE_EE_EXIT_NOTE = re.compile(
 )
 _NATIVE_EE_EXIT_REASONS = {
     "EXIT_POSITION": {
+        "required_reference_stop_missing": "protection_failure",
+        "required_reference_take_profit_missing": "protection_failure",
+        "invalid_reference_stop": "protection_failure",
+        "invalid_reference_take_profit": "protection_failure",
+        "reference_stop_crossed": "stop_loss",
         "hard_stop_crossed": "stop_loss",
         "percent_hard_stop_crossed": "stop_loss",
         "atr_hard_stop_crossed": "stop_loss",

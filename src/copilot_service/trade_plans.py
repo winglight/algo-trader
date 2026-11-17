@@ -73,7 +73,7 @@ def resolve_plans(proposals, facts, context):
     return found
 
 
-def plan_workflow(plan, *, identity, armed_at, expires_at, target_index):
+def plan_workflow(plan, *, identity, armed_at, expires_at, target_index, direct=False):
     """Emit one signal after explicit arming; reuse native state, Risk and EE."""
     symbol, timeframe = plan['symbol'], plan['timeframe']
     level = float(plan['entryPrice'])
@@ -86,7 +86,9 @@ def plan_workflow(plan, *, identity, armed_at, expires_at, target_index):
     # Native bars are timestamped at open; eligibility is decided at close.
     end = datetime.fromtimestamp(math.floor(expires_at-interval), timezone.utc).isoformat()
     eligible = f'timestamp >= {start!r} and timestamp < {end!r}'
-    breakout = f'{eligible} and close {comparison} {level!r}'
+    # Direct plans use the explicit native command exactly once; background
+    # bars keep protection alive but cannot produce an additional entry.
+    breakout = 'False' if direct else f'{eligible} and close {comparison} {level!r}'
     transitions = [dict(id='break', **{'from':'WAIT', 'to':'RETEST' if plan['trigger']=='close_break_retest' else 'FIRED'}, when=breakout)]
     if plan['trigger'] == 'close_break_retest':
         transitions.append(dict(id='retest', **{'from':'RETEST', 'to':'FIRED'},

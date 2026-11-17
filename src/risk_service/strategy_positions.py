@@ -122,6 +122,8 @@ async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
             if record is None:
                 continue
             await service._restore_spec_ee_state(record=record, context=context)
+            from .entry_references import restore as restore_entry_references
+            await restore_entry_references(service, record, context)
             state = service._spec_ee_state_store.get_or_create(record=record, symbol=symbol,
                 quantity=context.quantity, avg_cost=context.avg_cost,
                 side="long" if context.quantity > 0 else "short", position_opened_at=context.position_opened_at,

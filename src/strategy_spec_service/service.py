@@ -9675,6 +9675,7 @@ class StrategySpecService:
                     "decisionTraceId": correlation_id,
                 },
                 metadata={
+                    "entrySignal": dict(signal),
                     **({"copilotContext": dict(deployment['runtime_override']['_copilotPlan'])}
                        if dict(deployment.get("runtime_override") or {}).get("_copilotPlan") else {}),
                     "packageId": int(deployment["package_id"]),
