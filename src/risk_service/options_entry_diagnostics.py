@@ -52,7 +52,8 @@ def source_timing(account, details, command, *, phase, stage, started=None, code
 def log_source_timing(account, details, command, **kwargs):
     # Diagnostics may never alter an original financial result or exception.
     try:
-        log = LOGGER.warning if kwargs.get('code') else LOGGER.info
-        log('Option entry source timing %s', json.dumps(source_timing(account, details, command, **kwargs), separators=(',', ':')))
+        timing = source_timing(account, details, command, **kwargs)
+        log = LOGGER.warning if kwargs.get('code') or (timing.get('elapsed_ms') or 0) > 1000 else LOGGER.info
+        log('Option entry source timing %s', json.dumps(timing, separators=(',', ':')))
     except Exception:
         LOGGER.warning('Option entry source timing unavailable')

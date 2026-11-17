@@ -229,7 +229,8 @@ class OptionGroupService:
                     expected_version=state["resource_version"], reason=exc.code), issuer="options", details=None)
                 return None
         try:
-            LOGGER.info('Option dispatch native handoff group=%s pre_native_ms=%s remaining_ms=%s recover=%s',
+            handoff_log = LOGGER.warning if perf_counter()-started > 1 else LOGGER.info
+            handoff_log('Option dispatch native handoff group=%s pre_native_ms=%s remaining_ms=%s recover=%s',
                 group.order_group_id,int((perf_counter()-started)*1000),
                 int((utc_datetime(command.expires_at)-datetime.now(timezone.utc)).total_seconds()*1000),recover)
             receipt = await self.runner.submit_option_group(command, recover=recover)
