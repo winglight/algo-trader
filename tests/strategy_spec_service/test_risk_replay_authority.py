@@ -97,9 +97,11 @@ async def test_replay_preserves_effective_rules_and_qualified_session_source():
         "subscriptionId": "NQ|bar_1m",
         "symbol": "NQ",
         "session": "ETH",
-        "sessionProfile": "qualified-cme-session",
         "contractIdentity": qualified_identity,
     }]
+    # Authored/display profiles are not exchange-calendar authority. Recovery
+    # retains the qualified contract and explicit risk session instead.
+    assert "sessionProfile" not in metadata["sessionCalendarSources"][0]
     assert row == row_before
     assert bundle.model_dump(mode="json") == bundle_before
     repository.update_deployment_runtime.assert_not_awaited()

@@ -1701,13 +1701,18 @@ class StrategySpecService:
     async def synchronize_running_risk_spec_runtime(self) -> bool:
         if self._risk_client is None:
             return True
-        synced = True
-        for deployment in await self.repository.list_deployments():
+        deployments = await self.repository.list_deployments()
+        # Each registration belongs to a distinct persisted deployment. Bound
+        # peer pressure while avoiding a full serial chain of qualification,
+        # readiness and registration roundtrips within the reload request.
+        concurrency = asyncio.Semaphore(4)
+
+        async def synchronize(deployment):
             if str(deployment.get("status") or "").strip().lower() != "running":
-                continue
+                return True
             deployment_id = int(deployment.get("deployment_id") or 0)
             if deployment_id <= 0:
-                continue
+                return True
             try:
                 # Risk recovery uses the persisted deployment and effective
                 # SPEC, just like active_risk_runtime_records_for_symbol. A
@@ -1716,22 +1721,34 @@ class StrategySpecService:
                 projected = dict(deployment)
                 version_id = self._coerce_int(projected.get("version_id"))
                 if version_id is None:
-                    continue
-                bundle = await self._get_version_bundle_or_raise(version_id)
-                await self._register_risk_spec_runtime(
-                    deployment=projected,
-                    bundle=bundle,
-                    record_event=False,
-                )
+                    return True
+                async with concurrency:
+                    bundle = await self._get_version_bundle_or_raise(version_id)
+                    await self._register_risk_spec_runtime(
+                        deployment=projected,
+                        bundle=bundle,
+                        record_event=False,
+                    )
+                return True
             except asyncio.CancelledError:
                 raise
             except Exception:
-                synced = False
                 LOGGER.exception(
                     "Failed to synchronize Risk spec runtime for Strategy Spec deployment %s",
                     deployment_id,
                 )
-        return synced
+                return False
+
+        tasks = [asyncio.create_task(synchronize(deployment)) for deployment in deployments]
+        try:
+            return all(await asyncio.gather(*tasks))
+        finally:
+            # Caller/worker cancellation must not leave registrations running
+            # after this replay has reported failure or been abandoned.
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     @classmethod
     def _should_resume_deployment(cls, deployment: Mapping[str, Any]) -> bool:
