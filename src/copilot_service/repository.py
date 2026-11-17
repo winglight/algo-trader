@@ -16,13 +16,14 @@ SCHEMA = (
  id VARCHAR(64) PRIMARY KEY, owner CHAR(64) NOT NULL, scope_key CHAR(64) NOT NULL,
  scope_json LONGTEXT NOT NULL, active_turn VARCHAR(64), event_seq BIGINT NOT NULL DEFAULT 0,
  created_at DOUBLE NOT NULL, updated_at DOUBLE NOT NULL,
- UNIQUE KEY copilot_scope_owner (owner, scope_key))''',
+ UNIQUE KEY copilot_scope_owner (owner, scope_key), INDEX copilot_recent_owner (owner,updated_at,id))''',
 '''CREATE TABLE IF NOT EXISTS copilot_turns (
  id VARCHAR(64) PRIMARY KEY, session_id VARCHAR(64) NOT NULL, request_id VARCHAR(128) NOT NULL,
  input_digest CHAR(64) NOT NULL, feature VARCHAR(64) NOT NULL, state VARCHAR(24) NOT NULL,
  input_json LONGTEXT NOT NULL, result_json LONGTEXT, error_code VARCHAR(128),
  worker_id VARCHAR(64), lease_until DOUBLE, created_at DOUBLE NOT NULL, updated_at DOUBLE NOT NULL,
  UNIQUE KEY copilot_turn_request (session_id,request_id), INDEX copilot_pending (state,created_at),
+ INDEX copilot_first_turn (session_id,created_at,id),
  FOREIGN KEY (session_id) REFERENCES copilot_sessions(id))''',
 '''CREATE TABLE IF NOT EXISTS copilot_events (
  event_id BIGINT AUTO_INCREMENT PRIMARY KEY, session_id VARCHAR(64) NOT NULL,
@@ -51,6 +52,9 @@ class CopilotRepository(BaseRepository):
     async def ensure_schema(self):
         for sql in SCHEMA:
             await self.execute(sql)
+        # MariaDB upgrades existing installations without changing list bounds.
+        await self.execute('ALTER TABLE copilot_sessions ADD INDEX IF NOT EXISTS copilot_recent_owner (owner,updated_at,id)')
+        await self.execute('ALTER TABLE copilot_turns ADD INDEX IF NOT EXISTS copilot_first_turn (session_id,created_at,id)')
         # Upgrade immutable artifacts without replacing their original bytes.
         await self.execute("""INSERT IGNORE INTO copilot_candidate_versions
             (artifact_id,version,request_id,input_hash,version_hash,state,payload_json,created_at)

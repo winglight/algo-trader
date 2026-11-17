@@ -41,7 +41,12 @@ async def proxy(path:str,request:Request,user=Depends(get_current_user)):
         raise HTTPException(503,detail={'code':'COPILOT_UNAVAILABLE'}) from None
     if not base:
         raise HTTPException(503,detail={'code':'COPILOT_UNAVAILABLE'})
-    remaining=min(60,int((user.expires_at-datetime.now(timezone.utc)).total_seconds()))
+    remaining=int((user.expires_at-datetime.now(timezone.utc)).total_seconds())
+    # SSE already rechecks the owner and expiry every heartbeat. Preserve the
+    # caller's expiry for this stream instead of forcing a disconnect each minute.
+    streaming=request.method=='GET' and path.startswith('sessions/') and path.endswith('/events')
+    if not streaming:
+        remaining=min(60,remaining)
     if remaining<=0:
         raise HTTPException(401,'Token expired')
     headers={'Authorization':'Bearer '+create_access_token(user.username,secret=request.app.state.settings.jwt_secret,
@@ -83,7 +88,8 @@ async def proxy(path:str,request:Request,user=Depends(get_current_user)):
         return StreamingResponse(stream(),media_type='text/event-stream',headers={'Cache-Control':'no-store','X-Accel-Buffering':'no'})
     try:
         body=await response.aread()
-        return Response(body,status_code=response.status_code,headers={'content-type':response.headers.get('content-type','application/json'),'Cache-Control':'no-store'})
+        return Response(body,status_code=response.status_code,headers={'content-type':response.headers.get('content-type','application/json'),'Cache-Control':'no-store',
+                    **({'Server-Timing':response.headers['server-timing']} if 'server-timing' in response.headers else {})})
     except httpx.TransportError:
         # A failed body read is an unavailable response, never a partially
         # successful command. Close it below and leave recovery to the caller.
