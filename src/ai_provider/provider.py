@@ -395,8 +395,9 @@ class LocalLlmService:
                 token_usage=None,
             )
         except Exception as exc:  # noqa: BLE001 - normalize provider errors without retaining payloads
+            from src.copilot_service.failures import failure_code
             return LlmRunResult(
-                ok=False, text=None, json_payload=None, error=str(exc) or type(exc).__name__,
+                ok=False, text=None, json_payload=None, error=failure_code(exc),
                 duration_ms=(time.perf_counter() - started) * 1000, model=provider.model,
                 log_id=None, request_payload=None, response_payload=None, token_usage=None,
             )

@@ -1,6 +1,8 @@
 """Authenticated, one-shot core inference; no fallback or automatic retries."""
 from __future__ import annotations
 import httpx
+from .failures import failure_code, KNOWN
+from .repository import CopilotError
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 
 
@@ -19,14 +21,36 @@ class CoreAiClient:
     async def complete_with_receipt(self, *, prompt, request_id, response_schema, purpose="copilot.assessment",expected_binding=None):
         base = await self.resolve_url()
         if not base:
-            raise ValueError('CORE_AI_UNAVAILABLE')
+            raise CopilotError('COPILOT_AI_UNAVAILABLE', 503)
         async with httpx.AsyncClient(base_url=base, transport=self.transport, timeout=300, trust_env=False) as client:
-            response = await client.post('/internal/ai/inference',
-                headers={'Authorization': 'Bearer ' + self.token},
-                json={'productBinding':expected_binding,'module': purpose, 'request_id': request_id,
-                      'variables': {'_renderedPrompt': prompt}})
-            response.raise_for_status()
-            result = response.json()
+            try:
+                response = await client.post('/internal/ai/inference',
+                    headers={'Authorization': 'Bearer ' + self.token},
+                    json={'productBinding':expected_binding,'module': purpose, 'request_id': request_id,
+                          'variables': {'_renderedPrompt': prompt}})
+                response.raise_for_status()
+                result = response.json()
+            except httpx.HTTPError as error:
+                if isinstance(error, httpx.HTTPStatusError):
+                    try:
+                        detail = error.response.json().get('detail')
+                        code = detail.get('code') if isinstance(detail, dict) else None
+                    except (ValueError, AttributeError):
+                        code = None
+                    if isinstance(code, str) and code in KNOWN:
+                        raise CopilotError(code, error.response.status_code) from None
+                raise CopilotError(failure_code(error), 502) from None
+            except ValueError:
+                raise CopilotError('COPILOT_OUTPUT_INVALID', 502) from None
+        if not isinstance(result, dict):
+            raise CopilotError('COPILOT_OUTPUT_INVALID', 502)
         if not result.get('ok') or not isinstance(result.get('json'), dict):
-            raise ValueError('COPILOT_INFERENCE_FAILED')
+            code = result.get('error')
+            if code == 'AGENT_OUTCOME_UNKNOWN':
+                raise CopilotError('COPILOT_AGENT_CONNECTION_INTERRUPTED', 502)
+            allowed = KNOWN | {'COPILOT_AI_TIMEOUT', 'COPILOT_AI_CONNECTION_FAILED',
+                'COPILOT_AI_AUTH_FAILED', 'COPILOT_AI_RATE_LIMITED', 'COPILOT_AI_CONFIG_INVALID',
+                'COPILOT_AI_UNAVAILABLE', 'COPILOT_AI_DISABLED', 'COPILOT_REQUEST_FAILED'}
+            raise CopilotError(code if isinstance(code, str) and code in allowed else
+                               'COPILOT_OUTPUT_INVALID' if result.get('ok') else 'COPILOT_REQUEST_FAILED', 502)
         return dict(output=result['json'],providerVersion=result.get('providerVersion'),providerRevision=result.get('providerRevision'),model=result.get('model'))

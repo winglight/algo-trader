@@ -56,10 +56,14 @@ class AgentConnection:
         finally:self.inference_pending.pop(identity,None)
 
     async def _read(self):
+        started=time.monotonic();frames=0;last_type='none'
         try:
             while not self.closed:
                 async with asyncio.timeout(35):packet=await self.receive()
                 if not isinstance(packet,dict):raise ValueError()
+                frames+=1
+                # A fixed vocabulary only; a peer must not inject log text.
+                last_type=packet.get('type') if packet.get('type') in {'heartbeat','draining','inference.result','receipt','event'} else 'invalid'
                 if packet.get('type')=='heartbeat':continue
                 if packet.get('type')=='draining':
                     self.draining=True;continue
@@ -86,7 +90,15 @@ class AgentConnection:
                 await self.write(dict(type='ack',sequence=packet['sequence']))
                 if session and self.notify:await self.notify(session)
         except asyncio.CancelledError:raise
-        except Exception:pass  # No native payloads or credentials in transport errors.
+        except Exception as error:
+            # Class names and counts diagnose dropped inference without logging
+            # native frames, evidence, credentials or exception messages.
+            import logging
+            logging.getLogger(__name__).warning(
+                'Agent channel closed exception=%s pending_commands=%s pending_inferences=%s draining=%s age=%.1f frames=%s last_type=%s close_code=%s',
+                type(error).__name__, len(self.pending), len(self.inference_pending), self.draining,
+                time.monotonic()-started,frames,last_type,
+                getattr(error,'code',None) if isinstance(getattr(error,'code',None),int) else None)
         finally:
             self.closed=True
             for future in [*self.pending.values(),*self.inference_pending.values()]:

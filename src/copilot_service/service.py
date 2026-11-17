@@ -1,5 +1,6 @@
 """Durable passive Copilot jobs and push delivery, independent of trading execution."""
 import asyncio
+import logging
 from contextlib import asynccontextmanager, suppress
 from uuid import uuid4
 from .generation import GenerationRequest, StrategyGenerator, canonical
@@ -103,6 +104,9 @@ class CopilotService:
                     raise
                 except Exception as error:
                     code = error.code if isinstance(error,CopilotError) else 'COPILOT_REQUEST_FAILED'
+                    logging.getLogger(__name__).warning(
+                        'Copilot turn failed turn=%s request=%s code=%s exception=%s',
+                        turn['id'], turn['request_id'], code, type(error).__name__)
                     await self.repository.finish(turn['id'],worker,error=code)
                 finally:
                     # Keep an unacknowledged in-flight claim for close() to mark
