@@ -65,6 +65,26 @@ async def closed_archive(request: Request, session_id: str = Depends(identity),
     return await repository(request).closed_archive(session_id,target)
 
 
+@router.get('/{session_id}/close-authority')
+async def close_authority(request: Request, session_id: str = Depends(identity),
+        target: ExecutionTarget = Depends(limit_context)):
+    require(not await request.body(), 'PROTECTION_REQUEST_INVALID', 'Authority reads accept only the exact context query.')
+    details = await repository(request).get(session_id, target)
+    return close_authority_projection(details)
+
+
+def close_authority_projection(details):
+    # This is a current authenticated projection, never a new permit. Keep
+    # every field consumed by Orders' unchanged admission/send checks. The
+    # full ledger, entry proof and account history remain in Risk storage.
+    fields = {'session', 'spec', 'reservation_id', 'health_reasons', 'active_close_intent_id',
+        'close_reason', 'requested_groups', 'close_authorization', 'replacement_receipt'}
+    if details.close_authorization is None or details.close_authorization.market is None:
+        fields.add('market_evidence')
+    from ati_shared_sdk.common.options.protection import ProtectionDetails
+    return ProtectionDetails.model_validate(details.model_dump(mode='json', include=fields))
+
+
 @router.post("/{session_id}/tighten")
 async def tighten(request: Request, session_id: str = Depends(identity)):
     return await repository(request).change(session_id, await body(request, ProtectionTighten))

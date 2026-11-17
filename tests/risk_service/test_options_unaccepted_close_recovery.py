@@ -15,7 +15,8 @@ async def test_expired_unaccepted_successor_is_proved_absent_before_replacing_pr
     command = N(expires_at=utc_string(now-timedelta(seconds=1)), order_group=N(order_group_id='never-accepted'))
     current = N(session=state, reservation_id='reservation', orders_evidence=N(groups=[N(order_group=N(order_group_id='previous',
         action='CLOSE',status='CANCELED'))]), close_authorization=N(command=command),
-        entry_authorization=None, residual_exit=False, active_close_intent_id='close')
+        entry_authorization=None, residual_exit=False, active_close_intent_id='close',
+        close_reason='STOP', spec=N(groups=1))
     async def retire(*args, **kwargs):
         current.close_authorization = None
         return current

@@ -614,7 +614,17 @@ class OptionGuardian:
                     leg.signed_contracts for leg in current.session.actual_legs):
                 await self.reduce_residual(current)
                 return
-            current = await self.evaluate(current, observation_only=observation_only)
+            closing_all = (owns_exposure and current.active_close_intent_id is not None
+                and current.close_reason != 'PROFIT_STAGE'
+                and not getattr(current, 'selected_leg_ids', None)
+                and not getattr(current, 'managed_leg_exits', False)
+                and getattr(current, 'requested_groups', None) in {None, current.spec.groups})
+            # A durable full-exit intent is already irreversible by later
+            # trigger evaluation. Observe fills above, then spend the short
+            # quote window on the actual close/replacement input checks below.
+            # Partial/managed exits still evaluate every remaining leg's rules.
+            if not closing_all:
+                current = await self.evaluate(current, observation_only=observation_only)
             previous_id=current.session.active_close_group_id or (current.close_authorization.command.order_group.order_group_id
                 if current.close_authorization is not None else None)
             prior = next((item for item in current.orders_evidence.groups

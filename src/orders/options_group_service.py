@@ -114,7 +114,8 @@ class OptionGroupService:
                 return *authority, "EMERGENCY"
         require(self.risk is not None, "PROTECTION_UNAVAILABLE", "Orders must independently query Risk authority.")
         started = perf_counter()
-        details = await self.risk.get(group.protection_session_id, group.execution_target)
+        read = getattr(self.risk, 'close_authority', self.risk.get)
+        details = await read(group.protection_session_id, group.execution_target)
         if perf_counter()-started > .3:
             LOGGER.warning('Option close Risk read timing group=%s elapsed_ms=%s',
                 group.order_group_id, int((perf_counter()-started)*1000))

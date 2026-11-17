@@ -72,3 +72,23 @@ def test_user_close_still_cancels_acknowledged_opening():
     asyncio.run(guardian.advance(current, observe=False))
     orders.cancel_group.assert_awaited_once()
     assert orders.cancel_group.await_args.args[1].reason == 'USER'
+
+
+@pytest.mark.parametrize('case', ['full', 'selected', 'managed', 'profit_stage', 'partial'])
+def test_retained_full_close_uses_fresh_exit_checks_without_rewriting_trigger_state(case):
+    guardian, orders, current = scenario('FILLED', close_requested=True)
+    current.session.actual_legs = [N(signed_contracts=1)]
+    current.spec.groups = 2
+    current.requested_groups = None
+    current.selected_leg_ids = None
+    current.managed_leg_exits = False
+    if case == 'selected': current.selected_leg_ids = ['L1']
+    if case == 'managed': current.managed_leg_exits = True
+    if case == 'profit_stage': current.close_reason = 'PROFIT_STAGE'
+    if case == 'partial': current.requested_groups = 1
+    guardian.close = AsyncMock()
+    asyncio.run(guardian.advance(current, observe=False))
+    guardian.close.assert_awaited_once_with(current)
+    if case == 'full': guardian.evaluate.assert_not_awaited()
+    else: guardian.evaluate.assert_awaited_once_with(current, observation_only=False)
+    orders.cancel_group.assert_not_awaited()
