@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from typing import Any
+import logging
 
-from src.account_scope_diagnostics import account_scope_detail
+from src.account_scope_diagnostics import account_scope_detail, log_account_scope_failure
 from .account_service import BrokerAccountManagementError
+
+LOGGER = logging.getLogger(__name__)
 
 
 class PerformanceAccountScopeError(BrokerAccountManagementError):
@@ -25,8 +28,13 @@ async def persisted_performance_scope(
     if not profile_id or not adapter_id:
         raise unavailable("ACTIVE_PROFILE_MISSING")
 
+    stage = 'scope.validate'
+
     async def read():
+        nonlocal stage
+        stage = 'profile.read'
         profile = await service.repository.get_profile(profile_id)
+        stage = 'scope.validate'
         if profile is None:
             raise unavailable("PROFILE_NOT_FOUND")
         if profile.profile_id != profile_id or profile.adapter_type != adapter_id:
@@ -37,7 +45,9 @@ async def persisted_performance_scope(
             raise unavailable("PROFILE_REVISION_INVALID")
         if not profile.current_broker_account_id:
             raise unavailable("ACCOUNT_UNBOUND")
+        stage = 'account.read'
         account = await service.repository.account_view(profile.current_broker_account_id)
+        stage = 'scope.validate'
         if not account:
             raise unavailable("ACCOUNT_NOT_FOUND")
         if account.get("profile_id") != profile.id:
@@ -75,7 +85,8 @@ async def persisted_performance_scope(
         }
     except BrokerAccountManagementError:
         raise
-    except Exception:
+    except Exception as error:
+        log_account_scope_failure(LOGGER, error, stage=stage)
         raise PerformanceAccountScopeError(
             "ACCOUNT_SCOPE_UNAVAILABLE", "DATABASE_UNAVAILABLE", status_code=503,
         ) from None

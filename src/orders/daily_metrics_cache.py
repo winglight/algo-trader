@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 from .performance_service import PerformanceScopeError, PerformanceService
 from src.performance_cache import CachedPerformanceLedger
+from src.account_scope_diagnostics import log_account_scope_failure
 
 LOGGER = logging.getLogger(__name__)
 MARKET_TZ = ZoneInfo("America/New_York")
@@ -93,7 +94,11 @@ class DailyMetricsCache:
             return await asyncio.wait_for(self.binding_provider(), timeout=MANIFEST_TIMEOUT_SECONDS)
         except PerformanceScopeError:
             raise
-        except Exception:
+        except TimeoutError as error:
+            log_account_scope_failure(LOGGER, error, stage='binding.read')
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "PROVIDER_TIMEOUT") from None
+        except Exception as error:
+            log_account_scope_failure(LOGGER, error, stage='binding.read')
             raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "DATABASE_UNAVAILABLE") from None
 
     async def refresh(self):
