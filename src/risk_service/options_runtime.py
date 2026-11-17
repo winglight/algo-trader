@@ -307,7 +307,7 @@ class GuardianRuntime:
         finally:
             self.review_tasks.pop(identity, None)
 
-    async def renew(self, identity):
+    async def renew(self, identity, *, enqueue=True):
         async with self.lease_locks.setdefault(identity, asyncio.Lock()):
             if identity not in self.details:
                 return
@@ -319,7 +319,7 @@ class GuardianRuntime:
                 # is sufficient; no periodic state/position/price reads.
                 current = await self.guardian.heartbeat(self.details[identity])
                 await self.track(current)
-                if (not ordinary_renewal or current.session.guardian_epoch != state.guardian_epoch
+                if enqueue and (not ordinary_renewal or current.session.guardian_epoch != state.guardian_epoch
                         or current.session.guardian_owner != state.guardian_owner):
                     self.enqueue(identity, observe=True)
             except OptionDomainError as exc:
@@ -361,6 +361,16 @@ class GuardianRuntime:
                 state = self.details[identity].session
                 try:
                     current = await self.guardian.repository.get(identity, state.execution_target)
+                    writer = current.session
+                    if (writer.guardian_owner != self.guardian.instance_id or writer.lease_expires_at is None
+                            or utc_datetime(writer.lease_expires_at) <= datetime.now(timezone.utc)):
+                        # A dependency can remain down through both lease
+                        # deadlines. Retry only on this actual source event,
+                        # through the ordinary serialized Orders writer CAS.
+                        await self.renew(identity, enqueue=False)
+                        if identity not in self.details:
+                            return
+                        current = await self.guardian.repository.get(identity, state.execution_target)
                     await self.guardian.advance(current, refresh_account=False, observe=observe, observation_only=True,
                         account_observed=account_observed)
                     current = await self.guardian.repository.get(identity, state.execution_target)

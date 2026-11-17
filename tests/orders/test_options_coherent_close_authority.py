@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as N
 from unittest.mock import AsyncMock
+from unittest.mock import patch
+import asyncio
 
 import pytest
 
@@ -47,3 +49,38 @@ async def test_coherent_read_keeps_all_current_permit_fences(case, code):
     if case == 'command': details.close_authorization.command = object()
     with pytest.raises(OptionDomainError, match=code):
         await service._authority(command)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('refused',[False,True])
+async def test_close_admission_joins_current_authority_and_capabilities_before_atomic_acceptance(refused):
+    service,command,details,permit=fixture()
+    command.order_group.action='CLOSE'
+    command.model_dump=lambda **kw:{}
+    details.close_authorization.replaces_group_id=None
+    details.spec=object()
+    service.guard=N(guard=AsyncMock())
+    service.repository.accepted=AsyncMock(return_value=None)
+    service.repository.accept=AsyncMock(return_value='durable-acceptance')
+    entered={key:asyncio.Event() for key in ('authority','capabilities')}
+    finished=[]
+    async def read(key,value):
+        entered[key].set()
+        await asyncio.gather(*(event.wait() for event in entered.values()))
+        finished.append(key)
+        if refused and key=='capabilities':raise OptionDomainError('CAPABILITY_EXPIRED','Original capability expired')
+        return value
+    async def authority(*a):return await read('authority',(details,permit,'risk'))
+    async def capabilities(*a):return await read('capabilities','fixture-adapter')
+    service._authority=AsyncMock(side_effect=authority)
+    service._adapter_identity=AsyncMock(side_effect=capabilities)
+    with patch('src.orders.options_group_service.OptionOrderGroupCommand.model_validate',return_value=command):
+        async with asyncio.timeout(2):
+            if refused:
+                with pytest.raises(OptionDomainError,match='CAPABILITY_EXPIRED'):await service.accept_close(command)
+                service.repository.accept.assert_not_awaited()
+            else:
+                assert await service.accept_close(command)=='durable-acceptance'
+                service.repository.accept.assert_awaited_once_with(command,details.spec,issuer='risk',
+                    guardian_instance_id='guardian',adapter_id='fixture-adapter',close_permit=permit,replacement_receipt=None)
+    assert set(finished)=={'authority','capabilities'}

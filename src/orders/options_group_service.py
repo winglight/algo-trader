@@ -349,7 +349,15 @@ class OptionGroupService:
         require(self.guard is not None, "ORDERS_CONTEXT_UNAVAILABLE", "A current Runner guard is required.")
         await self.guard.guard(group.execution_target)
         if receipt is None:
-            details, permit, issuer = await self._authority(command)
+            # These independently authenticated reads do not mutate intake or
+            # dispatch. Join them before the same atomic admission checks so
+            # capability I/O does not spend the quote lifetime after Risk I/O.
+            reads = await asyncio.gather(self._authority(command),
+                self._adapter_identity(group.execution_target), return_exceptions=True)
+            for result in reads:
+                if isinstance(result, BaseException):
+                    raise result
+            (details, permit, issuer), adapter_id = reads
             authority = details.close_authorization
             replacement = details.replacement_receipt if authority.replaces_group_id is not None else None
             require(authority.replaces_group_id is None or (replacement is not None
@@ -357,7 +365,7 @@ class OptionGroupService:
                     "REPLACEMENT_EVIDENCE_INVALID", "Risk replacement authority must retain the exact Orders reconciliation.")
             receipt = await self.repository.accept(command, details.spec,
                 issuer=issuer,
-                guardian_instance_id=authority.guardian_instance_id, adapter_id=await self._adapter_identity(group.execution_target), close_permit=permit, replacement_receipt=replacement)
+                guardian_instance_id=authority.guardian_instance_id, adapter_id=adapter_id, close_permit=permit, replacement_receipt=replacement)
         await self.guard.guard(group.execution_target)
         return receipt
 

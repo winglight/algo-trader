@@ -182,6 +182,33 @@ async def test_emergency_completion_recovers_writer_even_when_cached_lease_looks
 
 
 @pytest.mark.asyncio
+async def test_actual_source_event_recovers_after_dependency_outlasts_both_lease_deadlines():
+    actor=runtime()
+    original=N(session=N(guardian_owner='guardian',guardian_epoch=1,execution_target=object(),
+        lease_expires_at=utc_string(datetime.now(timezone.utc)-timedelta(seconds=1))))
+    recovered=N(session=N(guardian_owner='guardian',guardian_epoch=2,
+        execution_target=original.session.execution_target,
+        lease_expires_at=utc_string(datetime.now(timezone.utc)+timedelta(seconds=15))))
+    actor.details['session']=original
+    actor.guardian.heartbeat.side_effect=[ConnectionError('Orders temporarily unavailable'),recovered]
+    async def track(details):actor.details['session']=details
+    actor.track=AsyncMock(side_effect=track)
+    await actor.renew('session')
+    assert actor.guardian.heartbeat.await_count==1
+    # No timer loop or synthetic clock advances the writer. A real quote or
+    # financial notification coalesces into the existing per-session job.
+    actor.guardian.repository.get.side_effect=[original,recovered,recovered]
+    actor.pending['session']=True
+    await actor.process('session')
+    assert actor.guardian.heartbeat.await_count==2
+    actor.guardian.advance.assert_awaited_once_with(recovered,refresh_account=False,
+        observe=True,observation_only=True,account_observed=None)
+    actor.guardian.account.snapshot.assert_not_awaited()
+    actor.guardian.market.snapshot.assert_not_awaited()
+    await actor.close()
+
+
+@pytest.mark.asyncio
 async def test_deadline_is_scheduled_once_and_never_polls_quote_or_account():
     actor = runtime()
     actor.details['session'] = N(session=N(execution_target=object(), guardian_epoch=1))
