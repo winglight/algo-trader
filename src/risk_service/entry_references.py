@@ -12,7 +12,7 @@ async def restore(service, record, position):
     layers = spec.strategy_ee_spec.layers
     rules = [r for r in (*layers.risk, *layers.profit) if r.enabled and
              resolve_ee_rule_semantic(r.type, r.params) in
-             {'hard_stop.reference_price', 'take_profit.reference_price'}]
+             {'hard_stop.reference_price', 'take_profit.reference_price', 'partial_take_profit.reference_price'}]
     if not rules:
         return
     state = service._spec_ee_state_store.get_or_create(record=record, symbol=position.symbol,
@@ -21,8 +21,9 @@ async def restore(service, record, position):
         local_symbol=position.local_symbol, contract_id=position.contract_id,
         position_lifecycle_id=position.position_lifecycle_id)
     needs_stop = any(r.layer == 'risk' for r in rules) and state.risk.initial_stop_price is None
-    needs_target = any(r.layer == 'profit' for r in rules) and state.risk.initial_take_profit_price is None
-    if not (needs_stop or needs_target):
+    needs_target = any(resolve_ee_rule_semantic(r.type,r.params)=='take_profit.reference_price' for r in rules) and state.risk.initial_take_profit_price is None
+    needs_partial = any(resolve_ee_rule_semantic(r.type,r.params)=='partial_take_profit.reference_price' and 'entryReference:'+r.rule_id not in state.orders for r in rules)
+    if not (needs_stop or needs_target or needs_partial):
         return
     signals = []
     for link in position.position_entry_links:

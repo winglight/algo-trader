@@ -24,13 +24,15 @@ async def prepare(service, plan, payload, deployment, spec, operation, provenanc
     if not math.isfinite(price) or price <= 0:
         raise HTTPException(409, detail={'code': 'COPILOT_PLAN_PRICE_UNAVAILABLE'})
     entry, stop = float(plan['entryPrice']), float(plan['stopLossPrice'])
-    target = float(plan['takeProfitPrices'][payload.target_index])
+    target = float(plan['takeProfitPrices'][1 if plan.get('partialCloseQuantity') else payload.target_index])
     reached = price >= entry if plan['side'] == 'buy' else price <= entry
     kind = 'market' if reached else 'limit'
     contract = await service._resolve_strategy_runtime_contract_identity(symbol=plan['symbol'])
     stamp = datetime.now(timezone.utc).isoformat()
     signal = dict(symbol=plan['symbol'], side=plan['side'], entryPrice=price if reached else entry,
         timestamp=stamp, referenceLevels=dict(copilotStop=stop, copilotTarget=target))
+    if plan.get('partialCloseQuantity'):
+        signal['referenceLevels']['copilotPartialTarget'] = float(plan['takeProfitPrices'][0])
     from ati_shared_sdk.common.pretrade_risk import resolve_pretrade_risk_distance
     distance = resolve_pretrade_risk_distance(signal, spec.exit_engine_spec, None)
     intent_id = 'copilot-plan:'+operation
@@ -48,7 +50,7 @@ async def prepare(service, plan, payload, deployment, spec, operation, provenanc
                    correlationId=intent_id, decisionTraceId=intent_id), metadata=metadata)
     return dict(status='prepared', executionMode='direct', intent=intent.model_dump(by_alias=True, mode='json'),
         marketPrice=price, entryPrice=entry, orderType=kind, riskDistance=distance,
-        stopLossPrice=plan['stopLossPrice'], takeProfitPrice=plan['takeProfitPrices'][payload.target_index])
+        stopLossPrice=plan['stopLossPrice'], takeProfitPrice=plan['takeProfitPrices'][1 if plan.get('partialCloseQuantity') else payload.target_index])
 
 
 async def submit(service, prepared, deployment, spec):

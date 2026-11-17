@@ -41,6 +41,7 @@ _NATIVE_EE_EXIT_REASONS = {
         "session_close_flatten": "session_close",
     },
     "PARTIAL_EXIT": {
+        "partial_take_profit_reference_price": "take_profit",
         "partial_take_profit": "take_profit",
         "reverse_signal": "strategy_reversal",
     },

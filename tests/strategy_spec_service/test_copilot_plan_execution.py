@@ -282,3 +282,45 @@ async def test_direct_routing_is_symmetric_and_uses_exact_planned_limit(setup,si
     assert result['orderType']==kind
     assert result['intent']['limitPrice']==(100 if kind=='limit' else None)
     assert result['intent']['side']==side
+
+
+@pytest.mark.asyncio
+async def test_user_confirmed_prices_and_optional_split_are_saved_without_rewriting_copilot(setup):
+    service,adopter,payload,identity=setup
+    before=await service.repository.fetch_one('SELECT result_json FROM copilot_turns')
+    payload=payload.model_copy(update={'stop_loss_price':97.5,'take_profit_prices':[105,109],'first_take_profit_quantity':1})
+    receipt=await api.execute_plan(service,payload,identity,'operator')
+    assert receipt['confirmedStopLossPrice']=='97.5'
+    assert receipt['confirmedTakeProfitPrices']==['105','109'] and receipt['firstTakeProfitQuantity']==1
+    assert receipt['context']['executionOverrides']['source']=='user_confirmed'
+    spec=adopter.adopt.await_args.args[0].normalized_spec
+    rules=spec.exit_engine_spec.strategy_ee_spec.layers.profit
+    assert next(rule for rule in rules if rule.params.get('reference')=='copilotPartialTarget').params['closeQuantity']==1
+    assert (await service.repository.fetch_one('SELECT result_json FROM copilot_turns'))==before
+    assert await api.execute_plan(service,payload,identity,'operator')==receipt
+    service.start_deployment.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_single_target_with_multiple_units_does_not_enable_partial_exit(setup):
+    service,adopter,payload,identity=setup
+    payload=payload.model_copy(update={'stop_loss_price':97.5,'take_profit_prices':[105]})
+    receipt=await api.execute_plan(service,payload,identity,'operator')
+    assert receipt['firstTakeProfitQuantity'] is None and receipt['confirmedTakeProfitPrices']==['105']
+    rules=adopter.adopt.await_args.args[0].normalized_spec.exit_engine_spec.strategy_ee_spec.layers.profit
+    assert len(rules)==1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('change',[
+ {'stop_loss_price':102}, {'take_profit_prices':[99]},
+ {'take_profit_prices':[105,109]}, {'take_profit_prices':[109,105],'first_take_profit_quantity':1},
+ {'quantity':1,'take_profit_prices':[105,109],'first_take_profit_quantity':1},
+ {'take_profit_prices':[105,109],'first_take_profit_quantity':2},
+])
+async def test_invalid_user_prices_and_split_do_not_arm_or_submit(setup,change):
+    service,_,payload,identity=setup
+    with pytest.raises(HTTPException) as failure:
+        await api.execute_plan(service,payload.model_copy(update=change),identity,'operator')
+    assert failure.value.status_code==422
+    service.create_deployment.assert_not_awaited();service.start_deployment.assert_not_awaited()

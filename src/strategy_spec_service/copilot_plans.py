@@ -10,7 +10,7 @@ from ati_shared_sdk.common.copilot.authorization import ProductAuthority
 from ati_shared_sdk.common.copilot.compiler import compile_workflow
 from ati_shared_sdk.common.copilot.contracts import canonical
 from ati_shared_sdk.common.copilot.contracts import CopilotError
-from ati_shared_sdk.common.copilot.trade_plans import PlanProposal, resolve_plans, plan_workflow
+from ati_shared_sdk.common.copilot.trade_plans import PlanProposal, resolve_plans, plan_workflow, confirmed_execution_plan
 from .copilot_adoption import AdoptCandidate, NativeCandidateAdopter
 from .schemas import StrategySpecDeploymentCreateRequest
 
@@ -30,6 +30,9 @@ class ExecutePlan(BaseModel):
     quantity: float = Field(gt=0)
     target_index: int = Field(alias='targetIndex', ge=0, le=3)
     expires_at: float = Field(alias='expiresAt', gt=0)
+    stop_loss_price: float | None = Field(default=None, alias='stopLossPrice', gt=0)
+    take_profit_prices: list[float] | None = Field(default=None, alias='takeProfitPrices', min_length=1, max_length=2)
+    first_take_profit_quantity: float | None = Field(default=None, alias='firstTakeProfitQuantity', gt=0)
     execution_mode: Literal['conditional', 'direct'] = Field(default='conditional', alias='executionMode')
 
 
@@ -75,10 +78,21 @@ def operation_id(owner, turn_id, plan_id):
 async def execute_plan(service, payload, identity, username):
     repository = service.repository
     plan, provenance = await owned_plan(repository,identity['owner'],payload.turn_id,payload.plan_id)
+    if any(value is not None for value in (payload.stop_loss_price,payload.take_profit_prices,payload.first_take_profit_quantity)):
+        try:
+            plan = confirmed_execution_plan(plan,stop=payload.stop_loss_price,targets=payload.take_profit_prices,
+                first_quantity=payload.first_take_profit_quantity,quantity=payload.quantity)
+        except ValueError as error:
+            raise HTTPException(422,detail={'code':str(error)}) from None
+        provenance = {**provenance,'executionOverrides':{'stopLossPrice':plan['stopLossPrice'],
+            'takeProfitPrices':plan['takeProfitPrices'],'firstTakeProfitQuantity':payload.first_take_profit_quantity,'source':'user_confirmed'}}
     if payload.target_index >= len(plan['takeProfitPrices']):
         raise HTTPException(422,detail={'code':'COPILOT_PLAN_TARGET_INVALID'})
     operation = operation_id(identity['owner'],payload.turn_id,payload.plan_id)
     request_values = payload.model_dump()
+    for key in ('stop_loss_price','take_profit_prices','first_take_profit_quantity'):
+        if request_values[key] is None:
+            request_values.pop(key)
     if payload.execution_mode == 'conditional':
         request_values.pop('execution_mode')  # Preserve legacy request hashes.
     request_hash = hashlib.sha256(canonical(request_values).encode()).hexdigest()
@@ -149,7 +163,9 @@ async def execute_plan(service, payload, identity, username):
             receipt = dict(operationId=operation,turnId=payload.turn_id,planId=payload.plan_id,
                 deploymentId=deployment_id,status='armed',orderSource='copilot',
                 quantity=payload.quantity,stopLossPrice=plan['stopLossPrice'],
-                takeProfitPrice=plan['takeProfitPrices'][payload.target_index],expiresAt=payload.expires_at,
+                takeProfitPrice=plan['takeProfitPrices'][1 if plan.get('partialCloseQuantity') else payload.target_index],expiresAt=payload.expires_at,
+                confirmedStopLossPrice=plan['stopLossPrice'],confirmedTakeProfitPrices=(plan['takeProfitPrices'] if plan.get('partialCloseQuantity') else [plan['takeProfitPrices'][payload.target_index]]),
+                firstTakeProfitQuantity=plan.get('partialCloseQuantity'),
                 context=provenance,orderOutcome='not_observed')
             if prepared is not None:
                 order = await submit(service, prepared, current, execution_spec)

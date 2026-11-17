@@ -52,3 +52,40 @@ def test_missing_reference_message_does_not_claim_price_threshold_crossed():
     assert 'required_reference_stop_missing' in message
     assert 'hard stop threshold' not in message and 'breach' not in message
     assert 'stop_threshold' not in metrics and 'breach_points' not in metrics
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('final_price',[91,122])
+async def test_native_partial_exit_closes_one_then_protects_remaining_two(final_price):
+    from datetime import timedelta
+    from tests.risk_service.test_strategy_position_isolation import fact
+    from tests.risk_service.test_multi_deployment_position_owner import OPENED
+    from ati_shared_sdk.common.copilot.trade_plans import confirmed_execution_plan
+    from ati_shared_sdk.common.schemas import StrategySpecDocument
+    service,base,repo,client,a,b=await setup()
+    try:
+        original=dict(symbol='MNQ',side='buy',timeframe='5m',trigger='close_break',entryPrice='100',stopLossPrice='90',takeProfitPrices=['110','120'])
+        plan=confirmed_execution_plan(original,stop=91,targets=[111,122],first_quantity=1,quantity=3)
+        a.exit_engine_spec=StrategySpecDocument.model_validate(compile_workflow(plan_workflow(plan,identity='fixture',armed_at=1,expires_at=3601,target_index=0))['normalizedSpec']).exit_engine_spec
+        service._spec_runtime_registry.replace_for_symbol('MNQ',[a])
+        repo.rows[0].update(execution_quantity=3,quantity=3,filled_quantity=3)
+        repo.rows[0]['raw_payload']['metadata']={'entrySignal':{'referenceLevels':{'copilotStop':91,'copilotTarget':122,'copilotPartialTarget':111}}}
+        base.quantity=5;base.avg_cost=140;base.market_price=105
+        await service._state_store.update_positions({'positions':[{'symbol':'MNQ','position':5,'avg_cost':140,'account':'DU1','local_symbol':'MNQZ6','contract_id':815824267,'sec_type':'FUT'}]})
+        await service.evaluate_position(base)
+        base.market_price=111
+        await service.evaluate_position(base)
+        exits=[o for o in client.submissions if o.order_type==OrderType.MARKET and o.deployment_id==6]
+        assert len(exits)==1 and exits[0].quantity==1
+        assert 'partial_take_profit_reference_price' in exits[0].notes
+        repo.rows.append(fact('tp1-fill',3,a,1,111,side='SELL',effect='REDUCE',at=OPENED+timedelta(minutes=1),links=[{'order_id':'1','quantity':1}]))
+        base.quantity=4;base.avg_cost=150;base.market_price=115
+        await service._state_store.update_positions({'positions':[{'symbol':'MNQ','position':4,'avg_cost':150,'account':'DU1','local_symbol':'MNQZ6','contract_id':815824267,'sec_type':'FUT'}]})
+        await service.evaluate_position(base)
+        assert len([o for o in client.submissions if o.order_type==OrderType.MARKET and o.deployment_id==6])==1
+        base.market_price=final_price
+        await service.evaluate_position(base)
+        exits=[o for o in client.submissions if o.order_type==OrderType.MARKET and o.deployment_id==6]
+        assert len(exits)==2 and exits[-1].quantity==2
+    finally:
+        await client.aclose()
