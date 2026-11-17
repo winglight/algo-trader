@@ -12639,6 +12639,18 @@ class StrategySpecService:
         current = cls._mapping(spec)
         strategy = cls._mapping(current.get("strategyEESpec"))
         runtime = cls._mapping(strategy.get("runtime"))
+        reverse_summaries: list[str] = []
+        for rule in cls._mapping_list(cls._mapping(strategy.get("layers")).get("state")):
+            params = cls._mapping(rule.get("params"))
+            if resolve_ee_rule_semantic(rule.get("type"), params) != "reverse_signal.reduce_then_close":
+                continue
+            enabled = current.get("enabled") is True and rule.get("enabled") is True
+            reverse_summaries.append(
+                f"reverse signal {'enabled' if enabled else 'disabled'} · "
+                f"policy {cls._runtime_rule_value(params.get('policy'))} · "
+                f"ownership {cls._runtime_rule_value(params.get('ownershipScope'))} · "
+                f"{cls._ee_trigger(params, runtime.get('timeframe'))}"
+            )
         fixed_stop = cls._ee_rule_params(current, "risk", "hard_stop.fixed_points")
         percent_stop = cls._ee_rule_params(current, "risk", "hard_stop.percent")
         atr_stop = cls._ee_rule_params(current, "risk", "hard_stop.atr_multiple")
@@ -12673,6 +12685,7 @@ class StrategySpecService:
             f"template {strategy.get('templateId') or '-'}",
             f"hard stop {hard_stop} · {cls._ee_trigger(hard_stop_params, runtime.get('timeframe'))}",
             *(targets or ["no fixed take profit target"]),
+            *reverse_summaries,
             f"break even RR {cls._runtime_rule_value(break_even.get('activateAtRR'))} · {cls._ee_trigger(break_even, runtime.get('timeframe'))}",
             (
                 f"trailing ATR {trailing_activation_text} · "

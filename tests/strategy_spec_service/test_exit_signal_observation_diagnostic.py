@@ -112,7 +112,7 @@ async def test_actual_flow_preserves_entry_rejection_and_emits_exit_diagnostic_o
     monkeypatch.setattr(service, '_resolve_signal_node_id', lambda _bundle: 'signal-output')
     monkeypatch.setattr(service, '_effective_spec_for_deployment', lambda *_args: effective)
     service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(
-        workflow_id='test-workflow', execution_profile=SimpleNamespace(symbol='MNQ', timeframe='5m'),
+        workflow_id='test-workflow', nodes=[], execution_profile=SimpleNamespace(symbol='MNQ', timeframe='5m'),
     )
     await service._emit_runtime_signal_flow(
         deployment=dict(DEPLOYMENT), bundle=SimpleNamespace(normalized_spec=effective),

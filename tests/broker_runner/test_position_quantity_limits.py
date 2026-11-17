@@ -79,10 +79,12 @@ async def test_wrong_account_and_nonfinite_native_position_fail_before_any_send(
 
 
 @pytest.mark.asyncio
-async def test_qqq_close_uses_the_native_reducing_direction_without_an_option_cash_budget():
-    control,adapter,request,target,_=fixture('QQQ',40,40)
-    request.position_effect='CLOSE';request.side='SELL'
+@pytest.mark.parametrize('held,closing,opening', [(40,'SELL','BUY'),(-40,'BUY','SELL')])
+async def test_qqq_close_uses_the_native_reducing_direction_without_an_option_cash_budget(held,closing,opening):
+    control,adapter,request,target,_=fixture('QQQ',40,held)
+    request.position_effect='CLOSE'
+    request.side=closing
     assert await verify_quantity(control,adapter,request)==target
-    request.side='BUY'
+    request.side=opening
     with pytest.raises(OptionDomainError,match='POSITION_REDUCTION_UNCONFIRMED'):
         await verify_quantity(control,adapter,request)

@@ -269,10 +269,10 @@ async def test_production_flow_only_explicit_allow_entry_rejoins_existing_entry_
 
 def bar_workflow():
     return SimpleNamespace(execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
-                           nodes=[SimpleNamespace(node_id="market", type="source.market_bars", config={}),
-                                  SimpleNamespace(node_id="higher", type="source.market_bars", config={"timeframe": "1h"}),
-                                  SimpleNamespace(node_id="other", type="source.market_bars", config={"symbol": "MES"}),
-                                  SimpleNamespace(node_id="decision", type="decision.signal_rule_engine", config={})])
+                           nodes=[SimpleNamespace(node_id="market", type="source.market_bars", enabled=True, config={}),
+                                  SimpleNamespace(node_id="higher", type="source.market_bars", enabled=True, config={"timeframe": "1h"}),
+                                  SimpleNamespace(node_id="other", type="source.market_bars", enabled=True, config={"symbol": "MES"}),
+                                  SimpleNamespace(node_id="decision", type="decision.signal_rule_engine", enabled=True, config={})])
 
 
 def bar(**updates):
