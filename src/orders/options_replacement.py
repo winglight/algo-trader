@@ -2,7 +2,7 @@
 
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.errors import require
-from ati_shared_sdk.common.options.protection import ProtectionReplacementReceipt
+from .options_retained_reconciliation import retained_reconciliation
 
 from .options_ownership import group_event, payload, rows
 from .options_store import row
@@ -10,7 +10,7 @@ from .options_allocation_reconciliation import effective_consumption
 
 
 async def transfer_close_slot(session, command, receipt):
-    receipt = ProtectionReplacementReceipt.model_validate(receipt.model_dump(mode="json"))
+    receipt = retained_reconciliation(receipt)
     group, previous = command.order_group, receipt.previous_group
     key = account_key(group.execution_target)
     flatten = receipt.request.purpose == "FLATTEN"

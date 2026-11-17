@@ -393,7 +393,7 @@ class OptionGroupService:
             # it locally avoids transmitting nested Account/history records
             # back from Risk during the three-second quote handoff.
             from ati_shared_sdk.common.options.account_evidence import account_key
-            from ati_shared_sdk.common.options.protection import ProtectionReplacementReceipt
+            from .options_retained_reconciliation import retained_reconciliation
             from .options_ownership import payload
             async with self.repository.sessions() as session:
                 stored = await row(session, '''SELECT payload FROM option_close_reconciliation
@@ -401,7 +401,7 @@ class OptionGroupService:
                     dict(key=account_key(group.execution_target), id=authority.replaces_group_id,
                          hash=authority.reconciliation_hash))
             require(stored is not None, 'REPLACEMENT_EVIDENCE_INVALID', 'Orders has no exact retained reconciliation.')
-            replacement = ProtectionReplacementReceipt.model_validate(payload(stored['payload']))
+            replacement = retained_reconciliation(stored['payload'])
         require(replacement.request.order_group_id == authority.replaces_group_id
                 and replacement.receipt_hash == authority.reconciliation_hash
                 and replacement.request.query.context == group.execution_target,
