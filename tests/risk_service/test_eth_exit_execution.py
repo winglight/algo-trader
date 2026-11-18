@@ -6,9 +6,16 @@ from unittest.mock import AsyncMock
 import pytest
 
 from ati_shared_sdk.common.orders import OrderSide, OrderType
+from ati_shared_sdk.common.risk.engine import PositionRiskContext
 from ati_shared_sdk.common.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel
 from ati_shared_sdk.common.strategy_orders_api import OrderSubmissionRequest
 from src.risk_service.service import RiskService, _PendingOrder
+from src.risk_service.spec_runtime import (
+    SpecEEStateStore,
+    SpecRiskRuntimeRegistry,
+    build_spec_runtime_record,
+    evaluate_exit_v2,
+)
 from src.risk_service.state import RiskStateStore
 
 PREMARKET = datetime(2026, 10, 28, 12, 23, tzinfo=timezone.utc)
@@ -80,6 +87,57 @@ def test_eth_still_blocks_overnight_weekends_and_holidays(monkeypatch, instant):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('instant,session,expected', [
+    (datetime(2026, 10, 28, 7, 59, tzinfo=timezone.utc), 'ETH', False),
+    (PREMARKET, 'RTH', False),
+    (PREMARKET, 'ETH', True),
+    (datetime(2026, 10, 28, 13, 30, tzinfo=timezone.utc), 'RTH', True),
+])
+async def test_live_position_stop_uses_owning_strategy_session(monkeypatch, instant, session, expected):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
+
+    monkeypatch.setattr('src.risk_service.service.datetime', Clock)
+    registry = SpecRiskRuntimeRegistry()
+    for deployment, trading_session in ((1, session), (2, 'ETH')):
+        registry.register(build_spec_runtime_record({
+            'workflowId': f'wf-{deployment}', 'strategyId': f'qqq-{deployment}', 'specHash': f'hash-{deployment}',
+            'metadata': {'symbol': 'QQQ', 'deploymentId': deployment, 'exitMarketSessions': {'QQQ': trading_session}},
+            'exitEngineSpec': {
+                'schemaVersion': 'ee.v2', 'eeSpecId': f'qqq-exit-{deployment}', 'enabled': True,
+                'strategyEESpec': {'scope': 'strategy_position', 'layers': {'risk': [
+                    {'ruleId': 'hard_stop.fixed_points', 'layer': 'risk', 'type': 'hardStop', 'enabled': True,
+                     'params': {'mode': 'fixed_points', 'unit': 'points', 'value': 2, 'triggerMode': 'realtime_price'}},
+                ]}},
+            },
+        }))
+    store = RiskStateStore()
+    await store.update_positions({'positions': [{
+        'symbol': 'QQQ', 'position': -2, 'avg_cost': 100, 'account': 'FIXTURE',
+        'sec_type': 'STK', 'exchange': 'NASDAQ', 'contract_id': 1,
+    }]})
+    risk = RiskService(state_store=store, spec_runtime_registry=registry, spec_ee_state_store=SpecEEStateStore())
+    risk._handle_events = AsyncMock()
+    context = PositionRiskContext(symbol='QQQ', account='FIXTURE', contract_id=1, quantity=-2,
+        avg_cost=100, market_price=105, market_timestamp=instant,
+        position_owner_id='spec-deployment:1', position_workflow_id='wf-1', position_spec_hash='hash-1',
+        position_opened_at=instant - timedelta(days=2))
+
+    events = await risk.evaluate_position(context)
+
+    if expected:
+        assert len(events) == 1
+        assert events[0].metrics['ee_reason'] == 'hard_stop_crossed'
+        assert events[0].metrics['market_session'] == session
+        risk._handle_events.assert_awaited_once()
+    else:
+        assert events == ()
+        risk._handle_events.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('side,bid,ask,expected', [
     (OrderSide.SELL, 717.263, 717.28, 717.26),
     (OrderSide.BUY, 721.26, 721.273, 721.28),
@@ -148,8 +206,6 @@ async def test_queue_submits_eth_exit_instead_of_market_closed(clock):
 
 @pytest.mark.asyncio
 async def test_real_rr_decision_retains_eth_session_and_take_profit_threshold(clock):
-    from ati_shared_sdk.common.risk.engine import PositionRiskContext
-    from src.risk_service.spec_runtime import build_spec_runtime_record, evaluate_exit_v2, SpecEEStateStore
     rec = build_spec_runtime_record({
         'workflowId':'wf-qqq','strategyId':'qqq','specHash':'hash-qqq',
         'metadata':{'deploymentId':43, 'exitMarketSessions':{'QQQ':'ETH'}},
@@ -177,7 +233,6 @@ async def test_real_rr_decision_retains_eth_session_and_take_profit_threshold(cl
 
 
 def test_native_tp_target_keeps_outside_rth(clock):
-    from ati_shared_sdk.common.risk.engine import PositionRiskContext
     risk = RiskService()
     ctx = PositionRiskContext(symbol='QQQ',account='DU1',quantity=100,avg_cost=719.27,market_price=720,
                               position_opened_at=(PREMARKET-timedelta(hours=1)).isoformat())

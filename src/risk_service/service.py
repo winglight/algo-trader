@@ -23,6 +23,7 @@ from typing import (
     Callable,
     Collection,
     Iterable,
+    Literal,
     Mapping,
     MutableMapping,
     Protocol,
@@ -73,6 +74,7 @@ from .config import RiskServiceSettings
 from .spec_runtime import (
     SpecEEStateStore,
     SpecRiskRuntimeRegistry,
+    SpecRuntimeRecord,
     evaluate_exit_v2,
     evaluate_position_risk_v2,
     _record_has_strategy_ee,
@@ -1122,11 +1124,15 @@ class RiskService:
                     },
                 )
 
+    @staticmethod
+    def _spec_exit_market_session(record: SpecRuntimeRecord, symbol: str) -> str | None:
+        return (record.metadata.get("exitMarketSessions") or {}).get(symbol.strip().upper())
+
     def _has_extended_hours_exit(self, symbol: str) -> bool:
         normalized_symbol = str(symbol or "").strip().upper()
         registry = getattr(self, "_spec_runtime_registry", None)
         return any(
-            (record.metadata.get("exitMarketSessions") or {}).get(normalized_symbol) == "ETH"
+            self._spec_exit_market_session(record, normalized_symbol) == "ETH"
             for record in registry.records_for_symbol(normalized_symbol)
         ) if registry is not None else False
 
@@ -6730,11 +6736,15 @@ class RiskService:
     async def _evaluate_spec_exit_decision(
         self,
         context: PositionRiskContext,
+        *,
+        extended_hours_only: bool = False,
     ) -> tuple[Any | None, Mapping[str, Any] | None, str | None]:
         if context.market_price is None:
             return None, None, None
         record = self._resolve_spec_exit_record_for_position(context)
-        if record is None:
+        if record is None or (
+            extended_hours_only and self._spec_exit_market_session(record, context.symbol) != "ETH"
+        ):
             return None, None, None
         # Resolve ATR from the owning deployment after order attribution.  It
         # is the authoritative value for multi-deployment symbols and also
@@ -7059,8 +7069,7 @@ class RiskService:
             "contract_id": context.contract_id,
             "local_symbol": context.local_symbol,
             "market_price": context.market_price,
-            "market_session": (record.metadata.get("exitMarketSessions") or {}).get(
-                context.symbol.strip().upper()),
+            "market_session": self._spec_exit_market_session(record, context.symbol),
             "avg_cost": context.avg_cost,
             "position": context.quantity,
             "atr_value": context.atr_value,
@@ -7763,8 +7772,8 @@ class RiskService:
             rule_id=f"spec-ee:{strategy_id}:{ee_rule_id}" if strategy_id else ee_rule_id,
             notes=notes,
             position_effect="CLOSE",
-            outside_rth=(True if (record.metadata.get("exitMarketSessions") or {}).get(
-                context.symbol.strip().upper()) == "ETH" and position_state is not None
+            outside_rth=(True if self._spec_exit_market_session(record, context.symbol) == "ETH"
+                and position_state is not None
                 and (position_state.sec_type or "").upper() == "STK" else None),
             raw_payload=raw_payload,
             **extra_kwargs,
@@ -7884,12 +7893,46 @@ class RiskService:
         from .strategy_signal_bridge import evaluate_strategy_signals
         return await evaluate_strategy_signals(self, payload)
 
+    async def _position_evaluation_session(
+        self, context: PositionRiskContext,
+    ) -> Literal["RTH", "ETH"] | None:
+        """Use the matched live contract and the wall clock, even for delayed quotes."""
+        if self._state_store is None:
+            return "RTH"
+        position = await self._state_store.get_position(
+            context.symbol, local_symbol=context.local_symbol, contract_id=context.contract_id,
+        )
+        if (
+            position is None
+            or self._normalize_symbol(position.symbol) != self._normalize_symbol(context.symbol)
+            or (context.account is not None
+                and self._normalize_account(position.account) != self._normalize_account(context.account))
+            or (context.contract_id is not None and position.contract_id != context.contract_id)
+            or (context.contract_id is None and context.local_symbol
+                and self._normalize_symbol(position.local_symbol) != self._normalize_symbol(context.local_symbol))
+        ):
+            # Standalone/supplied evaluations may have no matching live contract.
+            return "RTH"
+        market = {"symbol": position.symbol, "exchange": position.exchange, "sec_type": position.sec_type}
+        now = datetime.now(timezone.utc)
+        if is_market_open(now, **market):
+            return "RTH"
+        if (position.sec_type or "").upper() == "STK" and is_market_open(now, **market, extended_hours=True):
+            return "ETH"
+        return None
+
     async def evaluate_position(self, context: PositionRiskContext) -> Sequence[RiskEvent]:
         if abs(context.quantity) <= self.engine.settings.position_epsilon:
             if context.symbol:
                 await self.deactivate_rules_for_symbols([context.symbol])
             return ()
+        session = await self._position_evaluation_session(context)
+        if session is None:
+            return ()
         await self._ensure_spec_position_management_for_context(context)
+        extended_hours_only = session == "ETH"
+        if extended_hours_only and not self._has_extended_hours_exit(context.symbol):
+            return ()
         from .strategy_positions import contexts, projection_supported
         if context.position_owner_id is None and projection_supported(self):
             try:
@@ -7899,15 +7942,16 @@ class RiskService:
                                       details={"reason": str(exc)})
                 return ()
             events = []
-            async with self._lock:
-                net_events = tuple(self.engine.evaluate_position(context, excluded_rule_ids=tuple(
-                    rule.id for rule in self.engine.iter_rules_for_symbol(context.symbol)
-                    if (rule.rule_type or "").lower() == "strategy_exit")))
-            if net_events:
-                await self._handle_events(net_events)
-                events.extend(net_events)
-                if any(self._has_close_action(event) for event in net_events):
-                    return tuple(events)
+            if not extended_hours_only:
+                async with self._lock:
+                    net_events = tuple(self.engine.evaluate_position(context, excluded_rule_ids=tuple(
+                        rule.id for rule in self.engine.iter_rules_for_symbol(context.symbol)
+                        if (rule.rule_type or "").lower() == "strategy_exit")))
+                if net_events:
+                    await self._handle_events(net_events)
+                    events.extend(net_events)
+                    if any(self._has_close_action(event) for event in net_events):
+                        return tuple(events)
             for owned_context in owned:
                 events.extend(await self.evaluate_position(owned_context))
             return tuple(events)
@@ -7938,7 +7982,9 @@ class RiskService:
             matched_rules = tuple(
                 rule.id for rule in self.engine.iter_rules_for_symbol(context.symbol)
             )
-            spec_record, spec_decision, spec_decision_trace_id = await self._evaluate_spec_exit_decision(context)
+            spec_record, spec_decision, spec_decision_trace_id = await self._evaluate_spec_exit_decision(
+                context, extended_hours_only=extended_hours_only,
+            )
             spec_exit_event = (
                 self._spec_exit_event_from_decision(
                     record=spec_record,
@@ -7952,7 +7998,7 @@ class RiskService:
                 else None
             )
             shadowed_rule_ids = self._shadowed_strategy_exit_rule_ids(context)
-            legacy_events = () if context.position_owner_id else tuple(
+            legacy_events = () if context.position_owner_id or extended_hours_only else tuple(
                 self.engine.evaluate_position(
                     context,
                     excluded_rule_ids=shadowed_rule_ids,
