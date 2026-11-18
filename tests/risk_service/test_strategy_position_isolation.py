@@ -138,6 +138,30 @@ async def test_price_exit_closes_only_triggered_strategy_through_real_queue():
 
 
 @pytest.mark.asyncio
+async def test_same_symbol_option_does_not_block_native_strategy_take_profit():
+    service, context, repo, client, a, b = await setup()
+    native_positions = client.broker.get_positions
+
+    async def with_option():
+        return [SimpleNamespace(symbol="MNQ", account="DU1", contract_id=999,
+                                local_symbol="MNQ option", sec_type="FOP", position=1),
+                *await native_positions()]
+
+    client.broker.get_positions = with_option
+    try:
+        await service.evaluate_position(context)
+        await service.evaluate_position(context)
+        markets = [item for item in client.submissions if item.order_type == OrderType.MARKET]
+        assert len(markets) == 1
+        close = markets[0]
+        assert (close.deployment_id, close.side, close.quantity) == (6, OrderSide.SELL, 1)
+        assert close.raw_payload["metadata"]["strategy_position_scope"]["entryLinks"] == [
+            {"order_id": "1", "quantity": "1"}]
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
 async def test_partial_native_snapshot_keeps_healthy_exit_and_never_borrows_invalid_owner():
     service, context, repo, client, a, b = await setup()
     try:

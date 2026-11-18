@@ -25,7 +25,7 @@ async def test_recording_latency_recaptures_actual_quote_and_rechecks_original_f
         if (clock[0]-original).total_seconds()>=5:
             raise OptionDomainError('ACCOUNT_SNAPSHOT_STALE','Original funds expired')
     account=N(complete=True,blocking_reasons=[],observation=N(as_of=utc_string(original)),require_fresh=fresh)
-    old=N(expires_at=utc_string(original+timedelta(seconds=3)))
+    old=N(executable=True,quality_reasons=[],expires_at=utc_string(original+timedelta(seconds=3)))
     captured=[]
     async def quote(*a):
         if not captured:
@@ -33,7 +33,7 @@ async def test_recording_latency_recaptures_actual_quote_and_rechecks_original_f
             return old
         if funds_expire_during_quote and len(captured)==1:
             clock[0]+=timedelta(seconds=3)
-        value=N(expires_at=utc_string(clock[0]+timedelta(seconds=3)))
+        value=N(executable=True,quality_reasons=[],expires_at=utc_string(clock[0]+timedelta(seconds=3)))
         captured.append(value)
         return value
     details=N(session=N(execution_target=object(),protection_session_id='session',round_id='round',
@@ -93,7 +93,7 @@ async def test_exit_collects_independent_sources_concurrently_and_joins_failed_r
     original_account_clock = utc_string(datetime.now(timezone.utc))
     account = N(complete=True, blocking_reasons=[], observation=N(as_of=original_account_clock), require_fresh=Mock())
     original_expiry = utc_string(datetime.now(timezone.utc) + timedelta(minutes=1))
-    market = N(expires_at=original_expiry)
+    market = N(executable=True,quality_reasons=[],expires_at=original_expiry)
 
     async def read(source, result):
         started[source].set()
@@ -146,8 +146,8 @@ async def test_exit_collects_independent_sources_concurrently_and_joins_failed_r
 @pytest.mark.asyncio
 async def test_slow_exit_inputs_recollect_sources_once_without_changing_original_clocks():
     now = datetime.now(timezone.utc)
-    old_quote = N(expires_at=utc_string(now - timedelta(seconds=1)))
-    new_quote = N(expires_at=utc_string(now + timedelta(seconds=5)))
+    old_quote = N(executable=True,quality_reasons=[],expires_at=utc_string(now - timedelta(seconds=1)))
+    new_quote = N(executable=True,quality_reasons=[],expires_at=utc_string(now + timedelta(seconds=5)))
     old_account = N(require_fresh=Mock(side_effect=OptionDomainError('ACCOUNT_SNAPSHOT_STALE', 'slow quote')))
     new_account = N(complete=True, blocking_reasons=[], observation=N(as_of=utc_string(now)), require_fresh=Mock())
     target = object()
@@ -197,8 +197,8 @@ async def test_close_freezes_the_captured_quote_once_and_never_reprices_an_ambig
 @pytest.mark.parametrize('receipt_state', ['missing', 'fresh', 'stale'])
 async def test_exit_recaptures_short_quotes_and_reuses_fresh_replacement_funds(seconds_remaining, receipt_state):
     now = datetime.now(timezone.utc)
-    short = N(expires_at=utc_string(now+timedelta(seconds=seconds_remaining)))
-    fresh = N(expires_at=utc_string(now+timedelta(seconds=5)))
+    short = N(executable=True,quality_reasons=[],expires_at=utc_string(now+timedelta(seconds=seconds_remaining)))
+    fresh = N(executable=True,quality_reasons=[],expires_at=utc_string(now+timedelta(seconds=5)))
     account = N(complete=True, blocking_reasons=[], observation=N(as_of=utc_string(now)), require_fresh=Mock())
     details = N(session=N(execution_target=object(), protection_session_id='session', round_id='round',
                           plan_hash='hash', guardian_epoch=2), spec=N(basket_id='basket', legs=[], bindings=[],
@@ -227,7 +227,7 @@ async def test_exit_does_not_hand_off_account_evidence_that_expired_during_recor
     account = N(complete=True, blocking_reasons=[], observation=N(as_of=utc_string(now)),
                 require_fresh=Mock(side_effect=[None, None, expired]))
     replacement = N(complete=True, blocking_reasons=[], observation=N(as_of=utc_string(now)), require_fresh=Mock())
-    quote = N(expires_at=utc_string(now+timedelta(seconds=10)))
+    quote = N(executable=True,quality_reasons=[],expires_at=utc_string(now+timedelta(seconds=10)))
     orders = N(ownership=N(as_of=utc_string(now)))
     details = N(session=N(execution_target=object(), protection_session_id='session', round_id='round',
                           plan_hash='hash', guardian_epoch=2), spec=N(basket_id='basket', legs=[], bindings=[],
@@ -248,8 +248,8 @@ async def test_exit_refreshes_nearly_expired_ownership_before_freezing_close_per
     now = datetime.now(timezone.utc)
     old_orders = N(ownership=N(as_of=utc_string(now-timedelta(seconds=4))))
     new_orders = N(ownership=N(as_of=utc_string(now)))
-    quote = N(expires_at=utc_string(now+timedelta(seconds=1 if short_quote else 10)))
-    fresh_quote = N(expires_at=utc_string(now+timedelta(seconds=10)))
+    quote = N(executable=True,quality_reasons=[],expires_at=utc_string(now+timedelta(seconds=1 if short_quote else 10)))
+    fresh_quote = N(executable=True,quality_reasons=[],expires_at=utc_string(now+timedelta(seconds=10)))
     account = N(complete=True, blocking_reasons=[], observation=N(as_of=utc_string(now)), require_fresh=Mock())
     details = N(session=N(execution_target=object(), protection_session_id='session', round_id='round',
                           plan_hash='hash', guardian_epoch=2), spec=N(basket_id='basket', legs=[], bindings=[],
@@ -299,7 +299,7 @@ async def test_exit_reacquires_ownership_before_its_remaining_window_is_spent_on
     old = N(ownership=N(as_of=original))
     fresh = N(ownership=N(as_of=utc_string(now)))
     account = N(complete=True, blocking_reasons=[], observation=N(as_of=utc_string(now)), require_fresh=Mock())
-    market = N(expires_at=utc_string(now+timedelta(seconds=3)))
+    market = N(executable=True,quality_reasons=[],expires_at=utc_string(now+timedelta(seconds=3)))
     details = N(session=N(execution_target=object(), protection_session_id='session', round_id='round',
         plan_hash='hash', guardian_epoch=2), spec=N(basket_id='basket', legs=[], bindings=[],
         entry_policy=N(max_leg_skew_ms=1000,max_quote_age_ms=3000)))
@@ -312,3 +312,70 @@ async def test_exit_reacquires_ownership_before_its_remaining_window_is_spent_on
     assert repository.record_inputs.await_args.args[0] is fresh
     assert old.ownership.as_of == original
     guardian.market.snapshot.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('executable',[False,True])
+async def test_slow_quote_wait_is_not_repeated_in_front_of_new_funds(monkeypatch,executable):
+    import src.risk_service.options_guardian as module
+    original=datetime.now(timezone.utc)
+    clock=[original]
+    class Clock(datetime):
+        @classmethod
+        def now(cls,tz=None):return clock[0]
+    monkeypatch.setattr(module,'datetime',Clock)
+    accounts=[]
+    async def account_read(*args,**kwargs):
+        source=clock[0]
+        def fresh(*args):
+            if (clock[0]-source).total_seconds()>5:
+                raise OptionDomainError('ACCOUNT_SNAPSHOT_STALE','Synthetic actual funds expired')
+        value=N(complete=True,blocking_reasons=[],observation=N(as_of=utc_string(source)),require_fresh=fresh)
+        accounts.append(value)
+        return value
+    markets=[]
+    async def quote(*args):
+        if not markets:clock[0]+=timedelta(seconds=6)
+        value=N(executable=executable,quality_reasons=[] if executable else ['SYNTHETIC_SESSION_CLOSED'],
+            expires_at=utc_string(clock[0]+timedelta(seconds=3)))
+        markets.append(value)
+        return value
+    async def ownership(*args):return N(ownership=N(as_of=utc_string(clock[0])))
+    details=N(session=N(execution_target=object(),protection_session_id='synthetic-session',round_id='round',
+        plan_hash='hash',guardian_epoch=1),spec=N(basket_id='basket',legs=[],bindings=[],
+        entry_policy=N(max_age_ms=3000,max_quote_age_ms=3000,max_leg_skew_ms=1000)))
+    repository=N(record_inputs=AsyncMock())
+    guardian=OptionGuardian(repository,account=N(snapshot=AsyncMock(side_effect=account_read)),
+        orders=N(protection_snapshot=AsyncMock(side_effect=ownership)),market=N(snapshot=AsyncMock(side_effect=quote)))
+    with patch.object(module,'ProtectionOrdersQuery'),patch.object(module,'OptionMarketQuery'):
+        if not executable:
+            with pytest.raises(OptionDomainError,match='EXIT_BLOCKED_PRICE.*SYNTHETIC_SESSION_CLOSED'):
+                await guardian.exit_inputs(details,persist=False)
+            assert len(accounts)==1
+        else:
+            (orders,account),market=await guardian.exit_inputs(details,persist=False)
+            assert account is accounts[1] and market is markets[1]
+            assert len(accounts)==len(markets)==2
+            assert account.observation.as_of==utc_string(original+timedelta(seconds=6))
+    assert accounts[0].observation.as_of==utc_string(original)
+    repository.record_inputs.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_retry_does_not_issue_a_permit_with_a_nearly_spent_quote_window():
+    now=datetime.now(timezone.utc)
+    details=N(session=N(execution_target=object(),protection_session_id='synthetic-session',round_id='round',
+        plan_hash='hash',guardian_epoch=1),spec=N(basket_id='basket',legs=[],bindings=[],
+        entry_policy=N(max_quote_age_ms=3000,max_leg_skew_ms=1000)))
+    quote=N(executable=True,quality_reasons=[],expires_at=utc_string(now+timedelta(seconds=1)))
+    account=N(complete=True,blocking_reasons=[],observation=N(as_of=utc_string(now)),require_fresh=Mock())
+    repository=N(record_inputs=AsyncMock())
+    guardian=OptionGuardian(repository,account=N(snapshot=AsyncMock(return_value=account)),
+        orders=N(protection_snapshot=AsyncMock(return_value=N(ownership=N(as_of=utc_string(now))))),
+        market=N(snapshot=AsyncMock(return_value=quote)))
+    with patch('src.risk_service.options_guardian.ProtectionOrdersQuery'),patch('src.risk_service.options_guardian.OptionMarketQuery'):
+        with pytest.raises(OptionDomainError,match='QUOTE_EXPIRED'):
+            await guardian.exit_inputs(details,persist=False)
+    assert guardian.account.snapshot.await_count==2
+    assert quote.expires_at==utc_string(now+timedelta(seconds=1))
+    repository.record_inputs.assert_not_awaited()

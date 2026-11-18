@@ -45,6 +45,14 @@ def protection_progress(details):
             details.close_reason, details.requested_groups)
 
 
+def close_authority_projection(details):
+    fields = {'session', 'spec', 'reservation_id', 'health_reasons', 'active_close_intent_id',
+        'close_reason', 'requested_groups', 'close_authorization'}
+    if details.close_authorization is None or details.close_authorization.market is None:
+        fields.add('market_evidence')
+    return ProtectionDetails.model_validate(details.model_dump(mode='json', include=fields))
+
+
 class OptionProtectionRepository:
     def __init__(self, exposure):
         self.exposure = exposure
@@ -290,6 +298,31 @@ class OptionProtectionRepository:
     async def get(self, identity, target):
         async with self.sessions() as session:
             return await self._read(session, identity, target)
+
+    async def close_authority(self, identity, target):
+        # Read the current database boundary on every call. A matching SHA of
+        # the *actual stored bytes* can reuse their earlier complete validation;
+        # it cannot turn a previous version or a changed payload into authority.
+        # Avoid transferring/copying large historical proofs in the quote's
+        # critical path. Unknown or noncanonical bytes take the full read below.
+        async with self.sessions() as session:
+            row = await self.exposure._row(session, """SELECT session_id,account_key,round_id,
+                resource_version,status,payload_hash,SHA2(payload,256) AS wire_hash
+                FROM option_protection_session WHERE session_id=:id""", {'id': identity})
+        if row is None:
+            raise OptionDomainError('PROTECTION_NOT_FOUND', 'Protection session does not exist.', status=404)
+        if row.get('wire_hash') == row['payload_hash']:
+            for (cached_id, hashed, _), details in self._validated.items():
+                if (cached_id, hashed) != (identity, row['payload_hash']):
+                    continue
+                state = details.session
+                require((row['account_key'], row['round_id'], row['resource_version'], row['status'], row['session_id']) ==
+                    (account_key(state.execution_target), state.round_id, state.resource_version, state.status, state.protection_session_id),
+                    'PROTECTION_STATE_CONFLICT', 'Stored protection identity changed.')
+                require(state.execution_target == target, 'EXECUTION_TARGET_CHANGED',
+                    'Protection belongs to another execution context.')
+                return close_authority_projection(details)
+        return close_authority_projection(await self.get(identity, target))
 
     async def closed_archive(self, identity, target):
         from ati_shared_sdk.common.options.protection import ClosedProtectionArchive
