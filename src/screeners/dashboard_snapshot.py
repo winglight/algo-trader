@@ -48,6 +48,7 @@ class DashboardSnapshotPublisher:
         self._locks: dict[str, asyncio.Lock] = {}
         self._pending: set[str] = set()
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._reads: dict[str, asyncio.Task[dict[str, Any]]] = {}
         self._semaphore = asyncio.Semaphore(4)
         self._closed = False
 
@@ -76,6 +77,21 @@ class DashboardSnapshotPublisher:
                 "complete": True,
                 "payload": item,
             }
+
+    async def read(self, screener_id: str) -> dict[str, Any]:
+        task = self._reads.get(screener_id)
+        if task is None:
+            task = asyncio.create_task(self.snapshot(screener_id))
+            self._reads[screener_id] = task
+
+            def finished(completed: asyncio.Task[dict[str, Any]]) -> None:
+                if self._reads.get(screener_id) is completed:
+                    self._reads.pop(screener_id)
+                if not completed.cancelled():
+                    completed.exception()
+
+            task.add_done_callback(finished)
+        return await asyncio.shield(task)
 
     def notify(self, screener_id: str) -> None:
         if self._closed or self.publish is None:
@@ -127,11 +143,12 @@ class DashboardSnapshotPublisher:
     async def close(self) -> None:
         self._closed = True
         self._pending.clear()
-        tasks = tuple(self._tasks.values())
+        tasks = (*self._tasks.values(), *self._reads.values())
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks.clear()
+        self._reads.clear()
 
 
 def latest_candidate_page(page: Mapping[str, Any]) -> dict[str, Any]:

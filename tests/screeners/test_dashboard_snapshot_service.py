@@ -43,7 +43,7 @@ async def test_actual_service_loader_keeps_canonical_candidate_projection_withou
     payload = envelope['payload']
     service.runtime_candidates.assert_awaited_once_with(
         'test-a', lifecycle='CANDIDATE', session_date=None, cycle_id=None,
-        offset=0, limit=100, enrich_display=False,
+        offset=0, limit=100, enrich_display=False, definition_record=service.definition.return_value,
     )
     assert [row['symbol'] for row in payload['recentCandidates']['items']] == ['AAA', 'BBB']
     assert payload['recentCandidates']['items'][0]['discovery']['contract']['symbol'] == 'AAA'
@@ -69,6 +69,26 @@ async def test_draft_without_runtime_still_pushes_definition_and_saved_candidate
 
 
 @pytest.mark.asyncio
+async def test_dashboard_candidate_read_never_waits_for_broker_manifest(monkeypatch):
+    from src.screeners import service as module
+
+    service = service_fixture()
+    del service.runtime_candidates
+    service.repository = SimpleNamespace(
+        get_definition=service.definition,
+        runtime_candidates=AsyncMock(return_value={'items': [{'symbol_key': 'saved', 'cycle_id': 'latest'}]}),
+    )
+    service.broker_runner_client = SimpleNamespace(manifest=AsyncMock())
+    monkeypatch.setattr(module.ScreenerDefinition, 'model_validate', lambda value: SimpleNamespace(
+        runtime=SimpleNamespace(timezone=value['runtime']['timezone']),
+    ))
+    result = await service._dashboard_snapshot_item('test-a')
+    assert result['recentCandidates']['items'][0]['symbol_key'] == 'saved'
+    service.definition.assert_awaited_once_with('test-a')
+    service.broker_runner_client.manifest.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_missing_definition_is_not_published_as_an_empty_or_other_screener():
     service = service_fixture()
     service.definition.side_effect = KeyError('screener_definition_not_found')
@@ -91,6 +111,7 @@ async def test_actual_runtime_route_returns_same_versioned_json_and_preserves_do
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
         response = await client.get('/screeners/definitions/test-a/runtime/dashboard')
         assert response.status_code == 200
+        assert response.headers['server-timing'].startswith('screener_dashboard;dur=')
         assert response.json()['schemaVersion'] == 'screener.dashboard-snapshot.v1'
         assert response.json()['payload']['runtime']['session_date'] == '2026-10-30'
         service.definition.side_effect = KeyError('screener_definition_not_found')

@@ -82,6 +82,28 @@ class DashboardSnapshotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((first["sequence"], other["sequence"], self.sent[0][1]["sequence"]), (1, 1, 2))
         self.assertEqual(first["streamId"], self.sent[0][1]["streamId"])
 
+    async def test_concurrent_dashboard_reads_share_the_result_even_if_one_waiter_cancels(self):
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def load(screener_id):
+            self.calls.append(screener_id)
+            started.set()
+            await release.wait()
+            return item(screener_id)
+
+        self.publisher.load = load
+        first = asyncio.create_task(self.publisher.read("test-a"))
+        await started.wait()
+        second = asyncio.create_task(self.publisher.read("test-a"))
+        await asyncio.sleep(0)
+        first.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await first
+        release.set()
+        result = await second
+        self.assertEqual(result["sequence"], 1)
+        self.assertEqual(self.calls, ["test-a"])
+
     async def test_oversize_is_invalidation_not_silent_partial_snapshot(self):
         self.publisher.max_push_bytes = 16
         self.publisher.notify("test-a")

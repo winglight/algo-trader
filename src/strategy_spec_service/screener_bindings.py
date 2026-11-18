@@ -2,7 +2,8 @@
 
 from uuid import uuid4
 from datetime import UTC, datetime
-from fastapi import APIRouter, Depends, HTTPException, Request
+from time import perf_counter
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from ati_shared_sdk.common.http_security import get_current_user
 from pydantic import BaseModel, ConfigDict, Field
 from ati_shared_sdk.common.screener_report_replay import CONFIRMED_SELECTION_VERSION
@@ -172,8 +173,11 @@ def bindings(request):
 
 
 @router.get("")
-async def list_bindings(request: Request, screenerId: str):
-    return {"items": await bindings(request).list(screenerId)}
+async def list_bindings(request: Request, response: Response, screenerId: str):
+    started = perf_counter()
+    items = await bindings(request).list(screenerId)
+    response.headers["Server-Timing"] = f"screener_bindings;dur={(perf_counter() - started) * 1000:.2f}"
+    return {"items": items}
 
 
 @router.post("")

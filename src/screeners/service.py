@@ -7,7 +7,7 @@ import logging
 from contextlib import suppress
 from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Protocol
+from typing import Any, Mapping, Protocol
 from zoneinfo import ZoneInfo
 
 from ati_shared_sdk.common.market_hours import is_us_equity_trading_day
@@ -20,7 +20,6 @@ from .data_source import cache_namespace
 from .capabilities import ScreenerCapabilityProfile, project_screener_capability
 from .catalog_sync import CatalogCoordinator, CatalogSyncResult
 from .compiler import (
-    AdapterBinding,
     CompiledScreenerPlan,
     ScreenerDefinition,
     ScreenersCompiler,
@@ -639,10 +638,12 @@ class ScreenersService:
         offset: int,
         limit: int,
         enrich_display: bool = True,
+        definition_record: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         if self.repository is None:
             raise RuntimeError("screeners_database_unavailable")
-        definition_record = await self.repository.get_definition(screener_id)
+        if definition_record is None:
+            definition_record = await self.repository.get_definition(screener_id)
         definition = ScreenerDefinition.model_validate(definition_record["definition"])
         current_date = datetime.now(timezone.utc).astimezone(
             ZoneInfo(definition.runtime.timezone)
@@ -671,7 +672,7 @@ class ScreenersService:
                 next_date.isoformat() if next_date <= current_date else None
             )
         page["timezone"] = definition.runtime.timezone
-        if not page.get("items"):
+        if not enrich_display or not page.get("items"):
             return page
         items = list(page["items"])
         symbol_keys = [str(item["symbol_key"]) for item in items]
@@ -705,7 +706,7 @@ class ScreenersService:
             candidate["fields"] = fields
             # Only issuer metadata is lazily filled. Dynamic values remain the
             # immutable quote snapshot captured when the candidate was created.
-            if enrich_display and (display_item is None or not bool(display_item.get("fresh"))):
+            if display_item is None or not bool(display_item.get("fresh")):
                 task = self._queue_display_enrichment(definition, candidate)
                 if task is not None:
                     pending_enrichment.append(task)
@@ -735,15 +736,21 @@ class ScreenersService:
     async def _dashboard_snapshot_item(self, screener_id: str) -> dict[str, Any]:
         record = await self.definition(screener_id)
         definition = dict(record["definition"])
-        try:
-            runtime = await self.runtime_state(screener_id)
-        except KeyError as exc:
-            if exc.args != ("screener_runtime_not_found",):
-                raise
-            runtime = None
-        page = await self.runtime_candidates(
-            screener_id, lifecycle="CANDIDATE", session_date=None,
-            cycle_id=None, offset=0, limit=100, enrich_display=False,
+        async def read_runtime():
+            try:
+                return await self.runtime_state(screener_id)
+            except KeyError as exc:
+                if exc.args != ("screener_runtime_not_found",):
+                    raise
+                return None
+
+        runtime, page = await asyncio.gather(
+            read_runtime(),
+            self.runtime_candidates(
+                screener_id, lifecycle="CANDIDATE", session_date=None,
+                cycle_id=None, offset=0, limit=100, enrich_display=False,
+                definition_record=record,
+            ),
         )
         return {
             "definition": {
@@ -757,7 +764,7 @@ class ScreenersService:
         }
 
     async def dashboard_snapshot(self, screener_id: str) -> dict[str, Any]:
-        return await self.dashboard_snapshots.snapshot(screener_id)
+        return await self.dashboard_snapshots.read(screener_id)
 
     async def runtime_candidate_calendar(
         self,

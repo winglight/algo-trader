@@ -296,7 +296,10 @@ async def _proxy_request(
             response.content,
             content_type,
         )
-    response_headers = {"content-type": content_type} if content_type else None
+    response_headers = {"content-type": content_type} if content_type else {}
+    if request.method == "GET" and upstream_path == "/spec/screener-bindings":
+        if timing := response.headers.get("server-timing"):
+            response_headers["server-timing"] = timing
     return Response(content=response.content, status_code=response.status_code, headers=response_headers)
 
 

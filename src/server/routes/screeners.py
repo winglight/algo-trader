@@ -96,6 +96,9 @@ async def _proxy(
     content_type = upstream.headers.get("content-type")
     if content_type:
         response_headers["content-type"] = content_type
+    if request.method == "GET" and upstream_path.endswith("/runtime/dashboard"):
+        if timing := upstream.headers.get("server-timing"):
+            response_headers["server-timing"] = timing
     return Response(
         content=upstream.content,
         status_code=upstream.status_code,

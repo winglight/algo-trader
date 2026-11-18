@@ -5,8 +5,9 @@ from __future__ import annotations
 import logging
 from typing import Literal
 from datetime import date
+from time import perf_counter
 
-from fastapi import APIRouter, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict
 
 from ..service import ScreenersService
@@ -151,10 +152,13 @@ async def get_runtime(screener_id: str, request: Request) -> dict[str, object]:
 
 
 @router.get("/screeners/definitions/{screener_id}/runtime/dashboard")
-async def get_dashboard_snapshot(screener_id: str, request: Request) -> dict[str, object]:
+async def get_dashboard_snapshot(screener_id: str, request: Request, response: Response) -> dict[str, object]:
     """One-screener recovery for incomplete/missed dashboard pushes."""
     try:
-        return await _service(request).dashboard_snapshot(screener_id)
+        started = perf_counter()
+        snapshot = await _service(request).dashboard_snapshot(screener_id)
+        response.headers["Server-Timing"] = f"screener_dashboard;dur={(perf_counter() - started) * 1000:.2f}"
+        return snapshot
     except Exception as exc:  # noqa: BLE001 - stable domain envelope
         _raise_domain_error(exc)
 
