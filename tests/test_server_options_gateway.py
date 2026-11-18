@@ -148,6 +148,50 @@ def test_chain_strategy_advice_has_time_for_market_data_and_ai(monkeypatch):
         assert seen[-1].extensions['timeout']['read'] == 30
 
 
+def test_broken_options_body_keeps_stream_replay_and_returns_503_for_incomplete_json(monkeypatch):
+    app = FastAPI(lifespan=options_proxy_lifespan)
+    monkeypatch.setattr('src.server.routes.options.require_runtime_entitlement', lambda *args, **kwargs: None)
+    app.state.license_manager = make_license_manager('options-broken-body')
+    authorize_products(app.state.license_manager, monkeypatch)
+    app.state.options_service_resolver = SimpleNamespace(
+        resolve=AsyncMock(return_value=SimpleNamespace(base_url='http://options')),
+    )
+    now = datetime.now(timezone.utc)
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser('member', (), now, now + timedelta(hours=1))
+    app.include_router(router)
+    closed = []
+
+    class BrokenBody(httpx.AsyncByteStream):
+        def __init__(self, content):
+            self.content = content
+
+        async def __aiter__(self):
+            yield self.content
+            raise httpx.RemoteProtocolError('incomplete chunked read')
+
+        async def aclose(self):
+            closed.append(self.content)
+
+    event = b'id: 8\ndata: {}\n\n'
+    partial_json = b'{"partial":'
+
+    def native(request):
+        if request.url.path.endswith('/events'):
+            assert request.headers['last-event-id'] == '7'
+            return httpx.Response(200, headers={'Content-Type': 'text/event-stream'}, stream=BrokenBody(event))
+        return httpx.Response(200, headers={'Content-Type': 'application/json'}, stream=BrokenBody(partial_json))
+
+    app.state.options_service_transport = httpx.MockTransport(native)
+    with TestClient(app) as client:
+        events = client.get('/options-api/v1/direct/order-list/events',
+                            headers={'Accept': 'text/event-stream', 'Last-Event-ID': '7'})
+        assert events.status_code == 200 and events.content == event
+        snapshot = client.get('/options-api/v1/workbench/navigation')
+        assert snapshot.status_code == 503
+        assert snapshot.json()['detail']['code'] == 'OPTIONS_UNAVAILABLE'
+    assert closed == [event, partial_json]
+
+
 def test_local_mcp_classifies_native_reads_and_writes_without_trusting_client_flags(monkeypatch):
     monkeypatch.setattr('src.server.routes.options.cloud_context_headers_from_request', lambda request: {
         'x-ati-cloud-session-token':'verified-bound-session'})

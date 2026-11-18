@@ -1,14 +1,15 @@
 """Local options namespace through the existing authenticated Gateway."""
 
+import asyncio
 from contextlib import asynccontextmanager
-import logging
 import json
+import logging
 import os
 import time
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import StreamingResponse,JSONResponse
+from fastapi.responses import StreamingResponse,JSONResponse,Response
 
 from ati_shared_sdk.common.http_security import create_access_token, get_current_user
 from ati_shared_sdk.shared.service_config import ServiceConfigResolver
@@ -21,6 +22,7 @@ def _log_options_transport_failure(error, method, path):
     # Never log exception text, URL, query, body, headers, or arbitrary class names.
     # Error messages may contain credentials; command outcomes remain unknown.
     category = next((name for cls, name in (
+        (TimeoutError, "deadline_exceeded"),
         (httpx.ConnectTimeout, "connect_timeout"),
         (httpx.ReadTimeout, "read_timeout"),
         (httpx.WriteTimeout, "write_timeout"),
@@ -33,11 +35,18 @@ def _log_options_transport_failure(error, method, path):
     ) if isinstance(error, cls)), "http_error")
     operation = path if path in {
         "research/fixed-quotes", "direct/order-list/events", "research/history",
-        "research/advice", "research/prices", "workbench/prices",
+        "research/advice", "research/prices", "workbench/prices", "workbench/navigation", "direct/order-events",
     } else "other"
     safe_method = method if method in {"GET", "POST", "DELETE"} else "other"
     LOGGER.warning("Options gateway upstream transport failed category=%s method=%s operation=%s",
                    category, safe_method, operation)
+
+
+def _options_transport_failure(error, method, path):
+    _log_options_transport_failure(error, method, path)
+    if isinstance(error, (TimeoutError, httpx.TimeoutException)):
+        return HTTPException(504, detail={"code": "OPTIONS_REQUEST_TIMEOUT", "message": "期权请求超时，请查询当前操作状态后重试"})
+    return HTTPException(503, detail={"code": "OPTIONS_UNAVAILABLE", "message": "期权服务暂不可用"})
 
 
 @asynccontextmanager
@@ -197,7 +206,8 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
     if client is None:
         client = httpx.AsyncClient(transport=getattr(request.app.state, "options_service_transport", None))
         request.app.state.options_proxy_client = client
-    timeout = httpx.Timeout(30, read=None if "text/event-stream" in headers.get("accept", "") else read_timeout)
+    expects_events = "text/event-stream" in headers.get("accept", "").lower()
+    timeout = httpx.Timeout(30, read=None if expects_events else read_timeout)
     forwarded = client.build_request(request.method, base.rstrip("/") + "/options-api/v1/" + path,
         params=request.query_params, headers=headers, content=content, timeout=timeout)
     # The pooled transport must never forward another request's upstream cookie.
@@ -205,13 +215,10 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
     forwarded.headers.pop("cookie", None)
     upstream_started = time.perf_counter()
     try:
-        upstream = await client.send(forwarded, stream=True)
-    except httpx.TimeoutException as exc:
-        _log_options_transport_failure(exc, request.method, path)
-        raise HTTPException(504, detail={"code": "OPTIONS_REQUEST_TIMEOUT", "message": "期权请求超时，请查询当前操作状态后重试"}) from None
-    except httpx.HTTPError as exc:
-        _log_options_transport_failure(exc, request.method, path)
-        raise HTTPException(503, detail={"code": "OPTIONS_UNAVAILABLE", "message": "期权服务暂不可用"}) from None
+        async with asyncio.timeout(read_timeout if expects_events else None):
+            upstream = await client.send(forwarded, stream=True)
+    except (TimeoutError, httpx.HTTPError) as exc:
+        raise _options_transport_failure(exc, request.method, path) from None
     if delegated is not None and path=='mcp' and request.method=='POST' and (await request.json()).get('method')=='tools/list' and upstream.status_code==200:
         from src.server.operation_registry import consented
         raw=bytearray()
@@ -224,12 +231,8 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
             if isinstance(document.get('result',{}).get('tools'),list):
                 document['result']['tools']=[item for item in document['result']['tools'] if consented(delegated,item.get('name'))]
             return JSONResponse(document,headers={'Cache-Control':'no-store'})
-        finally:
-            await upstream.aclose()
-    async def response_body():
-        try:
-            async for chunk in upstream.aiter_bytes():
-                yield chunk
+        except httpx.TransportError as exc:
+            raise _options_transport_failure(exc, request.method, path) from None
         finally:
             await upstream.aclose()
     headers = {key: value for key, value in upstream.headers.items() if key.lower() in
@@ -240,6 +243,28 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
         f"options_gateway;dur={(time.perf_counter()-started)*1000:.1f}",
         f"license_read;dur={getattr(request.state, 'license_read_ms', 0):.1f}"]
     headers["Server-Timing"] = ", ".join(value for value in timing if value)
+    if upstream.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "text/event-stream":
+        try:
+            # Confirm a finite response is complete before committing its status.
+            async with asyncio.timeout(read_timeout if expects_events else None):
+                body = await upstream.aread()
+            return Response(body, status_code=upstream.status_code, headers=headers)
+        except (TimeoutError, httpx.TransportError) as exc:
+            raise _options_transport_failure(exc, request.method, path) from None
+        finally:
+            await upstream.aclose()
+
+    async def response_body():
+        try:
+            async for chunk in upstream.aiter_bytes():
+                yield chunk
+        except httpx.TransportError as exc:
+            _log_options_transport_failure(exc, request.method, path)
+            # The peer already received the SSE headers. Let its reconnect
+            # resume from the last complete frame, without replaying a request.
+        finally:
+            await upstream.aclose()
+
     return StreamingResponse(response_body(), status_code=upstream.status_code, headers=headers)
 
 

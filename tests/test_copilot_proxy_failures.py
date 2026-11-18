@@ -5,10 +5,12 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 from ati_shared_sdk.common.discovery import ServiceDiscoveryError
-from tests.test_copilot_proxy_disconnect import fixture_app, request_messages
+from ati_shared_sdk.common.http_security import get_current_user
 from src.server.routes import copilot
+from tests.test_copilot_proxy_disconnect import fixture_app, request_messages, scope_for
 
 
 @pytest.mark.parametrize("path", ["/capabilities", "/sessions/fixture/events"])
@@ -66,6 +68,43 @@ def test_programming_error_in_discovery_is_not_hidden_as_transport_failure(monke
     with pytest.raises(ValueError, match="bad fixture"):
         asyncio.run(request_messages(app, "GET", "/copilot/capabilities", [
             {"type": "http.request", "body": b"", "more_body": False}]))
+
+
+def test_interrupted_copilot_stream_ends_cleanly_and_preserves_the_reconnect_cursor(monkeypatch):
+    app = fixture_app(monkeypatch)
+    user = scope_for(app, 'GET', '/')['state']['user']
+    app.dependency_overrides[get_current_user] = lambda: user
+
+    @app.middleware('http')
+    async def authenticate(request, call_next):
+        request.state.user = user
+        return await call_next(request)
+
+    opened, closed = [], []
+
+    class Events(httpx.AsyncByteStream):
+        def __init__(self, cursor):
+            self.cursor = cursor
+
+        async def __aiter__(self):
+            yield f'id: {self.cursor + 1}\ndata: {{}}\n\n'.encode()
+            if self.cursor == 7:
+                raise httpx.RemoteProtocolError('incomplete chunked read')
+
+        async def aclose(self):
+            closed.append(self.cursor)
+
+    def native(request):
+        cursor = int(request.headers['last-event-id'])
+        opened.append(cursor)
+        return httpx.Response(200, headers={'Content-Type': 'text/event-stream'}, stream=Events(cursor))
+
+    app.state.copilot_transport = httpx.MockTransport(native)
+    path = '/copilot/sessions/fixture/events'
+    with TestClient(app) as client:
+        assert client.get(path, headers={'Last-Event-ID': '7'}).text == 'id: 8\ndata: {}\n\n'
+        assert client.get(path, headers={'Last-Event-ID': '8'}).text == 'id: 9\ndata: {}\n\n'
+    assert opened == closed == [7, 8]
 
 
 @pytest.mark.parametrize("failure", [asyncio.CancelledError, RuntimeError])

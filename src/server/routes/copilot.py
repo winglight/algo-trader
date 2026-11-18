@@ -1,4 +1,5 @@
 """Optional Copilot proxy on the existing authenticated backend origin."""
+import logging
 import os
 from datetime import datetime,timezone
 from time import perf_counter
@@ -12,6 +13,7 @@ from ati_shared_sdk.common.discovery import ServiceDiscoveryError
 from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 
 router=APIRouter(tags=['copilot'])
+LOGGER = logging.getLogger(__name__)
 
 
 def enabled():
@@ -67,7 +69,9 @@ async def proxy(path:str,request:Request,user=Depends(get_current_user)):
     except ClientDisconnect:
         # Never forward a request whose body was interrupted by the caller.
         return Response(status_code=499,headers={'Cache-Control':'no-store'})
-    client=httpx.AsyncClient(base_url=base,timeout=httpx.Timeout(30,read=None),trust_env=False,
+    # The native event stream sends a heartbeat every 15 seconds. Bound the
+    # header wait and a stalled heartbeat so the browser can reconnect.
+    client=httpx.AsyncClient(base_url=base,timeout=httpx.Timeout(30,read=30 if streaming else None),trust_env=False,
                              transport=getattr(request.app.state,'copilot_transport',None))
     try:
         outbound=client.build_request(request.method,'/copilot/'+quote(path,safe='/'),params=request.query_params,
@@ -88,6 +92,8 @@ async def proxy(path:str,request:Request,user=Depends(get_current_user)):
             try:
                 async for chunk in response.aiter_raw():
                     yield chunk
+            except httpx.TransportError:
+                LOGGER.warning('Copilot upstream event stream disconnected')
             finally:
                 await response.aclose()
                 await client.aclose()
