@@ -375,11 +375,13 @@ async def test_retry_requires_an_unexpired_quote_and_only_legacy_dispatch_needs_
     guardian=OptionGuardian(repository,account=N(snapshot=AsyncMock(return_value=account)),
         orders=N(protection_snapshot=AsyncMock(return_value=N(ownership=N(as_of=utc_string(now))))),
         market=N(snapshot=AsyncMock(return_value=quote)))
+    guardian._renew_exit_writer = AsyncMock()
     with patch('src.risk_service.options_guardian.ProtectionOrdersQuery'),patch('src.risk_service.options_guardian.OptionMarketQuery'):
         if renew_quote:
             (_, observed), accepted = await guardian.exit_inputs(details,persist=False)
             assert observed is account and accepted is quote
             assert guardian.account.snapshot.await_count==1
+            guardian._renew_exit_writer.assert_awaited_once_with(details.session)
         else:
             with pytest.raises(OptionDomainError,match='QUOTE_EXPIRED'):
                 await guardian.exit_inputs(details,persist=False)

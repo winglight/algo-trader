@@ -38,6 +38,7 @@ class OptionGroupDispatchRepository:
         async with self.sessions() as session:
             pending = await rows(session, """SELECT request,created_at,group_id FROM option_order_group WHERE
                 status IN ('PENDING','SENDING','SUBMISSION_UNKNOWN') AND admission_phase<>'ABORTED' AND dispatch_receipt IS NULL
+                AND (action='OPEN' OR status<>'PENDING' OR expires_at>UTC_TIMESTAMP(6))
                 """ + predicate + ' ORDER BY created_at,group_id LIMIT 100', params)
             cursor = (pending[-1]['created_at'], pending[-1]['group_id']) if len(pending) == 100 else None
             return [OptionOrderGroupCommand.model_validate(payload(item["request"])) for item in pending], cursor

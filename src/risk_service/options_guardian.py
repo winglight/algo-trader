@@ -372,6 +372,8 @@ class OptionGuardian:
         # agreement after collection, with the original clocks intact.
         for retry in (True, False):
             try:
+                if native_quote_renewal:
+                    await self._renew_exit_writer(state)
                 results = await asyncio.gather(
                     account_input(retry),
                     self.market.snapshot(market_query), orders_input(retry),
@@ -453,6 +455,18 @@ class OptionGuardian:
                     continue
                 raise
             return observed, market
+
+    async def _renew_exit_writer(self, state):
+        require(state.guardian_owner == self.instance_id and state.lease_expires_at is not None,
+                'WRITER_FENCED', 'Closing must keep the writer that verified the current round.')
+        # Renew before grabbing short-lived quotes or balances. Otherwise
+        # the lease may truncate the permit before Orders can receive it.
+        if utc_datetime(state.lease_expires_at) - datetime.now(timezone.utc) >= timedelta(seconds=12):
+            return
+        lease = await self._orders().renew_writer(state.protection_session_id, WriterLeaseRenew(
+            context=state.execution_target, guardian_instance_id=self.instance_id, guardian_epoch=state.guardian_epoch,
+            command_id='close-lease-' + str(uuid4())))
+        await self.repository.record_lease(lease)
 
     async def close(self, details):
         from ati_shared_sdk.common.options.account_evidence import account_key

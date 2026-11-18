@@ -1,8 +1,10 @@
 """Wait before collecting short-lived evidence, across recovery generations."""
 import asyncio
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as N
 from unittest.mock import AsyncMock
 import pytest
+from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.models import ExecutionTarget
 from src.risk_service.options_guardian import OptionGuardian
 
@@ -10,6 +12,25 @@ from src.risk_service.options_guardian import OptionGuardian
 def details(account='synthetic', generation=1):
     return N(session=N(protection_session_id=f'synthetic-{account}-{generation}',execution_target=ExecutionTarget(account_id=account, broker='IBKR',
         environment='PAPER', profile_id='paper', expected_generation=generation)))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('seconds_remaining', [6, 14])
+async def test_close_renews_only_a_short_writer_lease_without_transferring_ownership(seconds_remaining):
+    receipt = object()
+    guardian = OptionGuardian(N(record_lease=AsyncMock()),
+        orders=N(renew_writer=AsyncMock(return_value=receipt)), instance_id='guardian')
+    state = details().session
+    state.guardian_owner, state.guardian_epoch = 'guardian', 3
+    state.lease_expires_at = utc_string(datetime.now(timezone.utc) + timedelta(seconds=seconds_remaining))
+    await guardian._renew_exit_writer(state)
+    if seconds_remaining == 6:
+        request = guardian.orders.renew_writer.await_args.args[1]
+        assert request.context == state.execution_target and request.guardian_epoch == 3
+        guardian.repository.record_lease.assert_awaited_once_with(receipt)
+    else:
+        guardian.orders.renew_writer.assert_not_awaited()
+        guardian.repository.record_lease.assert_not_awaited()
 
 
 @pytest.mark.asyncio
