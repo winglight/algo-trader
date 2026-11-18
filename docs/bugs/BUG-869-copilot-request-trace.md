@@ -1,5 +1,44 @@
 # BUG-869: request origins and authenticated live measurements
 
+## Follow-up on 2026-11-18: retained terminal streams
+
+The authenticated live sessions endpoint again returned five HTTP 200 reads in
+634, 467, 423, 447 and 371 ms (rounded Chrome Network values). Over the roughly
+70-second capture, the Network panel contained nine requests and one events
+stream. Five menu openings and minimizing/restoring the strategy list produced
+no deployment, exit-summary or daily-metrics reads after recording began.
+The diagnostic tab was closed after restoring the layout. Sanitized metadata:
+[BUG-869-live-sessions-20261118.json](evidence/BUG-869-live-sessions-20261118.json).
+
+Retest nevertheless found the unresolved shared-stream recovery defect from the
+existing P2 review: after a terminal authorization response, a surviving peer
+keeps the stream in the shared map. Replacing another view's listener used to
+neither report the retained failure nor start a new connection. Its Reconnect
+button therefore left it connecting indefinitely. The new late-observer
+regression fails on the original implementation while four existing tests pass.
+
+The follow-up reports retained terminal failures to new observers and adds an
+explicit owner-scoped transport retry to both Copilot and native Agent Reconnect
+buttons. Retry keeps per-view cursors and replays from the oldest required
+cursor, gets the current credential, and restores all peers through one stream.
+Mounting a view or rewinding replay does not automatically retry a terminal
+response. Retry after logout cannot recreate an old stream; server authorization
+still applies on the new request. Recovery does not submit AI or native commands.
+
+Unit regressions cover 401/403/404/410, retained peers, older reader cursors,
+current credentials, repeated clicks, owner isolation and logout. Actual-component
+regressions mount two copies of each conversation and verify one click restores
+both through exactly one new transport with no command/generation request.
+Single-view controls also verify transport retry does not recreate the view or
+repeat session resolve/history/capability reads.
+All 38 selected Copilot, auth and realtime test files pass on the final patch;
+production typecheck/build, changed-file ESLint and whitespace checks pass.
+Frontend repair: [PR #93](https://github.com/winglight/ati-frontend/pull/93),
+merged as `0a2fda03678ada5f1d9675d6d441934d2db136da`.
+Keep BUG-869 in retest until this follow-up is released and its recovery path is
+accepted in the running service; the successful latency samples alone do not
+close it.
+
 ## Live acceptance recorded on 2026-11-17 (Asia/Shanghai)
 
 Five user-triggered `GET /copilot/sessions` reads from the existing authenticated Chrome session returned HTTP 200 in **968.160, 963.236, 474.122, 681.975 and 438.498 ms**. Median: **681.975 ms**; maximum: **968.160 ms**. All five samples satisfy the requested one-second threshold. This is a five-sample observation at this client, not a global latency guarantee. It does not claim other endpoints, including `sessions/resolve`, are under one second.
