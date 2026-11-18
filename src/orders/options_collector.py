@@ -369,8 +369,11 @@ class OptionJournalCollector:
         if self.account_fees is not None:
             try:
                 await self.account_fees.collect(target, limit=100)
-            except Exception:
-                LOGGER.exception('Option account fees await independent source')
+            except Exception as exc:
+                if isinstance(exc, OptionDomainError) and exc.code == 'OPTION_CONTEXT_REQUIRED':
+                    LOGGER.info('Option account fees pending a verified option connection: %s', exc.code)
+                else:
+                    LOGGER.exception('Option account fee collection failed')
         return result
 
     async def _replay_retained(self, target, *, refresh_identity):

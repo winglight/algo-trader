@@ -116,6 +116,26 @@ async def test_catchup_finishes_local_projection_after_a_partially_acquired_sour
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('code, expected_level', [('OPTION_CONTEXT_REQUIRED', 'INFO'), ('ACCOUNT_FEE_CONFLICT', 'ERROR')])
+async def test_catchup_distinguishes_a_missing_option_connection_from_fee_errors(code, expected_level, caplog):
+    collector = OptionJournalCollector(None, None, None)
+    head = dict(consumed_sequence=2, observed_runner_head=2)
+    collector.collect = AsyncMock(return_value=head)
+    collector._replay_retained = AsyncMock()
+    collector.account_fees = N(collect=AsyncMock(side_effect=OptionDomainError(code, 'Fixture fee source error')))
+    caplog.set_level('INFO', logger=module.__name__)
+
+    assert await collector.catch_up(TARGET) == head
+    collector._replay_retained.assert_awaited_once_with(TARGET, refresh_identity=True)
+    collector.account_fees.collect.assert_awaited_once_with(TARGET, limit=100)
+    record, = caplog.records
+    assert record.levelname == expected_level
+    assert bool(record.exc_info) == (expected_level == 'ERROR')
+    if expected_level == 'INFO':
+        assert code in record.getMessage()
+
+
+@pytest.mark.asyncio
 async def test_cancellation_does_not_start_another_local_financial_pass():
     collector = OptionJournalCollector(None, None, None)
     collector.collect = AsyncMock(side_effect=asyncio.CancelledError())
