@@ -21,7 +21,8 @@ async def test_recording_latency_recaptures_actual_quote_and_rechecks_original_f
         @classmethod
         def now(cls,tz=None):return clock[0]
     monkeypatch.setattr(module,'datetime',Clock)
-    def fresh(*a):
+    def fresh(*a, contract_ids):
+        assert contract_ids == {leg.contract.contract_id for leg in details.spec.legs}
         if (clock[0]-original).total_seconds()>=5:
             raise OptionDomainError('ACCOUNT_SNAPSHOT_STALE','Original funds expired')
     account=N(complete=True,blocking_reasons=[],observation=N(as_of=utc_string(original)),require_fresh=fresh)
@@ -327,7 +328,8 @@ async def test_slow_quote_wait_is_not_repeated_in_front_of_new_funds(monkeypatch
     accounts=[]
     async def account_read(*args,**kwargs):
         source=clock[0]
-        def fresh(*args):
+        def fresh(*args, contract_ids):
+            assert contract_ids == {leg.contract.contract_id for leg in details.spec.legs}
             if (clock[0]-source).total_seconds()>5:
                 raise OptionDomainError('ACCOUNT_SNAPSHOT_STALE','Synthetic actual funds expired')
         value=N(complete=True,blocking_reasons=[],observation=N(as_of=utc_string(source)),require_fresh=fresh)
