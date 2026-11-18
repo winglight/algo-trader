@@ -53,7 +53,8 @@ async def owned_plan(repository, owner, turn_id, plan_id):
     result, context = json.loads(row['result_json']), json.loads(row['payload_json'])
     if result.get('contextHash') != context.get('contextHash'):
         raise HTTPException(409,detail={'code':'COPILOT_CONTEXT_CHANGED'})
-    raw = next((plan for plan in result.get('tradePlans',[]) if plan.get('id')==plan_id),None)
+    raw = next((plan for key in ('tradePlans', 'contingencyPlans')
+                for plan in result.get(key, []) if plan.get('id') == plan_id), None)
     if raw is None:
         raise HTTPException(409,detail={'code':'COPILOT_STRUCTURED_PLAN_REQUIRED'})
     try:

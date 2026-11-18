@@ -12,7 +12,7 @@ from tests.test_copilot_trade_plans import grounded
 
 
 class Repository:
-    def __init__(self):
+    def __init__(self, pending_confirmation=False):
         self.db=sqlite3.connect(':memory:',isolation_level=None,check_same_thread=False);self.db.row_factory=sqlite3.Row
         self.db.executescript('''CREATE TABLE copilot_sessions(id TEXT,owner TEXT);
           CREATE TABLE copilot_turns(id TEXT,session_id TEXT,input_json TEXT,result_json TEXT,feature TEXT,state TEXT);
@@ -20,6 +20,8 @@ class Repository:
           CREATE TABLE strategy_deployments(id INTEGER PRIMARY KEY,package_id INTEGER,version_id INTEGER,status TEXT,runtime_override_json TEXT);
           CREATE TABLE strategy_copilot_plan_executions(operation_id TEXT PRIMARY KEY,owner TEXT,turn_id TEXT,plan_id TEXT,request_hash TEXT,request_json TEXT,armed_at REAL,expires_at REAL,deployment_id INTEGER,state TEXT,receipt_json TEXT,created_at REAL,UNIQUE(owner,turn_id,plan_id));''')
         answer,context=grounded();context['contextHash']='a'*64
+        if pending_confirmation:
+            answer.update(recommendation='HOLD',contingencyPlans=answer.pop('tradePlans'))
         result=validate_answer(answer,context);result.update(contextId='1'*32,contextHash=context['contextHash'])
         self.db.execute('INSERT INTO copilot_sessions VALUES (?,?)',('session','owner'))
         self.db.execute('INSERT INTO copilot_turns VALUES (?,?,?,?,?,?)',('1'*32,'session',json.dumps({'text':'Original chart question'}),json.dumps(result),'chat','completed'))
@@ -46,8 +48,8 @@ class Repository:
 
 
 @pytest.fixture
-def setup(monkeypatch):
-    repository=Repository()
+def setup(monkeypatch, request):
+    repository=Repository(pending_confirmation=getattr(request, 'param', False))
     adopter=SimpleNamespace(adopt=AsyncMock(return_value={'packageId':7,'versionId':9}))
     monkeypatch.setattr(api,'NativeCandidateAdopter',lambda service:adopter,raising=False)
     service=SimpleNamespace(repository=repository)
@@ -143,6 +145,7 @@ def test_plan_api_retains_native_admin_boundary_and_rejects_browser_price_or_con
     service.create_deployment.assert_not_awaited();service.start_deployment.assert_not_awaited()
 
 
+@pytest.mark.parametrize('setup', [False, True], indirect=True, ids=['ready', 'pending-confirmation'])
 def test_real_app_service_authentication_and_owned_execution(setup, monkeypatch):
     from fastapi.testclient import TestClient
     from ati_shared_sdk.common.http_security import create_access_token
@@ -174,11 +177,16 @@ def test_real_app_service_authentication_and_owned_execution(setup, monkeypatch)
     assert client.post(path, json=body, headers=headers).status_code == 404
     service.create_deployment.assert_not_awaited()
     authority.return_value = identity
+    receipt_path = f'/spec/copilot/plans/{payload.turn_id}/{payload.plan_id}'
+    assert client.get(receipt_path, headers=headers).json() == {'status': 'not_started'}
+    service._orders_client.submit_order_intent.assert_not_awaited()
     first = client.post(path, json=body, headers=headers)
     assert first.status_code == 200, first.text
     assert first.headers['cache-control'] == 'no-store'
     assert client.post(path, json=body, headers=headers).json() == first.json()
     authority.assert_awaited_with('operator', write=True)
+    assert client.get(receipt_path, headers=headers).json()['order']['id'] == first.json()['order']['id']
+    service._orders_client.submit_order_intent.assert_awaited_once()
     service.create_deployment.assert_not_awaited()
     service.start_deployment.assert_not_awaited()
 
