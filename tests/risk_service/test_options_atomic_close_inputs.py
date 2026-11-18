@@ -1,11 +1,32 @@
 """Exit authorization observes current sources under its existing account lock."""
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as N
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from ati_shared_sdk.common.options.errors import OptionDomainError
-from src.risk_service.options_protection import OptionProtectionRepository
+from ati_shared_sdk.common.options.canonical import utc_string
+from src.risk_service.options_protection import OptionProtectionRepository, terminal_archive_clock
+
+
+def test_direct_terminal_archive_uses_sealed_proof_and_fences_newer_facts():
+    checked = datetime.now(timezone.utc)
+    orders = N(groups=[N(active_close=False)], financial_sequence=5, raw_sequence=8)
+    receipt = N(checked_at=utc_string(checked), orders=orders)
+    details = N(reservation_id=None, orders_evidence=N(financial_sequence=4, raw_sequence=8))
+    now = checked + timedelta(seconds=7)
+    assert terminal_archive_clock(details, receipt, same_snapshot=True, now=now) == checked
+    with pytest.raises(OptionDomainError, match='TERMINAL_EVIDENCE_STALE'):
+        terminal_archive_clock(details, receipt, same_snapshot=False, now=now)
+    with pytest.raises(OptionDomainError, match='TERMINAL_EVIDENCE_STALE'):
+        terminal_archive_clock(details, receipt, same_snapshot=True, now=checked + timedelta(seconds=16))
+    details.orders_evidence.raw_sequence = 9
+    with pytest.raises(OptionDomainError, match='TERMINAL_EVIDENCE_CHANGED'):
+        terminal_archive_clock(details, receipt, same_snapshot=True, now=now)
+    details.reservation_id = 'cash-claim'
+    with pytest.raises(OptionDomainError, match='TERMINAL_EVIDENCE_STALE'):
+        terminal_archive_clock(details, receipt, same_snapshot=True, now=now)
 
 
 @pytest.mark.asyncio

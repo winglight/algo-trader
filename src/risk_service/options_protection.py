@@ -53,6 +53,25 @@ def close_authority_projection(details):
     return ProtectionDetails.model_validate(details.model_dump(mode='json', include=fields))
 
 
+def terminal_archive_clock(details, receipt, *, same_snapshot, now):
+    checked = utc_datetime(receipt.checked_at)
+    # A sealed post-release receipt already validates native flatness and
+    # independent Account freshness at checked_at. Direct rounds release no
+    # cash claim. Archiving that exact proof must not require a second live
+    # Account confirmation after transit, but newer known facts still fence it.
+    sealed = (same_snapshot and details.reservation_id is None
+              and not any(item.active_close for item in receipt.orders.groups))
+    max_age = 15 if sealed else 5
+    require(0 <= (now - checked).total_seconds() <= max_age,
+            'TERMINAL_EVIDENCE_STALE', 'Terminal reconciliation must still be current.')
+    if sealed and details.orders_evidence is not None:
+        known = details.orders_evidence
+        require(known.financial_sequence <= receipt.orders.financial_sequence
+                and known.raw_sequence <= receipt.orders.raw_sequence,
+                'TERMINAL_EVIDENCE_CHANGED', 'Newer Orders facts require a new terminal receipt.')
+    return checked if sealed else now
+
+
 class OptionProtectionRepository:
     def __init__(self, exposure):
         self.exposure = exposure
@@ -674,14 +693,13 @@ class OptionProtectionRepository:
                     and (query.basket_id, query.round_id, query.plan_hash) == (details.spec.basket_id, state.round_id, state.plan_hash)
                     and orders.query == query, "TERMINAL_SCOPE_CONFLICT", "Terminal proof differs from the protected round or writer.")
             now = await self._now(session)
-            require(0 <= (now - utc_datetime(receipt.checked_at)).total_seconds() <= 5,
-                    "TERMINAL_EVIDENCE_STALE", "Terminal reconciliation must still be current.")
+            evidence_at = terminal_archive_clock(details, receipt, same_snapshot=same_orders and same_account, now=now)
             unaccepted = receipt.request.unaccepted_command
             if unaccepted is not None:
                 require(details.entry_authorization is not None and details.entry_authorization.command == unaccepted
                         and not any(leg.signed_contracts for leg in state.actual_legs),
                         "TERMINAL_SCOPE_CONFLICT", "No-intake release must bind the exact prepared opening and a flat session.")
-            require_terminal_flat(orders, account, now=now, allow_unaccepted=unaccepted is not None)
+            require_terminal_flat(orders, account, now=evidence_at, allow_unaccepted=unaccepted is not None)
             require(not any(item.active_close for item in orders.groups)
                     and orders.financial_sequence == receipt.orders.financial_sequence and orders.raw_sequence == receipt.orders.raw_sequence
                     and {item.order_group.order_group_id for item in orders.groups} == {item.group_id for item in receipt.terminal_groups},
