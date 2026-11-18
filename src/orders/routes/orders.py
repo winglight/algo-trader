@@ -18,6 +18,7 @@ from ati_shared_sdk.common.schemas import ExitSignal as RuntimeExitSignal
 from ati_shared_sdk.common.schemas import OrderExecutionResult as RuntimeOrderExecutionResult
 from ati_shared_sdk.common.schemas import OrderIntent as RuntimeOrderIntent
 from ati_shared_sdk.common.orders import OrderSide
+from ati_shared_sdk.common.options.classification import requires_contract_accounting
 from ati_shared_sdk.common.broker_switch import BrokerSwitchGateError
 from ati_shared_sdk.common.broker.errors import BrokerError
 from src.orders.models import OrderQuery, OrderSource, OrderStatus, OrderType, OrderRecord, PositionEffect
@@ -1281,6 +1282,10 @@ async def get_strategy_positions(request: Request, symbol: str) -> dict[str, Any
             }) from None
         owned = []
         for position in positions:
+            # Options have their own execution journal and ownership projection.
+            # Sharing a ticker does not put their contracts in the stock ledger.
+            if requires_contract_accounting(getattr(position, "sec_type", None)):
+                continue
             if (str(getattr(position, "symbol", "")).upper() != symbol.upper()
                     or position.account != ledger.account_scope["accountId"]):
                 continue
