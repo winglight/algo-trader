@@ -136,6 +136,8 @@ class CopilotService:
             source=await self.repository.chat_turn(identity['owner'],str(payload.get('constraints',{}).get('sourceTurnId') or ''))
             if source['sessionId']!=turn['session_id']:
                 raise CopilotError('COPILOT_NOT_FOUND',404)
+            if source['result'].get('contingencyPlans'):
+                raise CopilotError('COPILOT_STRUCTURED_PLAN_REQUIRED',409)
             context=await self.repository.context(identity['owner'],source['id'])
             await self.repository.save_context(turn['id'],worker,context)
         elif self.context is not None and payload['feature']!='strategy.adopt':

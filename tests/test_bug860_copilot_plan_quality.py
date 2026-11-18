@@ -69,6 +69,33 @@ def test_structured_recommendation_cannot_contradict_executable_plans(change):
         validate_answer(answer, context)
 
 
+@pytest.mark.parametrize("side,entry,stop,target", [("buy", "105", "103", "110"), ("sell", "100", "102", "95")])
+@pytest.mark.asyncio
+async def test_hold_preserves_pending_trade_plan_without_offering_execution(side, entry, stop, target):
+    answer, context = proposal(side=side, entry=entry, stop=stop, targets=(target,))
+    answer.update(answer="HOLD. Wait for a completed candle and retest.", recommendation="HOLD",
+                  contingencyPlans=answer.pop("tradePlans"))
+
+    async def complete(**kwargs):
+        assert "contingencyPlans" in kwargs["response_schema"]["required"]
+        return answer
+
+    result = await answer_chat(complete, request_id="waiting", user="Give me a trading plan for the next breakout",
+                               messages=[], constraints={}, context=context)
+    assert result["recommendation"] == "HOLD" and result["tradePlans"] == []
+    assert result["executionAuthority"] is False
+    plan, = result["contingencyPlans"]
+    assert (plan["side"], plan["trigger"]) == (side, "close_break_retest")
+    assert (plan["entryPrice"], plan["stopLossPrice"], plan["takeProfitPrices"]) == (entry, stop, [target])
+
+
+def test_contingency_plan_is_subject_to_same_reward_risk_check():
+    answer, context = proposal()
+    answer.update(recommendation="HOLD", contingencyPlans=answer.pop("tradePlans"))
+    with pytest.raises(CopilotError, match="COPILOT_OUTPUT_PLAN_QUALITY"):
+        validate_answer(answer, context)
+
+
 @pytest.mark.asyncio
 async def test_low_rr_repair_can_return_hold_without_prices_or_execution_action():
     original, context = proposal()
@@ -85,9 +112,8 @@ async def test_low_rr_repair_can_return_hold_without_prices_or_execution_action(
     prompts = [json.loads(call["prompt"]) for call in calls]
     assert prompts[0]["evidenceSnapshot"] == prompts[1]["evidenceSnapshot"] == context
     assert prompts[1]["validationFeedback"]["code"] == "COPILOT_OUTPUT_PLAN_QUALITY"
-    assert any("HOLD" in rule and "upside breakout, downside breakdown, and inside-the-range" in rule
-               for rule in prompts[0]["rules"])
-    assert "keep the grounded upside, downside, and range scenarios" in prompts[1]["validationFeedback"]["instruction"]
+    assert any("HOLD" in rule and "contingencyPlans" in rule for rule in prompts[0]["rules"])
+    assert "Retain qualifying pending setups in contingencyPlans" in prompts[1]["validationFeedback"]["instruction"]
 
 
 @pytest.mark.asyncio

@@ -101,19 +101,30 @@ async def test_archived_answer_preparation_preserves_original_levels_and_context
 
 
 @pytest.mark.asyncio
-async def test_service_prepares_owned_archived_answer_without_recapturing_market_evidence():
+@pytest.mark.parametrize('awaiting_confirmation',[False,True])
+async def test_service_prepares_owned_archived_answer_without_recapturing_market_evidence(awaiting_confirmation):
     from src.copilot_service.service import CopilotService
     from unittest.mock import AsyncMock
     from types import SimpleNamespace
     answer,context=grounded();context['contextHash']='a'*64
+    if awaiting_confirmation:
+        answer.update(recommendation='HOLD',contingencyPlans=answer.pop('tradePlans'))
     source=dict(id='synthetic-original',sessionId='synthetic-session',input={'text':'Original question'},result=validate_answer(answer,context))
     repository=SimpleNamespace(chat_turn=AsyncMock(return_value=source),context=AsyncMock(return_value=context),
         save_context=AsyncMock(),finish=AsyncMock())
     authority=SimpleNamespace(authorize=AsyncMock(return_value=dict(owner='owner',revision='current',binding={})))
     live=SimpleNamespace(capture=AsyncMock())
-    service=CopilotService(repository,SimpleNamespace(complete=AsyncMock(return_value={'tradePlans':answer['tradePlans']})),authority,context=live)
-    await service._execute(dict(id='synthetic-prepared',session_id='synthetic-session',request_id='synthetic-prepare-request',
-        input=dict(feature='plan.prepare',text='Prepare',constraints={'sourceTurnId':source['id']},_principal='operator',_authorizationRevision='current',_productBinding={})), 'worker')
+    ai=SimpleNamespace(complete=AsyncMock(return_value={'tradePlans':answer.get('tradePlans',[])}))
+    service=CopilotService(repository,ai,authority,context=live)
+    turn=dict(id='synthetic-prepared',session_id='synthetic-session',request_id='synthetic-prepare-request',
+        input=dict(feature='plan.prepare',text='Prepare',constraints={'sourceTurnId':source['id']},_principal='operator',_authorizationRevision='current',_productBinding={}))
+    if awaiting_confirmation:
+        with pytest.raises(CopilotError,match='COPILOT_STRUCTURED_PLAN_REQUIRED'):
+            await service._execute(turn,'worker')
+        repository.context.assert_not_awaited()
+        ai.complete.assert_not_awaited()
+        return
+    await service._execute(turn,'worker')
     live.capture.assert_not_awaited()
     repository.chat_turn.assert_awaited_once_with('owner',source['id'])
     repository.save_context.assert_awaited_once_with('synthetic-prepared','worker',context)
