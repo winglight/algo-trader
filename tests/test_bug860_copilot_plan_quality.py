@@ -85,7 +85,9 @@ async def test_low_rr_repair_can_return_hold_without_prices_or_execution_action(
     prompts = [json.loads(call["prompt"]) for call in calls]
     assert prompts[0]["evidenceSnapshot"] == prompts[1]["evidenceSnapshot"] == context
     assert prompts[1]["validationFeedback"]["code"] == "COPILOT_OUTPUT_PLAN_QUALITY"
-    assert any("HOLD" in rule and "reward" in rule for rule in prompts[0]["rules"])
+    assert any("HOLD" in rule and "upside breakout, downside breakdown, and inside-the-range" in rule
+               for rule in prompts[0]["rules"])
+    assert "keep the grounded upside, downside, and range scenarios" in prompts[1]["validationFeedback"]["instruction"]
 
 
 @pytest.mark.asyncio
@@ -100,7 +102,30 @@ async def test_repeated_low_rr_yields_explicit_hold_without_reusing_invalid_sell
     assert result["recommendation"] == "HOLD"
     assert result["tradePlans"] == [] and result["facts"] == []
     assert "SELL" not in result["answer"] and "27283" not in result["answer"]
+    assert all(scenario in result["answer"] for scenario in ("向上突破", "向下跌破", "区间内"))
     assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_repeated_low_rr_uses_closed_bar_scenario_levels_without_creating_a_plan():
+    original, context = proposal()
+    ref = context["evidenceRefs"][0]
+    context["parts"][0]["kind"] = "market.bars"
+    context["parts"][0]["data"]["items"] = [{"high": "27316.25", "low": "27283.25"},
+                                            {"high": "27310.5", "low": "27275.75"}]
+
+    async def complete(**kwargs):
+        return deepcopy(original)
+
+    result = await answer_chat(complete, request_id="scenarios", user="Analyze the current chart",
+                               messages=[], constraints={}, context=context)
+    assert "closes above 27310.50" in result["answer"]
+    assert "closes below 27275.75" in result["answer"]
+    assert "Inside the range" in result["answer"]
+    assert result["recommendation"] == "HOLD" and result["tradePlans"] == []
+    assert result["executionAuthority"] is False
+    assert result["evidenceRefs"] == [ref]
+    assert [fact["sources"][0]["pointer"] for fact in result["facts"]] == ["/items/1/high", "/items/1/low"]
 
 
 @pytest.mark.asyncio
