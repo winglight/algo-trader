@@ -196,10 +196,20 @@ class DailyMetricsCache:
                 or snapshot[1:3] != (start_at, end_at)
                 or snapshot[1:3] != day_bounds(self.clock())):
             raise PerformanceScopeError("DAILY_METRICS_NOT_READY")
-        if (before != await self._binding() or snapshot is not self._snapshot
-                or snapshot[1:3] != day_bounds(self.clock())):
+        after = await self._binding()
+        current = self._snapshot
+        # An event refresh can publish a newer immutable replay while metadata
+        # is being verified. That is not an account switch. Use the newest
+        # snapshot only when its binding, day and actual account still agree.
+        if (before != after or current is None or current[0] != before
+                or current[1:3] != snapshot[1:3]
+                or current[1:3] != day_bounds(self.clock())):
             raise PerformanceScopeError("ACCOUNT_SCOPE_CHANGED")
-        return snapshot
+        if current is not snapshot:
+            account_scope = getattr(snapshot[5], "account_scope", None)
+            if not account_scope or getattr(current[5], "account_scope", None) != account_scope:
+                raise PerformanceScopeError("ACCOUNT_SCOPE_CHANGED")
+        return current
 
     async def run(self, pubsub=None, *, binding_channel="broker_runner.account_binding.changed", publish=None,
                   order_channels=(), metadata_interval=30.0, changes=None):
