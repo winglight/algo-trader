@@ -139,8 +139,10 @@ async def test_cancelled_context_read_propagates(actor):
 
 
 @pytest.mark.asyncio
-async def test_real_worker_recovers_same_instance_on_committed_context_and_stops_cleanly(actor, caplog):
+@pytest.mark.parametrize('status', [422, 503])
+async def test_real_worker_recovers_same_instance_on_committed_context_and_stops_cleanly(actor, caplog, status):
     worker, runner, guard, db, signals = actor
+    runner.current_option_context.side_effect = unavailable(status)
     with caplog.at_level(logging.INFO):
         task = asyncio.create_task(worker.run())
         try:

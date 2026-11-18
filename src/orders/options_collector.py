@@ -372,11 +372,16 @@ class OptionJournalCollector:
         if self.account_fees is not None:
             try:
                 await self.account_fees.collect(target, limit=100)
-            except Exception as exc:
-                if isinstance(exc, OptionDomainError) and exc.code == 'OPTION_CONTEXT_REQUIRED':
+            except OptionDomainError as exc:
+                if exc.code == 'OPTION_CONTEXT_REQUIRED':
                     LOGGER.info('Option account fees pending a verified option connection: %s', exc.code)
+                elif ((exc.code == 'BROKER_CONNECTION_UNAVAILABLE' and exc.status in (422, 503))
+                      or (exc.code == 'BROKER_OPTIONS_TRANSPORT_UNAVAILABLE' and exc.status == 503)):
+                    LOGGER.warning('Option account fees await Runner recovery: %s', exc.code)
                 else:
                     LOGGER.exception('Option account fee collection failed')
+            except Exception:
+                LOGGER.exception('Option account fee collection failed')
         return result
 
     async def _replay_retained(self, target, *, refresh_identity):

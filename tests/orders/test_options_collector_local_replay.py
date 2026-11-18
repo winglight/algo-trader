@@ -116,13 +116,20 @@ async def test_catchup_finishes_local_projection_after_a_partially_acquired_sour
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('code, expected_level', [('OPTION_CONTEXT_REQUIRED', 'INFO'), ('ACCOUNT_FEE_CONFLICT', 'ERROR')])
-async def test_catchup_distinguishes_a_missing_option_connection_from_fee_errors(code, expected_level, caplog):
+@pytest.mark.parametrize('code, status, expected_level', [
+    ('OPTION_CONTEXT_REQUIRED', 422, 'INFO'),
+    ('BROKER_CONNECTION_UNAVAILABLE', 422, 'WARNING'),
+    ('BROKER_CONNECTION_UNAVAILABLE', 503, 'WARNING'),
+    ('BROKER_OPTIONS_TRANSPORT_UNAVAILABLE', 503, 'WARNING'),
+    ('BROKER_CONNECTION_UNAVAILABLE', 403, 'ERROR'),
+    ('ACCOUNT_FEE_CONFLICT', 409, 'ERROR'),
+])
+async def test_catchup_distinguishes_a_missing_option_connection_from_fee_errors(code, status, expected_level, caplog):
     collector = OptionJournalCollector(None, None, None)
     head = dict(consumed_sequence=2, observed_runner_head=2)
     collector.collect = AsyncMock(return_value=head)
     collector._replay_retained = AsyncMock()
-    collector.account_fees = N(collect=AsyncMock(side_effect=OptionDomainError(code, 'Fixture fee source error')))
+    collector.account_fees = N(collect=AsyncMock(side_effect=OptionDomainError(code, 'Fixture fee source error', status=status)))
     caplog.set_level('INFO', logger=module.__name__)
 
     assert await collector.catch_up(TARGET) == head
@@ -131,7 +138,7 @@ async def test_catchup_distinguishes_a_missing_option_connection_from_fee_errors
     record, = caplog.records
     assert record.levelname == expected_level
     assert bool(record.exc_info) == (expected_level == 'ERROR')
-    if expected_level == 'INFO':
+    if expected_level != 'ERROR':
         assert code in record.getMessage()
 
 

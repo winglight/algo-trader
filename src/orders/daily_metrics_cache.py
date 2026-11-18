@@ -270,6 +270,13 @@ class DailyMetricsCache:
                         await publish(identifiers)
                         if generation == self._generation:
                             self._pending.difference_update(identifiers)
+                except PerformanceScopeError as exc:
+                    reason = exc.detail.get('reason')
+                    if (exc is self._error and str(exc) == 'ACCOUNT_SCOPE_UNAVAILABLE'
+                            and reason in {'UPSTREAM_UNAVAILABLE', 'PROVIDER_TIMEOUT', 'SERVICE_UNAVAILABLE'}):
+                        LOGGER.warning('SPEC daily snapshot awaits account scope: %s', reason)
+                    else:
+                        LOGGER.exception('SPEC daily snapshot refresh unavailable')
                 except Exception:
                     LOGGER.exception("SPEC daily snapshot refresh unavailable")
                 # Only cheap binding metadata is checked on a deadline: pub/sub can lose

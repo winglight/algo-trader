@@ -183,6 +183,41 @@ async def eventually(predicate):
             await asyncio.sleep(0.001)
 
 
+@pytest.mark.parametrize('reason, level', [
+    ('UPSTREAM_UNAVAILABLE', 'WARNING'),
+    ('UPSTREAM_AUTHENTICATION_REQUIRED', 'ERROR'),
+])
+def test_worker_keeps_scope_unavailable_until_a_successful_source_read(monkeypatch, caplog, reason, level):
+    async def run():
+        cache, state = fixture(monkeypatch)
+        scope = cache.repository.performance_account_scope_provider
+        start, end = day_bounds(state.now)
+        await cache.refresh()
+
+        async def unavailable():
+            raise PerformanceScopeError('ACCOUNT_SCOPE_UNAVAILABLE', reason)
+
+        cache.repository.performance_account_scope_provider = unavailable
+        task = asyncio.create_task(cache.run())
+        try:
+            await eventually(lambda: cache._error is not None)
+            with pytest.raises(PerformanceScopeError, match='ACCOUNT_SCOPE_UNAVAILABLE'):
+                await cache.read([7], start_at=start, end_at=end)
+            record, = caplog.records
+            assert record.levelname == level
+            assert bool(record.exc_info) == (level == 'ERROR')
+
+            cache.repository.performance_account_scope_provider = scope
+            cache.notify({7})
+            await eventually(lambda: cache._snapshot is not None)
+            assert (await cache.read([7], start_at=start, end_at=end))[0]['daily_pnl'] == 10.0
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
+
+
 def test_worker_coalesces_events_and_checks_only_metadata_while_idle(monkeypatch):
     async def run():
         cache, state = fixture(monkeypatch)

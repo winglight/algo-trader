@@ -37,7 +37,7 @@ class CashOrderReconciler:
             # retry only on committed source notifications; never bypass guards.
             # Authentication, malformed responses and unknown failures still fail
             # loudly through run_change_worker. Do not log remote error payloads.
-            if exc.code != "BROKER_CONNECTION_UNAVAILABLE" or exc.status != 422:
+            if exc.code != "BROKER_CONNECTION_UNAVAILABLE" or exc.status not in (422, 503):
                 raise
             now = time.monotonic()
             if self.context_wait is None:

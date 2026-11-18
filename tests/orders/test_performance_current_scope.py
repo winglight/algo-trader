@@ -15,20 +15,22 @@ from tests.orders.performance_fixtures import FactsRepository, performance_clien
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("error,expected,reason", [
-    (None, 200, None),
-    (httpx.ReadTimeout("broker-private detail"), 503, "timeout"),
-    (httpx.ConnectError("broker-private detail"), 503, "unavailable"),
-    (TimeoutError(), 503, "timeout"),
+@pytest.mark.parametrize("outcomes,expected,reason", [
+    ([[]], 200, None),
+    ([httpx.ReadTimeout("broker-private detail")], 503, "timeout"),
+    ([httpx.ConnectError("broker-private detail"), httpx.ConnectError("still offline")], 503, "unavailable"),
+    ([httpx.ConnectError("broker-private detail"), []], 200, None),
+    ([httpx.RemoteProtocolError("stale connection"), []], 200, None),
+    ([TimeoutError()], 503, "timeout"),
 ])
-async def test_strategy_positions_does_not_turn_unavailable_evidence_into_empty_book(monkeypatch, error, expected, reason):
+async def test_strategy_positions_does_not_turn_unavailable_evidence_into_empty_book(monkeypatch, outcomes, expected, reason):
     from fastapi import FastAPI
     from src.orders.routes.orders import router
     from src.orders.performance_service import PerformanceService
 
     monkeypatch.setattr(PerformanceService, "current_account_ledger", AsyncMock(
         return_value=SimpleNamespace(revision="fixture", account_scope={"accountId": "account"})))
-    broker = SimpleNamespace(get_positions=AsyncMock(return_value=[], side_effect=error))
+    broker = SimpleNamespace(get_positions=AsyncMock(side_effect=outcomes))
     app = FastAPI()
     app.state.order_repository = SimpleNamespace()
     app.state.order_service = SimpleNamespace(_ensure_ib_client=AsyncMock(return_value=broker))
@@ -36,6 +38,7 @@ async def test_strategy_positions_does_not_turn_unavailable_evidence_into_empty_
     async with httpx.AsyncClient(base_url="http://orders", transport=httpx.ASGITransport(app=app)) as client:
         response = await client.get("/orders/strategy-positions", params={"symbol": "MNQ"})
     assert response.status_code == expected
+    assert broker.get_positions.await_count == len(outcomes)
     if reason:
         assert response.json() == {"detail": {"code": "STRATEGY_POSITIONS_BROKER_UNAVAILABLE", "reason": reason}}
     else:

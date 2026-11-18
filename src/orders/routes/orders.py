@@ -1274,9 +1274,15 @@ async def get_strategy_positions(request: Request, symbol: str) -> dict[str, Any
         try:
             async with asyncio.timeout(ACCOUNT_IDENTITY_READ_TIMEOUT_SECONDS):
                 client = await _get_service(request)._ensure_ib_client()
-                positions = await client.get_positions()
+                try:
+                    positions = await client.get_positions()
+                except (httpx.ConnectError, httpx.RemoteProtocolError):
+                    # A reconnect can invalidate an idle HTTP connection. Retry
+                    # the read once within the original deadline.
+                    positions = await client.get_positions()
         except (TimeoutError, httpx.TransportError, BrokerError) as exc:
             reason = "timeout" if isinstance(exc, (TimeoutError, httpx.TimeoutException)) else "unavailable"
+            LOGGER.warning("Strategy positions broker read failed: %s (%s)", reason, type(exc).__name__)
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail={
                 "code": "STRATEGY_POSITIONS_BROKER_UNAVAILABLE", "reason": reason,
             }) from None
