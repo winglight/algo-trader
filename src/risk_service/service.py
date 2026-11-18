@@ -1235,6 +1235,8 @@ class RiskService:
         metrics.update(
             {
                 "active_subscriptions": len(self._active_rule_subscriptions),
+                "market_data_helper_configured": int(self._market_data_helper is not None),
+                "market_data_restore_inflight": int(self._subscription_sync_lock.locked()),
                 "position_subscription_targets": len(
                     self._position_subscription_targets or ()
                 ),

@@ -455,6 +455,14 @@ async def evaluate_order(payload: OrderEvaluationPayload, request: Request) -> O
     return OrderEvaluationResponse.from_decision(decision)
 
 
+def _notify_spec_runtime_change(request: Request) -> None:
+    service = getattr(request.app.state, "risk_service", None)
+    for name in ("request_session_review", "request_market_data_refresh"):
+        notify = getattr(service, name, None)
+        if callable(notify):
+            notify()
+
+
 @router.post("/spec-runtime/register", summary="Register Strategy Spec Risk/EE runtime")
 async def register_spec_runtime(payload: dict[str, object], request: Request) -> dict[str, object]:
     registry = _get_spec_registry(request)
@@ -464,9 +472,9 @@ async def register_spec_runtime(payload: dict[str, object], request: Request) ->
     if not record.workflow_id or not record.strategy_id or not record.spec_hash:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="workflowId, strategyId and specHash are required")
     registry.register(record)
-    notify = getattr(getattr(request.app.state, 'risk_service', None), 'request_session_review', None)
-    if callable(notify):
-        notify()
+    # Replay can arrive after positions were hydrated under the default RTH
+    # policy. Its ETH/ATR requirements are a source change even without a fill.
+    _notify_spec_runtime_change(request)
     return {
         "registered": True,
         "workflowId": record.workflow_id,
@@ -513,9 +521,7 @@ async def unregister_spec_runtime(payload: dict[str, object], request: Request) 
         removed_count = registry.unregister_deployment(
             deployment_id=str(deployment_id), workflow_id=workflow_id, strategy_id=strategy_id)
         if removed_count:
-            notify = getattr(getattr(request.app.state, 'risk_service', None), 'request_session_review', None)
-            if callable(notify):
-                notify()
+            _notify_spec_runtime_change(request)
         return {"unregistered": bool(removed_count), "deploymentId": deployment_id,
             "workflowId": workflow_id, "strategyId": strategy_id}
     if not workflow_id or not strategy_id or not spec_hash:
@@ -526,9 +532,7 @@ async def unregister_spec_runtime(payload: dict[str, object], request: Request) 
         spec_hash=spec_hash,
     )
     if removed is not None:
-        notify = getattr(getattr(request.app.state, 'risk_service', None), 'request_session_review', None)
-        if callable(notify):
-            notify()
+        _notify_spec_runtime_change(request)
     return {"unregistered": removed is not None, "workflowId": workflow_id, "strategyId": strategy_id, "specHash": spec_hash}
 
 
