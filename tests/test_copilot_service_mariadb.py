@@ -47,6 +47,8 @@ def test_recent_chats_are_real_owner_scoped_and_new_chat_resolves_idempotently(m
             token=create_access_token('local-user',secret='fixture-secret',roles=['admin'],expire_minutes=10)
             async with app.router.lifespan_context(app),httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://copilot',headers={'Authorization':'Bearer '+token}) as client:
                 original=(await client.post('/copilot/sessions/resolve',json={'scope':{'domain':'chart','instrument':'QQQ'}})).json()
+                assert (await client.post('/copilot/sessions/'+original['id']+'/turns',
+                    json={'requestId':'first-chat-turn','text':'First chat'})).status_code==202
                 scope=dict(domain='chart',instrument='QQQ',conversationId='explicit-new-chat-fixture')
                 created=(await client.post('/copilot/sessions/resolve',json={'scope':scope})).json()
                 assert created['id']!=original['id']
@@ -54,6 +56,8 @@ def test_recent_chats_are_real_owner_scoped_and_new_chat_resolves_idempotently(m
                 listing=await client.get('/copilot/sessions');assert listing.status_code==200
                 assert {item['id'] for item in listing.json()['items']}=={created['id'],original['id']}
                 assert next(item for item in listing.json()['items'] if item['id']==created['id'])['scope']==scope
+                latest=await client.get('/copilot/sessions?limit=1&has_activity=true')
+                assert [item['id'] for item in latest.json()['items']]==[original['id']]
                 other=create_access_token('other-user',secret='fixture-secret',roles=['admin'],expire_minutes=10)
                 assert (await client.get('/copilot/sessions',headers={'Authorization':'Bearer '+other})).json()['items']==[]
                 assert (await client.get('/copilot/sessions?limit=51')).status_code==422
@@ -85,9 +89,13 @@ def test_frozen_native_context_survives_invalid_model_citations_and_is_owner_sco
             app=create_app(service,jwt_secret='fixture-secret')
             token=create_access_token('local-user',secret='fixture-secret',roles=['reader'],expire_minutes=10)
             async with app.router.lifespan_context(app),httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://copilot',headers={'Authorization':'Bearer '+token}) as client:
-                session=(await client.post('/copilot/sessions/resolve',json={'scope':{'domain':'chart','instrument':'QQQ','timeframe':'5m'}})).json()['id']
+                original_scope={'domain':'chart','instrument':'QQQ','timeframe':'5m','deploymentId':42}
+                session=(await client.post('/copilot/sessions/resolve',json={'scope':original_scope})).json()['id']
                 async with service.listen(session) as notifications:
-                    accepted=await client.post('/copilot/sessions/'+session+'/turns',json={'requestId':'bad-reference','text':'Explain current context'})
+                    accepted=await client.post('/copilot/sessions/'+session+'/turns',json={
+                        'requestId':'bad-reference','text':'Explain current context',
+                        'analysisContext':{'instrument':'spy','timeframe':'15m'},
+                    })
                     assert accepted.status_code==202,accepted.text
                     while True:
                         await asyncio.wait_for(notifications.get(),5)
@@ -96,6 +104,10 @@ def test_frozen_native_context_survives_invalid_model_citations_and_is_owner_sco
                 assert row['errorCode']=='COPILOT_OUTPUT_EVIDENCE_INVALID' and row['result'] is None
                 assert row['contextId']==accepted.json()['id']
                 snapshot=(await client.get('/copilot/contexts/'+row['contextId'])).json()
+                assert snapshot['scope']=={'domain':'chart','instrument':'SPY','timeframe':'15m'}
+                assert all(request.url.params['symbol']=='SPY' for request in calls)
+                assert {request.url.params['timeframe'] for request in calls if 'timeframe' in request.url.params}=={'15m'}
+                assert (await client.post('/copilot/sessions/resolve',json={'scope':original_scope})).json()['id']==session
                 assert snapshot['parts'][0]['data']['timestamp']=='2026-11-12T00:00:00Z'
                 assert 'MARKET_NEWS_UNAVAILABLE' in snapshot['missingInputs']
                 assert json.loads(ai.calls[0]['prompt'])['evidenceSnapshot']==snapshot

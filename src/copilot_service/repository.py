@@ -85,11 +85,12 @@ class CopilotRepository(BaseRepository):
             raise CopilotError('COPILOT_NOT_FOUND',404)
         return result
 
-    async def recent_sessions(self, owner, limit=20):
-        rows = await self.fetch_all('''SELECT s.id,s.scope_json,s.event_seq,s.active_turn,s.updated_at,
+    async def recent_sessions(self, owner, limit=20, *, has_activity=False):
+        activity_filter = ' AND s.event_seq>0' if has_activity else ''
+        rows = await self.fetch_all(f'''SELECT s.id,s.scope_json,s.event_seq,s.active_turn,s.updated_at,
             (SELECT t.input_json FROM copilot_turns t WHERE t.session_id=s.id
              ORDER BY t.created_at,t.id LIMIT 1) AS first_input
-            FROM copilot_sessions s WHERE s.owner=? ORDER BY s.updated_at DESC,s.id DESC LIMIT ?''',
+            FROM copilot_sessions s WHERE s.owner=?{activity_filter} ORDER BY s.updated_at DESC,s.id DESC LIMIT ?''',
             (owner,limit))
         result=[]
         for row in rows:

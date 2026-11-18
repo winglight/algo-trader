@@ -10,6 +10,7 @@ from fastapi import FastAPI,Depends,Request,Query,Response
 from fastapi.responses import JSONResponse,StreamingResponse
 from pydantic import BaseModel,ConfigDict,Field,field_validator
 from ati_shared_sdk.common.http_security import AuthenticatedUser,get_current_user,verify_token,parse_authorization_header,InvalidTokenError
+from ati_shared_sdk.common.workflow_timeframes import require_fixed_bar_timeframe_seconds
 from .repository import CopilotError
 from .generation import canonical
 from ati_shared_sdk.common.copilot_assessments import AssessmentError
@@ -37,12 +38,32 @@ class ScopeRequest(BaseModel):
         return value
 
 
+class AnalysisContext(BaseModel):
+    model_config=ConfigDict(extra='forbid',str_strip_whitespace=True)
+    instrument: str=Field(min_length=1,max_length=64)
+    timeframe: str=Field(min_length=1,max_length=16)
+
+    @field_validator('instrument')
+    @classmethod
+    def normalize_instrument(cls,value):
+        if not value.isprintable():
+            raise ValueError('Invalid instrument')
+        return value.upper()
+
+    @field_validator('timeframe')
+    @classmethod
+    def fixed_timeframe(cls,value):
+        require_fixed_bar_timeframe_seconds(value)
+        return value
+
+
 class TurnRequest(BaseModel):
     model_config=ConfigDict(extra='forbid',populate_by_name=True)
     request_id: str=Field(alias='requestId',min_length=1,max_length=128)
     text: str=Field(min_length=1,max_length=20000)
     feature: Literal['chat','strategy.generate','plan.prepare']='chat'
     constraints: dict[str,Any]=Field(default_factory=dict)
+    analysis_context: AnalysisContext | None=Field(default=None,alias='analysisContext')
 
     @field_validator('constraints')
     @classmethod
@@ -157,11 +178,11 @@ def create_app(service,*,jwt_secret,start_callbacks=(),close_callbacks=()):
         return ('copilot','options') if str(scope.get('domain','')).startswith('options.') else ('copilot',)
 
     @app.get('/copilot/sessions')
-    async def recent_sessions(response:Response,limit:int=Query(20,ge=1,le=50),user=Depends(get_current_user)):
+    async def recent_sessions(response:Response,limit:int=Query(20,ge=1,le=50),has_activity:bool=False,user=Depends(get_current_user)):
         started=perf_counter()
         owner=await service.authority.authorize(user.username)
         authorized=perf_counter()
-        items=await service.repository.recent_sessions(owner['owner'],limit)
+        items=await service.repository.recent_sessions(owner['owner'],limit,has_activity=has_activity)
         queried=perf_counter()
         response.headers['Server-Timing']=f'copilot_auth;dur={(authorized-started)*1000:.2f}, copilot_query;dur={(queried-authorized)*1000:.2f}'
         return dict(items=items)
@@ -189,7 +210,7 @@ def create_app(service,*,jwt_secret,start_callbacks=(),close_callbacks=()):
         parent=await service.repository.session(owner['owner'],identity)
         required=products(json.loads(parent['scope_json']))
         owner=await service.authority.authorize(user.username,write=True,products=required)
-        body=payload.model_dump(exclude={'request_id'})
+        body=payload.model_dump(exclude={'request_id'},exclude_none=True)
         body.update(_products=required,_principal=user.username,_principalRoles=list(user.roles),_authorizationRevision=owner['revision'],_productBinding=owner['binding'])
         result=await service.repository.begin(owner['owner'],identity,payload.request_id,body)
         service.wake.set()

@@ -141,7 +141,15 @@ class CopilotService:
         elif self.context is not None and payload['feature']!='strategy.adopt':
             parent=await self.repository.session(identity['owner'],turn['session_id'])
             import json
-            context=await self.context.capture(json.loads(parent['scope_json']),username=payload['_principal'],roles=payload.get('_principalRoles',[]))
+            scope=json.loads(parent['scope_json'])
+            analysis=payload.get('analysis_context')
+            if analysis is not None:
+                if analysis['instrument'] != str(scope.get('instrument') or '').strip().upper():
+                    # References tied to the previous asset cannot enter a new asset's snapshot.
+                    for key in ('deploymentId','objectType','objectId','subjectId','legsJson'):
+                        scope.pop(key,None)
+                scope.update(instrument=analysis['instrument'],timeframe=analysis['timeframe'])
+            context=await self.context.capture(scope,username=payload['_principal'],roles=payload.get('_principalRoles',[]))
             await self.repository.save_context(turn['id'],worker,context)
         if payload['feature']=='plan.prepare':
             from .trade_plans import prepare_existing_plans
