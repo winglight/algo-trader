@@ -809,7 +809,8 @@ class OptionProtectionRepository:
             if inputs is not None:
                 details = await self._merge_inputs(session, details, *inputs)
             authorization = build_close_authorization(details, now=await self._now(session),
-                group_id="group-" + str(uuid4()), command_id="command-" + str(uuid4()), permit_id="permit-" + str(uuid4()), market_override=market)
+                group_id="group-" + str(uuid4()), command_id="command-" + str(uuid4()), permit_id="permit-" + str(uuid4()),
+                market_override=market, renew_dispatch_quote=target.broker == 'IBKR' and target.environment == 'PAPER')
             await self._save(session, self._change(details, close_authorization=authorization.model_dump(mode="json")), "CLOSE_PERMIT_ISSUED")
             return authorization
 
@@ -861,7 +862,8 @@ class OptionProtectionRepository:
                 active_close_intent_id=details.active_close_intent_id or "close-" + str(uuid4()),
                 close_reason=details.close_reason or "RESIDUAL")
             authority = build_close_authorization(candidate, now=await self._now(session),
-                group_id="group-" + str(uuid4()), command_id="command-" + str(uuid4()), permit_id="permit-" + str(uuid4()), market_override=market)
+                group_id="group-" + str(uuid4()), command_id="command-" + str(uuid4()), permit_id="permit-" + str(uuid4()),
+                market_override=market, renew_dispatch_quote=query.context.broker == 'IBKR' and query.context.environment == 'PAPER')
             await self._save(session, self._change(candidate, close_authorization=authority.model_dump(mode="json"),selected_close_retry=False), "CLOSE_REPLACEMENT_AUTHORIZED")
             return authority
 

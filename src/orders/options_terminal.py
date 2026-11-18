@@ -125,15 +125,30 @@ class OptionTerminalService:
         from .options_allocation_reconciliation import reconcile
         return await reconcile(self, request)
 
+    async def _capture(self, query):
+        current = await self.ownership.protection_snapshot(query)
+        account = await self.account.snapshot(query.context, refresh=True)
+        if query.context.broker == 'IBKR' and 'ORDER_EVENTS_UNRESOLVED' in current.ownership.quality_reasons:
+            from .options_external_close import apply_pending_external_closes
+            head = await self.ownership._observed_head(query.context, collect=False)
+            # Use this exact independent capture while it is fresh, including
+            # for a recovered connection. The passive journal worker may be
+            # using another generation's cache or finish replay after expiry.
+            applied = await apply_pending_external_closes(self.ownership.repository.sessions,
+                None, query.context, head, snapshot=account)
+            current = await self.ownership.protection_snapshot(query)
+            if applied or (current.ownership.complete and not account.complete):
+                account = await self.account.snapshot(query.context, refresh=True)
+        return current, account
+
     async def replacement(self, request):
         request = ProtectionReplacementRequest.model_validate(request.model_dump(mode="json"))
         query, ownership = request.query, self.ownership
         require(self.account is not None, "ACCOUNT_EVIDENCE_UNAVAILABLE", "Replacement requires independent Account evidence.")
-        current = await ownership.protection_snapshot(query)
         # Capture the independent native Account after the baseline Orders
         # read. Account's native download can itself append duplicate broker
         # frames. Compare the complete projection, not raw-frame count alone.
-        account = await self.account.snapshot(query.context, refresh=True)
+        current, account = await self._capture(query)
         source, key = ownership.repository, account_key(query.context)
         async with source.sessions() as session:
             await lock_account(session, query.context)
@@ -216,8 +231,7 @@ class OptionTerminalService:
         require(self.account is not None, "ACCOUNT_EVIDENCE_UNAVAILABLE", "Terminal reconciliation needs an independent Account client.")
         # All remote reads precede the financial lock. The locked snapshot below
         # rechecks the observed Runner head and the complete ownership inventory.
-        before = await ownership.protection_snapshot(query)
-        account = await self.account.snapshot(query.context, refresh=True)
+        before, account = await self._capture(query)
         current = await ownership.protection_snapshot(query)
         require(current.financial_sequence >= before.financial_sequence, "TERMINAL_EVIDENCE_STALE", "Orders evidence moved backwards.")
         source = ownership.repository

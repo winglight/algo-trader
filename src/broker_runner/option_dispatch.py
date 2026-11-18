@@ -2,15 +2,16 @@
 
 import logging
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from algo_trader_broker_sdk import dataclass_to_payload
 from algo_trader_broker_sdk.submission_gate import order_fingerprint
-from algo_trader_broker_sdk.options import OptionExecutionRequest, OptionLegIntent, option_from_payload
+from algo_trader_broker_sdk.options import OptionExecutionRequest, OptionLegIntent, SnapshotRequest, option_from_payload
 from ati_shared_sdk.common.options.account_evidence import account_key
-from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_datetime, utc_string
+from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value, digest, strict_json_loads, utc_datetime, utc_string
+from ati_shared_sdk.common.options.economics import quote_boundary_limit, quote_value
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
-from ati_shared_sdk.common.options.models import EconomicLeg, OptionOrderGroupCommand
+from ati_shared_sdk.common.options.models import EconomicLeg, OptionOrderGroupCommand, Quote
 from ati_shared_sdk.common.options.option_dispatch import OptionDispatchReceipt
 from ati_shared_sdk.common.options.order_events import client_order_reference
 from ati_shared_sdk.common.options.residual import execution_structure
@@ -19,6 +20,27 @@ from .options_context import RunnerOptionContext
 from .options_journal import _row
 
 LOGGER = logging.getLogger(__name__)
+
+
+def close_quote_deadline(snapshot, *, command, legs, feed, policy, slippage, tick, now):
+    require(snapshot.complete and not snapshot.missing_contract_ids
+            and {item.canonical_id for item in snapshot.quotes} == {leg.contract.contract_id for leg in legs}
+            and utc_datetime(snapshot.observed_at) <= now,
+            'EXIT_BLOCKED_PRICE', 'Native close quote does not cover the exact frozen legs.')
+    quotes = [Quote(contract_id=item.canonical_id, as_of=item.quote_at,
+                    **{name: getattr(item, name) for name in Quote.model_fields if name not in {'contract_id', 'as_of'}})
+              for item in snapshot.quotes]
+    target = command.order_group.execution_target
+    value = quote_value(legs, quotes, now=now, purpose='LIQUIDATION',
+        max_age_ms=policy.max_quote_age_ms, max_leg_skew_ms=policy.max_leg_skew_ms,
+        allowed_sources=frozenset({(target.broker, feed)}), execution_target=target)
+    require(value.value is not None and value.as_of is not None and not value.reasons,
+            'EXIT_BLOCKED_PRICE', 'Native close needs a current executable quote.')
+    limit = quote_boundary_limit(decimal_string(value.value.copy_negate()),
+        adverse_buffer=slippage, certified_net_tick=tick)
+    require(decimal_value(command.order_group.signed_limit) <= limit,
+            'PRICE_POLICY_EXCEEDED', 'The frozen close limit exceeds slippage against the current native quote.')
+    return value.as_of + timedelta(milliseconds=policy.max_quote_age_ms)
 
 
 class OptionDispatchRepository:
@@ -298,6 +320,33 @@ class GuardedOptionDispatch:
             signed_limit=group.signed_limit, tif=group.time_in_force, max_slippage="0",
             legs=tuple(OptionLegIntent(leg.leg_id, bindings[leg.contract_id], leg.side, leg.position_intent.split("_TO_")[1], leg.ratio_qty) for leg in group.legs))
         started, not_sent = False, False
+        quote_deadline = None
+        native_preparation = getattr(active, "option_native_preparation_version", None) == 1
+
+        async def check_close_price():
+            nonlocal quote_deadline
+            if (group.action == 'OPEN' or group.execution_target.broker != 'IBKR'
+                    or group.execution_target.environment != 'PAPER' or not approval.needs_native_quote_check(command)):
+                return
+            market, spec = approval.market, approval.spec
+            now = datetime.now(timezone.utc)
+            if now + timedelta(seconds=1) < utc_datetime(market.expires_at):
+                quote_deadline = utc_datetime(market.expires_at)
+                return
+            policy = spec.entry_policy
+            request = SnapshotRequest(**dataclass_to_payload(scope), bindings=tuple(bindings.values()),
+                feed=market.feed, purpose='PROTECTION', max_age_ms=policy.max_quote_age_ms,
+                max_leg_skew_ms=policy.max_leg_skew_ms)
+            async with asyncio.timeout_at(asyncio.get_running_loop().time()
+                    + max(0, (utc_datetime(approval.valid_until) - now).total_seconds())):
+                snapshot = await active.option_snapshot(request)
+            # Risk has already capped the signed limit using its current exit
+            # policy. A native quote can veto that exact limit; it cannot edit
+            # its price, bindings or owned quantity.
+            quote_deadline = close_quote_deadline(snapshot, command=command, legs=economic_legs,
+                feed=market.feed, policy=policy, slippage=spec.exit_policy.max_exit_slippage,
+                tick=shape.net_tick, now=datetime.now(timezone.utc))
+
         def check():
             require(approval is not None, 'DISPATCH_AUTHORITY_UNAVAILABLE',
                     'Contract preparation is not permission to send an order.')
@@ -311,6 +360,9 @@ class GuardedOptionDispatch:
             if approval.market is not None:
                 require(caps.revision == approval.market.capability_revision and approval.market.feed in caps.feeds,
                         'CAPABILITY_CHANGED', 'Native capabilities differ from the authorized market source.')
+            if quote_deadline is not None:
+                require(datetime.now(timezone.utc) < quote_deadline, 'QUOTE_EXPIRED',
+                        'The final native close quote expired before the order could be sent.')
             require(datetime.now(timezone.utc) < utc_datetime(caps.expires_at), "CAPABILITY_EXPIRED", "Native capabilities expired before send.")
         async def authorize():
             nonlocal approval, started
@@ -320,6 +372,8 @@ class GuardedOptionDispatch:
             check()
             await self.repository.begin(command, approval, native)
             started = True
+            if not native_preparation:
+                await check_close_price()
         try:
             native_options = {}
             if isinstance(self.context, RunnerOptionContext):
@@ -327,11 +381,12 @@ class GuardedOptionDispatch:
                     nonlocal not_sent
                     not_sent = await self.repository.no_effect(command, 'RUNNER_UNCONSUMED_GATE_V1', {'gate_consumed':False})
                 native_options['on_unconsumed'] = unconsumed
-            if getattr(active, "option_native_preparation_version", None) == 1:
+            if native_preparation:
                 async def retain_native(payload):
                     from src.broker_adapters.options import state_extension
                     proof = state_extension(active).preparation(payload)
                     await self.repository.retain_native(command, native, payload, proof=proof)
+                    await check_close_price()
                 native_options.update(retain_native=retain_native, option_shape=shape)
             result = await self.context.guarded_option_order(scope, native, authorize=authorize, check_authority=check, **native_options)
             require(result.status != "SUBMISSION_UNKNOWN", "OPTION_DISPATCH_UNKNOWN",

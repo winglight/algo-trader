@@ -185,8 +185,8 @@ async def prepare_close(session, target, fact, snapshot, states, groups, project
     return lot, terminal, remaining
 
 
-async def apply_pending_external_closes(sessions, account_client, target, observed_head):
-    if account_client is None or target.broker != 'IBKR':
+async def apply_pending_external_closes(sessions, account_client, target, observed_head, *, snapshot=None):
+    if (account_client is None and snapshot is None) or target.broker != 'IBKR' or observed_head is None:
         return 0
     key = account_key(target)
     async with sessions() as session:
@@ -195,12 +195,12 @@ async def apply_pending_external_closes(sessions, account_client, target, observ
               AND reason='BROKER_CORRELATION_PENDING' LIMIT 1""", {'key': key, 'source': SOURCE})
     if candidate is None:
         return 0
-    try:
-        # Only the Account producer refreshes native evidence. This read does
-        # not trigger the Account -> Orders read path again.
-        snapshot = await account_client.snapshot(target, refresh=False)
-    except OptionDomainError:
-        return 0
+    if snapshot is None:
+        try:
+            # Passive journal replay must not trigger Account -> Orders -> Account.
+            snapshot = await account_client.snapshot(target, refresh=False)
+        except OptionDomainError:
+            return 0
     observation = snapshot.observation
     if (observation.execution_target != target or not observation.positions_complete or not observation.orders_complete
             or observation.unresolved_positions or observation.open_order_refs or observation.unowned_order_refs):
@@ -208,7 +208,7 @@ async def apply_pending_external_closes(sessions, account_client, target, observ
     async with sessions() as session:
         account = await lock_account(session, target)
         cursor = await row(session, 'SELECT consumed_sequence FROM option_broker_feed_cursor WHERE account_key=:key', {'key': key})
-        if cursor['consumed_sequence'] != observed_head:
+        if cursor is None or cursor['consumed_sequence'] != observed_head:
             return 0
         pending = await rows(session, """SELECT receipt_id,source,processing_state,reason,raw_hash,normalized_hash,
             CASE WHEN OCTET_LENGTH(raw_payload)<=32768 THEN raw_payload END AS raw_payload,

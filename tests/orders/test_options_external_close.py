@@ -17,6 +17,7 @@ from ati_shared_sdk.common.options.round_cashflows import project_round_cashflow
 from src.orders.options_collector import OptionJournalCollector
 from src.orders.options_inbox import OptionEventInbox
 from src.orders.options_ownership_evidence import OptionOwnershipRepository
+from src.orders.options_terminal import OptionTerminalService
 from tests.orders.test_options_groups_mariadb import close, closing, database, inputs, lots, prepare, record
 from tests.orders.test_options_inbox_mariadb import apply, correlation, execution, status
 
@@ -45,8 +46,8 @@ async def receive_external(inbox, target, command, index, *, download, booked=Fa
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.parametrize('position_known', [False, True])
-async def test_external_pair_replays_four_downloads_as_two_financial_exits_and_releases_terminal_reservations(position_known):
+@pytest.mark.parametrize('position_known, via_terminal', [(False, False), (True, False), (True, True)])
+async def test_external_pair_replays_four_downloads_as_two_financial_exits_and_releases_terminal_reservations(position_known, via_terminal):
     target = ExecutionTarget(account_id='external-close-fixture', broker='IBKR', environment='PAPER',
                              profile_id='fixture', expected_generation=1)
     async with database(target) as (orders, fills, sessions, target):
@@ -79,8 +80,23 @@ async def test_external_pair_replays_four_downloads_as_two_financial_exits_and_r
         broker = N(option_journal_events=AsyncMock(return_value=page))
         worker = OptionJournalCollector(sessions, broker, guard=None)
         worker.account = account
-        await worker.catch_up(target)
-        account.snapshot.assert_awaited_once_with(target, refresh=False)
+        group = opening.order_group
+        query = ProtectionOrdersQuery(context=target, protection_session_id=group.protection_session_id,
+                                      basket_id=group.basket_id, round_id=group.round_id, plan_hash=group.plan_hash)
+        repository = OptionOwnershipRepository(sessions)
+        if via_terminal:
+            await worker.collect(target, project=False)
+            async def protection_snapshot(query):
+                return await repository.snapshot(query.context, observed_runner_head=0, protection_query=query)
+            ownership = N(repository=repository, protection_snapshot=protection_snapshot, _observed_head=AsyncMock(return_value=0))
+            terminal = OptionTerminalService(ownership, account=account)
+            current, _ = await terminal._capture(query)
+            assert current.ownership.complete
+            assert account.snapshot.await_count == 2
+            assert all(call.kwargs == {'refresh': True} for call in account.snapshot.await_args_list)
+        else:
+            await worker.catch_up(target)
+            account.snapshot.assert_awaited_once_with(target, refresh=False)
         if not position_known:
             assert len(await inbox.pending(target)) == 4
             assert [lot['reserved_close_contracts'] for lot in await lots(sessions, target)] == [2, 2]
@@ -88,10 +104,7 @@ async def test_external_pair_replays_four_downloads_as_two_financial_exits_and_r
         assert not await inbox.pending(target)
         after = await lots(sessions, target)
         assert [(lot['signed_remaining_contracts'], lot['reserved_close_contracts']) for lot in after] == [(0, 0), (0, 0)]
-        group = opening.order_group
-        query = ProtectionOrdersQuery(context=target, protection_session_id=group.protection_session_id,
-                                      basket_id=group.basket_id, round_id=group.round_id, plan_hash=group.plan_hash)
-        research = await OptionOwnershipRepository(sessions).snapshot(target, observed_runner_head=0, protection_query=query, research=True)
+        research = await repository.snapshot(target, observed_runner_head=0, protection_query=query, research=True)
         assert research.protection.ownership.complete
         assert len(research.external_closes) == 2
         assert project_round_cashflows(research).quantities_agree
