@@ -16,6 +16,7 @@ from .options_leases import OptionWriterLeaseRepository
 from .options_allocation_reconciliation import effective_consumption
 from .options_ownership import group_event, payload, rows, project_ownership
 from .options_store import lock_account, row
+from .options_unsent import check_no_native_effect, check_unsent_cancellation
 
 LOGGER = logging.getLogger(__name__)
 
@@ -63,13 +64,33 @@ async def terminal_groups(session, orders, account):
 
 
 async def native_terminal_groups(session, target, groups, account):
+    if not groups:
+        return []
+    identities = [group.order_group_id for group in groups]
+    key = account_key(target)
+    states = {}
+    # A retry may have dozens of proved-unsent predecessors. Recheck their
+    # original commands, cancellation proofs and absence of native facts in
+    # one round trip per batch, under the existing account lock.
+    for start in range(0, len(identities), 200):
+        params = {f'id{i}': identity for i, identity in enumerate(identities[start:start + 200])}
+        ids = ','.join(f':{name}' for name in params)
+        batch = await rows(session, f"""SELECT g.group_id,g.admission_phase,g.status,g.request,g.payload_hash,g.dispatch_receipt,
+            c.phase,c.command_payload,c.receipt_payload,c.receipt_hash,c.command_hash,c.command_id,c.request_hash,
+            EXISTS(SELECT 1 FROM option_broker_order_link l WHERE l.group_id=g.group_id) AS native_count,
+            EXISTS(SELECT 1 FROM option_order_status_fact f WHERE f.group_id=g.group_id) AS status_count,
+            EXISTS(SELECT 1 FROM order_fills f JOIN option_order_leg l ON f.order_id=l.order_id
+                WHERE l.group_id=g.group_id) AS fill_count
+            FROM option_order_group g LEFT JOIN option_cancel_command c ON c.account_key=g.account_key
+                AND c.group_id=g.group_id AND g.admission_phase='ABORTED'
+            WHERE g.account_key=:key AND g.group_id IN ({ids})""", dict(params, key=key))
+        states.update((state['group_id'], state) for state in batch)
+    require(len(states) == len(identities), 'TERMINAL_ORDERS_UNRESOLVED', 'The original terminal groups must remain in Orders.')
     result = []
-    for group in sorted(groups, key=lambda item: item.order_group_id):
-        identity = group.order_group_id
-        state = await row(session, "SELECT * FROM option_order_group WHERE group_id=:id", {"id": identity})
+    for identity, state in sorted(states.items()):
         if state["admission_phase"] == "ABORTED":
-            from .options_unsent import retained_unsent_cancellation
-            proof = await retained_unsent_cancellation(session, state)
+            check_no_native_effect(state, state)
+            proof = check_unsent_cancellation(state, state)
             result.append(dict(group_id=identity, status="CANCELED", effective_at=proof.canceled_at,
                 unsent_cancellation=proof.model_dump(mode="json")))
             continue
@@ -95,7 +116,7 @@ async def native_terminal_groups(session, target, groups, account):
                 "BROKER_TERMINAL_REQUIRED", "A terminal parent must have an exact native order identity.")
         link = await row(session, """SELECT group_id FROM option_broker_order_link
             WHERE account_key=:key AND broker_order_session_key=:namespace AND broker_order_id=:native""",
-            {"key": account_key(target), "namespace": status.correlation.broker_order_session_key,
+            {"key": key, "namespace": status.correlation.broker_order_session_key,
              "native": status.correlation.broker_order_id})
         reference = native_order_reference(target, status.correlation.broker_order_session_key, status.correlation.broker_order_id)
         require(link is not None and link["group_id"] == identity and reference not in account.observation.open_order_refs,

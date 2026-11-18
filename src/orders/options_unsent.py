@@ -11,12 +11,16 @@ from .options_store import row
 
 
 async def require_no_native_effect(session, state):
-    require(state["dispatch_receipt"] is None, "ORDER_MAY_HAVE_BEEN_SENT", "A submission receipt prevents local cancellation.")
     counts = await row(session, """SELECT
         (SELECT COUNT(*) FROM option_broker_order_link WHERE group_id=:id) AS native_count,
         (SELECT COUNT(*) FROM option_order_status_fact WHERE group_id=:id) AS status_count,
         (SELECT COUNT(*) FROM order_fills f JOIN option_order_leg l ON l.order_id=f.order_id
             WHERE l.group_id=:id) AS fill_count""", {"id": state["group_id"]})
+    check_no_native_effect(state, counts)
+
+
+def check_no_native_effect(state, counts):
+    require(state["dispatch_receipt"] is None, "ORDER_MAY_HAVE_BEEN_SENT", "A submission receipt prevents local cancellation.")
     require(counts["native_count"] == counts["status_count"] == counts["fill_count"] == 0,
             "ORDER_MAY_HAVE_BEEN_SENT", "Native links, status facts or executions require broker reconciliation.")
 
@@ -49,11 +53,15 @@ async def cancel_unsent(session, state, original, request, *, issuer, details, a
 
 
 async def retained_unsent_cancellation(session, state):
-    require(state["admission_phase"] == "ABORTED" and state["status"] == "CANCELED",
-            "UNSENT_CANCELLATION_INVALID", "The original command must remain locally aborted.")
     await require_no_native_effect(session, state)
     retained = await row(session, "SELECT * FROM option_cancel_command WHERE account_key=:key AND group_id=:id",
         {"key": state["account_key"], "id": state["group_id"]})
+    return check_unsent_cancellation(state, retained)
+
+
+def check_unsent_cancellation(state, retained):
+    require(state["admission_phase"] == "ABORTED" and state["status"] == "CANCELED",
+            "UNSENT_CANCELLATION_INVALID", "The original command must remain locally aborted.")
     require(retained is not None and retained["phase"] == "ACKNOWLEDGED", "UNSENT_CANCELLATION_INVALID", "The local cancellation proof is missing.")
     proof = OptionUnsentCancellation.model_validate(payload(retained["receipt_payload"]))
     require(proof.original.model_dump(mode="json") == payload(state["request"])

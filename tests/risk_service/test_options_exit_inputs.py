@@ -362,9 +362,11 @@ async def test_slow_quote_wait_is_not_repeated_in_front_of_new_funds(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_retry_does_not_issue_a_permit_with_a_nearly_spent_quote_window():
+@pytest.mark.parametrize('renew_quote', [False, True])
+async def test_retry_requires_an_unexpired_quote_and_only_legacy_dispatch_needs_handoff_headroom(renew_quote):
     now=datetime.now(timezone.utc)
-    details=N(session=N(execution_target=object(),protection_session_id='synthetic-session',round_id='round',
+    target=N(broker='IBKR' if renew_quote else 'ALPACA',environment='PAPER')
+    details=N(session=N(execution_target=target,protection_session_id='synthetic-session',round_id='round',
         plan_hash='hash',guardian_epoch=1),spec=N(basket_id='basket',legs=[],bindings=[],
         entry_policy=N(max_quote_age_ms=3000,max_leg_skew_ms=1000)))
     quote=N(executable=True,quality_reasons=[],expires_at=utc_string(now+timedelta(seconds=1)))
@@ -374,8 +376,13 @@ async def test_retry_does_not_issue_a_permit_with_a_nearly_spent_quote_window():
         orders=N(protection_snapshot=AsyncMock(return_value=N(ownership=N(as_of=utc_string(now))))),
         market=N(snapshot=AsyncMock(return_value=quote)))
     with patch('src.risk_service.options_guardian.ProtectionOrdersQuery'),patch('src.risk_service.options_guardian.OptionMarketQuery'):
-        with pytest.raises(OptionDomainError,match='QUOTE_EXPIRED'):
-            await guardian.exit_inputs(details,persist=False)
-    assert guardian.account.snapshot.await_count==2
+        if renew_quote:
+            (_, observed), accepted = await guardian.exit_inputs(details,persist=False)
+            assert observed is account and accepted is quote
+            assert guardian.account.snapshot.await_count==1
+        else:
+            with pytest.raises(OptionDomainError,match='QUOTE_EXPIRED'):
+                await guardian.exit_inputs(details,persist=False)
+            assert guardian.account.snapshot.await_count==2
     assert quote.expires_at==utc_string(now+timedelta(seconds=1))
     repository.record_inputs.assert_not_awaited()

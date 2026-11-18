@@ -331,8 +331,13 @@ class OptionGuardian:
             observation_only=observation_only)
         return current
 
-    async def exit_inputs(self, details, *, reconciled_account=None, persist=True):
+    async def exit_inputs(self, details, *, reconciled_account=None, reconciled_orders=None, persist=True):
         state = details.session
+        native_quote_renewal = (getattr(state.execution_target, 'broker', None) == 'IBKR'
+                                and state.execution_target.environment == 'PAPER' and not persist)
+        # The Risk transaction still checks an unexpired quote at issuance.
+        # This route checks the quote again at native send, after durable I/O.
+        quote_headroom = 0 if native_quote_renewal else 2
         require(self.account is not None,
                 'EXIT_INPUTS_UNAVAILABLE', 'Closing needs native account evidence.')
         require(self.market is not None,
@@ -348,7 +353,7 @@ class OptionGuardian:
         async def account_input(reuse):
             if reuse and reconciled_account is not None:
                 try:
-                    reconciled_account.require_fresh(datetime.now(timezone.utc) + timedelta(seconds=2))
+                    reconciled_account.require_fresh(datetime.now(timezone.utc) + timedelta(seconds=quote_headroom))
                 except OptionDomainError as exc:
                     if exc.code not in EXIT_INPUT_REFRESH:
                         raise
@@ -356,13 +361,20 @@ class OptionGuardian:
                     return reconciled_account
             return await self.account.snapshot(state.execution_target, refresh=True)
 
+        async def orders_input(reuse):
+            if native_quote_renewal and reuse and reconciled_orders is not None:
+                age = (datetime.now(timezone.utc) - utc_datetime(reconciled_orders.ownership.as_of)).total_seconds()
+                if 0 <= age < 2 and reconciled_orders.query == query and reconciled_orders.ownership.complete:
+                    return reconciled_orders
+            return await self._orders().protection_snapshot(query)
+
         # The three sources are independent. Reconciliation checks their
         # agreement after collection, with the original clocks intact.
         for retry in (True, False):
             try:
                 results = await asyncio.gather(
                     account_input(retry),
-                    self.market.snapshot(market_query), self._orders().protection_snapshot(query),
+                    self.market.snapshot(market_query), orders_input(retry),
                     return_exceptions=True)
                 for result in results:
                     if isinstance(result, BaseException):
@@ -389,15 +401,16 @@ class OptionGuardian:
                 require(account.complete, 'ACCOUNT_RECONCILIATION_REQUIRED',
                         'Native account reconciliation: '+', '.join(account.blocking_reasons))
                 now = datetime.now(timezone.utc)
-                minimum = 2  # A retry must not mint a permit with no handoff window left.
-                quote_short = (utc_datetime(market.expires_at)-now).total_seconds() <= minimum
-                # The close permit is bounded by Orders' original five-second
-                # ownership clock as well as the quote. Refresh a nearly spent
-                # ownership window before freezing that permit, just like BBO.
+                quote_short = (utc_datetime(market.expires_at)-now).total_seconds() <= quote_headroom
                 orders_old = (now-utc_datetime(orders.ownership.as_of)).total_seconds() >= 2
                 # Account can finish a long collection with fresh balances
                 # after the faster quote or ownership read has already aged out.
-                if quote_short and orders_old:
+                if native_quote_renewal:
+                    if orders_old:
+                        orders = await self._orders().protection_snapshot(query)
+                    if datetime.now(timezone.utc) >= utc_datetime(market.expires_at):
+                        market = await self.market.snapshot(market_query)
+                elif quote_short and orders_old:
                     market, orders = await asyncio.gather(self.market.snapshot(market_query),
                                                          self._orders().protection_snapshot(query))
                 elif quote_short:
@@ -406,7 +419,7 @@ class OptionGuardian:
                     orders = await self._orders().protection_snapshot(query)
                 now = datetime.now(timezone.utc)
                 account.require_fresh(now)
-                require((utc_datetime(market.expires_at)-now).total_seconds() > minimum,
+                require((utc_datetime(market.expires_at)-now).total_seconds() > quote_headroom,
                         'QUOTE_EXPIRED', 'Closing needs a current native quote.')
                 require(0 <= (now-utc_datetime(orders.ownership.as_of)).total_seconds() < 5,
                         'OWNERSHIP_STALE', 'Closing needs a current Orders snapshot.')
@@ -491,7 +504,8 @@ class OptionGuardian:
             basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)
         receipt = await self._orders().reconcile_replacement(ProtectionReplacementRequest(query=query,
             order_group_id=state.active_close_group_id, guardian_instance_id=self.instance_id, guardian_epoch=state.guardian_epoch))
-        inputs, market = await self.exit_inputs(details, reconciled_account=receipt.account, persist=False)
+        inputs, market = await self.exit_inputs(details, reconciled_account=receipt.account,
+            reconciled_orders=receipt.orders, persist=False)
         authority = await self.repository.authorize_replacement(receipt, owner=self.instance_id,
             epoch=state.guardian_epoch, market=market, inputs=inputs)
         return await self._orders().submit_group(authority.command)
