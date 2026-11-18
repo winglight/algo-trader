@@ -118,6 +118,36 @@ class BrokerRuntimeResponse(BaseModel):
     error: dict[str, Any] | None = None
 
 
+class BrokerSelectorAccount(BaseModel):
+    display_name: str | None = None
+    broker_account_masked: str | None = None
+
+
+class BrokerSelectorCapabilities(BaseModel):
+    asset_classes: list[str] = Field(default_factory=list)
+    account_features: list[str] = Field(default_factory=list)
+
+
+class BrokerSelectorProfile(BaseModel):
+    profile_id: str
+    display_name: str | None = None
+    environment: str | None = None
+    adapter_type: str | None = None
+    current_broker_account_id: str | None = None
+    broker_account: BrokerSelectorAccount | None = None
+    enabled: bool
+    installed: bool
+    configured: bool
+    active: bool = False
+    execution_mode: str | None = None
+    capabilities: BrokerSelectorCapabilities | None = None
+
+
+class BrokerSelectorResponse(BrokerRuntimeResponse):
+    model_config = ConfigDict(extra="ignore")
+    profiles: list[BrokerSelectorProfile]
+
+
 class BrokerTargetValidationResponse(BaseModel):
     adapter_id: str
     valid: bool
@@ -162,8 +192,22 @@ def _system_failure(exc: Exception) -> HTTPException:
     summary="List broker adapter runtime state",
 )
 async def list_broker_adapters(request: Request):
+    return await _broker_adapter_snapshot(request)
+
+
+@router.get(
+    "/broker-adapters/selector",
+    response_model=BrokerSelectorResponse,
+    summary="Get compact broker and account choices",
+)
+async def list_broker_selector(request: Request):
+    return await _broker_adapter_snapshot(request, selector=True)
+
+
+async def _broker_adapter_snapshot(request: Request, *, selector: bool = False):
     try:
-        return await _orchestrator(request).list_adapters()
+        orchestrator = _orchestrator(request)
+        return await orchestrator.list_adapters(selector=True) if selector else await orchestrator.list_adapters()
     except HTTPException:
         raise
     except BrokerSwitchStoreError as exc:

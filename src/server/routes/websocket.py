@@ -20,7 +20,7 @@ from starlette.websockets import WebSocketState
 from pydantic import BaseModel
 
 from src.server.watchlist_stream import TOPIC as WATCHLIST_TOPIC, push_watchlist_snapshot
-from src.server.websocket import WebSocketHub
+from src.server.websocket import GLOBAL_HALT_TOPIC, WebSocketHub, _normalize_topics
 from src.server.market_subscriptions import (
     MarketSubscriptionCoordinator,
     SubscriptionDetails,
@@ -218,12 +218,16 @@ def _compact_exit_summary_payload(payload: Any) -> dict[str, Any]:
                         "template_id": settings.get("template_id"),
                     },
                     "runtime": {
+                        "strategy_positions": runtime.get("strategy_positions"),
+                        "ownership_status": runtime.get("ownership_status"),
+                        "ownership_reason": runtime.get("ownership_reason"),
                         "position_qty": runtime.get("position_qty"),
                         "aggregated_target_position": runtime.get("aggregated_target_position"),
                         "target_gap": runtime.get("target_gap"),
                         "local_symbol": runtime.get("local_symbol"),
                         "contract_id": runtime.get("contract_id"),
                         "atr_value": runtime.get("atr_value"),
+                        "atr_timeframe": runtime.get("atr_timeframe"),
                         "atr_timeframe": runtime.get("atr_timeframe"),
                         "stop_loss_price": runtime.get("stop_loss_price"),
                         "take_profit_price": runtime.get("take_profit_price"),
@@ -268,6 +272,32 @@ async def _push_exit_summary_snapshot(app: Any, hub: WebSocketHub, client_id: st
             "timestamp": datetime.now(timezone.utc).isoformat(),
         },
     )
+
+
+async def _validate_halt_subscription(websocket: WebSocket, topic: str) -> str:
+    from src.server.routes.risk import _require_broker_account
+
+    account_id = topic.removeprefix(f"{GLOBAL_HALT_TOPIC}.")
+    try:
+        if str(uuid.UUID(account_id)) != account_id:
+            raise ValueError
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid risk account topic") from exc
+    return await _require_broker_account(websocket, account_id)
+
+
+async def _push_global_halt_snapshot(app, hub, client_id: str, topic: str, account_id: str) -> None:
+    try:
+        response = await app.state.risk_client.get_global_halt_diagnostics(account_id)
+        payload = response.model_dump(mode="json")
+    except Exception:
+        LOGGER.warning("Global halt state unavailable for the requested account", exc_info=True)
+        payload = {"unavailable": True}
+    await hub.send_direct(client_id, {
+        "type": "event",
+        "event": topic,
+        "payload": {**payload, "broker_account_id": account_id},
+    })
 
 
 async def _load_strategy_spec_runtime_snapshot_payloads(
@@ -586,6 +616,21 @@ async def websocket_events(websocket: WebSocket) -> None:
                 continue
 
             broadcaster = getattr(app.state, 'orders_snapshot_broadcaster', None)
+            halt_accounts: dict[str, str] = {}
+            if action == "subscribe":
+                for topic in _normalize_topics(payload.get("topics") or payload.get("topic")):
+                    if topic != GLOBAL_HALT_TOPIC and not topic.startswith(f"{GLOBAL_HALT_TOPIC}."):
+                        continue
+                    try:
+                        if metadata.get("anonymous"):
+                            raise HTTPException(status_code=401)
+                        halt_accounts[topic] = await _validate_halt_subscription(websocket, topic)
+                    except HTTPException:
+                        await hub.send_direct(client_id, {
+                            "type": "event", "event": topic, "payload": {"unavailable": True},
+                        })
+                        topics = _normalize_topics(payload.get("topics") or payload.get("topic"))
+                        payload = {**payload, "topics": [value for value in topics if value != topic], "topic": None}
             response = await hub.route_message(client_id, payload)
             if response is None:
                 LOGGER.debug("No response generated for payload from %s", client_id)
@@ -818,6 +863,9 @@ async def websocket_events(websocket: WebSocket) -> None:
                     )
                 if "risk.exit.summary" in topics:
                     await _push_exit_summary_snapshot(app, hub, client_id)
+                for topic, account_id in halt_accounts.items():
+                    if topic in topics:
+                        await _push_global_halt_snapshot(app, hub, client_id, topic, account_id)
                 if "strategy_spec.runtime" in topics:
                     await _push_strategy_spec_runtime_snapshot(app, hub, client_id)
                 for topic in topics:

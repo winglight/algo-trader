@@ -13,6 +13,7 @@ def test_broker_runtime_openapi_has_typed_control_plane_contract() -> None:
 
     expected = {
         "/runtime/broker-adapters": {"get": "BrokerRuntimeResponse"},
+        "/runtime/broker-adapters/selector": {"get": "BrokerSelectorResponse"},
         "/runtime/broker-adapters/{adapter_id}/validate": {
             "post": "BrokerTargetValidationResponse"
         },
@@ -82,6 +83,37 @@ def test_broker_adapter_listing_returns_degraded_snapshot_when_control_plane_fai
             "message": "All connection attempts failed",
         },
     }
+
+
+def test_selector_serializes_only_broker_choice_fields(monkeypatch) -> None:
+    class _Orchestrator:
+        async def list_adapters(self, *, selector=False):
+            assert selector
+            return {
+                "gate_active": False,
+                "active_profile_id": "ib",
+                "profiles": [{
+                    "profile_id": "ib", "display_name": "IB", "enabled": True,
+                    "installed": True, "configured": True, "active": True,
+                    "current_broker_account_id": "current",
+                    "broker_account": {"display_name": "Paper", "balance": 123},
+                    "accounts": [{"id": "current"}], "fund_state": {"cash": 123},
+                    "capabilities": {"asset_classes": ["EQUITY"], "order_types": ["MARKET"]},
+                }],
+            }
+
+    monkeypatch.setenv("BROKER_ADAPTER_SWITCH_ENABLED", "true")
+    app = FastAPI()
+    app.state.broker_switch_orchestrator = _Orchestrator()
+    app.include_router(router)
+    with TestClient(app) as client:
+        response = client.get("/runtime/broker-adapters/selector")
+    assert response.status_code == 200
+    profile = response.json()["profiles"][0]
+    assert profile["broker_account"] == {"display_name": "Paper", "broker_account_masked": None}
+    assert profile["current_broker_account_id"] == "current"
+    assert profile["capabilities"] == {"asset_classes": ["EQUITY"], "account_features": []}
+    assert "accounts" not in profile and "fund_state" not in profile
 
 
 def test_execution_mode_route_requires_confirmation_and_delegates(monkeypatch) -> None:

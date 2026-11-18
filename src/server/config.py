@@ -246,6 +246,7 @@ class AppSettings:
         websocket_channels.add("risk.metric")
         websocket_channels.add("risk.status")
         websocket_channels.add("risk.exit.summary")
+        websocket_channels.add("risk.global_halt")
         channel_mappings.setdefault("risk.alert", "risk.alert")
         channel_mappings.setdefault("risk.metric", "risk.metric")
         channel_mappings.setdefault("risk.status", "risk.status")

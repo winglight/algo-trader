@@ -1190,13 +1190,14 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         return payload
 
     @app.get("/broker/profiles")
-    async def profiles() -> dict[str, Any]:
+    async def profiles(selector: bool = False) -> dict[str, Any]:
         active = _active_adapter()
         manifest_payload = dataclass_to_payload(active.manifest())
         active_profile_id = str(getattr(app.state, "active_profile_id", active.adapter_id))
         if broker_account_profile_service is not None:
             profile_views = await broker_account_profile_service.list_profiles(
-                active_profile_id=active_profile_id
+                active_profile_id=active_profile_id,
+                **({"selector": True} if selector else {}),
             )
             for view in profile_views:
                 if view.get("active"):

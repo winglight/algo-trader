@@ -4,6 +4,7 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -292,6 +293,9 @@ class _SpyCache:
     async def halt_state_hash(self):
         return 'synthetic-state-hash'
 
+    halt_release_window = staticmethod(GlobalRiskCache.halt_release_window)
+    halt_release_status = GlobalRiskCache.halt_release_status
+
     def __init__(self) -> None:
         self.daily_halt_calls: list[tuple[bool, datetime | None]] = []
         self.cleared_initial_equity = False
@@ -498,6 +502,28 @@ class _NotificationCache:
         self, _scope: str, _token: str, *, until: datetime | None
     ) -> None:
         return None
+
+
+@pytest.mark.asyncio
+async def test_halt_status_push_reads_the_explicit_reset_account() -> None:
+    publisher = _NotificationPublisher()
+    runtime = GlobalRiskRuntime(
+        settings=RiskServiceSettings(), redis_manager=SimpleNamespace(),
+        pubsub=publisher, orders_client=None,
+    )
+    account = "88d5ee41-e5ad-419e-9ff6-a8abbaca229a"
+    runtime.describe_halt_status = AsyncMock(return_value={
+        "daily_halt": False, "halt_until": None,
+        "timestamp": "2026-11-18T16:00:00Z",
+    })
+    await runtime.publish_halt_status(account)
+    runtime.describe_halt_status.assert_awaited_once_with(
+        broker_account_id=account, _preserve_bound_scope=True,
+    )
+    topic, payload = publisher.messages[0]
+    assert topic == f"risk.global_halt.{account}"
+    assert payload["broker_account_id"] == account
+    assert payload["daily_halt"] is False
 
 
 @pytest.mark.asyncio

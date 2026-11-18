@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 from starlette.websockets import WebSocketState
 
 from src.server.routes import websocket as websocket_routes
@@ -154,6 +155,43 @@ async def test_order_subscription_delivers_selected_query_without_browser_rest()
     assert event['event'] == 'orders.snapshot'
     assert event['payload']['metadata']['client_query'] == 'query-2'
     assert event['payload']['orders'] == []
+
+
+@pytest.mark.asyncio
+async def test_global_halt_subscription_checks_account_before_reading_and_pushes_scope(monkeypatch):
+    from src.server.routes import risk
+
+    account = "88d5ee41-e5ad-419e-9ff6-a8abbaca229a"
+    unknown = "f9bb8e6f-d238-4c3c-8340-76bb58c7b13e"
+    hub = _FakeHub()
+    read = AsyncMock(return_value=SimpleNamespace(
+        model_dump=lambda **_: {"daily_halt": True},
+    ))
+
+    class Socket(_DisconnectedReceiveWebSocket):
+        async def receive_json(self):
+            if not getattr(self, "received", False):
+                self.received = True
+                return {"action": "subscribe", "topics": [
+                    f"risk.global_halt.{account}", f"risk.global_halt.{unknown}", "risk.global_halt.*",
+                ]}
+            return await super().receive_json()
+
+    async def require_account(_request, account_id):
+        if account_id != account:
+            raise HTTPException(status_code=404)
+        return account_id
+
+    monkeypatch.setattr(risk, "_require_broker_account", require_account)
+    monkeypatch.setattr(websocket_routes, "_authenticate_websocket", lambda *_a, **_k: {"username": "user"})
+    socket = Socket(hub)
+    socket.app.state.risk_client = SimpleNamespace(get_global_halt_diagnostics=read)
+    await websocket_events(socket)
+    read.assert_awaited_once_with(account)
+    events = {frame["event"]: frame["payload"] for _, frame in hub.direct}
+    assert events[f"risk.global_halt.{account}"] == {"daily_halt": True, "broker_account_id": account}
+    assert events[f"risk.global_halt.{unknown}"] == {"unavailable": True}
+    assert events["risk.global_halt.*"] == {"unavailable": True}
 
 
 @pytest.mark.asyncio

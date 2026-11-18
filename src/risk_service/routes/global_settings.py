@@ -156,6 +156,9 @@ async def clear_global_halt(
             await cache.acknowledge_legacy_halt()
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        runtime = getattr(request.app.state, "global_runtime", None)
+        if runtime is not None:
+            await runtime.publish_halt_status(broker_account_id)
         return {"broker_account_id": broker_account_id, "adapter_id": adapter_id,
                 "cleared": False, "legacyCleared": True,
                 "riskIdentity": await cache.identity_diagnostics(),
@@ -184,6 +187,9 @@ async def clear_global_halt(
     )
     still_applies = current_halt.blocked(datetime.now(timezone.utc))
     identity = await cache.identity_diagnostics()
+    runtime = getattr(request.app.state, "global_runtime", None)
+    if runtime is not None:
+        await runtime.publish_halt_status(broker_account_id)
     return {"broker_account_id": broker_account_id, "adapter_id": adapter_id,
             "cleared": not still_applies and not target_changed, "riskIdentity": identity,
             "currentAccountRiskStillApplies": still_applies,

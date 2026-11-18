@@ -185,8 +185,11 @@ class HttpBrokerSwitchControl:
             )
         return dict(response.json())
 
-    async def profiles(self) -> dict[str, Any]:
-        return dict(await self._get(f"{self.broker_runner_url}/broker/profiles"))
+    async def profiles(self, *, selector: bool = False) -> dict[str, Any]:
+        return dict(await self._get(
+            f"{self.broker_runner_url}/broker/profiles",
+            **({"params": {"selector": "true"}} if selector else {}),
+        ))
 
     async def provider_status(self) -> dict[str, Any]:
         return dict(await self._get(f"{self.broker_runner_url}/broker/provider/status"))
@@ -481,13 +484,13 @@ class BrokerAdapterSwitchOrchestrator:
         """
         return await self.control.profiles()
 
-    async def list_adapters(self) -> dict[str, Any]:
-        profiles = await self.control.profiles()
+    async def list_adapters(self, *, selector: bool = False) -> dict[str, Any]:
+        profiles = await self.control.profiles(selector=True) if selector else await self.control.profiles()
         profile_rows = profiles.get("profiles")
         active_profile = str(profiles.get("active_profile_id") or "")
         active_state = _profile_state(profiles, active_profile)
         capabilities = (active_state or {}).get("capabilities") or {}
-        if "CRYPTO_PERPETUAL" in capabilities.get("asset_classes", ()) and isinstance(profile_rows, list):
+        if not selector and "CRYPTO_PERPETUAL" in capabilities.get("asset_classes", ()) and isinstance(profile_rows, list):
             summary_method = getattr(self.control, "perpetual_safety_summary", None)
             summary: dict[str, Any]
             if callable(summary_method):

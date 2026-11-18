@@ -10,7 +10,7 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
-from uuid import uuid4
+from uuid import UUID, uuid4
 from typing import Mapping, Any, Callable, Awaitable, Sequence
 from ati_shared_sdk.common.change_signals import ChangeSignals
 from ati_shared_sdk.common.change_workers import run_change_worker
@@ -1676,6 +1676,7 @@ class GlobalRiskRuntime:
         await self._cache.clear_day_initial_equity()
         await self._cache.clear_day_peak_equity()
         await self._cache.clear_day_equity_metrics()
+        await self.publish_halt_status()
 
     async def reset_account_risk_state(self, *, target_adapter_id: str) -> None:
         """Switch runtime context without erasing adapter/account risk history."""
@@ -1751,6 +1752,8 @@ class GlobalRiskRuntime:
                 "daily",
                 halt_ttl_until.isoformat() if halt_ttl_until is not None else None,
             )
+        elif was_halted and not should_halt:
+            await self.publish_halt_status()
 
     async def _calculate_daily_pnl(self) -> float:
         equity_change = await self._cache.get_day_equity_change()
@@ -2137,7 +2140,26 @@ class GlobalRiskRuntime:
         until_midnight = datetime(until.year, until.month, until.day, tzinfo=self._tz)
         return until_midnight.astimezone(datetime.utcnow().tzinfo or ZoneInfo("UTC")).isoformat()
 
+    async def publish_halt_status(self, broker_account_id: str | None = None) -> None:
+        """Send persisted state to UI subscribers independently of alert delivery."""
+        try:
+            diagnostics_account = broker_account_id
+            if not broker_account_id:
+                identity = await self._cache.scope_identity()
+                broker_account_id = (identity or {}).get("routing_broker_account_id")
+            if not broker_account_id or str(UUID(broker_account_id)) != broker_account_id:
+                return
+            diagnostics = await self.describe_halt_status(
+                broker_account_id=diagnostics_account, _preserve_bound_scope=True,
+            )
+            await self._pubsub.publish(f"risk.global_halt.{broker_account_id}", {
+                **diagnostics, "broker_account_id": broker_account_id,
+            })
+        except Exception:
+            LOGGER.warning("Unable to publish the global halt state", exc_info=True)
+
     async def _publish_global_halt_notification(self, scope: str, until_iso: str | None = None) -> None:
+        await self.publish_halt_status()
         try:
             token = until_iso
             if not token:

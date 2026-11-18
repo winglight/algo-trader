@@ -61,7 +61,9 @@ class BrokerAccountProfileService:
     async def list_adapter_types(self) -> list[dict[str, Any]]:
         return [item.to_view() for item in await self.repository.list_adapter_types(available_only=True)]
 
-    async def list_profiles(self, *, active_profile_id: str | None = None) -> list[dict[str, Any]]:
+    async def list_profiles(
+        self, *, active_profile_id: str | None = None, selector: bool = False,
+    ) -> list[dict[str, Any]]:
         result: list[dict[str, Any]] = []
         for profile in await self.repository.list_profiles():
             adapter_type = await self.repository.get_adapter_type(profile.adapter_type)
@@ -71,24 +73,27 @@ class BrokerAccountProfileService:
                 secrets_configured=stored_secrets is not None,
             )
             view["installed"] = bool(adapter_type and adapter_type.available)
+            if selector:
+                view.pop("config", None)
             if adapter_type is not None:
                 configured = self._is_configured(
                     profile, adapter_type.config_schema, stored_secrets is not None
                 )
                 view["configured"] = configured
                 view["configuration_status"] = "valid" if configured else "invalid"
-                view["config"] = self._public_config(
-                    adapter_type.config_schema, profile.config
-                )
+                if not selector:
+                    view["config"] = self._public_config(adapter_type.config_schema, profile.config)
             if profile.current_broker_account_id:
                 account = await self.repository.account_view(profile.current_broker_account_id)
                 if account:
                     view["broker_account"] = self._public_account(account)
-                    state = await self.repository.fund_state(profile.current_broker_account_id)
-                    if state:
-                        view["fund_state"] = self._public_fund_state(state)
-            view["accounts"] = [self._public_account(account)
-                                for account in await self.repository.list_profile_accounts(profile.id)]
+                    if not selector:
+                        state = await self.repository.fund_state(profile.current_broker_account_id)
+                        if state:
+                            view["fund_state"] = self._public_fund_state(state)
+            if not selector:
+                view["accounts"] = [self._public_account(account)
+                                    for account in await self.repository.list_profile_accounts(profile.id)]
             result.append(view)
         return result
 
