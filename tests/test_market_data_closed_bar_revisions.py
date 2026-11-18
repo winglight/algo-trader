@@ -1,3 +1,4 @@
+import asyncio
 from collections import deque
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -11,10 +12,40 @@ from src.market_data.service import MarketDataService, _SubscriptionHandle
 
 
 @pytest.mark.asyncio
+async def test_close_confirmation_accepts_a_slow_native_history_response(monkeypatch):
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(symbol='MNQ', sec_type='FUT', bar_timeframe='bar_1m', enable_bars=True)
+    handle = _SubscriptionHandle(service, config, object())
+    service._subscriptions[config.subscription_id] = handle
+    target = datetime(2026, 11, 18, 12, 28, tzinfo=UTC)
+    bar = HistoricalBar(time=target - timedelta(minutes=1), open=1, high=2, low=.5,
+                        close=1.5, volume=42, wap=None, count=None)
+
+    async def native_history(*args, **kwargs):
+        await asyncio.sleep(3.1)
+        return [bar]
+
+    history = AsyncMock(side_effect=native_history)
+    monkeypatch.setattr(service, '_live_market_data_paused', lambda **_: (False, 0))
+    monkeypatch.setattr(service, '_ensure_ib_client', AsyncMock(return_value=SimpleNamespace(get_historical_data=history)))
+    monkeypatch.setattr(_SubscriptionHandle, 'ensure_contract', AsyncMock(return_value=object()))
+    reconcile = AsyncMock()
+    publish = AsyncMock()
+    monkeypatch.setattr(service, '_reconcile_closed_bar_history', reconcile)
+    monkeypatch.setattr(service, '_handle_bar_update', publish)
+
+    await service._confirm_closed_bar_after_close(handle, target)
+
+    assert history.await_args.kwargs['end_datetime'] == target
+    history.assert_awaited_once()
+    reconcile.assert_awaited_once_with(handle, [bar], target)
+    publish.assert_awaited_once_with(handle, bar, delivery_kind='READ')
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('minutes', [1, 5])
 @pytest.mark.parametrize('delivery_delay', [1, 75])
 async def test_closed_native_push_confirms_its_due_boundary_once(monkeypatch, minutes, delivery_delay):
-    import asyncio
     from src.market_data import service as module
 
     target = datetime(2026, 10, 29, 1, 40, tzinfo=UTC)
@@ -92,7 +123,6 @@ async def test_bootstrap_never_relabels_an_open_cache_tail_as_closed(monkeypatch
 
 @pytest.mark.asyncio
 async def test_close_push_during_guard_does_not_cancel_due_confirmation(monkeypatch):
-    import asyncio
     from src.market_data import service as module
     service=MarketDataService(MarketDataServiceSettings())
     config=MarketDataSubscription(symbol='MNQ',sec_type='FUT',bar_timeframe='bar_1m',enable_bars=True)

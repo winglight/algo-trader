@@ -1,4 +1,5 @@
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -109,6 +110,43 @@ async def test_business_rejection_does_not_retry_or_change_selected_features(kin
         await until(lambda: service._ensure_ib_client.await_count == 2)
         await asyncio.sleep(.15)
         assert service._ensure_ib_client.await_count == 2
+    finally:
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_vx_entitlement_rejection_survives_owner_refresh_until_forced_restart():
+    service = MarketDataService(MarketDataServiceSettings())
+    service._live_market_data_paused = lambda **_: (False, 0)
+    service._broker_uses_realtime_latest_price = AsyncMock(return_value=True)
+    service._resolve_contract = AsyncMock(return_value=object())
+    native = AsyncMock(side_effect=BrokerError(
+        'Requested market data is not subscribed.',
+        code='broker_market_data_not_subscribed',
+        details={'nativeCode': 354, 'recovery': 'WAIT_SOURCE'},
+    ))
+    service._ensure_ib_client = AsyncMock(return_value=SimpleNamespace(stream_real_time_price=native))
+    owner = 'ws:watch::latest_price::ws:watch'
+
+    def request():
+        return MarketDataSubscription(
+            symbol='VX', sec_type='FUT', exchange='CFE', local_symbol='VXX6',
+            enable_latest_price=True, enable_bars=False, enable_ticker=False, enable_dom=False,
+        )
+
+    try:
+        created = await service.upsert_subscription(request(), owner_id=owner)
+        handle = service._subscriptions[created.subscription_id]
+        await until(lambda: 'latest_price' in handle.blocked_streams and handle.ticker_task is None)
+
+        refreshed = await service.upsert_subscription(request(), owner_id=owner)
+        assert not refreshed.created_new_stream
+        assert handle.ticker_task is None
+        assert not service._stream_resubscribe_attempts.get(created.subscription_id)
+        native.assert_awaited_once()
+
+        await service.upsert_subscription(request(), owner_id=owner, force_restart=True)
+        await until(lambda: native.await_count == 2)
     finally:
         await service.shutdown()
 

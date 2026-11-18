@@ -1907,9 +1907,12 @@ class _SubscriptionHandle:
             )
 
     def ensure_ticker_stream_started(self) -> None:
+        latest_price = getattr(self.config, "enable_latest_price", False)
+        stream = "latest_price" if latest_price else "ticker"
         if (
-            (self.config.enable_ticker or getattr(self.config, "enable_latest_price", False))
+            (self.config.enable_ticker or latest_price)
             and self.ticker_task is None
+            and stream not in self.blocked_streams
             and "ticker" not in self.unsupported_streams
             and "latest_price" not in self.unsupported_streams
         ):
@@ -3367,6 +3370,8 @@ class MarketDataService:
     ) -> bool:
         """Decide whether an idempotent start needs to repair the live stream."""
 
+        if "latest_price" in handle.blocked_streams:
+            return False
         task = handle.ticker_task
         if task is None or task.done():
             return True
@@ -4879,8 +4884,12 @@ class MarketDataService:
                         ),
                         use_rth=handle.config.resolved_bar_use_rth(self.settings),
                     ),
-                    timeout=min(self._bootstrap_history_timeout_seconds(), 3.0),
+                    # Leave room for the runner round trip and native history
+                    # response while keeping this read bounded below a 1m bar.
+                    timeout=10.0,
                 )
+        if self._subscriptions.get(subscription_id) is not handle:
+            return
         await self._reconcile_closed_bar_history(handle, fetched, target_close)
         matched: HistoricalBar | None = None
         matched_timestamp: str | None = None
@@ -10125,9 +10134,12 @@ class MarketDataService:
         force: bool = False,
     ) -> None:
         subscription_id = handle.config.subscription_id
+        blocked = getattr(handle, "blocked_streams", {})
         if force:
-            getattr(handle, 'blocked_streams', {}).pop(stream, None)
+            blocked.pop(stream, None)
             getattr(handle, 'unsupported_streams', {}).pop(stream, None)
+        elif stream in blocked:
+            return
         attempts = self._stream_resubscribe_attempts.setdefault(subscription_id, {})
         attempt_number = attempts.get(stream, 0) + 1
         last_restart_at = self._stream_restart_marks.get(subscription_id, {}).get(stream)
