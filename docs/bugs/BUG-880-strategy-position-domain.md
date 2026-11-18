@@ -68,10 +68,42 @@ replay, and missing ordinary execution boundaries still produce the original 503
   independent strategy ownership/exit isolation. Final diff against main adds
   only this evidence document and the additional route regression tests.
 
-These are local regression results and read-only pre-change production
-observations. This change has not been deployed or verified in the running
-service. After the normal deployment process, retest the native mixed holding
+At that handoff these were local regression results and read-only pre-change
+production observations, without running-service acceptance. After the normal deployment process, retest the native mixed holding
 response and the ordinary route at the same observation time: ordinary lots
 must retain owner/quantity, options must stay in their domain, and missing
 ordinary facts must remain unavailable. Keep BUG-880 in retest until that
 acceptance evidence exists; do not mark it ended based on offline tests alone.
+
+## Runtime acceptance, 2026-11-18 UTC
+
+The separately authorized order-1634 repair deployed through Git fetch,
+`repository_update.py` fast-forward and the tracked `update_source_runtime.py`
+capture/update workflow. No container source edits or financial ledger repair
+were used. Main retains the same fixes; the exact deployed branch ends at
+`8aedef784aa0290021bfeb69d45cb41a66956bcc`, preserving the existing adapter/SDK.
+
+- At 00:36:51 the ordinary strategy-position route returned 200 with owner
+  `spec-deployment:43`, QQQ SHORT 40, entry link 1634 and no accounting issues.
+  Risk restored verified ownership, SL 657.45 and TP 651.45.
+- Risk's synchronous UI summary publication was separated from source-price
+  evaluation. Regression coverage preserves every price, including a short TP
+  crossing followed by rebound while the summary publisher is blocked.
+- Late SPEC registration now notifies quote-subscription restoration as well as
+  session review. Risk's QQQ latest-price ownership was observed at 00:55:36,
+  with fresh pushes at 00:56:11.
+- A related domain leak in protective-stop discovery mixed 318 pending options
+  journal rows into the ordinary query, causing `native_protection_snapshot_incomplete`.
+  The existing `exclude_options` server filter yields zero active ordinary
+  orders. Discovery now uses that filter and retains its incomplete ordinary
+  snapshot and native cancellation-confirmation guards.
+- The final combined local suite passed 144 tests. Formal deployments reported
+  verified success and retained trading configuration and storage.
+
+At 01:00:20 Risk generated the real hard-stop exit decision at price 667.5,
+above the short's SL 657.45. At 01:00:21 native execution rejected submission
+with `market_closed`, returning next open `2026-11-18T09:00:00Z`. The final
+observation still has SHORT 40 and no closing submission/fill. This verifies
+ownership, price restoration and decision recovery; it does not establish an
+actual exit fill. Separate no-overnight calendar/source and intermittent account
+scope diagnostics are not claimed resolved by this repair.
