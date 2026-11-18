@@ -10,6 +10,43 @@ from src.risk_service.service import RiskService
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("ordinary_incomplete", [False, True])
+async def test_option_journal_backlog_cannot_block_stock_exit_handoff(ordinary_incomplete):
+    service = RiskService()
+    record = SimpleNamespace(metadata={"deploymentId": 43}, strategy_id="strategy43",
+                             workflow_id="wf", spec_hash="hash")
+    context = PositionRiskContext(symbol="QQQ", account="synthetic", quantity=-40,
+        avg_cost=655.45, contract_id=320227571, local_symbol="QQQ",
+        position_opened_at=datetime(2026, 11, 17, 15, 35, 20, tzinfo=timezone.utc))
+    queried = []
+
+    def respond(request):
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        assert request.url.path == "/orders", "Option journal orders must never be cancelled"
+        excluded = request.url.params.get("exclude_options") == "true"
+        queried.append(excluded)
+        # The production symptom is 318 unrelated pending option journal rows;
+        # the actual ordinary account has no active closing/protective order.
+        if excluded and not ordinary_incomplete:
+            return httpx.Response(200, json={"items": [], "total": 0})
+        rows = [{"id": i, "order_type": "LMT", "side": "SELL",
+                 "order_source": "options" if not excluded else "risk"} for i in range(100)]
+        return httpx.Response(200, json={"items": rows, "total": 318})
+
+    client = AsyncOrdersClient("http://orders", transport=httpx.MockTransport(respond))
+    service._orders_client = client
+    try:
+        released, predecessor = await service._cancel_tracked_protective_stop(
+            record=record, context=context, reason="spec_ee_exit_position")
+        assert released is (not ordinary_incomplete)
+        assert predecessor is None
+        assert queried == [True]
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
 async def test_native_adoption_uses_actual_orders_client_contract():
     service = RiskService.__new__(RiskService)
     service._append_exit_log = lambda **_kwargs: None
