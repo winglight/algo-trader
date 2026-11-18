@@ -130,6 +130,26 @@ async def test_runner_retains_configured_risk_gate_when_evidence_is_unavailable(
 
 
 @pytest.mark.asyncio
+async def test_option_gate_requires_an_explicit_halt_for_the_execution_scope():
+    from src.broker_runner.trading_gate import check_trading_gate
+    from ati_shared_sdk.common.broker.errors import BrokerError
+    client = _FakeRedisClient()
+    manager = _FakeRedisManager(client)
+    args = dict(profile_id='', adapter_id='alpaca_paper', allow_unconfigured=True)
+    client.store['risk:global:halt:daily_active:other-scope'] = '1'
+
+    assert (await check_trading_gate(manager, None, **args))['permitted']
+
+    client.store['risk:global:adapter_scope:alpaca_paper'] = 'option-scope'
+    assert (await check_trading_gate(manager, None, **args))['permitted']
+
+    client.store['risk:global:halt:daily_active:option-scope'] = '1'
+    with pytest.raises(BrokerError) as halted:
+        await check_trading_gate(manager, None, **args)
+    assert halted.value.code == 'risk_global_halt'
+
+
+@pytest.mark.asyncio
 async def test_account_equity_baselines_are_isolated_by_adapter_and_account() -> None:
     client = _FakeRedisClient()
     cache = GlobalRiskCache(_FakeRedisManager(client))

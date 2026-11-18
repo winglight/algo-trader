@@ -63,7 +63,7 @@ def validate_preparation(estimate, spec, lease, authority, account, now):
     require(len(claim.contract_deltas) == len(expected) and all(delta.asset_class == "US_OPTION"
             and decimal_value(delta.signed_quantity) == expected.get(delta.instrument_id) for delta in claim.contract_deltas),
             "EXPOSURE_ESTIMATE_INVALID", "Verified option exposure differs from the exact opening quantities.")
-    require(account is not None and account.complete and account.observation.execution_target == spec.execution_target
+    require(account is not None and account.observation.execution_target == spec.execution_target
             and account.checkpoint == estimate.account_checkpoint and account.observation.snapshot_id == estimate.snapshot_id,
             "ACCOUNT_CHECKPOINT_CHANGED", "Preparation needs the independently collected account checkpoint.")
     account.require_fresh(now)
@@ -126,7 +126,7 @@ async def entry_authority(repository, command, account, *, expected_version=None
         exposure.sessions = bound_session
         await exposure.refresh_account(account)
         budget = await exposure._lock(session, account_key(target))
-        await exposure.verify_account_evidence(account)
+        await exposure.verify_account_evidence(account, options_only=True)
         await exposure._check_pending_limits(session, budget, options_only=True)
         stored = await exposure.get(scope, group.reservation_id)
         require(stored is not None and stored["owner_domain"] == "OPTIONS" and stored["owner_id"] == group.round_id

@@ -34,11 +34,13 @@ def scenario():
         expires_at=utc_string(now+timedelta(seconds=3)), capability_revision='capability', capability_status='IMPLEMENTED',
         executable=True, quality_reasons=[])
     market = OptionMarketEvidence(snapshot_hash=digest(wire), **wire)
-    stale = N(complete=True, require_fresh=Mock(side_effect=OptionDomainError('ACCOUNT_SNAPSHOT_STALE', 'old native observation')))
+    stale = N(complete=True, observation=N(execution_target=target),
+              require_fresh=Mock(side_effect=OptionDomainError('ACCOUNT_SNAPSHOT_STALE', 'old native observation')))
     details = N(spec=spec, session=N(actual_legs=[N(leg_id=leg.leg_id, signed_contracts=spec.groups*leg.ratio) for leg in spec.legs],
         effective_stop_value=spec.exit_policy.initial_stop_value, highwater_value=None, execution_target=target,
         active_close_group_id=None), account_evidence=stale,
-        orders_evidence=N(ownership=N(complete=True, as_of=utc_string(now)), groups=[], opening_fills=[]),
+        orders_evidence=N(ownership=N(complete=True, as_of=utc_string(now), unresolved_order_refs=[]),
+                          query=N(context=target), groups=[], opening_fills=[]),
         health_reasons=[], close_reason=None, trailing_active=False, leg_stops={}, leg_targets={}, underlying_stop=None,
         exit_policy_override=None, effective_due_at=None, requested_groups=None, active_close_intent_id='close',
         residual_exit=False, recovery=None, replacement_receipt=None, market_evidence=market)
@@ -57,7 +59,7 @@ def test_quote_trigger_can_observe_owned_fills_but_cannot_mint_a_close_permit_fr
 
 def test_unresolved_owned_quantities_cannot_be_valued_even_for_a_trigger():
     now, details, market = scenario()
-    details.orders_evidence.ownership.complete = False
+    details.orders_evidence.groups = [N(progress_reasons=['ORDER_STATE_UNRESOLVED'])]
     _, value, _, reasons = evaluate_protection(details, market, now=now, observation_only=True)
     assert value is None and 'OWNERSHIP_REVIEW_REQUIRED' in reasons
 

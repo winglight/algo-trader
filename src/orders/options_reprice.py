@@ -220,7 +220,7 @@ async def finish_confirmed_open(repository, ownership, account, group_id, reques
         "Replacement needs native Orders and Account observations.")
     scope = ConfirmedOptionOpen(order_id=original.order_group.round_id, spec=spec).scope()
     observed = await ownership.protection_snapshot(scope)
-    if not observed.ownership.complete or any(item.order_group.status not in terminal for item in observed.groups):
+    if any(item.order_group.status not in terminal or item.progress_reasons for item in observed.groups):
         return initial
     adapter_id = await adapter(target)
     snapshot = await account.snapshot(target, refresh=True)
@@ -230,9 +230,10 @@ async def finish_confirmed_open(repository, ownership, account, group_id, reques
 
 def check_confirmed_broker_positions(orders, observation, spec, *, now):
     """Use only native order and position facts, never account risk readiness."""
-    require(orders.ownership.complete and not orders.ownership.unresolved_order_refs
+    unresolved = set(orders.ownership.unresolved_order_refs)
+    require(not {"BROKER_JOURNAL_UNAVAILABLE", "BROKER_JOURNAL_LAG"}.intersection(orders.ownership.quality_reasons)
         and all(item.order_group.status in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}
-            and not item.progress_reasons for item in orders.groups),
+            and not item.progress_reasons and item.order_group.order_group_id not in unresolved for item in orders.groups),
         "TERMINAL_ORDERS_UNRESOLVED", "The predecessor and its financial facts are not fully reconciled.")
     require(observation.execution_target == orders.query.context and observation.orders_complete and observation.positions_complete,
         "BROKER_ORDER_POSITION_UNRESOLVED", "Wait for broker order and position observations.")

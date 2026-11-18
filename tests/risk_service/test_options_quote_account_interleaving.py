@@ -127,7 +127,10 @@ async def test_omitted_account_never_renews_expired_funds_or_hides_unresolved_ow
     assert not original_opening_ready(repository.value, command)
     repository.clock -= timedelta(seconds=6)
     wire = observed.model_dump(mode='json', exclude={'checkpoint'})
-    wire['ownership'].update(complete=False, quality_reasons=['ORDER_EVENTS_UNRESOLVED'], unresolved_order_refs=['fixture-pending'])
+    group = wire['groups'][0]
+    group['progress_reasons'] = ['ORDER_EVENTS_UNRESOLVED']
+    wire['ownership'].update(complete=False, quality_reasons=['ORDER_EVENTS_UNRESOLVED'],
+                             unresolved_order_refs=[group['order_group']['order_group_id']])
     unresolved = ProtectionOrdersEvidence(**wire, checkpoint=digest(wire))
     await repository.record_inputs(unresolved, ACCOUNT_UNOBSERVED, owner=guardian.instance_id, epoch=1)
     assert 'ORDER_EVENTS_UNRESOLVED' in repository.value.health_reasons

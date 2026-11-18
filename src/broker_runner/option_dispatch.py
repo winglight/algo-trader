@@ -209,8 +209,9 @@ class OptionDispatchRepository:
 
 
 class GuardedOptionDispatch:
-    def __init__(self, repository, context, *, orders=None):
+    def __init__(self, repository, context, *, orders=None, trading_gate=None):
         self.repository, self.context, self.orders = repository, context, orders
+        self.trading_gate = trading_gate
         self._recovery_locks = {}
 
     async def recover(self, command):
@@ -370,6 +371,8 @@ class GuardedOptionDispatch:
             # reads immutable qualification, never Risk approval or funds.
             approval = await self.orders.authorize_option(command)
             check()
+            if group.action == 'OPEN' and self.trading_gate is not None:
+                await self.trading_gate(group.execution_target.profile_id, active.adapter_id)
             await self.repository.begin(command, approval, native)
             started = True
             if not native_preparation:

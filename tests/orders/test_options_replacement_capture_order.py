@@ -31,12 +31,13 @@ async def test_slow_baseline_precedes_native_capture_without_weakening_freshness
     query = N(context=target, protection_session_id='session')
     request = N(query=query, guardian_epoch=1, guardian_instance_id='guardian',
                 order_group_id='close', purpose='REPLACE', model_dump=lambda **kw: {})
-    group = N(order_group=N(order_group_id='close', status='CANCELED', action='CLOSE'),
+    group = N(order_group=N(order_group_id='close', status='CANCELED', action='CLOSE',
+                            legs=[N(contract_id='fixture-contract')]),
               progress_reasons=[], active_close=True)
     def evidence():
         result = N(query=query, financial_sequence=1, raw_sequence=1, groups=[deepcopy(group)],
                  checkpoint='observed', lots=[N(lot_id='lot', reserved_close_contracts=1)],
-                 ownership=N(complete=True, unresolved_order_refs=[], as_of=utc_string(now[0]),
+                 ownership=N(complete=True, unresolved_order_refs=[], quality_reasons=[], as_of=utc_string(now[0]),
                              lots=[], owned_order_refs=[]))
         result.model_dump = lambda **kw: wire(result)
         return result
@@ -57,6 +58,7 @@ async def test_slow_baseline_precedes_native_capture_without_weakening_freshness
             value.lots[0].reserved_close_contracts = 0
         if failure == 'unresolved_raw':
             value.ownership.complete = False
+            value.ownership.unresolved_order_refs = ['close']
         if failure == 'raw_regression':
             value.raw_sequence = 0
         return value
@@ -64,12 +66,14 @@ async def test_slow_baseline_precedes_native_capture_without_weakening_freshness
         now[0] += timedelta(seconds=6 if failure == 'slow_capture' else 0)
         captured = now[0] - timedelta(seconds=6 if failure == 'stale_native' else 0)
         now[0] += timedelta(milliseconds=300)
-        def require_fresh(checked):
+        def require_fresh(checked, *, contract_ids):
+            assert contract_ids == {'fixture-contract'}
             require(0 <= (checked-captured).total_seconds() <= 5,
                     'ACCOUNT_SNAPSHOT_STALE', 'Native capture is stale')
         return N(complete=True, require_fresh=require_fresh,
                  ownership=N(lots=[], owned_order_refs=[], as_of=utc_string(now[0])),
-                 observation=N(execution_target=target, as_of=utc_string(captured), positions=[]))
+                 unallocated_lifecycle=[], observation=N(execution_target=target, as_of=utc_string(captured),
+                    positions=[], positions_complete=True, lifecycle_events=[]))
     @asynccontextmanager
     async def sessions():
         yield object()

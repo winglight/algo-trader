@@ -920,7 +920,18 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 app.state.option_context, orders=None, risk=None)
             app.state.stock_dispatch_service = dispatch
             app.state.stock_control_service = GuardedStockControl(dispatch, StockControlRepository(create_session_factory(database_engine)))
-            option_dispatch = GuardedOptionDispatch(OptionDispatchRepository(create_session_factory(database_engine)), app.state.option_context)
+            async def option_trading_gate(profile_id, adapter_id):
+                from .trading_gate import check_trading_gate
+                try:
+                    await check_trading_gate(redis_manager, broker_account_profile_service.repository,
+                        profile_id=profile_id, adapter_id=adapter_id, allow_unconfigured=True)
+                except BrokerError as exc:
+                    if exc.code != 'risk_global_halt':
+                        raise
+                    raise OptionDomainError('ACCOUNT_HALTED', 'Configured global loss protection has halted new entries.', status=409) from exc
+
+            option_dispatch = GuardedOptionDispatch(OptionDispatchRepository(create_session_factory(database_engine)),
+                app.state.option_context, trading_gate=option_trading_gate)
             app.state.option_dispatch_service = option_dispatch
             option_activity_task = asyncio.create_task(RunnerOptionActivityWorker(
                 app.state.option_context, app.state.option_activity_backfill,

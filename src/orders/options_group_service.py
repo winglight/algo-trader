@@ -148,11 +148,6 @@ class OptionGroupService:
         if command.order_group.action == "OPEN":
             if command.order_group.reservation_id is None:
                 approval = await self.dispatches.authorize_confirmed_open(command)
-                if self.copilot is not None:
-                    from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
-                    group=command.order_group
-                    await self.copilot.before(OptionEntryRequest(context=group.execution_target,spec=approval.spec,
-                        command_id=group.command_id,round_id=group.round_id,order_group_id=group.order_group_id,intent_id=group.intent_id))
             else:
                 require(self.risk is not None, "PROTECTION_UNAVAILABLE", "Risk opening authority is required.")
                 approval = await self.dispatches.authorize_entry(command, await self.risk.authorize_entry(command))
@@ -446,10 +441,6 @@ class OptionGroupService:
         if receipt is not None:
             return receipt
         await self.guard.guard(target)
-        if self.copilot is not None:
-            from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
-            await self.copilot.before(OptionEntryRequest(context=target,spec=request.spec,command_id=request.order_id,
-                round_id=request.order_id,order_group_id=command.order_group.order_group_id,intent_id=command.order_group.intent_id))
         return await self.repository.accept(command, request.spec, issuer="options",
             guardian_instance_id=lease.guardian_instance_id, adapter_id=await self._confirmed_price(request.spec, command.order_group.signed_limit),
             confirmed_open=True)

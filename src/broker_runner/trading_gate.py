@@ -9,7 +9,7 @@ def text(value):
     return value.decode() if isinstance(value, bytes) else str(value or '')
 
 
-async def check_trading_gate(manager, repository, *, profile_id, adapter_id):
+async def check_trading_gate(manager, repository, *, profile_id, adapter_id, allow_unconfigured=False):
     if manager is None:
         # A standalone Runner can have no configured shared risk service.
         # A configured manager failing to read remains a real failure below.
@@ -20,6 +20,8 @@ async def check_trading_gate(manager, repository, *, profile_id, adapter_id):
     scope = (await resolve_account_risk_scope(client, account_id) if account_id else
              text(await client.get(f'risk:global:adapter_scope:{adapter_id.lower()}')))
     if not scope:
+        if allow_unconfigured:
+            return {'permitted': True, 'configured': False}
         raise BrokerError('Trading protection state is unavailable.', code='risk_global_scope_unavailable')
     daily = text(await client.get(f'risk:global:halt:daily_active:{scope}')) == '1'
     until = text(await client.get(f'risk:global:halt:until:{scope}'))

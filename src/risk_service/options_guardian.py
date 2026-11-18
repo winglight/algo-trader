@@ -345,6 +345,7 @@ class OptionGuardian:
         query = ProtectionOrdersQuery(context=state.execution_target, protection_session_id=state.protection_session_id,
             basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)
         selected_legs=close_selection(details,residual=details.residual_exit)[0] if getattr(details,'selected_leg_ids',None) or getattr(details,'managed_leg_exits',False) else details.spec.legs
+        contract_ids = {leg.contract.contract_id for leg in selected_legs}
         market_query = OptionMarketQuery(context=state.execution_target, legs=selected_legs,
             bindings=[b for b in details.spec.bindings if b.leg_id in {l.leg_id for l in selected_legs}], purpose='PROTECTION',
             max_age_ms=details.spec.entry_policy.max_quote_age_ms,
@@ -353,7 +354,8 @@ class OptionGuardian:
         async def account_input(reuse):
             if reuse and reconciled_account is not None:
                 try:
-                    reconciled_account.require_fresh(datetime.now(timezone.utc) + timedelta(seconds=quote_headroom))
+                    reconciled_account.require_fresh(datetime.now(timezone.utc) + timedelta(seconds=quote_headroom),
+                                                     contract_ids=contract_ids)
                 except OptionDomainError as exc:
                     if exc.code not in EXIT_INPUT_REFRESH:
                         raise
@@ -364,7 +366,7 @@ class OptionGuardian:
         async def orders_input(reuse):
             if native_quote_renewal and reuse and reconciled_orders is not None:
                 age = (datetime.now(timezone.utc) - utc_datetime(reconciled_orders.ownership.as_of)).total_seconds()
-                if 0 <= age < 2 and reconciled_orders.query == query and reconciled_orders.ownership.complete:
+                if 0 <= age < 2 and reconciled_orders.query == query:
                     return reconciled_orders
             return await self._orders().protection_snapshot(query)
 
@@ -387,7 +389,7 @@ class OptionGuardian:
                 require(market.executable, 'EXIT_BLOCKED_PRICE',
                         'Closing needs executable native quotes: ' + ', '.join(market.quality_reasons))
                 try:
-                    account.require_fresh()
+                    account.require_fresh(contract_ids=contract_ids)
                 except OptionDomainError as exc:
                     if not retry or exc.code not in EXIT_INPUT_REFRESH:
                         raise
@@ -399,9 +401,7 @@ class OptionGuardian:
                                                          self._orders().protection_snapshot(query))
                     require(market.executable, 'EXIT_BLOCKED_PRICE',
                             'Closing needs executable native quotes: ' + ', '.join(market.quality_reasons))
-                    account.require_fresh()
-                require(account.complete, 'ACCOUNT_RECONCILIATION_REQUIRED',
-                        'Native account reconciliation: '+', '.join(account.blocking_reasons))
+                    account.require_fresh(contract_ids=contract_ids)
                 now = datetime.now(timezone.utc)
                 quote_short = (utc_datetime(market.expires_at)-now).total_seconds() <= quote_headroom
                 orders_old = (now-utc_datetime(orders.ownership.as_of)).total_seconds() >= 2
@@ -420,7 +420,7 @@ class OptionGuardian:
                 elif orders_old:
                     orders = await self._orders().protection_snapshot(query)
                 now = datetime.now(timezone.utc)
-                account.require_fresh(now)
+                account.require_fresh(now, contract_ids=contract_ids)
                 require((utc_datetime(market.expires_at)-now).total_seconds() > quote_headroom,
                         'QUOTE_EXPIRED', 'Closing needs a current native quote.')
                 require(0 <= (now-utc_datetime(orders.ownership.as_of)).total_seconds() < 5,
@@ -441,14 +441,14 @@ class OptionGuardian:
                     now = datetime.now(timezone.utc)
                     quote_remaining = int((utc_datetime(market.expires_at)-now).total_seconds()*1000)
                     funds_age = int((now-utc_datetime(account.observation.as_of)).total_seconds()*1000)
-                    account.require_fresh(now)
+                    account.require_fresh(now, contract_ids=contract_ids)
                     require(0 <= (now-utc_datetime(orders.ownership.as_of)).total_seconds() < 5,
                             'OWNERSHIP_STALE', 'Closing needs current Orders after quote reacquisition.')
                 if funds_age > 2000 or quote_remaining < 2000:
                     LOGGER.warning('Option exit input handoff short: session=%s funds_age_ms=%s quote_remaining_ms=%s record_ms=%s orders_age_ms=%s',
                         state.protection_session_id, funds_age, quote_remaining, record_ms,
                         int((now-utc_datetime(orders.ownership.as_of)).total_seconds()*1000))
-                account.require_fresh(now)
+                account.require_fresh(now, contract_ids=contract_ids)
                 require(quote_remaining > 0, 'QUOTE_EXPIRED', 'Closing quote expired during input recording.')
             except OptionDomainError as exc:
                 if retry and exc.code in EXIT_INPUT_REFRESH:

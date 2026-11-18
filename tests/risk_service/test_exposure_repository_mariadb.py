@@ -135,9 +135,7 @@ def test_held_expiry_and_proven_flat_release_are_distinct():
 
 
 @pytest.mark.parametrize("overrides,code", [
-    ({"global_halt": True}, "ACCOUNT_HALTED"), ({"complete": False}, "ACCOUNT_RECONCILIATION_REQUIRED"),
-    ({"unresolved_orders": 1}, "ACCOUNT_RECONCILIATION_REQUIRED"),
-    ({"unallocated_positions": 1}, "ACCOUNT_RECONCILIATION_REQUIRED"),
+    ({"global_halt": True}, "ACCOUNT_HALTED"),
     ({"all_order_writers_admission_version": 0}, "ADMISSION_WRITERS_INCOMPLETE"),
     ({"options_enabled": False}, "ACCOUNT_OPTIONS_DISABLED"),
     ({"cash_available": "0"}, "ACCOUNT_CASH_EXCEEDED"),
@@ -152,6 +150,20 @@ def test_unready_account_rejects_all_new_exposure(overrides, code):
             async with sessions() as session:
                 result = await session.execute("SELECT COUNT(*) AS total FROM account_exposure_claims WHERE account_key=:key", {"key": scope.key})
                 assert result.mappings().first()["total"] == 0
+    asyncio.run(scenario())
+
+
+def test_option_reservation_uses_funds_without_account_reconciliation():
+    async def scenario():
+        async with database() as (repo, scope, now, sessions):
+            await repo.install_snapshot(snapshot(scope, now[0], snapshot_id="snapshot-2",
+                complete=False, unresolved_orders=1, unallocated_positions=1))
+            with pytest.raises(OptionDomainError, match="ACCOUNT_RECONCILIATION_REQUIRED"):
+                await repo.reserve(request(scope, owner="LEGACY", snapshot_id="snapshot-2"))
+            held = await repo.reserve(request(scope, snapshot_id="snapshot-2"))
+            committed = await repo.claim(scope, held["reservation_id"], expected_version=1, order_id="group-1",
+                order_payload_hash="a"*64, profile_id="profile", generation=7, protection_ready=True)
+            assert committed["status"] == "COMMITTED"
     asyncio.run(scenario())
 
 

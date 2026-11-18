@@ -13,13 +13,10 @@ router = APIRouter(prefix="/internal/options/v1/order-groups", tags=["option-gro
 
 @router.post("/confirmed-open", status_code=202)
 async def confirmed_open(request: Request):
-    import os
     from ati_shared_sdk.common.options.confirmed_open import ConfirmedOptionOpen
     auth = getattr(request.app.state, "options_service_auth", None)
     require(auth is not None, "SERVICE_AUTH_UNCONFIGURED", "Opening commands require service authentication.")
     auth.authenticate(request.headers.get("authorization"), allowed=frozenset({"options"}))
-    require(os.getenv("ATI_OPTIONS_CONFIRMED_OPEN_ENABLED", "").strip().lower() == "true",
-            "CONFIRMED_OPEN_UNAVAILABLE", "The confirmed limit transport is disabled.")
     require(not request.query_params, "ORDER_COMMAND_INVALID", "Commands do not accept query overrides.")
     try:
         command = ConfirmedOptionOpen.model_validate(strict_json_loads(await request.body()))

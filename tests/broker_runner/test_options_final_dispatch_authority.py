@@ -38,7 +38,7 @@ async def test_option_dispatch_maps_pre_send_connection_errors_to_options_envelo
 @pytest.mark.parametrize('action, failure, renew_quote', [
     (action, failure, False) for action in ('OPEN', 'CLOSE')
     for failure in (None, 'denied', 'changed_contract', 'early_check', 'late_cancel')
-] + [('CLOSE', failure, True) for failure in (None, 'crossed_limit', 'stale')])
+] + [('OPEN', 'global_halt', False)] + [('CLOSE', failure, True) for failure in (None, 'crossed_limit', 'stale')])
 async def test_preparation_has_no_authority_and_final_native_boundary_still_checks_every_command(action, failure, renew_quote):
     target = ExecutionTarget(account_id='fixture', broker='IBKR' if renew_quote else 'ALPACA', environment='PAPER',
                              profile_id='fixture', expected_generation=1)
@@ -107,13 +107,15 @@ async def test_preparation_has_no_authority_and_final_native_boundary_still_chec
     context = N(current_account=AsyncMock(return_value=(active, object())),
         normalizer=N(_resolve=AsyncMock(side_effect=resolve)), guarded_option_order=guarded)
     receipt = N(check=Mock())
-    service = GuardedOptionDispatch(repository, context, orders=orders)
+    trading_gate = AsyncMock(side_effect=OptionDomainError('ACCOUNT_HALTED', 'Configured global halt')
+        if failure == 'global_halt' else None)
+    service = GuardedOptionDispatch(repository, context, orders=orders, trading_gate=trading_gate)
     with patch('src.broker_adapters.options.state_extension'), \
          patch('src.broker_runner.option_dispatch.dataclass_to_payload', side_effect=lambda value:
                {} if value is acknowledgement else dataclass_to_payload(value)), \
          patch('src.broker_runner.option_dispatch.OptionDispatchReceipt', return_value=receipt):
         if failure:
-            expected = {'denied': 'WRITER_FENCED', 'changed_contract': 'CONTRACT_BINDING_CHANGED',
+            expected = {'denied': 'WRITER_FENCED', 'changed_contract': 'CONTRACT_BINDING_CHANGED', 'global_halt': 'ACCOUNT_HALTED',
                         'early_check': 'DISPATCH_AUTHORITY_UNAVAILABLE', 'late_cancel': 'OPTION_DISPATCH_UNKNOWN',
                         'crossed_limit': 'OPTION_DISPATCH_UNKNOWN', 'stale': 'OPTION_DISPATCH_UNKNOWN'}[failure]
             with pytest.raises(OptionDomainError, match=expected) as exc:
@@ -137,6 +139,10 @@ async def test_preparation_has_no_authority_and_final_native_boundary_still_chec
                 active.option_snapshot.assert_awaited_once()
             orders.authorize_option.assert_awaited_once_with(command)
             repository.begin.assert_awaited_once()
+        if action == 'OPEN' and failure in {None, 'global_halt', 'late_cancel'}:
+            trading_gate.assert_awaited_once_with(target.profile_id, active.adapter_id)
+        else:
+            trading_gate.assert_not_awaited()
 
 
 @pytest.mark.asyncio

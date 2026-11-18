@@ -73,9 +73,8 @@ def service_for(source,monkeypatch,*,account=None):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('source',['activation','assessment'])
-async def test_native_unowned_order_refusal_reaches_evaluate_and_local_round(source,monkeypatch,caplog):
-    request,account,risk=service_for(source,monkeypatch)
+async def test_admission_activation_refusal_reaches_evaluate_and_local_round(monkeypatch,caplog):
+    request,account,risk=service_for('activation',monkeypatch)
     original=account.model_dump(mode='json')
     async def response(path,target,body):
         incoming=OptionEntryRequest.model_validate(body)
