@@ -10,7 +10,7 @@ from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_datetime, utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.order_events import BROKER_FACT, native_order_reference
-from ati_shared_sdk.common.options.protection import ProtectionTerminalRequest, ProtectionTerminalReceipt, require_terminal_flat, require_terminal_orders, ProtectionReplacementRequest, ProtectionReplacementReceipt
+from ati_shared_sdk.common.options.protection import ProtectionOrdersEvidence, ProtectionTerminalRequest, ProtectionTerminalReceipt, require_terminal_flat, require_terminal_orders, ProtectionReplacementRequest, ProtectionReplacementReceipt
 
 from .options_leases import OptionWriterLeaseRepository
 from .options_allocation_reconciliation import effective_consumption
@@ -136,6 +136,17 @@ async def release_close_allocations(session, allocations):
                 WHERE group_id=:id AND lot_id=:lot""", {"id": item["group_id"], "lot": item["lot_id"]})
             changed = True
     return changed
+
+
+def after_terminal_slots_released(orders, versions):
+    if not versions:
+        return orders
+    wire = orders.model_dump(mode='json', exclude={'checkpoint'})
+    for item in wire['groups']:
+        identity = item['order_group']['order_group_id']
+        if identity in versions:
+            item.update(active_close=False, resource_version=versions[identity])
+    return ProtectionOrdersEvidence.model_validate({**wire, 'checkpoint': digest(wire)})
 
 
 class OptionTerminalService:
@@ -274,9 +285,6 @@ class OptionTerminalService:
             require_terminal_flat(current, account, now=now, allow_unaccepted=unaccepted)
             require_terminal_flat(orders, account, now=now, allow_unaccepted=unaccepted)
             terminal = await terminal_groups(session, orders, account)
-            wire = dict(request=request.model_dump(mode="json"), orders=orders.model_dump(mode="json"),
-                account=account.model_dump(mode="json"), terminal_groups=terminal, checked_at=utc_string(now))
-            receipt = ProtectionTerminalReceipt.model_validate({**wire, "receipt_hash": digest(wire)})
             from .options_recovery import finish
             await finish(session, query.context, query.protection_session_id)
             # Completed allocations remain attached to their real fills. Only
@@ -286,13 +294,21 @@ class OptionTerminalService:
             await session.execute("""UPDATE option_reprice_request r JOIN option_order_group g ON g.group_id=r.group_id
                 SET r.phase='SUPERSEDED' WHERE g.account_key=:key AND g.session_id=:id AND r.phase='PENDING'""",
                 {"key": account_key(query.context), "id": query.protection_session_id})
-            for state in states:
-                if state["active_close_key"] is None:
-                    continue
+            released = [state for state in states if state['active_close_key'] is not None]
+            for state in released:
                 require(state["resource_version"] < 2**53 - 1, "SEQUENCE_EXHAUSTED", "Group version exhausted.")
                 state["resource_version"] += 1
                 await session.execute("""UPDATE option_order_group SET active_close_key=NULL,resource_version=:version,
                     updated_at=UTC_TIMESTAMP(6) WHERE group_id=:id""", {"id": state["group_id"], "version": state["resource_version"]})
+            # None of the slot updates change native or financial facts. Bind
+            # the exact post-release slot versions in the already locked proof.
+            orders = after_terminal_slots_released(orders, {state['group_id']: state['resource_version'] for state in released})
+            now = (await row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
+            require_terminal_flat(orders, account, now=now, allow_unaccepted=unaccepted)
+            wire = dict(request=request.model_dump(mode="json"), orders=orders.model_dump(mode="json"),
+                account=account.model_dump(mode="json"), terminal_groups=terminal, checked_at=utc_string(now))
+            receipt = ProtectionTerminalReceipt.model_validate({**wire, "receipt_hash": digest(wire)})
+            for state in released:
                 await group_event(session, state, "TERMINAL_RECONCILED", {"receipt_hash": receipt.receipt_hash})
             await session.execute("""INSERT INTO option_terminal_reconciliation (receipt_hash,account_key,session_id,payload,created_at)
                 VALUES (:hash,:key,:session,:payload,UTC_TIMESTAMP(6))""",

@@ -657,9 +657,10 @@ class OptionProtectionRepository:
             return await self._save(session,result,'PROTECTION_CLOSED')
 
     async def finalize(self, receipt, orders, account, *, owner, epoch):
+        same_orders, same_account = orders is receipt.orders, account is receipt.account
         receipt = ProtectionTerminalReceipt.model_validate(receipt.model_dump(mode="json"))
-        orders = ProtectionOrdersEvidence.model_validate(orders.model_dump(mode="json"))
-        account = AccountEvidenceSnapshot.model_validate(account.model_dump(mode="json"))
+        orders = receipt.orders if same_orders else ProtectionOrdersEvidence.model_validate(orders.model_dump(mode="json"))
+        account = receipt.account if same_account else AccountEvidenceSnapshot.model_validate(account.model_dump(mode="json"))
         query, target = receipt.request.query, receipt.request.query.context
         async with self.sessions() as session:
             await self.exposure._lock(session, account_key(target))
@@ -858,9 +859,12 @@ class OptionProtectionRepository:
             require(details.session.active_close_group_id == (None if previous.action == "OPEN" else previous.order_group_id) and details.orders_evidence is not None
                     and details.orders_evidence.financial_sequence == receipt.orders.financial_sequence,
                     "REPLACEMENT_EVIDENCE_CHANGED", "Current owned quantities changed since cancellation reconciliation.")
-            candidate = self._change(details, replacement_receipt=receipt.model_dump(mode="json"), close_authorization=None,
+            # These typed inputs were validated above. The transient candidate
+            # is never persisted or returned. The assembled authority's full
+            # state is validated once by _change and again at the durable edge.
+            candidate = details.model_copy(update=dict(replacement_receipt=receipt, close_authorization=None,
                 active_close_intent_id=details.active_close_intent_id or "close-" + str(uuid4()),
-                close_reason=details.close_reason or "RESIDUAL")
+                close_reason=details.close_reason or "RESIDUAL"))
             authority = build_close_authorization(candidate, now=await self._now(session),
                 group_id="group-" + str(uuid4()), command_id="command-" + str(uuid4()), permit_id="permit-" + str(uuid4()),
                 market_override=market, renew_dispatch_quote=query.context.broker == 'IBKR' and query.context.environment == 'PAPER')

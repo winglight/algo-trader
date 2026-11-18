@@ -485,11 +485,9 @@ class OptionGuardian:
         receipt = await self._orders().reconcile_protection(ProtectionTerminalRequest(query=query,
             guardian_instance_id=self.instance_id, guardian_epoch=state.guardian_epoch,
             unaccepted_command=details.entry_authorization.command if abort_unaccepted else None))
-        # The receipt captures terminal facts before Orders releases its close
-        # slots. Verify the post-transaction slots without recollecting native
-        # Account evidence or changing the receipt's financial checkpoint.
-        released = await self._orders().protection_snapshot(query)
-        return await self.repository.finalize(receipt, released, receipt.account,
+        # The same locked Orders transaction now binds post-release slot
+        # versions. A second full projection would consume the account window.
+        return await self.repository.finalize(receipt, receipt.orders, receipt.account,
             owner=self.instance_id, epoch=state.guardian_epoch)
 
     async def replace_close(self, details):
