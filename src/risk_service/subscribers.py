@@ -44,6 +44,8 @@ class RiskDataMonitor:
         self._pubsub = pubsub
         self._state = state_store
         self._tasks: list[asyncio.Task[None]] = []
+        self._summary_task: asyncio.Task[None] | None = None
+        self._summary_pending = False
         self._shutdown = asyncio.Event()
         self._missing_live_price_warnings: dict[str, tuple[datetime, str | None]] = {}
 
@@ -150,11 +152,13 @@ class RiskDataMonitor:
             await asyncio.sleep(_SUBSCRIPTION_RESTART_DELAY_SECONDS)
 
     async def stop(self) -> None:
-        if not self._tasks:
-            return
-        for task in list(self._tasks):
+        self._shutdown.set()
+        tasks = list(self._tasks)
+        if self._summary_task is not None:
+            tasks.append(self._summary_task)
+        for task in tasks:
             task.cancel()
-        for task in list(self._tasks):
+        for task in tasks:
             try:
                 await task
             except asyncio.CancelledError:
@@ -162,7 +166,32 @@ class RiskDataMonitor:
             except Exception:  # pragma: no cover - defensive cleanup
                 LOGGER.exception("Risk data monitor task failed during shutdown")
         self._tasks.clear()
-        self._shutdown.set()
+        self._summary_task = None
+        self._summary_pending = False
+
+    def _request_summary_publish(self) -> None:
+        """Coalesce UI projections without blocking or dropping source prices."""
+        if self._shutdown.is_set():
+            return
+        self._summary_pending = True
+        if self._summary_task is None or self._summary_task.done():
+            self._summary_task = asyncio.create_task(
+                self._publish_summaries(), name="risk-monitor-summary-publisher",
+            )
+
+    async def _publish_summaries(self) -> None:
+        try:
+            while self._summary_pending and not self._shutdown.is_set():
+                self._summary_pending = False
+                try:
+                    # Source consumers already evaluated these positions.
+                    await self._service.publish_exit_summary_snapshot(evaluate_positions=False)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    LOGGER.exception("Risk summary publication failed; awaiting the next source event")
+        finally:
+            self._summary_task = None
 
     async def _consume_prices(self, channel: str) -> None:
         listener = None
@@ -189,7 +218,7 @@ class RiskDataMonitor:
                     if price is None:
                         continue
                     await self._evaluate_price(price)
-                    await self._service.publish_exit_summary_snapshot()
+                    self._request_summary_publish()
                 except asyncio.CancelledError:
                     raise
                 except Exception:
@@ -236,7 +265,7 @@ class RiskDataMonitor:
                     if not positions:
                         continue
                     await self._evaluate_positions(positions)
-                    await self._service.publish_exit_summary_snapshot()
+                    self._request_summary_publish()
                 except asyncio.CancelledError:
                     raise
                 except Exception:
@@ -305,7 +334,7 @@ class RiskDataMonitor:
                                         "symbol": position.symbol,
                                     },
                                 )
-                    await self._service.publish_exit_summary_snapshot()
+                    self._request_summary_publish()
                 except asyncio.CancelledError:
                     raise
                 except Exception:
