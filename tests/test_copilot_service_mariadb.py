@@ -141,6 +141,7 @@ def test_sessions_jobs_artifacts_isolation_and_revocation(monkeypatch):
                     assert denied.status_code==403 and denied.json()['detail']['code']=='PRODUCT_NOT_ENTITLED'
                     resolved=await client.post('/copilot/sessions/resolve',json={'scope':{'domain':'chart','instrument':'synthetic'}})
                     assert resolved.status_code==200,resolved.text
+                    assert resolved.json()['authorized'] is True and resolved.json()['canAdopt'] is False
                     identity=resolved.json()['id']
                     assert (await client.post('/copilot/sessions/resolve',json={'scope':{'domain':'chart','instrument':'synthetic'}})).json()['id']==identity
                     async def request(request_id,feature):
@@ -192,6 +193,10 @@ def test_sessions_jobs_artifacts_isolation_and_revocation(monkeypatch):
                     denied=await client.post('/copilot/sessions/'+identity+'/turns',json={'requestId':'denied','text':'new work'})
                     assert denied.status_code==403
                     assert (await client.get('/copilot/sessions/'+identity+'/messages')).status_code==200
+                    retained_session=await client.post('/copilot/sessions/resolve',json={'scope':{'domain':'chart','instrument':'synthetic'}})
+                    assert retained_session.status_code==200,retained_session.text
+                    assert retained_session.json()['id']==identity
+                    assert retained_session.json()['authorized'] is False and retained_session.json()['canAdopt'] is False
                     events=await repo.events((await authority.authorize('local-user'))['owner'],identity,0)
                     assert events[-1]['type']=='candidate.version.saved'
                     assert [event['sequence'] for event in events]==list(range(1,len(events)+1))

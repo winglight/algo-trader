@@ -195,8 +195,10 @@ def create_app(service,*,jwt_secret,start_callbacks=(),close_callbacks=()):
             prior=await service.repository.fetch_one('SELECT id,scope_json,event_seq,active_turn FROM copilot_sessions WHERE owner=? AND scope_key=?',(identity['owner'],key))
             if prior is None:
                 raise CopilotError(identity['reasonCode'],403)
-            return dict(id=prior['id'],scope=json.loads(prior['scope_json']),cursor=prior['event_seq'],activeTurn=prior['active_turn'])
-        return await service.repository.resolve(identity['owner'],payload.scope)
+            return dict(id=prior['id'],scope=json.loads(prior['scope_json']),cursor=prior['event_seq'],
+                        activeTurn=prior['active_turn'],authorized=False,canAdopt=False)
+        resolved=await service.repository.resolve(identity['owner'],payload.scope)
+        return dict(resolved,authorized=True,canAdopt=service.native is not None)
 
     @app.get('/copilot/sessions/{identity}/messages')
     async def messages(identity:str,before:str|None=None,limit:int=Query(30,ge=1,le=100),user=Depends(get_current_user)):
