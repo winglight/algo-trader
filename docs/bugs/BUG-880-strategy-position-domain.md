@@ -41,25 +41,32 @@ mixed native response. Historical HTTP failure counts may include other causes.
 
 ## Change
 
-Exclude explicit option security types (`OPT`, `FOP`, `OPTION`,
-`FUTURE_OPTION`) from the ordinary strategy-lot route, using the same type
-set as ordinary order-history exclusion. Do not modify native holdings,
-execution accounting, cache freshness, or the options ledger. Futures still
-participate. Unknown types and `BAG` contracts retain strict replay because a
-combo's product domain cannot be inferred from that type alone. Missing
-ordinary execution boundaries still produce the original 503.
+While preparing this branch, main advanced to
+`beb56c2759fb0e1a90a84f09b09d3e3238d2da0e` with the same root-cause fix.
+Retain that implementation and its existing SDK classifier
+`requires_contract_accounting`: `OPT`, `FOP`, `BAG`, `OPTION`, `OPTIONS`,
+`US_OPTION` require a separate contract-level ownership projection.
+Remove this branch's duplicate inline filtering after integrating main.
+This follow-up contributes independent regression controls and incident evidence.
+Native holdings, execution accounting, cache freshness, and the options ledger
+are untouched. Futures still participate. Unrecognized types retain strict
+replay, and missing ordinary execution boundaries still produce the original 503.
 
 ## Validation and handoff
 
 - With the new fixtures corrected to use the SDK's canonical execution schema,
   the original route fails nine option-domain cases and passes seven controls.
-- After the change, 71 Orders tests pass, covering mixed holdings in either
+- Before integrating the overlapping main change, 71 Orders tests pass, covering mixed holdings in either
   order, long/short options, option-only holdings, futures, account/symbol scope,
   missing boundaries, broker failure, cache, attribution, and option performance.
 - Nine SDK projection/client tests pass. Ruff on both changed Python files and
   `git diff --check` pass. The combined cross-repository pytest invocation first
   failed collection due to the SDK tests' sibling import; running the SDK suite
   from its own repository with its tests directory on PYTHONPATH passes.
+- After integrating main and retaining only its classifier-based implementation,
+  119 Orders/risk tests pass, including the new main asset-boundary tests and
+  independent strategy ownership/exit isolation. Final diff against main adds
+  only this evidence document and the additional route regression tests.
 
 These are local regression results and read-only pre-change production
 observations. This change has not been deployed or verified in the running

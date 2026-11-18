@@ -40,7 +40,7 @@ async def read_positions(monkeypatch, ledger, positions):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("sec_type", ["OPT", "FOP", " option ", "future_option"])
+@pytest.mark.parametrize("sec_type", ["OPT", "FOP", "BAG", "OPTION", "OPTIONS", "US_OPTION", " opt "])
 @pytest.mark.parametrize("option_first", [True, False])
 async def test_mixed_underlying_positions_preserve_stock_lots(monkeypatch, sec_type, option_first):
     ledger = stock_ledger()
@@ -63,7 +63,7 @@ async def test_option_only_book_has_no_ordinary_strategy_lots(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("sec_type", ["STK", "FUT", "BAG", "UNKNOWN", ""])
+@pytest.mark.parametrize("sec_type", ["STK", "FUT", "UNKNOWN", ""])
 async def test_unmatched_ordinary_or_unclassified_position_remains_unavailable(monkeypatch, sec_type):
     response = await read_positions(monkeypatch, stock_ledger(), [
         position("OPT", 942271691, 1), position(sec_type, 999, -40),

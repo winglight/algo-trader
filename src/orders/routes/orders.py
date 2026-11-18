@@ -1289,13 +1289,6 @@ async def get_strategy_positions(request: Request, symbol: str) -> dict[str, Any
             if (str(getattr(position, "symbol", "")).upper() != symbol.upper()
                     or position.account != ledger.account_scope["accountId"]):
                 continue
-            # The ordinary execution ledger excludes options. Broker positions
-            # include them under the same underlying symbol; replaying those
-            # contracts here would require an unrelated options flat boundary.
-            if str(getattr(position, "sec_type", "") or "").strip().upper() in {
-                "OPT", "FOP", "OPTION", "FUTURE_OPTION",
-            }:
-                continue
             instrument = (f"conid:{position.contract_id}" if getattr(position, "contract_id", None)
                           else getattr(position, "local_symbol", None))
             if not instrument:
