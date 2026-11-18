@@ -188,3 +188,38 @@ def test_local_mcp_classifies_native_reads_and_writes_without_trusting_client_fl
             assert response.status_code == 200
             assert admissions[-1]=='local_trading.enabled'
         assert len(seen) == 5
+
+
+def test_browser_option_read_stream_is_bounded_by_the_validated_login(monkeypatch):
+    from ati_shared_sdk.common.http_security import verify_token
+
+    app = FastAPI(lifespan=options_proxy_lifespan)
+    monkeypatch.setattr('src.server.routes.options.require_runtime_entitlement', lambda *args, **kwargs: None)
+    app.state.settings = SimpleNamespace(jwt_secret='synthetic-gateway-secret')
+    app.state.options_service_resolver = SimpleNamespace(
+        resolve=AsyncMock(return_value=SimpleNamespace(base_url='http://options')))
+    now = datetime.now(timezone.utc)
+    expiries = []
+
+    async def authenticated(request, call_next):
+        request.state.browser_access_claims = {'exp': int(now.timestamp()) + (120 if 'short' in request.query_params else 600)}
+        return await call_next(request)
+
+    def upstream(request):
+        token = request.headers['authorization'].split(' ',1)[1]
+        claims = verify_token(token, app.state.settings.jwt_secret)
+        expiries.append((claims['exp'], claims['iat']))
+        return httpx.Response(200, content=b': keepalive\n\n', headers={'Content-Type':'text/event-stream'})
+
+    app.middleware('http')(authenticated)
+    app.state.options_service_transport = httpx.MockTransport(upstream)
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser('member', (), now, now+timedelta(minutes=10))
+    app.include_router(router)
+    with TestClient(app) as client:
+        path = '/options-api/v1/direct/order-list/events'
+        assert client.get(path, headers={'Accept':'text/event-stream'}).status_code == 200
+        assert 299 <= expiries[-1][0]-expiries[-1][1] <= 300
+        assert client.get(path+'?short=true', headers={'Accept':'text/event-stream'}).status_code == 200
+        assert expiries[-1][0] <= int(now.timestamp())+120
+        assert client.get('/options-api/v1/direct/order-list').status_code == 200
+        assert 59 <= expiries[-1][0]-expiries[-1][1] <= 60
