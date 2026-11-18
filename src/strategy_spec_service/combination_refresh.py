@@ -316,12 +316,14 @@ class CombinationRefreshService:
         self.wake()
         return result
 
-    async def _archived_dates(self, row):
+    async def _archived_dates(self, row, *, include_all_revisions=False):
         snapshot = json.loads(row["snapshot_json"])
         cursor = None
         days = set()
         while True:
-            params = {"definitionHash": snapshot["definitionHash"], "limit": 200, "includeAllRevisions": "true"}
+            params = {"definitionHash": snapshot["definitionHash"], "limit": 200}
+            if include_all_revisions:
+                params["includeAllRevisions"] = "true"
             if cursor:
                 params["after"] = cursor
             try:
@@ -363,7 +365,7 @@ class CombinationRefreshService:
         capability = await self.capability_for_combination(row)
         if not capability.available:
             raise ReportInputsUnavailable(capability.reason or "REPORT_REPLAY_UNSUPPORTED")
-        archived = await self._archived_dates(row)
+        archived = await self._archived_dates(row, include_all_revisions=True)
         portfolio = json.loads(row['snapshot_json']).get('usage') == 'SCREENER'
         current = await self.jobs.current_inputs(combo_id)
         # Existing origins never slide. New combinations start at their earliest

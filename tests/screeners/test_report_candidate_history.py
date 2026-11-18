@@ -47,6 +47,8 @@ async def test_candidate_history_never_substitutes_another_definition_revision()
 @pytest.mark.asyncio
 async def test_discovery_exposes_changed_revision_but_execution_never_mixes_it():
     store = Store()
+    compatible = await store.report_candidate_days('s', definition_hash='frozen')
+    assert compatible['sessionDates'] == ['2026-10-23']
     days = await store.report_candidate_days('s', definition_hash='frozen', include_all_revisions=True)
     assert days['sessionDates'] == ['2026-10-22', '2026-10-23']
     with pytest.raises(ValueError, match='definition_changed'):
@@ -120,6 +122,9 @@ async def test_routing_only_revision_reuses_own_history_with_provenance():
     changed = dict(stored, revision=2, name='after', adapterBinding={'provider': 'b', 'environment': 'LIVE', 'connectionProfileId': 'new'})
     store.db.execute('UPDATE screeners_definition_revisions SET definition_json=? WHERE id=1', (json.dumps(stored),))
     store.db.execute('UPDATE screeners_definition_revisions SET definition_json=? WHERE id=2', (json.dumps(changed),))
+    days = await store.report_candidate_days('s', definition_hash='frozen', limit=1)
+    assert days['sessionDates'] == ['2026-10-22']
+    assert days['nextCursor'] == '2026-10-22'
     archive = await store.report_candidate_history('s', definition_hash='frozen', session_date=date(2026,10,22))
     assert archive['compatibleDefinitionHashes'] == ['frozen', 'changed']
     assert archive['events'][0]['sourceDefinitionHash'] == 'changed'

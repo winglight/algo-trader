@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 import json
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from src.strategy_spec_service.combination_calendar import CashEquityCalendar
@@ -33,6 +34,45 @@ async def test_discovery_straddling_close_schedules_today_without_market_downloa
     assert value.jobs.enqueue.call_args.kwargs["session_date"] == DAY
     prepare.assert_not_called()
     assert value.engine.runs == 0
+
+
+@pytest.mark.asyncio
+async def test_scheduler_avoids_incompatible_archive_reads_and_manual_discovery_retains_exclusions(monkeypatch):
+    value, row, archive = await service(selected=True)
+    monkeypatch.delattr(value, '_archived_dates')
+    value.clock = lambda: CLOSE + timedelta(hours=1)
+    compatible_here = False
+
+    async def request(method, path, *, params, headers=None):
+        if path.endswith('/report-candidate-days'):
+            broad = params.get('includeAllRevisions') == 'true'
+            return httpx.Response(200, json={
+                'screenerId': row['screener_id'], 'definitionHash': archive['definitionHash'],
+                'sessionDates': [DAY.isoformat()] if broad or compatible_here else [],
+            })
+        if compatible_here:
+            return httpx.Response(200, json=archive)
+        return httpx.Response(409, json={'detail': {'code': 'screener_report_definition_changed'}})
+
+    value.screeners.request.side_effect = request
+    for _ in range(3):
+        await value.schedule_once()
+    assert len(value.screeners.request.await_args_list) == 3
+    assert all(call.args[1].endswith('/report-candidate-days') for call in value.screeners.request.await_args_list)
+    value.jobs.enqueue.assert_not_awaited()
+
+    row['revision'] = 1
+    value.jobs.calculation_result = AsyncMock(return_value=None)
+    value.jobs.enqueue_calculation = AsyncMock(return_value={})
+    await value.request_calculation(row['combo_id'], expected_revision=1, request_id=REQUEST)
+    calculation = value.jobs.enqueue_calculation.call_args.kwargs
+    assert not calculation['manifests']
+    assert calculation['skipped'] == [{'sessionDate': DAY.isoformat(), 'reason': 'REPORT_SCREENER_REVISION_CHANGED'}]
+
+    compatible_here = True
+    await value.schedule_once()
+    value.jobs.enqueue.assert_awaited_once()
+    assert value.jobs.enqueue.call_args.kwargs['manifest']['phase'] == 'SCHEDULED'
 
 
 @pytest.mark.asyncio
