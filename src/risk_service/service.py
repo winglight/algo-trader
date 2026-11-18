@@ -2351,15 +2351,17 @@ class RiskService:
         symbol: str | None = None,
         limit: int = 200,
         force: bool = False,
+        evaluate_positions: bool = True,
     ) -> None:
         publisher = self._publisher
         if publisher is None:
             return
-        await self._evaluate_cached_positions_for_exit_summary(symbol=symbol)
         now = datetime.now(timezone.utc)
         if not force and self._exit_summary_last_published_at is not None:
             if (now - self._exit_summary_last_published_at).total_seconds() < 0.5:
                 return
+        if evaluate_positions:
+            await self._evaluate_cached_positions_for_exit_summary(symbol=symbol)
         payload = await self.exit_engine_summary(
             symbol=symbol,
             limit=limit,
