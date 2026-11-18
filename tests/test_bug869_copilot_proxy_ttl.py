@@ -1,5 +1,6 @@
 """Offline BUG-869 TTL regressions; no generation or trading requests."""
 import asyncio
+import re
 from datetime import datetime,timedelta,timezone
 from types import SimpleNamespace
 import httpx
@@ -46,5 +47,14 @@ def test_proxy_stream_preserves_but_never_extends_browser_expiry(monkeypatch,pre
             result=await client.get(prefix+suffix,headers={'Authorization':'Bearer browser-fixture'})
             assert result.status_code==200
             assert len(seen)==1
-            assert result.headers['server-timing']=='copilot_query;dur=1.00'
+            timing = result.headers['server-timing']
+            if events:
+                assert timing == 'copilot_query;dur=1.00'
+            else:
+                assert timing.startswith('copilot_query;dur=1.00, ')
+                stages = dict(re.findall(r'(copilot_[a-z_]+);dur=([0-9.]+)', timing))
+                assert set(stages) == {'copilot_query', 'copilot_discovery', 'copilot_upstream_headers',
+                                       'copilot_upstream_body', 'copilot_proxy_total'}
+                total = float(stages['copilot_proxy_total'])
+                assert total >= max(float(stages[k]) for k in stages if k != 'copilot_query')
     asyncio.run(check())

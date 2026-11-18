@@ -1,6 +1,7 @@
 """Optional Copilot proxy on the existing authenticated backend origin."""
 import os
 from datetime import datetime,timezone
+from time import perf_counter
 from urllib.parse import quote
 import httpx
 from fastapi import APIRouter,Depends,HTTPException,Request
@@ -28,6 +29,8 @@ async def proxy(path:str,request:Request,user=Depends(get_current_user)):
         raise HTTPException(410,detail={'code':'COPILOT_DISABLED'})
     if any(part in {'.','..'} for part in path.split('/')):
         raise HTTPException(404,'Not found')
+    measure_sessions = request.method == 'GET' and path == 'sessions'
+    started = perf_counter()
     resolver=getattr(request.app.state,'copilot_service_resolver',None)
     if resolver is None:
         discovery=getattr(request.app.state,'service_discovery',None)
@@ -41,6 +44,7 @@ async def proxy(path:str,request:Request,user=Depends(get_current_user)):
         raise HTTPException(503,detail={'code':'COPILOT_UNAVAILABLE'}) from None
     if not base:
         raise HTTPException(503,detail={'code':'COPILOT_UNAVAILABLE'})
+    discovered = perf_counter()
     remaining=int((user.expires_at-datetime.now(timezone.utc)).total_seconds())
     # SSE already rechecks the owner and expiry every heartbeat. Preserve the
     # caller's expiry for this stream instead of forcing a disconnect each minute.
@@ -68,7 +72,9 @@ async def proxy(path:str,request:Request,user=Depends(get_current_user)):
     try:
         outbound=client.build_request(request.method,'/copilot/'+quote(path,safe='/'),params=request.query_params,
                                       content=bytes(content),headers=headers)
+        sending = perf_counter()
         response=await client.send(outbound,stream=True)
+        received_headers = perf_counter()
     except httpx.HTTPError:
         await client.aclose()
         raise HTTPException(503,detail={'code':'COPILOT_UNAVAILABLE'}) from None
@@ -88,8 +94,22 @@ async def proxy(path:str,request:Request,user=Depends(get_current_user)):
         return StreamingResponse(stream(),media_type='text/event-stream',headers={'Cache-Control':'no-store','X-Accel-Buffering':'no'})
     try:
         body=await response.aread()
-        return Response(body,status_code=response.status_code,headers={'content-type':response.headers.get('content-type','application/json'),'Cache-Control':'no-store',
-                    **({'Server-Timing':response.headers['server-timing']} if 'server-timing' in response.headers else {})})
+        timing = response.headers.get('server-timing')
+        if measure_sessions:
+            completed = perf_counter()
+            stages = (
+                ('copilot_discovery', discovered - started),
+                ('copilot_upstream_headers', received_headers - sending),
+                ('copilot_upstream_body', completed - received_headers),
+                ('copilot_proxy_total', completed - started),
+            )
+            proxy_timing = ', '.join(f'{name};dur={seconds * 1000:.2f}' for name, seconds in stages)
+            timing = f'{timing}, {proxy_timing}' if timing else proxy_timing
+        headers = {'content-type': response.headers.get('content-type', 'application/json'),
+                   'Cache-Control': 'no-store'}
+        if timing:
+            headers['Server-Timing'] = timing
+        return Response(body, status_code=response.status_code, headers=headers)
     except httpx.TransportError:
         # A failed body read is an unavailable response, never a partially
         # successful command. Close it below and leave recovery to the caller.
