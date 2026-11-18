@@ -77,6 +77,60 @@ def test_cookie_and_browser_access(client, app):
         verify_token(access, app.state.settings.jwt_secret)
 
 
+def test_screener_binding_writes_accept_the_gateway_session_exchange(client, app, settings, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import httpx
+    from src.server.routes import strategy_spec as proxy
+    from src.strategy_spec_service import application
+    from src.strategy_spec_service.screener_bindings import ScreenerBindings
+
+    monkeypatch.setattr(application, "_load_strategy_spec_env", lambda: {"JWT_SECRET": settings.jwt_secret})
+    upstream = application.create_app()
+    upstream.state.strategy_spec_repository = object()
+    upstream.state.screener_execution = SimpleNamespace(
+        require_available=lambda: None,
+        native=SimpleNamespace(definition=AsyncMock(return_value={"definition_hash": "fixture"})),
+    )
+    save = AsyncMock(return_value={"items": [{"bindingId": "fixture", "enabled": True}]})
+    pause = AsyncMock(return_value={"items": [{"bindingId": "fixture", "enabled": False}]})
+    monkeypatch.setattr(ScreenerBindings, "save", save)
+    monkeypatch.setattr(ScreenerBindings, "set_enabled", pause)
+    monkeypatch.setattr(proxy, "require_service_license", lambda *args, **kwargs: None)
+    monkeypatch.setattr(proxy, "cloud_context_headers_from_request", lambda request: {})
+    monkeypatch.setattr(proxy, "_resolve_service_url", AsyncMock(return_value=("http://strategy-spec.test", 5, None)))
+    async_client = httpx.AsyncClient
+    monkeypatch.setattr(proxy.httpx, "AsyncClient", lambda **kwargs: async_client(
+        transport=httpx.ASGITransport(app=upstream), **kwargs,
+    ))
+    app.include_router(proxy.router)
+
+    path = "/spec/screener-bindings"
+    body = {"screenerId": "fixture", "packageId": 1, "versionId": 2}
+    reader = create_access_token("reader", secret=settings.jwt_secret, expire_minutes=5, roles=["reader"])
+    assert client.post(path, json=body).status_code == 401
+    assert client.post(path, json=body, headers={"Authorization": f"Bearer {reader}"}).status_code == 403
+    save.assert_not_awaited()
+
+    browser_token = login(client).json()["access_token"]
+    headers = {"Authorization": f"Bearer {browser_token}"}
+    spec_client = TestClient(upstream)
+    assert spec_client.post(path, json=body, headers=headers).status_code == 401
+    save.assert_not_awaited()
+
+    response = client.post(path, json=body, headers=headers)
+    assert response.status_code == 200, (response.json(), response.headers.get("X-Auth-Token-Verified"))
+    assert response.json()["items"][0]["enabled"] is True
+    assert spec_client.post(path, json=body, headers={"Authorization": f"Bearer {reader}"}).status_code == 403
+    save.assert_awaited_once()
+
+    response = client.patch(f"{path}/fixture", json={"enabled": False, "expectedRevision": 1}, headers=headers)
+    assert response.status_code == 200, response.json()
+    assert response.json()["items"][0]["enabled"] is False
+    pause.assert_awaited_once()
+
+
 def test_legacy_ttl(client, settings):
     response = client.post("/api/login", json=LOGIN)
     assert response.status_code == 200 and "set-cookie" not in response.headers

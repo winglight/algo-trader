@@ -1,4 +1,4 @@
-"""Resolve gateway-issued service credentials for owned Copilot operations."""
+"""Resolve gateway-issued service credentials for routes that require a user."""
 
 from datetime import datetime, timezone
 
@@ -10,10 +10,14 @@ from ati_shared_sdk.common.http_security import (
 )
 
 
-def install_copilot_authentication(app, *, secret: str | None) -> None:
+def install_gateway_authentication(app, *, secret: str | None) -> None:
     @app.middleware("http")
     async def authenticate(request, call_next):
-        if request.url.path.startswith("/spec/copilot/"):
+        path = request.url.path
+        requires_user = path.startswith("/spec/copilot/") or (
+            path == "/spec/screener-bindings" or path.startswith("/spec/screener-bindings/")
+        )
+        if requires_user:
             token = parse_authorization_header(request.headers.get("authorization"))
             try:
                 if not secret or not token:
@@ -37,6 +41,6 @@ def install_copilot_authentication(app, *, secret: str | None) -> None:
             except (InvalidTokenError, KeyError, TypeError, ValueError, OverflowError, OSError):
                 request.state.auth_error = "Invalid service credential"
         response = await call_next(request)
-        if request.url.path.startswith("/spec/copilot/"):
+        if requires_user:
             response.headers["Cache-Control"] = "no-store"
         return response
