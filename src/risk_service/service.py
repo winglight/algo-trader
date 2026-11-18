@@ -7232,7 +7232,7 @@ class RiskService:
         payload = await client.list_orders({'symbol': context.symbol, 'status': [
             OrderStatus.SUBMITTED.value, OrderStatus.PRESUBMITTED.value,
             OrderStatus.PENDING_SUBMIT.value, OrderStatus.UNKNOWN.value],
-            'include_deleted': False, 'page': 1, 'page_size': 100})
+            'exclude_options': True, 'include_deleted': False, 'page': 1, 'page_size': 100})
         items = payload.get('items') if isinstance(payload, Mapping) else None
         if not isinstance(items, list) or len(items) >= 100:
             raise RuntimeError('native_protection_snapshot_incomplete')
