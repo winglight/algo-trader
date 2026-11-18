@@ -462,6 +462,8 @@ async def _chat_installed_agent(config: LocalLlmProviderConfig, messages: list[d
     error = response.get("error")
     if isinstance(error, str) and error in {"LOCAL_AGENT_BUSY", "LOCAL_AGENT_MODEL_MISMATCH", "LOCAL_AGENT_TIMEOUT",
                                  "LOCAL_AGENT_REQUEST_FAILED", "LOCAL_AGENT_INVALID_RESPONSE",
+                                 "LOCAL_AGENT_EXIT_FAILED", "LOCAL_AGENT_NOT_INSTALLED", "LOCAL_AGENT_EMPTY_RESPONSE",
+                                 "LOCAL_AGENT_NETWORK_FAILED", "LOCAL_AGENT_AUTH_FAILED", "LOCAL_AGENT_RATE_LIMITED",
                                  "LOCAL_AGENT_INPUT_TOO_LARGE", "LOCAL_AGENT_OUTPUT_TOO_LARGE"}:
         raise RuntimeError(error)
     content = response.get("text")
