@@ -2185,6 +2185,80 @@ def test_history_recovery_allows_normal_bar_close_processing_grace(monkeypatch):
     )
 
 
+@pytest.mark.parametrize(
+    ('hour', 'snapshot_owner', 'snapshot_timeframe', 'recover'),
+    [(3, 'spec-deployment:43', '5m', False),
+     (16, 'spec-deployment:43', '5m', True),
+     (3, 'spec-deployment:9', '5m', True),
+     (3, 'spec-deployment:43', '1h', True)],
+)
+def test_recovery_uses_the_matching_qualified_subscription_calendar(
+    monkeypatch, hour, snapshot_owner, snapshot_timeframe, recover,
+):
+    now = datetime(2026, 11, 18, hour, 11, tzinfo=timezone.utc)
+    _freeze_service_datetime(monkeypatch, now)
+    service = StrategySpecService(market_data_client=object())
+    sid = 'QQQ|bar_5m'
+    binding = dict(subscriptionId=sid, symbol='QQQ', stream='bars', timeframe='5m')
+    deployment = dict(deployment_id=43, status='running', subscription_bindings=[binding])
+    stale = now - timedelta(hours=2)
+    snapshot = dict(
+        subscription_id=sid, symbol='QQQ', sec_type='STK', exchange='SMART',
+        timeframe=snapshot_timeframe, enable_bars=True,
+        bar_subscribers=[dict(owner_id=snapshot_owner, subscribed_at=stale.isoformat())],
+    )
+    queued = []
+    monkeypatch.setattr(service, '_queue_market_data_subscription_recovery',
+                        lambda item, **options: queued.append(options) or 'queued')
+
+    outcome = service._trigger_missing_market_data_subscription_recovery(
+        deployment, snapshots={sid: snapshot},
+        history_snapshots={sid: dict(count=20, lastBarAt=stale.isoformat())},
+    )
+    assert outcome == ('queued' if recover else 'none')
+    assert bool(queued) is recover
+    if not recover:
+        assert service._deployment_market_data_subscriptions_current(
+            deployment, snapshots={sid: snapshot},
+            history_snapshots={sid: dict(count=20, lastBarAt=stale.isoformat())},
+        )
+    assert binding == dict(subscriptionId=sid, symbol='QQQ', stream='bars', timeframe='5m')
+
+
+@pytest.mark.asyncio
+async def test_queued_history_repair_rechecks_the_qualified_calendar(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    now = datetime(2026, 11, 18, 3, 11, tzinfo=timezone.utc)
+    _freeze_service_datetime(monkeypatch, now)
+    sid = 'QQQ|bar_5m'
+    binding = dict(subscriptionId=sid, symbol='QQQ', stream='bars', timeframe='5m')
+    deployment = dict(deployment_id=43, status='running', subscription_bindings=[binding])
+    stale = (now - timedelta(hours=2)).isoformat()
+    snapshot = dict(subscription_id=sid, symbol='QQQ', sec_type='STK', exchange='SMART',
+                    timeframe='5m', enable_bars=True,
+                    bar_subscribers=[dict(owner_id='spec-deployment:43', subscribed_at=stale)])
+    client = _SnapshotMarketDataClient([snapshot])
+    client.repair_history_cache_range = AsyncMock()
+    repository = _RecoveryRepository()
+    repository.deployments = [deployment]
+    service = StrategySpecService(repository=repository, market_data_client=client)
+    service._subscription_recovery_force_existing[43] = False
+    monkeypatch.setattr(service, '_load_cached_history_snapshots',
+                        AsyncMock(return_value={sid: dict(count=20, lastBarAt=stale)}))
+    monkeypatch.setattr(service, '_ensure_workflow_history_coverage', AsyncMock(return_value=True))
+    monkeypatch.setattr(service, '_mark_market_data_subscriptions_ensured', AsyncMock(return_value=deployment))
+    monkeypatch.setattr(service, '_wake_deployment_runtime_for_pending_cached_bars', AsyncMock())
+    ensure = AsyncMock()
+    monkeypatch.setattr(service, '_ensure_market_data_subscriptions', ensure)
+
+    await service._recover_missing_market_data_subscriptions(43)
+
+    client.repair_history_cache_range.assert_not_awaited()
+    ensure.assert_not_awaited()
+    assert repository.runtime_state['subscriptionRecovery']['reason'] == 'subscriptions_already_current'
+
+
 @pytest.mark.asyncio
 async def test_background_recovery_reaches_native_subscription_api_without_service_restart(
     monkeypatch,

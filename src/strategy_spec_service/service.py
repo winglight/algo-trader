@@ -989,6 +989,7 @@ class StrategySpecService:
                 ):
                     continue
                 return False
+            calendar_binding = self._binding_with_recovery_calendar(binding, snapshot, owner_id=owner_id)
             processed_at = (self._processed_bar_timestamp_for_binding(deployment, binding)
                             if self._binding_is_decision_clock(deployment, binding) else None)
             pushed_at = self._parse_datetime(subscriber.get("pushed_at"))
@@ -1014,7 +1015,7 @@ class StrategySpecService:
             ):
                 return False
             history_update_due = self._history_snapshot_update_due(
-                binding,
+                calendar_binding,
                 history_snapshot if isinstance(history_snapshot, Mapping) else None,
                 now=now,
             )
@@ -1023,7 +1024,7 @@ class StrategySpecService:
                 and processed_at is not None
                 and (pushed_at is None or processed_at > pushed_at)
                 and not self._bar_binding_update_due(
-                    binding,
+                    calendar_binding,
                     reference_at=processed_at,
                     now=now,
                 )
@@ -1032,7 +1033,7 @@ class StrategySpecService:
             if history_update_due:
                 return False
             if self._bar_binding_update_due(
-                binding,
+                calendar_binding,
                 reference_at=processed_at if processed_at is not None else pushed_at or subscribed_at,
                 now=now,
             ):
@@ -1322,6 +1323,7 @@ class StrategySpecService:
                 continue
             if stream != "bars":
                 continue
+            calendar_binding = self._binding_with_recovery_calendar(binding, snapshot, owner_id=owner_id)
             history_snapshot = (
                 history_snapshots.get(subscription_id)
                 if history_snapshots is not None
@@ -1331,12 +1333,12 @@ class StrategySpecService:
             subscribed_at = self._parse_datetime(subscriber.get("subscribed_at"))
             source_reference_at = pushed_at or subscribed_at
             source_update_due = self._bar_binding_update_due(
-                binding,
+                calendar_binding,
                 reference_at=source_reference_at,
                 now=now,
             )
             history_update_due = self._history_snapshot_update_due(
-                binding,
+                calendar_binding,
                 history_snapshot if isinstance(history_snapshot, Mapping) else None,
                 now=now - timedelta(seconds=_LIVE_PUSH_PROCESSING_GRACE_SECONDS),
             )
@@ -5215,6 +5217,32 @@ class StrategySpecService:
             )
             return False, None
         return False, next_open.astimezone(timezone.utc)
+
+    @classmethod
+    def _binding_with_recovery_calendar(
+        cls, binding: Mapping[str, Any], snapshot: Mapping[str, Any] | None, *, owner_id: str,
+    ) -> Mapping[str, Any]:
+        """Fill missing calendar identity from this binding's qualified bar subscription."""
+        if not snapshot or not snapshot.get("enable_bars"):
+            return binding
+        timeframe = _normalize_runtime_timeframe(binding.get("timeframe"))
+        if (
+            not timeframe
+            or snapshot.get("subscription_id") != cls._canonical_market_data_subscription_id(binding)
+            or str(snapshot.get("symbol") or "").upper() != str(binding.get("symbol") or "").upper()
+            or _normalize_runtime_timeframe(snapshot.get("timeframe")) != timeframe
+            or not cls._extract_market_data_subscriber(snapshot, stream="bars", owner_id=owner_id)
+        ):
+            return binding
+        metadata = binding.get("metadata")
+        if not isinstance(metadata, Mapping):
+            metadata = {}
+        identity_fields = ("contractIdentity", "contract_identity", "secType", "sec_type",
+                           "assetClass", "asset_class", "exchange")
+        if (any(binding.get(field) for field in identity_fields)
+                or metadata.get("contractIdentity") or metadata.get("contract_identity")):
+            return binding
+        return cls._binding_with_market_data_contract_identity(binding, snapshot)
 
     @staticmethod
     def _binding_with_market_data_contract_identity(
@@ -15259,8 +15287,12 @@ class StrategySpecService:
                 for binding in subscription_bindings:
                     sid = self._canonical_market_data_subscription_id(binding)
                     interval = self._timeframe_interval_delta(str(binding.get("timeframe") or ""))
+                    calendar_binding = self._binding_with_recovery_calendar(
+                        binding, self._market_data_snapshot_for_binding(binding, snapshots=snapshots),
+                        owner_id=self._deployment_owner_id(deployment_id),
+                    )
                     if (interval is None or interval > timedelta(hours=1)
-                            or not self._history_snapshot_update_due(binding, history_snapshots.get(sid), now=now)):
+                            or not self._history_snapshot_update_due(calendar_binding, history_snapshots.get(sid), now=now)):
                         continue
                     seconds = interval.total_seconds()
                     end_at = datetime.fromtimestamp(int(now.timestamp() // seconds) * seconds, timezone.utc)
