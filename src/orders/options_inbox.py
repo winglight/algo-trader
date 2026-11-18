@@ -275,6 +275,11 @@ class OptionEventInbox:
     async def _apply_component(self, session, target, account, record, fact):
         state, native = await self._resolve(session, target, fact.correlation)
         if state is None:
+            if fact.kind == 'EXECUTION' and record['source'] == 'IB_OPTION_CALLBACK':
+                from .options_external_close import already_booked
+                booked = await already_booked(session, target, record, fact)
+                if booked is not None:
+                    return booked
             raise _PendingFact("BROKER_CORRELATION_PENDING")
         if fact.kind in {"LEG_LINK", "LEG_STATUS"}:
             leg = await rows(session, "SELECT leg_id FROM option_order_leg WHERE group_id=:id AND contract_id=:contract",

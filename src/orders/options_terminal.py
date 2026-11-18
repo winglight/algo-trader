@@ -59,9 +59,13 @@ def check_replacement_evidence(orders, account, *, now, stage):
 
 
 async def terminal_groups(session, orders, account):
+    return await native_terminal_groups(session, orders.query.context, [item.order_group for item in orders.groups], account)
+
+
+async def native_terminal_groups(session, target, groups, account):
     result = []
-    for item in sorted(orders.groups, key=lambda item: item.order_group.order_group_id):
-        identity = item.order_group.order_group_id
+    for group in sorted(groups, key=lambda item: item.order_group_id):
+        identity = group.order_group_id
         state = await row(session, "SELECT * FROM option_order_group WHERE group_id=:id", {"id": identity})
         if state["admission_phase"] == "ABORTED":
             from .options_unsent import retained_unsent_cancellation
@@ -91,9 +95,9 @@ async def terminal_groups(session, orders, account):
                 "BROKER_TERMINAL_REQUIRED", "A terminal parent must have an exact native order identity.")
         link = await row(session, """SELECT group_id FROM option_broker_order_link
             WHERE account_key=:key AND broker_order_session_key=:namespace AND broker_order_id=:native""",
-            {"key": account_key(orders.query.context), "namespace": status.correlation.broker_order_session_key,
+            {"key": account_key(target), "namespace": status.correlation.broker_order_session_key,
              "native": status.correlation.broker_order_id})
-        reference = native_order_reference(orders.query.context, status.correlation.broker_order_session_key, status.correlation.broker_order_id)
+        reference = native_order_reference(target, status.correlation.broker_order_session_key, status.correlation.broker_order_id)
         require(link is not None and link["group_id"] == identity and reference not in account.observation.open_order_refs,
                 "BROKER_ORDER_STILL_OPEN", "Account must independently confirm this native order is no longer open.")
         result.append(dict(group_id=identity, status=fact["status"], effective_at=status.effective_at, raw_receipt_id=fact["receipt_id"]))

@@ -66,7 +66,7 @@ class OptionAccountEvidenceService:
         # owns their collection independently of active Guardian sessions.
         # Its own options.account output never causes another native read.
         await run_change_worker(signals, self.collect_source,
-            topics={'runner.options.financial', 'runner.options.context'},
+            topics={'runner.options.financial', 'runner.options.context', 'orders.options.external_close'},
             registry_services={'broker-runner', 'orders'}, logger=logging.getLogger(__name__))
 
     async def guard(self, target: ExecutionTarget):

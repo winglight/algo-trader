@@ -268,6 +268,11 @@ class OptionOwnershipRepository:
             body = dict(protection=protection.model_dump(mode="json"), fills=sorted(fills, key=lambda item: item["fill_id"]), fee_revisions=fee_payloads)
             from .options_round_financials import round_financial_facts
             body.update(await round_financial_facts(session, query))
+            from .options_external_close import booked_closes
+            lot_ids = {item['lot_id'] for item in selected_lots}
+            external = [item.model_dump(mode='json') for item in await booked_closes(session, target) if item.lot_id in lot_ids]
+            if external:
+                body['external_closes'] = external
             return ResearchRoundEvidence(checkpoint=digest(body), **body)
 
 

@@ -77,6 +77,10 @@ class OptionFillRepository:
         require(fill.source == target.broker, "FILL_SOURCE_MISMATCH", "Native execution source must match the financial account.")
         key = account_key(target)
         execution = option_execution_key(target, fill.broker_execution_id, fill.contract_id)
+        if target.broker == 'IBKR':
+            external = await self._row(session, """SELECT execution_key FROM option_external_close_execution
+                WHERE account_key=:account AND execution_key=:execution""", {"account": key, "execution": execution})
+            require(external is None, "FILL_IDENTITY_CONFLICT", "This broker execution already belongs to an external close.")
         owner = await self._row(session, "SELECT * FROM option_order_effect_owner WHERE execution_key=:key", {"key": execution})
         require(owner is None or (owner["account_key"], owner["fill_id"], owner["group_id"], owner["leg_id"]) ==
                 (key, fill.fill_id, fill.order_group_id, fill.leg_id), "FEE_IDENTITY_CONFLICT", "Execution differs from its retained fee attribution.")

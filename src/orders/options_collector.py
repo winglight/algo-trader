@@ -26,6 +26,7 @@ class OptionJournalCollector:
         self._after_account = ""
         self._reported_pending = {}
         self.account_fees = None
+        self.account = None
         self.signals = signals
         self.copilot = None
 
@@ -366,6 +367,8 @@ class OptionJournalCollector:
             await self._replay_retained(target, refresh_identity=False)
             raise
         await self._replay_retained(target, refresh_identity=True)
+        from .options_external_close import apply_pending_external_closes
+        await apply_pending_external_closes(self.sessions, self.account, target, result['observed_runner_head'])
         if self.account_fees is not None:
             try:
                 await self.account_fees.collect(target, limit=100)

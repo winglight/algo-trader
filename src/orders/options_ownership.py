@@ -93,6 +93,8 @@ async def ownership_projection(session, target, *, exclude_lifecycle_activity=No
         released_consumed=released_consumed)
     from .options_lifecycle_allocation import apply_lifecycle_projection
     await apply_lifecycle_projection(session, target, projection, exclude_activity=exclude_lifecycle_activity)
+    from .options_external_close import apply_external_close_projection
+    await apply_external_close_projection(session, target, projection)
     if perf_counter()-started > .3:
         from .options_retained_authority import _validated
         cache = _validated.cache_info()

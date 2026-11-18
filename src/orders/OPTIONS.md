@@ -325,6 +325,19 @@ their separate original work; this loop does not claim complete broker history.
 Risk alone can POST an ExecutionTarget to `/internal/exposure/v1/orders/readiness`. Orders checks the independent option group writer, its current target guard and its Runner/Risk authorities. Ordinary stock cash policies and fees are not prerequisites. The existing five-second wire evidence retains legacy field names, with an empty `cash_policy_hashes`; it certifies option-group wiring only. Risk still combines it with option Runner/account evidence and its own option limits before option activation.
 
 
+## Native external close attribution
+
+Orders also recognizes standalone IBKR execution callbacks for a completely
+closed option lot. The source must prove no managed order reference, one
+unique opposite execution per contract, fresh zero broker quantity, and a
+single matching owned lot. Any reserved close slot needs its original native
+terminal proof. The collector books the external execution and all exact
+duplicates atomically, with the Account checkpoint and prior lot quantity.
+Orders retains the original receipts and projects the exit price and
+quantity without creating an order or assuming an unreported commission.
+Partial positions, competing lots and uncertain broker facts stay pending.
+The Orders migration is mirrored in both canonical installation schemas.
+
 ## Explicit lifecycle attribution
 
 `POST /internal/options/v1/lifecycle/allocate` is Options-only. Its strict request

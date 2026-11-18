@@ -538,6 +538,10 @@ def create_app(
         if resources.option_journal_collector is None and resources.redis_manager is not None:
             app.state.option_journal_collector.signals = option_changes
         if resources.option_journal_collector is None and option_account is not None:
+            if repository is None:
+                from .options_external_close import ensure_schema
+                await ensure_schema(option_sessions)
+            app.state.option_journal_collector.account = option_account
             app.state.option_journal_collector.account_fees = OptionAccountFeeCollector(
                 option_sessions, option_account, resources.option_context_guard)
         app.state.option_fee_review_service = OptionFeeReviewService(
