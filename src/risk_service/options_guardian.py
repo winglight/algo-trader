@@ -368,11 +368,28 @@ class OptionGuardian:
                     if isinstance(result, BaseException):
                         raise result
                 account, market, orders = results
-                account.require_fresh()
+                # A slow/unavailable quote must remain a pricing wait, rather
+                # than reporting that independently collected funds are stale.
+                require(market.executable, 'EXIT_BLOCKED_PRICE',
+                        'Closing needs executable native quotes: ' + ', '.join(market.quality_reasons))
+                try:
+                    account.require_fresh()
+                except OptionDomainError as exc:
+                    if not retry or exc.code not in EXIT_INPUT_REFRESH:
+                        raise
+                    # Do not repeat the same concurrent collection that aged
+                    # funds behind slow BBO I/O. Capture actual funds after
+                    # that wait, then acquire the short-lived sources last.
+                    account = await account_input(False)
+                    market, orders = await asyncio.gather(self.market.snapshot(market_query),
+                                                         self._orders().protection_snapshot(query))
+                    require(market.executable, 'EXIT_BLOCKED_PRICE',
+                            'Closing needs executable native quotes: ' + ', '.join(market.quality_reasons))
+                    account.require_fresh()
                 require(account.complete, 'ACCOUNT_RECONCILIATION_REQUIRED',
                         'Native account reconciliation: '+', '.join(account.blocking_reasons))
                 now = datetime.now(timezone.utc)
-                minimum = 2 if retry else 0
+                minimum = 2  # A retry must not mint a permit with no handoff window left.
                 quote_short = (utc_datetime(market.expires_at)-now).total_seconds() <= minimum
                 # The close permit is bounded by Orders' original five-second
                 # ownership clock as well as the quote. Refresh a nearly spent

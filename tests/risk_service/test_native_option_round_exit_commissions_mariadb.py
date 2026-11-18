@@ -34,8 +34,10 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('reason,long_close,gross', [('STOP','1.4','-180'),('TAKE_PROFIT','2.5','40')])
-async def test_native_fills_trigger_one_close_and_late_broker_fees_complete_net_pnl(reason,long_close,gross):
+@pytest.mark.parametrize('reason,long_close,long_fill,gross', [
+    ('STOP','1.4','1.4','-180'),('TAKE_PROFIT','2.5','2.5','40'),
+    ('STOP','1','1.01','-258')])
+async def test_native_fills_trigger_one_close_and_late_broker_fees_complete_net_pnl(reason,long_close,long_fill,gross):
     target=ExecutionTarget(account_id='test-'+str(uuid4()),broker='IBKR',environment='PAPER',profile_id='fixture',expected_generation=1)
     async with database(target_override=target) as (groups, fills, sessions, target):
         # The common fixture supplies the actual two-leg round/lot identities.
@@ -44,7 +46,8 @@ async def test_native_fills_trigger_one_close_and_late_broker_fees_complete_net_
         spec=spec.model_copy(update={'exit_policy':spec.exit_policy.model_copy(update={
             'due_at':utc_string(now+timedelta(hours=1)), 'initial_stop_value':'0.5',
             'take_profit_value':'1.5','trailing_enabled':False,'trailing_distance':None,
-            'trailing_activation_profit':None,'rule':None})})
+            'trailing_activation_profit':None,'rule':None,
+            **({'max_exit_slippage':'0'} if long_close=='1' else {})})})
         wire=opening.model_dump(mode='json')
         wire['order_group']['plan_hash']=content_hash('OptionExecutionSpec',spec.model_dump(mode='json'))
         opening=rehash(wire)
@@ -101,6 +104,8 @@ async def test_native_fills_trigger_one_close_and_late_broker_fees_complete_net_
         authority=build_close_authorization(details,now=now,group_id=target.account_id+'-close',
             command_id='synthetic-close',permit_id='synthetic-owned-close')
         closing=authority.command
+        if long_close=='1':
+            assert closing.order_group.signed_limit=='-0.01'  # Passive one-tick credit, never an added debit.
         assert closing.order_group.action=='CLOSE' and all(l.position_intent.endswith('_TO_CLOSE') for l in closing.order_group.legs)
         receipt=await groups.accept(closing,spec,adapter_id='ibkr_paper',issuer='risk',
             guardian_instance_id='guardian',close_permit=authority.permit)
@@ -118,7 +123,7 @@ async def test_native_fills_trigger_one_close_and_late_broker_fees_complete_net_
             preview_option_order=AsyncMock(side_effect=AssertionError('No pre-entry hypothetical CLOSE what-if')))
         service=OptionGroupService(groups,guard=N(guard=AsyncMock()),risk=None,runner=native)
         await service.dispatch(closing)
-        await native_fill(closing,0,long_close)
+        await native_fill(closing,0,long_fill)  # Actual synthetic callback can improve from the quoted boundary.
         await native_fill(closing,1,'1')
         with pytest.raises(OptionDomainError,match='DISPATCH_NOT_PENDING'):await service.dispatch(closing)
         native.submit_option_group.assert_awaited_once()
