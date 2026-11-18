@@ -4,11 +4,57 @@ from types import SimpleNamespace as N
 from unittest.mock import AsyncMock
 import asyncio
 
+import httpx
 import pytest
 
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import ExecutionTarget
+from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
 from src.account.options_service import OptionAccountEvidenceService
-from ati_shared_sdk.common.options.errors import require
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode, expected_reads', [('recover', 2), ('offline', 2), ('service_unavailable', 1)])
+async def test_account_retries_only_the_ownership_read_after_transport_loss(monkeypatch, mode, expected_reads):
+    target = ExecutionTarget(broker='IBKR', environment='PAPER', account_id='account',
+        profile_id='profile', expected_generation=1)
+    observation = N(execution_target=target)
+    capabilities = N(execution_target=target)
+    ownership = N(execution_target=target)
+    paths = []
+
+    def respond(request):
+        paths.append((request.method, request.url.path))
+        assert request.url.params['expected_generation'] == '1'
+        if mode == 'service_unavailable':
+            return httpx.Response(503, json={'error': {
+                'code': 'ORDERS_CONTROL_TRANSPORT_UNAVAILABLE', 'message': 'Downstream unavailable',
+            }})
+        if len(paths) == 1 or mode == 'offline':
+            raise httpx.RemoteProtocolError('connection dropped')
+        return httpx.Response(200, json={})
+
+    monkeypatch.setattr('ati_shared_sdk.common.options.orders_client.OrdersOwnershipEvidence',
+        N(model_validate=lambda _: ownership))
+    repository = N(record=AsyncMock(return_value={'checkpoint': 'original'}),
+        latest=AsyncMock(return_value={'complete': True}))
+    broker = N(guard_target=AsyncMock(), option_account_capabilities=AsyncMock(return_value=capabilities),
+        option_account_observation=AsyncMock(return_value=observation))
+    async with httpx.AsyncClient(base_url='http://orders', transport=httpx.MockTransport(respond)) as http:
+        orders = OptionOrdersClient('http://orders', service_token='test', client=http)
+        service = OptionAccountEvidenceService(repository, broker=broker, orders=orders)
+        if mode == 'recover':
+            assert await service.snapshot(target, refresh=True, max_age_ms=1000) == {'complete': True}
+            repository.record.assert_awaited_once_with(observation, ownership, capabilities)
+            repository.latest.assert_awaited_once_with(target, max_age_ms=1000, exact_context=True, checkpoint='original')
+        else:
+            with pytest.raises(OptionDomainError, match='ORDERS_CONTROL_TRANSPORT_UNAVAILABLE'):
+                await service.snapshot(target, refresh=True)
+            repository.record.assert_not_awaited()
+            repository.latest.assert_not_awaited()
+
+    assert paths == [('GET', '/internal/options/v1/ownership')] * expected_reads
+    broker.option_account_observation.assert_awaited_once_with(target)
 
 
 @pytest.mark.asyncio

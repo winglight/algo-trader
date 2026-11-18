@@ -5,6 +5,9 @@ from datetime import datetime, timezone
 import asyncio
 import logging
 from time import perf_counter
+
+import httpx
+
 from ati_shared_sdk.common.change_workers import run_change_worker
 from ati_shared_sdk.common.options.account_evidence import account_key
 
@@ -145,7 +148,19 @@ class OptionAccountEvidenceService:
             valid_until = getattr(capabilities, 'valid_until', None)
             if valid_until is not None and (utc_datetime(valid_until)-datetime.now(timezone.utc)).total_seconds() <= 10:
                 capabilities = await self.broker.option_account_capabilities(target)
-            ownership = await self.orders.option_ownership(target)
+            try:
+                ownership = await self.orders.option_ownership(target)
+            except OptionDomainError as exc:
+                if (exc.code != 'ORDERS_CONTROL_TRANSPORT_UNAVAILABLE' or exc.status != 503
+                        or not isinstance(exc.__cause__, (httpx.NetworkError, httpx.RemoteProtocolError))):
+                    raise
+                # Only the scoped read is repeated. The original native
+                # observation still has to satisfy the caller's age limit.
+                try:
+                    async with asyncio.timeout(1):
+                        ownership = await self.orders.option_ownership(target)
+                except TimeoutError:
+                    raise exc from None
             owned = perf_counter()
             require(observation.execution_target == ownership.execution_target == capabilities.execution_target == target,
                     "EXECUTION_TARGET_CHANGED", "Collected evidence differs from the requested scope.")
