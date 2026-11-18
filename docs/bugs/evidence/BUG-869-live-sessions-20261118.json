@@ -1,0 +1,35 @@
+{
+  "schema": "bug869.live-session-read.v1",
+  "capture_date": "2026-11-18",
+  "client_timezone": "Asia/Shanghai",
+  "endpoint": "https://ati-trading.broyustudio.com/copilot/sessions",
+  "method": "GET",
+  "capture_method": "Existing authenticated Chrome session; DevTools Network UI observations through accessibility. Five manual Chats menu openings. No HAR export or injected tracing code executed.",
+  "browser_assets": ["index-jeqL4Gnm.js"],
+  "git_revision_of_running_instance": "not independently established",
+  "samples": [
+    {"duration_ms": 634, "status": 200},
+    {"duration_ms": 467, "status": 200},
+    {"duration_ms": 423, "status": 200},
+    {"duration_ms": 447, "status": 200},
+    {"duration_ms": 371, "status": 200}
+  ],
+  "duration_precision": "Rounded whole milliseconds displayed by Chrome Network, not HAR precision",
+  "summary": {"count": 5, "minimum_ms": 371, "median_ms": 447, "maximum_ms": 634, "all_status_200": true, "all_below_1000ms": true},
+  "observation": {
+    "total_requests_in_network_panel": 9,
+    "events_requests_in_network_panel": 1,
+    "events_displayed_time": "1 min",
+    "network_timeline_displayed_ms": 70065,
+    "reads_of_deployments_exit_summary_daily_metrics_after_recording_started": 0,
+    "actions": ["Open Copilot", "Open and dismiss Chats five times", "Minimize and restore strategy list"],
+    "diagnostic_tab_closed": true
+  },
+  "privacy": "No credentials, request headers, conversation bodies, account balances or position records retained.",
+  "limits": [
+    "Five readings from one authenticated client are not a global latency guarantee.",
+    "Recording started after the initial dashboard load; it does not characterize initial dashboard reads.",
+    "This observation does not reproduce terminal authorization failures or prove the new retry fix is deployed.",
+    "The historical three-request screenshot still has no original initiator stack."
+  ]
+}
