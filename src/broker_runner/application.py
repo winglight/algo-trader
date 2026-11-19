@@ -9,7 +9,7 @@ import os
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from time import time
-from typing import Any, Awaitable, Callable, Mapping
+from typing import Any, Awaitable, Callable, Literal, Mapping
 
 from algo_trader_broker_sdk.submission_gate import FUTURE_PRE_SEND_SECONDS, FUTURE_SEND_DEADLINE_PARAM
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -227,6 +227,8 @@ class ExecutionPreparation(BaseModel):
     side: str
     position_effect: str
     preferences: dict[str, Any] | None = None
+    explicit_entry_type: Literal["MKT", "LMT"] | None = None
+    explicit_limit_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
 
 def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:

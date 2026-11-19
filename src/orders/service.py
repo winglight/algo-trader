@@ -2877,6 +2877,16 @@ class OrderExecutionService:
                 pending.quantity_decimal = submission.quantity_decimal
                 pending.remaining_quantity = available
 
+    @staticmethod
+    def _is_copilot_plan_entry(order: OrderSubmission | OrderRecord) -> bool:
+        return (
+            order.order_source is OrderSource.COPILOT
+            and order.position_effect is PositionEffect.OPEN
+            and order.intent_type == "ENTRY"
+            and order.metrics_owner_id == order.command_id
+            and re.fullmatch(r"copilot-plan:[0-9a-f]{64}", order.command_id or "") is not None
+        )
+
     async def _apply_execution_preferences(self, submission: OrderSubmission) -> None:
         raw = dict(submission.raw_payload or {})
         metadata = raw.get("metadata") if isinstance(raw.get("metadata"), Mapping) else {}
@@ -2903,11 +2913,14 @@ class OrderExecutionService:
                 "lastTradeDateOrContractMonth", "strike", "right", "multiplier", "tradingClass",
             )).rstrip(":")
         effect = submission.position_effect.value if isinstance(submission.position_effect, PositionEffect) else submission.position_effect
+        explicit_entry = self._is_copilot_plan_entry(submission)
         try:
             plan = await (await self._ensure_ib_client()).prepare_execution(
                 contract=contract,
                 instrument_id=instrument_id, side=submission.side.value, position_effect=str(effect or ""),
                 preferences=metadata.get("executionPreferences"),
+                **({"explicit_entry_type": submission.order_type.value,
+                    "explicit_limit_price": submission.limit_price} if explicit_entry else {}),
             )
         except Exception as exc:
             self._broker_manifest_cache = None
@@ -2916,7 +2929,7 @@ class OrderExecutionService:
         submission.tif = plan["timeInForce"]
         submission.limit_price = float(plan["limitPrice"]) if plan["limitPrice"] is not None else None
         submission.limit_price_decimal = plan["limitPrice"]
-        submission.pricing_policy = "runner_execution_settings"
+        submission.pricing_policy = "copilot_plan_entry" if explicit_entry else "runner_execution_settings"
         submission.pricing_trace_json = {**plan, "instrumentId": instrument_id}
         submission.raw_payload = {**raw, "executionSettings": submission.pricing_trace_json}
 
@@ -2978,7 +2991,7 @@ class OrderExecutionService:
                 trading_class=submission.trading_class,
                 contract_id=contract_id,
                 tif=tif,
-                account=submission.account if submission.reduce_only else None,
+                account=submission.account if submission.reduce_only or adapter_order_id is not None else None,
                 client_order_id=submission.client_order_id,
                 position_effect=position_effect,
                 adapter_order_id=adapter_order_id,
@@ -3022,7 +3035,7 @@ class OrderExecutionService:
             currency=currency,
             primary_exchange=submission.primary_exchange,
             tif=tif,
-            account=None,
+            account=submission.account if adapter_order_id is not None else None,
             client_order_id=submission.client_order_id,
             outside_rth=submission.outside_rth,
             position_effect=position_effect,
@@ -3420,6 +3433,68 @@ class OrderExecutionService:
             },
         )
 
+
+    async def modify_copilot_entry_limit(self, order_id: int, limit_price: float) -> OrderRecord:
+        """Amend one existing IBKR order, keeping its native identity and quantity."""
+        async with self._close_submission_lock:
+            order = self._buffered_order_state.get(order_id) or await self._repository.get_by_id(order_id)
+            if order is None:
+                raise OrderNotFoundError(f"order {order_id} not found")
+            if (not self._is_copilot_plan_entry(order) or order.order_type is not OrderType.LIMIT
+                    or order.status not in {OrderStatus.SUBMITTED, OrderStatus.PRESUBMITTED}):
+                raise OrderExecutionError("COPILOT_PLAN_LIMIT_NOT_WORKING")
+            adapter, _ = await self._active_adapter_identity()
+            if order.adapter_id != adapter or adapter != "ibkr_paper" or order.sec_type not in {"FUT", "STK"}:
+                raise OrderExecutionError("COPILOT_PLAN_LIMIT_MODIFICATION_UNAVAILABLE")
+            identifier = self._resolve_broker_identifier(order)
+            if not identifier or not order.account or not order.client_order_id:
+                raise OrderExecutionError("COPILOT_PLAN_LIMIT_NOT_WORKING")
+            raw = order.raw_payload or {}
+            currency = next((value for payload in self._iter_order_payload_mappings(order)
+                             if (value := self._metadata_text(payload, "currency"))), None)
+            currency = (currency or (self._settings.default_future_currency if order.sec_type == "FUT"
+                                    else self._settings.default_stock_currency)).strip().upper()
+            exchange = self._normalise_exchange(order.symbol, order.sec_type, order.exchange)
+            tif = (self._metadata_text(order.pricing_trace_json or {}, "timeInForce")
+                   or self._settings.default_time_in_force).strip().upper()
+            submission = OrderSubmission(
+                symbol=order.symbol, side=self._normalise_side(order.side or order.action),
+                quantity=order.quantity, order_type=OrderType.LIMIT, limit_price=limit_price,
+                sec_type=order.sec_type, last_trade_date=order.last_trade_date, local_symbol=order.local_symbol,
+                primary_exchange=order.primary_exchange, trading_class=order.trading_class,
+                contract_fingerprint=order.contract_fingerprint, position_effect=order.position_effect,
+                client_order_id=order.client_order_id, account=order.account, raw_payload=raw,
+                order_source=order.order_source, metrics_owner_id=order.metrics_owner_id,
+            )
+            await self._enforce_global_risk_gate(submission)
+
+            async def send_modification():
+                return await self._submit_to_ib(submission=submission, sec_type=order.sec_type,
+                    exchange=exchange, currency=currency, tif=tif, adapter_order_id=identifier)
+
+            try:
+                result = (await self._exposure_admission.dispatch(order, submission, send_modification, modification=True)
+                          if self._exposure_admission is not None else await send_modification())
+                if result.adapter_id != adapter or str(result.adapter_order_id) != identifier:
+                    raise OrderExecutionError("COPILOT_PLAN_LIMIT_CHANGE_UNCONFIRMED")
+                client = await self._ensure_ib_client()
+                orders = await client.request_open_orders()
+            except (BrokerError, OptionDomainError) as exc:
+                raise OrderExecutionError("COPILOT_PLAN_LIMIT_CHANGE_UNCONFIRMED") from exc
+            for update in orders:
+                native = (update.message or {}).get("order") or {}
+                if (update.adapter_id == adapter and str(update.adapter_order_id) == identifier
+                        and native.get("orderRef") == order.client_order_id and native.get("account") == order.account
+                        and self._safe_float(native.get("lmtPrice")) == limit_price):
+                    updated = await self._repository.update_fields(order_id, {
+                        "price": limit_price, "limit_price": limit_price,
+                        "price_decimal": canonical_decimal_string(str(limit_price)),
+                    })
+                    if updated is not None:
+                        await self._maybe_publish_status(updated, datetime.now(timezone.utc), False, None,
+                                                         previous_record=order)
+                        return updated
+            raise OrderExecutionError("COPILOT_PLAN_LIMIT_CHANGE_UNCONFIRMED")
 
     async def modify_stop_order(
         self,
@@ -11540,6 +11615,7 @@ class OrderExecutionService:
             "symbol": record.symbol,
             "side": record.side.value if record.side else None,
             "order_type": record.order_type.value if record.order_type else None,
+            "limit_price": record.limit_price,
             "status": record.status.value if record.status else None,
             "quantity": record.quantity,
             "filled_quantity": record.filled_quantity,

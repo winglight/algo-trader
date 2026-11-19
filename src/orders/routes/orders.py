@@ -185,6 +185,23 @@ class ModifyStopOrderPayload(BaseModel):
         return self
 
 
+class ModifyCopilotEntryLimitPayload(BaseModel):
+    limit_price: float = Field(gt=0, allow_inf_nan=False)
+
+
+@router.patch("/orders/{order_id:int}/copilot-entry-limit", summary="Modify a working Copilot entry limit")
+async def modify_copilot_entry_limit(
+    order_id: int, request: Request, payload: ModifyCopilotEntryLimitPayload,
+) -> dict[str, Any]:
+    try:
+        record = await _get_service(request).modify_copilot_entry_limit(order_id, payload.limit_price)
+    except OrderNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except OrderExecutionError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return {"order": _record_payload(record)}
+
+
 def _get_service(request: Request) -> OrderExecutionService:
     service = getattr(request.app.state, "order_service", None)
     if service is None:

@@ -215,7 +215,7 @@ def test_real_app_rejects_browser_or_other_audience_credentials(setup, monkeypat
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('price,kind', [(99.0,'limit'),(100.125,'market'),(101.0,'market')])
+@pytest.mark.parametrize('price,kind', [(99.0,'market'),(100.125,'market'),(101.0,'limit')])
 async def test_direct_entry_submits_now_with_native_risk_and_frozen_recovery(setup, price, kind):
     from ati_shared_sdk.common.orders_api import OrderRecordPayload
     service,adopter,payload,identity=setup
@@ -290,7 +290,7 @@ async def test_direct_risk_refusal_does_not_submit_or_claim_a_fill(setup):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('side,price,kind', [('sell',99,'market'),('sell',100,'market'),('sell',101,'limit'),('buy',99,'limit'),('buy',100,'market'),('buy',101,'market'),('buy',111,'market'),('sell',89,'market')])
+@pytest.mark.parametrize('side,price,kind', [('sell',99,'limit'),('sell',100,'market'),('sell',101,'market'),('buy',99,'market'),('buy',100,'market'),('buy',101,'limit')])
 async def test_direct_routing_is_symmetric_and_uses_exact_planned_limit(setup,side,price,kind):
     from src.strategy_spec_service.copilot_direct import prepare
     from src.copilot_service.compiler import compile_workflow
@@ -306,6 +306,7 @@ async def test_direct_routing_is_symmetric_and_uses_exact_planned_limit(setup,si
     assert result['orderType']==kind
     assert result['intent']['limitPrice']==(100 if kind=='limit' else None)
     assert result['intent']['side']==side
+    assert result['intent']['metadata']['entrySignal']['entryPrice']==(100 if kind=='limit' else price)
 
 
 @pytest.mark.asyncio
@@ -340,6 +341,7 @@ async def test_single_target_with_multiple_units_does_not_enable_partial_exit(se
 @pytest.mark.asyncio
 @pytest.mark.parametrize('change',[
  {'stop_loss_price':102}, {'take_profit_prices':[99]},
+ {'entry_price':97}, {'entry_price':105},
  {'take_profit_prices':[105,109]}, {'take_profit_prices':[109,105],'first_take_profit_quantity':1},
  {'quantity':1,'take_profit_prices':[105,109],'first_take_profit_quantity':1},
  {'take_profit_prices':[105,109],'first_take_profit_quantity':2},
@@ -374,3 +376,70 @@ async def test_expired_unknown_dispatch_can_recover_but_cannot_submit_a_new_orde
     assert expired.value.detail['code']=='COPILOT_PLAN_EXPIRED'
     service._orders_client.submit_order_intent.assert_awaited_once()
     service._risk_client.evaluate_order.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_manual_entry_changes_order_routing_without_rewriting_the_plan(setup):
+    service, _, payload, identity = setup
+    before = await service.repository.fetch_one('SELECT result_json FROM copilot_turns')
+    payload = api.ExecutePlan.model_validate({**payload.model_dump(by_alias=True), 'entryPrice': 99})
+    receipt = await api.execute_plan(service, payload, identity, 'operator')
+    assert receipt['entryPrice'] == 99
+    assert receipt['orderType'] == 'limit'
+    assert receipt['context']['executionOverrides']['entryPrice'] == '99.0'
+    intent = service._orders_client.submit_order_intent.await_args.args[0]
+    assert intent['limitPrice'] == 99
+    assert await service.repository.fetch_one('SELECT result_json FROM copilot_turns') == before
+    assert await api.execute_plan(service, payload, identity, 'operator') == receipt
+
+
+def test_owned_working_limit_can_be_amended_and_cancelled(setup):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from ati_shared_sdk.common.http_security import get_current_user
+    from ati_shared_sdk.common.orders_api import OrderRecordPayload
+
+    service, _, payload, identity = setup
+    app = FastAPI()
+    app.state.strategy_spec_service = service
+    authority = AsyncMock(return_value=identity)
+    app.state.copilot_plan_authority = SimpleNamespace(authorize=authority)
+    app.include_router(api.router)
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(username='operator', roles=('admin',))
+    client = TestClient(app)
+
+    receipt = client.post('/spec/copilot/plans/execute', json=payload.model_dump(by_alias=True)).json()
+    assert receipt['orderType'] == 'limit'
+    entry = OrderRecordPayload(
+        id=10, adapter_id='ibkr_paper', status='Submitted', order_type='LMT', symbol='QQQ',
+        quantity=2, filled_quantity=1, limit_price=100.125,
+        metrics_owner_id='copilot-plan:'+receipt['operationId'],
+    )
+    orders = service._orders_client
+    orders.get_order = AsyncMock(return_value=entry)
+    orders.modify_copilot_entry_limit = AsyncMock(return_value=entry.model_copy(update={'limit_price': 100}))
+    orders.cancel_order = AsyncMock(return_value=entry.model_copy(update={'status': 'Cancelled'}))
+    path = f'/spec/copilot/plans/{payload.turn_id}/{payload.plan_id}/order'
+
+    authority.return_value = {**identity, 'owner': 'foreign'}
+    assert client.patch(path, json={'limitPrice': 100}).status_code == 404
+    orders.get_order.assert_not_awaited()
+    authority.return_value = identity
+    assert client.patch(path, json={'limitPrice': 95}).status_code == 422
+    orders.modify_copilot_entry_limit.assert_not_awaited()
+
+    response = client.patch(path, json={'limitPrice': 100})
+    assert response.status_code == 200, response.text
+    assert response.json()['order']['limit_price'] == 100
+    risk_request = service._risk_client.evaluate_order.await_args.args[0]
+    assert risk_request.entry_price == 100 and risk_request.quantity == 1
+    orders.modify_copilot_entry_limit.assert_awaited_once_with(10, 100)
+
+    response = client.delete(path)
+    assert response.status_code == 200 and response.json()['order']['status'] == 'Cancelled'
+    orders.cancel_order.assert_awaited_once_with(10)
+    orders.get_order.return_value = entry.model_copy(update={'status': 'Filled'})
+    assert client.patch(path, json={'limitPrice': 100}).status_code == 409
+    assert client.delete(path).status_code == 409
+    orders.cancel_order.assert_awaited_once_with(10)
+    service._orders_client.submit_order_intent.assert_awaited_once()

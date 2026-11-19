@@ -10,6 +10,7 @@ from ati_shared_sdk.common.copilot.authorization import ProductAuthority
 from ati_shared_sdk.common.copilot.contracts import canonical
 from ati_shared_sdk.common.copilot.contracts import CopilotError
 from ati_shared_sdk.common.copilot.trade_plans import PlanProposal, resolve_plans, confirmed_execution_plan
+from ati_shared_sdk.common.orders_api import OrderServiceError, OrderServiceResponseError
 
 router = APIRouter(tags=['copilot-plans'])
 SCHEMA = '''CREATE TABLE IF NOT EXISTS strategy_copilot_plan_executions (
@@ -27,10 +28,16 @@ class ExecutePlan(BaseModel):
     quantity: float = Field(gt=0)
     target_index: int = Field(alias='targetIndex', ge=0, le=3)
     expires_at: float = Field(alias='expiresAt', gt=0)
+    entry_price: float | None = Field(default=None, alias='entryPrice', gt=0)
     stop_loss_price: float | None = Field(default=None, alias='stopLossPrice', gt=0)
     take_profit_prices: list[float] | None = Field(default=None, alias='takeProfitPrices', min_length=1, max_length=2)
     first_take_profit_quantity: float | None = Field(default=None, alias='firstTakeProfitQuantity', gt=0)
     execution_mode: Literal['conditional', 'direct'] = Field(default='direct', alias='executionMode')
+
+
+class AmendLimit(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    limit_price: float = Field(alias='limitPrice', gt=0, allow_inf_nan=False)
 
 
 async def authority(request, user, *, write):
@@ -76,19 +83,23 @@ def operation_id(owner, turn_id, plan_id):
 async def execute_plan(service, payload, identity, username):
     repository = service.repository
     plan, provenance = await owned_plan(repository,identity['owner'],payload.turn_id,payload.plan_id)
-    if any(value is not None for value in (payload.stop_loss_price,payload.take_profit_prices,payload.first_take_profit_quantity)):
+    if any(value is not None for value in (
+        payload.entry_price, payload.stop_loss_price, payload.take_profit_prices, payload.first_take_profit_quantity
+    )):
+        if payload.entry_price is not None:
+            plan = {**plan, 'entryPrice': str(payload.entry_price)}
         try:
             plan = confirmed_execution_plan(plan,stop=payload.stop_loss_price,targets=payload.take_profit_prices,
                 first_quantity=payload.first_take_profit_quantity,quantity=payload.quantity)
         except ValueError as error:
             raise HTTPException(422,detail={'code':str(error)}) from None
-        provenance = {**provenance,'executionOverrides':{'stopLossPrice':plan['stopLossPrice'],
+        provenance = {**provenance,'executionOverrides':{'entryPrice':plan['entryPrice'],'stopLossPrice':plan['stopLossPrice'],
             'takeProfitPrices':plan['takeProfitPrices'],'firstTakeProfitQuantity':payload.first_take_profit_quantity,'source':'user_confirmed'}}
     if payload.target_index >= len(plan['takeProfitPrices']):
         raise HTTPException(422,detail={'code':'COPILOT_PLAN_TARGET_INVALID'})
     operation = operation_id(identity['owner'],payload.turn_id,payload.plan_id)
     request_values = payload.model_dump()
-    for key in ('stop_loss_price','take_profit_prices','first_take_profit_quantity'):
+    for key in ('entry_price','stop_loss_price','take_profit_prices','first_take_profit_quantity'):
         if request_values[key] is None:
             request_values.pop(key)
     if payload.execution_mode == 'conditional':
@@ -108,29 +119,28 @@ async def execute_plan(service, payload, identity, username):
             if payload.execution_mode != 'direct' or (prior and prior.get('deployment_id')):
                 # Preserve legacy receipts; never create/restart their runners.
                 raise HTTPException(409, detail={'code':'COPILOT_PLAN_DIRECT_EXECUTION_REQUIRED'})
-            if prior is None:
-                now = time.time()
-                if payload.expires_at <= now:
-                    raise HTTPException(422,detail={'code':'COPILOT_PLAN_EXPIRED'})
-                await repository.execute('''INSERT INTO strategy_copilot_plan_executions
-                    (operation_id,owner,turn_id,plan_id,request_hash,request_json,armed_at,expires_at,state,created_at)
-                    VALUES (?,?,?,?,?,?,?,?,'pending',?)''',
-                    (operation,identity['owner'],payload.turn_id,payload.plan_id,request_hash,canonical(payload.model_dump(by_alias=True)),now,payload.expires_at,now))
-                prior = dict(armed_at=now,expires_at=payload.expires_at,deployment_id=None)
             from .copilot_order_protection import build, restore
             from .copilot_direct import prepare, submit
-            prepared = json.loads(prior.get('receipt_json') or 'null')
+            now = time.time()
+            prepared = json.loads(prior['receipt_json']) if prior and prior.get('receipt_json') else None
             protection = prepared['orderProtection'] if prepared else build(plan, operation, provenance)
             execution_spec = restore(protection)
             owner = dict(package_key='copilot', package_name='copilot', metrics_owner_id='copilot-plan:'+operation)
             if prepared is None:
-                if prior['expires_at'] <= time.time():
-                    raise HTTPException(409,detail={'code':'COPILOT_PLAN_EXPIRED'})
+                if payload.expires_at <= now:
+                    raise HTTPException(409 if prior else 422,detail={'code':'COPILOT_PLAN_EXPIRED'})
                 prepared = await prepare(service, plan, payload, owner, execution_spec, operation, provenance)
-                prepared.update(orderProtection=protection, expiresAt=prior['expires_at'])
+                prepared.update(orderProtection=protection, expiresAt=payload.expires_at)
                 # Persist exact intent and protection BEFORE submitting an order.
-                await repository.execute('UPDATE strategy_copilot_plan_executions SET receipt_json=? WHERE operation_id=?',
-                    (canonical(prepared), operation))
+                if prior is None:
+                    await repository.execute('''INSERT INTO strategy_copilot_plan_executions
+                        (operation_id,owner,turn_id,plan_id,request_hash,request_json,armed_at,expires_at,state,receipt_json,created_at)
+                        VALUES (?,?,?,?,?,?,?,?,'pending',?,?)''',
+                        (operation,identity['owner'],payload.turn_id,payload.plan_id,request_hash,
+                         canonical(payload.model_dump(by_alias=True)),now,payload.expires_at,canonical(prepared),now))
+                else:
+                    await repository.execute('UPDATE strategy_copilot_plan_executions SET receipt_json=? WHERE operation_id=?',
+                        (canonical(prepared), operation))
             receipt = dict(operationId=operation,turnId=payload.turn_id,planId=payload.plan_id,
                 orderSource='copilot', orderProtection=protection,
                 quantity=payload.quantity,stopLossPrice=plan['stopLossPrice'],
@@ -175,3 +185,74 @@ async def read(turn_id:str,plan_id:str,request:Request,user=Depends(get_current_
         receipt['deploymentStatus'] = deployment['status'] if deployment else 'unavailable'
     from .copilot_direct import observe
     return await observe(request.app.state.strategy_spec_service, receipt)
+
+
+@router.patch('/spec/copilot/plans/{turn_id}/{plan_id}/order')
+@router.delete('/spec/copilot/plans/{turn_id}/{plan_id}/order')
+async def manage_limit(turn_id: str, plan_id: str, request: Request, payload: AmendLimit | None = None,
+                       user=Depends(get_current_user)):
+    identity = await authority(request, user, write=True)
+    service = request.app.state.strategy_spec_service
+    plan, _ = await owned_plan(service.repository, identity['owner'], turn_id, plan_id)
+    operation = operation_id(identity['owner'], turn_id, plan_id)
+    await service.repository.execute(SCHEMA)
+    row = await service.repository.fetch_one(
+        "SELECT receipt_json FROM strategy_copilot_plan_executions WHERE operation_id=? AND state='started'", (operation,))
+    receipt = json.loads(row['receipt_json']) if row and row['receipt_json'] else {}
+    order_id = (receipt.get('order') or {}).get('id')
+    if receipt.get('executionMode') != 'direct' or not order_id:
+        raise HTTPException(409, detail={'code': 'COPILOT_PLAN_LIMIT_NOT_WORKING'})
+
+    from .copilot_direct import evaluate, order_snapshot, validate_future_limit
+    if service._orders_client is None:
+        raise HTTPException(503, detail={'code': 'COPILOT_PLAN_EXECUTION_UNAVAILABLE'})
+    try:
+        retained_order = await service._orders_client.get_order(order_id)
+        current = order_snapshot(retained_order)
+        if (retained_order.metrics_owner_id != 'copilot-plan:'+operation
+                or current['order_type'] != 'LMT' or current['status'] not in {'Submitted', 'PreSubmitted'}
+                or current['broker_native_status'] in {'PendingCancel', 'PendingCxl', 'CancelSubmitted'}):
+            raise HTTPException(409, detail={'code': 'COPILOT_PLAN_LIMIT_NOT_WORKING'})
+        if request.method == 'DELETE':
+            order = await service._orders_client.cancel_order(order_id)
+        else:
+            if payload is None:
+                raise HTTPException(422, detail={'code': 'COPILOT_PLAN_PRICES_INVALID'})
+            if current['adapter_id'] != 'ibkr_paper':
+                raise HTTPException(409, detail={'code': 'COPILOT_PLAN_LIMIT_MODIFICATION_UNAVAILABLE'})
+            if service._risk_client is None:
+                raise HTTPException(503, detail={'code': 'COPILOT_PLAN_EXECUTION_UNAVAILABLE'})
+            from .copilot_order_protection import restore
+            from ati_shared_sdk.common.pretrade_risk import resolve_pretrade_risk_distance
+            entry, stop = payload.limit_price, float(receipt['confirmedStopLossPrice'])
+            record = retained_order.model_dump(mode='json')
+            validate_future_limit(plan['symbol'], record.get('sec_type'), entry)
+            targets = [float(price) for price in receipt['confirmedTakeProfitPrices']]
+            direction = 1 if plan['side'] == 'buy' else -1
+            if (entry - stop) * direction <= 0 or any((target - entry) * direction <= 0 for target in targets):
+                raise HTTPException(422, detail={'code': 'COPILOT_PLAN_PRICES_INVALID'})
+            remaining = float(current['quantity'] or 0) - float(current['filled_quantity'] or 0)
+            if remaining <= 0:
+                raise HTTPException(409, detail={'code': 'COPILOT_PLAN_LIMIT_NOT_WORKING'})
+            spec = restore(receipt['orderProtection'])
+            references = dict(copilotStop=stop, copilotTarget=targets[-1])
+            if len(targets) == 2:
+                references['copilotPartialTarget'] = targets[0]
+            signal = dict(entryPrice=entry, referenceLevels=references, side=plan['side'], symbol=plan['symbol'])
+            fingerprint = str(record.get('contract_fingerprint') or '')
+            contract_id = fingerprint.removeprefix('conid:')
+            intent = dict(intentId='copilot-plan:'+operation, symbol=plan['symbol'], side=plan['side'],
+                          localSymbol=record.get('local_symbol'), contractId=int(contract_id) if contract_id.isdigit() else None,
+                          quantity=remaining, metadata=dict(entrySignal=signal))
+            decision = await evaluate(service, dict(intent=intent, stopLossPrice=stop,
+                riskDistance=resolve_pretrade_risk_distance(signal, spec.exit_engine_spec, None)),
+                dict(package_key='copilot'), spec)
+            if not decision.permitted:
+                raise HTTPException(409, detail={'code': 'COPILOT_PLAN_LIMIT_CHANGE_RISK_REJECTED'})
+            order = await service._orders_client.modify_copilot_entry_limit(order_id, entry)
+    except OrderServiceResponseError as error:
+        code = error.detail if isinstance(error.detail, str) and error.detail.startswith('COPILOT_PLAN_') else 'COPILOT_PLAN_OUTCOME_UNKNOWN'
+        raise HTTPException(409, detail={'code': code}) from error
+    except OrderServiceError as error:
+        raise HTTPException(503, detail={'code': 'COPILOT_PLAN_OUTCOME_UNKNOWN'}) from error
+    return {**receipt, 'order': order_snapshot(order)}

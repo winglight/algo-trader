@@ -1,20 +1,29 @@
 """Explicit Copilot entry through native Risk/Orders, with a frozen retry payload."""
 from datetime import datetime, timezone
+from decimal import Decimal
 import math
 import time
 from fastapi import HTTPException
 from ati_shared_sdk.common.schemas import OrderIntent
 from ati_shared_sdk.common.risk_api import OrderEvaluationRequest
+from ati_shared_sdk.common.pricing_defaults import resolve_min_price_increment
 
 
 def workflow_id(spec):
     return spec.workflow_id if hasattr(spec, 'workflow_id') else spec.metadata.workflow_id
 
+def validate_future_limit(symbol, sec_type, price):
+    tick = resolve_min_price_increment(symbol, 'FUT') if sec_type == 'FUT' else None
+    if tick is not None and Decimal(str(price)) % Decimal(str(tick)):
+        raise HTTPException(422, detail={'code': 'COPILOT_PLAN_LIMIT_TICK_INVALID'})
+
+
 
 def order_snapshot(order):
     value = order.model_dump(mode='json') if hasattr(order, 'model_dump') else dict(order)
-    return {key: value.get(key) for key in ('id', 'status', 'side', 'order_type', 'quantity',
-        'filled_quantity', 'avg_fill_price', 'fill_price', 'position_effect', 'exit_reason_semantic', 'notes')}
+    return {key: value.get(key) for key in ('id', 'status', 'side', 'order_type', 'limit_price', 'quantity',
+        'filled_quantity', 'avg_fill_price', 'fill_price', 'position_effect', 'exit_reason_semantic',
+        'notes', 'broker_native_status', 'rejection_reason', 'adapter_id')}
 
 
 async def prepare(service, plan, payload, deployment, spec, operation, provenance):
@@ -24,17 +33,19 @@ async def prepare(service, plan, payload, deployment, spec, operation, provenanc
     if market is None:
         raise HTTPException(503, detail={'code': 'COPILOT_PLAN_PRICE_UNAVAILABLE'})
     quote = await market.fetch_latest_price(plan['symbol'])
-    raw = quote.price if hasattr(quote, 'price') else quote.get('price')
+    raw = quote.get('price') if isinstance(quote, dict) else getattr(quote, 'price', None)
     price = float(raw) if raw is not None and not isinstance(raw, bool) else float('nan')
     if not math.isfinite(price) or price <= 0:
         raise HTTPException(409, detail={'code': 'COPILOT_PLAN_PRICE_UNAVAILABLE'})
     entry, stop = float(plan['entryPrice']), float(plan['stopLossPrice'])
     target = float(plan['takeProfitPrices'][1 if plan.get('partialCloseQuantity') else payload.target_index])
-    reached = price >= entry if plan['side'] == 'buy' else price <= entry
-    kind = 'market' if reached else 'limit'
+    use_market = price <= entry if plan['side'] == 'buy' else price >= entry
+    kind = 'market' if use_market else 'limit'
     contract = await service._resolve_strategy_runtime_contract_identity(symbol=plan['symbol'])
+    if kind == 'limit':
+        validate_future_limit(plan['symbol'], contract.get('sec_type'), entry)
     stamp = datetime.now(timezone.utc).isoformat()
-    signal = dict(symbol=plan['symbol'], side=plan['side'], entryPrice=price if reached else entry,
+    signal = dict(symbol=plan['symbol'], side=plan['side'], entryPrice=price if use_market else entry,
         timestamp=stamp, referenceLevels=dict(copilotStop=stop, copilotTarget=target))
     if plan.get('partialCloseQuantity'):
         signal['referenceLevels']['copilotPartialTarget'] = float(plan['takeProfitPrices'][0])
@@ -66,8 +77,17 @@ async def submit(service, prepared, deployment, spec):
         return order_snapshot(retained.items[0])
     if prepared.get('expiresAt', float('inf')) <= time.time():
         raise HTTPException(409, detail={'code':'COPILOT_PLAN_EXPIRED'})
+    decision = await evaluate(service, prepared, deployment, spec)
+    if not decision.permitted:
+        return dict(status='Rejected', rejectionReason=decision.reason)
+    command = await service._orders_client.submit_order_intent(intent)
+    return order_snapshot(command.order)
+
+
+async def evaluate(service, prepared, deployment, spec):
+    intent = prepared['intent']
     signal = intent['metadata']['entrySignal']
-    decision = await service._risk_client.evaluate_order(OrderEvaluationRequest(
+    return await service._risk_client.evaluate_order(OrderEvaluationRequest(
         symbol=intent['symbol'], side=intent['side'].upper(), quantity=intent['quantity'],
         entryPrice=signal['entryPrice'], stopPrice=float(prepared['stopLossPrice']),
         riskDistance=prepared['riskDistance'], referenceLevels=signal['referenceLevels'],
@@ -77,11 +97,6 @@ async def submit(service, prepared, deployment, spec):
         decisionTraceId=intent['intentId'], timestamp=datetime.now(timezone.utc).isoformat(),
         riskManagementSpec=spec.risk_management_spec.model_dump(by_alias=True, mode='json'),
         exitEngineSpec=spec.exit_engine_spec.model_dump(by_alias=True, mode='json')))
-    if not decision.permitted:
-        return dict(status='Rejected', rejectionReason=decision.reason)
-    command = await service._orders_client.submit_order_intent(intent)
-    order = order_snapshot(command.order)
-    return order
 
 
 async def observe(service, receipt):

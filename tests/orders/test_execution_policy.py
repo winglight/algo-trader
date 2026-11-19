@@ -220,3 +220,37 @@ async def test_orders_preparation_and_gate_never_query_or_transmit_connection_id
     assert 'accountId' not in str(submission.raw_payload)
     assert 'profileId' not in str(submission.raw_payload)
     repo.fetch_one.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,price", [(OrderType.LIMIT, 99.25), (OrderType.MARKET, None)])
+async def test_copilot_plan_type_and_price_reach_the_native_order_with_account_tif(kind, price):
+    broker = client()
+    repository = Repository(account_id=None)
+
+    async def prepare_native(**kwargs):
+        return await prepare_strategy_execution(repository, broker, **kwargs)
+
+    broker.prepare_execution = AsyncMock(side_effect=prepare_native)
+    repository.get_by_command_id = AsyncMock(return_value=None)
+    service = OrderExecutionService(repository, OrdersServiceSettings(), ib_client_factory=lambda: broker)
+    service._ensure_broker_switch_allows_submission = AsyncMock()
+    service._enforce_global_risk_gate = AsyncMock()
+    service._create_pending_record = AsyncMock(return_value=SimpleNamespace(id=None))
+    service._submit_to_ib = AsyncMock(return_value=object())
+    service._finalise_submission = AsyncMock(return_value=OrderRecord(symbol="SPY"))
+    service._maybe_schedule_market_timeout = Mock()
+    owner = "copilot-plan:" + "a" * 64
+    submission = OrderSubmission(
+        symbol="SPY", sec_type="STK", side=OrderSide.BUY, quantity=1, order_type=kind, limit_price=price,
+        order_source=OrderSource.COPILOT, position_effect=PositionEffect.OPEN, intent_type="ENTRY",
+        command_id=owner, metrics_owner_id=owner,
+        raw_payload={"metadata": {"executionPreferences": {"entryOrderType": "MKT" if price else "LMT", "timeInForce": "GTC"}}},
+    )
+    await service.submit_order(submission)
+
+    sent = service._submit_to_ib.await_args.kwargs
+    assert sent["submission"].order_type is kind
+    assert sent["submission"].limit_price == price
+    assert sent["tif"] == "GTC"
+    broker.request_contract_details.assert_not_awaited()

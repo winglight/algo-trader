@@ -76,10 +76,14 @@ def limit_from_quote(snapshot: Mapping[str, Any], *, side: str, tick_size: Any,
 async def prepare_strategy_execution(repository: Any, client: Any, *,
                                      contract: Mapping[str, Any], side: str, position_effect: str,
                                      instrument_id: str, preferences: Mapping[str, Any] | None = None,
+                                     explicit_entry_type: str | None = None, explicit_limit_price: float | None = None,
                                      expected_adapter_id: str | None = None,
                                      expected_profile_id: str | None = None) -> dict[str, Any]:
     if preferences is not None and not isinstance(preferences, Mapping):
         raise ValueError("deployment execution preferences must be an object")
+    if (explicit_entry_type is not None and (position_effect != "OPEN" or explicit_entry_type not in {"MKT", "LMT"})
+            or (explicit_entry_type == "LMT") != (explicit_limit_price is not None)):
+        raise ValueError("an explicit entry requires a market order or an exact limit price")
     store = ExecutionSettingsStore(repository)
     global_snapshot = await store.read()
     settings = GlobalExecutionSettings.model_validate(global_snapshot["settings"])
@@ -114,7 +118,9 @@ async def prepare_strategy_execution(repository: Any, client: Any, *,
         )
         if position_effect not in {"OPEN", "CLOSE"}:
             raise ValueError("ordinary strategy orders require explicit OPEN or CLOSE position effect")
-        order_type = resolved.preferences.exit_order_type if position_effect == "CLOSE" else resolved.preferences.entry_order_type
+        order_type = explicit_entry_type or (
+            resolved.preferences.exit_order_type if position_effect == "CLOSE" else resolved.preferences.entry_order_type
+        )
         require_broker_capability(capabilities, asset_class=asset_class, order_type=order_type,
                                   time_in_force=resolved.preferences.time_in_force)
         result = {"orderType": order_type, "timeInForce": resolved.preferences.time_in_force,
@@ -125,7 +131,9 @@ async def prepare_strategy_execution(repository: Any, client: Any, *,
         bid, ask = executable_quote(quote, max_age=resolved.preferences.quote_max_age_seconds, now=datetime.now(timezone.utc))
         result['referencePrice'] = str(ask if side == 'BUY' else bid)
         result["quoteTimestamp"] = quote.get("quoteTimestamp", quote.get("timestamp"))
-        if order_type == "LMT":
+        if explicit_limit_price is not None:
+            result["limitPrice"] = str(_positive(explicit_limit_price, "explicit limit price"))
+        elif order_type == "LMT":
             details = await client.request_contract_details(dict(contract))
             if len(details) != 1:
                 raise ValueError("limit pricing requires one unambiguous instrument definition")
