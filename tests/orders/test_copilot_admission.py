@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock,Mock
 import pytest
 from ati_shared_sdk.common.copilot_assessments import AssessmentPolicy,AssessmentError,NativeAssessmentGate,canonical,digest,subject_version
 from ati_shared_sdk.common.orders import OrderSide
+from src.copilot_notifications import CopilotNotifications, INTERCEPTION
 from src.orders.config import OrdersServiceSettings
 from src.orders.models import OrderRecord,OrderType,PositionEffect
 from src.orders.service import OrderExecutionService,OrderSubmission,OrderExecutionError
@@ -75,8 +76,13 @@ def test_native_submission_mode_and_reduction_matrix(mode,reducing):
 def test_required_refusal_is_recorded_without_dispatching_an_order(opinion):
     async def check():
         service,gate,*_=scenario('REQUIRED',opinion)
+        publisher = SimpleNamespace(publish=AsyncMock())
+        service._copilot_notifications = CopilotNotifications(publisher)
         await service.submit_order(OrderSubmission(symbol='FIXTURE',side=OrderSide.BUY,quantity=1,order_type=OrderType.MARKET,sec_type='STK',command_id='native-fixture-intent'))
         service._create_pending_record.assert_awaited_once();service._mark_submission_failed.assert_awaited_once();service._submit_to_ib.assert_not_awaited()
+        await service._copilot_notifications.close()
+        publisher.publish.assert_awaited_once()
+        assert publisher.publish.await_args.args[1]['notification']['metadata']['event'] == INTERCEPTION
         await gate.close()
     asyncio.run(check())
 

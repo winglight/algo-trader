@@ -71,6 +71,7 @@ from .notification_settings import (
     NotificationSettingsManager,
     NotificationSettingsRepository,
 )
+from src.copilot_notifications import CHANNEL as COPILOT_NOTIFICATION_CHANNEL, ORDER_EVENTS, REPLY
 from .cloud_runtime_config import CloudRuntimeConfigRepository
 from src.indicator_library.service import IndicatorLibraryService
 from .screener_notifications import ScreenerNotificationBridge
@@ -631,6 +632,28 @@ async def _persist_forwarded_notification(app: FastAPI, topic: str, payload: Any
         LOGGER.warning("Failed to persist forwarded notification", exc_info=True)
 
 
+async def _deliver_copilot_notification(app: FastAPI, envelope: Any) -> None:
+    if not isinstance(envelope, Mapping) or not isinstance(payload := envelope.get('notification'), dict):
+        return
+    if not isinstance(metadata := payload.get('metadata'), dict):
+        return
+    event = metadata.get('event')
+    username = envelope.get('username')
+    hub = app.state.websocket_hub
+    if event == REPLY:
+        if isinstance(username, str) and username:
+            # Reply summaries can contain private plan prices. Only the owner
+            # receives them and they never enter the shared notification center.
+            await hub.broadcast_to_user('notifications', {**payload, 'desktopOnly': True},
+                                        username=username, require_authenticated=True)
+    elif isinstance(event, str) and event in ORDER_EVENTS and username is None:
+        notification = await app.state.notifications.push(
+            payload['message'], level=payload['level'], category='copilot', title=payload['title'],
+            metadata=metadata, created_at=datetime.fromisoformat(payload['created_at']),
+        )
+        await hub.broadcast('notifications', notification.to_dict())
+
+
 def create_app(
     settings: AppSettings | None = None,
     resources: AppResources | None = None,
@@ -1121,8 +1144,9 @@ def create_app(
                 for mapping in settings.websocket_channel_mappings
                 if mapping.source and mapping.target
             }
+            channel_mappings[COPILOT_NOTIFICATION_CHANNEL] = COPILOT_NOTIFICATION_CHANNEL
             prefix = settings.websocket_channel_prefix or ""
-            channel_patterns: set[str] = set()
+            channel_patterns: set[str] = {COPILOT_NOTIFICATION_CHANNEL}
             for channel in settings.websocket_channels:
                 if not channel:
                     continue
@@ -1154,6 +1178,12 @@ def create_app(
             ) -> bool | None:
                 if not isinstance(topic, str):
                     return
+                if topic == COPILOT_NOTIFICATION_CHANNEL:
+                    try:
+                        await _deliver_copilot_notification(app, payload)
+                    except Exception:
+                        LOGGER.warning('Failed to handle Copilot notification', exc_info=True)
+                    return False
                 if topic in {
                     "screener.runtime.summary",
                     "screener.runtime.event",

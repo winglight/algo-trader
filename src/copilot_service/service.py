@@ -8,11 +8,12 @@ from .repository import CopilotError
 
 
 class CopilotService:
-    def __init__(self, repository, ai, authority, *, concurrency=2,native=None,context=None,agent=None,assessments=None):
+    def __init__(self, repository, ai, authority, *, concurrency=2,native=None,context=None,agent=None,assessments=None,notifications=None):
         self.repository,self.ai,self.authority = repository,ai,authority
         self.native,self.context=native,context
         self.agent=agent
         self.assessments=assessments
+        self.notifications=notifications
         self.concurrency = max(1,min(concurrency,8))
         self.stopped = asyncio.Event()
         self.wake = asyncio.Event()
@@ -180,4 +181,6 @@ class CopilotService:
             if payload['feature']=='strategy.generate':
                 result['constraints']=dict(userConstraints=payload.get('constraints',{}),contextReference=dict(contextId=turn['id'],contextHash=context['contextHash']))
                 result['artifactHash']=hashlib.sha256(canonical({key:value for key,value in result.items() if key!='artifactHash'}).encode()).hexdigest()
-        await self.repository.finish(turn['id'],worker,result=result)
+        committed = await self.repository.finish(turn['id'],worker,result=result)
+        if committed and self.notifications is not None and payload['feature'] != 'strategy.adopt':
+            self.notifications.reply(turn['id'], payload['_principal'], payload['feature'], result)

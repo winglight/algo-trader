@@ -16,6 +16,7 @@ RUN --mount=type=cache,id=ati-pip-${TARGETARCH},target=/root/.cache/pip,sharing=
 
 # Copy only required source code
 COPY src/__init__.py ./src/__init__.py
+COPY src/copilot_notifications.py ./src/copilot_notifications.py
 COPY src/config.py ./src/config.py
 COPY src/ai_provider ./src/ai_provider
 COPY src/agent_sessions ./src/agent_sessions

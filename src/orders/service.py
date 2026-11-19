@@ -52,6 +52,7 @@ from ati_shared_sdk.common.trade_attribution import (
     FilledOrderSnapshot,
     build_close_order_attributions,
 )
+from src.copilot_notifications import CopilotNotifications
 from .config import OrdersServiceSettings
 from .display_semantics import (
     resolve_executed_position_effect,
@@ -394,6 +395,7 @@ class OrderExecutionService:
         self._settings = settings
         self._ib_client_factory = ib_client_factory
         self._publisher = publisher
+        self._copilot_notifications = CopilotNotifications(publisher)
         self._ib_client: BrokerRunnerClient | None = None
         self._broker_manifest_cache: Mapping[str, Any] | None = None
         self._ib_lock = asyncio.Lock()
@@ -1567,6 +1569,7 @@ class OrderExecutionService:
     async def shutdown(self) -> None:
         """Release resources held by the service."""
         if self._assessment_gate is not None:await self._assessment_gate.close()
+        await self._copilot_notifications.close()
 
         warmup_task = self._ib_warmup_task
         self._ib_warmup_task = None
@@ -2412,7 +2415,9 @@ class OrderExecutionService:
                 current_subject.update(orderId=pending_record.id,orderReference=command_id)
                 try:
                     await self._assessment_gate.validate(asset_class(sec_type),command_id,current_subject,assessment_receipt,reducing=bool(submission.reduce_only))
-                except AssessmentError as error:raise OrderExecutionError(error.code) from None
+                except AssessmentError as error:
+                    self._copilot_notifications.interception(submission.symbol, submission.side.value, error.code)
+                    raise OrderExecutionError(error.code) from None
                 # The optional opinion never replaces the native final gate.
                 await self._enforce_global_risk_gate(submission)
             if intent is not None:
@@ -2451,7 +2456,9 @@ class OrderExecutionService:
                 assessment_subject.update(orderId=pending_record.id,orderReference=command_id)
                 try:
                     assessment_receipt=await self._assessment_gate.admit(asset_class_for_assessment(sec_type),command_id,assessment_subject)
-                except AssessmentError as error:raise OrderExecutionError(error.code) from None
+                except AssessmentError as error:
+                    self._copilot_notifications.interception(submission.symbol, submission.side.value, error.code)
+                    raise OrderExecutionError(error.code) from None
             if submission.reduce_only:
                 await self._admit_close_submission(submission, pending_record, active_adapter_id)
             else:

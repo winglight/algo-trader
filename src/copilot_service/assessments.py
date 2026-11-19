@@ -26,8 +26,9 @@ class Opinion(BaseModel):
 
 
 class AssessmentService:
-    def __init__(self,repository,ai,authority,evidence,*,tokens=None):
+    def __init__(self,repository,ai,authority,evidence,*,tokens=None,notifications=None):
         self.repository,self.ai,self.authority,self.evidence=repository,ai,authority,evidence
+        self.notifications=notifications
         self.active=0
         from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
         self.auth=OptionServiceAuth.from_json(tokens)
@@ -92,8 +93,11 @@ class AssessmentService:
         if expiry is not None and expiry<=time.time():result.update(result='UNKNOWN',reasonCodes=['COPILOT_ASSESSMENT_EXPIRED'])
         result.update(subjectRef=subject['subject_id'],subjectVersion=subject['subject_version'],dataQuality='COMPLETE' if evidence and not evidence['missingInputs'] else 'UNKNOWN',
             evidenceVersion=evidence.get('evidenceVersion') if evidence else None,validUntil=expiry,executionAuthority=False)
-        await self.repository.execute("UPDATE copilot_assessments SET state='COMPLETED',result=?,result_json=?,evidence_json=?,provider_version=?,provider_revision=?,expires_at=? WHERE id=? AND state='RUNNING'",
+        changed = await self.repository.execute("UPDATE copilot_assessments SET state='COMPLETED',result=?,result_json=?,evidence_json=?,provider_version=?,provider_revision=?,expires_at=? WHERE id=? AND state='RUNNING'",
             (result['result'],canonical(result),canonical(evidence) if evidence else None,provider,receipt.get('providerRevision'),expiry,row['id']))
+        if self.notifications is not None and changed.rowcount == 1 and subject['event_type'] in {'ORDER_INTENT', 'ORDER_EVENT'}:
+            instrument = json.loads(subject['payload_json']).get('instrument')
+            self.notifications.assessment(row['id'], instrument, result['result'])
 
         logging.getLogger(__name__).info('copilot.assessment.completed',extra={'copilot.event_id':subject['event_id'],'copilot.subject_id':subject['subject_id'],'copilot.event_type':subject['event_type'],'copilot.mode':policy.mode,'copilot.policy_revision':policy.revision,'copilot.result':result['result'],'copilot.reason_codes':result['reasonCodes']})
 

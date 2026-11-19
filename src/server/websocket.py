@@ -323,6 +323,7 @@ class WebSocketHub:
         payload: Any,
         *,
         username: str,
+        require_authenticated: bool = False,
     ) -> None:
         """Broadcast an event only to subscribed clients owned by ``username``."""
 
@@ -332,6 +333,7 @@ class WebSocketHub:
                 for client_id in self._subscriptions.get(event_type, set())
                 if str(self._metadata.get(client_id, {}).get("username") or "")
                 == username
+                and (not require_authenticated or self._metadata.get(client_id, {}).get("anonymous") is False)
             ]
         message = {
             "type": "event",

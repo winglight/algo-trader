@@ -370,6 +370,7 @@ class NotificationManager:
         category: str = "general",
         title: str | None = None,
         metadata: dict[str, Any] | None = None,
+        created_at: datetime | None = None,
     ) -> Notification:
         """Create a new notification and return it."""
 
@@ -380,6 +381,7 @@ class NotificationManager:
             category=category,
             title=title,
             metadata=dict(metadata or {}),
+            created_at=created_at or datetime.now(timezone.utc),
         )
         if self._use_redis_system_storage(notification.category):
             notification.id = f"{_SYSTEM_NOTIFICATION_ID_PREFIX}{uuid4().hex}"

@@ -16,6 +16,7 @@ from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery, Prot
 from ati_shared_sdk.common.options.market import OptionMarketQuery
 from ati_shared_sdk.common.options.cancel import OptionCancelRequest
 from ati_shared_sdk.common.options.residual import close_selection
+from src.copilot_notifications import CopilotNotifications
 
 LOGGER = logging.getLogger(__name__)
 ACCOUNT_READ = object()
@@ -38,6 +39,7 @@ class OptionGuardian:
         self._input_task = None
         self.entry_policy_provider = None
         self.signals, self.pubsub, self._runtime = signals, pubsub, None
+        self.copilot_notifications = CopilotNotifications(pubsub)
         self._exit_locks = {}
         self._exit_input_locks = {}
 
@@ -198,7 +200,9 @@ class OptionGuardian:
             try:
                 receipt=await optional_gate.retained('OPTIONS',subject_id,payload)
                 await optional_gate.validate('OPTIONS',subject_id,payload,receipt)
-            except AssessmentError as error:raise OptionDomainError(error.code,'The optional native entry assessment is not valid.',status=409) from None
+            except AssessmentError as error:
+                self.copilot_notifications.interception(details.spec.legs[0].contract.underlying, None, error.code)
+                raise OptionDomainError(error.code,'The optional native entry assessment is not valid.',status=409) from None
         try:
             result = await entry_authority(self.repository, command, account, expected_version=expected_version, orders=orders)
         except OptionDomainError as exc:
@@ -777,6 +781,7 @@ class OptionGuardian:
         await asyncio.gather(*tasks, return_exceptions=True)
         if self._runtime is not None:
             await self._runtime.close()
+        await self.copilot_notifications.close()
         self._runtime = None
         self._task = self._input_task = None
 

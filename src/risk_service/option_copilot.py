@@ -26,4 +26,6 @@ async def assess(service,request,*,event_type='ORDER_INTENT',event_key=None,orde
             await gate.validate('OPTIONS',identity,current,receipt)
         return dict(enabled=True,assessmentId=receipt['id'] if receipt else None,executionAuthority=False)
     except AssessmentError as error:
+        if event_type == 'ORDER_INTENT':
+            service.guardian.copilot_notifications.interception(request.spec.legs[0].contract.underlying, None, error.code)
         raise OptionDomainError(error.code,'Copilot entry assessment refused this order.',status=409) from None

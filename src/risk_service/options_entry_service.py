@@ -272,7 +272,9 @@ class OptionEntryService:
                     # permit. Reacquire native Risk evidence after the opinion.
                     evidence=await self.evidence(request)
                     await optional_gate.validate('OPTIONS',request.command_id,subject(request,evidence),receipt)
-            except AssessmentError as error:raise OptionDomainError(error.code,'The optional native entry assessment is not valid.',status=409) from None
+            except AssessmentError as error:
+                guardian.copilot_notifications.interception(spec.legs[0].contract.underlying, None, error.code)
+                raise OptionDomainError(error.code,'The optional native entry assessment is not valid.',status=409) from None
         lease = await guardian._orders().claim_writer(identity, WriterLeaseClaim(context=target,
             guardian_instance_id=guardian.instance_id, command_id="prepare-" + str(uuid4())))
         metrics, account, market = evidence.metrics, evidence.account, evidence.market

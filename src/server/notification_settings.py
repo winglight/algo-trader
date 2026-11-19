@@ -13,6 +13,7 @@ from typing import Any, Mapping, MutableMapping, Sequence
 import httpx
 
 from ati_shared_sdk.database import BaseRepository
+from src.copilot_notifications import ASSESSMENT, INTERCEPTION, ORDER_EVENTS, REPLY
 
 __all__ = [
     "ChannelPreferences",
@@ -250,6 +251,9 @@ class NotificationSettingsManager:
         "strategy_runtime_error": "Strategy Runtime Error",
         "screeners": "Screeners",
         "queue_status": "Queue Status",
+        REPLY: "Copilot Replies",
+        INTERCEPTION: "Copilot Order Interceptions",
+        ASSESSMENT: "Copilot Order Assessments",
     }
 
     _TELEGRAM_ENABLED_DEFAULTS: Sequence[str] = ("default", "order_filled")
@@ -575,6 +579,8 @@ class NotificationDispatcher:
     @staticmethod
     def _format_message(notification: "Notification") -> str:
         title = notification.title or notification.category or "Notification"
+        if str(notification.metadata.get("event")) in ORDER_EVENTS:
+            return f"{title}\n{notification.created_at.isoformat(timespec='seconds')}\n{notification.message}"
         return f"{title}\n{notification.message}"
 
 

@@ -20,6 +20,7 @@ RUN --mount=type=cache,id=ati-pip-${TARGETARCH},target=/root/.cache/pip,sharing=
 
 # Copy only required source code
 COPY src/__init__.py ./src/__init__.py
+COPY src/copilot_notifications.py ./src/copilot_notifications.py
 COPY src/account_scope_diagnostics.py ./src/account_scope_diagnostics.py
 COPY src/broker_runner ./src/broker_runner
 COPY src/config.py ./src/config.py

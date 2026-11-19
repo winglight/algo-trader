@@ -5,6 +5,7 @@ COPY --from=ati_shared_sdk . ./packages/ati-shared-sdk
 COPY packages/broker-sdk ./packages/broker-sdk
 RUN python -m pip install --no-build-isolation ./packages/broker-sdk ./packages/ati-shared-sdk
 COPY src/__init__.py ./src/__init__.py
+COPY src/copilot_notifications.py ./src/copilot_notifications.py
 COPY src/copilot_service ./src/copilot_service
 ENV PYTHONPATH=/app:/app/packages/ati-shared-sdk/src:/app/packages/broker-sdk/src
 RUN python -c "from src.copilot_service.bootstrap import create_runtime"
