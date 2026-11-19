@@ -364,6 +364,14 @@ class StrategySpecBrokerCompatibility(BaseModel):
     )
 
 
+class StrategySpecCloudBacktestMetrics(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    total_pnl: float | None = Field(default=None, alias="totalPnl")
+    annualized_return: float | None = Field(default=None, alias="annualizedReturn")
+    sharpe_ratio: float | None = Field(default=None, alias="sharpeRatio")
+
+
 class StrategySpecCloudWorkflowSummary(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
@@ -377,6 +385,14 @@ class StrategySpecCloudWorkflowSummary(BaseModel):
     bound_strategy_id: str | None = Field(default=None, alias="boundStrategyId")
     bound_strategy_name: str | None = Field(default=None, alias="boundStrategyName")
     online: bool = False
+    symbol: str | None = None
+    timeframe: str | None = None
+    version_number: int | None = Field(default=None, alias="versionNumber")
+    source_type: str | None = Field(default=None, alias="sourceType")
+    source_audit_id: str | None = Field(default=None, alias="sourceAuditId")
+    source_audit_title: str | None = Field(default=None, alias="sourceAuditTitle")
+    source_branch_title: str | None = Field(default=None, alias="sourceBranchTitle")
+    latest_backtest: StrategySpecCloudBacktestMetrics | None = Field(default=None, alias="latestBacktest")
     updated_at: str | None = Field(default=None, alias="updatedAt")
     requested_symbols: list[str] = Field(default_factory=list, alias="requestedSymbols")
     requested_asset_classes: list[str] = Field(

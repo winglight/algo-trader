@@ -252,6 +252,14 @@ async def test_cloud_workflow_list_uses_startup_gateway_and_ignores_request_over
                 {
                     "workflowId": "workflow-a",
                     "name": "Workflow A",
+                    "symbol": "MNQ",
+                    "timeframe": "5m",
+                    "versionNumber": 4,
+                    "sourceType": "imported",
+                    "sourceAuditId": "audit-a",
+                    "sourceAuditTitle": "Saved Audit",
+                    "sourceBranchTitle": "Validated branch",
+                    "latestBacktest": {"totalPnl": -123.45, "annualizedReturn": 1.75, "sharpeRatio": 0},
                 }
             ]
         }
@@ -263,6 +271,12 @@ async def test_cloud_workflow_list_uses_startup_gateway_and_ignores_request_over
     )
 
     assert len(response.items) == 1
+    item = response.items[0].model_dump(by_alias=True)
+    assert (item["symbol"], item["timeframe"], item["versionNumber"]) == ("MNQ", "5m", 4)
+    assert (item["sourceAuditId"], item["sourceAuditTitle"], item["sourceBranchTitle"]) == (
+        "audit-a", "Saved Audit", "Validated branch",
+    )
+    assert item["latestBacktest"] == {"totalPnl": -123.45, "annualizedReturn": 1.75, "sharpeRatio": 0}
     assert captured_urls == ["http://remote-cloud.test/strategy-studio/workflows"]
     assert captured_cookie == ["cloud_session=bound-token"]
 
