@@ -9,6 +9,7 @@ from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import utc_datetime
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.plan_streams import plan_market_changes
+from ati_shared_sdk.common.options.protection import confirmed_orders_round
 from ati_shared_sdk.common.options.schedule import entry_window, ny_date
 
 LOGGER = logging.getLogger(__name__)
@@ -421,7 +422,9 @@ class GuardianRuntime:
                 state = details.session
                 identity = state.protection_session_id
                 found.add(identity)
-                targets[account_key(state.execution_target)] = state.execution_target
+                orders = getattr(details, 'orders_evidence', None)
+                if orders is None or not confirmed_orders_round(orders):
+                    targets[account_key(state.execution_target)] = state.execution_target
                 await self.track(details)
                 if renew_fences:
                     await self.renew(identity)

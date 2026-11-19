@@ -278,7 +278,7 @@ async def test_observation_keeps_owned_fills_when_cached_account_head_is_another
     other = target if same_scope else target.model_copy(update=dict(expected_generation=2))
     details = N(session=N(execution_target=target, protection_session_id='session', round_id='round',
         plan_hash='hash', guardian_epoch=1), spec=N(basket_id='basket'))
-    orders = N(ownership=N(quality_reasons=[]))
+    orders = N(groups=[], ownership=N(quality_reasons=[]))
     account = N(observation=N(execution_target=other, as_of='unchanged-original-source-time'))
     repository = N(record_inputs=AsyncMock(return_value='observed-owned-fills'))
     client = N(sync_events=AsyncMock(), protection_snapshot=AsyncMock(return_value=orders))

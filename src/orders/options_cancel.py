@@ -19,7 +19,7 @@ class OptionCancelRepository:
     def __init__(self, sessions):
         self.sessions, self.leases = sessions, OptionWriterLeaseRepository(sessions)
 
-    async def request(self, group_id, request, *, issuer, details):
+    async def request(self, group_id, request, *, issuer, details, preflight_rejected=False):
         request = OptionCancelRequest.model_validate(request.model_dump(mode="json"))
         target, key = request.context, account_key(request.context)
         request_hash = digest([group_id, issuer, request.model_dump(mode="json")])
@@ -30,7 +30,7 @@ class OptionCancelRepository:
             if previous:
                 require(previous["request_hash"] == request_hash, "IDEMPOTENCY_CONFLICT", "Cancel command ID already has different contents.")
                 return CommandAccepted.model_validate(payload(previous["accepted_receipt"]))
-            state = await row(session, "SELECT * FROM option_order_group WHERE account_key=:key AND group_id=:id", {"key": key, "id": group_id})
+            state = await row(session, "SELECT * FROM option_order_group WHERE account_key=:key AND group_id=:id FOR UPDATE", {"key": key, "id": group_id})
             require(state is not None, "ORDER_GROUP_NOT_FOUND", "No group exists in this account.")
             original = OptionOrderGroupCommand.model_validate(payload(state["request"]))
             group = original.order_group
@@ -59,10 +59,19 @@ class OptionCancelRepository:
             accepted = CommandAccepted(command_id=request.command_id, status="ACCEPTED", resource_id=group_id,
                 resource_version=state["resource_version"] + 1, status_url="/internal/options/v1/order-groups/" + quote(group_id, safe=""),
                 correlation_id=digest([key, request.command_id]))
-            if state["status"] == "PENDING" and state["admission_phase"] == "PENDING":
+            proved_unsent = False
+            if manual and state["admission_phase"] == "AUTHORIZED" and (
+                    state["status"] == "SUBMISSION_UNKNOWN" or preflight_rejected and state["status"] == "SENDING"):
+                # Runner takes the same group-row lock before inserting its
+                # first attempt. Once aborted it can no longer start.
+                attempt = await row(session, """SELECT group_id FROM broker_option_dispatch
+                    WHERE account_key=:key AND group_id=:id FOR UPDATE""", {"key": key, "id": group_id})
+                proved_unsent = attempt is None
+            require(not preflight_rejected or proved_unsent, "ORDER_MAY_HAVE_BEEN_SENT", "The native attempt is already retained.")
+            if proved_unsent or state["status"] == "PENDING" and state["admission_phase"] == "PENDING":
                 from .options_unsent import cancel_unsent
                 await cancel_unsent(session, state, original, request, issuer=issuer, details=details,
-                    accepted=accepted, request_hash=request_hash)
+                    accepted=accepted, request_hash=request_hash, proved_unsent=proved_unsent)
                 return accepted
             native = None
             if state["dispatch_receipt"] is not None:

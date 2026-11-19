@@ -59,7 +59,8 @@ def test_quote_trigger_can_observe_owned_fills_but_cannot_mint_a_close_permit_fr
 
 def test_unresolved_owned_quantities_cannot_be_valued_even_for_a_trigger():
     now, details, market = scenario()
-    details.orders_evidence.groups = [N(progress_reasons=['ORDER_STATE_UNRESOLVED'])]
+    details.orders_evidence.groups = [N(order_group=N(action='OPEN', reservation_id='fixture'),
+                                         progress_reasons=['ORDER_STATE_UNRESOLVED'])]
     _, value, _, reasons = evaluate_protection(details, market, now=now, observation_only=True)
     assert value is None and 'OWNERSHIP_REVIEW_REQUIRED' in reasons
 

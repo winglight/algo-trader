@@ -718,9 +718,11 @@ class OptionProtectionRepository:
                     orders_evidence_ref=receipt.receipt_hash, confirmed_no_exposure=True)
             result = self._change(details, session=dict(status="CLOSED", active_close_group_id=None,
                 actual_legs=[dict(leg_id=leg.leg_id, signed_contracts=0) for leg in details.spec.legs],
-                orders_checkpoint=orders.checkpoint, account_checkpoint=account.checkpoint), health_reasons=[],
+                orders_checkpoint=orders.checkpoint,
+                account_checkpoint=account.checkpoint if account is not None else state.account_checkpoint), health_reasons=[],
                 active_close_intent_id=None, requested_groups=None, close_authorization=None,
-                orders_evidence=orders.model_dump(mode="json"), account_evidence=account.model_dump(mode="json"),
+                orders_evidence=orders.model_dump(mode="json"),
+                account_evidence=account.model_dump(mode="json") if account is not None else None,
                 terminal_receipt=receipt.model_dump(mode="json"),
                 close_reason="CANCELED_BEFORE_OPEN" if not orders.lots and not orders.opening_fills else details.close_reason)
             result = await self._save(session, result, "PROTECTION_CLOSED")

@@ -10,6 +10,13 @@ async def row(session, sql, params):
     return dict(value) if value is not None else None
 
 
+async def has_confirmed_opening(session, group):
+    return await row(session, """SELECT group_id FROM option_order_group
+        WHERE account_key=:key AND session_id=:id AND action='OPEN'
+        AND JSON_EXTRACT(request,'$.order_group.reservation_id') = 'null' LIMIT 1""",
+        {"key": account_key(group.execution_target), "id": group.protection_session_id}) is not None
+
+
 async def lock_account(session, target):
     """Every option mutation locks stable account first, then its own records."""
     key = account_key(target)

@@ -23,7 +23,8 @@ from tests.orders.test_options_inbox_mariadb import apply, correlation, executio
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("case", ["partially_filled", "fully_filled", "unbalanced", "abandoned", "never_sent"])
+@pytest.mark.parametrize("case", ["partially_filled", "fully_filled", "unbalanced", "abandoned", "never_sent",
+                                 "preflight_refused", "historical_unsent"])
 def test_confirmed_open_replace(case):
     async def scenario():
         async with database() as (repo, _, sessions, target):
@@ -44,6 +45,38 @@ def test_confirmed_open_replace(case):
             original, scope = opening.command(1), opening.scope()
             identity = receipt.resource_id
             dispatch = OptionGroupDispatchRepository(sessions)
+            if case in {"preflight_refused", "historical_unsent"}:
+                from ati_shared_sdk.common.options.cancel import OptionCancelRequest
+                from src.broker_runner.option_dispatch import OptionDispatchRepository
+                if case == "preflight_refused":
+                    service.runner = SimpleNamespace(submit_option_group=AsyncMock(
+                        side_effect=OptionDomainError("BROKER_OPTIONS_CONTRACT_INVALID", "Fixture pre-send refusal")))
+                    await service.dispatch(original)
+                else:
+                    await dispatch.begin(original, None)
+                    await dispatch.finish(original)
+                    state = await repo.details(target, identity)
+                    await service.cancel(identity, OptionCancelRequest(context=target, command_id="cancel-unsent",
+                        expected_version=state["resource_version"], reason="USER"), issuer="options")
+                state = await repo.details(target, identity)
+                assert state["order_group"]["status"] == "CANCELED" and state["admission_phase"] == "ABORTED"
+                with pytest.raises(OptionDomainError, match="DISPATCH_NOT_STARTED"):
+                    await OptionDispatchRepository(sessions).begin(original, None, None)
+                from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim
+                from ati_shared_sdk.common.options.protection import ProtectionTerminalRequest
+                from src.orders.options_terminal import OptionTerminalService
+                lease = await dispatch.leases.claim(scope.protection_session_id, WriterLeaseClaim(
+                    context=target, guardian_instance_id="test-guardian", command_id="track-terminal"))
+                source = OptionOwnershipRepository(sessions)
+                async def read_orders(query):
+                    return await source.snapshot(target, observed_runner_head=0, protection_query=query)
+                terminal = OptionTerminalService(SimpleNamespace(repository=source, protection_snapshot=read_orders,
+                    guard=service.guard), account=None)
+                receipt = await terminal.reconcile(ProtectionTerminalRequest(query=scope,
+                    guardian_instance_id=lease.guardian_instance_id, guardian_epoch=lease.guardian_epoch))
+                assert receipt.account is None
+                assert receipt.terminal_groups[0].unsent_cancellation.original == original
+                return
             inbox = OptionEventInbox(sessions)
             native = correlation(target, original, native="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
                 namespace="ALPACA_ORDER_UUID")

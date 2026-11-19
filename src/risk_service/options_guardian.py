@@ -12,7 +12,10 @@ from ati_shared_sdk.common.options.canonical import utc_datetime
 from ati_shared_sdk.common.options.allocation_reconciliation import ALLOCATION_CHANGED
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim, WriterLeaseRenew
-from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery, ProtectionTerminalRequest, ProtectionReplacementRequest
+from ati_shared_sdk.common.options.protection import (
+    ProtectionOrdersQuery, ProtectionTerminalRequest, ProtectionReplacementRequest,
+    confirmed_orders_round, require_current_round_orders,
+)
 from ati_shared_sdk.common.options.market import OptionMarketQuery
 from ati_shared_sdk.common.options.cancel import OptionCancelRequest
 from ati_shared_sdk.common.options.residual import close_selection
@@ -290,7 +293,9 @@ class OptionGuardian:
                 orders = await self._orders().protection_snapshot(query)
         from .options_protection import ACCOUNT_UNOBSERVED
         account = ACCOUNT_UNOBSERVED if account_update is ACCOUNT_UNOBSERVED else None
-        if account_update is ACCOUNT_READ and self.account is not None:
+        if confirmed_orders_round(orders):
+            account = None
+        elif account_update is ACCOUNT_READ and self.account is not None:
             try:
                 observed_account = await self.account.snapshot(state.execution_target, refresh=refresh_account)
                 require(observed_account.observation.execution_target == state.execution_target,
@@ -342,8 +347,6 @@ class OptionGuardian:
         # The Risk transaction still checks an unexpired quote at issuance.
         # This route checks the quote again at native send, after durable I/O.
         quote_headroom = 0 if native_quote_renewal else 2
-        require(self.account is not None,
-                'EXIT_INPUTS_UNAVAILABLE', 'Closing needs native account evidence.')
         require(self.market is not None,
                 'EXIT_BLOCKED_PRICE', 'Closing is pending executable native limit quotes.')
         query = ProtectionOrdersQuery(context=state.execution_target, protection_session_id=state.protection_session_id,
@@ -354,6 +357,23 @@ class OptionGuardian:
             bindings=[b for b in details.spec.bindings if b.leg_id in {l.leg_id for l in selected_legs}], purpose='PROTECTION',
             max_age_ms=details.spec.entry_policy.max_quote_age_ms,
             max_leg_skew_ms=details.spec.entry_policy.max_leg_skew_ms)
+
+        retained_orders = getattr(details, 'orders_evidence', None)
+        if retained_orders is not None and confirmed_orders_round(retained_orders):
+            await self._renew_exit_writer(state)
+            orders, market = await asyncio.gather(self._orders().protection_snapshot(query),
+                                                  self.market.snapshot(market_query))
+            if utc_datetime(market.expires_at) <= datetime.now(timezone.utc):
+                market = await self.market.snapshot(market_query)
+            require(market.executable and utc_datetime(market.expires_at) > datetime.now(timezone.utc),
+                    'EXIT_BLOCKED_PRICE', 'Closing needs current executable quotes for this order.')
+            require_current_round_orders(orders, now=datetime.now(timezone.utc))
+            if not persist:
+                return (orders, None), market
+            observed = await self.repository.record_inputs(orders, None, owner=self.instance_id, epoch=state.guardian_epoch)
+            return observed, market
+
+        require(self.account is not None, 'EXIT_INPUTS_UNAVAILABLE', 'Closing needs native account evidence.')
 
         async def account_input(reuse):
             if reuse and reconciled_account is not None:
@@ -495,7 +515,6 @@ class OptionGuardian:
         state = details.session
         if state.status == "CLOSED":
             return details
-        require(self.account is not None, "ACCOUNT_EVIDENCE_UNAVAILABLE", "Closure needs independent Account evidence.")
         query = ProtectionOrdersQuery(context=state.execution_target, protection_session_id=state.protection_session_id,
             basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)
         if abort_unaccepted:

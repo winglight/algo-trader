@@ -165,6 +165,14 @@ class OptionDispatchRepository:
     async def begin(self, command, approval, native):
         group = command.order_group
         async with self.sessions() as session:
+            # Serialize the first Runner attempt with the Orders no-send
+            # cancellation fence. An earlier authorization cannot outlive it.
+            params = dict(key=account_key(group.execution_target), id=group.order_group_id)
+            order = await _row(session, """SELECT status,admission_phase,payload_hash FROM option_order_group
+                WHERE account_key=:key AND group_id=:id FOR UPDATE""", params)
+            require(order is not None and order['status'] == 'SENDING'
+                    and order['admission_phase'] == 'AUTHORIZED' and order['payload_hash'] == command.payload_hash,
+                    'DISPATCH_NOT_STARTED', 'Orders no longer permits this native attempt.')
             now = (await _row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
             approval.check(command, now)
             result = await session.execute("""INSERT IGNORE INTO broker_option_dispatch

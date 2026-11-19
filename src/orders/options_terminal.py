@@ -10,7 +10,10 @@ from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_datetime, utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.order_events import BROKER_FACT, native_order_reference
-from ati_shared_sdk.common.options.protection import ProtectionOrdersEvidence, ProtectionTerminalRequest, ProtectionTerminalReceipt, require_terminal_flat, require_terminal_orders, ProtectionReplacementRequest, ProtectionReplacementReceipt
+from ati_shared_sdk.common.options.protection import (
+    ProtectionOrdersEvidence, ProtectionTerminalRequest, ProtectionTerminalReceipt, require_terminal_flat,
+    require_terminal_orders, ProtectionReplacementRequest, ProtectionReplacementReceipt, confirmed_orders_round,
+)
 
 from .options_leases import OptionWriterLeaseRepository
 from .options_allocation_reconciliation import effective_consumption
@@ -27,7 +30,7 @@ def require_open_reprice(request, instruction):
             'Opening replacement waits for its retained price instruction.',status=409)
 
 
-def same_reconciliation_projection(before, after):
+def same_reconciliation_projection(before, after, *, round_only=False):
     """Applied duplicate broker frames may advance raw sequence, not authority.
 
     Keep every financial, group, allocation and ownership field (including
@@ -43,6 +46,9 @@ def same_reconciliation_projection(before, after):
             wire.pop(key, None)
         for key in ('as_of', 'checkpoint'):
             wire['ownership'].pop(key, None)
+        if round_only:
+            wire.pop('ownership')
+            wire.pop('financial_sequence')
         return wire
     return projection(before) == projection(after)
 
@@ -51,6 +57,8 @@ def check_replacement_evidence(orders, account, *, now, stage):
     try:
         require_terminal_orders(orders, account, now=now)
     except OptionDomainError as exc:
+        if account is None:
+            raise
         LOGGER.warning('Option replacement evidence rejected: stage=%s code=%s funds_age_ms=%s ownership_age_ms=%s position_age_ms=%s',
             stage, exc.code, int((now-utc_datetime(account.observation.as_of)).total_seconds()*1000),
             int((now-utc_datetime(account.ownership.as_of)).total_seconds()*1000),
@@ -96,10 +104,11 @@ async def native_terminal_groups(session, target, groups, account):
             continue
         fact = await row(session, """SELECT s.*,r.raw_payload,r.raw_hash,r.normalized,r.normalized_hash,r.processing_state
             FROM option_order_status_fact s JOIN option_order_raw_inbox r ON r.receipt_id=s.receipt_id
-            WHERE s.group_id=:id AND s.status IN ('FILLED','CANCELED','REJECTED','EXPIRED') AND s.effective_at<=:account_as_of
+            WHERE s.group_id=:id AND s.status IN ('FILLED','CANCELED','REJECTED','EXPIRED')
+              AND s.effective_at<=COALESCE(:account_as_of,UTC_TIMESTAMP(6))
             ORDER BY s.effective_at DESC,s.receipt_id DESC LIMIT 1""",
             {"id": identity,
-             "account_as_of": utc_datetime(account.observation.as_of).replace(tzinfo=None)})
+             "account_as_of": utc_datetime(account.observation.as_of).replace(tzinfo=None) if account is not None else None})
         # A late fill can make the local quantity projection FILLED while the
         # native parent remains CANCELED. Require actual native terminal proof
         # plus independently absent open orders, not identical display labels.
@@ -119,8 +128,9 @@ async def native_terminal_groups(session, target, groups, account):
             {"key": key, "namespace": status.correlation.broker_order_session_key,
              "native": status.correlation.broker_order_id})
         reference = native_order_reference(target, status.correlation.broker_order_session_key, status.correlation.broker_order_id)
-        require(link is not None and link["group_id"] == identity and reference not in account.observation.open_order_refs,
-                "BROKER_ORDER_STILL_OPEN", "Account must independently confirm this native order is no longer open.")
+        require(link is not None and link["group_id"] == identity
+                and (account is None or reference not in account.observation.open_order_refs),
+                "BROKER_ORDER_STILL_OPEN", "The linked native parent must be terminal.")
         result.append(dict(group_id=identity, status=fact["status"], effective_at=status.effective_at, raw_receipt_id=fact["receipt_id"]))
     return result
 
@@ -159,6 +169,9 @@ class OptionTerminalService:
 
     async def _capture(self, query):
         current = await self.ownership.protection_snapshot(query)
+        if confirmed_orders_round(current):
+            return current, None
+        require(self.account is not None, "ACCOUNT_EVIDENCE_UNAVAILABLE", "Reserved rounds need an independent Account client.")
         account = await self.account.snapshot(query.context, refresh=True)
         if query.context.broker == 'IBKR' and 'ORDER_EVENTS_UNRESOLVED' in current.ownership.quality_reasons:
             from .options_external_close import apply_pending_external_closes
@@ -176,7 +189,6 @@ class OptionTerminalService:
     async def replacement(self, request):
         request = ProtectionReplacementRequest.model_validate(request.model_dump(mode="json"))
         query, ownership = request.query, self.ownership
-        require(self.account is not None, "ACCOUNT_EVIDENCE_UNAVAILABLE", "Replacement requires independent Account evidence.")
         # Capture the independent native Account after the baseline Orders
         # read. Account's native download can itself append duplicate broker
         # frames. Compare the complete projection, not raw-frame count alone.
@@ -197,7 +209,7 @@ class OptionTerminalService:
             # changes. Admission uses the complete, fresh locked snapshot,
             # not the baseline's necessarily earlier observation clock.
             check_replacement_evidence(orders, account, now=now, stage='locked')
-            require(same_reconciliation_projection(current, orders),
+            require(same_reconciliation_projection(current, orders, round_only=account is None),
                     "REPLACEMENT_EVIDENCE_CHANGED", "Orders changed during independent reconciliation.")
             prior = next((item for item in orders.groups if item.order_group.order_group_id == request.order_group_id), None)
             flatten = request.purpose == "FLATTEN"
@@ -226,7 +238,8 @@ class OptionTerminalService:
             # receipt, so this transaction rolls back and the worker refreshes
             # the independent observations on its next cycle.
             check_replacement_evidence(orders, account, now=now, stage='released')
-            wire = dict(request=request.model_dump(mode="json"), orders=orders.model_dump(mode="json"), account=account.model_dump(mode="json"),
+            wire = dict(request=request.model_dump(mode="json"), orders=orders.model_dump(mode="json"),
+                account=account.model_dump(mode="json") if account is not None else None,
                 terminal_groups=terminal, allocations=retained, checked_at=utc_string(now))
             reprice = await row(session, "SELECT request_payload,request_hash,command_id FROM option_reprice_request WHERE account_key=:key AND group_id=:id AND phase='PENDING'",
                 {"key": key, "id": request.order_group_id})
@@ -260,11 +273,10 @@ class OptionTerminalService:
     async def reconcile(self, request):
         request = ProtectionTerminalRequest.model_validate(request.model_dump(mode="json"))
         query, ownership = request.query, self.ownership
-        require(self.account is not None, "ACCOUNT_EVIDENCE_UNAVAILABLE", "Terminal reconciliation needs an independent Account client.")
         # All remote reads precede the financial lock. The locked snapshot below
         # rechecks the observed Runner head and the complete ownership inventory.
         before, account = await self._capture(query)
-        current = await ownership.protection_snapshot(query)
+        current = await ownership.protection_snapshot(query) if account is not None else before
         require(current.financial_sequence >= before.financial_sequence, "TERMINAL_EVIDENCE_STALE", "Orders evidence moved backwards.")
         source = ownership.repository
         async with source.sessions() as session:
@@ -278,7 +290,7 @@ class OptionTerminalService:
             repository.sessions = bound_session
             orders = await repository.snapshot(query.context, observed_runner_head=await repository._cursor(session, account_key(query.context)),
                 protection_query=query)
-            require(same_reconciliation_projection(current, orders),
+            require(same_reconciliation_projection(current, orders, round_only=account is None),
                     "TERMINAL_EVIDENCE_CHANGED", "Orders changed while independent evidence was collected.")
             now = (await row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
             unaccepted = request.unaccepted_command is not None
@@ -306,7 +318,8 @@ class OptionTerminalService:
             now = (await row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
             require_terminal_flat(orders, account, now=now, allow_unaccepted=unaccepted)
             wire = dict(request=request.model_dump(mode="json"), orders=orders.model_dump(mode="json"),
-                account=account.model_dump(mode="json"), terminal_groups=terminal, checked_at=utc_string(now))
+                account=account.model_dump(mode="json") if account is not None else None,
+                terminal_groups=terminal, checked_at=utc_string(now))
             receipt = ProtectionTerminalReceipt.model_validate({**wire, "receipt_hash": digest(wire)})
             for state in released:
                 await group_event(session, state, "TERMINAL_RECONCILED", {"receipt_hash": receipt.receipt_hash})

@@ -12,7 +12,7 @@ from ati_shared_sdk.common.options.order_events import BrokerCorrelation, Broker
 from .options_inbox import OptionEventInbox
 from .options_leases import OptionWriterLeaseRepository
 from .options_ownership import group_event, payload, project_ownership, rows
-from .options_store import lock_account, row
+from .options_store import has_confirmed_opening, lock_account, row
 
 
 class OptionGroupDispatchRepository:
@@ -47,7 +47,8 @@ class OptionGroupDispatchRepository:
         group, target = command.order_group, command.order_group.execution_target
         await lock_account(session, target)
         projection = await project_ownership(session, target)
-        require(not projection.reasons, "OWNERSHIP_REVIEW_REQUIRED", "Owned lots require reconciliation before dispatch.")
+        scoped_close = group.action != "OPEN" and await has_confirmed_opening(session, group)
+        require(scoped_close or not projection.reasons, "OWNERSHIP_REVIEW_REQUIRED", "Owned lots require reconciliation before dispatch.")
         state = await row(session, "SELECT * FROM option_order_group WHERE account_key=:key AND group_id=:id",
             {"key": account_key(target), "id": group.order_group_id})
         require(state is not None and state["payload_hash"] == command.payload_hash and payload(state["request"]) == command.model_dump(mode="json"),
@@ -114,13 +115,8 @@ class OptionGroupDispatchRepository:
             state, now = await self._current(session, command, details.close_authorization.guardian_instance_id)
             require(state["status"] == "SENDING" and state["admission_phase"] == "AUTHORIZED",
                     "DISPATCH_NOT_STARTED", "Orders has not authorized a native send for this group.")
-            # Guardian checked the independent account when freezing this
-            # reduction. Current reserved lots and the exact permit remain
-            # authoritative here; a second funding-age gate cannot add safety
-            # to a close and can expire during local limit-order transmission.
-            # Its own SENDING order can also make the subsequently observed
-            # Account temporarily incomplete. That mutable observation cannot
-            # revoke the exact already-issued, unexpired reduction permit.
+            # The current reserved lots and the exact permit remain
+            # authoritative at the native boundary.
             market = details.close_authorization.market or details.market_evidence
             require(market is not None and market.executable,
                     "EXIT_BLOCKED_PRICE", "Executable market evidence is required.")

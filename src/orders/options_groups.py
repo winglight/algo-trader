@@ -19,7 +19,7 @@ from ati_shared_sdk.common.options.semantics import SUPPORTED_STRUCTURES, struct
 
 from .options_leases import OptionWriterLeaseRepository
 from .options_ownership import group_event, payload, project_ownership, rows
-from .options_store import lock_account, row
+from .options_store import has_confirmed_opening, lock_account, row
 from .options_progress import ensure_client_reference
 
 
@@ -120,12 +120,19 @@ class OptionOrderGroupRepository:
             require(existing_session is None or (existing_session["basket_id"], existing_session["round_id"], existing_session["plan_hash"]) ==
                     (group.basket_id, group.round_id, group.plan_hash), "PROTECTION_SESSION_CONFLICT", "Protection session is bound to another frozen round.")
             projection = await project_ownership(session, target)
-            require(not projection.reasons, "OWNERSHIP_REVIEW_REQUIRED", "Financial ownership requires reconciliation before new groups.")
-            unresolved = await row(session, """SELECT receipt_id FROM option_order_raw_inbox
-                WHERE account_key=:key AND processing_state<>'APPLIED' LIMIT 1""", {"key": key})
-            unallocated = await row(session, """SELECT group_id FROM option_order_group WHERE account_key=:key
-                AND progress_reasons IS NOT NULL AND JSON_LENGTH(progress_reasons)>0 LIMIT 1""", {"key": key})
-            require(unresolved is None and unallocated is None, "ORDER_RECONCILIATION_REQUIRED", "Unresolved broker evidence blocks new group admission.")
+            scoped_close = group.action != 'OPEN' and await has_confirmed_opening(session, group)
+            if scoped_close:
+                unresolved = await row(session, """SELECT group_id FROM option_order_group WHERE account_key=:key
+                    AND session_id=:id AND (status NOT IN ('FILLED','CANCELED','REJECTED','EXPIRED')
+                        OR JSON_LENGTH(progress_reasons)>0) LIMIT 1""", {"key": key, "id": group.protection_session_id})
+                require(unresolved is None, "ORDER_RECONCILIATION_REQUIRED", "Prior orders in this round must be terminal.")
+            else:
+                require(not projection.reasons, "OWNERSHIP_REVIEW_REQUIRED", "Financial ownership requires reconciliation before new groups.")
+                unresolved = await row(session, """SELECT receipt_id FROM option_order_raw_inbox
+                    WHERE account_key=:key AND processing_state<>'APPLIED' LIMIT 1""", {"key": key})
+                unallocated = await row(session, """SELECT group_id FROM option_order_group WHERE account_key=:key
+                    AND progress_reasons IS NOT NULL AND JSON_LENGTH(progress_reasons)>0 LIMIT 1""", {"key": key})
+                require(unresolved is None and unallocated is None, "ORDER_RECONCILIATION_REQUIRED", "Unresolved broker evidence blocks new group admission.")
             if group.action == "OPEN":
                 from .options_recovery import require_entry_clear
                 if not confirmed_open:
