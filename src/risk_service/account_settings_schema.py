@@ -1,4 +1,5 @@
 """Explicit account policy validation, shared by storage reads and writes."""
+from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -12,4 +13,5 @@ class AccountRiskSettingsPayload(BaseModel):
     single_trade_max_loss: float | None = Field(gt=0)
     daily_max_loss: float | None = Field(gt=0)
     weekend_force_close: bool
+    stop_loss_execution: Literal["broker_stp", "risk_market"] = "broker_stp"
 

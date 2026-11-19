@@ -16,7 +16,7 @@ OrderWork = Callable[[], Awaitable[object]]
 class _PositionOrders:
     exits: dict[Hashable, OrderWork] = field(default_factory=dict)
     active_exit: Hashable | None = None
-    target: OrderWork | None = None
+    targets: dict[Hashable, OrderWork] = field(default_factory=dict)
     task: asyncio.Task[None] | None = None
 
 
@@ -26,15 +26,16 @@ class LivePositionOrders:
     def __init__(self) -> None:
         self._positions: dict[Hashable, _PositionOrders] = {}
 
-    def enqueue(self, position: Hashable, work: OrderWork, *, exit_key: Hashable | None = None) -> None:
+    def enqueue(self, position: Hashable, work: OrderWork, *, exit_key: Hashable | None = None,
+                target_key: Hashable = "take_profit") -> None:
         state = self._positions.setdefault(position, _PositionOrders())
         if exit_key is not None:
             if state.active_exit == exit_key or exit_key in state.exits:
                 return
-            state.target = None
+            state.targets.clear()
             state.exits[exit_key] = work
         elif state.active_exit is None and not state.exits:
-            state.target = work
+            state.targets[target_key] = work
         else:
             return
         if state.task is None:
@@ -42,12 +43,12 @@ class LivePositionOrders:
 
     async def _run(self, position: Hashable, state: _PositionOrders) -> None:
         try:
-            while state.exits or state.target is not None:
+            while state.exits or state.targets:
                 if state.exits:
                     state.active_exit = next(iter(state.exits))
                     work = state.exits.pop(state.active_exit)
                 else:
-                    work, state.target = state.target, None
+                    work = state.targets.pop(next(iter(state.targets)))
                 try:
                     if work is not None:
                         await work()

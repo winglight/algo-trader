@@ -75,6 +75,7 @@ class GlobalRiskSettings:
     single_trade_max_loss: float | None = None
     daily_max_loss: float | None = None
     weekend_force_close: bool = False
+    stop_loss_execution: str = "broker_stp"
 
 
 def default_account_risk_settings() -> GlobalRiskSettings:
@@ -433,6 +434,7 @@ class GlobalRiskCache:
             "single_trade_max_loss": settings.single_trade_max_loss,
             "daily_max_loss": settings.daily_max_loss,
             "weekend_force_close": settings.weekend_force_close,
+            "stop_loss_execution": settings.stop_loss_execution,
         }
         await client.set(f"{_KEY_BROKER_ACCOUNT_SETTINGS_PREFIX}{normalized_account_id}", json.dumps(payload))
         if self.signals is not None:

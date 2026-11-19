@@ -1,0 +1,124 @@
+from dataclasses import replace
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from ati_shared_sdk.common.orders import OrderSide, OrderStatus, OrderType
+from ati_shared_sdk.common.risk.engine import PositionRiskContext
+from src.orders.managed_stop import observe, verify_terminal
+from src.risk_service.config import RiskServiceSettings
+from src.risk_service.position_protection import BROKER, MANUAL_RECORD, RISK
+from src.risk_service.service import RiskService
+
+
+def setup(quantity):
+    orders = SimpleNamespace(
+        managed_stop_observation=AsyncMock(return_value={}),
+        modify_stop_order=AsyncMock(), submit_order=AsyncMock(),
+    )
+    position = PositionRiskContext(
+        "MNQ", quantity, 100, account="DU1", contract_id=11, local_symbol="MNQZ6",
+        position_owner_id="MANUAL", position_lifecycle_id="opening-1",
+        position_opened_at=datetime.now(timezone.utc),
+        position_entry_links=({"order_id": "5", "quantity": str(abs(quantity))},),
+    )
+    store = SimpleNamespace(get_position=AsyncMock(return_value=SimpleNamespace(
+        sec_type="FUT", currency="USD", exchange="CME", contract_id=11, local_symbol="MNQZ6",
+        account="DU1", symbol="MNQ", quantity=quantity, updated_at=None,
+    )))
+    service = RiskService(RiskServiceSettings(), orders_client=orders, state_store=store)
+    service._protective_position_is_current = AsyncMock(return_value=True)
+    service._find_legacy_spec_stop = AsyncMock(return_value=None)
+    service.publish_exit_summary_snapshot = AsyncMock()
+    protection = service._position_protection
+    protection.routing = AsyncMock(return_value=("ibkr_paper", BROKER))
+    protection.levels = AsyncMock(return_value={})
+    return service, orders, position
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quantity,side,price", [(2, OrderSide.SELL, 95), (-2, OrderSide.BUY, 105)])
+async def test_opening_lifecycle_places_broker_stp_without_a_quote(quantity, side, price):
+    service, orders, position = setup(quantity)
+    await service._position_protection.reconcile(MANUAL_RECORD, position, price)
+    order = orders.submit_order.await_args.args[0]
+    assert (order.order_type, order.side, order.stop_price, order.tif, order.quantity) == (
+        OrderType.STOP, side, price, "GTC", abs(quantity),
+    )
+    assert order.raw_payload["metadata"]["strategy_position_scope"]["positionId"] == "opening-1"
+    assert order.raw_payload["metadata"]["managed_broker_stop"] is True
+
+
+@pytest.mark.asyncio
+async def test_move_uses_old_order_and_old_confirmation_until_broker_readback():
+    service, orders, position = setup(-2)
+    original = {"id": 51, "status": "Submitted", "quantity": 3, "filled_quantity": 1,
+                "confirmed_stop_price": 105}
+    orders.managed_stop_observation.side_effect = [original, original]
+    protection = service._position_protection
+    await protection.reconcile(MANUAL_RECORD, position, 106)
+    assert orders.modify_stop_order.await_args.kwargs["id"] == 51
+    assert orders.modify_stop_order.await_args.kwargs["stop_price"] == 106
+    assert orders.modify_stop_order.await_args.kwargs["remaining_quantity"] == 2
+    assert protection.confirmed(position) == 105
+    orders.submit_order.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_risk_mode_switch_only_clears_confirmed_terminal_stop():
+    service, orders, position = setup(-2)
+    protection = service._position_protection
+    protection.routing.return_value = ("ibkr_paper", RISK)
+    orders.managed_stop_observation.return_value = {"id": 51, "status": "Submitted", "quantity": 2,
+                                                      "confirmed_stop_price": 105}
+    service._cancel_tracked_exit_order = AsyncMock(side_effect=[False, True])
+    await protection.reconcile(MANUAL_RECORD, position, 105)
+    assert protection.confirmed(position) == 105
+    await protection.reconcile(MANUAL_RECORD, position, 105, force=True)
+    assert protection.confirmed(position) is None
+    orders.submit_order.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_broker_mode_ignores_software_crossing_even_when_ack_is_pending():
+    service, orders, position = setup(-2)
+    protection = service._position_protection
+    protection.levels.return_value = {"sl": 105, "tp": 95}
+    service._position_evaluation_session = AsyncMock(return_value="RTH")
+    service._handle_events = AsyncMock()
+    service._protective_position_is_current.return_value = False
+    assert await service.evaluate_position(replace(position, market_price=108), _spec_prepared=True) == ()
+    await service.stop_live_position_orders()
+    service._handle_events.assert_not_awaited()
+    orders.modify_stop_order.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_acknowledgement_requires_contract_and_account_match():
+    order = SimpleNamespace(
+        id=51, status=OrderStatus.SUBMITTED, adapter_id="ibkr_paper", adapter_order_id=89, adapter_order_ref="42",
+        account="DU1", side=OrderSide.BUY, contract_fingerprint="conid:11", metrics_owner_id="MANUAL",
+        client_order_id="client-ref", quantity=2, filled_quantity=0,
+        raw_payload={"metadata": {"managed_broker_stop": True, "strategy_position_scope": {"positionId": "opening-1"}}},
+    )
+
+    def update(account, contract, status):
+        return SimpleNamespace(adapter_id="ibkr_paper", adapter_order_id=89, adapter_order_ref="42", status=status,
+            filled=0, message={"order": {"account": account, "orderType": "STP", "action": "BUY",
+                "auxPrice": 105.75, "totalQuantity": 2}, "contract": {"conId": contract}})
+
+    client = SimpleNamespace(request_open_orders=AsyncMock(return_value=[
+        update("DU2", 11, "Submitted"), update("DU1", 12, "Submitted"), update("DU1", 11, "PendingSubmit"),
+    ]), request_completed_orders=AsyncMock(return_value=[update("DU2", 11, "Cancelled")]))
+    service = SimpleNamespace(_ensure_ib_client=AsyncMock(return_value=client), _safe_float=float,
+        _repository=SimpleNamespace(list_close_admission_orders=AsyncMock(return_value=[order])))
+    scope = dict(symbol="MNQ", account="DU1", adapter_id="ibkr_paper", position_id="opening-1",
+                 owner_id="MANUAL", contract_id=11)
+    assert (await observe(service, **scope))["confirmed_stop_price"] is None
+    assert await verify_terminal(client, order) is None
+    client.request_open_orders.return_value = [update("DU1", 11, "PreSubmitted")]
+    client.request_completed_orders.return_value.append(update("DU1", 11, "Filled"))
+    assert (await observe(service, **scope))["confirmed_stop_price"] == 105.75
+    assert (await verify_terminal(client, order)).status == "Filled"

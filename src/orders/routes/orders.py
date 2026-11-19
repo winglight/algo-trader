@@ -171,6 +171,8 @@ class ModifyStopOrderPayload(BaseModel):
     client_order_id: str | None = None
     stop_price: float
     reason: str | None = None
+    remaining_quantity: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    position_scope: dict[str, Any] | None = None
 
     @model_validator(mode="after")
     def _validate_identifier(self) -> "ModifyStopOrderPayload":
@@ -1309,6 +1311,21 @@ async def get_strategy_positions(request: Request, symbol: str) -> dict[str, Any
             "positions": owned}
 
 
+@router.get("/orders/managed-stop/observation")
+async def get_managed_stop_observation(
+    request: Request, symbol: str, account: str, adapter_id: str,
+    position_id: str, owner_id: str, contract_id: int,
+) -> dict[str, Any]:
+    from src.orders.managed_stop import observe
+    try:
+        return await observe(
+            _get_service(request), symbol=symbol, account=account, adapter_id=adapter_id,
+            position_id=position_id, owner_id=owner_id, contract_id=contract_id,
+        )
+    except Exception as exc:
+        raise HTTPException(503, detail="broker_stop_observation_unavailable") from exc
+
+
 @router.get("/orders/performance/v2/snapshot")
 async def get_performance_snapshot(
     request: Request, grain: str = Query("month", pattern="^(day|week|month|year)$"),
@@ -1648,6 +1665,8 @@ async def modify_stop_order(
             client_order_id=payload.client_order_id,
             stop_price=payload.stop_price,
             reason=payload.reason,
+            **({"remaining_quantity": payload.remaining_quantity} if payload.remaining_quantity is not None else {}),
+            **({"position_scope": payload.position_scope} if payload.position_scope is not None else {}),
         )
     except ValueError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

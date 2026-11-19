@@ -347,6 +347,7 @@ async def _hydrate_positions_from_account(
     positions = await state_store.update_positions(payload)
     if positions:
         risk_service.request_market_data_refresh_for_positions(positions)
+        risk_service._position_protection.refresh_positions(positions)
         LOGGER.info(
             "Hydrated risk positions from account service | positions=%s",
             len(positions),

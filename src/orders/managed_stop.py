@@ -1,0 +1,151 @@
+"""Read the broker's accepted stop price for a single owned position."""
+
+from collections.abc import Mapping
+import math
+
+from ati_shared_sdk.common.orders import OrderStatus, OrderType
+
+
+OPEN = {OrderStatus.SUBMITTED.value, OrderStatus.PRESUBMITTED.value}
+TERMINAL = {OrderStatus.CANCELLED, OrderStatus.API_CANCELLED, OrderStatus.FILLED,
+            OrderStatus.REJECTED, OrderStatus.INACTIVE}
+
+
+def is_managed_stop(record) -> bool:
+    raw = record.raw_payload if isinstance(record.raw_payload, Mapping) else {}
+    metadata = raw.get("metadata")
+    return isinstance(metadata, Mapping) and metadata.get("managed_broker_stop") is True
+
+
+def scope_id(record):
+    scope = position_scope(record)
+    return scope.get("positionId") if scope else None
+
+
+def position_scope(record):
+    raw = record.raw_payload if isinstance(record.raw_payload, Mapping) else {}
+    metadata = raw.get("metadata")
+    scope = metadata.get("strategy_position_scope") if isinstance(metadata, Mapping) else None
+    return scope if isinstance(scope, Mapping) else None
+
+
+def terminal(record):
+    from .service import _is_auto_inactive_zombie_reason
+
+    return record.status in TERMINAL and not (
+        record.status == OrderStatus.INACTIVE and _is_auto_inactive_zombie_reason(record.rejection_reason)
+    )
+
+
+async def verify_terminal(client, order):
+    for update in await client.request_completed_orders():
+        if update.adapter_id != order.adapter_id:
+            continue
+        if order.adapter_order_ref:
+            if update.adapter_order_ref != order.adapter_order_ref:
+                continue
+        elif str(update.adapter_order_id or "") != str(order.adapter_order_id or ""):
+            continue
+        message = update.message if isinstance(update.message, Mapping) else {}
+        native = message.get("order")
+        contract = message.get("contract")
+        if not isinstance(native, Mapping) or not isinstance(contract, Mapping):
+            continue
+        if (str(native.get("account") or "").strip() != order.account
+                or f"conid:{contract.get('conId')}" != order.contract_fingerprint):
+            continue
+        if update.status in {"Cancelled", "ApiCancelled", "Filled"}:
+            return update
+    return None
+
+
+async def handoff(service, submission, pending, adapter_id):
+    """Release only the exact stops whose lots this close may consume."""
+    if pending.id is None or is_managed_stop(pending) or submission.order_type in {OrderType.STOP, OrderType.STOP_LIMIT}:
+        return
+    account = pending.account or submission.account
+    contract_id = service._contract_id_from_submission(submission)
+    if not account or not contract_id or pending.sec_type not in {"FUT", "STK"}:
+        return
+    records = await service._repository.list_close_admission_orders(
+        symbol=pending.symbol, account=account, adapter_id=adapter_id,
+    )
+    active = [row for row in records if is_managed_stop(row) and not terminal(row)
+              and row.side == pending.side and row.contract_fingerprint == f"conid:{contract_id}"]
+    if not active:
+        return
+    selected = scope_id(pending)
+    if selected:
+        active = [row for row in active if scope_id(row) == selected and row.metrics_owner_id == pending.metrics_owner_id]
+        if active:
+            from .service import OrderExecutionError
+            from .strategy_positions import StrategyPositionError, owned_close_scope
+
+            try:
+                await owned_close_scope(service, pending, position_scope(pending))
+            except StrategyPositionError as exc:
+                raise OrderExecutionError(str(exc)) from exc
+    else:
+        position = await service._load_open_position(
+            symbol=pending.symbol, account=account, contract_id=contract_id, local_symbol=pending.local_symbol,
+        )
+        quantity = service._safe_float(getattr(position, "position", None))
+        if (quantity is None or abs(quantity) <= 1e-9 or (quantity > 0) != (pending.side.value == "SELL")
+                or submission.quantity < abs(quantity) - 1e-9):
+            return  # An unscoped reduction cannot choose another owner's lots.
+    for order in active:
+        await service._cancel_record(order, "Broker protection handed off to close order")
+
+
+async def observe(service, *, symbol, account, adapter_id, position_id, owner_id, contract_id):
+    records = await service._repository.list_close_admission_orders(
+        symbol=symbol, account=account, adapter_id=adapter_id,
+    )
+    scope = f"conid:{contract_id}"
+    related = []
+    for record in records:
+        if not is_managed_stop(record) or record.contract_fingerprint != scope or record.metrics_owner_id != owner_id:
+            continue
+        if scope_id(record) == position_id:
+            related.append(record)
+    active = [record for record in related if not terminal(record)]
+    if len(active) > 1:
+        raise ValueError("multiple_managed_broker_stops")
+    if not related:
+        return {}
+    order = active[0] if active else max(related, key=lambda row: row.id)
+    status = "Unknown" if active and order.status == OrderStatus.INACTIVE else order.status.value
+    receipt = {"id": order.id, "status": status,
+               "client_order_id": order.client_order_id, "quantity": order.quantity,
+               "filled_quantity": order.filled_quantity, "confirmed_stop_price": None,
+               "broker_status": None}
+    if not active or not order.adapter_order_id:
+        return receipt
+    native = await native_observation(service, order, contract_id)
+    return {**receipt, **native}
+
+
+async def native_observation(service, order, contract_id):
+    client = await service._ensure_ib_client()
+    rows = await client.request_open_orders()
+    receipt = {}
+    for row in rows:
+        if row.adapter_id != order.adapter_id or str(row.adapter_order_id) != str(order.adapter_order_id):
+            continue
+        if order.adapter_order_ref and row.adapter_order_ref != order.adapter_order_ref:
+            continue
+        message = row.message if isinstance(row.message, Mapping) else {}
+        native = message.get("order")
+        contract = message.get("contract")
+        if not isinstance(native, Mapping) or not isinstance(contract, Mapping):
+            continue
+        if (str(native.get("account") or "").strip() != order.account or str(contract.get("conId")) != str(contract_id)
+                or native.get("orderType") != OrderType.STOP.value or native.get("action") != order.side.value):
+            continue
+        receipt["broker_status"] = row.status
+        price = service._safe_float(native.get("auxPrice"))
+        quantity = service._safe_float(native.get("totalQuantity"))
+        if row.status in OPEN and price is not None and math.isfinite(price) and price > 0:
+            receipt.update(confirmed_stop_price=price, quantity=quantity, filled_quantity=row.filled)
+        break
+    return receipt

@@ -54,16 +54,18 @@ async def contexts(service: Any, context: PositionRiskContext, *, refresh: bool 
     registry = service._spec_runtime_registry
     for row in rows:
         owner = registry.resolve_by_strategy_identity(symbol=context.symbol, identities=[row["ownerId"]])
-        if owner is None:
+        manual = (row["ownerId"] == "MANUAL" and not row.get("deploymentId")
+                  and not row.get("workflowId") and not row.get("specHash"))
+        if owner is None and not manual:
             continue  # Manual/stopped/unattributed inventory never borrows a running SPEC.
-        if row.get("workflowId") != owner.workflow_id or row.get("specHash") != owner.spec_hash:
+        if not manual and (row.get("workflowId") != owner.workflow_id or row.get("specHash") != owner.spec_hash):
             service._append_exit_log(symbol=context.symbol, event="exit.ownership.unavailable", level="ERROR",
                                      details={"reason": "opening_spec_version_unavailable", "owner_id": row["ownerId"]})
             continue
         quantity = float(row["quantity"]) * (1 if row["side"] == "LONG" else -1)
         result.append(replace(context, quantity=quantity, avg_cost=float(row["avgCost"]),
             position_owner_id=row["ownerId"], position_owner_name=row["strategyName"], position_lifecycle_id=row["positionId"],
-            position_workflow_id=row["workflowId"], position_spec_hash=row["specHash"],
+            position_workflow_id=row.get("workflowId"), position_spec_hash=row.get("specHash"),
             position_opened_at=service._parse_datetime_value(row["openedAt"]),
             position_entry_links=tuple(row["entryLinks"]), atr_value=None))
     return result
@@ -107,6 +109,7 @@ async def prepare(service: Any, pending: Any):
 async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
     """Read each lifecycle's executable state, without evaluating exits in a UI read."""
     from ati_shared_sdk.common.ee_engine import initialize_ee_entry_protection
+    from .position_protection import MANUAL_RECORD, editable, manual_levels
     result = []
     for position in await service._state_store.list_positions():
         if position.symbol.upper() != symbol.upper() or not position.quantity:
@@ -121,27 +124,37 @@ async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
             record = service._resolve_spec_exit_record_for_position(context, require_attribution=True)
             if record is None:
                 continue
-            await service._restore_spec_ee_state(record=record, context=context)
-            from .entry_references import restore as restore_entry_references
-            await restore_entry_references(service, record, context)
-            state = service._spec_ee_state_store.get_or_create(record=record, symbol=symbol,
-                quantity=context.quantity, avg_cost=context.avg_cost,
-                side="long" if context.quantity > 0 else "short", position_opened_at=context.position_opened_at,
-                local_symbol=context.local_symbol, contract_id=context.contract_id,
-                position_lifecycle_id=context.position_lifecycle_id)
-            atr = await service._spec_atr_value(record, symbol, context)
-            preview = initialize_ee_entry_protection(record.exit_engine_spec, state.model_copy(deep=True),
-                atr=atr, timeframe=service._spec_ee_atr_timeframe(record))
-            sl, tp = preview["stopLoss"], preview["takeProfit"]
+            can_edit = editable(context, record) and position.sec_type in {"FUT", "STK"}
+            levels = (await manual_levels(service, context) if record is MANUAL_RECORD
+                      else await service._position_protection.levels(context) if can_edit else {})
+            atr = atr_timeframe = entry_atr = initial_stop = None
+            if record is MANUAL_RECORD:
+                sl, tp = levels.get("sl"), levels.get("tp")
+            else:
+                await service._restore_spec_ee_state(record=record, context=context)
+                from .entry_references import restore as restore_entry_references
+                await restore_entry_references(service, record, context)
+                state = service._spec_ee_state_store.get_or_create(record=record, symbol=symbol,
+                    quantity=context.quantity, avg_cost=context.avg_cost,
+                    side="long" if context.quantity > 0 else "short", position_opened_at=context.position_opened_at,
+                    local_symbol=context.local_symbol, contract_id=context.contract_id,
+                    position_lifecycle_id=context.position_lifecycle_id)
+                atr = await service._spec_atr_value(record, symbol, context)
+                atr_timeframe = service._spec_ee_atr_timeframe(record)
+                preview = initialize_ee_entry_protection(record.exit_engine_spec, state.model_copy(deep=True),
+                    atr=atr, timeframe=atr_timeframe)
+                entry_atr, initial_stop = state.risk.initial_atr, state.risk.initial_stop_price
+                sl = levels.get("sl") or state.risk.current_stop_price or initial_stop or preview["stopLoss"]
+                tp = levels.get("tp") or state.risk.current_take_profit_price or state.risk.initial_take_profit_price or preview["takeProfit"]
+            _, mode = await service._position_protection.routing(context)
             result.append({"position_id": context.position_lifecycle_id, "owner_id": context.position_owner_id,
                 "deployment_id": record.metadata.get("deploymentId"),
                 "strategy_name": context.position_owner_name or context.position_owner_id,
                 "position_qty": context.quantity, "avg_cost": context.avg_cost,
                 "position_opened_at": context.position_opened_at.isoformat(),
                 "local_symbol": context.local_symbol, "contract_id": context.contract_id,
-                "atr_value": atr, "atr_timeframe": service._spec_ee_atr_timeframe(record),
-                "entry_atr_value": state.risk.initial_atr,
-                "initial_stop_loss_price": state.risk.initial_stop_price,
-                "stop_loss_price": state.risk.current_stop_price or state.risk.initial_stop_price or sl,
-                "take_profit_price": state.risk.current_take_profit_price or state.risk.initial_take_profit_price or tp})
+                "atr_value": atr, "atr_timeframe": atr_timeframe, "entry_atr_value": entry_atr,
+                "initial_stop_loss_price": initial_stop, "stop_loss_price": sl, "take_profit_price": tp,
+                "price_editable": can_edit, "stop_loss_execution": mode,
+                "confirmed_stop_price": service._position_protection.confirmed(context)})
     return result

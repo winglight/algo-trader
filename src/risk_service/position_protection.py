@@ -1,0 +1,416 @@
+"""Reconcile position-owned price protection with the Orders service."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from datetime import datetime, timezone
+from functools import partial
+from hashlib import sha256
+import math
+import time
+from types import SimpleNamespace
+
+from ati_shared_sdk.common.orders import OrderSide, OrderSource, OrderType
+from ati_shared_sdk.common.pricing_defaults import normalize_stop_order_price
+from ati_shared_sdk.common.risk.engine import PositionRiskContext
+from ati_shared_sdk.common.strategy_orders_api import OrderSubmissionRequest
+
+from .global_state import GlobalRiskCache
+from .protective_stop_recovery import stop_lock
+
+BROKER = "broker_stp"
+RISK = "risk_market"
+SUPPORTED_ADAPTERS = {"ibkr_paper", "ibkr_live", "ibkr"}
+TERMINAL = {"Cancelled", "ApiCancelled", "Rejected", "Inactive", "Filled"}
+STOP_REASONS = {
+    "current_stop_crossed", "stop_crossed", "reference_stop_crossed",
+    "hard_stop_crossed", "percent_hard_stop_crossed", "atr_hard_stop_crossed",
+}
+
+MANUAL_RECORD = SimpleNamespace(
+    strategy_id="manual", workflow_id="", spec_hash="", exit_engine_spec=None,
+    risk_management_spec=None, metadata={"kind": "manual_position", "strategyName": "Manual"},
+)
+
+
+def editable(context, record) -> bool:
+    return bool(context.position_lifecycle_id and (context.position_owner_id == "MANUAL" or (
+        record is not None and record.metadata.get("kind") == "copilot_order_protection"
+    )))
+
+
+def crossing(context, sl, tp):
+    price = context.market_price
+    if price is None:
+        return None
+    long = context.quantity > 0
+    if sl is not None and (price <= sl if long else price >= sl):
+        return {"action": {"type": "EXIT_POSITION", "reason": "reference_stop_crossed", "targetPrice": sl},
+                "source": {"ruleId": "manual-stop", "layer": "risk"},
+                "explanation": {"effectiveStopPrice": sl}}
+    if tp is not None and (price >= tp if long else price <= tp):
+        return {"action": {"type": "EXIT_POSITION", "reason": "take_profit_reference_price", "targetPrice": tp},
+                "source": {"ruleId": "manual-target", "layer": "profit"},
+                "explanation": {"takeProfitThresholdPrice": tp}}
+    return None
+
+
+class PositionProtection:
+    def __init__(self, service):
+        self.service = service
+        self._policy = {}
+        self._checked = {}
+        self._receipts = {}
+
+    def invalidate_policy(self):
+        self._policy.clear()
+        self._checked.clear()
+
+    @staticmethod
+    def _identity(context):
+        return (context.account, context.contract_id, context.position_owner_id, context.position_lifecycle_id)
+
+    def _redis_key(self, context):
+        identity = "|".join(str(value) for value in self._identity(context))
+        return "risk:position-exit-levels:" + sha256(identity.encode()).hexdigest()
+
+    async def levels(self, context):
+        manager = self.service._redis_manager
+        if manager is None:
+            return {}
+        client = await manager.get_client()
+        values = await client.hgetall(self._redis_key(context))
+        return {(key.decode() if isinstance(key, bytes) else key): float(value) for key, value in values.items()}
+
+    async def save_level(self, context, field, price):
+        client = await self.service._redis_manager.get_client()
+        await client.hset(self._redis_key(context), field, str(price))
+
+    async def routing(self, context):
+        service = self.service
+        if (not context.account or not context.contract_id
+                or service._redis_manager is None
+                or not callable(getattr(service._orders_client, "managed_stop_observation", None))):
+            return None, RISK
+        now = time.monotonic()
+        cached = self._policy.get(context.account)
+        if cached and now < cached[0]:
+            return cached[1:]
+        cache = GlobalRiskCache(service._redis_manager)
+        identity = await cache.scope_identity()
+        fingerprint = sha256(context.account.strip().encode()).hexdigest()
+        if not identity or identity.get("account_fingerprint") != fingerprint:
+            return None, BROKER
+        adapter = identity["adapter_id"]
+        if adapter not in SUPPORTED_ADAPTERS:
+            return None, RISK
+        logical_id = identity.get("routing_broker_account_id") or identity.get("broker_account_id")
+        settings = await cache.load_settings(adapter, broker_account_id=logical_id) if logical_id else None
+        mode = settings.stop_loss_execution if settings is not None else BROKER
+        self._policy[context.account] = (now + 2, adapter, mode)
+        return adapter, mode
+
+    async def observe(self, context, adapter):
+        return await self.service._orders_client.managed_stop_observation(
+            symbol=context.symbol, account=context.account, adapter_id=adapter,
+            position_id=context.position_lifecycle_id, owner_id=context.position_owner_id,
+            contract_id=context.contract_id,
+        )
+
+    def confirmed(self, context):
+        return self._receipts.get(self._identity(context), {}).get("confirmed_stop_price")
+
+    async def apply_copilot_levels(self, record, context):
+        values = await self.levels(context)
+        if not values or self.service._spec_ee_state_store is None:
+            return
+        state = ee_state(self.service, record, context)
+        if "sl" in values:
+            state.risk.current_stop_price = values["sl"]
+            state.risk.effective_stop_price = values["sl"]
+        if "tp" in values:
+            state.risk.current_take_profit_price = values["tp"]
+            state.risk.manual_take_profit_price = values["tp"]
+
+    def _save_receipt(self, context, receipt):
+        key = self._identity(context)
+        previous = self._receipts.get(key)
+        self._receipts[key] = dict(receipt)
+        return previous != receipt
+
+    def _tracked(self, record, context, receipt):
+        from .service import _ProtectiveStopState
+        key = self.service._protective_stop_key(record=record, context=context)
+        now = datetime.now(timezone.utc)
+        self.service._protective_stops[key] = _ProtectiveStopState(
+            context.symbol, context.account, OrderSide.SELL if context.quantity > 0 else OrderSide.BUY,
+            float(receipt.get("quantity") or abs(context.quantity)), receipt.get("confirmed_stop_price"),
+            receipt.get("client_order_id"), receipt["id"], now, now,
+        )
+
+    async def find_managed(self, record, context):
+        adapter, _ = await self.routing(context)
+        if not adapter:
+            return None
+        receipt = await self.observe(context, adapter)
+        if receipt.get("id") and receipt.get("status") not in TERMINAL:
+            self._tracked(record, context, receipt)
+            return self.service._protective_stops[self.service._protective_stop_key(record=record, context=context)]
+        return None
+
+    def schedule(self, record, context, target):
+        if not context.position_lifecycle_id or not context.contract_id or not context.account:
+            return
+        self.service._live_position_orders.enqueue(
+            self.service._live_position_order_scope(context),
+            partial(self.reconcile, record, context, target),
+            target_key="stop",
+        )
+
+    def refresh_positions(self, positions):
+        if self.service._redis_manager is None:
+            return
+        for position in positions:
+            if not position.quantity or position.sec_type not in {"FUT", "STK"} or not position.contract_id:
+                continue
+            context = PositionRiskContext(
+                position.symbol, position.quantity, position.avg_cost, account=position.account,
+                contract_id=position.contract_id, local_symbol=position.local_symbol,
+            )
+            self.service._live_position_orders.enqueue(
+                ("initial_stop", position.account, position.contract_id),
+                partial(self._prepare_initial_stops, context),
+                target_key="initial_stop",
+            )
+
+    async def _prepare_initial_stops(self, base):
+        from ati_shared_sdk.common.ee_engine import initialize_ee_entry_protection
+        from .entry_references import restore
+        from .strategy_positions import contexts, projection_supported
+
+        service = self.service
+        if not projection_supported(service) or not (await self.routing(base))[0]:
+            return
+        await service._ensure_spec_position_management_for_context(base)
+        for context in await contexts(service, base):
+            record = service._resolve_spec_exit_record_for_position(context, require_attribution=True)
+            if record is None:
+                continue
+            target = await desired_stop(service, record, context)
+            if target is None and record.exit_engine_spec and service._spec_ee_state_store is not None:
+                await service._restore_spec_ee_state(record=record, context=context)
+                await restore(service, record, context)
+                state = ee_state(service, record, context)
+                atr = await service._spec_atr_value(record, context.symbol, context)
+                preview = initialize_ee_entry_protection(
+                    record.exit_engine_spec, state.model_copy(deep=True), atr=atr,
+                    timeframe=service._spec_ee_atr_timeframe(record),
+                )
+                target = preview["stopLoss"]
+            self.schedule(record, context, target)
+
+    async def reconcile(self, record, context, target, *, force=False):
+        service = self.service
+        adapter, mode = await self.routing(context)
+        if not adapter:
+            return
+        if editable(context, record):
+            target = (await self.levels(context)).get("sl", target)
+        identity = self._identity(context)
+        key = service._protective_stop_key(record=record, context=context)
+        if target is not None and (not math.isfinite(target) or target <= 0):
+            return
+        signature = (mode, target, context.quantity)
+        async with stop_lock(service, key):
+            prior = self._checked.get(identity)
+            now = time.monotonic()
+            if not force and prior and prior[0] == signature and now < prior[1]:
+                return
+            self._checked[identity] = (signature, now + 3)
+            receipt = await self.observe(context, adapter)
+            changed = self._save_receipt(context, receipt)
+            active = receipt.get("id") and receipt.get("status") not in TERMINAL
+            if active:
+                self._tracked(record, context, receipt)
+            if mode == RISK:
+                if not active:
+                    legacy = await service._find_legacy_spec_stop(record, context, datetime.now(timezone.utc))
+                    if legacy is not None:
+                        service._protective_stops[key] = legacy
+                        active = True
+                if active:
+                    released = await service._cancel_tracked_exit_order(
+                        states=service._protective_stops, key=key, context=context, reason="stop_execution_risk_market",
+                    )
+                    if released:
+                        changed |= self._save_receipt(context, {})
+                if changed:
+                    await service.publish_exit_summary_snapshot(evaluate_positions=False, force=True)
+                return
+            if target is None:
+                if changed:
+                    await service.publish_exit_summary_snapshot(evaluate_positions=False, force=True)
+                return
+            position = await service._state_store.get_position(
+                context.symbol, local_symbol=context.local_symbol, contract_id=context.contract_id,
+            )
+            if position is None or position.sec_type not in {"FUT", "STK"}:
+                return
+            target = normalize_stop_order_price(
+                target, symbol=context.symbol, sec_type=position.sec_type,
+                side="long" if context.quantity > 0 else "short",
+            )
+            if target <= 0:
+                return
+            client = service._orders_client
+            if active:
+                confirmed = receipt.get("confirmed_stop_price")
+                if confirmed is not None:
+                    remaining = float(receipt["quantity"] or 0) - float(receipt["filled_quantity"] or 0)
+                    if not math.isclose(confirmed, target, abs_tol=1e-9) or not math.isclose(remaining, abs(context.quantity), abs_tol=1e-8):
+                        from .strategy_positions import scope
+                        await client.modify_stop_order(
+                            id=receipt["id"], stop_price=target, remaining_quantity=abs(context.quantity),
+                            reason="update_managed_broker_stop", position_scope=scope(context),
+                        )
+                        changed |= self._save_receipt(context, await self.observe(context, adapter))
+            elif await service._protective_position_is_current(context):
+                if not await service._cancel_tracked_take_profit_target(
+                    record=record, context=context, reason="switch_to_broker_stop",
+                ):
+                    raise RuntimeError("take_profit_handoff_unconfirmed")
+                existing = await service._find_legacy_spec_stop(record, context, datetime.now(timezone.utc))
+                if existing is not None:
+                    # Historical attached stops already protect this episode.
+                    service._protective_stops[key] = existing
+                    if not math.isclose(existing.stop_price, target, abs_tol=1e-9):
+                        await client.modify_stop_order(id=existing.order_id, stop_price=target, reason="update_existing_broker_stop")
+                    return
+                submission = self._submission(record, context, position, target, receipt.get("id"))
+                await client.submit_order(submission)
+                changed |= self._save_receipt(context, await self.observe(context, adapter))
+            if changed:
+                await service.publish_exit_summary_snapshot(evaluate_positions=False, force=True)
+
+    def _submission(self, record, context, position, target, predecessor):
+        service = self.service
+        identity = "|".join(str(value) for value in (*self._identity(context), predecessor))
+        digest = sha256(identity.encode()).hexdigest()[:32]
+        metadata = service._protective_order_position_metadata(context)
+        metadata.update(close_position=True, reduce_only=True, protective_stop=True,
+                        managed_broker_stop=True, runtime_exit_trigger_type="protective_order",
+                        runtime_exit_trigger_id="stop_loss", target_price=target)
+        submission = OrderSubmissionRequest(
+            symbol=context.symbol, account=context.account, sec_type=position.sec_type, currency=position.currency,
+            side=OrderSide.SELL if context.quantity > 0 else OrderSide.BUY, quantity=abs(context.quantity),
+            order_type=OrderType.STOP, stop_price=target, tif="GTC",
+            order_source=OrderSource.RISK, command_id=f"managed-stop:{digest}", client_order_id=f"stp-{digest}",
+            strategy=context.position_owner_id, metrics_owner_id=context.position_owner_id,
+            strategy_name=context.position_owner_name, workflow_id=record.workflow_id or None,
+            spec_hash=record.spec_hash or None, deployment_id=service._to_int(record.metadata.get("deploymentId")),
+            rule_id=f"spec-ee:{record.strategy_id}:broker-stop", position_effect="CLOSE",
+            raw_payload={"metadata": metadata},
+        )
+        service._apply_position_contract_to_submission(submission, position)
+        service._apply_risk_exit_route(submission, sec_type=position.sec_type, exchange=position.exchange)
+        return submission
+
+
+def ee_state(service, record, context):
+    return service._spec_ee_state_store.get_or_create(
+        record=record, symbol=context.symbol, quantity=context.quantity, avg_cost=context.avg_cost,
+        side="long" if context.quantity > 0 else "short", local_symbol=context.local_symbol,
+        contract_id=context.contract_id, position_opened_at=context.position_opened_at,
+        position_lifecycle_id=context.position_lifecycle_id,
+    )
+
+
+def manual_fixed_rules(service, context):
+    rules = []
+    for rule in service.engine.iter_rules_for_symbol(context.symbol):
+        if not (rule.enabled and rule.symbol and rule.symbol.upper() == context.symbol.upper()
+                and rule.rule_type == "fixed" and not rule.auto_trailing and not rule.trailing_stop):
+            continue
+        config = service._extract_exit_config_from_notes(rule.notes)
+        if any(config.get(key) not in {None, "fixed", "fixed_price", "fixed_offset"}
+               for key in ("exit_mode", "stop_loss_mode", "take_profit_mode")):
+            continue
+        rules.append(rule)
+    return rules
+
+
+async def manual_levels(service, context):
+    levels = await service._position_protection.levels(context)
+    position = await service._state_store.get_position(
+        context.symbol, local_symbol=context.local_symbol, contract_id=context.contract_id,
+    )
+    if (position is None or position.account != context.account
+            or not math.isclose(position.quantity, context.quantity, abs_tol=1e-9) or context.avg_cost is None):
+        return levels
+    rules = manual_fixed_rules(service, context)
+    sign = 1 if context.quantity > 0 else -1
+    for field, direction, price_key, offset_key in (
+        ("sl", -sign, "stop_loss_price", "stop_loss_offset"),
+        ("tp", sign, "take_profit_price", "take_profit_offset"),
+    ):
+        if field in levels:
+            continue
+        candidates = []
+        for rule in rules:
+            price = getattr(rule, price_key)
+            if price is not None and (price - context.avg_cost) * direction >= -1e-9:
+                candidates.append(price)
+            offset = getattr(rule, offset_key)
+            if offset:
+                candidates.append(context.avg_cost + direction * abs(offset))
+        valid = [value for value in candidates if math.isfinite(value) and value > 0]
+        if valid:
+            levels[field] = min(valid) if direction > 0 else max(valid)
+    return levels
+
+
+async def desired_stop(service, record, context):
+    if record is MANUAL_RECORD:
+        return (await manual_levels(service, context)).get("sl")
+    if service._spec_ee_state_store is None or not context.position_lifecycle_id or record.exit_engine_spec is None:
+        return None
+    state = ee_state(service, record, context)
+    return state.risk.current_stop_price or state.risk.effective_stop_price or state.risk.initial_stop_price
+
+
+async def editable_position(service, *, symbol, contract_id, position_id, broker_account_id):
+    from .strategy_positions import contexts
+
+    if service._redis_manager is None:
+        raise ValueError("position_protection_storage_unavailable")
+    policy = GlobalRiskCache(service._redis_manager)
+    identity = await policy.scope_identity()
+    if not identity or broker_account_id not in {
+        identity.get("broker_account_id"), identity.get("routing_broker_account_id"),
+    }:
+        raise ValueError("position_account_changed")
+    positions = await service.refresh_positions_from_account(reason="chart_protection_edit")
+    candidates = [row for row in positions or () if row.symbol == symbol and row.contract_id == contract_id
+                  and row.sec_type in {"FUT", "STK"} and row.account
+                  and sha256(row.account.encode()).hexdigest() == identity["account_fingerprint"]]
+    if len(candidates) != 1:
+        raise ValueError("position_lifecycle_closed")
+    row = candidates[0]
+    price = await service._state_store.get_price(symbol, contract_id=contract_id, local_symbol=row.local_symbol)
+    market = price.best_live_price(
+        now=datetime.now(timezone.utc), ticker_stale_seconds=service.settings.price_ticker_stale_seconds,
+        account_stale_seconds=service.settings.price_account_stale_seconds,
+    ) if price is not None else None
+    if market is None or price.contract_id != contract_id:
+        raise ValueError("fresh_position_market_price_required")
+    base = PositionRiskContext(symbol, row.quantity, row.avg_cost, account=row.account, market_price=market,
+                               contract_id=row.contract_id, local_symbol=row.local_symbol)
+    await service._ensure_spec_position_management_for_context(base)
+    for context in await contexts(service, base, refresh=True):
+        if context.position_lifecycle_id != position_id:
+            continue
+        record = service._resolve_spec_exit_record_for_position(context, require_attribution=True)
+        if record is not None and editable(context, record):
+            return record, context, row.sec_type
+        break
+    raise ValueError("position_protection_edit_not_allowed")

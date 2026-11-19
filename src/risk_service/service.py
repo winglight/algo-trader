@@ -73,6 +73,7 @@ from ati_shared_sdk.common.strategy_orders_api import (
 from ati_shared_sdk.common.audit import AuditEventReporter
 from .config import RiskServiceSettings
 from .live_position_orders import LivePositionOrders
+from .position_protection import BROKER, MANUAL_RECORD, STOP_REASONS, PositionProtection
 from .spec_runtime import (
     SpecEEStateStore,
     SpecRiskRuntimeRegistry,
@@ -246,7 +247,7 @@ class _ProtectiveStopState:
     account: str | None
     side: OrderSide
     quantity: float
-    stop_price: float
+    stop_price: float | None
     client_order_id: str | None
     order_id: int | None
     submitted_at: datetime
@@ -459,6 +460,7 @@ class RiskService:
         self._order_queue_lock = asyncio.Lock()
         self._order_queue: deque[_PendingOrder] = deque()
         self._live_position_orders = LivePositionOrders()
+        self._position_protection = PositionProtection(self)
         self._market_data_helper: MarketDataSubscriptionBootstrapper | None = None
         self._market_data_owner_id: str | None = None
         self._market_data_throttles: dict[str, float | None] = {}
@@ -2763,7 +2765,7 @@ class RiskService:
                 ]
                 if matching_stops:
                     latest_stop = max(matching_stops, key=lambda item: item.updated_at)
-                    spec_runtime_stop_loss = float(latest_stop.stop_price)
+                    spec_runtime_stop_loss = latest_stop.stop_price
                 matching_targets = [
                     state
                     for state in self._take_profit_targets.values()
@@ -3036,10 +3038,12 @@ class RiskService:
                 item["settings"] = {"active_rule_id": None, "enabled": bool(owned),
                                     "rule_type": "strategy_positions", "rules": []}
                 if len(owned) == 1:
-                    record = self._spec_runtime_registry.resolve_by_strategy_identity(
-                        symbol=item["symbol"], identities=[owned[0]["owner_id"]])
+                    owner = owned[0]["owner_id"]
+                    record = MANUAL_RECORD if owner == "MANUAL" else self._spec_runtime_registry.resolve_by_strategy_identity(
+                        symbol=item["symbol"], identities=[owner])
                     item["settings"].update(self._summary_exit_config_from_spec_record(record))
-                    item["settings"]["active_rule_id"] = f"spec-ee:{record.strategy_id}:strategy_ee"
+                    if record is not None:
+                        item["settings"]["active_rule_id"] = f"spec-ee:{record.strategy_id}:strategy_ee"
 
         recent_logs: list[Mapping[str, Any]] = []
         recent_orders: list[Mapping[str, Any]] = []
@@ -6009,6 +6013,8 @@ class RiskService:
         *,
         require_attribution: bool = False,
     ):
+        if context.position_owner_id == "MANUAL" and context.position_lifecycle_id:
+            return MANUAL_RECORD
         registry = self._spec_runtime_registry
         normalized_symbol = self._normalize_symbol(context.symbol)
         if (
@@ -6772,6 +6778,10 @@ class RiskService:
             extended_hours_only and self._spec_exit_market_session(record, context.symbol) != "ETH"
         ):
             return None, None, None
+        if record is MANUAL_RECORD:
+            from .position_protection import crossing, manual_levels
+            levels = await manual_levels(self, context)
+            return record, crossing(context, levels.get("sl"), levels.get("tp")), f"manual-ee:{uuid4().hex[:12]}"
         # Resolve ATR from the owning deployment after order attribution.  It
         # is the authoritative value for multi-deployment symbols and also
         # covers direct/API evaluations whose caller did not prefill ATR.
@@ -6853,6 +6863,8 @@ class RiskService:
         )
         from .entry_references import restore as restore_entry_references
         await restore_entry_references(self, record, context)
+        if record.metadata.get("kind") == "copilot_order_protection" and context.position_lifecycle_id:
+            await self._position_protection.apply_copilot_levels(record, context)
         if context.signal_batch_id is not None:
             try:
                 receipt = await read_receipt(self, context.signal_batch_id)
@@ -7150,6 +7162,8 @@ class RiskService:
             return None
         deployment_id = self._to_int(metadata.get("deploymentId") or metadata.get("deployment_id"))
         if deployment_id is None:
+            if record is MANUAL_RECORD:
+                return "MANUAL"
             owner = str(metadata.get('metricsOwnerId') or '')
             if metadata.get('kind') == 'screener_binding' and screener_binding_owner(owner):
                 return owner
@@ -7173,7 +7187,9 @@ class RiskService:
             local_symbol=context.local_symbol,
             contract_id=context.contract_id,
         )
-        if not self._is_futures_position(position_state):
+        if not self._is_futures_position(position_state) and (
+            not context.position_lifecycle_id or (await self._position_protection.routing(context))[1] != BROKER
+        ):
             return None
         side = "long" if context.quantity > 0 else "short"
         ee_context = self._spec_ee_state_store.get_or_create(
@@ -7409,7 +7425,23 @@ class RiskService:
         existing_cancelled = False
         position_state = await self._state_store.get_position(
             context.symbol, local_symbol=context.local_symbol, contract_id=context.contract_id)
-        if self._is_futures_position(position_state):
+        if self._is_futures_position(position_state) or (
+            context.position_lifecycle_id and (await self._position_protection.routing(context))[1] == BROKER
+        ):
+            if existing is not None and (existing.order_id is not None or existing.client_order_id):
+                if defer_order_io:
+                    self._live_position_orders.enqueue(
+                        self._live_position_order_scope(context),
+                        partial(self._handle_spec_take_profit_decision, record=record, context=replace(context),
+                                decision=decision, decision_trace_id=decision_trace_id),
+                        target_key="take_profit",
+                    )
+                    return
+                if not await self._cancel_tracked_take_profit_target(
+                    record=record, context=context, reason="switch_to_virtual_take_profit",
+                ):
+                    return
+                existing = None
             if existing is not None:
                 if abs(float(target_price) - existing.target_price) < min_delta:
                     self._sync_spec_ee_take_profit_state(record=record, context=context, target_price=existing.target_price)
@@ -7446,7 +7478,7 @@ class RiskService:
                     "action": action_type,
                     "target_price": target_price,
                     "execution_mode": "virtual_market_trigger",
-                    "sec_type": position_state.sec_type,
+                    "sec_type": position_state.sec_type if position_state else None,
                 },
             )
             return
@@ -7632,6 +7664,8 @@ class RiskService:
             OrderStatus.CANCELLED.value, OrderStatus.API_CANCELLED.value,
             OrderStatus.FILLED.value, OrderStatus.INACTIVE.value, OrderStatus.REJECTED.value,
         }
+        if status == OrderStatus.INACTIVE.value and _is_auto_inactive_zombie_reason(result.get("rejection_reason")):
+            return False
         if not terminal:
             return False
         # Read after cancellation, rather than reusing the event's partial-fill snapshot.
@@ -7677,7 +7711,9 @@ class RiskService:
             if existing is None:
                 bound = replace(context, position_opened_at=self._spec_position_opened_at(context))
                 try:
-                    existing = await self._find_legacy_spec_stop(record, bound, datetime.now(timezone.utc))
+                    existing = await self._position_protection.find_managed(record, bound)
+                    if existing is None:
+                        existing = await self._find_legacy_spec_stop(record, bound, datetime.now(timezone.utc))
                 except (OrdersClientError, RuntimeError):
                     LOGGER.warning("Existing stop discovery unavailable before market exit", exc_info=True)
                     return False, None
@@ -7987,6 +8023,12 @@ class RiskService:
                     net_events = tuple(self.engine.evaluate_position(context, excluded_rule_ids=tuple(
                         rule.id for rule in self.engine.iter_rules_for_symbol(context.symbol)
                         if (rule.rule_type or "").lower() == "strategy_exit")))
+                if len(owned) == 1 and owned[0].position_owner_id == "MANUAL" and context.contract_id:
+                    from .position_protection import manual_fixed_rules
+                    scoped = {rule.id for rule in manual_fixed_rules(self, owned[0])}
+                    net_events = tuple(event for event in net_events if event.rule_id not in scoped or not (
+                        (event.metrics or {}).keys() & {"stop_threshold", "take_profit_threshold"}
+                    ))
                 if net_events:
                     if defer_order_io:
                         self._enqueue_live_position_events(context, net_events)
@@ -8059,6 +8101,16 @@ class RiskService:
                 + legacy_events
             )
 
+        broker_stop_target = None
+        if events:
+            if spec_exit_event is not None and (spec_exit_event.metrics or {}).get("ee_reason") in STOP_REASONS:
+                if (await self._position_protection.routing(context))[1] == BROKER:
+                    # IBKR owns the price trigger. Other exit decisions still
+                    # use the cancellation/position recheck before dispatch.
+                    metrics = spec_exit_event.metrics or {}
+                    broker_stop_target = metrics.get("target_price") or metrics.get("stop_threshold")
+                    events = tuple(event for event in events if event is not spec_exit_event)
+                    spec_exit_event = None
         if events:
             # Bind queued exits to the evaluated lifecycle before any cancellation
             # or position refresh can replace the cached position with a new lot.
@@ -8139,6 +8191,11 @@ class RiskService:
                 decision_trace_id=spec_decision_trace_id or "",
                 defer_order_io=defer_order_io,
             )
+
+        if spec_record is not None and spec_exit_event is None:
+            from .position_protection import desired_stop
+            target = broker_stop_target if broker_stop_target is not None else await desired_stop(self, spec_record, context)
+            self._position_protection.schedule(spec_record, context, target)
 
         return events
 

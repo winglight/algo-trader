@@ -86,7 +86,8 @@ async def owned_close_scope(service: Any, order: Any, scope: Mapping[str, Any], 
         raise StrategyPositionError("strategy_position_native_evidence_incomplete")
     if (row["ownerId"] != scope.get("ownerId") or row["ownerId"] != order.metrics_owner_id
             or row["deploymentId"] != order.deployment_id
-            or row["workflowId"] != order.workflow_id or row["specHash"] != order.spec_hash
+            or (row["workflowId"] or None) != (order.workflow_id or None)
+            or (row["specHash"] or None) != (order.spec_hash or None)
             or row["symbol"].upper() != order.symbol.upper()
             or row["account"] != order.account
             or (order.local_symbol and row["localSymbol"].upper() != order.local_symbol.upper())

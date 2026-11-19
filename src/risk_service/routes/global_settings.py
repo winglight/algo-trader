@@ -83,7 +83,8 @@ async def update_global_settings(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     current = await cache.load_settings(adapter_id, broker_account_id=broker_account_id)
     if current is None:
-        if not set(AccountRiskSettingsPayload.model_fields).issubset(payload):
+        required = {key for key, field in AccountRiskSettingsPayload.model_fields.items() if field.is_required()}
+        if not required.issubset(payload):
             raise HTTPException(status_code=409, detail=(
                 "ACCOUNT_RISK_SETTINGS_REQUIRED: Supply all account risk fields explicitly; "
                 "missing or invalid account configuration is not replaced by defaults or legacy settings."
@@ -95,6 +96,11 @@ async def update_global_settings(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     settings = GlobalRiskSettings(**validated.model_dump())
     await cache.save_settings(settings, adapter_id, broker_account_id=broker_account_id)
+    if current is None or settings.stop_loss_execution != current.stop_loss_execution:
+        service = getattr(request.app.state, "risk_service", None)
+        if service is not None and service._state_store is not None:
+            service._position_protection.invalidate_policy()
+            service._position_protection.refresh_positions(await service._state_store.list_positions())
     return _settings_response(settings, broker_account_id, adapter_id)
 
 

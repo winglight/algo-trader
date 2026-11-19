@@ -347,6 +347,9 @@ class RiskDataMonitor:
                         LOGGER.exception("Failed to update position cache for payload: %s", payload)
                         continue
                     self._service.request_market_data_refresh_for_positions(positions)
+                    protection = getattr(self._service, "_position_protection", None)
+                    if protection is not None:
+                        protection.refresh_positions(positions)
                     notify = getattr(self._service, 'session_positions_changed', None)
                     if callable(notify):
                         notify(positions)
@@ -492,6 +495,9 @@ class RiskDataMonitor:
         )
         last_result = await self._service.refresh_positions_from_account(reason='orders_fill')
         if last_result is not None:
+            protection = getattr(self._service, "_position_protection", None)
+            if protection is not None:
+                protection.refresh_positions(last_result)
             matching = [position for position in last_result if not symbol or position.symbol.strip().upper() == symbol]
             if matching or not expects_open_position:
                 await self._evaluate_positions(last_result)

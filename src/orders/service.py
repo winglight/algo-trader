@@ -2460,6 +2460,8 @@ class OrderExecutionService:
                     self._copilot_notifications.interception(submission.symbol, submission.side.value, error.code)
                     raise OrderExecutionError(error.code) from None
             if submission.reduce_only:
+                from .managed_stop import handoff
+                await handoff(self, submission, pending_record, active_adapter_id)
                 await self._admit_close_submission(submission, pending_record, active_adapter_id)
             else:
                 from .strategy_positions import admit_strategy_entry, StrategyPositionError
@@ -2696,7 +2698,8 @@ class OrderExecutionService:
         return linked_entry_remaining(target, records)
 
     async def _admit_close_submission(
-        self, submission: OrderSubmission, pending: OrderRecord, adapter_id: str
+        self, submission: OrderSubmission, pending: OrderRecord, adapter_id: str,
+        *, update_reservation: bool = True,
     ) -> None:
         """Recheck non-native reduce-only orders immediately before dispatch.
 
@@ -2846,7 +2849,7 @@ class OrderExecutionService:
             # Preserve legitimate partial closes, but never cross through flat.
             submission.quantity = available
             submission.quantity_decimal = canonical_decimal_string(str(available))
-            if not pending.spec_exit_key:
+            if update_reservation and not pending.spec_exit_key:
                 updated = await self._repository.update_fields(pending.id, {
                     "quantity": available,
                     "quantity_decimal": submission.quantity_decimal,
@@ -2855,9 +2858,10 @@ class OrderExecutionService:
                 })
                 if updated is None:
                     raise OrderExecutionError("close_quantity_reservation_update_failed")
-            pending.quantity = available
-            pending.quantity_decimal = submission.quantity_decimal
-            pending.remaining_quantity = available
+            if update_reservation:
+                pending.quantity = available
+                pending.quantity_decimal = submission.quantity_decimal
+                pending.remaining_quantity = available
 
     async def _apply_execution_preferences(self, submission: OrderSubmission) -> None:
         raw = dict(submission.raw_payload or {})
@@ -3409,11 +3413,23 @@ class OrderExecutionService:
         client_order_id: str | None = None,
         stop_price: float,
         reason: str | None = None,
+        remaining_quantity: float | None = None,
+        position_scope: Mapping[str, Any] | None = None,
     ) -> OrderRecord:
         """Modify the stop price of an active broker stop order."""
+        async with self._close_submission_lock:
+            return await self._modify_stop_order(
+                id=id, adapter_id=adapter_id, adapter_order_id=adapter_order_id,
+                client_order_id=client_order_id, stop_price=stop_price, reason=reason,
+                remaining_quantity=remaining_quantity, position_scope=position_scope,
+            )
 
-        if stop_price is None or not math.isfinite(float(stop_price)):
-            raise OrderExecutionError("stop_price must be a finite number")
+    async def _modify_stop_order(
+        self, *, id, adapter_id, adapter_order_id, client_order_id, stop_price, reason,
+        remaining_quantity, position_scope,
+    ) -> OrderRecord:
+        if stop_price is None or not math.isfinite(float(stop_price)) or float(stop_price) <= 0:
+            raise OrderExecutionError("stop_price must be positive and finite")
         adapter_pair = bool(adapter_id and adapter_order_id)
         if bool(adapter_id) != bool(adapter_order_id):
             raise OrderExecutionError("adapter_id and adapter_order_id must be provided together")
@@ -3428,6 +3444,12 @@ class OrderExecutionService:
         if order is None:
             raise OrderNotFoundError("order not found for stop modification")
         _require_legacy_order(order)
+        from .managed_stop import is_managed_stop
+        managed = is_managed_stop(order)
+        if (remaining_quantity is not None or position_scope is not None) and not managed:
+            raise OrderExecutionError("only managed stop orders can be resized")
+        if managed and order.status not in {OrderStatus.PRESUBMITTED, OrderStatus.SUBMITTED}:
+            raise OrderExecutionError("managed_stop_modification_requires_working_order")
         if order.id is None:
             raise OrderNotFoundError("order is missing a primary key identifier")
         if order.status in _TERMINAL_STATUSES:
@@ -3476,7 +3498,7 @@ class OrderExecutionService:
                 .strip()
                 .upper()
             )
-        tif = self._settings.default_time_in_force.strip().upper()
+        tif = "GTC" if managed else self._settings.default_time_in_force.strip().upper()
 
         submission = OrderSubmission(
             symbol=order.symbol,
@@ -3534,6 +3556,39 @@ class OrderExecutionService:
             invoker_price=order.invoker_price,
             metrics_owner_id=order.metrics_owner_id,
         )
+        if managed:
+            requested = remaining_quantity if remaining_quantity is not None else order.remaining_quantity
+            if requested is None or not math.isfinite(requested) or requested <= 0:
+                raise OrderExecutionError("managed_stop_remaining_quantity_unavailable")
+            submission.quantity = requested
+            updated_links = None
+            if position_scope is not None and not order.filled_quantity:
+                raw = dict(order.raw_payload or {})
+                metadata = dict(raw.get("metadata") or {})
+                existing_scope = metadata.get("strategy_position_scope") or {}
+                if any(position_scope.get(key) != existing_scope.get(key) for key in ("positionId", "ownerId")):
+                    raise OrderExecutionError("managed_stop_position_scope_changed")
+                if position_scope != existing_scope:
+                    updated_links = position_scope.get("entryLinks")
+                    metadata["strategy_position_scope"] = dict(position_scope)
+                    metadata["performanceEntryLinks"] = updated_links
+                    raw["metadata"] = metadata
+                    submission.raw_payload = raw
+                    order = replace(order, raw_payload=raw, entry_order_links=updated_links)
+            await self._admit_close_submission(submission, order, order.adapter_id, update_reservation=False)
+            # Native order quantity is total quantity, including existing fills.
+            submission.quantity += float(order.filled_quantity or 0)
+            previous_price = order.stop_price
+            reserved = max(float(order.quantity or 0), submission.quantity)
+            if reserved > float(order.quantity or 0) or updated_links is not None:
+                fields = {"quantity": reserved, "quantity_decimal": canonical_decimal_string(str(reserved)),
+                          "remaining_quantity": max(reserved - float(order.filled_quantity or 0), 0)}
+                if updated_links is not None:
+                    fields.update(raw_payload=order.raw_payload, entry_order_links=updated_links)
+                reserve = await self._repository.update_fields(order.id, fields)
+                if reserve is None:
+                    raise OrderExecutionError("managed_stop_reservation_unavailable")
+                order = reserve
         async def send_modification():
             return await self._submit_to_ib(
                 submission=submission,
@@ -3555,6 +3610,20 @@ class OrderExecutionService:
             await self._handle_ib_gateway_failure(exc, context="modify_stop_order")
             raise OrderExecutionError("failed to modify stop order") from exc
 
+        accepted_quantity = None
+        if managed:
+            from .managed_stop import native_observation
+            native = await native_observation(self, order, self._contract_id_from_submission(submission))
+            if (native.get("confirmed_stop_price") == submission.stop_price
+                    and native.get("quantity") == submission.quantity):
+                accepted_quantity = submission.quantity
+            else:
+                # A successful transport call is not confirmation of the new
+                # price. Keep the larger reservation while the result is unknown.
+                submission.stop_price = previous_price
+                result = replace(result, remaining=max(
+                    reserved - float(order.filled_quantity or 0), float(result.remaining or 0),
+                ))
         updated = await self._finalise_submission(
             order,
             submission,
@@ -3563,6 +3632,12 @@ class OrderExecutionService:
             exchange,
             tif,
         )
+        if accepted_quantity is not None and updated.status in {OrderStatus.PRESUBMITTED, OrderStatus.SUBMITTED}:
+            quantity = float(accepted_quantity)
+            if quantity != float(updated.quantity or 0):
+                updated = await self._repository.update_fields(updated.id, {
+                    "quantity": quantity, "quantity_decimal": canonical_decimal_string(str(quantity)),
+                }) or updated
         self._reset_ib_gateway_failure_streak()
         return updated
 
@@ -3662,6 +3737,7 @@ class OrderExecutionService:
         contract_id: int | None = None,
         local_symbol: str | None = None,
         reason: str | None = None,
+        position_scope: str | None = None,
     ) -> BrokerExitCleanupResult:
         """Cancel live broker-side exit orders that can conflict with a hard close."""
 
@@ -3723,6 +3799,17 @@ class OrderExecutionService:
                 persisted = await self._repository.get_by_adapter_order_id(
                     update.adapter_id, str(native_identifier)
                 )
+            from .managed_stop import is_managed_stop, scope_id
+            if position_scope is not None and (persisted is None or scope_id(persisted) != position_scope):
+                continue
+            if persisted is not None and is_managed_stop(persisted):
+                try:
+                    await self._cancel_record(persisted, cancel_reason)
+                except Exception as exc:
+                    failures.append((str(native_identifier), str(exc)))
+                else:
+                    cancelled += 1
+                continue
             effect = self._normalise_position_effect(
                 persisted.position_effect if persisted is not None else None
             )
@@ -4351,6 +4438,7 @@ class OrderExecutionService:
         except ValueError:
             side = None
         contract_id = self._contract_id_from_fingerprint(updated.contract_fingerprint)
+        from .managed_stop import scope_id
         reason = f"Cancelled sibling exit after order {updated.id} filled"
         try:
             await self.cancel_matching_broker_exit_orders(
@@ -4360,6 +4448,7 @@ class OrderExecutionService:
                 contract_id=contract_id,
                 local_symbol=updated.local_symbol,
                 reason=reason,
+                **({"position_scope": scope_id(updated)} if scope_id(updated) else {}),
             )
         except Exception:
             LOGGER.warning(
@@ -10668,6 +10757,8 @@ class OrderExecutionService:
         wait_for_identifier: bool = True,
     ) -> OrderRecord:
         _require_legacy_order(order)
+        from .managed_stop import is_managed_stop, terminal, verify_terminal
+        managed = is_managed_stop(order)
         if order.id is None:
             raise OrderExecutionError("order is missing a primary key identifier")
         if self._exposure_admission is not None and await self._exposure_admission.repository.has_order(order.id):
@@ -10690,7 +10781,7 @@ class OrderExecutionService:
             self._clear_fill_markers(order.id)
             self._cancel_market_timeout(order.id)
             return updated
-        if order.status in _TERMINAL_STATUSES:
+        if (managed and terminal(order)) or (not managed and order.status in _TERMINAL_STATUSES):
             raise OrderExecutionError(
                 f"order {order.id} is already in terminal state: {order.status.value if order.status else 'unknown'}"
             )
@@ -10744,12 +10835,13 @@ class OrderExecutionService:
             order = awaited
             identifier = self._resolve_broker_identifier(order)
             if identifier is None and (
-                order.status in _TERMINAL_STATUSES or (order.filled_quantity or 0.0) > 0
+                (terminal(order) if managed else order.status in _TERMINAL_STATUSES)
+                or (not managed and (order.filled_quantity or 0.0) > 0)
             ):
                 return order
 
         if identifier is None:
-            if str(order.sec_type or "").upper() == "FUT":
+            if managed or str(order.sec_type or "").upper() == "FUT":
                 raise OrderExecutionError("future_order_outcome_unconfirmed_without_broker_identifier")
             LOGGER.warning(
                 "Unable to cancel order %s without external identifier; marking as API cancelled",
@@ -10784,6 +10876,7 @@ class OrderExecutionService:
             return updated
 
         client = await self._ensure_ib_client()
+        native_terminal = None
         try:
             if is_crypto_v2:
                 method = getattr(client, "cancel_order_v2", None)
@@ -10824,7 +10917,17 @@ class OrderExecutionService:
                         "Broker V2 cancellation is pending reconciliation"
                     )
             else:
-                await client.cancel_order(identifier)
+                if not managed:
+                    await client.cancel_order(identifier)
+                else:
+                    cancel_error = None
+                    try:
+                        await client.cancel_order(identifier)
+                    except IBOrderError as exc:
+                        cancel_error = exc
+                    native_terminal = await verify_terminal(client, order)
+                    if native_terminal is None:
+                        raise OrderExecutionError("managed_stop_cancel_terminal_unconfirmed") from cancel_error
         except IBOrderError as exc:
             raise OrderExecutionError(str(exc)) from exc
 
@@ -10835,6 +10938,8 @@ class OrderExecutionService:
         aggregated = await self._repository.aggregate_fill_metrics(order.id)
         tolerance = 1e-9
         fill_total = self._safe_float(order.filled_quantity) or 0.0
+        if native_terminal is not None:
+            fill_total = max(fill_total, self._safe_float(native_terminal.filled) or 0.0)
         if aggregated:
             aggregated_fill = self._safe_float(aggregated.get("filled_quantity"))
             if aggregated_fill is not None:
@@ -10843,7 +10948,7 @@ class OrderExecutionService:
         is_effectively_filled = fill_total > tolerance and (
             quantity_total is None or fill_total >= max(quantity_total - tolerance, 0.0)
         )
-        if is_effectively_filled:
+        if is_effectively_filled or (native_terminal is not None and native_terminal.status == "Filled"):
             updates: dict[str, Any] = {
                 "status": OrderStatus.FILLED,
                 "filled_quantity": fill_total,
@@ -10851,6 +10956,8 @@ class OrderExecutionService:
             }
         else:
             updates = {"status": OrderStatus.CANCELLED}
+            if native_terminal is not None:
+                updates["filled_quantity"] = fill_total
             if reason:
                 updates["rejection_reason"] = reason
         merged_notes = self._merge_notes(order.notes, reason)

@@ -11,7 +11,9 @@ from datetime import datetime, timezone
 from typing import Mapping
 
 from ati_shared_sdk.common.market_data.aggregation import normalize_interval_token
+from ati_shared_sdk.common.pricing_defaults import resolve_min_price_increment
 from ati_shared_sdk.common.risk.models import PositionLimit, RiskRule
+from ati_shared_sdk.common.risk_api import PositionExitLevelUpdate
 from src.risk_service.service import RiskRuleConflictError
 from src.risk_service.schemas import (
     ExitEngineSummaryResponse,
@@ -27,6 +29,36 @@ __all__ = ["router"]
 router = APIRouter(prefix="/risk/exit", tags=["exit_engine"])
 LOGGER = logging.getLogger(__name__)
 _REVERSE_SIGNAL_POLICIES = {"ignore", "reduce_only", "close_only", "reduce_then_close"}
+
+
+@router.put("/position-level")
+async def update_position_exit_level(
+    request: Request, payload: PositionExitLevelUpdate, broker_account_id: str,
+) -> dict[str, object]:
+    from src.risk_service.position_protection import editable_position
+
+    service = _get_service(request)
+    try:
+        record, context, sec_type = await editable_position(
+            service, symbol=payload.symbol.strip().upper(), contract_id=payload.contract_id,
+            position_id=payload.position_id, broker_account_id=broker_account_id,
+        )
+        market = context.market_price
+        direction = 1 if context.quantity > 0 else -1
+        step = resolve_min_price_increment(context.symbol, sec_type)
+        price = round(round(payload.price / step) * step, 10) if step else payload.price
+        signed_gap = (price - market) * direction
+        if price <= 0 or (payload.field == "sl" and signed_gap >= 0) or (payload.field == "tp" and signed_gap <= 0):
+            raise ValueError("exit_level_on_wrong_side_of_market")
+        await service._position_protection.save_level(context, payload.field, price)
+        _, mode = await service._position_protection.routing(context)
+        if payload.field == "sl":
+            service._position_protection.schedule(record, context, price)
+        await service.publish_exit_summary_snapshot(evaluate_positions=False, force=True)
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    return {"position_id": payload.position_id, "field": payload.field, "desired_price": price,
+            "stop_loss_execution": mode, "confirmed_stop_price": service._position_protection.confirmed(context)}
 
 
 def _extract_exit_settings_from_notes(notes: str | None) -> dict[str, object]:
