@@ -24,6 +24,7 @@ COPY src/copilot_notifications.py ./src/copilot_notifications.py
 COPY src/account_scope_diagnostics.py ./src/account_scope_diagnostics.py
 COPY src/broker_runner ./src/broker_runner
 COPY src/config.py ./src/config.py
+COPY src/native_strategy_owners.py ./src/native_strategy_owners.py
 COPY src/orders ./src/orders
 
 RUN mkdir -p ./config

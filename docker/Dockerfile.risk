@@ -22,6 +22,7 @@ RUN --mount=type=cache,id=ati-pip-${TARGETARCH},target=/root/.cache/pip,sharing=
 COPY src/__init__.py ./src/__init__.py
 COPY src/copilot_notifications.py ./src/copilot_notifications.py
 COPY src/config.py ./src/config.py
+COPY src/native_strategy_owners.py ./src/native_strategy_owners.py
 COPY src/risk_service ./src/risk_service
 COPY src/account ./src/account
 
