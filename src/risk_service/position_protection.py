@@ -22,6 +22,7 @@ BROKER = "broker_stp"
 RISK = "risk_market"
 SUPPORTED_ADAPTERS = {"ibkr_paper", "ibkr_live", "ibkr"}
 TERMINAL = {"Cancelled", "ApiCancelled", "Rejected", "Inactive", "Filled"}
+REJECTED_STOP_RETRY_SECONDS = 60
 STOP_REASONS = {
     "current_stop_crossed", "stop_crossed", "reference_stop_crossed",
     "hard_stop_crossed", "percent_hard_stop_crossed", "atr_hard_stop_crossed",
@@ -146,6 +147,7 @@ class PositionProtection:
             context.symbol, context.account, OrderSide.SELL if context.quantity > 0 else OrderSide.BUY,
             float(receipt.get("quantity") or abs(context.quantity)), receipt.get("confirmed_stop_price"),
             receipt.get("client_order_id"), receipt["id"], now, now,
+            managed_broker_stop=True,
         )
 
     async def find_managed(self, record, context):
@@ -214,8 +216,9 @@ class PositionProtection:
         adapter, mode = await self.routing(context)
         if not adapter:
             return
-        if editable(context, record):
-            target = (await self.levels(context)).get("sl", target)
+        override = (await self.levels(context)).get("sl") if editable(context, record) else None
+        if override is not None:
+            target = override
         identity = self._identity(context)
         key = service._protective_stop_key(record=record, context=context)
         if target is not None and (not math.isfinite(target) or target <= 0):
@@ -262,6 +265,11 @@ class PositionProtection:
             )
             if target <= 0:
                 return
+            if receipt.get("status") == "Rejected" and receipt.get("requested_stop_price") == target:
+                rejected_at = service._parse_datetime_value(receipt.get("rejected_at"))
+                if (rejected_at is not None and abs(context.quantity) == receipt.get("quantity")
+                        and (datetime.now(timezone.utc) - rejected_at).total_seconds() < REJECTED_STOP_RETRY_SECONDS):
+                    return
             client = service._orders_client
             if active:
                 confirmed = receipt.get("confirmed_stop_price")
@@ -272,6 +280,7 @@ class PositionProtection:
                         await client.modify_stop_order(
                             id=receipt["id"], stop_price=target, remaining_quantity=abs(context.quantity),
                             reason="update_managed_broker_stop", position_scope=scope(context),
+                            manual_price=override is not None,
                         )
                         changed |= self._save_receipt(context, await self.observe(context, adapter))
             elif await service._protective_position_is_current(context):

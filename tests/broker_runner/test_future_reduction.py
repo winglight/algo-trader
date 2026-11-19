@@ -48,6 +48,24 @@ async def test_native_protection_and_tightening_do_not_release_opening_fence():
 
 
 @pytest.mark.asyncio
+async def test_owned_stop_uses_remaining_native_capacity_and_allows_user_price_edit():
+    active, request, _ = setup()
+    request = replace(request, order_type='STP', stop_price=30050, quantity=3, adapter_order_id='77',
+                      client_order_id='stp-owned', adapter_parameters={'managedStopAmendment': 'user'})
+    active.request_open_orders.return_value = [TradeUpdate(
+        adapter_id='ibkr_paper', adapter_order_id='77', status='PreSubmitted', remaining=2, filled=1,
+        message={'order': {'account': 'DU123', 'action': 'BUY', 'orderType': 'STP', 'orderRef': 'stp-owned',
+                           'totalQuantity': 3, 'auxPrice': 30000}, 'contract': {'conId': 815824267, 'secType': 'FUT'}},
+    )]
+    await verify_future_reduction(active, request)
+    await verify_future_reduction(active, replace(request, quantity=2))
+    for invalid in (replace(request, client_order_id='stp-other'), replace(request, quantity=4),
+                    replace(request, adapter_parameters={'managedStopAmendment': 'strategy'})):
+        with pytest.raises(OptionDomainError):
+            await verify_future_reduction(active, invalid)
+
+
+@pytest.mark.asyncio
 async def test_fenced_cancellation_requires_exact_native_account_and_future():
     from src.broker_runner.future_reduction import FutureReductionCancellation, verify_future_cancellation
     active, _, _ = setup()

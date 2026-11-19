@@ -112,6 +112,8 @@ class OrdinaryAccountAuthority:
         verify_execution_purpose(active, parameters.pop('executionPurpose', None))
         context = parameters.pop('executionContext', None)
         parameters.pop('executionRequestTimeoutSeconds', None)
+        if type(prepared) is FutureOrderRequest:
+            parameters.pop('managedStopAmendment', None)  # The guarded authorizer checks the original request.
         require(context is None or isinstance(context, dict)
                 and context.get('profileId') == target.profile_id
                 and context.get('accountId') == target.account_id,

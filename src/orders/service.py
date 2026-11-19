@@ -2710,6 +2710,7 @@ class OrderExecutionService:
         if str(submission.sec_type or "").upper() in {"CRYPTO_SPOT", "CRYPTO_PERPETUAL"}:
             return  # Existing crypto admission/native reduce-only policy applies.
         from .close_admission import linked_entry_remaining, linked_quantities, number
+        from .managed_stop import is_managed_stop, terminal as managed_terminal
 
         account = pending.account or submission.account
         records = await self._repository.list_close_admission_orders(
@@ -2725,6 +2726,8 @@ class OrderExecutionService:
             predecessor = next((record for record in records if record.id == predecessor_id), None)
             if (predecessor is None or predecessor.status not in terminal
                     or _is_auto_inactive_zombie_reason(predecessor.rejection_reason)):
+                raise OrderExecutionError("close_protective_handoff_unconfirmed")
+            if is_managed_stop(predecessor) and not managed_terminal(predecessor):
                 raise OrderExecutionError("close_protective_handoff_unconfirmed")
             protective_remaining = max(number(predecessor.quantity) - number(predecessor.filled_quantity), 0.0)
             if predecessor.status is OrderStatus.FILLED or protective_remaining <= 1e-9:
@@ -2831,7 +2834,9 @@ class OrderExecutionService:
         target_ids = set(linked_quantities(target))
         for record in records:
             unresolved_zombie = _is_auto_inactive_zombie_reason(record.rejection_reason)
-            if record.id == pending.id or (record.status in terminal and not unresolved_zombie) or record.status is OrderStatus.REJECTED:
+            settled = (managed_terminal(record) if is_managed_stop(record) else
+                       (record.status in terminal and not unresolved_zombie) or record.status is OrderStatus.REJECTED)
+            if record.id == pending.id or settled:
                 continue
             if record.side != submission.side or not (record.reduce_only or self._order_is_exit_submission(record)):
                 continue
@@ -2933,6 +2938,7 @@ class OrderExecutionService:
         tif: str,
         adapter_order_id: str | None = None,
         admission_intent=None,
+        managed_stop_amendment: str | None = None,
     ) -> OrderResult:
         position_effect = self._native_position_effect(submission)
         client = await self._ensure_ib_client() if admission_intent is None else None
@@ -2945,6 +2951,8 @@ class OrderExecutionService:
             from algo_trader_broker_sdk.submission_gate import FUTURE_PRE_SEND_SECONDS, FUTURE_SEND_DEADLINE_PARAM
 
             adapter_parameters[FUTURE_SEND_DEADLINE_PARAM] = time.time() + FUTURE_PRE_SEND_SECONDS
+            if managed_stop_amendment is not None:
+                adapter_parameters["managedStopAmendment"] = managed_stop_amendment
             contract_id = self._contract_id_from_submission(submission)
             request = FutureOrderRequest(
                 symbol=submission.symbol,
@@ -3415,6 +3423,7 @@ class OrderExecutionService:
         reason: str | None = None,
         remaining_quantity: float | None = None,
         position_scope: Mapping[str, Any] | None = None,
+        manual_price: bool = False,
     ) -> OrderRecord:
         """Modify the stop price of an active broker stop order."""
         async with self._close_submission_lock:
@@ -3422,11 +3431,12 @@ class OrderExecutionService:
                 id=id, adapter_id=adapter_id, adapter_order_id=adapter_order_id,
                 client_order_id=client_order_id, stop_price=stop_price, reason=reason,
                 remaining_quantity=remaining_quantity, position_scope=position_scope,
+                manual_price=manual_price,
             )
 
     async def _modify_stop_order(
         self, *, id, adapter_id, adapter_order_id, client_order_id, stop_price, reason,
-        remaining_quantity, position_scope,
+        remaining_quantity, position_scope, manual_price,
     ) -> OrderRecord:
         if stop_price is None or not math.isfinite(float(stop_price)) or float(stop_price) <= 0:
             raise OrderExecutionError("stop_price must be positive and finite")
@@ -3444,15 +3454,22 @@ class OrderExecutionService:
         if order is None:
             raise OrderNotFoundError("order not found for stop modification")
         _require_legacy_order(order)
-        from .managed_stop import is_managed_stop
+        from .managed_stop import is_managed_stop, native_observation
         managed = is_managed_stop(order)
-        if (remaining_quantity is not None or position_scope is not None) and not managed:
-            raise OrderExecutionError("only managed stop orders can be resized")
-        if managed and order.status not in {OrderStatus.PRESUBMITTED, OrderStatus.SUBMITTED}:
-            raise OrderExecutionError("managed_stop_modification_requires_working_order")
+        if (remaining_quantity is not None or position_scope is not None or manual_price) and not managed:
+            raise OrderExecutionError("stop amendments require a managed position stop")
         if order.id is None:
             raise OrderNotFoundError("order is missing a primary key identifier")
-        if order.status in _TERMINAL_STATUSES:
+        working = {OrderStatus.PRESUBMITTED, OrderStatus.SUBMITTED}
+        if managed and order.status not in working:
+            fingerprint = str(order.contract_fingerprint or "")
+            contract_id = self._safe_int(fingerprint.removeprefix("conid:")) if fingerprint.startswith("conid:") else None
+            if order.status != OrderStatus.INACTIVE or not order.adapter_order_id or not contract_id:
+                raise OrderExecutionError("managed_stop_modification_requires_working_order")
+            native = await native_observation(self, order, contract_id)
+            if native.get("confirmed_stop_price") is None:
+                raise OrderExecutionError("managed_stop_modification_requires_working_order")
+        elif order.status in _TERMINAL_STATUSES:
             raise OrderExecutionError(f"cannot modify terminal order {order.id}")
 
         order_type = self._normalise_order_type(order.order_type)
@@ -3557,7 +3574,9 @@ class OrderExecutionService:
             metrics_owner_id=order.metrics_owner_id,
         )
         if managed:
-            requested = remaining_quantity if remaining_quantity is not None else order.remaining_quantity
+            requested = remaining_quantity if remaining_quantity is not None else (
+                float(order.quantity or 0) - float(order.filled_quantity or 0)
+            )
             if requested is None or not math.isfinite(requested) or requested <= 0:
                 raise OrderExecutionError("managed_stop_remaining_quantity_unavailable")
             submission.quantity = requested
@@ -3597,6 +3616,7 @@ class OrderExecutionService:
                 currency=currency,
                 tif=tif,
                 adapter_order_id=broker_order_id,
+                **({"managed_stop_amendment": "user" if manual_price else "strategy"} if managed else {}),
             )
         try:
             result = (await self._exposure_admission.dispatch(order, submission, send_modification, modification=True)
@@ -3612,18 +3632,21 @@ class OrderExecutionService:
 
         accepted_quantity = None
         if managed:
-            from .managed_stop import native_observation
             native = await native_observation(self, order, self._contract_id_from_submission(submission))
             if (native.get("confirmed_stop_price") == submission.stop_price
                     and native.get("quantity") == submission.quantity):
                 accepted_quantity = submission.quantity
+                result = replace(result, status=native["broker_status"],
+                                 remaining=accepted_quantity - float(native.get("filled_quantity") or 0))
             else:
-                # A successful transport call is not confirmation of the new
-                # price. Keep the larger reservation while the result is unknown.
-                submission.stop_price = previous_price
-                result = replace(result, remaining=max(
-                    reserved - float(order.filled_quantity or 0), float(result.remaining or 0),
-                ))
+                # An amend rejection can leave the original broker stop working.
+                # Keep its receipt and reserve until a broker read proves the outcome.
+                old_price = native.get("confirmed_stop_price")
+                submission.stop_price = old_price if old_price is not None else previous_price
+                result = replace(
+                    result, status=native["broker_status"] if old_price is not None else order.status.value,
+                    remaining=max(reserved - float(order.filled_quantity or 0), float(result.remaining or 0)),
+                )
         updated = await self._finalise_submission(
             order,
             submission,
@@ -10454,6 +10477,12 @@ class OrderExecutionService:
             OrderStatus.PRESUBMITTED,
             OrderStatus.UNKNOWN,
         }
+        from .managed_stop import is_managed_stop
+        if (is_managed_stop(order) and (status_for_update or order.status) in {
+                OrderStatus.PRESUBMITTED, OrderStatus.SUBMITTED} and not has_positive_fill_signal):
+            # IBKR may report both counters as zero while it is arming the stop.
+            allowed_for_inference = False
+            updates.pop("remaining_quantity", None)
         if (
             status_for_update
             in {

@@ -96,6 +96,20 @@ async def test_broker_mode_ignores_software_crossing_even_when_ack_is_pending():
 
 
 @pytest.mark.asyncio
+async def test_same_rejected_stop_waits_before_submitting_again():
+    service, orders, position = setup(-2)
+    orders.managed_stop_observation.return_value = {
+        "id": 51, "status": "Rejected", "quantity": 2, "requested_stop_price": 105,
+        "rejected_at": datetime.now(timezone.utc).isoformat(),
+    }
+    protection = service._position_protection
+    await protection.reconcile(MANUAL_RECORD, position, 105)
+    orders.submit_order.assert_not_awaited()
+    await protection.reconcile(MANUAL_RECORD, position, 106)
+    orders.submit_order.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_acknowledgement_requires_contract_and_account_match():
     order = SimpleNamespace(
         id=51, status=OrderStatus.SUBMITTED, adapter_id="ibkr_paper", adapter_order_id=89, adapter_order_ref="42",
@@ -122,3 +136,12 @@ async def test_acknowledgement_requires_contract_and_account_match():
     client.request_completed_orders.return_value.append(update("DU1", 11, "Filled"))
     assert (await observe(service, **scope))["confirmed_stop_price"] == 105.75
     assert (await verify_terminal(client, order)).status == "Filled"
+
+    order.status = OrderStatus.INACTIVE  # IBKR can advertise zero/zero counters while arming.
+    rejected = SimpleNamespace(**{**vars(order), "id": 52, "status": OrderStatus.REJECTED,
+                                  "adapter_order_id": None, "adapter_order_ref": None})
+    service._repository.list_close_admission_orders.return_value = [order, rejected]
+    receipt = await observe(service, **scope)
+    assert (receipt["id"], receipt["status"], receipt["confirmed_stop_price"]) == (51, "PreSubmitted", 105.75)
+    client.request_open_orders.return_value = []
+    assert (await observe(service, **scope))["status"] == "Unknown"

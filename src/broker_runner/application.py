@@ -1746,6 +1746,8 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         from .execution_purpose import verify_execution_purpose
         parameters = dict(request.adapter_parameters)
         verify_execution_purpose(active, parameters.pop('executionPurpose', None))
+        if type(request) is FutureOrderRequest:
+            parameters.pop('managedStopAmendment', None)
         request.adapter_parameters = parameters
         return request
 

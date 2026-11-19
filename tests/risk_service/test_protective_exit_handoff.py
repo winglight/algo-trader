@@ -117,6 +117,15 @@ async def test_nonterminal_or_unknown_ack_keeps_reservation(status):
 
 
 @pytest.mark.asyncio
+async def test_managed_inactive_receipt_cannot_release_broker_stop():
+    service, _, states, context = setup_case(status="Inactive")
+    states["test"].managed_broker_stop = True
+    assert not await handoff(service, states, context)
+    assert "test" in states
+    service.refresh_positions_from_account.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_cancel_failure_retains_tracker_and_never_refreshes_as_success():
     service, client, states, context = setup_case()
     client.cancel_order.side_effect = OrdersClientResponseError(422, "exactly one identifier required")

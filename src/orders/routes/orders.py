@@ -173,6 +173,7 @@ class ModifyStopOrderPayload(BaseModel):
     reason: str | None = None
     remaining_quantity: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     position_scope: dict[str, Any] | None = None
+    manual_price: bool = False
 
     @model_validator(mode="after")
     def _validate_identifier(self) -> "ModifyStopOrderPayload":
@@ -1667,6 +1668,7 @@ async def modify_stop_order(
             reason=payload.reason,
             **({"remaining_quantity": payload.remaining_quantity} if payload.remaining_quantity is not None else {}),
             **({"position_scope": payload.position_scope} if payload.position_scope is not None else {}),
+            **({"manual_price": True} if payload.manual_price else {}),
         )
     except ValueError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

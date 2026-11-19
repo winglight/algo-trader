@@ -252,6 +252,7 @@ class _ProtectiveStopState:
     order_id: int | None
     submitted_at: datetime
     updated_at: datetime
+    managed_broker_stop: bool = False
 
 
 @dataclass(slots=True)
@@ -7664,7 +7665,9 @@ class RiskService:
             OrderStatus.CANCELLED.value, OrderStatus.API_CANCELLED.value,
             OrderStatus.FILLED.value, OrderStatus.INACTIVE.value, OrderStatus.REJECTED.value,
         }
-        if status == OrderStatus.INACTIVE.value and _is_auto_inactive_zombie_reason(result.get("rejection_reason")):
+        if status == OrderStatus.INACTIVE.value and (
+            getattr(state, "managed_broker_stop", False) or _is_auto_inactive_zombie_reason(result.get("rejection_reason"))
+        ):
             return False
         if not terminal:
             return False

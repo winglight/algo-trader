@@ -32,9 +32,9 @@ def position_scope(record):
 def terminal(record):
     from .service import _is_auto_inactive_zombie_reason
 
-    return record.status in TERMINAL and not (
-        record.status == OrderStatus.INACTIVE and _is_auto_inactive_zombie_reason(record.rejection_reason)
-    )
+    if record.status == OrderStatus.INACTIVE:
+        return not (record.adapter_order_id or _is_auto_inactive_zombie_reason(record.rejection_reason))
+    return record.status in TERMINAL
 
 
 async def verify_terminal(client, order):
@@ -119,9 +119,13 @@ async def observe(service, *, symbol, account, adapter_id, position_id, owner_id
                "client_order_id": order.client_order_id, "quantity": order.quantity,
                "filled_quantity": order.filled_quantity, "confirmed_stop_price": None,
                "broker_status": None}
+    if order.status == OrderStatus.REJECTED and order.updated_at is not None:
+        receipt.update(rejected_at=order.updated_at.isoformat(), requested_stop_price=order.stop_price)
     if not active or not order.adapter_order_id:
         return receipt
     native = await native_observation(service, order, contract_id)
+    if order.status == OrderStatus.INACTIVE and native.get("broker_status") in OPEN:
+        receipt["status"] = native["broker_status"]
     return {**receipt, **native}
 
 
