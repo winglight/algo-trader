@@ -8,6 +8,7 @@ from ati_shared_sdk.common.options.classification import (
 )
 
 import asyncio
+from collections import deque
 from contextlib import suppress
 from datetime import datetime, timezone
 import logging
@@ -27,6 +28,7 @@ __all__ = ["RiskDataMonitor"]
 LOGGER = logging.getLogger(__name__)
 
 _SUBSCRIPTION_RESTART_DELAY_SECONDS = 1.0
+_MAX_PENDING_PRICES_PER_SYMBOL = 1024
 
 
 class RiskDataMonitor:
@@ -46,6 +48,12 @@ class RiskDataMonitor:
         self._tasks: list[asyncio.Task[None]] = []
         self._summary_task: asyncio.Task[None] | None = None
         self._summary_pending = False
+        self._price_workers: dict[str, asyncio.Task[None]] = {}
+        self._pending_prices: dict[str, deque[PriceState]] = {}
+        self._overflowing_price_queues: set[str] = set()
+        self._price_recovery_tasks: dict[str, asyncio.Task[None]] = {}
+        self._position_refresh_task: asyncio.Task[tuple[PositionState, ...] | None] | None = None
+        self._position_refresh_started_at: float | None = None
         self._shutdown = asyncio.Event()
         self._missing_live_price_warnings: dict[str, tuple[datetime, str | None]] = {}
 
@@ -153,9 +161,11 @@ class RiskDataMonitor:
 
     async def stop(self) -> None:
         self._shutdown.set()
-        tasks = list(self._tasks)
+        tasks = [*self._tasks, *self._price_workers.values(), *self._price_recovery_tasks.values()]
         if self._summary_task is not None:
             tasks.append(self._summary_task)
+        if self._position_refresh_task is not None:
+            tasks.append(self._position_refresh_task)
         for task in tasks:
             task.cancel()
         for task in tasks:
@@ -166,8 +176,14 @@ class RiskDataMonitor:
             except Exception:  # pragma: no cover - defensive cleanup
                 LOGGER.exception("Risk data monitor task failed during shutdown")
         self._tasks.clear()
+        self._price_workers.clear()
+        self._pending_prices.clear()
+        self._overflowing_price_queues.clear()
+        self._price_recovery_tasks.clear()
         self._summary_task = None
         self._summary_pending = False
+        self._position_refresh_task = None
+        self._position_refresh_started_at = None
 
     def _request_summary_publish(self) -> None:
         """Coalesce UI projections without blocking or dropping source prices."""
@@ -217,8 +233,7 @@ class RiskDataMonitor:
                         continue
                     if price is None:
                         continue
-                    await self._evaluate_price(price)
-                    self._request_summary_publish()
+                    self._enqueue_price(price)
                 except asyncio.CancelledError:
                     raise
                 except Exception:
@@ -232,6 +247,79 @@ class RiskDataMonitor:
             if listener is not None and callable(getattr(listener, 'aclose', None)):
                 with suppress(Exception):
                     await listener.aclose()
+
+    def _enqueue_price(self, price: PriceState) -> None:
+        if self._shutdown.is_set():
+            return
+        symbol = price.symbol
+        pending = self._pending_prices.get(symbol)
+        if pending is None:
+            pending = self._pending_prices[symbol] = deque(maxlen=_MAX_PENDING_PRICES_PER_SYMBOL)
+            self._price_workers[symbol] = asyncio.create_task(
+                self._evaluate_queued_prices(symbol, pending), name=f"risk-price-evaluation:{symbol}",
+            )
+        if len(pending) == pending.maxlen and symbol not in self._overflowing_price_queues:
+            self._overflowing_price_queues.add(symbol)
+            LOGGER.error("Risk price queue saturated; dropping oldest pending quotes | symbol=%s", symbol)
+        pending.append(price)
+
+    async def _evaluate_queued_prices(self, symbol: str, pending: deque[PriceState]) -> None:
+        try:
+            while pending:
+                price = pending.popleft()
+                # Drain obsolete observations before attempting source recovery. All
+                # fresh prices keep their order, including a brief stop crossing.
+                if pending and price.best_latest_price_if_fresh(
+                    now=datetime.now(timezone.utc), stale_seconds=self._settings.price_ticker_stale_seconds,
+                ) is None:
+                    continue
+                try:
+                    await self._evaluate_price(price)
+                    self._request_summary_publish()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    LOGGER.exception("Risk price evaluation failed | symbol=%s", symbol)
+        finally:
+            self._overflowing_price_queues.discard(symbol)
+            self._pending_prices.pop(symbol, None)
+            self._price_workers.pop(symbol, None)
+
+    async def _recover_market_price(self, position: PositionState) -> None:
+        try:
+            price = await self._service.recover_missing_live_market_price(
+                position, reason="monitor_missing_live_price", restart_on_failure=False,
+            )
+            if price is not None and self._resolve_market_price(price) is not None:
+                self._enqueue_price(price)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            LOGGER.exception("Risk market-price recovery failed | symbol=%s", position.symbol)
+        finally:
+            self._price_recovery_tasks.pop(position.symbol, None)
+
+    def _request_position_reconfirmation(self, position: PositionState) -> None:
+        stale_after = self._settings.position_snapshot_stale_seconds
+        if not stale_after or position.updated_at is None:
+            return
+        age = (datetime.now(timezone.utc) - position.updated_at).total_seconds()
+        if age < stale_after - min(stale_after / 4, 30.0):
+            return
+        refresh = getattr(self._service, "refresh_positions_from_account", None)
+        if not callable(refresh):
+            return
+        now = asyncio.get_running_loop().time()
+        cooldown = self._settings.position_snapshot_recovery_cooldown_seconds
+        if self._position_refresh_task is not None and not self._position_refresh_task.done():
+            return
+        if self._position_refresh_started_at is not None and now - self._position_refresh_started_at < cooldown:
+            return
+        self._position_refresh_started_at = now
+        self._position_refresh_task = asyncio.create_task(
+            refresh(reason="monitor_position_snapshot_reconfirmation"),
+            name="risk-position-reconfirmation",
+        )
 
     async def _consume_positions(self, channel: str) -> None:
         listener = None
@@ -364,7 +452,7 @@ class RiskDataMonitor:
                         LOGGER.exception("Failed to record order runner fill audit from %s: %s", channel, payload)
                         continue
                     if recorded:
-                        await self._service.publish_exit_summary_snapshot()
+                        self._request_summary_publish()
                     await self._recover_positions_after_fill(payload)
                 except asyncio.CancelledError:
                     raise
@@ -393,6 +481,9 @@ class RiskDataMonitor:
         effect = str(payload.get("position_effect") or "").strip().upper()
         from .strategy_positions import invalidate
         invalidate(self._service, symbol)
+        invalidate_spec = getattr(self._service, "invalidate_spec_runtime_market_snapshot", None)
+        if symbol and callable(invalidate_spec):
+            invalidate_spec(symbol)
         reduce_only = _coerce_bool(payload.get("reduce_only"))
         expects_open_position = (
             effect in {"OPEN", "REVERSE"}
@@ -428,6 +519,7 @@ class RiskDataMonitor:
         position = await self._state.get_position(price.symbol)
         if position is None:
             return
+        self._request_position_reconfirmation(position)
         matched_price = price
         if not _price_matches_position(price, position):
             LOGGER.warning(
@@ -454,6 +546,12 @@ class RiskDataMonitor:
                 matched_price.local_symbol if matched_price is not None else None,
                 matched_price.contract_id if matched_price is not None else None,
             )
+            return
+        if self._resolve_market_price(matched_price) is None:
+            if position.symbol not in self._price_recovery_tasks and self._market_open_for_position(position)[0]:
+                self._price_recovery_tasks[position.symbol] = asyncio.create_task(
+                    self._recover_market_price(position), name=f"risk-market-price-recovery:{position.symbol}",
+                )
             return
         await self._evaluate_position(position, matched_price)
 
@@ -682,7 +780,7 @@ class RiskDataMonitor:
             )
         try:
             self._service.request_spec_position_management_refresh(position)
-            await self._service.evaluate_position(context)
+            await self._service.evaluate_position(context, defer_order_io=True)
         except Exception:  # pragma: no cover - defensive logging
             LOGGER.exception("Risk evaluation failed for position %s", position.symbol)
 

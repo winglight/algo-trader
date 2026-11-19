@@ -7,6 +7,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from functools import partial
 from urllib.parse import parse_qs, urlparse
 from typing import Callable, Mapping
 
@@ -932,12 +933,12 @@ def create_app(
         )
 
         risk_service.set_orders_client(orders_client)
-        async def _load_spec_runtime_for_symbol(symbol: str) -> bool:
+        async def _load_spec_runtime_for_symbol(symbol: str, *, reuse_recent: bool = False) -> bool:
             client = app.state.spec_runtime_client
             # Partial snapshots are safe only with exact native lot ownership.
             client.isolate_invalid_deployments = callable(getattr(orders_client, "strategy_positions", None))
             previous = client.unavailable_deployments.get(symbol.upper(), ())
-            loaded = await client.load(symbol)
+            loaded = await client.load(symbol, reuse_recent=reuse_recent)
             unavailable = client.unavailable_deployments.get(symbol.upper(), ())
             if unavailable and unavailable != previous:
                 risk_service._append_exit_log(
@@ -946,7 +947,11 @@ def create_app(
                 )
             return loaded
 
-        risk_service.set_spec_runtime_loader(_load_spec_runtime_for_symbol)
+        risk_service.set_spec_runtime_loader(
+            _load_spec_runtime_for_symbol,
+            market_loader=partial(_load_spec_runtime_for_symbol, reuse_recent=True),
+            invalidate_market_snapshot=app.state.spec_runtime_client.invalidate_market_snapshot,
+        )
         risk_service.set_account_client(account_client)
         risk_service.set_audit_reporter(audit_reporter)
         app.state.risk_service = risk_service
@@ -1215,6 +1220,7 @@ def create_app(
                     await monitor.stop()
                 except Exception:  # pragma: no cover - defensive cleanup
                     LOGGER.exception("Failed to stop risk data monitor during shutdown")
+            await risk_service.stop_live_position_orders()
             if market_data_helper is not None:
                 for symbol, timeframe in ensured_subscriptions:
                     try:

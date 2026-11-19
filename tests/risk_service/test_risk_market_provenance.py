@@ -110,7 +110,7 @@ async def test_delayed_completed_bar_cannot_trigger_wall_clock_time_stop_but_fre
     service = RiskService(RiskServiceSettings(), orders_client=orders, state_store=store,
         spec_runtime_registry=registry, spec_ee_state_store=SpecEEStateStore())
     monkeypatch.setattr(service, '_is_submission_market_open', lambda _: (True, None))
-    monkeypatch.setattr(service, '_cancel_tracked_protective_stop', AsyncMock(return_value=True))
+    monkeypatch.setattr(service, '_cancel_tracked_protective_stop', AsyncMock(return_value=(True, None)))
     delayed = PositionRiskContext(symbol='MNQ', account='test', quantity=1, avg_cost=100,
         market_price=99, market_timestamp=opened, market_bar_start=opened,
         market_bar_end=opened+timedelta(seconds=300), market_timeframe='5m', is_bar_close=True,

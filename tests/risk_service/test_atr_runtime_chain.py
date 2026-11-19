@@ -343,7 +343,7 @@ async def test_monitor_recovers_stale_position_snapshot_before_evaluation() -> N
                 ],
             }
 
-    async def _capture_evaluate(context) -> tuple[object, ...]:
+    async def _capture_evaluate(context, **_) -> tuple[object, ...]:
         evaluated.append(context.symbol)
         return tuple()
 

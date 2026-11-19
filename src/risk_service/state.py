@@ -645,21 +645,26 @@ class RiskStateStore:
                 account_price = _normalize_price(raw_price, normalization)
                 if account_price is None:
                     continue
-                account_timestamp = (
-                    _parse_datetime(
-                        item.get("market_price_updated_at")
-                        or item.get("marketPriceUpdatedAt")
-                        or item.get("mark_price_updated_at")
-                        or item.get("markPriceUpdatedAt")
-                    )
-                    or _parse_datetime(item.get("updated_at"))
-                    or updated_at
+                price_clock_fields = (
+                    "market_price_updated_at", "marketPriceUpdatedAt",
+                    "mark_price_updated_at", "markPriceUpdatedAt",
                 )
+                account_timestamp = next(
+                    (parsed for field in price_clock_fields
+                     if (parsed := _parse_datetime(item.get(field))) is not None),
+                    None,
+                )
+                if account_timestamp is None:
+                    if any(field in item for field in price_clock_fields):
+                        continue
+                    account_timestamp = _parse_datetime(item.get("updated_at")) or updated_at
                 existing = self._find_price_locked(
                     symbol,
                     local_symbol=local_symbol,
                     contract_id=contract_id,
                 )
+                if existing and existing.account_timestamp and account_timestamp < existing.account_timestamp:
+                    continue
                 if existing is None:
                     existing = PriceState(symbol=symbol)
                 merged = PriceState(

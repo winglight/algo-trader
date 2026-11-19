@@ -150,6 +150,32 @@ async def test_concurrent_reads_share_only_inflight_request_and_cancel_isolated(
 
 
 @pytest.mark.asyncio
+async def test_market_reads_reuse_recent_snapshot_but_explicit_reads_and_fills_refresh_it():
+    clock, calls = [100.0], []
+
+    def request(req):
+        calls.append(req)
+        return httpx.Response(200, json={'records': [record(f'owner-{len(calls)}')]})
+
+    registry = SpecRiskRuntimeRegistry()
+    lookup = ServiceConfigResolver('strategy-spec', explicit_base_url='http://fixture')
+    service = SpecRuntimeClient(lookup, registry, clock=lambda: clock[0],
+        client_factory=lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(request), **kw))
+    assert await service.load('QQQ', reuse_recent=True)
+    for _ in range(20):
+        assert await service.load('QQQ', reuse_recent=True)
+    assert len(calls) == 1
+    assert await service.load('QQQ')
+    assert registry.records()[0].workflow_id == 'owner-2'
+    service.invalidate_market_snapshot('QQQ')
+    assert await service.load('QQQ', reuse_recent=True)
+    assert registry.records()[0].workflow_id == 'owner-3'
+    clock[0] += 6
+    assert await service.load('QQQ', reuse_recent=True)
+    assert registry.records()[0].workflow_id == 'owner-4'
+
+
+@pytest.mark.asyncio
 async def test_failure_cooldown_is_fail_closed_symbol_scoped_and_recovers_without_timer():
     clock, calls = [100.0], []
     registry = SpecRiskRuntimeRegistry()

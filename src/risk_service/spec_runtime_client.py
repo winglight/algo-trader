@@ -10,6 +10,9 @@ import httpx
 from .spec_runtime import build_spec_runtime_record
 
 
+_MARKET_SNAPSHOT_MAX_AGE_SECONDS = 5.0
+
+
 class SpecRuntimeClient:
     def __init__(self, resolver, registry, *, client_factory=httpx.AsyncClient, failure_retry_seconds=2.0, clock=time.monotonic,
                  isolate_invalid_deployments=False):
@@ -22,6 +25,7 @@ class SpecRuntimeClient:
         self._failure_retry_seconds = max(0.0, float(failure_retry_seconds))
         self._failed_until = {}
         self._loads = {}
+        self._market_snapshots = {}
         self._generation = 0
         self._reloads_inflight = 0
 
@@ -44,35 +48,54 @@ class SpecRuntimeClient:
         response.raise_for_status()
         return response
 
-    async def load(self, symbol: str) -> bool:
-        # Coalesce only concurrent authoritative reads, never cache success or
-        # return the retained registry after failure. A short failed-read cooldown
-        # is request-driven; no background polling or trade-state change occurs.
+    async def load(self, symbol: str, *, reuse_recent: bool = False) -> bool:
+        symbol = symbol.upper()
         if self._reloads_inflight:
             raise RuntimeError('Strategy SPEC snapshot unavailable; dependency reload in progress')
+        if self._clock() < self._failed_until.get(symbol, 0):
+            raise RuntimeError('Strategy SPEC snapshot unavailable; retry cooldown active')
         key = (self._generation, symbol)
         task = self._loads.get(key)
+        recent = self._market_snapshots.get(symbol)
+        if reuse_recent and recent is not None:
+            age = self._clock() - recent[0]
+            if age < _MARKET_SNAPSHOT_MAX_AGE_SECONDS:
+                if task is None and age >= _MARKET_SNAPSHOT_MAX_AGE_SECONDS / 2:
+                    self._start_load(key)
+                return recent[1]
         if task is None:
-            if self._clock() < self._failed_until.get(symbol, 0):
-                raise RuntimeError('Strategy SPEC snapshot unavailable; retry cooldown active')
-            task = asyncio.create_task(self._load_snapshot(symbol, self._generation))
-            self._loads[key] = task
-            def finished(done):
-                if self._loads.get(key) is done:
-                    self._loads.pop(key, None)
-                if not done.cancelled():
-                    done.exception()  # Observe failure even if every waiter cancelled.
-            task.add_done_callback(finished)
+            self._market_snapshots.pop(symbol, None)
+            task = self._start_load(key)
         # One cancelled consumer must not cancel another risk evaluation's read.
         return await asyncio.shield(task)
 
+    def _start_load(self, key):
+        generation, symbol = key
+        task = asyncio.create_task(self._load_snapshot(symbol, generation))
+        self._loads[key] = task
+
+        def finished(done):
+            if self._loads.get(key) is done:
+                self._loads.pop(key, None)
+            if not done.cancelled():
+                done.exception()  # Background refresh and cancelled waiters still observe failures.
+
+        task.add_done_callback(finished)
+        return task
+
     async def _load_snapshot(self, symbol: str, generation: int) -> bool:
         try:
-            return await self._load_snapshot_value(symbol, generation)
-        except (httpx.TransportError, httpx.HTTPStatusError) as error:
-            retryable = not isinstance(error, httpx.HTTPStatusError) or error.response.status_code == 429 or error.response.status_code >= 500
-            if retryable and generation == self._generation:
-                self._failed_until[symbol] = self._clock() + self._failure_retry_seconds
+            loaded = await self._load_snapshot_value(symbol, generation)
+            self._market_snapshots[symbol] = (self._clock(), loaded)
+            return loaded
+        except Exception as error:
+            if (generation == self._generation
+                    and self._loads.get((generation, symbol)) is asyncio.current_task()):
+                self._market_snapshots.pop(symbol, None)
+                if (isinstance(error, httpx.TransportError)
+                        or isinstance(error, httpx.HTTPStatusError)
+                        and (error.response.status_code == 429 or error.response.status_code >= 500)):
+                    self._failed_until[symbol] = self._clock() + self._failure_retry_seconds
             raise
 
     async def _load_snapshot_value(self, symbol: str, generation: int) -> bool:
@@ -95,16 +118,23 @@ class SpecRuntimeClient:
         failed_ids = {item['deploymentId'] for item in unavailable}
         if any(item.metadata.get('deploymentId') in failed_ids for item in records):
             raise ValueError('Strategy SPEC Risk/EE snapshot contains conflicting owners')
-        if generation != self._generation:
-            raise RuntimeError('Strategy SPEC snapshot invalidated by dependency reload')
+        if (generation != self._generation
+                or self._loads.get((generation, symbol)) is not asyncio.current_task()):
+            raise RuntimeError('Strategy SPEC snapshot invalidated during read')
         self.registry.replace_for_symbol(symbol, records)
         self.unavailable_deployments[symbol.upper()] = tuple(dict(item) for item in unavailable)
         self._failed_until.pop(symbol, None)
         return bool(records)
 
+    def invalidate_market_snapshot(self, symbol: str) -> None:
+        symbol = symbol.upper()
+        self._market_snapshots.pop(symbol, None)
+        self._loads.pop((self._generation, symbol), None)
+
     async def reload(self) -> None:
         # An older in-flight read may not overwrite registrations after reload.
         self._generation += 1
+        self._market_snapshots.clear()
         self._reloads_inflight += 1
         try:
             await self._request('POST', '/internal/runtime/risk-spec/reload')

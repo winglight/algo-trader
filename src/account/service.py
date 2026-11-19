@@ -1179,6 +1179,7 @@ class AccountDataService:
             except AccountDataUnavailable as exc:
                 refresh_error = exc
             if refreshed is not None:
+                await self._publish(*refreshed)
                 await self._refresh_position_latest_prices(refreshed[1])
                 return refreshed
 
@@ -1455,6 +1456,7 @@ class AccountDataService:
         self._configure_ib_streams(client)
 
         pnl_snapshot: dict[str, float | None] | None = None
+        positions_snapshot_updated_at: datetime | None = None
         cached_account, cached_positions = await self._cache.get()
         async with self._refresh_lock:
             refresh_started_at = time.monotonic()
@@ -1488,6 +1490,7 @@ class AccountDataService:
                             summary = task.result()
                         elif task is positions_task:
                             positions = task.result()
+                            positions_snapshot_updated_at = _now()
 
                     if summary is not None and pnl_task is None:
                         account_id = next(
@@ -1504,6 +1507,7 @@ class AccountDataService:
                     summary = summary_task.result()
                 if positions is None and positions_task is not None and positions_task.done():
                     positions = positions_task.result()
+                    positions_snapshot_updated_at = _now()
 
                 if pnl_task is not None:
                     try:
@@ -1632,7 +1636,6 @@ class AccountDataService:
             )
         if pnl_metrics:
             account_snapshot.metrics.update(pnl_metrics)
-        positions_snapshot_updated_at = _now() if positions is not None else None
         if positions is not None:
             position_list = self._build_position_snapshots(
                 positions,
@@ -1902,7 +1905,9 @@ class AccountDataService:
         await self._publish_if_changed(
             self._positions_channel,
             positions_payload,
-            self._strip_position_update_volatility(positions_payload),
+            self._strip_position_update_volatility(
+                {key: value for key, value in positions_payload.items() if key != "updated_at"}
+            ),
             force=force,
         )
         await self._publish_position_prices(account, positions, force=force)
@@ -2023,8 +2028,6 @@ class AccountDataService:
     def _strip_position_update_volatility(self, value: Any) -> Any:
         if isinstance(value, Mapping):
             volatile_keys = {
-                "updated_at",
-                "updatedAt",
                 "account_updated_at",
                 "accountUpdatedAt",
                 "market_price",

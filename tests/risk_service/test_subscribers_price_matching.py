@@ -13,6 +13,29 @@ from src.risk_service.service import RiskService
 from src.risk_service.state import PositionState, PriceState, RiskStateStore
 from src.risk_service.subscribers import RiskDataMonitor, _price_matches_position
 from src.risk.models import PositionLimit, RiskRule
+from ati_shared_sdk.common.account_api import AccountPositionsResponse
+
+
+@pytest.mark.asyncio
+async def test_account_http_refresh_preserves_position_and_market_times():
+    now = datetime.now(timezone.utc)
+    observed_position = now - timedelta(seconds=120)
+    observed_price = now - timedelta(seconds=70)
+    payload = AccountPositionsResponse.model_validate({
+        "account": "fixture", "currency": "USD", "updated_at": now, "count": 1,
+        "positions": [{"account": "fixture", "symbol": "MNQ", "position": -1,
+                       "avg_cost": 27784, "mark_price": 27798.5, "updated_at": observed_position,
+                       "market_price_updated_at": observed_price}],
+    }).model_dump()
+    store = RiskStateStore()
+    positions = await store.update_positions(payload)
+    prices = await store.update_account_prices(payload)
+    assert positions[0].updated_at == observed_position
+    assert prices[0].account_timestamp == observed_price
+    assert prices[0].best_live_price(now=now, ticker_stale_seconds=5, account_stale_seconds=60) is None
+
+    payload["positions"][0]["market_price_updated_at"] = None
+    assert await RiskStateStore().update_account_prices(payload) == ()
 
 
 @pytest.mark.asyncio
@@ -197,7 +220,7 @@ async def test_risk_monitor_price_scale_correction_does_not_rescale_atr() -> Non
     monitor._market_open_for_position = lambda _position: (True, None)  # type: ignore[method-assign]
     captured = []
 
-    async def _capture_evaluate(context):
+    async def _capture_evaluate(context, **_):
         captured.append(context)
         return tuple()
 
@@ -246,7 +269,7 @@ async def test_risk_monitor_skips_closed_market_position_without_live_price() ->
     monitor._market_open_for_position = lambda _position: (False, None)  # type: ignore[method-assign]
     evaluated: list[str] = []
 
-    async def _capture_evaluate(context):
+    async def _capture_evaluate(context, **_):
         evaluated.append(context.symbol)
         return tuple()
 
@@ -274,7 +297,7 @@ async def test_risk_monitor_skips_disabled_symbol_position() -> None:
     monitor = RiskDataMonitor(settings, service, pubsub=None, state_store=store)  # type: ignore[arg-type]
     evaluated: list[str] = []
 
-    async def _capture_evaluate(context):
+    async def _capture_evaluate(context, **_):
         evaluated.append(context.symbol)
         return tuple()
 
@@ -317,7 +340,7 @@ async def test_stale_market_price_skips_evaluation_and_throttles_warning(
     monitor._market_open_for_position = lambda _position: (True, None)  # type: ignore[method-assign]
     evaluated: list[str] = []
 
-    async def _capture_evaluate(context):
+    async def _capture_evaluate(context, **_):
         evaluated.append(context.symbol)
         return tuple()
 
@@ -360,7 +383,7 @@ async def test_fresh_market_price_evaluates_stale_position_snapshot() -> None:
     monitor = RiskDataMonitor(settings, service, pubsub=None, state_store=store)  # type: ignore[arg-type]
     evaluated: list[str] = []
 
-    async def _capture_evaluate(context):
+    async def _capture_evaluate(context, **_):
         evaluated.append(context.symbol)
         return tuple()
 
@@ -417,7 +440,7 @@ async def test_position_payload_updates_account_price_for_risk_evaluation() -> N
     monitor = RiskDataMonitor(settings, service, pubsub=pubsub, state_store=store)  # type: ignore[arg-type]
     evaluated: list[float | None] = []
 
-    async def _capture_evaluate(context):
+    async def _capture_evaluate(context, **_):
         evaluated.append(context.market_price)
         return tuple()
 
@@ -441,7 +464,7 @@ async def test_position_trigger_waits_for_market_data_price(
     monitor = RiskDataMonitor(settings, service, pubsub=None, state_store=store)  # type: ignore[arg-type]
     evaluated: list[str] = []
 
-    async def _capture_evaluate(context):
+    async def _capture_evaluate(context, **_):
         evaluated.append(context.symbol)
         return tuple()
 
@@ -648,7 +671,7 @@ async def test_monitor_keeps_selected_price_and_completed_bar_provenance_atomic(
     monitor = RiskDataMonitor(settings, service, pubsub=None, state_store=store)
     captured = []
 
-    async def capture(context):
+    async def capture(context, **_):
         captured.append(context)
         return ()
 
@@ -699,7 +722,7 @@ async def test_monitor_scales_completed_bar_ohlc_with_selected_close() -> None:
     monitor = RiskDataMonitor(settings, service, pubsub=None, state_store=store)
     captured = []
 
-    async def capture(context):
+    async def capture(context, **_):
         captured.append(context)
         return ()
 
@@ -729,7 +752,7 @@ async def test_monitor_tick_does_not_replay_cached_bar_metadata() -> None:
     monitor = RiskDataMonitor(settings, service, pubsub=None, state_store=store)
     captured = []
 
-    async def capture(context):
+    async def capture(context, **_):
         captured.append(context)
         return ()
 

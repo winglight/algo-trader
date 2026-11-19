@@ -1,5 +1,6 @@
 """Order 418 stop fill must not permit order 419 from a stale -20 projection."""
 from datetime import datetime, timezone
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -8,6 +9,7 @@ import pytest
 from ati_shared_sdk.common.orders import OrderSide
 from ati_shared_sdk.common.strategy_orders_api import OrdersClientResponseError
 from ati_shared_sdk.common.risk.engine import PositionRiskContext
+from ati_shared_sdk.common.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService, _ProtectiveStopState
 
@@ -37,6 +39,62 @@ def setup_case(side=-1, status="Cancelled", filled=0, current=20):
 async def handoff(service, states, context):
     return await service._cancel_tracked_exit_order(
         states=states, key="test", context=context, reason="spec_ee_exit_position")
+
+
+@pytest.mark.asyncio
+async def test_live_evaluator_keeps_first_crossing_while_protective_cancel_is_pending():
+    service = RiskService(RiskServiceSettings())
+    cancel_started, release_cancel, dispatched = (asyncio.Event() for _ in range(3))
+    evaluated = []
+
+    async def decide(context, **_):
+        evaluated.append(context.market_price)
+        if context.market_price >= 27795.5:
+            return object(), {"action": "close"}, "decision"
+        return None, None, None
+
+    def make_event(*, context, **_):
+        return RiskEvent(rule_id="spec-ee:copilot:copilot-stop", symbol="MNQ",
+            message="crossing", level=RiskEventLevel.CRITICAL, created_at=datetime.now(timezone.utc),
+            metrics={"market_price": context.market_price},
+            actions=(RiskAction(action=RiskActionType.CLOSE_POSITION, symbol="MNQ", side=OrderSide.BUY),))
+
+    async def cancel(**_):
+        cancel_started.set()
+        await release_cancel.wait()
+        return True, 418
+
+    async def dispatch(events):
+        dispatched.set()
+
+    service._evaluate_spec_exit_decision = decide
+    service._spec_exit_event_from_decision = make_event
+    service._cancel_tracked_protective_stop = AsyncMock(side_effect=cancel)
+    service._cancel_tracked_take_profit_target = AsyncMock(return_value=True)
+    service._handle_events = AsyncMock(side_effect=dispatch)
+
+    def position(price):
+        return PositionRiskContext("MNQ", -1, 27784, market_price=price,
+            contract_id=815824267, position_lifecycle_id="fixture-opening")
+
+    try:
+        assert await service.evaluate_position(position(27795.5), defer_order_io=True)
+        await asyncio.wait_for(cancel_started.wait(), 1)
+        await service.evaluate_position(position(27797), defer_order_io=True)
+        await service.evaluate_position(position(27794), defer_order_io=True)
+        assert evaluated == [27795.5, 27797, 27794]
+        service._handle_events.assert_not_awaited()
+        release_cancel.set()
+        await asyncio.wait_for(dispatched.wait(), 1)
+        await service.stop_live_position_orders()
+        service._cancel_tracked_protective_stop.assert_awaited_once()
+        service._handle_events.assert_awaited_once()
+        event = service._handle_events.await_args.args[0][0]
+        assert event.metrics["market_price"] == 27795.5
+        assert event.metrics["protective_order_id"] == 418
+    finally:
+        release_cancel.set()
+        await service.stop_live_position_orders()
 
 
 @pytest.mark.asyncio

@@ -15,6 +15,7 @@ from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from collections import Counter, deque
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from types import SimpleNamespace
 from uuid import uuid4
 from typing import (
@@ -71,6 +72,7 @@ from ati_shared_sdk.common.strategy_orders_api import (
 )
 from ati_shared_sdk.common.audit import AuditEventReporter
 from .config import RiskServiceSettings
+from .live_position_orders import LivePositionOrders
 from .spec_runtime import (
     SpecEEStateStore,
     SpecRiskRuntimeRegistry,
@@ -442,6 +444,8 @@ class RiskService:
         self._account_client: AccountClientProtocol | None = None
         self._spec_runtime_registry = spec_runtime_registry
         self._spec_runtime_loader: Callable[[str], Awaitable[bool]] | None = None
+        self._spec_runtime_market_loader: Callable[[str], Awaitable[bool]] | None = None
+        self._spec_runtime_market_invalidate: Callable[[str], None] | None = None
         self._spec_runtime_snapshot_unavailable: set[str] = set()
         self._spec_runtime_read_failures: dict[str, tuple[datetime, int]] = {}
         self._spec_ee_state_store = spec_ee_state_store
@@ -454,6 +458,7 @@ class RiskService:
         self._lock = asyncio.Lock()
         self._order_queue_lock = asyncio.Lock()
         self._order_queue: deque[_PendingOrder] = deque()
+        self._live_position_orders = LivePositionOrders()
         self._market_data_helper: MarketDataSubscriptionBootstrapper | None = None
         self._market_data_owner_id: str | None = None
         self._market_data_throttles: dict[str, float | None] = {}
@@ -626,11 +631,19 @@ class RiskService:
         self._spec_runtime_registry = registry
 
     def set_spec_runtime_loader(
-        self, loader: Callable[[str], Awaitable[bool]] | None
+        self, loader: Callable[[str], Awaitable[bool]] | None,
+        *, market_loader: Callable[[str], Awaitable[bool]] | None = None,
+        invalidate_market_snapshot: Callable[[str], None] | None = None,
     ) -> None:
         """Set the authoritative Strategy Spec snapshot loader for Risk/EE rules."""
 
         self._spec_runtime_loader = loader
+        self._spec_runtime_market_loader = market_loader
+        self._spec_runtime_market_invalidate = invalidate_market_snapshot
+
+    def invalidate_spec_runtime_market_snapshot(self, symbol: str) -> None:
+        if self._spec_runtime_market_invalidate is not None:
+            self._spec_runtime_market_invalidate(symbol)
 
     async def reload_spec_runtime_for_symbols(
         self, symbols: Collection[str],
@@ -658,6 +671,9 @@ class RiskService:
         for symbol in normalized_symbols:
             previous_targets = self._spec_atr_subscription_targets_for_symbol(symbol)
             previous_extended_hours = self._has_extended_hours_exit(symbol)
+            invalidate = getattr(self, "_spec_runtime_market_invalidate", None)
+            if invalidate is not None:
+                invalidate(symbol)
             refreshed[symbol] = await loader(symbol)
             self._spec_runtime_snapshot_unavailable.discard(symbol)
             self._spec_runtime_read_failures.pop(symbol, None)
@@ -3282,6 +3298,7 @@ class RiskService:
         }
 
     async def shutdown(self) -> None:  # pragma: no cover - placeholder for parity
+        await self.stop_live_position_orders()
         refresh_task = self._subscription_refresh_task
         if refresh_task is not None:
             refresh_task.cancel()
@@ -3296,6 +3313,9 @@ class RiskService:
         async with self._subscription_sync_lock:
             await self._release_all_market_data_subscriptions_locked()
         return None
+
+    async def stop_live_position_orders(self) -> None:
+        await self._live_position_orders.stop()
 
     def _normalize_symbol(self, symbol: str | None) -> str | None:
         if symbol is None:
@@ -5453,6 +5473,9 @@ class RiskService:
         )
 
     def request_spec_position_management_refresh(self, position: PositionState) -> None:
+        from .strategy_positions import projection_supported
+        if projection_supported(self):
+            return  # Native positions already carry exact opening-lot attribution.
         key = self._spec_position_cache_key(position.symbol, position.account)
         existing = self._spec_position_cache.get(key)
         position_signature = self._spec_position_signature(position)
@@ -5536,6 +5559,9 @@ class RiskService:
         if not normalized_symbol:
             return
         loader = self._spec_runtime_loader
+        market_loader = getattr(self, "_spec_runtime_market_loader", None)
+        if market_loader is not None and context.signal_batch_id is None:
+            loader = market_loader
         if loader is not None:
             # A load is an authoritative snapshot replacement, not a retry
             # loop.  Only an explicit empty snapshot permits legacy asset EE.
@@ -7355,6 +7381,7 @@ class RiskService:
         context: PositionRiskContext,
         decision: Mapping[str, Any],
         decision_trace_id: str,
+        defer_order_io: bool = False,
     ) -> None:
         action = decision.get("action") if isinstance(decision.get("action"), Mapping) else None
         if not isinstance(action, Mapping):
@@ -7421,6 +7448,16 @@ class RiskService:
                     "execution_mode": "virtual_market_trigger",
                     "sec_type": position_state.sec_type,
                 },
+            )
+            return
+        if defer_order_io:
+            context = self._bind_protective_order_position_context(context)
+            if context is None:
+                return
+            self._live_position_orders.enqueue(
+                self._live_position_order_scope(context),
+                partial(self._handle_spec_take_profit_decision, record=record, context=replace(context),
+                        decision=decision, decision_trace_id=decision_trace_id),
             )
             return
         client = self._orders_client
@@ -7921,7 +7958,9 @@ class RiskService:
             return "ETH"
         return None
 
-    async def evaluate_position(self, context: PositionRiskContext) -> Sequence[RiskEvent]:
+    async def evaluate_position(
+        self, context: PositionRiskContext, *, defer_order_io: bool = False, _spec_prepared: bool = False,
+    ) -> Sequence[RiskEvent]:
         if abs(context.quantity) <= self.engine.settings.position_epsilon:
             if context.symbol:
                 await self.deactivate_rules_for_symbols([context.symbol])
@@ -7929,7 +7968,8 @@ class RiskService:
         session = await self._position_evaluation_session(context)
         if session is None:
             return ()
-        await self._ensure_spec_position_management_for_context(context)
+        if not _spec_prepared:
+            await self._ensure_spec_position_management_for_context(context)
         extended_hours_only = session == "ETH"
         if extended_hours_only and not self._has_extended_hours_exit(context.symbol):
             return ()
@@ -7948,13 +7988,23 @@ class RiskService:
                         rule.id for rule in self.engine.iter_rules_for_symbol(context.symbol)
                         if (rule.rule_type or "").lower() == "strategy_exit")))
                 if net_events:
-                    await self._handle_events(net_events)
+                    if defer_order_io:
+                        self._enqueue_live_position_events(context, net_events)
+                    else:
+                        await self._handle_events(net_events)
                     events.extend(net_events)
                     if any(self._has_close_action(event) for event in net_events):
                         return tuple(events)
             for owned_context in owned:
-                events.extend(await self.evaluate_position(owned_context))
+                events.extend(await self.evaluate_position(
+                    owned_context, defer_order_io=defer_order_io, _spec_prepared=True,
+                ))
             return tuple(events)
+        if defer_order_io and not context.is_bar_close:
+            opened_at = self._spec_position_opened_at(context)
+            quote_time = self._parse_datetime_value(context.market_timestamp)
+            if opened_at is not None and quote_time is not None and quote_time < opened_at:
+                return ()  # A queued quote may precede a position that has since reopened.
         matched_rules: Sequence[str] = ()
         events: Sequence[RiskEvent] = ()
         async with self._lock:
@@ -8014,31 +8064,12 @@ class RiskService:
             # or position refresh can replace the cached position with a new lot.
             opened_at = self._spec_position_opened_at(context)
             if opened_at is not None:
+                context = replace(context, position_opened_at=opened_at)
                 events = tuple(replace(event, metrics={
                     **(event.metrics or {}),
                     "expected_position_opened_at": opened_at.isoformat(),
                     "expected_position_side": "LONG" if context.quantity > 0 else "SHORT",
                 }) for event in events)
-            if spec_record is not None and spec_exit_event is not None:
-                stop_released, predecessor_id = await self._cancel_tracked_protective_stop(
-                    record=spec_record, context=context, reason="spec_ee_exit_position",
-                )
-                target_released = stop_released and await self._cancel_tracked_take_profit_target(
-                    record=spec_record, context=context, reason="spec_ee_exit_position",
-                )
-                if not target_released:
-                    # The durable selected intent remains PREPARED. Retry uses
-                    # the same bounded target and Orders identity, including a
-                    # partial-TP decision whose evaluator marker was consumed.
-                    self._append_exit_log(
-                        symbol=context.symbol, event="exit.order.blocked", level="WARN",
-                        details={"reason": "protective_exit_handoff_unconfirmed"},
-                    )
-                    return ()  # Suppress legacy closes in this same position batch too.
-                if predecessor_id is not None:
-                    events = tuple(replace(event, metrics={
-                        **(event.metrics or {}), "protective_order_id": predecessor_id,
-                    }) for event in events)
             for event in events:
                 LOGGER.info(
                     "Position rule triggered | symbol=%s rule_id=%s message=%s metrics=%s checked_rules=%s",
@@ -8048,7 +8079,11 @@ class RiskService:
                     event.metrics,
                     matched_rules,
                 )
-            await self._handle_events(events)
+            exit_record = spec_record if spec_exit_event is not None else None
+            if defer_order_io:
+                self._enqueue_live_position_events(context, events, record=exit_record)
+            else:
+                events = await self._deliver_position_events(context, events, record=exit_record)
         else:
             try:
                 summaries = []
@@ -8102,8 +8137,64 @@ class RiskService:
                 context=context,
                 decision=spec_decision,
                 decision_trace_id=spec_decision_trace_id or "",
+                defer_order_io=defer_order_io,
             )
 
+        return events
+
+    @staticmethod
+    def _live_position_order_scope(context: PositionRiskContext) -> tuple:
+        return (context.symbol, context.account, context.contract_id or context.local_symbol,
+                context.position_lifecycle_id or context.position_opened_at)
+
+    def _enqueue_live_position_events(
+        self, context: PositionRiskContext, events: Sequence[RiskEvent], *, record: Any = None,
+    ) -> None:
+        exit_key = tuple(
+            ((event.metrics or {}).get("spec_exit_key") or event.rule_id, action.action)
+            for event in events for action in event.actions
+            if action.action in {RiskActionType.CLOSE_POSITION, RiskActionType.REDUCE_POSITION}
+        )
+        scope = self._live_position_order_scope(context)
+        if not exit_key:
+            scope = (*scope, "alerts")
+            exit_key = tuple(event.rule_id for event in events)
+        self._live_position_orders.enqueue(
+            scope,
+            partial(self._deliver_position_events, replace(context), events, record=record, retry_handoff=True),
+            exit_key=exit_key,
+        )
+
+    async def _deliver_position_events(
+        self, context: PositionRiskContext, events: Sequence[RiskEvent], *, record: Any = None,
+        retry_handoff: bool = False,
+    ) -> Sequence[RiskEvent]:
+        if record is not None:
+            predecessor_id = None
+            delays = (0.0, 0.25, 0.75) if retry_handoff else (0.0,)
+            for delay in delays:
+                if delay:
+                    await asyncio.sleep(delay)
+                stop_released, released_id = await self._cancel_tracked_protective_stop(
+                    record=record, context=context, reason="spec_ee_exit_position",
+                )
+                predecessor_id = released_id or predecessor_id
+                if stop_released and await self._cancel_tracked_take_profit_target(
+                    record=record, context=context, reason="spec_ee_exit_position",
+                ):
+                    break
+            else:
+                # Preserve any PREPARED receipt and suppress legacy closes in this batch.
+                self._append_exit_log(
+                    symbol=context.symbol, event="exit.order.blocked", level="WARN",
+                    details={"reason": "protective_exit_handoff_unconfirmed"},
+                )
+                return ()
+            if predecessor_id is not None:
+                events = tuple(replace(event, metrics={
+                    **(event.metrics or {}), "protective_order_id": predecessor_id,
+                }) for event in events)
+        await self._handle_events(events)
         return events
 
     async def list_recent_events(self, limit: int | None = None) -> Sequence[RiskEvent]:
@@ -8624,6 +8715,7 @@ class RiskService:
             if self._publisher is not None and self.settings.publish_metrics:
                 metrics_snapshot = self._tracker.snapshot()
 
+        await self._dispatch_order_actions(filtered)
         if self._publisher is not None:
             for event in filtered:
                 await self._publisher.publish(
@@ -8636,8 +8728,7 @@ class RiskService:
                     self._serialize_snapshot(metrics_snapshot),
                 )
 
-        await self._dispatch_order_actions(filtered)
-        await self.publish_exit_summary_snapshot()
+        await self.publish_exit_summary_snapshot(evaluate_positions=False)
 
     def _serialize_event(self, event: RiskEvent) -> Mapping[str, object]:
         return {
