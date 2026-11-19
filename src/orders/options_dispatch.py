@@ -47,8 +47,10 @@ class OptionGroupDispatchRepository:
         group, target = command.order_group, command.order_group.execution_target
         await lock_account(session, target)
         projection = await project_ownership(session, target)
+        confirmed_open = group.action == "OPEN" and group.reservation_id is None
         scoped_close = group.action != "OPEN" and await has_confirmed_opening(session, group)
-        require(scoped_close or not projection.reasons, "OWNERSHIP_REVIEW_REQUIRED", "Owned lots require reconciliation before dispatch.")
+        require(confirmed_open or scoped_close or not projection.reasons,
+                "OWNERSHIP_REVIEW_REQUIRED", "Owned lots require reconciliation before dispatch.")
         state = await row(session, "SELECT * FROM option_order_group WHERE account_key=:key AND group_id=:id",
             {"key": account_key(target), "id": group.order_group_id})
         require(state is not None and state["payload_hash"] == command.payload_hash and payload(state["request"]) == command.model_dump(mode="json"),

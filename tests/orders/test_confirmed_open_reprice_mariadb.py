@@ -41,6 +41,9 @@ def test_confirmed_open_replace(case):
             opening = ConfirmedOptionOpen(order_id=target.account_id, spec=spec)
             service = OptionGroupService(repo, guard=SimpleNamespace(guard=AsyncMock()), risk=None)
             service._confirmed_price = AsyncMock(return_value="alpaca_paper")
+            if case == "preflight_refused":
+                await OptionEventInbox(sessions).receive(target, source="TEST_UNRELATED",
+                    raw_payload=b'{"kind":"unrelated"}', native_event_id="other-order")
             receipt = await service.accept_confirmed_open(opening)
             original, scope = opening.command(1), opening.scope()
             identity = receipt.resource_id

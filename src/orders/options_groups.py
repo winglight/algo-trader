@@ -126,7 +126,7 @@ class OptionOrderGroupRepository:
                     AND session_id=:id AND (status NOT IN ('FILLED','CANCELED','REJECTED','EXPIRED')
                         OR JSON_LENGTH(progress_reasons)>0) LIMIT 1""", {"key": key, "id": group.protection_session_id})
                 require(unresolved is None, "ORDER_RECONCILIATION_REQUIRED", "Prior orders in this round must be terminal.")
-            else:
+            elif not confirmed_open:
                 require(not projection.reasons, "OWNERSHIP_REVIEW_REQUIRED", "Financial ownership requires reconciliation before new groups.")
                 unresolved = await row(session, """SELECT receipt_id FROM option_order_raw_inbox
                     WHERE account_key=:key AND processing_state<>'APPLIED' LIMIT 1""", {"key": key})
