@@ -35,6 +35,35 @@ class _EmptyRepository:
     pass
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sec_type", ["OPT", "BAG"])
+async def test_option_execution_never_resolves_a_legacy_order(sec_type):
+    service = OrderExecutionService(_EmptyRepository(), OrdersServiceSettings())
+    rejected = OrderRecord(id=2185, adapter_id="ibkr_paper", symbol="MNQ", sec_type="FUT",
+                           status=OrderStatus.REJECTED, contract_fingerprint="conid:815824267")
+    update = TradeUpdate(adapter_id="ibkr_paper", adapter_order_id="236371", adapter_order_ref="2015461875",
+                         filled=1, last_fill_price=16.19, status="Filled",
+                         message={"contract": {"symbol": "QQQ", "secType": sec_type}})
+    assert await service.handle_trade_update(update) is None
+    assert await service._locate_order(update) is None
+    assert await service._apply_trade_update(rejected, update) is rejected
+    assert rejected.status == OrderStatus.REJECTED
+
+
+def test_managed_stop_requires_exact_broker_identity_even_without_contract_metadata():
+    service = OrderExecutionService(_EmptyRepository(), OrdersServiceSettings())
+    pending = OrderRecord(id=1867, adapter_id="ibkr_paper", client_order_id="stp-local", symbol="MNQ",
+                          sec_type="FUT", contract_fingerprint="conid:815824267",
+                          raw_payload={"metadata": {"managed_broker_stop": True}})
+    unrelated = TradeUpdate(adapter_id="ibkr_paper", adapter_order_id="236371", filled=1)
+    matching = TradeUpdate(adapter_id="ibkr_paper", adapter_order_id=None, client_order_id="stp-local", message={
+        "contract": {"symbol": "MNQ", "secType": "FUT", "conId": 815824267}})
+    assert not service._matches_managed_stop_update(pending, unrelated)
+    assert service._matches_managed_stop_update(pending, matching)
+    matching.message["contract"]["conId"] = 42
+    assert not service._matches_managed_stop_update(pending, matching)
+
+
 class _MinimalApplyRepository:
     async def get_by_adapter_order_id(self, _adapter_id: str, adapter_order_id: str):
         return None

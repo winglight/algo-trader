@@ -38,6 +38,7 @@ from ati_shared_sdk.common.broker.errors import BrokerError
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from ati_shared_sdk.common.market_data.pricing import PriceNormalizer
 from ati_shared_sdk.common.orders import OrderSide
+from ati_shared_sdk.common.options.classification import is_contract_position
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.guarded_dispatch import StockDispatchCommand, StockDispatchPayload
 from ati_shared_sdk.common.order_submission_validation import normalize_order_submission_payload
@@ -68,6 +69,7 @@ from .models import (
     is_option_journal_order,
 )
 from .repository import OrderRepository
+from .managed_stop import is_managed_stop
 from ati_shared_sdk.common.performance_attribution import entry_links
 from ati_shared_sdk.common.trade_update import TradeUpdate
 
@@ -75,6 +77,13 @@ LOGGER = logging.getLogger(__name__)
 _NOTIFICATIONS_CHANNEL = "notifications"
 _RISK_ALERT_CHANNEL = "risk.alert"
 _ACCOUNT_PAYLOAD_KEYS = {"account", "account_id", "accountid", "acct_number", "acctnumber"}
+
+
+def _option_trade_update(update: TradeUpdate) -> bool:
+    message = update.message if isinstance(update.message, Mapping) else {}
+    fill = message.get("fill")
+    contracts = (message.get("contract"), fill.get("contract") if isinstance(fill, Mapping) else None)
+    return any(isinstance(contract, Mapping) and is_contract_position(contract) for contract in contracts)
 
 # These Runner guards reject before the request reaches the native order writer.
 _RUNNER_PRE_SEND_CLOSE_REJECTIONS = {
@@ -4217,6 +4226,9 @@ class OrderExecutionService:
     ) -> OrderRecord | None:
         """Apply trade updates coming from the IB gateway to persisted orders."""
 
+        if _option_trade_update(update):
+            return None  # Options executions are reconciled by the Options journal.
+
         # reqExecutions responses are also emitted by IB through the realtime
         # execDetails callback and cross the Broker Runner Redis event stream.
         # Classify them again at the consumer boundary so replay semantics do
@@ -4262,7 +4274,7 @@ class OrderExecutionService:
             if cached_id is None:
                 continue
             candidate = await self._repository.get_by_id(cached_id)
-            if candidate is not None:
+            if candidate is not None and self._matches_managed_stop_update(candidate, update):
                 order = candidate
                 break
 
@@ -4319,6 +4331,8 @@ class OrderExecutionService:
                     update.adapter_id, normalized_perm
                 )
                 if existing is not None and existing.id is not None:
+                    if not self._matches_managed_stop_update(existing, update):
+                        return None
                     if order is None or existing.id == order.id:
                         LOGGER.debug(
                             "orders.perm_id.match",
@@ -5320,7 +5334,30 @@ class OrderExecutionService:
                 self._clear_fill_markers(updated.id)
                 self._cancel_market_timeout(updated.id)
 
+    def _matches_managed_stop_update(self, order: OrderRecord, update: TradeUpdate) -> bool:
+        if not is_managed_stop(order):
+            return True
+        if update.adapter_id != order.adapter_id:
+            return False
+        message = update.message if isinstance(update.message, Mapping) else {}
+        contract = message.get("contract")
+        if isinstance(contract, Mapping):
+            con_id = self._safe_int(contract.get("conId"))
+            if con_id and order.contract_fingerprint != f"conid:{con_id}":
+                return False
+        incoming_perm = self._normalise_identifier(self._extract_perm_identifier(update))
+        order_perm = self._normalise_identifier(order.adapter_order_ref)
+        if incoming_perm and order_perm:
+            return incoming_perm == order_perm
+        incoming_client = self._normalise_identifier(update.client_order_id)
+        if incoming_client:
+            return incoming_client == self._normalise_identifier(order.client_order_id)
+        incoming_native = self._normalise_identifier(update.adapter_order_id)
+        return bool(incoming_native and incoming_native == self._normalise_identifier(order.adapter_order_id))
+
     async def _locate_order(self, update: TradeUpdate) -> OrderRecord | None:
+        if _option_trade_update(update):
+            return None
         record = None
         perm_identifier = self._extract_perm_identifier(update)
         perm_record: OrderRecord | None = None
@@ -5328,6 +5365,8 @@ class OrderExecutionService:
             perm_record = await self._repository.get_by_adapter_order_ref(
                 update.adapter_id, perm_identifier
             )
+            if perm_record is not None and not self._matches_managed_stop_update(perm_record, update):
+                perm_record = None
             if perm_record is not None:
                 record = perm_record
         ib_identifier: str | None = None
@@ -5337,6 +5376,8 @@ class OrderExecutionService:
             record = await self._repository.get_by_adapter_order_id(
                 update.adapter_id, identifier
             )
+            if record is not None and not self._matches_managed_stop_update(record, update):
+                record = None
             if record is not None:
                 update_client = self._normalise_identifier(update.client_order_id)
                 record_client = self._normalise_identifier(record.client_order_id)
@@ -5348,6 +5389,7 @@ class OrderExecutionService:
                         candidate is not None
                         and candidate.adapter_id == update.adapter_id
                         and candidate.id != record.id
+                        and self._matches_managed_stop_update(candidate, update)
                     ):
                         can_reassign = await self._can_reassign_adapter_order_id(
                             existing=record,
@@ -5773,7 +5815,7 @@ class OrderExecutionService:
                 return None
         if record is None:
             record = await self._match_order_by_context(update)
-        return record
+        return record if record is None or self._matches_managed_stop_update(record, update) else None
 
     async def _match_order_by_context(self, update: TradeUpdate) -> OrderRecord | None:
         """Fallback match when identifiers are insufficient."""
@@ -5945,7 +5987,7 @@ class OrderExecutionService:
                     limit=50,
                 )
                 fallback = self._select_commission_backfill_candidate(
-                    candidates, context
+                    [candidate for candidate in candidates if not is_managed_stop(candidate)], context
                 )
                 if fallback is not None:
                     LOGGER.info(
@@ -6023,7 +6065,7 @@ class OrderExecutionService:
         context: _TradeMatchContext,
         prefer_non_terminal: bool,
     ) -> bool:
-        if is_option_journal_order(candidate):
+        if is_option_journal_order(candidate) or is_managed_stop(candidate):
             return True
         if not prefer_non_terminal:
             return False
@@ -9581,6 +9623,8 @@ class OrderExecutionService:
     async def _apply_trade_update(
         self, order: OrderRecord, update: TradeUpdate
     ) -> OrderRecord:
+        if _option_trade_update(update) or not self._matches_managed_stop_update(order, update):
+            return order
         _require_legacy_order(order)
         # Aggregated snapshots below may mutate `order` before buffering. Keep
         # the true pre-callback state for change detection and fill deltas.
