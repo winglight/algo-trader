@@ -52,6 +52,7 @@ async def test_opening_lifecycle_places_broker_stp_without_a_quote(quantity, sid
     )
     assert order.raw_payload["metadata"]["strategy_position_scope"]["positionId"] == "opening-1"
     assert order.raw_payload["metadata"]["managed_broker_stop"] is True
+    assert order.outside_rth is True
 
 
 @pytest.mark.asyncio
@@ -66,6 +67,22 @@ async def test_move_uses_old_order_and_old_confirmation_until_broker_readback():
     assert orders.modify_stop_order.await_args.kwargs["stop_price"] == 106
     assert orders.modify_stop_order.await_args.kwargs["remaining_quantity"] == 2
     assert protection.confirmed(position) == 105
+    orders.submit_order.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_working_futures_stop_upgrades_to_eth_even_when_price_and_quantity_match():
+    service, orders, position = setup(-2)
+    original = {"id": 51, "status": "PreSubmitted", "quantity": 2, "filled_quantity": 0,
+                "confirmed_stop_price": 105, "confirmed_outside_rth": False}
+    upgraded = {**original, "confirmed_outside_rth": True}
+    orders.managed_stop_observation.side_effect = [original, upgraded, upgraded]
+    protection = service._position_protection
+    await protection.reconcile(MANUAL_RECORD, position, 105)
+    await protection.reconcile(MANUAL_RECORD, position, 105, force=True)
+    orders.modify_stop_order.assert_awaited_once()
+    assert orders.modify_stop_order.await_args.kwargs["id"] == 51
+    assert orders.modify_stop_order.await_args.kwargs["stop_price"] == 105
     orders.submit_order.assert_not_awaited()
 
 
@@ -124,7 +141,7 @@ async def test_acknowledgement_requires_contract_and_account_match():
     def update(account, contract, status):
         return SimpleNamespace(adapter_id="ibkr_paper", adapter_order_id=89, adapter_order_ref="42", status=status,
             filled=0, message={"order": {"account": account, "orderType": "STP", "action": "BUY",
-                "auxPrice": 105.75, "totalQuantity": 2}, "contract": {"conId": contract}})
+                "auxPrice": 105.75, "totalQuantity": 2, "outsideRth": False}, "contract": {"conId": contract}})
 
     client = SimpleNamespace(request_open_orders=AsyncMock(return_value=[
         update("DU2", 11, "Submitted"), update("DU1", 12, "Submitted"), update("DU1", 11, "PendingSubmit"),
@@ -146,7 +163,9 @@ async def test_acknowledgement_requires_contract_and_account_match():
     repository.update_fields.return_value = confirmed_order
     client.request_open_orders.return_value = [update("DU1", 11, "PreSubmitted")]
     client.request_completed_orders.return_value.append(update("DU1", 11, "Filled"))
-    assert (await observe(service, **scope))["confirmed_stop_price"] == 105.75
+    observation = await observe(service, **scope)
+    assert observation["confirmed_stop_price"] == 105.75
+    assert observation["confirmed_outside_rth"] is False
     repository.update_fields.assert_awaited_once_with(51, {"stop_price": 105.75})
     publisher.publish.assert_awaited_once()
     channel, payload = publisher.publish.await_args.args

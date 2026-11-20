@@ -2967,7 +2967,8 @@ class OrderExecutionService:
         if admission_intent is not None:
             require(sec_type == "STK" and self._guarded_runner_client is not None and self._exposure_admission is not None,
                     "DISPATCH_AUTHORITY_UNAVAILABLE", "Admitted stock orders require the authenticated guarded Runner client.")
-        purpose = ((submission.raw_payload or {}).get('metadata') or {}).get('executionPurpose', 'LEDGER_TRADING')
+        metadata = (submission.raw_payload or {}).get('metadata') or {}
+        purpose = metadata.get('executionPurpose', 'LEDGER_TRADING')
         adapter_parameters = {'executionPurpose': purpose} if purpose is not None else {}
         if sec_type == "FUT":
             from algo_trader_broker_sdk.submission_gate import FUTURE_PRE_SEND_SECONDS, FUTURE_SEND_DEADLINE_PARAM
@@ -2975,6 +2976,8 @@ class OrderExecutionService:
             adapter_parameters[FUTURE_SEND_DEADLINE_PARAM] = time.time() + FUTURE_PRE_SEND_SECONDS
             if managed_stop_amendment is not None:
                 adapter_parameters["managedStopAmendment"] = managed_stop_amendment
+            if metadata.get("managed_broker_stop") is True and submission.outside_rth is True:
+                adapter_parameters["outsideRth"] = True
             contract_id = self._contract_id_from_submission(submission)
             request = FutureOrderRequest(
                 symbol=submission.symbol,
@@ -3613,6 +3616,7 @@ class OrderExecutionService:
             currency=currency,
             account=order.account,
             sec_type=sec_type,
+            outside_rth=True if managed and sec_type == "FUT" else None,
             last_trade_date=order.last_trade_date,
             strike=order.strike,
             right=order.right,

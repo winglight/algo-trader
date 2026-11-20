@@ -168,5 +168,8 @@ async def native_observation(service, order, contract_id):
         quantity = service._safe_float(native.get("totalQuantity"))
         if row.status in OPEN and price is not None and math.isfinite(price) and price > 0:
             receipt.update(confirmed_stop_price=price, quantity=quantity, filled_quantity=row.filled)
+            outside_rth = native.get("outsideRth")
+            if isinstance(outside_rth, bool):
+                receipt["confirmed_outside_rth"] = outside_rth
         break
     return receipt

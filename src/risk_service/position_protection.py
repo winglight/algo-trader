@@ -330,7 +330,9 @@ class PositionProtection:
                 confirmed = receipt.get("confirmed_stop_price")
                 if confirmed is not None:
                     remaining = float(receipt["quantity"] or 0) - float(receipt["filled_quantity"] or 0)
-                    if not math.isclose(confirmed, target, abs_tol=1e-9) or not math.isclose(remaining, abs(context.quantity), abs_tol=1e-8):
+                    needs_eth = position.sec_type == "FUT" and receipt.get("confirmed_outside_rth") is False
+                    if (needs_eth or not math.isclose(confirmed, target, abs_tol=1e-9)
+                            or not math.isclose(remaining, abs(context.quantity), abs_tol=1e-8)):
                         from .strategy_positions import scope
                         await client.modify_stop_order(
                             id=receipt["id"], stop_price=target, remaining_quantity=abs(context.quantity),
@@ -368,6 +370,7 @@ class PositionProtection:
             symbol=context.symbol, account=context.account, sec_type=position.sec_type, currency=position.currency,
             side=OrderSide.SELL if context.quantity > 0 else OrderSide.BUY, quantity=abs(context.quantity),
             order_type=OrderType.STOP, stop_price=target, tif="GTC",
+            outside_rth=True if position.sec_type == "FUT" else None,
             order_source=OrderSource.RISK, command_id=f"managed-stop:{digest}", client_order_id=f"stp-{digest}",
             strategy=context.position_owner_id, metrics_owner_id=context.position_owner_id,
             strategy_name=context.position_owner_name, workflow_id=record.workflow_id or None,

@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from ati_shared_sdk.common.broker import OrderResult
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.orders import OrderSide, OrderSource, OrderStatus, OrderType
 from src.orders.config import OrdersServiceSettings
@@ -99,3 +100,37 @@ def test_stop_modification_cannot_bypass_admission(sec_type, payload, currency):
         admission.dispatch.assert_awaited_once()
         service._submit_to_ib.assert_not_awaited()
     asyncio.run(scenario())
+
+
+@pytest.mark.asyncio
+async def test_managed_future_stop_amendment_sends_eth_flag_to_runner():
+    order = OrderRecord(
+        id=19, adapter_id="ibkr_paper", adapter_order_id="89", adapter_order_ref="42",
+        symbol="MNQ", sec_type="FUT", account="DU1", side=OrderSide.BUY, quantity=1,
+        order_type=OrderType.STOP, status=OrderStatus.PRESUBMITTED, stop_price=105,
+        contract_fingerprint="conid:11", position_effect="CLOSE", client_order_id="stp-order",
+        raw_payload={"metadata": {"managed_broker_stop": True}},
+    )
+    update = SimpleNamespace(
+        adapter_id="ibkr_paper", adapter_order_id="89", adapter_order_ref="42", status="PreSubmitted",
+        filled=0, message={"order": {"account": "DU1", "action": "BUY", "orderType": "STP",
+            "auxPrice": 105, "totalQuantity": 1, "outsideRth": True}, "contract": {"conId": 11}},
+    )
+    broker = SimpleNamespace(
+        place_future_order=AsyncMock(return_value=OrderResult(
+            adapter_id="ibkr_paper", adapter_order_id="89", status="PreSubmitted",
+            filled=0, remaining=1, avg_fill_price=None, contract={"conId": 11},
+        )),
+        request_open_orders=AsyncMock(return_value=[update]),
+    )
+    repository = SimpleNamespace(get_by_identifiers=AsyncMock(return_value=order))
+    service = OrderExecutionService(repository, OrdersServiceSettings())
+    service._ensure_ib_client = AsyncMock(return_value=broker)
+    service._admit_close_submission = AsyncMock()
+    service._finalise_submission = AsyncMock(return_value=order)
+
+    await service.modify_stop_order(id=19, stop_price=105)
+
+    request = broker.place_future_order.await_args.args[0]
+    assert request.adapter_order_id == "89"
+    assert request.adapter_parameters["outsideRth"] is True
