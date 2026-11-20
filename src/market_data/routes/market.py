@@ -28,6 +28,7 @@ from ati_shared_sdk.common.broker.errors import BrokerCapabilityError, BrokerErr
 from ati_shared_sdk.common.broker.contracts import ContractParams, IBError, INDEX_FUTURE_SYMBOLS
 from ati_shared_sdk.common.market_data.timeframes import coerce_supported_bar_timeframe as _coerce_supported_bar_timeframe
 from src.market_data import financialjuice
+from src.market_data.futures_daily import is_cme_index_daily
 from src.market_data.query import MarketDataQueryError, MarketDataQueryService
 from src.market_data.service import (
     MarketDataService,
@@ -1793,17 +1794,29 @@ async def get_historical(
         raise HTTPException(status_code=503, detail="Historical cache temporarily unavailable") from exc
 
     if schedule_backfill:
-        end_point = ensure_utc_datetime(end) or datetime.now(UTC)
+        now = datetime.now(UTC)
+        end_point = ensure_utc_datetime(end) or now
         interval = _resolve_bar_interval(timeframe_value) or timedelta(minutes=1)
         start_point = ensure_utc_datetime(start) or end_point - interval * 1000
+        tail = []
+        gap_end = end_point
+        if is_cme_index_daily(symbol, timeframe_value) and end_point >= now - timedelta(hours=1):
+            # Refresh the last closed sessions even when all their labels are
+            # cached. A prior request may have read them before settlement.
+            tail_end = min(end_point, now)
+            tail_start = max(start_point, tail_end - timedelta(days=5))
+            if tail_start < tail_end:
+                tail.append((tail_start, tail_end))
+                gap_end = tail_start
         missing = _detect_historical_gap_ranges(
             timeframe=timeframe_value, items=items,
-            request_start=start_point, request_end=end_point,
+            request_start=start_point, request_end=gap_end,
         )
-        if missing:
+        if tail or missing:
             await _schedule_historical_backfill_tasks(
                 request, symbol=symbol, timeframe=timeframe_value,
-                ranges=missing, timezone=timezone,
+                ranges=[*tail, *((start, min(stop, gap_end)) for start, stop in missing)],
+                timezone=timezone,
             )
     payload = _build_historical_response(
         symbol=symbol, timeframe=timeframe_value, items=items, start=start, end=end,

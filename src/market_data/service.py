@@ -29,6 +29,7 @@ from ati_shared_sdk.common.broker.instrument_factory import BrokerContractFactor
 from ati_shared_sdk.common.market_history_bounds import (
     intraday_history_request_bounds, historical_bar_is_complete,
 )
+from .futures_daily import cme_index_daily_session, is_cme_index_daily
 from ati_shared_sdk.common.runtime_control import invoke_runtime_action
 from ati_shared_sdk.common.broker import (
     BrokerCapabilityError,
@@ -2081,6 +2082,13 @@ class _SubscriptionHandle:
                     timeframe = self.config.resolved_bar_timeframe(
                         self.service.settings
                     )
+                    use_rth = self.config.resolved_bar_use_rth(self.service.settings)
+                    cme_daily = (
+                        self.config.keep_up_to_date
+                        and not use_rth
+                        and is_cme_index_daily(self.config.symbol, timeframe)
+                        and await self.service._active_broker_adapter_id() == "ibkr_paper"
+                    )
                     async with self.service._claim_live_request(
                         stream="bars",
                         symbol=self.config.symbol,
@@ -2105,11 +2113,10 @@ class _SubscriptionHandle:
                                     what_to_show=self.config.resolved_bar_what_to_show(
                                         self.service.settings
                                     ),
-                                    use_rth=self.config.resolved_bar_use_rth(
-                                        self.service.settings
-                                    ),
+                                    use_rth=use_rth,
                                     keep_up_to_date=self.config.keep_up_to_date,
                                     emit_history=False,
+                                    **({"include_open": True} if cme_daily else {}),
                                 )
                         )
                         LOGGER.info(
@@ -2127,7 +2134,10 @@ class _SubscriptionHandle:
                             async for bar in stream:
                                 if not self.owns_stream_task("bars"):
                                     break
-                                await self.service._handle_bar_update(self, bar)
+                                if cme_daily:
+                                    await self.service._handle_bar_update(self, bar, cme_daily=True)
+                                else:
+                                    await self.service._handle_bar_update(self, bar)
                                 competing_session_failures = 0
                         finally:
                             self.bar_request_id = None
@@ -5233,6 +5243,16 @@ class MarketDataService:
                     stamp, interval, request_start=stamp, request_end=end_time,
                 )
             ]
+        elif (
+            not handle.config.resolved_bar_use_rth(self.settings)
+            and is_cme_index_daily(handle.config.symbol, timeframe)
+            and await self._active_broker_adapter_id() == "ibkr_paper"
+        ):
+            combined_bars = [
+                row for row in combined_bars
+                if (stamp := _parse_iso_timestamp(row.get("timestamp"))) is not None
+                and cme_index_daily_session(stamp)[1] <= end_time
+            ]
         normalization_context = self._normalization_context(handle.config)
         normalised_combined: list[dict[str, Any]] = []
         for record in combined_bars:
@@ -5965,7 +5985,10 @@ class MarketDataService:
         config.contract = contract_candidate
         return contract_candidate
 
-    async def _handle_bar_update(self, handle: _SubscriptionHandle, bar: HistoricalBar, *, delivery_kind="PUSH") -> None:
+    async def _handle_bar_update(
+        self, handle: _SubscriptionHandle, bar: HistoricalBar, *,
+        delivery_kind="PUSH", cme_daily: bool = False,
+    ) -> None:
         received_at = datetime.now(UTC)
         started_at = monotonic()
         throttle = handle.config.bar_throttle(self.settings)
@@ -5973,6 +5996,24 @@ class MarketDataService:
         timeframe = handle.config.resolved_bar_timeframe(self.settings)
         timestamp = bar_dict["timestamp"]
         watermark = self._bar_watermarks.get(handle.config.subscription_id)
+        if cme_daily:
+            session_start, session_end = cme_index_daily_session(bar.time)
+            if received_at < session_start or (watermark and timestamp < watermark):
+                return
+            closed = received_at >= session_end
+            bar_dict.update(
+                start=session_start.isoformat(), end=session_end.isoformat(), is_closed=closed,
+            )
+            if not closed:
+                preview, _ = self._normalise_bar_values(handle.config, bar_dict)
+                await self._publish(self.settings.channel_name("market_data.backfill.history"), {
+                    "symbol": handle.config.symbol,
+                    "timeframe": timeframe,
+                    "bars": [preview],
+                    "is_snapshot": True,
+                    "source": "broker_daily_preview",
+                })
+                return
         is_new_bar = watermark is None or (timestamp is not None and timestamp > watermark)
         bar_dict, context = self._normalise_bar_values(handle.config, bar_dict)
         payload = self._serialize_bar_update(handle, bar_dict, context=context)
@@ -6582,6 +6623,11 @@ class MarketDataService:
                 raise MarketDataServiceError("IB client unavailable for historical bars")
 
         bar_size = _timeframe_to_ib_bar_size(timeframe_token)
+        cme_daily = (
+            is_cme_index_daily(symbol, timeframe_token)
+            and not (config.resolved_bar_use_rth(self.settings) if use_rth is None else use_rth)
+            and await self._active_broker_adapter_id() == "ibkr_paper"
+        )
         all_bars: list[Any] = []
         historical_gate = self._historical_gate
         sub_span_days = 7 if interval_td <= timedelta(minutes=1) else 30
@@ -6649,7 +6695,17 @@ class MarketDataService:
                         range_start, range_end, interval_td, overall_end=end_utc,
                     ) if intraday else (range_start, range_end)
                 )
-                if intraday and request_end <= request_start:
+                if cme_daily:
+                    # The bar's date is inside the requested range even when
+                    # its session opens on the prior evening. Extend internal
+                    # chunks through the closing bell without reading past
+                    # the caller's actual as-of time.
+                    request_start = range_start - timedelta(days=1)
+                    request_end = min(
+                        max(range_end, cme_index_daily_session(range_end)[1]),
+                        end_utc, datetime.now(UTC),
+                    )
+                if (intraday or cme_daily) and request_end <= request_start:
                     return []
                 duration = _duration_from_bounds(request_start, request_end)
                 end_stamp = _format_broker_timestamp(request_end, tz=timezone)
@@ -6690,6 +6746,13 @@ class MarketDataService:
                                 stamp, interval_td,
                                 request_start=request_start, request_end=request_end,
                             )
+                        ]
+                    if cme_daily:
+                        return [
+                            bar for bar in chunk_bars or []
+                            if (stamp := _ensure_datetime(getattr(bar, "time", None))) is not None
+                            and range_start <= stamp <= range_end
+                            and cme_index_daily_session(stamp)[1] <= request_end
                         ]
                     return list(chunk_bars or [])
                 except Exception as exc:
@@ -6765,6 +6828,11 @@ class MarketDataService:
                 continue
             record = _bar_to_dict(bar)
             record["symbol"] = symbol
+            if cme_daily:
+                session_start, session_end = cme_index_daily_session(timestamp)
+                record.update(
+                    start=session_start.isoformat(), end=session_end.isoformat(), is_closed=True,
+                )
             filtered.append(record)
 
         filtered.sort(key=lambda item: item["timestamp"])
