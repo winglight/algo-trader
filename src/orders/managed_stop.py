@@ -124,6 +124,8 @@ async def observe(service, *, symbol, account, adapter_id, position_id, owner_id
                    "client_order_id": order.client_order_id, "quantity": order.quantity,
                    "filled_quantity": order.filled_quantity, "confirmed_stop_price": None,
                    "broker_status": None}
+        if (order.raw_payload.get("metadata") or {}).get("outside_rth") is True:
+            receipt["requested_outside_rth"] = True
         if order.status == OrderStatus.REJECTED and order.updated_at is not None:
             receipt.update(rejected_at=order.updated_at.isoformat(), requested_stop_price=order.stop_price)
         if not active or not order.adapter_order_id:

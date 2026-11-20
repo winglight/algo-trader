@@ -103,7 +103,7 @@ def test_stop_modification_cannot_bypass_admission(sec_type, payload, currency):
 
 
 @pytest.mark.asyncio
-async def test_managed_future_stop_amendment_sends_eth_flag_to_runner():
+async def test_managed_future_stop_only_requests_eth_when_created():
     order = OrderRecord(
         id=19, adapter_id="ibkr_paper", adapter_order_id="89", adapter_order_ref="42",
         symbol="MNQ", sec_type="FUT", account="DU1", side=OrderSide.BUY, quantity=1,
@@ -133,4 +133,15 @@ async def test_managed_future_stop_amendment_sends_eth_flag_to_runner():
 
     request = broker.place_future_order.await_args.args[0]
     assert request.adapter_order_id == "89"
+    assert "outsideRth" not in request.adapter_parameters
+
+    submission = OrderSubmission(
+        symbol="MNQ", side=OrderSide.BUY, quantity=1, order_type=OrderType.STOP,
+        sec_type="FUT", stop_price=105, account="DU1", position_effect="CLOSE",
+        contract_fingerprint="conid:11", reduce_only=True, outside_rth=True,
+        raw_payload={"metadata": {"managed_broker_stop": True, "outside_rth": True}},
+    )
+    await service._submit_to_ib(submission=submission, sec_type="FUT", exchange="CME", currency="USD", tif="GTC")
+    request = broker.place_future_order.await_args.args[0]
+    assert request.adapter_order_id is None
     assert request.adapter_parameters["outsideRth"] is True

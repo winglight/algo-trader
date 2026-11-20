@@ -3616,7 +3616,6 @@ class OrderExecutionService:
             currency=currency,
             account=order.account,
             sec_type=sec_type,
-            outside_rth=True if managed and sec_type == "FUT" else None,
             last_trade_date=order.last_trade_date,
             strike=order.strike,
             right=order.right,

@@ -71,19 +71,26 @@ async def test_move_uses_old_order_and_old_confirmation_until_broker_readback():
 
 
 @pytest.mark.asyncio
-async def test_working_futures_stop_upgrades_to_eth_even_when_price_and_quantity_match():
+async def test_working_futures_stop_replaced_only_after_confirmed_cancellation():
     service, orders, position = setup(-2)
     original = {"id": 51, "status": "PreSubmitted", "quantity": 2, "filled_quantity": 0,
                 "confirmed_stop_price": 105, "confirmed_outside_rth": False}
-    upgraded = {**original, "confirmed_outside_rth": True}
-    orders.managed_stop_observation.side_effect = [original, upgraded, upgraded]
+    retired = {**original, "status": "Cancelled"}
+    upgraded = {**original, "id": 52, "confirmed_outside_rth": True, "requested_outside_rth": True}
+    orders.managed_stop_observation.side_effect = [original, original, retired, upgraded, upgraded]
+    service._cancel_tracked_exit_order = AsyncMock(side_effect=[False, True])
+    service._cancel_tracked_take_profit_target = AsyncMock(return_value=True)
     protection = service._position_protection
     await protection.reconcile(MANUAL_RECORD, position, 105)
-    await protection.reconcile(MANUAL_RECORD, position, 105, force=True)
-    orders.modify_stop_order.assert_awaited_once()
-    assert orders.modify_stop_order.await_args.kwargs["id"] == 51
-    assert orders.modify_stop_order.await_args.kwargs["stop_price"] == 105
     orders.submit_order.assert_not_awaited()
+    await protection.reconcile(MANUAL_RECORD, position, 105, force=True)
+    await protection.reconcile(MANUAL_RECORD, position, 105, force=True)
+    assert service._cancel_tracked_exit_order.await_count == 2
+    orders.modify_stop_order.assert_not_awaited()
+    orders.submit_order.assert_awaited_once()
+    replacement = orders.submit_order.await_args.args[0]
+    assert (replacement.stop_price, replacement.quantity, replacement.outside_rth) == (105, 2, True)
+    assert replacement.raw_payload["metadata"]["outside_rth"] is True
 
 
 @pytest.mark.asyncio

@@ -326,12 +326,31 @@ class PositionProtection:
                         and (datetime.now(timezone.utc) - rejected_at).total_seconds() < REJECTED_STOP_RETRY_SECONDS):
                     return
             client = service._orders_client
+            replace_for_eth = (
+                active and position.sec_type == "FUT" and receipt.get("confirmed_outside_rth") is False
+                and not receipt.get("requested_outside_rth")
+            )
+            if replace_for_eth:
+                if override is None:
+                    confirmed = receipt["confirmed_stop_price"]
+                    target = max(target, confirmed) if context.quantity > 0 else min(target, confirmed)
+                if not await service._protective_position_is_current(context):
+                    return
+                if not await service._cancel_tracked_exit_order(
+                    states=service._protective_stops, key=key, context=context, reason="enable_futures_stop_eth",
+                ):
+                    return
+                retired = await self.observe(context, adapter)
+                changed |= self._save_receipt(context, retired)
+                if retired.get("id") != receipt["id"] or retired.get("status") not in {"Cancelled", "ApiCancelled"}:
+                    return
+                receipt = retired
+                active = False
             if active:
                 confirmed = receipt.get("confirmed_stop_price")
                 if confirmed is not None:
                     remaining = float(receipt["quantity"] or 0) - float(receipt["filled_quantity"] or 0)
-                    needs_eth = position.sec_type == "FUT" and receipt.get("confirmed_outside_rth") is False
-                    if (needs_eth or not math.isclose(confirmed, target, abs_tol=1e-9)
+                    if (not math.isclose(confirmed, target, abs_tol=1e-9)
                             or not math.isclose(remaining, abs(context.quantity), abs_tol=1e-8)):
                         from .strategy_positions import scope
                         await client.modify_stop_order(
@@ -366,6 +385,8 @@ class PositionProtection:
         metadata.update(close_position=True, reduce_only=True, protective_stop=True,
                         managed_broker_stop=True, runtime_exit_trigger_type="protective_order",
                         runtime_exit_trigger_id="stop_loss", target_price=target)
+        if position.sec_type == "FUT":
+            metadata["outside_rth"] = True
         submission = OrderSubmissionRequest(
             symbol=context.symbol, account=context.account, sec_type=position.sec_type, currency=position.currency,
             side=OrderSide.SELL if context.quantity > 0 else OrderSide.BUY, quantity=abs(context.quantity),
