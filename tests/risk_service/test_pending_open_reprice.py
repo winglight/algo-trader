@@ -11,7 +11,7 @@ from src.risk_service.options_guardian import OptionGuardian
 @pytest.mark.asyncio
 @pytest.mark.parametrize('reservation',[None,'original-risk-reservation'])
 @pytest.mark.parametrize('case',['pending','user_close','deadline'])
-async def test_reprice_preserves_unfilled_round_for_both_entry_paths_but_never_overrides_user_exit(reservation,case):
+async def test_only_current_open_reprice_preserves_unfilled_round_before_exit(reservation,case):
     now=datetime.now(timezone.utc)
     current=N(reservation_id=reservation,active_close_intent_id='USER' if case=='user_close' else None,
         close_authorization=None,
@@ -23,5 +23,5 @@ async def test_reprice_preserves_unfilled_round_for_both_entry_paths_but_never_o
     guardian.finalize=AsyncMock()
     guardian.evaluate=AsyncMock(side_effect=AssertionError('A pending successor must not fall through to exit evaluation'))
     await guardian.advance(current,observe=False)
-    if case=='pending':guardian.finalize.assert_not_awaited()
+    if case=='pending' and reservation is None:guardian.finalize.assert_not_awaited()
     else:guardian.finalize.assert_awaited_once_with(current)

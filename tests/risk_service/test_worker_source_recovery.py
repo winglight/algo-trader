@@ -93,21 +93,21 @@ async def test_quote_source_refusal_clears_old_coverage_and_recovers_only_from_e
     actor.failure = AsyncMock(side_effect=ConnectionError('diagnostic DB unavailable'))
     actor.watch('session', spec)
     try:
-        await until(lambda: actor.coverage['session'].is_set())
-        assert actor.has_quotes('session')
+        await until(lambda: actor.has_quotes('session'))
+        assert 'session' in actor.covered
         disconnect.set()
         await until(lambda: source.call_count == 2)
         assert closed == ['first'] and not actor.watchers['session'].done()
-        assert not actor.has_quotes('session') and not actor.coverage['session'].is_set()
+        assert not actor.has_quotes('session') and 'session' not in actor.covered
         assert actor.quote_times['session'] == {}
         for leg in spec.legs[:-1]:
             recovered.queue.put_nowait(('OPTION', N(canonical_id=leg.contract.contract_id, quote_at=utc_string(datetime.now(timezone.utc)))))
         await until(lambda: len(actor.quote_times['session']) == len(spec.legs)-1)
-        assert not actor.has_quotes('session') and not actor.coverage['session'].is_set()
+        assert not actor.has_quotes('session') and 'session' not in actor.covered
         leg = spec.legs[-1]
         recovered.queue.put_nowait(('OPTION', N(canonical_id=leg.contract.contract_id, quote_at=utc_string(datetime.now(timezone.utc)))))
-        await until(lambda: actor.coverage['session'].is_set())
-        assert actor.has_quotes('session')
+        await until(lambda: actor.has_quotes('session'))
+        assert 'session' in actor.covered
         actor.guardian.account.snapshot.assert_not_awaited()
     finally:
         await actor.close()
