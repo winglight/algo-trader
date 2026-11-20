@@ -1,22 +1,14 @@
-"""Orders-only claims and current authority for prepared option entries."""
+"""Read-only option diagnostics and retirement of proven unsent orders."""
 
 from fastapi import APIRouter, Depends, Request
 
-from ati_shared_sdk.common.options.entry_authorization import OptionEntryClaim
 from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
 from ati_shared_sdk.common.options.errors import require
-from ati_shared_sdk.common.options.models import OptionOrderGroupCommand
 
 from .exposure import authenticate, body, reservation
 
 
 router = APIRouter(prefix="/internal/options/v1/reservations", tags=["option-entry"], dependencies=[Depends(authenticate)])
-
-
-def guardian(request):
-    result = getattr(request.app.state, "option_guardian", None)
-    require(result is not None, "PROTECTION_UNAVAILABLE", "An independent Guardian is required.")
-    return result
 
 
 from typing import Literal
@@ -39,27 +31,13 @@ async def copilot_assessment(request:Request):
     return await assess(entry_service(request),value.request,event_type=value.event_type,event_key=value.event_key,order_ids=value.order_ids,event_data=value.event_data)
 
 
-@router.post("/authorize-dispatch")
-async def authorize_dispatch(request: Request):
-    return await guardian(request).entry_authority(await body(request, OptionOrderGroupCommand))
-
-
-@router.post("/{reservation_id}/claim")
-async def claim(reservation_id: str, request: Request):
-    payload = await body(request, OptionEntryClaim)
-    require(payload.command.order_group.reservation_id == reservation_id,
-            "ENTRY_CLAIM_INVALID", "Reservation URL differs from the exact opening command.")
-    return await guardian(request).entry_authority(payload.command, expected_version=payload.expected_version)
-
-
-# Same scoped read and shared Risk ledger as legacy admission; the mutation
-# above alone accepts options and requires the retained PREPARED command.
+# Historical reservations remain readable through the shared Risk ledger.
 router.add_api_route("/{reservation_id}", reservation, methods=["GET"])
 
 
 async def options_only(request: Request):
     auth = getattr(request.app.state, "options_service_auth", None)
-    require(auth is not None, "SERVICE_AUTH_UNCONFIGURED", "Entry preparation requires explicit service authentication.")
+    require(auth is not None, "SERVICE_AUTH_UNCONFIGURED", "Option diagnostics and recovery require explicit service authentication.")
     return auth.authenticate(request.headers.get("authorization"), allowed=frozenset({"options"}))
 
 
@@ -77,37 +55,10 @@ async def evaluate(request: Request):
     return await entry_service(request).evaluate(await body(request, OptionEntryRequest))
 
 
-@preparation_router.post('/plan-preparations')
-async def review_preparation(request: Request):
-    from ..plan_preparation import review_preparation as review
-    return await review(entry_service(request),await body(request,OptionEntryRequest))
-
-
 @preparation_router.post('/broker-previews')
 async def broker_plan_preview(request:Request):
     from ..broker_plan_preview import preview_plan
     return await preview_plan(entry_service(request),await body(request,OptionEntryRequest))
-
-
-@preparation_router.post("/reservations")
-async def prepare(request: Request):
-    return await entry_service(request).prepare(await body(request, OptionEntryRequest))
-
-
-@preparation_router.post("/entry-replacements")
-async def replace_entry(request: Request):
-    from ati_shared_sdk.common.options.reprice import OptionEntryReplacementRequest
-    return await entry_service(request).replace(await body(request, OptionEntryReplacementRequest))
-
-
-@preparation_router.post("/entry-preparations")
-async def prepare_outcome(request: Request):
-    return await entry_service(request).outcome(await body(request, OptionEntryRequest))
-
-
-@preparation_router.post("/entry-preparations/cancel")
-async def cancel_preparation(request: Request):
-    return await entry_service(request).outcome(await body(request, OptionEntryRequest), cancel=True)
 
 
 @preparation_router.post('/entry-preparations/retire-expired-unsent')

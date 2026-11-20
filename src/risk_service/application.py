@@ -73,7 +73,8 @@ from .exposure_service import ExposureService
 from .exposure_activation import AccountAdmissionActivation, AccountAdmissionPolicies
 from .options_protection import OptionProtectionRepository
 from .options_guardian import OptionGuardian
-from .options_entry_service import OptionEntryPolicies, OptionEntryService
+from .options_entry_policies import OptionEntryPolicies
+from .options_entry_service import OptionEntryService
 from .routes import include_routes
 from .service import RiskService
 from .session_calendar import BrokerSessionCalendar

@@ -126,9 +126,6 @@ class OptionOrderGroupRepository:
                         OR JSON_LENGTH(progress_reasons)>0) LIMIT 1""", {"key": key, "id": group.protection_session_id})
                 require(unresolved is None, "ORDER_RECONCILIATION_REQUIRED", "Prior orders in this round must be terminal.")
             if group.action == "OPEN":
-                if replacement_receipt is not None:
-                    from .options_replacement import transfer_open_slot
-                    await transfer_open_slot(session, command, spec, replacement_receipt)
                 if confirmed_reprice is not None:
                     from .options_reprice import transfer_confirmed_open
                     await transfer_confirmed_open(session, command, confirmed_reprice)

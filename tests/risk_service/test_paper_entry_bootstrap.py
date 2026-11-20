@@ -34,7 +34,6 @@ def test_default_native_model_follows_discovered_guardian_but_explicit_provider_
     exec(compile(program, 'actual-application-startup', 'exec'), namespace)
     asyncio.run(namespace['startup']())
     actual = app.state.option_entry_service.policies
-    assert guardian.entry_policy_provider is actual
     if injected:
         assert actual is original
     else:

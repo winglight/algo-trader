@@ -1,4 +1,4 @@
-"""Accept openings and Guardian closes using independent Risk authority."""
+"""Accept confirmed openings or Guardian-authorized owned-position closes."""
 
 import asyncio
 import logging
@@ -47,7 +47,9 @@ class OptionGroupService:
             spec = OptionExecutionSpec.model_validate(payload(stored["frozen_spec"]))
             await self._confirmed_price(spec, request.new_signed_limit)
             return await reprices.request(group_id, request, issuer=issuer, details=None)
-        require(self.risk is not None, "PROTECTION_UNAVAILABLE", "Legacy repricing needs the current Guardian.")
+        require(issuer == "risk" and group["action"] == "CLOSE", "REPRICE_AUTHORITY_UNAVAILABLE",
+                "This route can reprice only a confirmed opening or an existing close.")
+        require(self.risk is not None, "PROTECTION_UNAVAILABLE", "Close repricing needs the current Guardian.")
         await self.guard.guard(request.context)
         details = await self.risk.get(group["protection_session_id"], request.context)
         return await reprices.request(group_id, request, issuer=issuer, details=details)
@@ -146,11 +148,7 @@ class OptionGroupService:
         require(self.guard is not None, "ORDERS_CONTEXT_UNAVAILABLE", "A current Runner guard is required.")
         await self.guard.guard(command.order_group.execution_target)
         if command.order_group.action == "OPEN":
-            if command.order_group.reservation_id is None:
-                approval = await self.dispatches.authorize_confirmed_open(command)
-            else:
-                require(self.risk is not None, "PROTECTION_UNAVAILABLE", "Risk opening authority is required.")
-                approval = await self.dispatches.authorize_entry(command, await self.risk.authorize_entry(command))
+            approval = await self.dispatches.authorize_confirmed_open(command)
         else:
             details, permit, issuer = await self._authority(command)
             approval = await self.dispatches.authorize(command, details, permit)
@@ -189,6 +187,8 @@ class OptionGroupService:
         # the original connection generation has retired. A NOT_FOUND result
         # can expire an attempt only through the existing atomic no-send proof.
         if not recover:
+            require(group.action != 'OPEN' or group.reservation_id is None,
+                'RESERVED_ENTRY_RETIRED', 'Reserved option openings have been retired.')
             # A queued, expired command cannot start a send. Reject before
             # current broker/funding reads or a full financial projection;
             # SENDING/UNKNOWN attempts still take their read-only recovery.
@@ -198,16 +198,8 @@ class OptionGroupService:
         require(recover or (state["order_group"]["status"] == "PENDING" and state["admission_phase"] == "PENDING"),
                 "DISPATCH_NOT_PENDING", "A canceled or terminal group cannot claim funds or start sending.")
         if not recover:
-            if group.action == "OPEN" and group.reservation_id is None:
-                owner = None
-            else:
-                if group.action == "OPEN":
-                    require(self.risk is not None, "PROTECTION_UNAVAILABLE", "Risk opening authority is required.")
-                    reservation = await self.risk.entry_reservation(command)
-                    await self.risk.claim_entry(command, expected_version=reservation.resource_version)
-                # Close admission and entry claim already checked Risk. The
-                # local transition fences the writer and checks reserved lots.
-                # Runner obtains fresh Risk authority at the native send boundary.
+            owner = None
+            if group.action != "OPEN":
                 writer = await self.dispatches.leases.get(group.execution_target, group.protection_session_id)
                 owner = writer.guardian_instance_id
             try:
@@ -402,7 +394,6 @@ class OptionGroupService:
             # back from Risk during the three-second quote handoff.
             from ati_shared_sdk.common.options.account_evidence import account_key
             from .options_retained_reconciliation import retained_reconciliation
-            from .options_ownership import payload
             async with self.repository.sessions() as session:
                 stored = await row(session, '''SELECT payload FROM option_close_reconciliation
                     WHERE account_key=:key AND group_id=:id AND receipt_hash=:hash''',
@@ -415,29 +406,6 @@ class OptionGroupService:
                 and replacement.request.query.context == group.execution_target,
                 'REPLACEMENT_EVIDENCE_INVALID', 'The current permit and retained reconciliation differ.')
         return replacement
-
-    async def accept_open(self, command):
-        command = OptionOrderGroupCommand.model_validate(command.model_dump(mode="json"))
-        group = command.order_group
-        require(group.action == "OPEN" and group.reservation_id is not None,
-                "SERVICE_SCOPE_DENIED", "This legacy endpoint accepts only reserved opening commands.")
-        receipt = await self.repository.accepted(command)
-        if receipt is not None:
-            return receipt
-        require(self.guard is not None and self.risk is not None, "PROTECTION_UNAVAILABLE", "Runner and Risk authority are required.")
-        await self.guard.guard(group.execution_target)
-        if receipt is None:
-            details = await self.risk.get(group.protection_session_id, group.execution_target)
-            require(details.entry_authorization is not None and details.entry_authorization.command == command
-                    and details.reservation_id == group.reservation_id, "ENTRY_COMMAND_MISMATCH", "Risk did not prepare this exact opening.")
-            terms = details.entry_authorization.risk_evidence.request.replacement if details.entry_authorization.risk_evidence else None
-            replacement = details.replacement_receipt if terms else None
-            require(terms is None or (replacement is not None and terms.reconciliation_hash == replacement.receipt_hash),
-                    "REPLACEMENT_EVIDENCE_INVALID", "Risk must retain the exact opening reconciliation.")
-            receipt = await self.repository.accept(command, details.spec, issuer="options",
-                guardian_instance_id=details.session.guardian_owner, adapter_id=await self._adapter_identity(group.execution_target), replacement_receipt=replacement)
-        await self.guard.guard(group.execution_target)
-        return receipt
 
     async def accept_confirmed_open(self, request):
         from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim

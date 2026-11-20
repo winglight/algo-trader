@@ -1,28 +1,18 @@
-"""Read-only entry assessment and atomic preparation using Risk-owned policies."""
+"""Read-only option assessment and recovery of retained unsent orders."""
 
 import asyncio
 from datetime import date, datetime, timezone, timedelta
-from uuid import uuid4
 import logging
 
-from ati_shared_sdk.common.options.account_evidence import account_key
-from ati_shared_sdk.common.options.canonical import decimal_string, digest, strict_json_loads, utc_datetime, utc_string
-from ati_shared_sdk.common.options.contract import content_hash
-from ati_shared_sdk.common.options.entry_authorization import ProtectionEntryAuthorization, option_reservation_id
+from ati_shared_sdk.common.options.canonical import digest, utc_datetime, utc_string
 from ati_shared_sdk.common.options.entry_risk import (
     OptionEntryDecision, OptionEntryEvidence, OptionEntryPolicyEvidence, OptionEntryRequest, assess_entry, entry_evidence_expiry,
 )
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
-from ati_shared_sdk.common.options.exposure import AccountExposureClaim
 from ati_shared_sdk.common.options.market import OptionMarketQuery
 from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarQuery
-from ati_shared_sdk.common.options.models import OptionOrderGroupCommand
-from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim
 
 from ati_shared_sdk.common.options.schedule import entry_day, entry_window
-from .exposure_repository import ExposureRequest
-from .exposure_service import ExposureService
-from .options_entry_policies import OptionEntryPolicies
 from .account_evidence_errors import entry_account_refusal, refusal_reasons
 
 
@@ -67,26 +57,9 @@ async def refresh_quote_cohort(service, request, query, account, market, policy)
     return account, market, policy
 
 
-def opening_command_expiry(request, evidence, lease):
-    # A fixed, confirmed LMT uses the bounded native-policy handoff. The
-    # current renewable writer lease is checked independently at claim/send.
-    # Source snapshots retain their original acquisition expiry. Risk checks
-    # fresh independent funds again when Orders claims this exact reservation.
-    limits = [utc_datetime(evidence.evaluated_at)+timedelta(seconds=30),
-        entry_window(request.spec, evidence.calendar.query.trade_date)[1],
-        utc_datetime(evidence.calendar.entry_deadline), utc_datetime(evidence.calendar.expires_at),
-        utc_datetime(evidence.policy.expires_at)]
-    if not fixed_quote_entry(request):
-        limits.extend((utc_datetime(evidence.expires_at), utc_datetime(lease.expires_at)))
-    if request.entry_expires_at:
-        limits.append(utc_datetime(request.entry_expires_at))
-    return min(limits)
-
-
 class OptionEntryService:
     def __init__(self, guardian, *, policies):
         self.guardian, self.policies = guardian, policies
-        guardian.entry_policy_provider = policies
 
     @property
     def repository(self):
@@ -210,10 +183,6 @@ class OptionEntryService:
             wire["model"]=model.model_dump(mode="json")
         return OptionEntryEvidence.model_validate({**wire, "evidence_hash": digest(wire)})
 
-    async def replace(self, request):
-        from .options_entry_replacement import replace_entry
-        return await replace_entry(self, request)
-
     async def evaluate(self, request):
         request = OptionEntryRequest.model_validate(request.model_dump(mode="json"))
         require(request.replacement is None, "ENTRY_REPLACEMENT_PROOF_REQUIRED", "Replacement terms are derived by Risk from Orders reconciliation.")
@@ -224,97 +193,6 @@ class OptionEntryService:
         except OptionDomainError as exc:
             logging.getLogger(__name__).warning("Option entry assessment blocked: %s: %s", exc.code, str(exc))
             return OptionEntryDecision(request_hash=digest(request.model_dump(mode="json")), allowed=False, reasons=refusal_reasons(exc), evidence=None)
-
-    def public_receipt(self, request, receipt):
-        return dict(request_hash=digest(request.model_dump(mode="json")),
-            reservation=ExposureService.wire(receipt["reservation"], request.context), protection=receipt["protection"])
-
-    async def previous(self, request):
-        async with self.repository.sessions() as session:
-            saved = await self.repository.exposure._row(session, """SELECT * FROM option_protection_command
-                WHERE account_key=:key AND command_id=:id""", {"key": account_key(request.context), "id": request.command_id})
-        if saved is None:
-            return None
-        payload = strict_json_loads(saved["request_payload"])
-        require(saved["operation"] == "PREPARE" and payload.get("entry_request") == request.model_dump(mode="json")
-                and saved["request_hash"] == digest(request.model_dump(mode="json")),
-                "IDEMPOTENCY_CONFLICT", "This command already prepared another entry.")
-        receipt = strict_json_loads(saved["receipt"])
-        require(saved["receipt_hash"] == digest(receipt), "PROTECTION_STATE_CONFLICT", "The preparation receipt changed.")
-        return self.public_receipt(request, receipt)
-
-    async def prepare(self, request):
-        request = OptionEntryRequest.model_validate(request.model_dump(mode="json"))
-        require(request.assessment_phase=="ENTRY","PLAN_REVIEW_READ_ONLY","Plan review cannot prepare an opening.")
-        require(request.replacement is None, "ENTRY_REPLACEMENT_PROOF_REQUIRED", "Replacement terms are derived by Risk from Orders reconciliation.")
-        previous = await self.previous(request)
-        if previous is not None:
-            return previous
-        self.guardian.require_new_entry()
-        async with self.guardian.preparation_quotes(request):
-            return await self._prepare_current(request)
-
-    async def _prepare_current(self, request):
-        target, spec, guardian = request.context, request.spec, self.guardian
-        identity = self.repository.session_id(target, request.round_id)
-        # Account/activity acquisition can outlast the 15s writer lease. It
-        # creates no order authority: collect inputs first, then claim the
-        # current writer immediately before the atomic preparation boundary.
-        evidence = await self.evidence(request)
-        optional_gate=getattr(guardian,'assessment_gate',None)
-        if optional_gate is not None and await optional_gate.covers('OPTIONS'):
-            from .copilot_assessment import subject
-            from ati_shared_sdk.common.copilot_assessments import AssessmentError
-            try:
-                receipt=await optional_gate.admit('OPTIONS',request.command_id,subject(request,evidence),defer_advisory=True)
-                if receipt is not None:
-                    # Model latency never extends an executable quote/funds
-                    # permit. Reacquire native Risk evidence after the opinion.
-                    evidence=await self.evidence(request)
-                    await optional_gate.validate('OPTIONS',request.command_id,subject(request,evidence),receipt)
-            except AssessmentError as error:
-                guardian.copilot_notifications.interception(spec.legs[0].contract.underlying, None, error.code)
-                raise OptionDomainError(error.code,'The optional native entry assessment is not valid.',status=409) from None
-        lease = await guardian._orders().claim_writer(identity, WriterLeaseClaim(context=target,
-            guardian_instance_id=guardian.instance_id, command_id="prepare-" + str(uuid4())))
-        metrics, account, market = evidence.metrics, evidence.account, evidence.market
-        expires = utc_string(opening_command_expiry(request, evidence, lease))
-        group = dict(order_group_id=request.order_group_id, intent_id=request.intent_id, command_id=request.command_id,
-            basket_id=spec.basket_id, round_id=request.round_id, plan_hash=content_hash("OptionExecutionSpec", spec.model_dump(mode="json")),
-            execution_target=target.model_dump(mode="json"), action="OPEN", groups=spec.groups,
-            legs=[dict(leg_id=leg.leg_id, contract_id=leg.contract.contract_id, ratio_qty=abs(leg.ratio), side="BUY" if leg.ratio > 0 else "SELL",
-                position_intent="BUY_TO_OPEN" if leg.ratio > 0 else "SELL_TO_OPEN") for leg in spec.legs],
-            signed_limit=metrics.signed_entry_price, time_in_force=spec.order_policy.time_in_force,
-            reservation_id=option_reservation_id(target, request.command_id), protection_session_id=identity,
-            guardian_epoch=lease.guardian_epoch, close_permit_id=None, status="PENDING")
-        wire = dict(order_group=group, bindings=[binding.model_dump(mode="json") for binding in spec.bindings],
-            quote_snapshot_hash=market.snapshot_hash, expires_at=expires, closing_lot_allocations=[], payload_hash="0" * 64)
-        wire["payload_hash"] = content_hash("OptionOrderGroupCommand", wire)
-        command = OptionOrderGroupCommand.model_validate(wire)
-        from ati_shared_sdk.common.options.premium_income import cash_secured_put_collateral
-        collateral = cash_secured_put_collateral(spec.legs, spec.groups)
-        claim = AccountExposureClaim(execution_target=target, owner_domain="OPTIONS", owner_id=request.round_id,
-            command_id=request.command_id, opening_or_reducing="OPENING", required_cash=metrics.required_cash,
-            required_buying_power=metrics.required_buying_power, incremental_max_loss_cash=metrics.incremental_max_loss_cash,
-            contract_deltas=[dict(instrument_id=leg.contract.contract_id, asset_class="US_OPTION", signed_quantity=str(spec.groups * leg.ratio))
-                for leg in spec.legs], estimation_source="option-entry-bounds-v1", estimation_as_of=evidence.evaluated_at,
-            broker_snapshot_id=account.observation.snapshot_id, expires_at=expires,
-            cash_collateral=decimal_string(collateral) if collateral else None)
-        estimate = ExposureRequest(account=ExposureService.scope(target), profile_id=target.profile_id, expected_generation=target.expected_generation,
-            command_id=request.command_id, owner_domain="OPTIONS", owner_id=request.round_id, order_payload_hash=command.payload_hash,
-            required_bp_cash=metrics.required_buying_power, required_cash=metrics.required_cash, incremental_risk_cash=metrics.incremental_max_loss_cash,
-            estimation_source=claim.estimation_source, snapshot_id=account.observation.snapshot_id, account_checkpoint=account.checkpoint, source_claim=claim)
-        authority = ProtectionEntryAuthorization(command=command, claim_hash=digest(claim.model_dump(mode="json")), market=market, risk_evidence=evidence)
-        receipt = await self.repository.prepare(estimate, spec, orders_checkpoint=account.ownership.checkpoint, lease=lease,
-            entry_authorization=authority, account_evidence=account, entry_request=request)
-        return self.public_receipt(request, receipt)
-
-    async def outcome(self, request, *, cancel=False):
-        from .options_entry_resolution import outcome
-        request = OptionEntryRequest.model_validate(request.model_dump(mode="json"))
-        require(request.replacement is None, "ENTRY_REPLACEMENT_PROOF_REQUIRED", "Only original entries use preparation resolution.")
-        require(request.assessment_phase=="ENTRY","PLAN_REVIEW_READ_ONLY","Only an entry request can resolve preparation.")
-        return (await outcome(self, request, cancel=cancel)).model_dump(mode="json")
 
     async def retire_expired_unsent(self, request):
         request=OptionEntryRequest.model_validate(request.model_dump(mode='json'))

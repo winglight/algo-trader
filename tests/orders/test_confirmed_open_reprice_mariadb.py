@@ -23,6 +23,32 @@ from tests.orders.test_options_groups_mariadb import close, closing, database, i
 from tests.orders.test_options_inbox_mariadb import apply, correlation, execution
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["PENDING", "SENDING", "SUBMISSION_UNKNOWN"])
+async def test_reserved_openings_can_only_recover_previous_native_attempts(status):
+    from ati_shared_sdk.common.options.models import ExecutionTarget
+
+    target = ExecutionTarget(account_id="retired-fixture", broker="ALPACA", environment="PAPER",
+                             profile_id="fixture", expected_generation=1)
+    _, command = inputs(target)
+    assert command.order_group.reservation_id is not None
+    receipt = object()
+    runner = SimpleNamespace(submit_option_group=AsyncMock(return_value=receipt))
+    guard = SimpleNamespace(guard=AsyncMock())
+    repo = SimpleNamespace(sessions=None, details=AsyncMock(return_value={"order_group": {"status": status}}))
+    service = OptionGroupService(repo, guard=guard, risk=None, runner=runner)
+    service.dispatches = SimpleNamespace(finish=AsyncMock())
+    if status == "PENDING":
+        with pytest.raises(OptionDomainError, match="RESERVED_ENTRY_RETIRED"):
+            await service.dispatch(command)
+        runner.submit_option_group.assert_not_awaited()
+    else:
+        assert await service.dispatch(command) is receipt
+        runner.submit_option_group.assert_awaited_once_with(command, recover=True)
+        service.dispatches.finish.assert_awaited_once_with(command, receipt)
+    guard.guard.assert_not_awaited()
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize("case", ["partially_filled", "fully_filled", "unbalanced", "abandoned", "never_sent",
                                  "preflight_refused", "global_halt", "historical_unsent"])
@@ -161,6 +187,8 @@ async def test_close_replacement_and_archive_ignore_another_rounds_fills():
     async with database() as (repo, fills, sessions, target):
         spec, opening = inputs(target)
         await prepare(repo, sessions, spec, opening)
+        pending, _ = await OptionGroupDispatchRepository(sessions).pending_page()
+        assert opening not in pending
         inbox = OptionEventInbox(sessions)
         when = utc_string(datetime.now(timezone.utc))
 

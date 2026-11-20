@@ -6,7 +6,6 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from ati_shared_sdk.common.options.account_evidence import account_key
-from ati_shared_sdk.common.options.protection import requires_prepared_entry_account
 from ati_shared_sdk.common.options.canonical import utc_datetime
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.plan_streams import plan_market_changes
@@ -19,19 +18,18 @@ class GuardianRuntime:
     def __init__(self, guardian, signals, pubsub):
         self.guardian, self.signals, self.pubsub = guardian, signals, pubsub
         self.ready = asyncio.Event()
-        self.details, self.specs, self.warmers = {}, {}, {}
+        self.details, self.specs = {}, {}
         self.watchers, self.jobs, self.refreshes = {}, {}, {}
         self.dirty_accounts, self.pending, self.queued = set(), {}, set()
         self.account_pending = {}
         self.queue = asyncio.Queue()
         self.quote_times, self.spot_times, self.spot_required = {}, {}, {}
-        self.coverage, self.covered = {}, set()
+        self.covered = set()
         self.timers, self.fired, self.tasks = {}, set(), set()
         self.lease_locks = {}
         self.stopping = False
         self.transport_ready = False
         self.sync_lock = asyncio.Lock()
-        self.stream_errors = {}
         self.review_tasks, self.review_dirty = {}, set()
         self.quote_deadlines = {}
 
@@ -62,37 +60,6 @@ class GuardianRuntime:
         return all(0 <= (now-value).total_seconds()*1000 <= spec.entry_policy.max_quote_age_ms for value in times) and (
             max(values.values())-min(values.values())).total_seconds()*1000 <= spec.entry_policy.max_leg_skew_ms
 
-    async def warm(self, identity, spec, *, model=False):
-        self.warmers[identity] = self.warmers.get(identity, 0)+1
-        self.watch(identity, spec, model=model)
-        if not self.has_quotes(identity):
-            self.coverage[identity].clear()
-        waiting = asyncio.create_task(self.coverage[identity].wait())
-        try:
-            async with asyncio.timeout(30):
-                done, _ = await asyncio.wait({waiting, self.watchers[identity]}, return_when=asyncio.FIRST_COMPLETED)
-                if self.watchers[identity] in done and identity in self.stream_errors:
-                    raise self.stream_errors[identity]
-        finally:
-            waiting.cancel()
-            await asyncio.gather(waiting, return_exceptions=True)
-        require(self.has_quotes(identity), 'GUARDIAN_MARKET_NOT_READY', 'Guardian requires fresh native quote subscriptions.')
-
-    async def release_warm(self, identity, target):
-        remaining = self.warmers.get(identity, 1)-1
-        if remaining:
-            self.warmers[identity] = remaining
-            return
-        self.warmers.pop(identity, None)
-        try:
-            current = await self.guardian.repository.get(identity, target)
-        except OptionDomainError as exc:
-            if exc.code != 'PROTECTION_NOT_FOUND':
-                raise
-            await self.drop(identity)
-        else:
-            await self.track(current)
-
     def watch(self, identity, spec, *, model=False):
         policy = (self.details[identity].exit_policy_override or spec.exit_policy) if identity in self.details else spec.exit_policy
         spot = model or spec.entry_policy.underlying_trigger is not None or spec.entry_policy.closed_bar_trigger is not None or policy.rule is not None and policy.rule.mode == 'trailSpot'
@@ -105,10 +72,8 @@ class GuardianRuntime:
             task.cancel()
         self.specs[identity], self.spot_required[identity] = spec, spot
         self.quote_times[identity] = {}
-        self.stream_errors.pop(identity, None)
         self.spot_times.pop(identity, None)
         self.covered.discard(identity)
-        self.coverage.setdefault(identity, asyncio.Event()).clear()
         self.watchers[identity] = self.spawn(self._watch(identity, spec, spot))
 
     async def _watch(self, identity, spec, spot):
@@ -132,7 +97,6 @@ class GuardianRuntime:
                         if observed >= self.spot_times.get(identity, observed):
                             self.spot_times[identity] = observed
                     if self.has_quotes(identity):
-                        self.coverage[identity].set()
                         if identity not in self.covered:
                             self.covered.add(identity)
                             self.signals.notify('risk.options.authority', account_key(spec.execution_target))
@@ -147,9 +111,7 @@ class GuardianRuntime:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self.stream_errors[identity] = exc
                 self.covered.discard(identity)
-                self.coverage[identity].clear()
                 self.quote_times[identity].clear()
                 self.spot_times.pop(identity, None)
                 try:
@@ -249,7 +211,6 @@ class GuardianRuntime:
         elif kind == 'quote_expiry':
             if not self.has_quotes(identity):
                 self.covered.discard(identity)
-                self.coverage[identity].clear()
                 await self.failure(identity, 'QUOTE_EXPIRED')
         else:
             details = self.details[identity]
@@ -422,9 +383,7 @@ class GuardianRuntime:
                 state = details.session
                 identity = state.protection_session_id
                 found.add(identity)
-                orders = getattr(details, 'orders_evidence', None)
-                if (orders is None or requires_prepared_entry_account(details, orders)
-                        or details.spec.exit_policy.overnight == 'REVIEW_DAILY'):
+                if details.active_close_intent_id is None and details.spec.exit_policy.overnight == 'REVIEW_DAILY':
                     targets[account_key(state.execution_target)] = state.execution_target
                 await self.track(details)
                 if renew_fences:
@@ -494,8 +453,6 @@ class GuardianRuntime:
         if review is not None and review is not asyncio.current_task():
             review.cancel()
             await asyncio.gather(review, return_exceptions=True)
-        if self.warmers.get(identity):
-            return
         task = self.watchers.pop(identity, None)
         if task is not None:
             task.cancel()
@@ -504,7 +461,7 @@ class GuardianRuntime:
             if key[0] == identity:
                 timer.cancel()
                 self.timers.pop(key, None)
-        for store in (self.specs, self.quote_times, self.spot_times, self.spot_required, self.coverage, self.pending, self.account_pending, self.stream_errors):
+        for store in (self.specs, self.quote_times, self.spot_times, self.spot_required, self.pending, self.account_pending):
             store.pop(identity, None)
         self.covered.discard(identity)
         self.fired = {token for token in self.fired if token[0] != identity}

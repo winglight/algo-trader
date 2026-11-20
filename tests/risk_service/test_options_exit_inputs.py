@@ -132,13 +132,14 @@ async def test_close_freezes_the_captured_quote_once_and_never_reprices_an_ambig
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('same_scope', [False, True])
-async def test_observation_keeps_owned_fills_when_cached_account_head_is_another_generation(same_scope):
+@pytest.mark.parametrize('same_scope,closing', [(False, False), (True, False), (True, True)])
+async def test_observation_keeps_owned_fills_when_cached_account_head_is_another_generation(same_scope, closing):
     target = ExecutionTarget(account_id='synthetic', broker='IBKR', environment='PAPER',
         profile_id='paper', expected_generation=1)
     other = target if same_scope else target.model_copy(update=dict(expected_generation=2))
     details = N(session=N(execution_target=target, protection_session_id='session', round_id='round',
-        plan_hash='hash', guardian_epoch=1), spec=N(basket_id='basket'))
+        plan_hash='hash', guardian_epoch=1), active_close_intent_id='close' if closing else None,
+        spec=N(basket_id='basket', exit_policy=N(overnight='REVIEW_DAILY')))
     orders = N(groups=[], ownership=N(quality_reasons=[]))
     account = N(observation=N(execution_target=other, as_of='unchanged-original-source-time'))
     repository = N(record_inputs=AsyncMock(return_value='observed-owned-fills'))
@@ -149,6 +150,8 @@ async def test_observation_keeps_owned_fills_when_cached_account_head_is_another
         assert await guardian.observe(details, refresh_account=False) == 'observed-owned-fills'
     observed_orders, observed_account = repository.record_inputs.await_args.args
     assert observed_orders is orders
-    assert observed_account is (account if same_scope else None)
+    assert observed_account is (account if same_scope and not closing else None)
+    if closing:
+        guardian.account.snapshot.assert_not_awaited()
     assert account.observation.execution_target == other
     assert account.observation.as_of == 'unchanged-original-source-time'

@@ -229,7 +229,6 @@ async def test_deadline_is_scheduled_once_and_never_polls_quote_or_account():
 @pytest.mark.asyncio
 async def test_expired_quote_burst_cannot_flood_database_while_one_failure_is_waiting():
     actor = runtime()
-    actor.coverage['session'] = asyncio.Event()
     actor.details['session'] = N(session=N(execution_target=object(), guardian_epoch=1))
     actor.has_quotes = Mock(return_value=False)
     started, release = asyncio.Event(), asyncio.Event()
@@ -262,7 +261,7 @@ async def test_expired_quote_burst_cannot_flood_database_while_one_failure_is_wa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('model', [False, True])
-async def test_preparation_subscribes_before_account_and_waits_for_each_native_leg_and_required_spot(model):
+async def test_protection_subscribes_each_native_leg_and_waits_for_required_spot(model):
     actor = runtime()
     target = ExecutionTarget(broker='ALPACA', environment='PAPER', account_id='account', profile_id='profile', expected_generation=1)
     spec, _ = inputs(target)
@@ -274,26 +273,23 @@ async def test_preparation_subscribes_before_account_and_waits_for_each_native_l
     actor.guardian.market = N(resolve=AsyncMock(return_value=N(results=[N(canonical_id=b.canonical_id, binding=b, status='EXACT') for b in bindings])),
         capabilities=AsyncMock(return_value={'feeds':['INDICATIVE'], 'default_feed':'INDICATIVE'}),
         stream_quotes=AsyncMock(return_value=quotes), stream_underlying_quotes=AsyncMock(return_value=spot), snapshot=AsyncMock())
-    actor.guardian.repository.get.side_effect = OptionDomainError('PROTECTION_NOT_FOUND', 'not yet prepared')
-    warm = asyncio.create_task(actor.warm('session', spec, model=model))
+    actor.watch('session', spec, model=model)
     try:
         await until(lambda: actor.guardian.market.stream_quotes.await_count == 1)
         for leg in spec.legs:
             quotes.queue.put_nowait(N(canonical_id=leg.contract.contract_id, quote_at=utc_string(datetime.now(timezone.utc))))
         if model:
             await until(lambda: len(actor.quote_times['session']) == len(spec.legs))
-            assert not warm.done()
+            assert not actor.has_quotes('session')
             spot.queue.put_nowait(N(as_of=utc_string(datetime.now(timezone.utc))))
-        await asyncio.wait_for(warm, 1)
+        await until(lambda: actor.has_quotes('session'))
         assert actor.has_quotes('session')
         actor.guardian.account.snapshot.assert_not_awaited()
         actor.guardian.market.snapshot.assert_not_awaited()
-        await actor.release_warm('session', target)
+        await actor.drop('session')
         assert quotes.closed and (spot.closed if model else True)
         assert not actor.watchers and not actor.specs
     finally:
-        warm.cancel()
-        await asyncio.gather(warm, return_exceptions=True)
         await actor.close()
 
 

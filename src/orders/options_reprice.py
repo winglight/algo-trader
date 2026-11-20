@@ -7,8 +7,7 @@ from urllib.parse import quote
 
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.cancel import OptionCancelRequest
-from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, decimal_value, utc_datetime
-from decimal import localcontext
+from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_datetime
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import CommandAccepted, OptionExecutionSpec, OptionOrderGroupCommand
 from ati_shared_sdk.common.options.reprice import ConfirmedOpenRepriceResult, OptionReplaceRequest, opening_remaining
@@ -57,13 +56,8 @@ class OptionRepriceRepository:
                 require(await row(session, """SELECT group_id FROM option_order_group WHERE account_key=:key
                     AND session_id=:id AND action<>'OPEN' LIMIT 1""", {"key": key, "id": group.protection_session_id}) is None,
                     "ENTRY_REPLACEMENT_BLOCKED", "An exiting round cannot reopen.")
-            elif group.action == "OPEN":
-                require(details.active_close_intent_id is None, "ENTRY_REPLACEMENT_BLOCKED", "An exit intent prevents entry repricing.")
-                with localcontext() as context:
-                    context.prec = 160
-                    require(decimal_value(request.new_signed_limit) <= decimal_value(details.spec.order_policy.entry_signed_limit)
-                            + decimal_value(details.spec.order_policy.max_adverse_slippage),
-                            "PRICE_POLICY_EXCEEDED", "Entry repricing exceeds the original adverse slippage bound.")
+            else:
+                require(group.action == "CLOSE", "RESERVED_ENTRY_RETIRED", "Reserved option openings cannot be repriced.")
             if not confirmed:
                 require(details.session.protection_session_id == group.protection_session_id and details.session.execution_target == target
                         and details.session.status != "CLOSED" and not details.residual_exit,

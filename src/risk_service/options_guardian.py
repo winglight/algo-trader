@@ -4,8 +4,6 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
-from contextlib import asynccontextmanager
-from time import perf_counter
 
 from ati_shared_sdk.common.options.schedule import within_entry_window
 from ati_shared_sdk.common.options.canonical import utc_datetime
@@ -14,7 +12,7 @@ from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim, WriterLeaseRenew
 from ati_shared_sdk.common.options.protection import (
     ProtectionOrdersQuery, ProtectionTerminalRequest, ProtectionReplacementRequest,
-    require_current_round_orders, requires_prepared_entry_account,
+    require_current_round_orders,
 )
 from ati_shared_sdk.common.options.market import OptionMarketQuery
 from ati_shared_sdk.common.options.cancel import OptionCancelRequest
@@ -34,7 +32,6 @@ class OptionGuardian:
         self.instance_id = instance_id or "guardian-" + str(uuid4())
         self._task = None
         self._input_task = None
-        self.entry_policy_provider = None
         self.signals, self.pubsub, self._runtime = signals, pubsub, None
         self.copilot_notifications = CopilotNotifications(pubsub)
         self._exit_locks = {}
@@ -50,22 +47,6 @@ class OptionGuardian:
     def workers_ready(self):
         return all(task is not None and not task.done() and not task.cancelling()
                    for task in (self._task, self._input_task)) and self._runtime is not None and self._runtime.ready.is_set()
-
-    @asynccontextmanager
-    async def preparation_quotes(self, request):
-        runtime = self._runtime
-        if runtime is None:
-            yield
-            return
-        identity = self.repository.session_id(request.context, request.round_id)
-        try:
-            try:
-                await runtime.warm(identity, request.spec, model=request.model_policy is not None)
-            except asyncio.TimeoutError:
-                raise OptionDomainError('GUARDIAN_MARKET_NOT_READY', 'Waiting for fresh native protection subscriptions.') from None
-            yield
-        finally:
-            await runtime.release_warm(identity, request.context)
 
     def _orders(self):
         require(self.orders is not None, "GUARDIAN_ORDERS_UNAVAILABLE", "Guardian needs the authenticated Orders client.")
@@ -90,123 +71,6 @@ class OptionGuardian:
         lease = await self._orders().claim_writer(scope.protection_session_id, WriterLeaseClaim(context=scope.context,
             guardian_instance_id=self.instance_id, command_id="track-" + str(uuid4())))
         return await self.repository.track_confirmed_open(request, orders, lease)
-
-    async def prepare(self, estimate, spec, *, orders_checkpoint, entry_authorization=None, account_evidence=None):
-        self.require_new_entry()
-        identity = self.repository.session_id(spec.execution_target, estimate.owner_id)
-        lease = await self._orders().claim_writer(identity, WriterLeaseClaim(context=spec.execution_target,
-            guardian_instance_id=self.instance_id, command_id="prepare-" + str(uuid4())))
-        return await self.repository.prepare(estimate, spec, orders_checkpoint=orders_checkpoint, lease=lease,
-            entry_authorization=entry_authorization, account_evidence=account_evidence)
-
-    async def entry_authority(self, command, *, expected_version=None):
-        from .options_entry import entry_authority
-        from .options_entry_diagnostics import log_source_timing
-        started = perf_counter()
-        phase = 'CLAIM' if expected_version is not None else 'SEND'
-        self.require_new_entry()
-        if self.require_worker_readiness:
-            require(self._runtime is not None and self._runtime.has_quotes(command.order_group.protection_session_id),
-                'GUARDIAN_MARKET_NOT_READY', 'Opening requires current native protection quote subscriptions.')
-        require(self.account is not None, "ACCOUNT_EVIDENCE_UNAVAILABLE", "Opening needs independent Account evidence.")
-        details = await self.repository.get(command.order_group.protection_session_id, command.order_group.execution_target)
-        evidence = details.entry_authorization.risk_evidence if details.entry_authorization else None
-        if evidence is not None:
-            require(self.entry_policy_provider is not None, "EXPOSURE_POLICY_UNAVAILABLE", "Current entry policy is unavailable.")
-            validate = getattr(self.entry_policy_provider, 'validate_current', None)
-            if validate is not None:
-                # Dynamic native observations are immutable for this prepared
-                # command; claim/send validate them, never refresh their clock.
-                await validate(evidence.request, evidence.policy)
-            else:
-                current = await self.entry_policy_provider.policy(evidence.request)
-                require(current == evidence.policy, "EXPOSURE_POLICY_CHANGED", "The prepared policy was changed or withdrawn.")
-        if evidence is not None and evidence.model is not None:
-            from .options_model_entry import model_implementation_sha256
-            require(evidence.model.implementation_sha256 == model_implementation_sha256(),
-                "MODEL_IMPLEMENTATION_CHANGED", "Recalculate the prepared price after model code changes.")
-        # Claim before SENDING uses new native funds. Runner's final authority
-        # reads that same independently checked cache within its original 5s
-        # limit; its own SENDING marker must not trigger another collection.
-        try:
-            if expected_version is None:
-                account = await self.account.snapshot(command.order_group.execution_target, refresh=False)
-            else:
-                state = details.session
-                reads = await asyncio.gather(
-                    self.account.snapshot(command.order_group.execution_target, refresh=True),
-                    self._orders().protection_snapshot(ProtectionOrdersQuery(
-                        context=state.execution_target, protection_session_id=state.protection_session_id,
-                        basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)),
-                    return_exceptions=True)
-                for result in reads:
-                    if isinstance(result, BaseException):
-                        raise result
-                account, observed = reads
-        except OptionDomainError as exc:
-            log_source_timing(None, details, command, phase=phase, stage='ACCOUNT_REQUEST_REFUSED', started=started, code=exc.code)
-            raise
-        log_source_timing(account, details, command, phase=phase, stage='ACCOUNT_RETURNED', started=started)
-        if expected_version is not None:
-            # A quote worker may have marked the previous cached Account stale
-            # while this native refresh was running. Reconcile fresh Orders
-            # facts joined with that refresh before checking PREPARED. If a
-            # newer native observation won the recording race, read its current
-            # scoped proof once; never overwrite it with the earlier snapshot.
-            state = details.session
-            log_source_timing(account, details, command, phase=phase, stage='ORDERS_RETURNED', started=started)
-            try:
-                details = await self.repository.record_inputs(observed, account,
-                    owner=self.instance_id, epoch=state.guardian_epoch)
-            except OptionDomainError as exc:
-                if exc.code != 'PROTECTION_EVIDENCE_STALE':
-                    raise
-                observed = await self._orders().protection_snapshot(ProtectionOrdersQuery(
-                    context=state.execution_target, protection_session_id=state.protection_session_id,
-                    basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash))
-                details = await self.repository.record_inputs(observed, account,
-                    owner=self.instance_id, epoch=state.guardian_epoch)
-            log_source_timing(account, details, command, phase=phase, stage='INPUTS_RECORDED', started=started)
-            admission_clock = getattr(getattr(self.repository, 'exposure', None), 'clock', None)
-            handoff_now = admission_clock() if callable(admission_clock) else datetime.now(timezone.utc)
-            try:
-                account.require_fresh(handoff_now + timedelta(seconds=3))
-            except OptionDomainError as exc:
-                if exc.code not in {'ACCOUNT_SNAPSHOT_STALE', 'ACCOUNT_CAPABILITIES_EXPIRED'}:
-                    raise
-                # Retaining the protection observation can consume most of
-                # the original funds window. Capture actual balances again
-                # before claiming, without another protection write. Current
-                # quantities must still agree; no old timestamp is renewed.
-                refreshed = await self.account.snapshot(command.order_group.execution_target, refresh=True)
-                require(refreshed.observation.execution_target == command.order_group.execution_target
-                    and refreshed.ownership.lots == account.ownership.lots,
-                    'ACCOUNT_CHECKPOINT_CHANGED', 'Owned quantities changed during the entry handoff.')
-                refreshed.require_fresh(admission_clock() if callable(admission_clock) else datetime.now(timezone.utc))
-                account = refreshed
-                log_source_timing(account, details, command, phase=phase, stage='ACCOUNT_RETURNED', started=started)
-        orders = None
-        if evidence is not None and evidence.request.replacement is not None:
-            orders = await self._orders().protection_snapshot(details.replacement_receipt.request.query)
-        optional_gate=getattr(self,'assessment_gate',None)
-        if optional_gate is not None and await optional_gate.covers('OPTIONS',required=True):
-            from .copilot_assessment import subject
-            from ati_shared_sdk.common.copilot_assessments import AssessmentError
-            payload=subject(evidence.request,evidence,current_account=account) if evidence is not None else {}
-            subject_id=evidence.request.command_id if evidence is not None else command.order_group.command_id
-            try:
-                receipt=await optional_gate.retained('OPTIONS',subject_id,payload)
-                await optional_gate.validate('OPTIONS',subject_id,payload,receipt)
-            except AssessmentError as error:
-                self.copilot_notifications.interception(details.spec.legs[0].contract.underlying, None, error.code)
-                raise OptionDomainError(error.code,'The optional native entry assessment is not valid.',status=409) from None
-        try:
-            result = await entry_authority(self.repository, command, account, expected_version=expected_version, orders=orders)
-        except OptionDomainError as exc:
-            log_source_timing(account, details, command, phase=phase, stage='AUTHORITY_REFUSED', started=started, code=exc.code)
-            raise
-        self.require_new_entry()
-        return result
 
     async def heartbeat(self, details):
         state, orders = details.session, self._orders()
@@ -287,8 +151,7 @@ class OptionGuardian:
                 orders = await self._orders().protection_snapshot(query)
         from .options_protection import ACCOUNT_UNOBSERVED
         account = ACCOUNT_UNOBSERVED if account_update is ACCOUNT_UNOBSERVED else None
-        if (orders.groups and not requires_prepared_entry_account(details, orders)
-                and details.spec.exit_policy.overnight != 'REVIEW_DAILY'):
+        if (details.active_close_intent_id is not None or details.spec.exit_policy.overnight != 'REVIEW_DAILY'):
             account = None
         elif account_update is ACCOUNT_READ and self.account is not None:
             try:
@@ -565,7 +428,7 @@ class OptionGuardian:
             openings = [item for item in current.orders_evidence.groups
                 if item.order_group.action == "OPEN" and item.order_group.status not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}]
             owns_exposure = any(leg.signed_contracts for leg in current.session.actual_legs)
-            if (not owns_exposure and current.active_close_intent_id is None
+            if (current.reservation_id is None and not owns_exposure and current.active_close_intent_id is None
                     and datetime.now(timezone.utc) < utc_datetime(current.spec.entry_policy.entry_deadline)
                     and any(item.reprice_request is not None for item in current.orders_evidence.groups)):
                 # A terminal predecessor with a user price instruction is

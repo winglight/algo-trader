@@ -1,10 +1,5 @@
-"""Risk-owned durable protection state, sharing the account admission lock.
+"""Financial protection and owned-position exit state."""
 
-Preparation is an internal boundary for verified Risk estimates. HTTP callers
-cannot install balances, positions, a frozen plan, or writer authority here.
-"""
-
-from ati_shared_sdk.common.options.schedule import protection_deadline
 from contextlib import asynccontextmanager
 from asyncio import to_thread
 from collections import OrderedDict
@@ -23,14 +18,14 @@ from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.exit_evaluator import ExitState, tighten_stop
 from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value
-from ati_shared_sdk.common.options.models import ExecutionTarget, OptionExecutionSpec, ProtectionSession
+from ati_shared_sdk.common.options.models import ExecutionTarget, ProtectionSession
 from ati_shared_sdk.common.options.orders_control import WriterLease
 from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionDetails, ProtectionTighten, ProtectionOrdersEvidence, ProtectionEvaluation, ProtectionTerminalReceipt, ProtectionReplacementReceipt, reconcile_protection, evaluate_protection, require_terminal_flat
 from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
 from ati_shared_sdk.common.options.market import OptionMarketEvidence
 from ati_shared_sdk.common.options.close_authorization import build_close_authorization
 
-from .exposure_repository import ExposureRequest, AccountScope
+from .exposure_repository import AccountScope
 
 EXIT_PRIORITY = {"RESIDUAL": 0, "ASSIGNMENT": 0, "GLOBAL_HALT": 0, "TIME": 1, "USER": 2, "STOP": 3, "TAKE_PROFIT": 4, 'PROFIT_STAGE':5}
 # Internal absence marker, never a snapshot or a wire value. None remains an
@@ -169,11 +164,10 @@ class OptionProtectionRepository:
         if kind not in {'GUARDIAN_LEASE_OBSERVED', 'PROTECTION_INPUTS_OBSERVED',
                         'PROTECTION_INPUTS_UNAVAILABLE', 'PROTECTION_EVALUATED', 'OVERNIGHT_REVIEWED'}:
             notify_committed(session, 'risk.options.progress', params['key'])
-        if kind in {'PROTECTION_PREPARED', 'TIGHTEN', 'REQUEST_CLOSE', 'OVERNIGHT_APPROVED',
+        if kind in {'TIGHTEN', 'REQUEST_CLOSE', 'OVERNIGHT_APPROVED',
                     'LATE_EXPOSURE_RESTORED', 'RESIDUAL_EXIT_REQUESTED','PARTIAL_CLOSE_COMPLETED'}:
             notify_committed(session, 'risk.options.command', params['key'])
-        if kind in {'PROTECTION_PREPARED', 'CLOSE_PERMIT_ISSUED', 'CLOSE_REPLACEMENT_AUTHORIZED',
-                    'ENTRY_REPLACEMENT_PREPARED'}:
+        if kind in {'CLOSE_PERMIT_ISSUED', 'CLOSE_REPLACEMENT_AUTHORIZED'}:
             notify_committed(session, 'risk.options.authority', params['key'])
         if kind in {'PROTECTION_CLOSED', 'OVERNIGHT_APPROVED', 'OVERNIGHT_REVOKED',
                     'CLOSE_PERMIT_ISSUED', 'CLOSE_REPLACEMENT_AUTHORIZED'}:
@@ -193,15 +187,10 @@ class OptionProtectionRepository:
         payload["session"]["resource_version"] += 1
         return ProtectionDetails.model_validate(payload)
 
-    async def _command(self, target, command_id, operation, body, apply, *, identity_request=None):
-        key, hashed = account_key(target), digest(body if identity_request is None else identity_request)
+    async def _command(self, target, command_id, operation, body, apply):
+        key, hashed = account_key(target), digest(body)
         async with self.sessions() as session:
             await self.exposure._lock(session, key)
-            if operation == "PREPARE" and identity_request is not None:
-                from .options_entry_resolution import terminal
-                from ati_shared_sdk.common.options.entry_risk import OptionEntryRequest
-                fenced = await terminal(self, session, OptionEntryRequest.model_validate(identity_request))
-                require(fenced is None, "ENTRY_PREPARATION_FINISHED", "This entry was permanently rejected or canceled.")
             previous = await self.exposure._row(session, """SELECT * FROM option_protection_command
                 WHERE account_key=:key AND command_id=:command""", {"key": key, "command": command_id})
             if previous:
@@ -257,60 +246,6 @@ class OptionProtectionRepository:
             result = await self._save(session, details, "PROTECTION_TRACKING_STARTED", create=True)
             notify_committed(session, 'risk.options.command', account_key(target))
             return result
-
-    async def prepare(self, estimate: ExposureRequest, spec: OptionExecutionSpec, *, orders_checkpoint: str, lease: WriterLease,
-                      entry_authorization=None, account_evidence=None, entry_request=None):
-        estimate = ExposureRequest.model_validate(estimate.model_dump(mode="json"))
-        spec = OptionExecutionSpec.model_validate(spec.model_dump(mode="json"))
-        target = spec.execution_target
-        require(estimate.owner_domain == "OPTIONS" and estimate.account.key == account_key(target)
-                and (estimate.profile_id, estimate.expected_generation) == (target.profile_id, target.expected_generation),
-                "PROTECTION_REQUEST_INVALID", "Protection requires the same verified option entry estimate and plan.")
-        body = dict(estimate=estimate.model_dump(mode="json"), spec=spec.model_dump(mode="json"), orders_checkpoint=orders_checkpoint)
-        if entry_request is not None:
-            require(entry_authorization is not None and entry_request.spec == spec
-                    and entry_request.command_id == estimate.command_id and entry_request.round_id == estimate.owner_id,
-                    "ENTRY_COMMAND_MISMATCH", "Preparation command differs from the entry request.")
-            body["entry_request"] = entry_request.model_dump(mode="json")
-        if entry_authorization is not None:
-            from ati_shared_sdk.common.options.entry_authorization import ProtectionEntryAuthorization
-            entry_authorization = ProtectionEntryAuthorization.model_validate(entry_authorization.model_dump(mode="json"))
-            account_evidence = AccountEvidenceSnapshot.model_validate(account_evidence.model_dump(mode="json"))
-            body.update(entry_authorization=entry_authorization.model_dump(mode="json"), account_evidence=account_evidence.model_dump(mode="json"))
-        async def apply(session):
-            previous = await self.exposure._row(session, "SELECT session_id FROM option_protection_session WHERE round_id=:round", {"round": estimate.owner_id})
-            require(previous is None, "ROUND_ALREADY_PROTECTED", "A round already has its frozen protection session.")
-            @asynccontextmanager
-            async def bound_session():
-                yield session
-            exposure = copy(self.exposure)
-            exposure.sessions = bound_session
-            identity = self.session_id(target, estimate.owner_id)
-            checked_lease = WriterLease.model_validate(lease.model_dump(mode="json"))
-            require(checked_lease.execution_target == target and checked_lease.protection_session_id == identity
-                    and utc_datetime(checked_lease.expires_at) > await self._now(session),
-                    "PROTECTION_NOT_READY", "Preparation needs the current Orders writer lease for this session.")
-            if entry_authorization is not None:
-                from .options_entry import validate_preparation
-                validate_preparation(estimate, spec, checked_lease, entry_authorization, account_evidence, await self._now(session))
-                await exposure.refresh_account(account_evidence)
-                await exposure.verify_account_evidence(account_evidence, options_only=True)
-            reservation = await exposure.reserve(estimate)
-            details = ProtectionDetails(session=ProtectionSession(protection_session_id=identity, round_id=estimate.owner_id,
-                plan_hash=content_hash("OptionExecutionSpec", spec.model_dump(mode="json")), execution_target=target,
-                status="PREPARED", actual_legs=[], effective_stop_value=spec.exit_policy.initial_stop_value, highwater_value=None,
-                guardian_owner=checked_lease.guardian_instance_id, guardian_epoch=checked_lease.guardian_epoch,
-                lease_expires_at=checked_lease.expires_at, active_close_group_id=None,
-                orders_checkpoint=orders_checkpoint, account_checkpoint=estimate.account_checkpoint, resource_version=1),
-                spec=spec, reservation_id=reservation["reservation_id"], health_reasons=["PROTECTION_INPUTS_REQUIRED"],
-                active_close_intent_id=None, close_reason=None, requested_groups=None,
-                entry_authorization=entry_authorization, account_evidence=account_evidence,
-                effective_due_at=(utc_string(protection_deadline(
-                    spec, entry_authorization.risk_evidence.calendar)) if entry_authorization and entry_authorization.risk_evidence and spec.entry_policy.schedule else None))
-            await self._save(session, details, "PROTECTION_PREPARED", create=True)
-            return {"reservation": reservation, "protection": details.model_dump(mode="json")}
-        return await self._command(target, estimate.command_id, "PREPARE", body, apply,
-            identity_request=body.get("entry_request"))
 
     async def get(self, identity, target):
         async with self.sessions() as session:

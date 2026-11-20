@@ -1,6 +1,6 @@
 """Orders send boundary, using its existing lots, writer lease and raw journal."""
 
-from datetime import timedelta, timezone
+from datetime import timezone
 
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_datetime, utc_string
@@ -38,7 +38,9 @@ class OptionGroupDispatchRepository:
         async with self.sessions() as session:
             pending = await rows(session, """SELECT request,created_at,group_id FROM option_order_group WHERE
                 status IN ('PENDING','SENDING','SUBMISSION_UNKNOWN') AND admission_phase<>'ABORTED' AND dispatch_receipt IS NULL
-                AND (action='OPEN' OR status<>'PENDING' OR expires_at>UTC_TIMESTAMP(6))
+                AND (status<>'PENDING' OR (
+                    (action='OPEN' AND JSON_EXTRACT(request,'$.order_group.reservation_id') = 'null')
+                    OR (action<>'OPEN' AND expires_at>UTC_TIMESTAMP(6))))
                 """ + predicate + ' ORDER BY created_at,group_id LIMIT 100', params)
             cursor = (pending[-1]['created_at'], pending[-1]['group_id']) if len(pending) == 100 else None
             return [OptionOrderGroupCommand.model_validate(payload(item["request"])) for item in pending], cursor
@@ -53,12 +55,6 @@ class OptionGroupDispatchRepository:
                 "DISPATCH_COMMAND_MISMATCH", "Runner command differs from the original Orders command.")
         require(not payload(state["progress_reasons"]), "ORDER_RECONCILIATION_REQUIRED", "Group facts need reconciliation.")
         if group.action == "OPEN":
-            link = await row(session, """SELECT c.payload FROM option_order_replacement r
-                JOIN option_close_reconciliation c ON c.receipt_hash=r.receipt_hash WHERE r.next_group_id=:id""", {"id": group.order_group_id})
-            if link is not None:
-                financial = await row(session, "SELECT account_sequence FROM option_order_account WHERE account_key=:key", {"key": account_key(target)})
-                require(financial["account_sequence"] == payload(link["payload"])["orders"]["financial_sequence"],
-                        "REPLACEMENT_EVIDENCE_CHANGED", "Opening fills changed after replacement admission.")
             if group.reservation_id is None:
                 repriced = await row(session, """SELECT group_id FROM option_reprice_request
                     WHERE account_key=:key AND successor_group_id=:id AND phase='REPLACED'""",
@@ -122,14 +118,6 @@ class OptionGroupDispatchRepository:
                 checked_at=utc_string(now), valid_until=utc_string(expiry))
             result.check(command, now)
             return result
-
-    async def authorize_entry(self, command, approval):
-        async with self.sessions() as session:
-            state, now = await self._current(session, command, approval.guardian_instance_id)
-            require(command.order_group.action == "OPEN" and state["status"] == "SENDING"
-                    and state["admission_phase"] == "AUTHORIZED", "DISPATCH_NOT_STARTED", "Opening send has not started.")
-            approval.check(command, now)
-            return approval
 
     async def authorize_confirmed_open(self, command):
         group = command.order_group
