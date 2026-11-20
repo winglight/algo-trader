@@ -55,19 +55,17 @@ def close_authority_projection(details):
 
 def terminal_archive_clock(details, receipt, *, same_snapshot, now):
     checked = utc_datetime(receipt.checked_at)
-    # A sealed post-release receipt already validates native flatness and
-    # independent Account freshness at checked_at. Direct rounds release no
-    # cash claim. Archiving that exact proof must not require a second live
-    # Account confirmation after transit, but newer known facts still fence it.
-    sealed = (same_snapshot and details.reservation_id is None
+    # The sealed receipt binds the exact post-release groups and lots under
+    # the Orders lock. Newer facts from this round still fence archiving.
+    sealed = (same_snapshot and (receipt.account is None or details.reservation_id is None)
               and not any(item.active_close for item in receipt.orders.groups))
     max_age = 15 if sealed else 5
     require(0 <= (now - checked).total_seconds() <= max_age,
             'TERMINAL_EVIDENCE_STALE', 'Terminal reconciliation must still be current.')
     if sealed and details.orders_evidence is not None:
         known = details.orders_evidence
-        require(known.financial_sequence <= receipt.orders.financial_sequence
-                and known.raw_sequence <= receipt.orders.raw_sequence,
+        versions = {item.order_group.order_group_id: item.resource_version for item in receipt.orders.groups}
+        require(all(versions.get(item.order_group.order_group_id, 0) >= item.resource_version for item in known.groups),
                 'TERMINAL_EVIDENCE_CHANGED', 'Newer Orders facts require a new terminal receipt.')
     return checked if sealed else now
 
@@ -877,7 +875,8 @@ class OptionProtectionRepository:
             if details.close_authorization is not None and details.close_authorization.replaces_group_id == previous.order_group_id:
                 return details.close_authorization
             require(details.session.active_close_group_id == (None if previous.action == "OPEN" else previous.order_group_id) and details.orders_evidence is not None
-                    and details.orders_evidence.financial_sequence == receipt.orders.financial_sequence,
+                    and details.orders_evidence.lots == receipt.orders.lots
+                    and details.orders_evidence.opening_fills == receipt.orders.opening_fills,
                     "REPLACEMENT_EVIDENCE_CHANGED", "Current owned quantities changed since cancellation reconciliation.")
             # These typed inputs were validated above. The transient candidate
             # is never persisted or returned. The assembled authority's full

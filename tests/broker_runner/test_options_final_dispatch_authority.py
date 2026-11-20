@@ -162,3 +162,25 @@ async def test_dispatch_native_refusals_preserve_typed_envelope_and_do_not_retry
         await dispatch(request, False)
     assert (error.value.code, error.value.status, error.value.message) == (code, status, str(native))
     service.submit.assert_awaited_once_with(command)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('halt', [None, 'daily', 'timed', 'unavailable', 'unconfigured', 'invalid'])
+async def test_options_gate_requires_an_affirmative_global_halt(halt):
+    from src.broker_runner.trading_gate import check_option_trading_gate
+
+    scope = 'fixture'
+    store = {
+        'risk:global:adapter_scope:paper': None if halt == 'unconfigured' else scope,
+        f'risk:global:halt:daily_active:{scope}': '1' if halt == 'daily' else '0',
+        f'risk:global:halt:until:{scope}': ('invalid-time' if halt in {'invalid', 'daily'}
+            else utc_string(datetime.now(timezone.utc)+timedelta(minutes=1)) if halt == 'timed' else None),
+    }
+    client = N(get=AsyncMock(side_effect=store.get))
+    manager = N(get_client=AsyncMock(return_value=client,
+        side_effect=TimeoutError('Risk store unavailable') if halt == 'unavailable' else None))
+    if halt in {'daily', 'timed'}:
+        with pytest.raises(OptionDomainError, match='ACCOUNT_HALTED'):
+            await check_option_trading_gate(manager, None, profile_id='paper', adapter_id='paper')
+    else:
+        await check_option_trading_gate(manager, None, profile_id='paper', adapter_id='paper')

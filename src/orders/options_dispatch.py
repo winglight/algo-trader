@@ -12,7 +12,7 @@ from ati_shared_sdk.common.options.order_events import BrokerCorrelation, Broker
 from .options_inbox import OptionEventInbox
 from .options_leases import OptionWriterLeaseRepository
 from .options_ownership import group_event, payload, project_ownership, rows
-from .options_store import has_confirmed_opening, lock_account, row
+from .options_store import lock_account, row
 
 
 class OptionGroupDispatchRepository:
@@ -46,20 +46,13 @@ class OptionGroupDispatchRepository:
     async def _current(self, session, command, owner):
         group, target = command.order_group, command.order_group.execution_target
         await lock_account(session, target)
-        projection = await project_ownership(session, target)
-        confirmed_open = group.action == "OPEN" and group.reservation_id is None
-        scoped_close = group.action != "OPEN" and await has_confirmed_opening(session, group)
-        require(confirmed_open or scoped_close or not projection.reasons,
-                "OWNERSHIP_REVIEW_REQUIRED", "Owned lots require reconciliation before dispatch.")
+        await project_ownership(session, target)
         state = await row(session, "SELECT * FROM option_order_group WHERE account_key=:key AND group_id=:id",
             {"key": account_key(target), "id": group.order_group_id})
         require(state is not None and state["payload_hash"] == command.payload_hash and payload(state["request"]) == command.model_dump(mode="json"),
                 "DISPATCH_COMMAND_MISMATCH", "Runner command differs from the original Orders command.")
         require(not payload(state["progress_reasons"]), "ORDER_RECONCILIATION_REQUIRED", "Group facts need reconciliation.")
         if group.action == "OPEN":
-            from .options_recovery import require_entry_clear
-            if group.reservation_id is not None:
-                await require_entry_clear(session, target)
             link = await row(session, """SELECT c.payload FROM option_order_replacement r
                 JOIN option_close_reconciliation c ON c.receipt_hash=r.receipt_hash WHERE r.next_group_id=:id""", {"id": group.order_group_id})
             if link is not None:

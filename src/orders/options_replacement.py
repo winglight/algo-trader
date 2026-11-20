@@ -9,6 +9,20 @@ from .options_store import row
 from .options_allocation_reconciliation import effective_consumption
 
 
+async def check_replacement_lots(session, receipt):
+    query = receipt.orders.query
+    current = await rows(session, """SELECT lot_id,leg_id,contract_id,direction,open_contracts,closed_contracts,
+        reserved_close_contracts FROM option_owned_lot
+        WHERE account_key=:key AND basket_id=:basket AND round_id=:round""",
+        {"key": account_key(query.context), "basket": query.basket_id, "round": query.round_id})
+    observed = {item['lot_id']: (item['leg_id'], item['contract_id'],
+        item['direction'] * (item['open_contracts'] - item['closed_contracts']), item['reserved_close_contracts'])
+        for item in current}
+    require(observed == {lot.lot_id: (lot.leg_id, lot.contract_id, lot.signed_remaining_contracts,
+        lot.reserved_close_contracts) for lot in receipt.orders.lots},
+        "REPLACEMENT_EVIDENCE_CHANGED", "The original round's remaining quantities changed.")
+
+
 async def transfer_close_slot(session, command, receipt):
     receipt = retained_reconciliation(receipt)
     group, previous = command.order_group, receipt.previous_group
@@ -23,9 +37,7 @@ async def transfer_close_slot(session, command, receipt):
         {"hash": receipt.receipt_hash, "key": key, "id": previous.order_group_id})
     require(proof is not None and payload(proof["payload"]) == receipt.model_dump(mode="json"),
             "REPLACEMENT_EVIDENCE_INVALID", "The exact reconciliation receipt must be retained by Orders.")
-    financial = await row(session, "SELECT account_sequence FROM option_order_account WHERE account_key=:key", {"key": key})
-    require(financial["account_sequence"] == receipt.orders.financial_sequence,
-            "REPLACEMENT_EVIDENCE_CHANGED", "Financial quantities changed after reconciliation.")
+    await check_replacement_lots(session, receipt)
     state = await row(session, "SELECT * FROM option_order_group WHERE account_key=:key AND group_id=:id", {"key": key, "id": previous.order_group_id})
     require(state is not None and state["active_close_key"] == (None if previous.action == "OPEN" else group.protection_session_id)
             and state["status"] in ({"FILLED", "CANCELED", "REJECTED", "EXPIRED"} if flatten else {"CANCELED", "REJECTED", "EXPIRED"}),

@@ -1,6 +1,5 @@
 """Persist a price instruction and its cancellation in one transaction."""
 
-from collections import Counter
 from contextlib import asynccontextmanager
 from copy import copy
 from datetime import timezone
@@ -110,10 +109,11 @@ def check_instruction(instruction, group_id, request, issuer="options"):
         "IDEMPOTENCY_CONFLICT", "Replacement ID already has another price instruction.")
 
 
-async def finish_confirmed_open(repository, ownership, account, group_id, request, *, adapter, abandon=False):
+async def finish_confirmed_open(repository, ownership, group_id, request, *, adapter, abandon=False):
     from ati_shared_sdk.common.options.confirmed_open import ConfirmedOptionOpen
     from ati_shared_sdk.common.options.contract import content_hash
-    from .options_terminal import terminal_groups
+    from ati_shared_sdk.common.options.protection import require_terminal_orders
+    from .options_terminal import same_round_projection, terminal_groups
 
     target, key = request.context, account_key(request.context)
     args = {"key": key, "id": request.command_id, "group": group_id}
@@ -135,8 +135,8 @@ async def finish_confirmed_open(repository, ownership, account, group_id, reques
             "REPRICE_SCOPE_CHANGED", "This instruction does not belong to a confirmed opening.")
         return instruction, state, original
 
-    async def resolve(session, *, observed=None, snapshot=None, adapter_id=None):
-        account_state = await lock_account(session, target)
+    async def resolve(session, *, observed=None, adapter_id=None):
+        await lock_account(session, target)
         instruction, state, original = await inspect(session)
         g = original.order_group
         if instruction["phase"] == "REPLACED":
@@ -159,23 +159,20 @@ async def finish_confirmed_open(repository, ownership, account, group_id, reques
         if reason is None and (state["status"] not in terminal or observed is None):
             return result("WAITING")
         if reason is None:
-            require((observed.financial_sequence, observed.raw_sequence) ==
-                (account_state["account_sequence"], account_state["raw_sequence"]),
-                "REPLACEMENT_EVIDENCE_CHANGED", "Broker facts changed during replacement reconciliation.")
             @asynccontextmanager
             async def bound_session():
                 yield session
             source = copy(ownership.repository)
             source.sessions = bound_session
-            # Only reuse the observed journal head once the raw and financial
-            # sequences above prove no intervening changes. Assemble the
-            # current locked Orders evidence after the independent Account read.
             orders = await source.snapshot(target, observed_runner_head=await source._cursor(session, key),
                 protection_query=observed.query)
+            require(same_round_projection(observed, orders),
+                "REPLACEMENT_EVIDENCE_CHANGED", "The original round changed during replacement.")
             now = (await repository.leases._now(session)).replace(tzinfo=timezone.utc)
             spec = OptionExecutionSpec.model_validate(payload(state["frozen_spec"]))
-            check_confirmed_broker_positions(orders, snapshot.observation, spec, now=now)
-            await terminal_groups(session, orders, snapshot)
+            require_terminal_orders(observed, None, now=now)
+            require_terminal_orders(orders, None, now=now)
+            await terminal_groups(session, orders, None)
             try:
                 remaining = opening_remaining(spec, orders)
             except OptionDomainError as exc:
@@ -216,41 +213,14 @@ async def finish_confirmed_open(repository, ownership, account, group_id, reques
         if state["status"] not in terminal:
             return initial
         spec = OptionExecutionSpec.model_validate(payload(state["frozen_spec"]))
-    require(ownership is not None and account is not None, "ORDERS_EVIDENCE_UNAVAILABLE",
-        "Replacement needs native Orders and Account observations.")
+    require(ownership is not None, "ORDERS_EVIDENCE_UNAVAILABLE", "Replacement needs the original order journal.")
     scope = ConfirmedOptionOpen(order_id=original.order_group.round_id, spec=spec).scope()
     observed = await ownership.protection_snapshot(scope)
     if any(item.order_group.status not in terminal or item.progress_reasons for item in observed.groups):
         return initial
     adapter_id = await adapter(target)
-    snapshot = await account.snapshot(target, refresh=True)
     async with repository.sessions() as session:
-        return await resolve(session, observed=observed, snapshot=snapshot, adapter_id=adapter_id)
-
-
-def check_confirmed_broker_positions(orders, observation, spec, *, now):
-    """Use only native order and position facts, never account risk readiness."""
-    unresolved = set(orders.ownership.unresolved_order_refs)
-    require(not {"BROKER_JOURNAL_UNAVAILABLE", "BROKER_JOURNAL_LAG"}.intersection(orders.ownership.quality_reasons)
-        and all(item.order_group.status in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}
-            and not item.progress_reasons and item.order_group.order_group_id not in unresolved for item in orders.groups),
-        "TERMINAL_ORDERS_UNRESOLVED", "The predecessor and its financial facts are not fully reconciled.")
-    require(observation.execution_target == orders.query.context and observation.orders_complete and observation.positions_complete,
-        "BROKER_ORDER_POSITION_UNRESOLVED", "Wait for broker order and position observations.")
-    contracts = {leg.contract.contract_id for leg in spec.legs}
-    native, owned = Counter(), Counter()
-    for position in observation.positions:
-        if position.contract.contract_id in contracts:
-            require(0 <= (now - utc_datetime(position.broker_as_of)).total_seconds() <= 5,
-                "POSITION_SNAPSHOT_STALE", "Wait for current broker positions for the order's contracts.")
-            native[position.contract.contract_id] += position.signed_contracts
-    for lot in orders.ownership.lots:
-        if lot.contract_id in contracts:
-            owned[lot.contract_id] += lot.signed_remaining_contracts
-    require(all(native[item] == owned[item] for item in contracts),
-        "BROKER_POSITION_CHANGED", "Broker positions and the execution journal disagree on the remaining quantity.")
-    require(0 <= (now - utc_datetime(observation.as_of)).total_seconds() <= 5,
-        "ACCOUNT_SNAPSHOT_STALE", "Wait for a current observation of the native order and positions.")
+        return await resolve(session, observed=observed, adapter_id=adapter_id)
 
 
 async def transfer_confirmed_open(session, command, proof):

@@ -106,7 +106,7 @@ async def confirmed_reprice(group_id: str, operation: str, request: Request):
     terminal = getattr(request.app.state, "option_terminal_service", None)
     require(service is not None, "ORDER_STORAGE_UNAVAILABLE", "Group storage is unavailable.")
     return await finish_confirmed_open(service.repository, getattr(terminal, "ownership", None),
-        getattr(terminal, "account", None), group_id, command, adapter=service._adapter_identity,
+        group_id, command, adapter=service._adapter_identity,
         abandon=operation == "abandon")
 
 

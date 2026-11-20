@@ -1,10 +1,9 @@
-"""Terminal reconciliation using original broker facts and independent Account."""
+"""Terminal reconciliation using the original orders and executions."""
 
 from contextlib import asynccontextmanager
 from copy import copy
 from datetime import timezone
 from hashlib import sha256
-import logging
 
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_datetime, utc_string
@@ -12,7 +11,7 @@ from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.order_events import BROKER_FACT, native_order_reference
 from ati_shared_sdk.common.options.protection import (
     ProtectionOrdersEvidence, ProtectionTerminalRequest, ProtectionTerminalReceipt, require_terminal_flat,
-    require_terminal_orders, ProtectionReplacementRequest, ProtectionReplacementReceipt, confirmed_orders_round,
+    require_terminal_orders, ProtectionReplacementRequest, ProtectionReplacementReceipt,
 )
 
 from .options_leases import OptionWriterLeaseRepository
@@ -21,50 +20,17 @@ from .options_ownership import group_event, payload, rows, project_ownership
 from .options_store import lock_account, row
 from .options_unsent import check_no_native_effect, check_unsent_cancellation
 
-LOGGER = logging.getLogger(__name__)
-
-
 def require_open_reprice(request, instruction):
     if request.purpose == 'OPEN_REPLACE' and instruction is None:
         raise OptionDomainError('REPLACEMENT_NOT_READY',
             'Opening replacement waits for its retained price instruction.',status=409)
 
 
-def same_reconciliation_projection(before, after, *, round_only=False):
-    """Applied duplicate broker frames may advance raw sequence, not authority.
-
-    Keep every financial, group, allocation and ownership field (including
-    versions and source references). Only snapshot clocks and their hashes are
-    observational. The caller must separately verify current source completeness
-    and independent Account evidence under the account lock.
-    """
-    if after.raw_sequence < before.raw_sequence:
-        return False
-    def projection(value):
-        wire = value.model_dump(mode='json')
-        for key in ('raw_sequence', 'checkpoint'):
-            wire.pop(key, None)
-        for key in ('as_of', 'checkpoint'):
-            wire['ownership'].pop(key, None)
-        if round_only:
-            wire.pop('ownership')
-            wire.pop('financial_sequence')
-        return wire
-    return projection(before) == projection(after)
-
-
-def check_replacement_evidence(orders, account, *, now, stage):
-    try:
-        require_terminal_orders(orders, account, now=now)
-    except OptionDomainError as exc:
-        if account is None:
-            raise
-        LOGGER.warning('Option replacement evidence rejected: stage=%s code=%s funds_age_ms=%s ownership_age_ms=%s position_age_ms=%s',
-            stage, exc.code, int((now-utc_datetime(account.observation.as_of)).total_seconds()*1000),
-            int((now-utc_datetime(account.ownership.as_of)).total_seconds()*1000),
-            max((int((now-utc_datetime(item.broker_as_of)).total_seconds()*1000)
-                 for item in account.observation.positions), default=0))
-        raise
+def same_round_projection(before, after):
+    """Compare the original round across a locked read of the native journal."""
+    return (after.raw_sequence >= before.raw_sequence
+        and (before.query, before.groups, before.lots, before.opening_fills, before.opening_fee_revisions)
+        == (after.query, after.groups, after.lots, after.opening_fills, after.opening_fee_revisions))
 
 
 async def terminal_groups(session, orders, account):
@@ -160,39 +126,17 @@ def after_terminal_slots_released(orders, versions):
 
 
 class OptionTerminalService:
-    def __init__(self, ownership, *, account):
-        self.ownership, self.account = ownership, account
+    def __init__(self, ownership):
+        self.ownership = ownership
 
     async def reconcile_allocations(self, request):
         from .options_allocation_reconciliation import reconcile
         return await reconcile(self, request)
 
-    async def _capture(self, query):
-        current = await self.ownership.protection_snapshot(query)
-        if confirmed_orders_round(current):
-            return current, None
-        require(self.account is not None, "ACCOUNT_EVIDENCE_UNAVAILABLE", "Reserved rounds need an independent Account client.")
-        account = await self.account.snapshot(query.context, refresh=True)
-        if query.context.broker == 'IBKR' and 'ORDER_EVENTS_UNRESOLVED' in current.ownership.quality_reasons:
-            from .options_external_close import apply_pending_external_closes
-            head = await self.ownership._observed_head(query.context, collect=False)
-            # Use this exact independent capture while it is fresh, including
-            # for a recovered connection. The passive journal worker may be
-            # using another generation's cache or finish replay after expiry.
-            applied = await apply_pending_external_closes(self.ownership.repository.sessions,
-                None, query.context, head, snapshot=account)
-            current = await self.ownership.protection_snapshot(query)
-            if applied or (current.ownership.complete and not account.complete):
-                account = await self.account.snapshot(query.context, refresh=True)
-        return current, account
-
     async def replacement(self, request):
         request = ProtectionReplacementRequest.model_validate(request.model_dump(mode="json"))
         query, ownership = request.query, self.ownership
-        # Capture the independent native Account after the baseline Orders
-        # read. Account's native download can itself append duplicate broker
-        # frames. Compare the complete projection, not raw-frame count alone.
-        current, account = await self._capture(query)
+        current = await ownership.protection_snapshot(query)
         source, key = ownership.repository, account_key(query.context)
         async with source.sessions() as session:
             await lock_account(session, query.context)
@@ -205,12 +149,10 @@ class OptionTerminalService:
             repository.sessions = bound_session
             orders = await repository.snapshot(query.context, observed_runner_head=await repository._cursor(session, key), protection_query=query)
             now = (await row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
-            # The pre-capture baseline only detects intervening financial
-            # changes. Admission uses the complete, fresh locked snapshot,
-            # not the baseline's necessarily earlier observation clock.
-            check_replacement_evidence(orders, account, now=now, stage='locked')
-            require(same_reconciliation_projection(current, orders, round_only=account is None),
-                    "REPLACEMENT_EVIDENCE_CHANGED", "Orders changed during independent reconciliation.")
+            require_terminal_orders(current, None, now=now)
+            require_terminal_orders(orders, None, now=now)
+            require(same_round_projection(current, orders),
+                    "REPLACEMENT_EVIDENCE_CHANGED", "The original round changed while collecting its executions.")
             prior = next((item for item in orders.groups if item.order_group.order_group_id == request.order_group_id), None)
             flatten = request.purpose == "FLATTEN"
             partial = request.purpose == 'PARTIAL_CLOSE'
@@ -220,7 +162,7 @@ class OptionTerminalService:
                         or ((flatten or opening) and prior.order_group.action == "OPEN" and not any(item.active_close for item in orders.groups)))
                     and prior.order_group.status in ({'FILLED'} if partial else {"FILLED", "CANCELED", "REJECTED", "EXPIRED"} if flatten else {"CANCELED", "REJECTED", "EXPIRED"}),
                     "REPLACEMENT_NOT_READY", "The terminal predecessor must retain its original session scope and slot.")
-            terminal = await terminal_groups(session, orders, account)
+            terminal = await terminal_groups(session, orders, None)
             allocations = await rows(session, "SELECT * FROM option_close_allocation WHERE group_id=:id ORDER BY lot_id", {"id": request.order_group_id})
             retained = [dict(lot_id=item["lot_id"], leg_id=item["leg_id"], contracts=int(item["contracts"]),
                 consumed_contracts=int(item["consumed_contracts"])) for item in allocations]
@@ -233,13 +175,9 @@ class OptionTerminalService:
             # financial input under this same account lock. Reuse its verified
             # locked snapshot instead of projecting the entire account again.
             now = (await row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
-            # Projection and allocation reconciliation can outlive the account
-            # evidence. Fail as a retryable domain error before constructing the
-            # receipt, so this transaction rolls back and the worker refreshes
-            # the independent observations on its next cycle.
-            check_replacement_evidence(orders, account, now=now, stage='released')
+            require_terminal_orders(orders, None, now=now)
             wire = dict(request=request.model_dump(mode="json"), orders=orders.model_dump(mode="json"),
-                account=account.model_dump(mode="json") if account is not None else None,
+                account=None,
                 terminal_groups=terminal, allocations=retained, checked_at=utc_string(now))
             reprice = await row(session, "SELECT request_payload,request_hash,command_id FROM option_reprice_request WHERE account_key=:key AND group_id=:id AND phase='PENDING'",
                 {"key": key, "id": request.order_group_id})
@@ -260,7 +198,7 @@ class OptionTerminalService:
                 {"id": request.order_group_id, "version": state["resource_version"]})
             if partial:
                 # The receipt proves fully consumed close allocations and
-                # complete remaining groups against independent Account facts.
+                # complete remaining groups from the original executions.
                 # Only this finished close slot is released; no position,
                 # reservation, fill or remaining protection is deleted.
                 await session.execute('UPDATE option_order_group SET active_close_key=NULL WHERE group_id=:id',
@@ -273,11 +211,7 @@ class OptionTerminalService:
     async def reconcile(self, request):
         request = ProtectionTerminalRequest.model_validate(request.model_dump(mode="json"))
         query, ownership = request.query, self.ownership
-        # All remote reads precede the financial lock. The locked snapshot below
-        # rechecks the observed Runner head and the complete ownership inventory.
-        before, account = await self._capture(query)
-        current = await ownership.protection_snapshot(query) if account is not None else before
-        require(current.financial_sequence >= before.financial_sequence, "TERMINAL_EVIDENCE_STALE", "Orders evidence moved backwards.")
+        current = await ownership.protection_snapshot(query)
         source = ownership.repository
         async with source.sessions() as session:
             await lock_account(session, query.context)
@@ -290,13 +224,13 @@ class OptionTerminalService:
             repository.sessions = bound_session
             orders = await repository.snapshot(query.context, observed_runner_head=await repository._cursor(session, account_key(query.context)),
                 protection_query=query)
-            require(same_reconciliation_projection(current, orders, round_only=account is None),
-                    "TERMINAL_EVIDENCE_CHANGED", "Orders changed while independent evidence was collected.")
+            require(same_round_projection(current, orders),
+                    "TERMINAL_EVIDENCE_CHANGED", "The original round changed while collecting its executions.")
             now = (await row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
             unaccepted = request.unaccepted_command is not None
-            require_terminal_flat(current, account, now=now, allow_unaccepted=unaccepted)
-            require_terminal_flat(orders, account, now=now, allow_unaccepted=unaccepted)
-            terminal = await terminal_groups(session, orders, account)
+            require_terminal_flat(current, None, now=now, allow_unaccepted=unaccepted)
+            require_terminal_flat(orders, None, now=now, allow_unaccepted=unaccepted)
+            terminal = await terminal_groups(session, orders, None)
             from .options_recovery import finish
             await finish(session, query.context, query.protection_session_id)
             # Completed allocations remain attached to their real fills. Only
@@ -316,9 +250,9 @@ class OptionTerminalService:
             # the exact post-release slot versions in the already locked proof.
             orders = after_terminal_slots_released(orders, {state['group_id']: state['resource_version'] for state in released})
             now = (await row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
-            require_terminal_flat(orders, account, now=now, allow_unaccepted=unaccepted)
+            require_terminal_flat(orders, None, now=now, allow_unaccepted=unaccepted)
             wire = dict(request=request.model_dump(mode="json"), orders=orders.model_dump(mode="json"),
-                account=account.model_dump(mode="json") if account is not None else None,
+                account=None,
                 terminal_groups=terminal, checked_at=utc_string(now))
             receipt = ProtectionTerminalReceipt.model_validate({**wire, "receipt_hash": digest(wire)})
             for state in released:

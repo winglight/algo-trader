@@ -14,7 +14,7 @@ from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim, WriterLeaseRenew
 from ati_shared_sdk.common.options.protection import (
     ProtectionOrdersQuery, ProtectionTerminalRequest, ProtectionReplacementRequest,
-    confirmed_orders_round, require_current_round_orders,
+    require_current_round_orders, requires_prepared_entry_account,
 )
 from ati_shared_sdk.common.options.market import OptionMarketQuery
 from ati_shared_sdk.common.options.cancel import OptionCancelRequest
@@ -23,12 +23,6 @@ from src.copilot_notifications import CopilotNotifications
 
 LOGGER = logging.getLogger(__name__)
 ACCOUNT_READ = object()
-EXIT_INPUT_REFRESH = frozenset({
-    'ACCOUNT_SNAPSHOT_STALE', 'ACCOUNT_CAPABILITIES_EXPIRED', 'OWNERSHIP_STALE',
-    'POSITION_SNAPSHOT_STALE', 'QUOTE_EXPIRED',
-})
-
-
 class OptionGuardian:
     def __init__(self, repository, *, orders=None, account=None, market=None, instance_id=None, new_entry_enabled=True,
                  require_worker_readiness=False, signals=None, pubsub=None):
@@ -276,7 +270,7 @@ class OptionGuardian:
         query = ProtectionOrdersQuery(context=state.execution_target, protection_session_id=state.protection_session_id,
             basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)
         orders = await self._orders().protection_snapshot(query)
-        if ALLOCATION_CHANGED in orders.ownership.quality_reasons:
+        if any(ALLOCATION_CHANGED in group.progress_reasons for group in orders.groups):
             # Stop any successor before reconciling a changed predecessor fill.
             # The original release proof and quantities remain immutable.
             await self.repository.begin_residual(state.protection_session_id, state.execution_target,
@@ -293,7 +287,8 @@ class OptionGuardian:
                 orders = await self._orders().protection_snapshot(query)
         from .options_protection import ACCOUNT_UNOBSERVED
         account = ACCOUNT_UNOBSERVED if account_update is ACCOUNT_UNOBSERVED else None
-        if confirmed_orders_round(orders):
+        if (orders.groups and not requires_prepared_entry_account(details, orders)
+                and details.spec.exit_policy.overnight != 'REVIEW_DAILY'):
             account = None
         elif account_update is ACCOUNT_READ and self.account is not None:
             try:
@@ -340,145 +335,33 @@ class OptionGuardian:
             observation_only=observation_only)
         return current
 
-    async def exit_inputs(self, details, *, reconciled_account=None, reconciled_orders=None, persist=True):
+    async def exit_inputs(self, details):
         state = details.session
-        native_quote_renewal = (getattr(state.execution_target, 'broker', None) == 'IBKR'
-                                and state.execution_target.environment == 'PAPER' and not persist)
-        # The Risk transaction still checks an unexpired quote at issuance.
-        # This route checks the quote again at native send, after durable I/O.
-        quote_headroom = 0 if native_quote_renewal else 2
-        require(self.market is not None,
-                'EXIT_BLOCKED_PRICE', 'Closing is pending executable native limit quotes.')
+        require(self.market is not None, 'EXIT_BLOCKED_PRICE', 'Closing needs executable native quotes.')
         query = ProtectionOrdersQuery(context=state.execution_target, protection_session_id=state.protection_session_id,
             basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)
-        selected_legs=close_selection(details,residual=details.residual_exit)[0] if getattr(details,'selected_leg_ids',None) or getattr(details,'managed_leg_exits',False) else details.spec.legs
-        contract_ids = {leg.contract.contract_id for leg in selected_legs}
-        market_query = OptionMarketQuery(context=state.execution_target, legs=selected_legs,
-            bindings=[b for b in details.spec.bindings if b.leg_id in {l.leg_id for l in selected_legs}], purpose='PROTECTION',
-            max_age_ms=details.spec.entry_policy.max_quote_age_ms,
-            max_leg_skew_ms=details.spec.entry_policy.max_leg_skew_ms)
+        legs = close_selection(details, residual=details.residual_exit)[0] if (
+            details.selected_leg_ids or details.managed_leg_exits) else details.spec.legs
+        market_query = OptionMarketQuery(context=state.execution_target, legs=legs,
+            bindings=[b for b in details.spec.bindings if b.leg_id in {leg.leg_id for leg in legs}], purpose='PROTECTION',
+            max_age_ms=details.spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=details.spec.entry_policy.max_leg_skew_ms)
 
-        retained_orders = getattr(details, 'orders_evidence', None)
-        if retained_orders is not None and confirmed_orders_round(retained_orders):
-            await self._renew_exit_writer(state)
-            orders, market = await asyncio.gather(self._orders().protection_snapshot(query),
-                                                  self.market.snapshot(market_query))
-            if utc_datetime(market.expires_at) <= datetime.now(timezone.utc):
-                market = await self.market.snapshot(market_query)
-            require(market.executable and utc_datetime(market.expires_at) > datetime.now(timezone.utc),
-                    'EXIT_BLOCKED_PRICE', 'Closing needs current executable quotes for this order.')
-            require_current_round_orders(orders, now=datetime.now(timezone.utc))
-            if not persist:
-                return (orders, None), market
-            observed = await self.repository.record_inputs(orders, None, owner=self.instance_id, epoch=state.guardian_epoch)
-            return observed, market
-
-        require(self.account is not None, 'EXIT_INPUTS_UNAVAILABLE', 'Closing needs native account evidence.')
-
-        async def account_input(reuse):
-            if reuse and reconciled_account is not None:
-                try:
-                    reconciled_account.require_fresh(datetime.now(timezone.utc) + timedelta(seconds=quote_headroom),
-                                                     contract_ids=contract_ids)
-                except OptionDomainError as exc:
-                    if exc.code not in EXIT_INPUT_REFRESH:
-                        raise
-                else:
-                    return reconciled_account
-            return await self.account.snapshot(state.execution_target, refresh=True)
-
-        async def orders_input(reuse):
-            if native_quote_renewal and reuse and reconciled_orders is not None:
-                age = (datetime.now(timezone.utc) - utc_datetime(reconciled_orders.ownership.as_of)).total_seconds()
-                if 0 <= age < 2 and reconciled_orders.query == query:
-                    return reconciled_orders
-            return await self._orders().protection_snapshot(query)
-
-        # The three sources are independent. Reconciliation checks their
-        # agreement after collection, with the original clocks intact.
-        for retry in (True, False):
-            try:
-                if native_quote_renewal:
-                    await self._renew_exit_writer(state)
-                results = await asyncio.gather(
-                    account_input(retry),
-                    self.market.snapshot(market_query), orders_input(retry),
-                    return_exceptions=True)
-                for result in results:
-                    if isinstance(result, BaseException):
-                        raise result
-                account, market, orders = results
-                # A slow/unavailable quote must remain a pricing wait, rather
-                # than reporting that independently collected funds are stale.
-                require(market.executable, 'EXIT_BLOCKED_PRICE',
-                        'Closing needs executable native quotes: ' + ', '.join(market.quality_reasons))
-                try:
-                    account.require_fresh(contract_ids=contract_ids)
-                except OptionDomainError as exc:
-                    if not retry or exc.code not in EXIT_INPUT_REFRESH:
-                        raise
-                    # Do not repeat the same concurrent collection that aged
-                    # funds behind slow BBO I/O. Capture actual funds after
-                    # that wait, then acquire the short-lived sources last.
-                    account = await account_input(False)
-                    market, orders = await asyncio.gather(self.market.snapshot(market_query),
-                                                         self._orders().protection_snapshot(query))
-                    require(market.executable, 'EXIT_BLOCKED_PRICE',
-                            'Closing needs executable native quotes: ' + ', '.join(market.quality_reasons))
-                    account.require_fresh(contract_ids=contract_ids)
-                now = datetime.now(timezone.utc)
-                quote_short = (utc_datetime(market.expires_at)-now).total_seconds() <= quote_headroom
-                orders_old = (now-utc_datetime(orders.ownership.as_of)).total_seconds() >= 2
-                # Account can finish a long collection with fresh balances
-                # after the faster quote or ownership read has already aged out.
-                if native_quote_renewal:
-                    if orders_old:
-                        orders = await self._orders().protection_snapshot(query)
-                    if datetime.now(timezone.utc) >= utc_datetime(market.expires_at):
-                        market = await self.market.snapshot(market_query)
-                elif quote_short and orders_old:
-                    market, orders = await asyncio.gather(self.market.snapshot(market_query),
-                                                         self._orders().protection_snapshot(query))
-                elif quote_short:
-                    market = await self.market.snapshot(market_query)
-                elif orders_old:
-                    orders = await self._orders().protection_snapshot(query)
-                now = datetime.now(timezone.utc)
-                account.require_fresh(now, contract_ids=contract_ids)
-                require((utc_datetime(market.expires_at)-now).total_seconds() > quote_headroom,
-                        'QUOTE_EXPIRED', 'Closing needs a current native quote.')
-                require(0 <= (now-utc_datetime(orders.ownership.as_of)).total_seconds() < 5,
-                        'OWNERSHIP_STALE', 'Closing needs a current Orders snapshot.')
-                if not persist:
-                    return (orders, account), market
-                acquired = perf_counter()
-                observed = await self.repository.record_inputs(orders, account, owner=self.instance_id, epoch=state.guardian_epoch)
-                record_ms = int((perf_counter()-acquired)*1000)
-                now = datetime.now(timezone.utc)
-                funds_age = int((now-utc_datetime(account.observation.as_of)).total_seconds()*1000)
-                quote_remaining = int((utc_datetime(market.expires_at)-now).total_seconds()*1000)
-                if quote_remaining <= 2000:
-                    # Durable input recording can itself consume the quote's
-                    # short lifetime. Market is frozen only by authorize_close,
-                    # so reacquire it now without changing a retained command.
-                    market = await self.market.snapshot(market_query)
-                    now = datetime.now(timezone.utc)
-                    quote_remaining = int((utc_datetime(market.expires_at)-now).total_seconds()*1000)
-                    funds_age = int((now-utc_datetime(account.observation.as_of)).total_seconds()*1000)
-                    account.require_fresh(now, contract_ids=contract_ids)
-                    require(0 <= (now-utc_datetime(orders.ownership.as_of)).total_seconds() < 5,
-                            'OWNERSHIP_STALE', 'Closing needs current Orders after quote reacquisition.')
-                if funds_age > 2000 or quote_remaining < 2000:
-                    LOGGER.warning('Option exit input handoff short: session=%s funds_age_ms=%s quote_remaining_ms=%s record_ms=%s orders_age_ms=%s',
-                        state.protection_session_id, funds_age, quote_remaining, record_ms,
-                        int((now-utc_datetime(orders.ownership.as_of)).total_seconds()*1000))
-                account.require_fresh(now, contract_ids=contract_ids)
-                require(quote_remaining > 0, 'QUOTE_EXPIRED', 'Closing quote expired during input recording.')
-            except OptionDomainError as exc:
-                if retry and exc.code in EXIT_INPUT_REFRESH:
-                    continue
-                raise
-            return observed, market
+        await self._renew_exit_writer(state)
+        results = await asyncio.gather(self._orders().protection_snapshot(query), self.market.snapshot(market_query),
+            return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+        orders, market = results
+        if utc_datetime(market.expires_at) <= datetime.now(timezone.utc):
+            market = await self.market.snapshot(market_query)
+        if (datetime.now(timezone.utc) - utc_datetime(orders.ownership.as_of)).total_seconds() >= 4:
+            orders = await self._orders().protection_snapshot(query)
+        now = datetime.now(timezone.utc)
+        require(market.executable and now < utc_datetime(market.expires_at),
+                'EXIT_BLOCKED_PRICE', 'Closing needs current executable quotes for this order.')
+        require_current_round_orders(orders, now=now)
+        return (orders, None), market
 
     async def _renew_exit_writer(self, state):
         require(state.guardian_owner == self.instance_id and state.lease_expires_at is not None,
@@ -502,7 +385,7 @@ class OptionGuardian:
         details = await self.repository.get(details.session.protection_session_id,details.session.execution_target)
         market, inputs = None, None
         if details.close_authorization is None:
-            inputs, market = await self.exit_inputs(details, persist=False)
+            inputs, market = await self.exit_inputs(details)
         # Retry the retained command after an ambiguous intake response.
         # Orders checks an unaccepted command before dispatch and returns the
         # original receipt for an accepted one; do not create another permit.
@@ -539,8 +422,7 @@ class OptionGuardian:
             basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)
         receipt = await self._orders().reconcile_replacement(ProtectionReplacementRequest(query=query,
             order_group_id=state.active_close_group_id, guardian_instance_id=self.instance_id, guardian_epoch=state.guardian_epoch))
-        inputs, market = await self.exit_inputs(details, reconciled_account=receipt.account,
-            reconciled_orders=receipt.orders, persist=False)
+        inputs, market = await self.exit_inputs(details)
         authority = await self.repository.authorize_replacement(receipt, owner=self.instance_id,
             epoch=state.guardian_epoch, market=market, inputs=inputs)
         return await self._orders().submit_group(authority.command)

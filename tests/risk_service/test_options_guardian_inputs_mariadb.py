@@ -266,8 +266,7 @@ def test_guardian_tracks_owned_open_and_close_quantities_through_independent_acc
                             account = OptionAccountClient("http://account", service_token=tokens["risk"], client=account_http)
                             orders_app.state.option_lifecycle_service = OptionLifecycleAllocationService(orders_app.state.option_ownership_service,
                                 OptionAccountClient("http://account", service_token=tokens["orders"], client=account_http))
-                            orders_app.state.option_terminal_service = OptionTerminalService(orders_app.state.option_ownership_service,
-                                account=OptionAccountClient("http://account", service_token=tokens["orders"], client=account_http))
+                            orders_app.state.option_terminal_service = OptionTerminalService(orders_app.state.option_ownership_service)
                             emergency = OptionEmergencyService(orders_app.state.option_group_service,
                                 ownership=orders_app.state.option_ownership_service, terminal=orders_app.state.option_terminal_service,
                                 collector=orders_app.state.option_journal_collector, market=market.client)

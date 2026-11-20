@@ -551,7 +551,7 @@ def create_app(
             resources.option_ownership_repository or OptionOwnershipRepository(option_sessions),
             resources.option_context_guard, option_runner_client or getattr(resources.option_context_guard, "client", None),
             collector=app.state.option_journal_collector)
-        app.state.option_terminal_service = OptionTerminalService(app.state.option_ownership_service, account=option_account)
+        app.state.option_terminal_service = OptionTerminalService(app.state.option_ownership_service)
         app.state.option_lifecycle_service = OptionLifecycleAllocationService(app.state.option_ownership_service, option_account)
         app.state.option_group_service = OptionGroupService(
             resources.option_group_repository or OptionOrderGroupRepository(option_sessions),
@@ -755,7 +755,7 @@ def create_app(
     app.state.option_ownership_service = (OptionOwnershipService(resources.option_ownership_repository,
         resources.option_context_guard, option_runner_client or getattr(resources.option_context_guard, "client", None))
         if resources.option_ownership_repository is not None else None)
-    app.state.option_terminal_service = (OptionTerminalService(app.state.option_ownership_service, account=option_account)
+    app.state.option_terminal_service = (OptionTerminalService(app.state.option_ownership_service)
         if app.state.option_ownership_service is not None else None)
     app.state.option_lifecycle_service = (OptionLifecycleAllocationService(app.state.option_ownership_service, option_account)
         if app.state.option_ownership_service is not None else None)

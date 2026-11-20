@@ -6,6 +6,7 @@ import logging
 from pydantic import ValidationError
 
 from ati_shared_sdk.common.options.account_evidence import OrdersOwnershipEvidence, OwnedLotEvidence, account_key
+from ati_shared_sdk.common.options.allocation_reconciliation import ALLOCATION_CHANGED
 from ati_shared_sdk.common.options.broker_journal import JournalPage, JournalQuery
 from ati_shared_sdk.common.options.canonical import digest, utc_string
 from ati_shared_sdk.common.options.contract import content_hash
@@ -17,11 +18,32 @@ from ati_shared_sdk.common.options.protection import ProtectionOrdersEvidence, P
 from .options_ownership import check_lot_identity, lot_values, ownership_projection, payload, rows
 from .options_store import lock_account, row
 from .options_account_fees import allocated_fee_refs
+from .options_allocation_reconciliation import effective_consumption
 from .options_retained_authority import retained_command_hash, retained_spec_hash
 
 
 MAX_EVIDENCE_ROWS = 10000
 LOGGER = logging.getLogger(__name__)
+
+
+async def pending_option_groups(session, target, groups, pending):
+    pending_facts = [payload(item['normalized']) for item in pending if item['normalized'] is not None]
+    if not pending_facts:
+        return set()
+    clients = {client_order_reference(group.execution_target, group.order_group_id): group.order_group_id
+        for group in groups.values()}
+    links = await rows(session, """SELECT broker_order_id,broker_order_session_key,group_id
+        FROM option_broker_order_link WHERE account_key=:key""", {"key": account_key(target)})
+    native = {(item['broker_order_session_key'], item['broker_order_id']): item['group_id'] for item in links}
+    unresolved = set()
+    for value in pending_facts:
+        for part in value['facts'] if value['kind'] == 'BATCH' else [value]:
+            identity = part.get('correlation')
+            if identity is not None:
+                unresolved.add(clients.get(identity['client_order_ref']))
+                unresolved.add(native.get((identity['broker_order_session_key'], identity['broker_order_id'])))
+    unresolved.discard(None)
+    return unresolved
 
 
 class OptionOwnershipRepository:
@@ -164,9 +186,9 @@ class OptionOwnershipRepository:
                     set(payload(account["ownership_reasons"]) or []) == projection.reasons,
                     "OWNERSHIP_AUTHORITY_CONFLICT", "Stored ownership checkpoint differs from its financial authority.")
             owned = await self._native_refs(session, key, groups)
-            pending = await rows(session, """SELECT receipt_id FROM option_order_raw_inbox
+            pending = await rows(session, """SELECT receipt_id,IF(:scoped,normalized,NULL) AS normalized FROM option_order_raw_inbox
                 WHERE account_key=:key AND processing_state<>'APPLIED' ORDER BY receipt_id LIMIT :limit""",
-                {"key": key, "limit": MAX_EVIDENCE_ROWS + 1})
+                {"key": key, "scoped": protection_query is not None, "limit": MAX_EVIDENCE_ROWS + 1})
             unresolved = {item["receipt_id"] for item in pending}
             reasons = set(projection.reasons)
             recovery = await row(session, "SELECT recovery_id FROM option_protection_recovery WHERE account_key=:key AND phase='PENDING' LIMIT 1", {"key": key})
@@ -206,6 +228,9 @@ class OptionOwnershipRepository:
             query = ProtectionOrdersQuery.model_validate(protection_query.model_dump(mode="json"))
             require(query.context == target, "EXECUTION_TARGET_CHANGED", "Protection query differs from observed context.")
             selected = []
+            pending_groups = await pending_option_groups(session, target, groups, pending)
+            corrections = {item['group_id'] for item in allocations if item['released']
+                and effective_consumption(item) != item['consumed_contracts']}
             reprices = {}
             for reprice in await rows(session, """SELECT group_id,request_payload FROM option_reprice_request
                     WHERE account_key=:key AND phase='PENDING'""", {'key': key}):
@@ -229,7 +254,9 @@ class OptionOwnershipRepository:
                         rejection = native.native.get('rejection_reason')
                 selected.append(dict(order_group={**group.model_dump(mode="json"), "status": state["status"]},
                     resource_version=state["resource_version"], active_close=state["active_close_key"] is not None,
-                    progress_reasons=payload(state["progress_reasons"]) or [],
+                    progress_reasons=sorted(set(payload(state["progress_reasons"]) or [])
+                        | ({ALLOCATION_CHANGED} if group.order_group_id in corrections else set())
+                        | ({'ORDER_EVENTS_UNRESOLVED'} if group.order_group_id in pending_groups else set())),
                     **({"reprice_request": payload(reprice["request_payload"])} if reprice else {}),
                     **({'rejection_reason': rejection} if rejection else {}),
                     **({"dispatch_attempted": True} if state["admission_phase"] == "AUTHORIZED" else {})))

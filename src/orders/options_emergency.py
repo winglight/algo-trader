@@ -189,10 +189,14 @@ class OptionEmergencyService:
             details = change(details, session=dict(lease_expires_at=current.lease.expires_at))
             await self.leases.assert_writer(session, target, identity, state.lease.guardian_epoch, owner=state.lease.guardian_instance_id)
             if closed:
-                head = await row(session, "SELECT account_sequence,raw_sequence FROM option_order_account WHERE account_key=:key", {"key": account_key(target)})
-                require((head["account_sequence"], head["raw_sequence"]) ==
-                        (details.terminal_receipt.orders.financial_sequence, details.terminal_receipt.orders.raw_sequence),
-                        "TERMINAL_EVIDENCE_CHANGED", "Financial quantities changed before emergency completion.")
+                from .options_replacement import check_replacement_lots
+                receipt = details.terminal_receipt
+                groups = await rows(session, """SELECT group_id,resource_version FROM option_order_group
+                    WHERE account_key=:key AND session_id=:id""", {"key": account_key(target), "id": identity})
+                require({item['group_id']: item['resource_version'] for item in groups} ==
+                        {item.order_group.order_group_id: item.resource_version for item in receipt.orders.groups},
+                        "TERMINAL_EVIDENCE_CHANGED", "The original round changed before emergency completion.")
+                await check_replacement_lots(session, receipt)
                 await session.execute("UPDATE option_writer_lease SET expires_at=UTC_TIMESTAMP(6) WHERE session_id=:id", {"id": identity})
             return await self._write(session, change(state, details=details.model_dump(mode="json"),
                 blocking_reason=reason, phase="CLOSED" if closed else "ACTIVE", resource_version=state.resource_version + 1),
@@ -221,21 +225,14 @@ class OptionEmergencyService:
         query = ProtectionOrdersQuery(context=target, protection_session_id=details.session.protection_session_id,
             basket_id=details.spec.basket_id, round_id=details.session.round_id, plan_hash=details.session.plan_hash)
         orders = await self.ownership.protection_snapshot(query)
-        correction = ALLOCATION_CHANGED in orders.ownership.quality_reasons
+        correction = any(ALLOCATION_CHANGED in item.progress_reasons for item in orders.groups)
         if correction and all(item.order_group.status in TERMINAL for item in orders.groups):
             await self.terminal.reconcile_allocations(ProtectionTerminalRequest(query=query,
                 guardian_instance_id=state.lease.guardian_instance_id, guardian_epoch=state.lease.guardian_epoch))
             orders = await self.ownership.protection_snapshot(query)
-        # Observation/cancellation does not need another native account read.
-        # Terminal/replacement reconciliation below collects independent fresh
-        # Account evidence at the actual release/dispatch boundary.
-        try:
-            account = await self.terminal.account.snapshot(target, refresh=False)
-        except OptionDomainError:
-            account = None
-        updates, reasons = reconcile_protection(details, orders, account, now=datetime.now(timezone.utc))
+        updates, reasons = reconcile_protection(details, orders, None, now=datetime.now(timezone.utc))
         details = change(details, session=updates, health_reasons=reasons,
-            orders_evidence=orders.model_dump(mode="json"), account_evidence=account.model_dump(mode="json") if account else None)
+            orders_evidence=orders.model_dump(mode="json"), account_evidence=None)
         working = [item for item in orders.groups if item.order_group.status not in TERMINAL]
         if working:
             state = await self.save(state, details)
@@ -278,7 +275,7 @@ class OptionEmergencyService:
         updates, reasons = reconcile_protection(details, orders, receipt.account, now=datetime.now(timezone.utc))
         updates['lease_expires_at'] = renewed.lease.expires_at
         details = change(details, session=updates, health_reasons=reasons,
-            orders_evidence=orders.model_dump(mode="json"), account_evidence=receipt.account.model_dump(mode='json'),
+            orders_evidence=orders.model_dump(mode="json"), account_evidence=None,
             replacement_receipt=receipt.model_dump(mode="json"))
         legs, _, _ = close_selection(details, residual=True)
         require(self.market is not None, "EXIT_BLOCKED_PRICE", "Emergency closing needs current executable quotes.")

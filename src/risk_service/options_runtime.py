@@ -6,10 +6,10 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.options.protection import requires_prepared_entry_account
 from ati_shared_sdk.common.options.canonical import utc_datetime
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.plan_streams import plan_market_changes
-from ati_shared_sdk.common.options.protection import confirmed_orders_round
 from ati_shared_sdk.common.options.schedule import entry_window, ny_date
 
 LOGGER = logging.getLogger(__name__)
@@ -423,7 +423,8 @@ class GuardianRuntime:
                 identity = state.protection_session_id
                 found.add(identity)
                 orders = getattr(details, 'orders_evidence', None)
-                if orders is None or not confirmed_orders_round(orders):
+                if (orders is None or requires_prepared_entry_account(details, orders)
+                        or details.spec.exit_policy.overnight == 'REVIEW_DAILY'):
                     targets[account_key(state.execution_target)] = state.execution_target
                 await self.track(details)
                 if renew_fences:

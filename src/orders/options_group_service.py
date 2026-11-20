@@ -239,7 +239,7 @@ class OptionGroupService:
                 await self.dispatches.expire_not_started(command)
             if not recover:
                 if (group.action == 'OPEN' and group.reservation_id is None
-                        and getattr(exc, 'code', None) == 'BROKER_OPTIONS_CONTRACT_INVALID'):
+                        and getattr(exc, 'code', None) in {'BROKER_OPTIONS_CONTRACT_INVALID', 'ACCOUNT_HALTED'}):
                     from ati_shared_sdk.common.options.cancel import OptionCancelRequest
                     current = await self.repository.details(group.execution_target, group.order_group_id)
                     try:

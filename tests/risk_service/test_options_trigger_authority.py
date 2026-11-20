@@ -47,14 +47,11 @@ def scenario():
     return now, details, market
 
 
-def test_quote_trigger_can_observe_owned_fills_but_cannot_mint_a_close_permit_from_stale_account():
+def test_quote_trigger_uses_owned_fills_even_with_a_stale_account():
     now, details, market = scenario()
-    _, strict_value, _, strict_reasons = evaluate_protection(details, market, now=now)
-    assert strict_value is None and 'ACCOUNT_SNAPSHOT_STALE' in strict_reasons
-    _, observed_value, _, reasons = evaluate_protection(details, market, now=now, observation_only=True)
-    assert observed_value is not None and 'ACCOUNT_REFRESH_REQUIRED_BEFORE_DISPATCH' in reasons
-    with pytest.raises(OptionDomainError, match='ACCOUNT_SNAPSHOT_STALE'):
-        build_close_authorization(details, now=now, group_id='group', command_id='command', permit_id='permit')
+    _, value, _, reasons = evaluate_protection(details, market, now=now)
+    assert value is not None and 'ACCOUNT_SNAPSHOT_STALE' not in reasons
+    details.account_evidence.require_fresh.assert_not_called()
 
 
 def test_unresolved_owned_quantities_cannot_be_valued_even_for_a_trigger():

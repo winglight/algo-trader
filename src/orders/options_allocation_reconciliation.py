@@ -49,13 +49,11 @@ async def verify_consumption(session, allocation, *, target, receipts):
 
 async def reconcile(service, request):
     from .options_ownership import group_event, ownership_projection, payload, project_ownership, rows
-    from .options_terminal import terminal_groups
+    from .options_terminal import same_round_projection, terminal_groups
 
     request = ProtectionTerminalRequest.model_validate(request.model_dump(mode="json"))
     require(request.unaccepted_command is None, "ALLOCATION_SCOPE_CONFLICT", "Reconciliation needs actual retained orders.")
     query, ownership = request.query, service.ownership
-    require(service.account is not None, "ACCOUNT_EVIDENCE_UNAVAILABLE", "Consumption changes need independent Account evidence.")
-    account = await service.account.snapshot(query.context, refresh=True)
     current = await ownership.protection_snapshot(query)
     source, key = ownership.repository, account_key(query.context)
     async with source.sessions() as session:
@@ -68,15 +66,15 @@ async def reconcile(service, request):
         repository = copy(source)
         repository.sessions = bound_session
         orders = await repository.snapshot(query.context, observed_runner_head=await repository._cursor(session, key), protection_query=query)
-        require((orders.financial_sequence, orders.raw_sequence) == (current.financial_sequence, current.raw_sequence),
-                "ALLOCATION_EVIDENCE_CHANGED", "Orders changed while independent reconciliation was collected.")
-        if ALLOCATION_CHANGED not in orders.ownership.quality_reasons:
+        require(same_round_projection(current, orders),
+                "ALLOCATION_EVIDENCE_CHANGED", "The original round changed while collecting its executions.")
+        if not any(ALLOCATION_CHANGED in item.progress_reasons for item in orders.groups):
             return None
         now = (await row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
-        require_allocation_reconciliation(current, account, now=now)
-        require_allocation_reconciliation(orders, account, now=now)
-        terminal = await terminal_groups(session, orders, account)
-        _, states, _, _, facts, allocations = await ownership_projection(session, query.context)
+        require_allocation_reconciliation(current, None, now=now)
+        require_allocation_reconciliation(orders, None, now=now)
+        terminal = await terminal_groups(session, orders, None)
+        _, _, _, _, facts, allocations = await ownership_projection(session, query.context)
         selected = {item.order_group.order_group_id for item in orders.groups}
         changes = []
         for allocation in allocations:
@@ -95,7 +93,7 @@ async def reconcile(service, request):
             return None  # Another session's correction does not authorize this one.
         changed_groups = {item["group_id"] for item in changes}
         fills = [payload(item["payload"]) for item in facts.values() if item["linked_group"] in changed_groups]
-        wire = dict(request=request.model_dump(mode="json"), orders=orders.model_dump(mode="json"), account=account.model_dump(mode="json"),
+        wire = dict(request=request.model_dump(mode="json"), orders=orders.model_dump(mode="json"), account=None,
             terminal_groups=terminal, changes=sorted(changes, key=lambda item: (item["group_id"], item["lot_id"])),
             current_fills=sorted(fills, key=lambda item: item["fill_id"]), checked_at=utc_string(now))
         receipt = ProtectionAllocationReceipt.model_validate({**wire, "receipt_hash": digest(wire)})
