@@ -186,9 +186,13 @@ class _FlushRepository:
         self.record = record
         self.updated_payloads: list[dict[str, object]] = []
 
-    async def update_fields(self, order_id: int, fields: dict[str, object]) -> OrderRecord | None:
+    async def update_fields(self, order_id: int, fields: dict[str, object], *, working_recovery_identity=None) -> OrderRecord | None:
         if self.record.id != order_id:
             return None
+        if working_recovery_identity is not None and self.record.status not in {
+            OrderStatus.INACTIVE, OrderStatus.SUBMITTED, OrderStatus.PRESUBMITTED,
+        }:
+            return self.record
         self.updated_payloads.append(dict(fields))
         for key, value in fields.items():
             setattr(self.record, key, value)
@@ -1779,6 +1783,45 @@ async def test_apply_trade_update_recovers_from_inactive_using_persisted_fill_me
     assert updated.remaining_quantity == 0.0
     assert updated.avg_fill_price == pytest.approx(7535.75)
     assert updated.commission == pytest.approx(0.62)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("initial", "perm", "later_status", "expected"), [
+    (OrderStatus.INACTIVE, "42", None, OrderStatus.SUBMITTED),
+    (OrderStatus.INACTIVE, "43", None, OrderStatus.INACTIVE),
+    (OrderStatus.INACTIVE, "42", OrderStatus.CANCELLED, OrderStatus.CANCELLED),
+    (OrderStatus.PRESUBMITTED, "42", None, OrderStatus.SUBMITTED),
+])
+async def test_ibkr_working_evidence_can_correct_only_an_inactive_order(initial, perm, later_status, expected):
+    record = OrderRecord(
+        id=3000, adapter_id="ibkr_paper", adapter_order_id="219594", adapter_order_ref="42",
+        symbol="MNQ", sec_type="FUT", side=OrderSide.BUY, status=initial,
+        order_type=OrderType.LIMIT, quantity=1, remaining_quantity=1,
+    )
+    repository = _FlushRepository(record)
+    service = OrderExecutionService(repository, OrdersServiceSettings())
+    service._ensure_flush_task = lambda: None
+    when = datetime.now(timezone.utc)
+    if initial is OrderStatus.PRESUBMITTED:
+        inactive = TradeUpdate(
+            adapter_id="ibkr_paper", adapter_order_id="219594", adapter_order_ref="42",
+            status="Inactive", filled=0, remaining=1, event_time=when - timedelta(seconds=1),
+            message={"source": "orderStatusEvent"},
+        )
+        pending = await service._apply_trade_update(record, inactive)
+        assert pending.status is OrderStatus.INACTIVE
+    else:
+        pending = record
+    working = TradeUpdate(
+        adapter_id="ibkr_paper", adapter_order_id="219594", adapter_order_ref=perm,
+        status="Submitted", filled=0, remaining=1, event_time=when,
+        message={"source": "poll.open_orders"},
+    )
+    await service._apply_trade_update(pending, working)
+    if later_status is not None:
+        record.status = later_status
+    await service._flush_order_updates()
+    assert record.status is expected
 
 
 @pytest.mark.asyncio

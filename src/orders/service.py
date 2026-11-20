@@ -9217,6 +9217,21 @@ class OrderExecutionService:
         }
         return priorities.get(status, 0)
 
+    def _confirms_working_ibkr_order(self, order: OrderRecord, update: TradeUpdate) -> bool:
+        remaining = self._safe_float(update.remaining)
+        return bool(
+            order.adapter_id in {"ibkr_paper", "ibkr_live", "ibkr"}
+            and update.adapter_id == order.adapter_id
+            and order.adapter_order_id
+            and self._normalise_identifier(update.adapter_order_id) == order.adapter_order_id
+            and order.adapter_order_ref
+            and self._extract_perm_identifier(update) == order.adapter_order_ref
+            and not order.rejection_reason and not update.rejection_reason
+            and self._coerce_status(update.status) in {OrderStatus.SUBMITTED, OrderStatus.PRESUBMITTED}
+            and self._trade_update_source(update) in {"orderStatusEvent", "trade.orderStatusEvent", "poll.open_orders"}
+            and remaining is not None and remaining > 0
+        )
+
     def _merge_status_values(self, current: Any, incoming: Any) -> Any:
         current_status = self._coerce_status(current) if current is not None else None
         incoming_status = (
@@ -9504,10 +9519,24 @@ class OrderExecutionService:
                 merged: dict[str, Any] = {}
                 latest_event_time = buffered[0].event_time
                 latest_update = buffered[0].trade_update
+                latest_status_time = None
+                recovered_working_order = None
                 for item in buffered:
                     if item.event_time >= latest_event_time:
                         latest_event_time = item.event_time
                         latest_update = item.trade_update
+                    if "status" in item.updates:
+                        status_order = item.order or base_order
+                        was_inactive = merged.get("status") is OrderStatus.INACTIVE
+                        if ((was_inactive or status_order.status is OrderStatus.INACTIVE)
+                                and item.updates["status"] in {OrderStatus.SUBMITTED, OrderStatus.PRESUBMITTED}
+                                and not merged.get("rejection_reason")
+                                and (latest_status_time is None or item.event_time >= latest_status_time)
+                                and self._confirms_working_ibkr_order(status_order, item.trade_update)):
+                            if was_inactive:
+                                merged.pop("status")
+                            recovered_working_order = status_order
+                        latest_status_time = max(latest_status_time or item.event_time, item.event_time)
                     self._merge_buffered_updates(merged, item.updates)
 
                 if not merged:
@@ -9570,8 +9599,16 @@ class OrderExecutionService:
 
             previous_filled = base_order.filled_quantity or 0.0
             status_before = base_order.status
+            recovery_guard = {}
+            if recovered_working_order is not None and merged.get("status") in {
+                OrderStatus.SUBMITTED, OrderStatus.PRESUBMITTED,
+            }:
+                recovery_guard["working_recovery_identity"] = (
+                    recovered_working_order.adapter_id, recovered_working_order.adapter_order_id,
+                    recovered_working_order.adapter_order_ref,
+                )
             try:
-                updated = await self._repository.update_fields(order_id, merged)
+                updated = await self._repository.update_fields(order_id, merged, **recovery_guard)
             except Exception as exc:
                 retried = False
                 if "adapter_order_id" in merged and self._is_duplicate_adapter_order_id_error(
@@ -9582,7 +9619,7 @@ class OrderExecutionService:
                     if retry_payload:
                         try:
                             updated = await self._repository.update_fields(
-                                order_id, retry_payload
+                                order_id, retry_payload, **recovery_guard
                             )
                             retried = True
                             LOGGER.warning(
@@ -9769,7 +9806,9 @@ class OrderExecutionService:
                     _is_auto_inactive_zombie_reason(order.rejection_reason)
                     and order.status is OrderStatus.SUBMITTED
                 )
-                if effectively_terminal and new_status not in terminal_statuses:
+                recovered_inactive = (order.status is OrderStatus.INACTIVE
+                                      and self._confirms_working_ibkr_order(order, update))
+                if effectively_terminal and new_status not in terminal_statuses and not recovered_inactive:
                     new_status = None
                 if new_status is not None:
                     updates["status"] = new_status

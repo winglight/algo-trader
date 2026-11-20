@@ -874,7 +874,10 @@ class OrderRepository(BaseRepository):
             return True
         return "adapter_order_ref" in message and ("duplicate" in message or "unique" in message)
 
-    async def update_fields(self, order_id: int, fields: Mapping[str, Any]) -> OrderRecord | None:
+    async def update_fields(
+        self, order_id: int, fields: Mapping[str, Any], *,
+        working_recovery_identity: tuple[str, str, str] | None = None,
+    ) -> OrderRecord | None:
         fields = dict(fields)
         if "spec_exit_key" in fields or "spec_exit_dispatch_state" in fields:
             raise ValueError("spec exit identity and dispatch phase require their dedicated CAS methods")
@@ -931,6 +934,13 @@ class OrderRepository(BaseRepository):
         values.append(self._format_datetime(datetime.now(timezone.utc)))
         values.append(order_id)
         sql = f"UPDATE orders SET {', '.join(assignments)} WHERE id = ?"
+        if working_recovery_identity is not None:
+            # A cancellation, fill or identity change can win after the
+            # working snapshot was buffered for persistence.
+            sql += (" AND adapter_id = ? AND adapter_order_id = ? AND adapter_order_ref = ?"
+                    " AND status IN ('Inactive', 'PreSubmitted', 'Submitted')"
+                    " AND COALESCE(rejection_reason, '') = '' AND is_deleted = 0")
+            values.extend(working_recovery_identity)
 
         # Execute update and fetch in a single retry block to share the session connection
         delays = self._retry_policy.delays() or [0.0]
@@ -939,8 +949,9 @@ class OrderRepository(BaseRepository):
         while True:
             try:
                 async with self.session_factory() as session:
-                    await session.execute(sql, values)
-                    session.after_commit(lambda:self._record_changed(order_id))
+                    result = await session.execute(sql, values)
+                    if working_recovery_identity is None or result.rowcount:
+                        session.after_commit(lambda:self._record_changed(order_id))
                     await session.commit()
 
                     fetch_sql = "SELECT * FROM orders WHERE id = ?"
