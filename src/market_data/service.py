@@ -4572,7 +4572,7 @@ class MarketDataService:
         client = self._ib_client
         if client is not None:
             try:
-                connection_snapshot = await self._read_broker_connection(client)
+                connection_snapshot = client.connection_state_snapshot()
             except Exception:
                 connection_snapshot = {}
             if isinstance(connection_snapshot, Mapping):
