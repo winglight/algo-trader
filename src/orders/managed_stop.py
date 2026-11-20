@@ -1,11 +1,14 @@
 """Read the broker's accepted stop price for a single owned position."""
 
 from collections.abc import Mapping
+from datetime import datetime, timezone
+import logging
 import math
 
 from ati_shared_sdk.common.orders import OrderStatus, OrderType
 
 
+LOGGER = logging.getLogger(__name__)
 OPEN = {OrderStatus.SUBMITTED.value, OrderStatus.PRESUBMITTED.value}
 TERMINAL = {OrderStatus.CANCELLED, OrderStatus.API_CANCELLED, OrderStatus.FILLED,
             OrderStatus.REJECTED, OrderStatus.INACTIVE}
@@ -98,35 +101,49 @@ async def handoff(service, submission, pending, adapter_id):
 
 
 async def observe(service, *, symbol, account, adapter_id, position_id, owner_id, contract_id):
-    records = await service._repository.list_close_admission_orders(
-        symbol=symbol, account=account, adapter_id=adapter_id,
-    )
-    scope = f"conid:{contract_id}"
-    related = []
-    for record in records:
-        if not is_managed_stop(record) or record.contract_fingerprint != scope or record.metrics_owner_id != owner_id:
-            continue
-        if scope_id(record) == position_id:
-            related.append(record)
-    active = [record for record in related if not terminal(record)]
-    if len(active) > 1:
-        raise ValueError("multiple_managed_broker_stops")
-    if not related:
-        return {}
-    order = active[0] if active else max(related, key=lambda row: row.id)
-    status = "Unknown" if active and order.status == OrderStatus.INACTIVE else order.status.value
-    receipt = {"id": order.id, "status": status,
-               "client_order_id": order.client_order_id, "quantity": order.quantity,
-               "filled_quantity": order.filled_quantity, "confirmed_stop_price": None,
-               "broker_status": None}
-    if order.status == OrderStatus.REJECTED and order.updated_at is not None:
-        receipt.update(rejected_at=order.updated_at.isoformat(), requested_stop_price=order.stop_price)
-    if not active or not order.adapter_order_id:
-        return receipt
-    native = await native_observation(service, order, contract_id)
-    if order.status == OrderStatus.INACTIVE and native.get("broker_status") in OPEN:
-        receipt["status"] = native["broker_status"]
-    return {**receipt, **native}
+    # Serialize the read and projection write with amendments so an older
+    # snapshot cannot overwrite the result of a newer amendment.
+    async with service._close_submission_lock:
+        records = await service._repository.list_close_admission_orders(
+            symbol=symbol, account=account, adapter_id=adapter_id,
+        )
+        scope = f"conid:{contract_id}"
+        related = [
+            record for record in records
+            if is_managed_stop(record) and record.contract_fingerprint == scope
+            and record.metrics_owner_id == owner_id and scope_id(record) == position_id
+        ]
+        active = [record for record in related if not terminal(record)]
+        if len(active) > 1:
+            raise ValueError("multiple_managed_broker_stops")
+        if not related:
+            return {}
+        order = active[0] if active else max(related, key=lambda row: row.id)
+        status = "Unknown" if active and order.status == OrderStatus.INACTIVE else order.status.value
+        receipt = {"id": order.id, "status": status,
+                   "client_order_id": order.client_order_id, "quantity": order.quantity,
+                   "filled_quantity": order.filled_quantity, "confirmed_stop_price": None,
+                   "broker_status": None}
+        if order.status == OrderStatus.REJECTED and order.updated_at is not None:
+            receipt.update(rejected_at=order.updated_at.isoformat(), requested_stop_price=order.stop_price)
+        if not active or not order.adapter_order_id:
+            return receipt
+        native = await native_observation(service, order, contract_id)
+        if order.status == OrderStatus.INACTIVE and native.get("broker_status") in OPEN:
+            receipt["status"] = native["broker_status"]
+        confirmed_price = native.get("confirmed_stop_price")
+        if confirmed_price is not None and confirmed_price != order.stop_price:
+            try:
+                updated = await service._repository.update_fields(order.id, {"stop_price": confirmed_price})
+                if updated is not None:
+                    await service._maybe_publish_status(
+                        updated, datetime.now(timezone.utc), False, None, previous_record=order,
+                    )
+            except Exception:
+                # Risk still needs the native confirmation if the Orders view
+                # cannot be refreshed on this read.
+                LOGGER.exception("Failed to project confirmed stop price | order_id=%s", order.id)
+        return {**receipt, **native}
 
 
 async def native_observation(service, order, contract_id):

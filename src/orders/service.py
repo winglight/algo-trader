@@ -11616,6 +11616,7 @@ class OrderExecutionService:
             "side": record.side.value if record.side else None,
             "order_type": record.order_type.value if record.order_type else None,
             "limit_price": record.limit_price,
+            "stop_price": record.stop_price,
             "status": record.status.value if record.status else None,
             "quantity": record.quantity,
             "filled_quantity": record.filled_quantity,

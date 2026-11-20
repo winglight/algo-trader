@@ -7,7 +7,10 @@ import pytest
 
 from ati_shared_sdk.common.orders import OrderSide, OrderStatus, OrderType
 from ati_shared_sdk.common.risk.engine import PositionRiskContext
+from src.orders.config import OrdersServiceSettings
 from src.orders.managed_stop import observe, verify_terminal
+from src.orders.models import OrderRecord
+from src.orders.service import OrderExecutionService
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.position_protection import BROKER, MANUAL_RECORD, RISK
 from src.risk_service.service import RiskService
@@ -111,10 +114,10 @@ async def test_same_rejected_stop_waits_before_submitting_again():
 
 @pytest.mark.asyncio
 async def test_acknowledgement_requires_contract_and_account_match():
-    order = SimpleNamespace(
+    order = OrderRecord(
         id=51, status=OrderStatus.SUBMITTED, adapter_id="ibkr_paper", adapter_order_id=89, adapter_order_ref="42",
-        account="DU1", side=OrderSide.BUY, contract_fingerprint="conid:11", metrics_owner_id="MANUAL",
-        client_order_id="client-ref", quantity=2, filled_quantity=0,
+        symbol="MNQ", account="DU1", side=OrderSide.BUY, contract_fingerprint="conid:11", metrics_owner_id="MANUAL",
+        client_order_id="client-ref", quantity=2, filled_quantity=0, order_type=OrderType.STOP, stop_price=106.0,
         raw_payload={"metadata": {"managed_broker_stop": True, "strategy_position_scope": {"positionId": "opening-1"}}},
     )
 
@@ -126,20 +129,38 @@ async def test_acknowledgement_requires_contract_and_account_match():
     client = SimpleNamespace(request_open_orders=AsyncMock(return_value=[
         update("DU2", 11, "Submitted"), update("DU1", 12, "Submitted"), update("DU1", 11, "PendingSubmit"),
     ]), request_completed_orders=AsyncMock(return_value=[update("DU2", 11, "Cancelled")]))
-    service = SimpleNamespace(_ensure_ib_client=AsyncMock(return_value=client), _safe_float=float,
-        _repository=SimpleNamespace(list_close_admission_orders=AsyncMock(return_value=[order])))
+    repository = SimpleNamespace(list_close_admission_orders=AsyncMock(return_value=[order]), update_fields=AsyncMock())
+    publisher = SimpleNamespace(publish=AsyncMock())
+    service = OrderExecutionService(repository, OrdersServiceSettings(enable_status_events=True), publisher=publisher)
+    service._ensure_ib_client = AsyncMock(return_value=client)
     scope = dict(symbol="MNQ", account="DU1", adapter_id="ibkr_paper", position_id="opening-1",
                  owner_id="MANUAL", contract_id=11)
     assert (await observe(service, **scope))["confirmed_stop_price"] is None
+    repository.update_fields.assert_not_awaited()
+    publisher.publish.assert_not_awaited()
     assert await verify_terminal(client, order) is None
+
+    # The amend request has already returned. The later native read should
+    # repair the retained price and update an already open orders page.
+    confirmed_order = replace(order, stop_price=105.75)
+    repository.update_fields.return_value = confirmed_order
     client.request_open_orders.return_value = [update("DU1", 11, "PreSubmitted")]
     client.request_completed_orders.return_value.append(update("DU1", 11, "Filled"))
     assert (await observe(service, **scope))["confirmed_stop_price"] == 105.75
+    repository.update_fields.assert_awaited_once_with(51, {"stop_price": 105.75})
+    publisher.publish.assert_awaited_once()
+    channel, payload = publisher.publish.await_args.args
+    assert channel == "orders.status"
+    assert (payload["id"], payload["stop_price"], payload["status_changed"]) == (51, 105.75, False)
+    repository.list_close_admission_orders.return_value = [confirmed_order]
+    await observe(service, **scope)
+    repository.update_fields.assert_awaited_once()
+    publisher.publish.assert_awaited_once()
     assert (await verify_terminal(client, order)).status == "Filled"
 
-    order.status = OrderStatus.INACTIVE  # IBKR can advertise zero/zero counters while arming.
-    rejected = SimpleNamespace(**{**vars(order), "id": 52, "status": OrderStatus.REJECTED,
-                                  "adapter_order_id": None, "adapter_order_ref": None})
+    # IBKR can advertise zero/zero counters while arming.
+    order = replace(confirmed_order, status=OrderStatus.INACTIVE)
+    rejected = replace(order, id=52, status=OrderStatus.REJECTED, adapter_order_id=None, adapter_order_ref=None)
     service._repository.list_close_admission_orders.return_value = [order, rejected]
     receipt = await observe(service, **scope)
     assert (receipt["id"], receipt["status"], receipt["confirmed_stop_price"]) == (51, "PreSubmitted", 105.75)
