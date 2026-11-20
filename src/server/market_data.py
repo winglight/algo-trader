@@ -2895,9 +2895,12 @@ class MarketDataServiceClient:
             )
         )
 
-    async def get_chart_news(self, *, symbol: str, limit: int) -> dict[str, Any]:
+    async def get_chart_news(self, *, symbol: str, limit: int, include_context: bool = False) -> dict[str, Any]:
         return dict(await self._request(
-            "GET", "/market/news", params={"symbol": symbol, "limit": limit},
+            "GET", "/market/news", params={
+                "symbol": symbol, "limit": limit,
+                **({"include_context": "true"} if include_context else {}),
+            },
         ))
 
     async def get_chart_news_article(self, article_id: str) -> dict[str, Any]:
@@ -3746,6 +3749,7 @@ class MarketDataServiceClient:
         symbol: str,
         *,
         subscription_id: str | None = None,
+        include_session: bool = False,
     ) -> MarketLatestTickerResponse:
         normalized_identifier = str(subscription_id or symbol).strip()
         params: dict[str, Any] = {}
@@ -3753,6 +3757,8 @@ class MarketDataServiceClient:
             params["subscription_id"] = normalized_identifier
         else:
             params["symbol"] = normalized_identifier
+        if include_session:
+            params["include_session"] = "true"
         payload = await self._request(
             "GET",
             "/market/ticker/latest",

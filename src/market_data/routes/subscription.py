@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, model_validator
 from fastapi.responses import StreamingResponse
 from datetime import UTC, datetime
 
+from src.market_data.chart_session import describe_chart_session
 from src.market_data.config import MarketDataSubscription
 from src.market_data.service import (
     ContractQualificationError,
@@ -1488,6 +1489,7 @@ async def get_latest_ticker(
         True,
         description="Request an IB snapshot when no cached ticker is available",
     ),
+    include_session: bool = Query(False),
     service: MarketDataService = Depends(_get_service),
 ) -> dict[str, Any]:
     subscription_id_value = (
@@ -1545,7 +1547,10 @@ async def get_latest_ticker(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="No ticker data available for symbol",
         )
-    return dict(latest)
+    payload = dict(latest)
+    if include_session is True:
+        payload["market_session"] = await describe_chart_session(service, payload)
+    return payload
 
 
 @router.get("/price/latest")

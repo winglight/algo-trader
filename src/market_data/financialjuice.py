@@ -28,6 +28,18 @@ _FUTURES_ALIASES = {
     "CL": ("WTI", "CRUDE OIL"),
     "GC": ("GOLD",),
 }
+_EQUITY_MARKET = re.compile(
+    r"\b(?:equities|equity (?:prices|futures|markets?)|stock markets?|stock (?:futures|indexes|indices)|"
+    r"(?:us|u\.s\.|global|european|asian|japan(?:ese)?|china|chinese|taiwan) stocks|"
+    r"wall st(?:reet)?|s&p\s*500|nasdaq|dow(?: jones)?|russell\s*2000|"
+    r"stoxx\s*600|nikkei|hang seng|ftse\s*100|market wrap)\b", re.I,
+)
+_EQUITY_SECTOR = re.compile(
+    r"\b(?:sectors?|semiconductors?|chipmakers?|(?:ai|advanced) chips|chip stocks|big tech|"
+    r"(?:tech(?:nology)?|bank(?:ing)?|financial|energy|healthcare|pharma|"
+    r"retail|industrial|utility|consumer|defen[sc]e) (?:stocks?|shares|companies|earnings))\b",
+    re.I,
+)
 
 
 class FinancialJuiceError(RuntimeError):
@@ -40,9 +52,10 @@ class FinancialJuiceFeed:
         self._channel: ElementTree.Element | None = None
         self._expires_at = 0.0
 
-    async def recent_headlines(self, symbol: str, *, limit: int) -> dict[str, object]:
+    async def recent_headlines(self, symbol: str, *, limit: int, include_context: bool = False) -> dict[str, object]:
         channel = await self._read_channel()
-        return _select_headlines(channel, symbol=symbol, limit=limit, now=datetime.now(UTC))
+        return _select_headlines(channel, symbol=symbol, limit=limit, now=datetime.now(UTC),
+                                 include_context=include_context)
 
     async def article(self, article_id: str) -> dict[str, str] | None:
         channel = await self._read_channel()
@@ -132,6 +145,7 @@ def _recent_entries(channel: ElementTree.Element, *, now: datetime):
 
 def _select_headlines(
     channel: ElementTree.Element, *, symbol: str, limit: int, now: datetime,
+    include_context: bool = False,
 ) -> dict[str, object]:
     root = _FUTURES_SUFFIX.sub("", symbol)
     if root not in _FUTURES_ALIASES:
@@ -139,10 +153,17 @@ def _select_headlines(
     aliases = _FUTURES_ALIASES.get(root, ())
     terms = "|".join(map(re.escape, (root, *aliases)))
     symbol_pattern = re.compile(rf"(?<![\w.])(?:{terms})(?![\w.])", re.I if aliases else 0)
-    articles: dict[str, tuple[datetime, bool, dict[str, str]]] = {}
+    articles: dict[str, tuple[datetime, str | None, dict[str, str]]] = {}
     for published_at, article_id, title, entry in _recent_entries(channel, now=now):
         matches = bool(symbol_pattern.search(f"{title} {entry.findtext('description', '')}"))
-        articles.setdefault(article_id, (published_at, matches, {
+        topic = "symbol" if matches else None
+        if include_context and topic is None:
+            context = " ".join([title, *(category.text or "" for category in entry.findall("category"))])
+            if _EQUITY_SECTOR.search(context):
+                topic = "sector"
+            elif _EQUITY_MARKET.search(context):
+                topic = "market"
+        articles.setdefault(article_id, (published_at, topic, {
             "article_id": article_id,
             "title": title,
             "published_at": published_at.isoformat(),
@@ -150,7 +171,25 @@ def _select_headlines(
         }))
 
     recent = sorted(articles.values(), key=lambda article: article[0], reverse=True)
-    matching = [item for _, matches, item in recent if matches]
+    if include_context:
+        eligible = [dict(item, topic=topic) for _, topic, item in recent if topic is not None]
+        # Leave a place for each available topic before filling remaining
+        # space by recency, so a burst of ticker headlines can't hide context.
+        selected = set()
+        for topic in ("symbol", "market", "sector"):
+            if len(selected) == limit:
+                break
+            if (item := next((story for story in eligible if story["topic"] == topic), None)) is not None:
+                selected.add(item["article_id"])
+        for item in eligible:
+            if len(selected) == limit:
+                break
+            selected.add(item["article_id"])
+        items = [item for item in eligible if item["article_id"] in selected]
+        topics = {item["topic"] for item in items}
+        scope = "mixed" if "symbol" in topics and len(topics) > 1 else "symbol" if "symbol" in topics else "market"
+        return {"scope": scope, "items": items}
+    matching = [item for _, topic, item in recent if topic == "symbol"]
     return {
         "scope": "symbol" if matching else "market",
         "items": (matching or [item for _, _, item in recent])[:limit],

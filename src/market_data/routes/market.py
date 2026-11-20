@@ -1918,13 +1918,14 @@ async def get_chart_news(
     request: Request,
     symbol: str = Query(..., min_length=1, max_length=64),
     limit: int = Query(10, ge=1, le=100),
+    include_context: bool = Query(False),
 ) -> dict[str, object]:
     normalized_symbol = symbol.strip().upper()
     if not normalized_symbol:
         raise HTTPException(status_code=422, detail="Trading symbol is required")
     try:
         feed: financialjuice.FinancialJuiceFeed = request.app.state.financialjuice_feed
-        return await feed.recent_headlines(normalized_symbol, limit=limit)
+        return await feed.recent_headlines(normalized_symbol, limit=limit, include_context=include_context)
     except financialjuice.FinancialJuiceError as exc:
         LOGGER.warning("FinancialJuice news request failed: %s", exc.__cause__ or exc)
         raise HTTPException(status_code=503, detail=str(exc)) from exc

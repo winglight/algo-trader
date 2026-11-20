@@ -132,6 +132,40 @@ def test_chart_news_prefers_symbol_matches_and_labels_market_fallback(news_gatew
     broker.request_news_providers.assert_not_awaited()
 
 
+def test_chart_news_mixes_ticker_market_and_sector_in_one_deduplicated_list(news_gateway, financialjuice_feed):
+    gateway, _ = news_gateway
+    gateway.state.auth_optional = True
+    requests, responses = financialjuice_feed
+    now = datetime.now(UTC)
+    entries = [
+        ("index", "Nasdaq 100 rises", 5),
+        ("index", "Nasdaq 100 rises", 5),
+        ("ticker", "QQQ set to gain", 6),
+        ("market", "Wall Street stocks rally", 10),
+        ("sector", "Semiconductor stocks advance", 20),
+        ("other", "Crude oil futures climb", 1),
+    ]
+    items = "".join(
+        f"<item><guid>{key}</guid><title>{title}</title>"
+        f"<pubDate>{format_datetime(now - timedelta(minutes=age))}</pubDate></item>"
+        for key, title, age in entries
+    )
+    responses.append(httpx.Response(200, text=f"<rss><channel>{items}</channel></rss>"))
+    with TestClient(gateway) as client:
+        mixed = client.get("/market/news?symbol=MNQ&include_context=true&limit=3").json()
+        broader = client.get("/market/news?symbol=AAPL&include_context=true&limit=3").json()
+
+    assert mixed["scope"] == "mixed"
+    assert [(item["title"], item["topic"]) for item in mixed["items"]] == [
+        ("Nasdaq 100 rises", "symbol"),
+        ("Wall Street stocks rally", "market"),
+        ("Semiconductor stocks advance", "sector"),
+    ]
+    assert len({item["article_id"] for item in broader["items"]}) == 3
+    assert {item["topic"] for item in broader["items"]} == {"market", "sector"}
+    assert len(requests) == 1
+
+
 def test_chart_news_distinguishes_empty_feed_from_provider_failure(
     news_gateway, financialjuice_feed, monkeypatch,
 ):

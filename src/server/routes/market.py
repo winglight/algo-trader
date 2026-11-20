@@ -89,11 +89,14 @@ async def chart_news(
     request: Request,
     symbol: str = Query(..., min_length=1, max_length=64),
     limit: int = Query(10, ge=1, le=100),
+    include_context: bool = Query(False),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     del user
     try:
-        return await _get_market_client(request).get_chart_news(symbol=symbol, limit=limit)
+        return await _get_market_client(request).get_chart_news(
+            symbol=symbol, limit=limit, include_context=include_context
+        )
     except MarketDataServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
     except MarketDataServiceUnavailable as exc:
@@ -1271,11 +1274,12 @@ async def get_latest_bar(
 async def get_latest_ticker(
     request: Request,
     symbol: str = Query(..., min_length=1),
+    include_session: bool = Query(False),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> MarketLatestTickerResponse:
     client = _get_market_client(request)
     try:
-        return await client.fetch_latest_ticker(symbol)
+        return await client.fetch_latest_ticker(symbol, **({"include_session": True} if include_session is True else {}))
     except MarketDataServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
