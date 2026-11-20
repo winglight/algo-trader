@@ -38,17 +38,26 @@ async def prepare(service, plan, payload, deployment, spec, operation, provenanc
     if not math.isfinite(price) or price <= 0:
         raise HTTPException(409, detail={'code': 'COPILOT_PLAN_PRICE_UNAVAILABLE'})
     entry, stop = float(plan['entryPrice']), float(plan['stopLossPrice'])
-    target = float(plan['takeProfitPrices'][1 if plan.get('partialCloseQuantity') else payload.target_index])
+    target_price = plan['takeProfitPrices'][1 if plan.get('partialCloseQuantity') else payload.target_index]
+    target = float(target_price)
     use_market = price <= entry if plan['side'] == 'buy' else price >= entry
     kind = 'market' if use_market else 'limit'
     contract = await service._resolve_strategy_runtime_contract_identity(symbol=plan['symbol'])
     if kind == 'limit':
         validate_future_limit(plan['symbol'], contract.get('sec_type'), entry)
     stamp = datetime.now(timezone.utc).isoformat()
-    signal = dict(symbol=plan['symbol'], side=plan['side'], entryPrice=price if use_market else entry,
+    expected_entry = price if use_market else entry
+    signal = dict(symbol=plan['symbol'], side=plan['side'], entryPrice=expected_entry,
         timestamp=stamp, referenceLevels=dict(copilotStop=stop, copilotTarget=target))
     if plan.get('partialCloseQuantity'):
         signal['referenceLevels']['copilotPartialTarget'] = float(plan['takeProfitPrices'][0])
+    points = getattr(spec, 'trailing_points', {})
+    if points:
+        from .copilot_order_protection import entry_references
+        signal['referenceLevels'] = entry_references(expected_entry, plan['side'], points)
+        if any(level <= 0 for level in signal['referenceLevels'].values()):
+            raise HTTPException(422, detail={'code': 'COPILOT_PLAN_PRICES_INVALID'})
+        stop = signal['referenceLevels']['copilotStop']
     from ati_shared_sdk.common.pretrade_risk import resolve_pretrade_risk_distance
     distance = resolve_pretrade_risk_distance(signal, spec.exit_engine_spec, None)
     intent_id = 'copilot-plan:'+operation
@@ -66,7 +75,8 @@ async def prepare(service, plan, payload, deployment, spec, operation, provenanc
                    correlationId=intent_id, decisionTraceId=intent_id), metadata=metadata)
     return dict(status='prepared', executionMode='direct', intent=intent.model_dump(by_alias=True, mode='json'),
         marketPrice=price, entryPrice=entry, orderType=kind, riskDistance=distance,
-        stopLossPrice=plan['stopLossPrice'], takeProfitPrice=plan['takeProfitPrices'][1 if plan.get('partialCloseQuantity') else payload.target_index])
+        stopLossPrice=stop if points else plan['stopLossPrice'],
+        takeProfitPrice=signal['referenceLevels']['copilotTarget'] if points else target_price)
 
 
 async def submit(service, prepared, deployment, spec):

@@ -443,3 +443,25 @@ def test_owned_working_limit_can_be_amended_and_cancelled(setup):
     assert client.delete(path).status_code == 409
     orders.cancel_order.assert_awaited_once_with(10)
     service._orders_client.submit_order_intent.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_trailing_protection_freezes_plan_distances_and_reanchors_market_entry_risk(setup):
+    service, _, payload, identity = setup
+    market = await service._ensure_market_data_client()
+    market.fetch_latest_price.return_value = SimpleNamespace(price=99)
+    payload = api.ExecutePlan.model_validate({
+        **payload.model_dump(by_alias=True), 'entryPrice': 100, 'stopLossPrice': 98,
+        'takeProfitPrices': [104, 108], 'firstTakeProfitQuantity': 1, 'eeMode': 'trail_stop',
+    })
+    receipt = await api.execute_plan(service, payload, identity, 'operator')
+    assert receipt['orderType'] == 'market'
+    assert receipt['eeMode'] == 'trail_stop'
+    assert receipt['trailingPoints'] == {'copilotStop': 2, 'copilotTarget': 8, 'copilotPartialTarget': 4}
+    request = service._risk_client.evaluate_order.await_args.args[0]
+    assert request.entry_price == 99 and request.stop_price == 97 and request.risk_distance == 2
+    assert request.reference_levels == {'copilotStop': 97, 'copilotTarget': 107, 'copilotPartialTarget': 103}
+    assert await api.execute_plan(service, payload, identity, 'operator') == receipt
+    with pytest.raises(HTTPException) as mismatch:
+        await api.execute_plan(service, payload.model_copy(update={'ee_mode': 'fixed'}), identity, 'operator')
+    assert mismatch.value.detail['code'] == 'COPILOT_PLAN_ALREADY_ARMED'

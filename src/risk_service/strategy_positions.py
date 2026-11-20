@@ -1,4 +1,5 @@
 """Adapt Orders' native lot projection to independent strategy EE contexts."""
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import datetime, timezone
 import math
@@ -109,7 +110,7 @@ async def prepare(service: Any, pending: Any):
 async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
     """Read each lifecycle's executable state, without evaluating exits in a UI read."""
     from ati_shared_sdk.common.ee_engine import initialize_ee_entry_protection
-    from .position_protection import MANUAL_RECORD, editable, manual_levels
+    from .position_protection import MANUAL_RECORD, editable, ee_state, manual_levels, trailing_points
     result = []
     for position in await service._state_store.list_positions():
         if position.symbol.upper() != symbol.upper() or not position.quantity:
@@ -125,27 +126,28 @@ async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
             if record is None:
                 continue
             can_edit = editable(context, record) and position.sec_type in {"FUT", "STK"}
-            levels = (await manual_levels(service, context) if record is MANUAL_RECORD
-                      else await service._position_protection.levels(context) if can_edit else {})
+            trailing = bool(trailing_points(record))
             atr = atr_timeframe = entry_atr = initial_stop = None
             if record is MANUAL_RECORD:
+                levels = await manual_levels(service, context)
                 sl, tp = levels.get("sl"), levels.get("tp")
             else:
-                await service._restore_spec_ee_state(record=record, context=context)
                 from .entry_references import restore as restore_entry_references
-                await restore_entry_references(service, record, context)
-                state = service._spec_ee_state_store.get_or_create(record=record, symbol=symbol,
-                    quantity=context.quantity, avg_cost=context.avg_cost,
-                    side="long" if context.quantity > 0 else "short", position_opened_at=context.position_opened_at,
-                    local_symbol=context.local_symbol, contract_id=context.contract_id,
-                    position_lifecycle_id=context.position_lifecycle_id)
+                levels = await service._position_protection.levels(context) if can_edit and not trailing else {}
+                async with service._lock if trailing else nullcontext():
+                    await service._restore_spec_ee_state(record=record, context=context)
+                    await restore_entry_references(service, record, context)
+                    state = ee_state(service, record, context)
+                    entry_atr, initial_stop = state.risk.initial_atr, state.risk.initial_stop_price
+                    sl = levels.get("sl") or state.risk.current_stop_price or initial_stop
+                    tp = levels.get("tp") or state.risk.current_take_profit_price or state.risk.initial_take_profit_price
+                    preview_state = state.model_copy(deep=True)
                 atr = await service._spec_atr_value(record, symbol, context)
                 atr_timeframe = service._spec_ee_atr_timeframe(record)
-                preview = initialize_ee_entry_protection(record.exit_engine_spec, state.model_copy(deep=True),
+                preview = initialize_ee_entry_protection(record.exit_engine_spec, preview_state,
                     atr=atr, timeframe=atr_timeframe)
-                entry_atr, initial_stop = state.risk.initial_atr, state.risk.initial_stop_price
-                sl = levels.get("sl") or state.risk.current_stop_price or initial_stop or preview["stopLoss"]
-                tp = levels.get("tp") or state.risk.current_take_profit_price or state.risk.initial_take_profit_price or preview["takeProfit"]
+                sl = sl or preview["stopLoss"]
+                tp = tp or preview["takeProfit"]
             _, mode = await service._position_protection.routing(context)
             result.append({"position_id": context.position_lifecycle_id, "owner_id": context.position_owner_id,
                 "deployment_id": record.metadata.get("deploymentId"),

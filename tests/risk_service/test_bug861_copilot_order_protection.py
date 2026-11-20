@@ -82,3 +82,107 @@ async def test_copilot_performance_aggregates_actual_order_fills_across_plans():
                                      month_anchor=date(2026,10,1),strategy_filter='copilot')
     assert result['strategy_options'] == ['copilot','manual']
     assert result['month_summary']['netPnl'] == pytest.approx(39.6)
+
+
+@pytest.mark.parametrize('direction', [1, -1], ids=['long', 'short'])
+def test_trailing_reference_prices_ratchet_stop_and_test_previous_profit_target(direction):
+    from ati_shared_sdk.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, evaluate_ee
+    from src.strategy_spec_service.copilot_order_protection import restore as restore_protection
+
+    plan = dict(symbol='MNQ', timeframe='5m', entryPrice='100', stopLossPrice=str(100-10*direction),
+                takeProfitPrices=[str(100+8*direction), str(100+20*direction)], partialCloseQuantity=1)
+    spec = restore_protection(build(plan, 'a'*64, {}, ee_mode='trail_stop'))
+    state = EEContext(position=EEPosition(symbol='MNQ', side='long' if direction == 1 else 'short',
+                                         quantity=3, entryPrice=102))
+    state.risk.reference_trailing_points = spec.trailing_points
+
+    def quote(offset):
+        return evaluate_ee(spec.exit_engine_spec, state, EEMarketSnapshot(price=102+offset*direction))
+
+    assert quote(0).action.type == 'PLACE_STOP'
+    assert state.risk.current_stop_price == 102-10*direction
+    before_rally = state.model_copy(deep=True)
+    assert quote(5).action.type == 'MOVE_STOP'
+    assert state.risk.current_stop_price == 102-5*direction
+    assert state.risk.current_take_profit_price == 102+25*direction
+    assert quote(2).action.type == 'NO_ACTION'
+    assert state.risk.current_stop_price == 102-5*direction
+    assert state.risk.current_take_profit_price == 102+22*direction
+    partial = quote(10)
+    assert partial.action.type == 'PARTIAL_EXIT' and partial.action.close_percent == pytest.approx(1/3)
+    final = quote(30)
+    assert final.action.type == 'EXIT_POSITION' and final.action.target_price == 102+30*direction
+
+    # Narrowing the distance below entry anchors at the current price.
+    adverse = 102-5*direction
+    before_rally.risk.reference_trailing_points['copilotStop'] = 1
+    narrowed = evaluate_ee(spec.exit_engine_spec, before_rally, EEMarketSnapshot(price=adverse))
+    assert narrowed.action.type == 'MOVE_STOP' and narrowed.action.target_price == adverse-direction
+    assert before_rally.risk.initial_stop_price == 102-10*direction
+
+
+@pytest.mark.asyncio
+async def test_trailing_chart_edits_survive_restart_and_native_exit_uses_the_moving_price(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import fakeredis.aioredis
+    from ati_shared_sdk.common.risk_api import PositionExitLevelUpdate
+    from src.risk_service import position_protection
+    from src.risk_service.routes.exit_engine import update_position_exit_level
+    from src.risk_service.spec_runtime import SpecEEStateStore
+
+    service, base, repo, client, _, _ = await setup()
+    redis = fakeredis.aioredis.FakeRedis()
+    operation = 'a'*64
+    plan = dict(symbol='MNQ', side='buy', timeframe='5m', entryPrice='100', stopLossPrice='90', takeProfitPrices=['120'])
+    record = build_spec_runtime_record(build(plan, operation, {}, ee_mode='trail_stop'))
+    service._spec_runtime_registry.replace_for_symbol('MNQ', [record])
+    repo.rows[0].update(metrics_owner_id='copilot-plan:'+operation, deployment_id=None, package_id=None,
+                        package_version_id=None, strategy='copilot', workflow_id=record.workflow_id, spec_hash=record.spec_hash)
+    service._redis_manager = SimpleNamespace(get_client=AsyncMock(return_value=redis))
+    service._position_protection.routing = AsyncMock(return_value=(None, 'risk_market'))
+    try:
+        (owned,) = await contexts(service, base)
+        started = datetime.now(timezone.utc)-timedelta(minutes=1)
+        owned.market_price = 105
+        owned.market_timestamp = started
+        _, decision, _ = await service._evaluate_spec_exit_decision(owned)
+        assert decision['action']['type'] == 'PLACE_STOP'
+        state = position_protection.ee_state(service, record, owned)
+        assert (state.risk.current_stop_price, state.risk.current_take_profit_price) == (95, 125)
+        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(risk_service=service)))
+        monkeypatch.setattr(position_protection, 'editable_position',
+                            AsyncMock(return_value=(record, owned, 'FUT')))
+
+        async def drag(field, price):
+            payload = PositionExitLevelUpdate(symbol='MNQ', contract_id=owned.contract_id,
+                position_id=owned.position_lifecycle_id, field=field, price=price)
+            return await update_position_exit_level(request, payload, 'fixture')
+
+        assert (await drag('sl', 85))['desired_price'] == 95
+        assert (await drag('tp', 112))['desired_price'] == 112
+        assert await service._position_protection.levels(owned) == {}
+        assert await redis.ttl(service._spec_ee_state_redis_key(record, owned)) == -1
+        service._spec_ee_state_store = SpecEEStateStore()
+
+        # Quotes captured before the drag cannot cross its new levels.
+        owned.market_price = 125
+        owned.market_timestamp = started-timedelta(seconds=1)
+        _, decision, _ = await service._evaluate_spec_exit_decision(owned)
+        assert decision['action']['reason'] == 'trailing_quote_out_of_order'
+        owned.market_price = 111
+        owned.market_timestamp = started+timedelta(seconds=1)
+        await service._evaluate_spec_exit_decision(owned)
+        state = position_protection.ee_state(service, record, owned)
+        assert state.risk.reference_trailing_points == {'copilotStop':20, 'copilotTarget':7}
+        assert (state.risk.current_stop_price, state.risk.current_take_profit_price) == (95, 118)
+        owned.market_price, owned.market_timestamp = 117, started+timedelta(seconds=2)
+        await service.evaluate_position(owned)
+        state = position_protection.ee_state(service, record, owned)
+        assert (state.risk.current_stop_price, state.risk.current_take_profit_price) == (97, 124)
+        owned.market_price, owned.market_timestamp = 124, started+timedelta(seconds=3)
+        await service.evaluate_position(owned)
+        (order,) = [order for order in client.submissions if order.order_type == OrderType.MARKET]
+        assert order.rule_id == 'spec-ee:copilot:copilot-target' and order.quantity == 1
+    finally:
+        await redis.aclose()
+        await client.aclose()

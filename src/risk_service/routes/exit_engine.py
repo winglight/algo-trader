@@ -35,7 +35,7 @@ _REVERSE_SIGNAL_POLICIES = {"ignore", "reduce_only", "close_only", "reduce_then_
 async def update_position_exit_level(
     request: Request, payload: PositionExitLevelUpdate, broker_account_id: str,
 ) -> dict[str, object]:
-    from src.risk_service.position_protection import editable_position
+    from src.risk_service.position_protection import editable_position, trailing_points
 
     service = _get_service(request)
     try:
@@ -50,7 +50,10 @@ async def update_position_exit_level(
         signed_gap = (price - market) * direction
         if price <= 0 or (payload.field == "sl" and signed_gap >= 0) or (payload.field == "tp" and signed_gap <= 0):
             raise ValueError("exit_level_on_wrong_side_of_market")
-        await service._position_protection.save_level(context, payload.field, price)
+        if trailing_points(record):
+            price = await service._position_protection.edit_trailing_level(record, context, payload.field, price)
+        else:
+            await service._position_protection.save_level(context, payload.field, price)
         _, mode = await service._position_protection.routing(context)
         if payload.field == "sl":
             service._position_protection.schedule(record, context, price)

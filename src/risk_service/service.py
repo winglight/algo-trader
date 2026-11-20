@@ -73,7 +73,7 @@ from ati_shared_sdk.common.strategy_orders_api import (
 from ati_shared_sdk.common.audit import AuditEventReporter
 from .config import RiskServiceSettings
 from .live_position_orders import LivePositionOrders
-from .position_protection import BROKER, MANUAL_RECORD, STOP_REASONS, PositionProtection
+from .position_protection import BROKER, MANUAL_RECORD, STOP_REASONS, PositionProtection, trailing_points
 from .spec_runtime import (
     SpecEEStateStore,
     SpecRiskRuntimeRegistry,
@@ -6719,7 +6719,7 @@ class RiskService:
                 json.dumps(ee_context.model_dump(by_alias=True, mode="json")),
                 # Receipts protect the whole opening lifecycle, including delayed
                 # replay after restart. Flat-position cleanup owns their deletion.
-                ex=None if ee_context.orders.get("strategySignalReceipts") else 60 * 60,
+                ex=None if ee_context.orders.get("strategySignalReceipts") or trailing_points(record) else 60 * 60,
             )
             if strict and acknowledged is not True:
                 raise RuntimeError("EE state write was not acknowledged")
@@ -7181,6 +7181,8 @@ class RiskService:
     ) -> Mapping[str, Any] | None:
         """Turn a crossed virtual futures TP into an executable full exit."""
 
+        if trailing_points(record):
+            return None  # The EE tests the armed target before moving it on the new quote.
         if self._spec_ee_state_store is None or self._state_store is None:
             return None
         position_state = await self._state_store.get_position(

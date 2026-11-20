@@ -2,12 +2,18 @@
 from collections.abc import Mapping
 from ati_shared_sdk.common.ee_engine import bind_ee_entry_references
 from ati_shared_sdk.common.risk_ee_spec import resolve_ee_rule_semantic
+from .position_protection import ee_state, trailing_points
 from .spec_exit_scope import verified_detail
 
 
 async def restore(service, record, position):
     spec = record.exit_engine_spec
     if not spec or not spec.strategy_ee_spec or not service._spec_ee_state_store:
+        return
+    points = trailing_points(record)
+    if points:
+        state = ee_state(service, record, position)
+        state.risk.reference_trailing_points = {**points, **state.risk.reference_trailing_points}
         return
     layers = spec.strategy_ee_spec.layers
     rules = [r for r in (*layers.risk, *layers.profit) if r.enabled and

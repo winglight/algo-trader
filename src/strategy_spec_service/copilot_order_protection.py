@@ -1,5 +1,6 @@
 """Frozen order protection; no saved strategy, package, deployment or runner."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from decimal import Decimal
 import hashlib
 import json
 
@@ -14,9 +15,10 @@ class OrderProtection:
     spec_hash: str
     risk_management_spec: RiskManagementSpec
     exit_engine_spec: ExitEngineSpec
+    trailing_points: dict[str, float] = field(default_factory=dict)
 
 
-def build(plan, operation, provenance):
+def build(plan, operation, provenance, *, ee_mode='fixed', target_index=0):
     rules = [dict(ruleId='copilot-stop', layer='risk', semantic='hard_stop.reference_price', enabled=True,
                   triggerParams=dict(mode='reference_price', reference='copilotStop')),
              dict(ruleId='copilot-target', layer='profit', semantic='take_profit.reference_price', enabled=True,
@@ -33,6 +35,16 @@ def build(plan, operation, provenance):
                  metadata=dict(kind='copilot_order_protection', symbol=plan['symbol'], symbols=[plan['symbol']],
                                metricsOwnerId='copilot-plan:'+operation, strategyName='copilot',
                                copilotContext=provenance, orderContextNotes=context_notes(provenance)))
+    if ee_mode == 'trail_stop':
+        entry = Decimal(plan['entryPrice'])
+        targets = plan['takeProfitPrices']
+        partial = plan.get('partialCloseQuantity')
+        prices = {'copilotStop': plan['stopLossPrice'], 'copilotTarget': targets[1 if partial else target_index]}
+        if partial:
+            prices['copilotPartialTarget'] = targets[0]
+        value['metadata']['trailingPoints'] = {
+            name: float(abs(entry - Decimal(price))) for name, price in prices.items()
+        }
     value['specHash'] = hashlib.sha256(canonical(value).encode()).hexdigest()
     return value
 
@@ -40,7 +52,15 @@ def build(plan, operation, provenance):
 def restore(value):
     return OrderProtection(value['workflowId'], value['specHash'],
                            RiskManagementSpec.model_validate(value['riskManagementSpec']),
-                           ExitEngineSpec.model_validate(value['exitEngineSpec']))
+                           ExitEngineSpec.model_validate(value['exitEngineSpec']),
+                           value.get('metadata', {}).get('trailingPoints', {}))
+
+
+def entry_references(entry, side, points):
+    direction = 1 if side == 'buy' else -1
+    anchor = Decimal(str(entry))
+    return {name: float(anchor + (-direction if name == 'copilotStop' else direction) * Decimal(str(distance)))
+            for name, distance in points.items()}
 
 
 def context_notes(provenance):

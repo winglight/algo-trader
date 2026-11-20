@@ -33,6 +33,7 @@ class ExecutePlan(BaseModel):
     take_profit_prices: list[float] | None = Field(default=None, alias='takeProfitPrices', min_length=1, max_length=2)
     first_take_profit_quantity: float | None = Field(default=None, alias='firstTakeProfitQuantity', gt=0)
     execution_mode: Literal['conditional', 'direct'] = Field(default='direct', alias='executionMode')
+    ee_mode: Literal['fixed', 'trail_stop'] = Field(default='fixed', alias='eeMode')
 
 
 class AmendLimit(BaseModel):
@@ -104,6 +105,8 @@ async def execute_plan(service, payload, identity, username):
             request_values.pop(key)
     if payload.execution_mode == 'conditional':
         request_values.pop('execution_mode')  # Preserve legacy request hashes.
+    if payload.ee_mode == 'fixed':
+        request_values.pop('ee_mode')
     request_hash = hashlib.sha256(canonical(request_values).encode()).hexdigest()
     await repository.execute(SCHEMA)
     async with repository.session_factory() as session:
@@ -123,7 +126,9 @@ async def execute_plan(service, payload, identity, username):
             from .copilot_direct import prepare, submit
             now = time.time()
             prepared = json.loads(prior['receipt_json']) if prior and prior.get('receipt_json') else None
-            protection = prepared['orderProtection'] if prepared else build(plan, operation, provenance)
+            protection = prepared['orderProtection'] if prepared else build(
+                plan, operation, provenance, ee_mode=payload.ee_mode, target_index=payload.target_index,
+            )
             execution_spec = restore(protection)
             owner = dict(package_key='copilot', package_name='copilot', metrics_owner_id='copilot-plan:'+operation)
             if prepared is None:
@@ -149,6 +154,8 @@ async def execute_plan(service, payload, identity, username):
                 firstTakeProfitQuantity=plan.get('partialCloseQuantity'),
                 context=provenance,orderOutcome='not_observed')
             order = await submit(service, prepared, owner, execution_spec)
+            if execution_spec.trailing_points:
+                receipt.update(eeMode='trail_stop', trailingPoints=execution_spec.trailing_points)
             receipt.update(executionMode='direct', status='submitted' if order.get('id') else 'rejected',
                 order=order, orderOutcome=order['status'], orderType=prepared['orderType'],
                 marketPrice=prepared['marketPrice'], entryPrice=prepared['entryPrice'])
@@ -229,15 +236,23 @@ async def manage_limit(turn_id: str, plan_id: str, request: Request, payload: Am
             validate_future_limit(plan['symbol'], record.get('sec_type'), entry)
             targets = [float(price) for price in receipt['confirmedTakeProfitPrices']]
             direction = 1 if plan['side'] == 'buy' else -1
-            if (entry - stop) * direction <= 0 or any((target - entry) * direction <= 0 for target in targets):
+            spec = restore(receipt['orderProtection'])
+            if spec.trailing_points:
+                from .copilot_order_protection import entry_references
+                references = entry_references(entry, plan['side'], spec.trailing_points)
+                stop = references['copilotStop']
+            else:
+                references = dict(copilotStop=stop, copilotTarget=targets[-1])
+                if len(targets) == 2:
+                    references['copilotPartialTarget'] = targets[0]
+            if (stop <= 0 or any(value <= 0 for value in references.values())
+                    or (entry - stop) * direction <= 0
+                    or any((price - entry) * direction <= 0
+                           for name, price in references.items() if name != 'copilotStop')):
                 raise HTTPException(422, detail={'code': 'COPILOT_PLAN_PRICES_INVALID'})
             remaining = float(current['quantity'] or 0) - float(current['filled_quantity'] or 0)
             if remaining <= 0:
                 raise HTTPException(409, detail={'code': 'COPILOT_PLAN_LIMIT_NOT_WORKING'})
-            spec = restore(receipt['orderProtection'])
-            references = dict(copilotStop=stop, copilotTarget=targets[-1])
-            if len(targets) == 2:
-                references['copilotPartialTarget'] = targets[0]
             signal = dict(entryPrice=entry, referenceLevels=references, side=plan['side'], symbol=plan['symbol'])
             fingerprint = str(record.get('contract_fingerprint') or '')
             contract_id = fingerprint.removeprefix('conid:')
