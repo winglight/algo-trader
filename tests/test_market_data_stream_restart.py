@@ -1793,7 +1793,7 @@ async def test_force_restart_counts_toward_service_restart_threshold(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_force_restart_escalates_to_ib_after_recent_service_restart(
+async def test_force_restart_after_recent_service_restart_rebuilds_only_when_runner_connected(
     monkeypatch,
     tmp_path,
 ) -> None:
@@ -1804,6 +1804,11 @@ async def test_force_restart_escalates_to_ib_after_recent_service_restart(
             service_self_restart_url="http://backend:8000/services/market-data/restart",
             ib_restart_url="http://service-watchdog:8110/watchdog/actions/ib-gateway/restart",
         )
+    )
+    runner_read = AsyncMock(return_value={"connected": True})
+    service._ib_client = SimpleNamespace(
+        read_connection_state=runner_read,
+        connection_state_snapshot=lambda: {"connected": True},
     )
     service._recovery_state_path = tmp_path / "recovery.json"
     await service._record_service_restart_attempt(reason="stream_restart_exhausted")
@@ -1853,8 +1858,9 @@ async def test_force_restart_escalates_to_ib_after_recent_service_restart(
     )
 
     request_restart.assert_awaited_once()
-    handle_ib_health_alert.assert_awaited_once()
-    stop.assert_not_awaited()
+    runner_read.assert_awaited()
+    handle_ib_health_alert.assert_not_awaited()
+    assert stop.await_args.kwargs["reason"] == "restart_request"
     await service.shutdown()
 
 
@@ -1865,8 +1871,10 @@ async def test_external_bar_restart_falls_back_to_stream_when_ib_has_reconnected
     service = MarketDataService(
         MarketDataServiceSettings(stream_watchdog_restart_threshold=1)
     )
+    runner_read = AsyncMock(return_value={"connected": True})
     service._ib_client = SimpleNamespace(
-        connection_state_snapshot=lambda: {"connected": True}
+        read_connection_state=runner_read,
+        connection_state_snapshot=lambda: {"connected": False},
     )
     config = MarketDataSubscription(
         symbol="MNQ",
@@ -1894,7 +1902,8 @@ async def test_external_bar_restart_falls_back_to_stream_when_ib_has_reconnected
     )
 
     assert escalated is False
-    health_alert.assert_awaited_once()
+    runner_read.assert_awaited_once()
+    health_alert.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -3599,7 +3608,7 @@ async def test_fetch_ticker_snapshot_uses_cached_price_when_market_is_closed(mon
 
 
 @pytest.mark.asyncio
-async def test_restart_stream_escalates_to_ib_restart_after_recent_service_restart(
+async def test_restart_stream_waits_for_runner_after_observed_disconnect(
     monkeypatch,
     tmp_path,
 ) -> None:
@@ -3610,6 +3619,11 @@ async def test_restart_stream_escalates_to_ib_restart_after_recent_service_resta
             service_self_restart_url="http://backend:8000/services/market-data/restart",
             ib_restart_url="http://service-watchdog:8110/watchdog/actions/ib-gateway/restart",
         )
+    )
+    runner_read = AsyncMock(return_value={"connected": False})
+    service._ib_client = SimpleNamespace(
+        read_connection_state=runner_read,
+        connection_state_snapshot=lambda: {"connected": True},
     )
     service._recovery_state_path = tmp_path / "recovery.json"
     await service._record_service_restart_attempt(reason="stream_restart_exhausted")
@@ -3638,7 +3652,9 @@ async def test_restart_stream_escalates_to_ib_restart_after_recent_service_resta
     await service._restart_stream(handle, "dom")
 
     request_restart.assert_awaited_once()
-    handle_ib_health_alert.assert_awaited_once()
+    runner_read.assert_awaited_once()
+    assert service._ib_health_failures == 1
+    handle_ib_health_alert.assert_not_awaited()
     stop_dom.assert_not_awaited()
     start_dom.assert_not_called()
 
@@ -3677,13 +3693,13 @@ async def test_restart_stream_rebuilds_bar_when_ib_has_reconnected_after_service
 
     await service._restart_stream(handle, "bars")
 
-    health_alert.assert_awaited_once()
+    health_alert.assert_not_awaited()
     stop_bars.assert_awaited_once()
     ensure_bootstrap.assert_called_once_with(handle, reason="stream_restart")
 
 
 @pytest.mark.asyncio
-async def test_persistent_stale_stream_requests_market_data_restart(monkeypatch) -> None:
+async def test_persistent_stale_bar_restarts_only_the_stream_when_broker_connected(monkeypatch) -> None:
     service = MarketDataService(
         MarketDataServiceSettings(
             stream_watchdog_timeout=30.0,
@@ -3725,19 +3741,12 @@ async def test_persistent_stale_stream_requests_market_data_restart(monkeypatch)
     await service._check_stream_activity(timeout_seconds=30.0)
 
     request_restart.assert_not_awaited()
-    restart_ib.assert_awaited_once()
-    assert restart_ib.await_args.kwargs["reason"] == "persistent_bar_stream_stale"
-    assert restart_ib.await_args.kwargs["reconnect_client"] is True
-    details = restart_ib.await_args.kwargs["details"]
-    assert details["subscription_id"] == "MNQ|bar_1m"
-    assert details["stream"] == "bars"
-    assert details["source"] == "persistent_stale_stream_watchdog"
-    assert details["staleness_seconds"] >= 120.0
-    restart_stream.assert_not_awaited()
+    restart_ib.assert_not_awaited()
+    restart_stream.assert_awaited_once_with(handle, "bars", force=True)
 
 
 @pytest.mark.asyncio
-async def test_persistent_stale_bar_uses_ordered_ib_recovery_after_service_restart(
+async def test_persistent_stale_bar_uses_ordered_recovery_after_repeated_broker_disconnect(
     monkeypatch,
     tmp_path,
 ) -> None:
@@ -3753,9 +3762,12 @@ async def test_persistent_stale_bar_uses_ordered_ib_recovery_after_service_resta
     )
     service._recovery_state_path = tmp_path / "recovery.json"
     await service._record_service_restart_attempt(reason="stream_restart_exhausted")
+    runner_read = AsyncMock(return_value={"connected": False})
     service._ib_client = SimpleNamespace(
-        connection_state_snapshot=lambda: {"connected": True}
+        read_connection_state=runner_read,
+        connection_state_snapshot=lambda: {"connected": True},
     )
+    service._ib_health_failures = service.settings.ib_healthcheck_failure_threshold
     config = MarketDataSubscription(
         symbol="MNQ",
         sec_type="FUT",
@@ -3785,12 +3797,15 @@ async def test_persistent_stale_bar_uses_ordered_ib_recovery_after_service_resta
     await service._check_stream_activity(timeout_seconds=30.0)
 
     request_restart.assert_not_awaited()
+    runner_read.assert_awaited_once()
     restart_ib.assert_awaited_once()
+    assert restart_ib.await_args.kwargs["reason"] == "ib_market_data_recovery"
+    assert restart_ib.await_args.kwargs["details"]["failure_count"] > 0
     restart_stream.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_persistent_stale_bar_returns_ordered_ib_recovery_result(
+async def test_persistent_stale_bar_defers_rebuild_while_runner_is_unreachable(
     monkeypatch,
 ) -> None:
     service = MarketDataService(
@@ -3813,6 +3828,8 @@ async def test_persistent_stale_bar_returns_ordered_ib_recovery_result(
         bar_timeframe="bar_1m",
     )
     handle = _SubscriptionHandle(service=service, config=config, contract=object())
+    runner_read = AsyncMock(side_effect=httpx.ConnectError("runner unavailable"))
+    service._ib_client = SimpleNamespace(read_connection_state=runner_read)
     request_restart = AsyncMock(return_value=False)
     restart_ib = AsyncMock(return_value=False)
     handle_ib_health_alert = AsyncMock()
@@ -3827,9 +3844,11 @@ async def test_persistent_stale_bar_returns_ordered_ib_recovery_result(
         staleness_seconds=180.0,
     )
 
-    assert escalated is False
+    assert escalated is True
     request_restart.assert_not_awaited()
-    restart_ib.assert_awaited_once()
+    runner_read.assert_awaited_once()
+    assert service._ib_health_failures == 1
+    restart_ib.assert_not_awaited()
     handle_ib_health_alert.assert_not_awaited()
 
 

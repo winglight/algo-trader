@@ -4572,7 +4572,7 @@ class MarketDataService:
         client = self._ib_client
         if client is not None:
             try:
-                connection_snapshot = client.connection_state_snapshot()
+                connection_snapshot = await self._read_broker_connection(client)
             except Exception:
                 connection_snapshot = {}
             if isinstance(connection_snapshot, Mapping):
@@ -9207,37 +9207,23 @@ class MarketDataService:
                 return True
             recent_service_restart = await self._has_recent_service_restart_attempt()
             if recent_service_restart:
-                await self._handle_ib_health_alert(
-                    RuntimeError(
-                        "stale stream persisted after recent market-data service restart "
-                        f"(subscription_id={subscription_id}, stream={stream}, attempts={attempt_number})"
-                    )
-                )
-                # The earlier service restart may have happened while the
-                # Broker Runner was disconnected. Once that dependency is
-                # connected again, allow this individual stream to be rebuilt
-                # instead of remaining trapped behind the long service-level
-                # restart cooldown.
-                return not await self._watchdog_can_restart_streams()
+                return not await self._probe_ib_health()
         return False
 
-    async def _probe_ib_health(self) -> None:
+    @staticmethod
+    async def _read_broker_connection(client: Any) -> Mapping[str, Any]:
+        read = getattr(client, "read_connection_state", None)
+        if callable(read):
+            return await read()
+        return client.connection_state_snapshot()
+
+    async def _probe_ib_health(self) -> bool:
         try:
             client = await self._ensure_ib_client()
-        except Exception as exc:  # pragma: no cover - defensive
-            await self._record_ib_health_failure(exc)
-            return
-
-        if client is None:
-            await self._record_ib_health_failure(
-                MarketDataServiceError("IB client unavailable")
-            )
-            return
-
-        try:
-            snapshot = client.connection_state_snapshot()
-            connected = bool(snapshot.get("connected"))
-            if not connected:
+            if client is None:
+                raise MarketDataServiceError("IB client unavailable")
+            snapshot = await self._read_broker_connection(client)
+            if snapshot.get("connected") is not True:
                 raise MarketDataServiceError("IB client reports disconnected state")
             competing_session = self._competing_live_session_snapshot()
             if competing_session is not None:
@@ -9252,9 +9238,10 @@ class MarketDataService:
                 )
         except Exception as exc:
             await self._record_ib_health_failure(exc)
-            return
+            return False
 
         self._ib_health_failures = 0
+        return True
 
     async def _record_ib_health_failure(self, exc: Exception) -> None:
         self._ib_health_failures += 1
@@ -10136,18 +10123,6 @@ class MarketDataService:
             },
         )
 
-        # A repeatedly stale bar stream is not recoverable by restarting only
-        # Market Data: its Broker Runner request and IB Gateway session may
-        # both still be alive but wedged.  Escalate directly to the ordered
-        # recovery chain (Gateway -> Broker Runner -> Market Data), rather
-        # than first spending a service-only restart and another stale window.
-        if stream == "bars":
-            return await self._restart_ib_gateway(
-                reason="persistent_bar_stream_stale",
-                details=details,
-                reconnect_client=True,
-            )
-
         competing_session = self._competing_live_session_snapshot()
         if competing_session is not None:
             await self._restart_ib_gateway(
@@ -10161,6 +10136,11 @@ class MarketDataService:
             )
             return True
 
+        if stream == "bars":
+            # A stale subscription can outlive a healthy broker connection.
+            # Let that stream rebuild while independent broker probes own Gateway recovery.
+            return not await self._probe_ib_health()
+
         invoked = await self._request_service_restart(
             reason="persistent_stream_stale",
             details=details,
@@ -10169,14 +10149,7 @@ class MarketDataService:
             return True
 
         if await self._has_recent_service_restart_attempt():
-            await self._handle_ib_health_alert(
-                RuntimeError(
-                    "persistent stale stream after market-data service restart "
-                    f"(subscription_id={subscription_id}, stream={stream}, "
-                    f"staleness_seconds={staleness_seconds:.3f})"
-                )
-            )
-            return True
+            return not await self._probe_ib_health()
 
         if self._should_log_stream_event(
             self._stream_deferred_log_marks,
@@ -10306,18 +10279,8 @@ class MarketDataService:
                 if invoked:
                     return
                 recent_service_restart = await self._has_recent_service_restart_attempt()
-                if recent_service_restart:
-                    await self._handle_ib_health_alert(
-                        RuntimeError(
-                            "stale stream persisted after recent market-data service restart "
-                            f"(subscription_id={subscription_id}, stream={stream}, attempts={attempt_number})"
-                        )
-                    )
-                    # If IB/Broker Runner has recovered, fall through and
-                    # rebuild the stale stream locally. The service restart
-                    # cooldown must not keep a healthy dependency idle.
-                    if not await self._watchdog_can_restart_streams():
-                        return
+                if recent_service_restart and not await self._probe_ib_health():
+                    return
             else:
                 competing_session = self._competing_live_session_snapshot()
                 if competing_session is not None:
@@ -10358,18 +10321,8 @@ class MarketDataService:
                 if invoked:
                     return
                 recent_service_restart = await self._has_recent_service_restart_attempt()
-                if recent_service_restart:
-                    await self._handle_ib_health_alert(
-                        RuntimeError(
-                            "stale stream persisted after recent market-data service restart "
-                            f"(subscription_id={subscription_id}, stream={stream}, attempts={attempt_number})"
-                        )
-                    )
-                    # If IB/Broker Runner has recovered, fall through and
-                    # rebuild the stale stream locally. The service restart
-                    # cooldown must not keep a healthy dependency idle.
-                    if not await self._watchdog_can_restart_streams():
-                        return
+                if recent_service_restart and not await self._probe_ib_health():
+                    return
         try:
             if stream == "bars":
                 stopped = await handle.stop_bar_stream()
