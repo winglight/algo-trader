@@ -367,6 +367,8 @@ class StrategySpecService:
     ) -> None:
         self._repository = repository
         self._request_timeout = request_timeout
+        # Shared across symbols and requests; do not multiply DB reads per caller.
+        self._risk_snapshot_bundle_slots = asyncio.Semaphore(4)
         # Browser-facing Cloud URLs stay fixed. A co-located deployment may
         # provide the Cloud Gateway's internal service URL at process startup so
         # server-to-server calls do not traverse an edge challenge. Request
@@ -12367,6 +12369,30 @@ class StrategySpecService:
                 return True
         return not candidates or symbol in candidates
 
+    async def _risk_snapshot_bundle_read(self, deployment: Mapping[str, Any]) -> StrategyPackageBundle | None:
+        version_id = self._coerce_int(deployment.get("version_id"))
+        if version_id is None:
+            return None
+        async with self._risk_snapshot_bundle_slots:
+            return await self._get_version_bundle_or_raise(version_id)
+
+    async def _risk_snapshot_bundle_batches(self):
+        deployments = [
+            deployment for deployment in await self.repository.list_deployments()
+            if str(deployment.get("status") or "").strip().lower() == "running"
+        ]
+        # Only the independent read-only version loads overlap. A small window
+        # bounds per-request work; gather drains cancellation before returning.
+        # Consume results in the original order, including the first error.
+        for offset in range(0, len(deployments), 4):
+            window = deployments[offset:offset + 4]
+            bundles = await asyncio.gather(
+                *(self._risk_snapshot_bundle_read(deployment) for deployment in window),
+                return_exceptions=True,
+            )
+            for deployment, bundle in zip(window, bundles):
+                yield deployment, bundle
+
     async def active_risk_runtime_records_for_symbol(
         self, symbol: str, *, unavailable_deployments: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
@@ -12382,18 +12408,16 @@ class StrategySpecService:
         if not normalized_symbol:
             return []
         records: list[dict[str, Any]] = []
-        for deployment in await self.repository.list_deployments():
-            if str(deployment.get("status") or "").strip().lower() != "running":
-                continue
+        async for deployment, bundle in self._risk_snapshot_bundle_batches():
             try:
                 # Risk/EE configuration is authoritative in the persisted
                 # deployment and SPEC. Reading it must not rebuild or write the
                 # runtime projection on every position evaluation.
                 projected = dict(deployment)
-                version_id = self._coerce_int(projected.get("version_id"))
-                if version_id is None:
+                if isinstance(bundle, BaseException):
+                    raise bundle
+                if bundle is None:
                     continue
-                bundle = await self._get_version_bundle_or_raise(version_id)
                 if not self._risk_snapshot_may_target_symbol(bundle, projected, normalized_symbol):
                     continue
                 effective_spec = self._effective_spec_for_deployment(bundle, projected)
