@@ -152,7 +152,8 @@ class CopilotService:
                     for key in ('deploymentId','objectType','objectId','subjectId','legsJson'):
                         scope.pop(key,None)
                 scope.update(instrument=analysis['instrument'],timeframe=analysis['timeframe'])
-            context=await self.context.capture(scope,username=payload['_principal'],roles=payload.get('_principalRoles',[]))
+            context=await self.context.capture(scope,username=payload['_principal'],roles=payload.get('_principalRoles',[]),
+                                               **({'question':payload['text']} if payload['feature']=='chat' else {}))
             await self.repository.save_context(turn['id'],worker,context)
         if payload['feature']=='plan.prepare':
             from .trade_plans import prepare_existing_plans

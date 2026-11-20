@@ -1,4 +1,4 @@
-"""Bounded evidence from existing native Market Data and owned order APIs.
+"""Bounded evidence from native APIs and public market news.
 
 The model never supplies evidence or chooses a URL/account. Source clocks remain
 inside the original native payload; capturedAt is retrieval time only. Missing,
@@ -12,8 +12,9 @@ import re
 from urllib.parse import quote
 import httpx
 from ati_shared_sdk.common.http_security import create_access_token
-from ati_shared_sdk.common.workflow_timeframes import require_fixed_bar_timeframe_seconds
+from ati_shared_sdk.common.workflow_timeframes import normalize_workflow_timeframe_token, require_fixed_bar_timeframe_seconds
 from .generation import canonical
+from .market_research import NEWS_URL, mentioned_index, plan_market_research
 
 
 def parse_time(value):
@@ -25,7 +26,7 @@ def parse_time(value):
         return None
 
 
-def project_indicators(value, *, now, interval):
+def project_indicators(value, *, now, interval, retain=24):
     """Retain native indicator values and clocks without copying full chart series."""
     series = value.get('series')
     if not isinstance(series, list):
@@ -45,11 +46,11 @@ def project_indicators(value, *, now, interval):
                 closed.append({key: point[key] for key in ('time', 'value') if key in point})
         closed.sort(key=lambda point: point['time'])
         projected.append({key: item[key] for key in ('id', 'title', 'method', 'resetPolicy') if key in item} |
-                         dict(points=closed[-24:], nativePointCount=len(item['points']),
-                              closedPointCount=len(closed), retainedPointCount=len(closed[-24:])))
+                         dict(points=closed[-retain:], nativePointCount=len(item['points']),
+                              closedPointCount=len(closed), retainedPointCount=len(closed[-retain:])))
     return {key: value[key] for key in ('schemaVersion', 'symbol', 'timeframe', 'revision', 'asOf') if key in value} | dict(
         series=projected, nativeSeriesCount=len(series), retainedSeriesCount=len(projected),
-        selection='last_24_conservatively_closed_points_per_series',
+        selection=f'last_{retain}_conservatively_closed_points_per_series',
         completionCheck='native point time + fixed interval <= capturedAt; values are not recalculated')
 
 
@@ -71,16 +72,62 @@ def project_order(value,kind):
 
 
 class NativeContextClient:
-    def __init__(self,resolve_url,jwt_secret,*,transport=None,clock=lambda:datetime.now(timezone.utc)):
+    def __init__(self,resolve_url,jwt_secret,*,transport=None,news=None,clock=lambda:datetime.now(timezone.utc)):
         self.resolve_url,self.jwt_secret,self.transport,self.clock=resolve_url,jwt_secret,transport,clock
+        self.news=news
 
-    async def capture(self,scope,*,username,roles):
+    async def capture(self,scope,*,username,roles,question=None):
         now=self.clock()
+        if question and not scope.get('instrument') and not scope.get('objectType'):
+            symbol=mentioned_index(question)
+            if symbol:
+                scope=dict(scope,instrument=symbol)
+        research=plan_market_research(question,scope.get('instrument'),now)
         packet=dict(schema='ati.copilot.context/1',captureStartedAt=now.isoformat(),capturedAt=now.isoformat(),atomicSnapshot=False,scope=scope,parts=[],missingInputs=[],executionAuthority=False)
+
+        def part(name,path,data,*,source='market-data',limits=None):
+            try:
+                encoded=canonical(data).encode()
+            except (ValueError,TypeError):
+                packet['missingInputs'].append(name.upper().replace('.','_')+'_INVALID');return
+            if len(encoded)>16000:
+                packet['missingInputs'].append(name.upper().replace('.','_')+'_TOO_LARGE')
+                return
+            content_hash=hashlib.sha256(encoded).hexdigest()
+            packet['parts'].append(dict(id=name+':'+content_hash,kind=name,source=source,nativePath=path,payloadHash=content_hash,
+                capturedAt=self.clock().isoformat(),data=data,limitations=limits or ['Coverage is limited to this native response. Source times are not retrieval time.']))
+
+        async def read_news():
+            data=await self.news.search(research)
+            if not data['returnedFeeds']:
+                packet['missingInputs'].append('MARKET_EXTERNAL_NEWS_UNAVAILABLE')
+            elif not data['items']:
+                packet['missingInputs'].append('MARKET_EXTERNAL_NEWS_EMPTY')
+            if 0 < data['returnedFeeds'] < data['requestedFeeds']:
+                packet['missingInputs'].append('MARKET_EXTERNAL_NEWS_PARTIAL')
+            part('market.external_news',NEWS_URL,data,source='google-news-rss',limits=[
+                'Public search headlines and publisher links via Google News. Article bodies are not retrieved. Publication time may differ from event time.',
+            ])
+
+        if research:
+            part('market.research_window','',research.window(),source='analysis-request')
+        if research and research.queries and self.news:
+            await asyncio.gather(self._capture_native(packet,part,research,now,username,roles),read_news())
+            # Keep public catalyst evidence if the combined chart snapshot reaches its cap.
+            packet['parts'].sort(key=lambda item: item['kind'] not in {'market.research_window','market.external_news'})
+        else:
+            if research and research.queries:
+                packet['missingInputs'].append('MARKET_EXTERNAL_NEWS_UNAVAILABLE')
+            await self._capture_native(packet,part,research,now,username,roles)
+        packet['capturedAt']=self.clock().isoformat()
+        return self.finish(packet)
+
+    async def _capture_native(self,packet,part,research,now,username,roles):
+        scope=packet['scope']
         base=await self.resolve_url()
         if not base:
             packet['missingInputs'].append('NATIVE_CONTEXT_UNAVAILABLE')
-            return self.finish(packet)
+            return
         token=create_access_token(username,secret=self.jwt_secret,expire_minutes=1,roles=roles)
         async with httpx.AsyncClient(base_url=base,transport=self.transport,timeout=15,trust_env=False,
                 headers={'Authorization':'Bearer '+token}) as client:
@@ -97,17 +144,6 @@ class NativeContextClient:
                     value=json.loads(raw)
                     if not isinstance(value,dict):raise ValueError('NATIVE_CONTEXT_INVALID')
                     return value
-            def part(name,path,data,*,source='market-data',limits=None):
-                try:
-                    encoded=canonical(data).encode()
-                except (ValueError,TypeError):
-                    packet['missingInputs'].append(name.upper().replace('.','_')+'_INVALID');return
-                if len(encoded)>16000:
-                    packet['missingInputs'].append(name.upper().replace('.','_')+'_TOO_LARGE')
-                    return
-                content_hash=hashlib.sha256(encoded).hexdigest()
-                packet['parts'].append(dict(id=name+':'+content_hash,kind=name,source=source,nativePath=path,payloadHash=content_hash,
-                    capturedAt=self.clock().isoformat(),data=data,limitations=limits or ['Coverage is limited to this native response. Source times are not retrieval time.']))
             model_legs=None
             symbol=scope.get('instrument')
             kind,identity=scope.get('objectType'),scope.get('objectId') or scope.get('subjectId')
@@ -138,23 +174,34 @@ class NativeContextClient:
                         packet['missingInputs'].append(str(error) if isinstance(error,ValueError) and str(error) in {'OBJECT_IDENTITY_MISMATCH','OBJECT_ASSET_CHANGED','NATIVE_CONTEXT_ACCESS_DENIED','OBJECT_PAYLOAD_INVALID'} else 'ORDER_CONTEXT_UNAVAILABLE')
             if not isinstance(symbol,str) or not symbol.strip() or len(symbol)>64:
                 packet['missingInputs'].append('ASSET_REFERENCE_REQUIRED')
-                return self.finish(packet)
+                return
             timeframe=scope.get('timeframe')
             if not isinstance(timeframe,str) or not timeframe:
-                packet['missingInputs'].append('TIMEFRAME_REQUIRED')
+                if not research or not research.timeframes:
+                    packet['missingInputs'].append('TIMEFRAME_REQUIRED')
                 timeframe=None
-            requests=[('market.price','/market/price/latest',{'symbol':symbol}),('market.news','/market/news',{'symbol':symbol,'limit':8}),
-                      ('market.provider_news','/market/news/historical',{'symbol':symbol,'limit':8})]
-            interval=None
-            if timeframe:
+            requests=[('market.price','/market/price/latest',{'symbol':symbol})]
+
+            def add_chart(frame, *, suffix='', end=now):
+                interval=require_fixed_bar_timeframe_seconds(frame)
+                start=end-timedelta(seconds=min(interval*128,366*86400))
+                requests.extend([('market.bars'+suffix,'/market/historical',dict(symbol=symbol,timeframe=frame,start=start.isoformat(),end=end.isoformat(),schedule_backfill='false')),
+                                 ('market.indicators'+suffix,'/market/indicators/snapshot',dict(symbol=symbol,timeframe=frame))])
+
+            researched_primary=False
+            if research:
+                for frame in research.timeframes:
+                    end=min(now,research.end) if research.start < research.end else now
+                    primary=end==now and normalize_workflow_timeframe_token(timeframe)==frame
+                    add_chart(timeframe if primary else frame,suffix='' if primary else '.'+frame,end=end)
+                    researched_primary|=primary
+            if timeframe and not researched_primary:
                 try:
-                    interval=require_fixed_bar_timeframe_seconds(timeframe)
-                    if interval<1:raise ValueError()
-                    start=now-timedelta(seconds=min(interval*128,366*86400))
-                    requests.extend([('market.bars','/market/historical',dict(symbol=symbol,timeframe=timeframe,start=start.isoformat(),end=now.isoformat(),schedule_backfill='false')),
-                                     ('market.indicators','/market/indicators/snapshot',dict(symbol=symbol,timeframe=timeframe))])
+                    add_chart(timeframe)
                 except ValueError:
                     packet['missingInputs'].append('TIMEFRAME_UNSUPPORTED')
+            requests.extend([('market.news','/market/news',{'symbol':symbol,'limit':8}),
+                             ('market.provider_news','/market/news/historical',{'symbol':symbol,'limit':8})])
             if scope.get('objectType')=='options_selection' and isinstance(scope.get('legsJson'),str):
                 try:
                     import json
@@ -167,10 +214,10 @@ class NativeContextClient:
                 requests.append(('options.valuation','/options-api/v1/research/valuation',None))
             replies=await asyncio.gather(*(read(path,params,{'legs':model_legs} if name=='options.valuation' else None) for name,path,params in requests),return_exceptions=True)
             now=self.clock()
-            packet['capturedAt']=now.isoformat()
             for (name,path,params),value in zip(requests,replies):
+                code=name.upper().replace('.','_')
                 if isinstance(value,BaseException):
-                    packet['missingInputs'].append(name.upper().replace('.','_')+'_UNAVAILABLE')
+                    packet['missingInputs'].append(code+'_UNAVAILABLE')
                     continue
                 if name=='market.price':
                     stamp=parse_time(value.get('timestamp'))
@@ -179,23 +226,37 @@ class NativeContextClient:
                     if value.get('price') is None:packet['missingInputs'].append('PRICE_MISSING')
                     if stamp is None:packet['missingInputs'].append('PRICE_SOURCE_TIME_UNKNOWN')
                     value=dict(value,sourceAgeSeconds=(now-stamp).total_seconds() if stamp else None)
-                if name=='market.bars':
+                if name.startswith('market.bars'):
                     closed=[]
+                    interval=require_fixed_bar_timeframe_seconds(params['timeframe'])
+                    cutoff=min(now,parse_time(params['end']))
+                    supplemental=name!='market.bars'
+                    retain=32 if supplemental else 64
                     if not isinstance(value.get('items'),list):
-                        packet['missingInputs'].append('BARS_PAYLOAD_INVALID');continue
+                        packet['missingInputs'].append(code+'_INVALID' if supplemental else 'BARS_PAYLOAD_INVALID');continue
                     for bar in value['items']:
                         stamp=parse_time(bar.get('timestamp')) if isinstance(bar,dict) else None
-                        if stamp and stamp+timedelta(seconds=interval)<=now:closed.append(bar)
+                        if not stamp or bar.get('is_closed') is False:
+                            continue
+                        end=parse_time(bar.get('end')) if bar.get('is_closed') is True else None
+                        if stamp<=cutoff and (end or stamp+timedelta(seconds=interval))<=cutoff:
+                            closed.append({key:bar[key] for key in ('timestamp','open','high','low','close','volume') if key in bar} if supplemental else bar)
                     closed.sort(key=lambda row:parse_time(row['timestamp']))
-                    value=dict(value,nativeCount=value.get('count'),items=closed[-64:],count=len(closed[-64:]),selection='last_64_conservatively_closed_bars',
-                               completionCheck='fixed interval end <= capturedAt; may omit calendar/session-specific closed bars')
-                    if not closed:packet['missingInputs'].append('CLOSED_BARS_MISSING')
-                    if len(closed)<64:packet['missingInputs'].append('BAR_LOOKBACK_PARTIAL')
-                if name=='market.indicators':
+                    value=dict(value,timeframe=params['timeframe'],nativeCount=value.get('count'),items=closed[-retain:],count=len(closed[-retain:]),
+                               selection=f'last_{retain}_conservatively_closed_bars',windowEnd=cutoff.isoformat(),
+                               completionCheck='Native finalized bar end or timestamp plus fixed interval must be within the data window. May omit session-specific closed bars.')
+                    if not closed:packet['missingInputs'].append(code+'_EMPTY' if supplemental else 'CLOSED_BARS_MISSING')
+                    if not supplemental and len(closed)<64:packet['missingInputs'].append('BAR_LOOKBACK_PARTIAL')
+                if name.startswith('market.indicators'):
+                    supplemental=name!='market.indicators'
+                    cutoff=min(now,research.end) if supplemental and research.start < research.end else now
                     try:
-                        value=project_indicators(value,now=now,interval=interval)
+                        value=project_indicators(value,now=cutoff,interval=require_fixed_bar_timeframe_seconds(params['timeframe']),retain=4 if supplemental else 24)
+                        value.setdefault('timeframe',params['timeframe'])
+                        if supplemental:
+                            value['windowEnd']=cutoff.isoformat()
                     except ValueError:
-                        packet['missingInputs'].append('INDICATORS_PAYLOAD_INVALID');continue
+                        packet['missingInputs'].append(code+'_INVALID' if supplemental else 'INDICATORS_PAYLOAD_INVALID');continue
                 if name in {'market.news','market.provider_news'}:
                     items=[]
                     articles=value.get('items',value.get('articles',[]))
@@ -209,8 +270,7 @@ class NativeContextClient:
                         items.append({key:article[key] for key in ('article_id','articleId','provider_code','source','source_url','title','published_at','publishedAt','timestamp') if key in article})
                     value={key:value[key] for key in ('scope','symbol','coverage','as_of') if key in value}|dict(items=items[:8],coverageLimitation='Native subscribed feed only; absence is not proof that no market event exists.')
                 part(name,path,value,source='options' if name=='options.valuation' else 'market-data',
-                     limits=['Selected native indicator points only; original asOf and point times remain authoritative. Empty series provides no indicator value.'] if name=='market.indicators' else None)
-        return self.finish(packet)
+                     limits=['Selected native indicator points only; original asOf and point times remain authoritative. Empty series provides no indicator value.'] if name.startswith('market.indicators') else None)
 
     @staticmethod
     def finish(packet):

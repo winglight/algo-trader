@@ -101,6 +101,29 @@ def test_invalid_limitations_receive_bounded_validation_repair():
     assert len(calls) == 2
 
 
+def test_market_brief_renders_only_frozen_news_links_without_treating_urls_as_numbers():
+    context=snapshot()
+    news_ref='market.external_news:'+('b'*64)
+    window_ref='market.research_window:'+('c'*64)
+    url='https://news.google.com/rss/articles/fixture123?key=456'
+    context['evidenceRefs'].extend([news_ref,window_ref])
+    context['parts'].extend([
+        dict(id=window_ref,kind='market.research_window',data={'date':'2026-11-19'}),
+        dict(id=news_ref,kind='market.external_news',data={'items':[
+            dict(citation='news_a',publisher='Market 24',url=url),
+        ]}),
+    ])
+    execute,calls=run([dict(answer='Unverified report {{source:news_z}}.'),
+                       dict(answer='Reported event. {{source:news_a}}')],context=context)
+    result=asyncio.run(execute())
+    assert result['answer']==f'Reported event. [Market 24](<{url}>)'
+    assert result['evidenceRefs']==[news_ref]
+    first,second=(json.loads(call['prompt']) for call in calls)
+    assert first['evidenceSnapshot']==second['evidenceSnapshot']==context
+    assert first['marketAnalysisRules']==second['marketAnalysisRules']
+    assert second['validationFeedback']['code']=='COPILOT_OUTPUT_EVIDENCE_INVALID'
+
+
 @pytest.mark.parametrize('revoke', [False, True])
 def test_worker_captures_once_and_rechecks_binding_before_repair(revoke):
     from types import SimpleNamespace

@@ -2,9 +2,12 @@ import asyncio
 from datetime import datetime,timedelta,timezone
 import hashlib
 import httpx
+from email.utils import format_datetime
+from xml.sax.saxutils import escape
 from ati_shared_sdk.common.http_security import verify_token
 from src.copilot_service.context import NativeContextClient
 from src.copilot_service.generation import canonical
+from src.copilot_service.market_research import ExternalNewsClient
 
 NOW=datetime(2026,11,12,16,tzinfo=timezone.utc)
 
@@ -107,3 +110,72 @@ def test_invalid_indicator_payload_is_reported_without_blocking_other_sources():
     packet=asyncio.run(client.capture({'domain':'chart','instrument':'QQQ','timeframe':'5m'},username='owner',roles=[]))
     assert 'INDICATORS_PAYLOAD_INVALID' in packet['missingInputs']
     assert [part['kind'] for part in packet['parts']]==['market.price']
+
+
+def test_mnq_recap_searches_public_news_and_reads_higher_bars_from_minute_chart():
+    # Nov 20 in Shanghai, after the Nov 19 US close and during the next Globex session.
+    now=datetime(2026,11,20,0,25,tzinfo=timezone.utc)
+    market_calls=[]
+    news_calls=[]
+    scope={'domain':'chart','instrument':'MNQ','timeframe':'5m'}
+
+    def native(request):
+        if request.url.path=='/market/historical':
+            frame=request.url.params['timeframe']
+            market_calls.append(frame)
+            assert request.url.params['schedule_backfill']=='false'
+            if frame=='1w':
+                return httpx.Response(503)
+            return httpx.Response(200,json={'items':[
+                {'timestamp':'2026-11-19T04:00:00+00:00','end':'2026-11-19T22:00:00+00:00','is_closed':True,'close':101},
+                {'timestamp':'2026-11-20T00:00:00+00:00','is_closed':False,'close':999},
+            ]})
+        if request.url.path=='/market/indicators/snapshot':
+            return httpx.Response(200,json={'series':[]})
+        return httpx.Response(200,json={'items':[]})
+
+    def rss(request):
+        news_calls.append(str(request.url.params['q']))
+        assert request.url.host=='news.google.com' and 'authorization' not in request.headers
+        assert 'username-marker' not in str(request.url) and '为什么' not in str(request.url)
+        if 'Fed' in request.url.params['q']:
+            return httpx.Response(503)
+        entries=[('Event',now-timedelta(hours=6),'https://news.google.com/rss/articles/abc1?x=2&y=3'),
+                 ('Late',now+timedelta(hours=1),'https://news.google.com/rss/articles/abc2'),
+                 ('Old',now-timedelta(days=7),'https://news.google.com/rss/articles/abc3'),
+                 ('Bad link',now,'https://other.example/articles/abc4')]
+        items=''.join(f'<item><title>{title}</title><pubDate>{format_datetime(stamp)}</pubDate>'
+                      f'<source>Publisher</source><link>{escape(url)}</link></item>' for title,stamp,url in entries)
+        return httpx.Response(200,text='<rss><channel>'+items+'</channel></rss>')
+
+    async def resolve():return 'http://core'
+    client=NativeContextClient(resolve,'fixture-secret',transport=httpx.MockTransport(native),
+                               news=ExternalNewsClient(transport=httpx.MockTransport(rss)),clock=lambda:now)
+    packet=asyncio.run(client.capture(scope,question='分析昨天MNQ为什么大跌？',username='username-marker',roles=[]))
+    parts={part['kind']:part['data'] for part in packet['parts']}
+    assert packet['scope']==scope
+    assert set(market_calls)=={'5m','4h','1d','1w'} and len(market_calls)==4
+    assert len(news_calls)==3 and all('Nasdaq' in query for query in news_calls)
+    assert parts['market.research_window']['date']=='2026-11-19'
+    assert parts['market.bars.1d']['timeframe']=='1d' and parts['market.bars.1d']['count']==1
+    assert parts['market.bars.1d']['items'][0]['close']==101
+    articles=parts['market.external_news']['items']
+    assert [(item['citation'],item['title']) for item in articles]==[('news_a','Event')]
+    assert {'MARKET_BARS_1W_UNAVAILABLE','MARKET_EXTERNAL_NEWS_PARTIAL'}<=set(packet['missingInputs'])
+
+
+def test_daily_data_question_requests_daily_bars_without_a_chart_or_unneeded_news():
+    calls=[]
+    def native(request):
+        calls.append(request)
+        return httpx.Response(200,json={'items':[],'series':[]})
+    def unexpected_news(request):
+        raise AssertionError('A daily close lookup does not require public headlines')
+    async def resolve():return 'http://core'
+    client=NativeContextClient(resolve,'fixture-secret',transport=httpx.MockTransport(native),
+                               news=ExternalNewsClient(transport=httpx.MockTransport(unexpected_news)),clock=lambda:NOW)
+    packet=asyncio.run(client.capture({'domain':'trading'},question='MNQ昨天收盘价是多少？',username='user',roles=[]))
+    assert packet['scope']['instrument']=='MNQ'
+    assert 'TIMEFRAME_REQUIRED' not in packet['missingInputs']
+    assert {req.url.params['timeframe'] for req in calls if req.url.path=='/market/historical'}=={'1d','4h','1w'}
+    assert 'MARKET_BARS_1D_EMPTY' in packet['missingInputs']
