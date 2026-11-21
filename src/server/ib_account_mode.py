@@ -110,15 +110,6 @@ class IBAccountModeCoordinator:
             if acquired and operation_id not in self.tasks:
                 await self.gates.release_lock(token)
 
-    async def _assert_flat(self):
-        rows = await self.control._get(self.control.broker_runner_url + "/broker/account/positions")
-        if not isinstance(rows, list):
-            raise RuntimeError("Native position response is unavailable")
-        for row in rows:
-            quantity = row.get("quantity", row.get("position"))
-            if quantity is None or float(quantity) != 0:
-                raise BrokerSwitchConflict("ib_account_mode_positions_present", "Close native positions before switching IB account mode")
-
     async def _gateway(self, operation, mode):
         async with httpx.AsyncClient(timeout=120) as client:
             response = await client.post(self.control.watchdog_url + "/watchdog/actions/ib-gateway/account-mode",
@@ -181,7 +172,6 @@ class IBAccountModeCoordinator:
         try:
             await self._save(operation, BrokerSwitchStatus.VALIDATING)
             blockers = await self.control.current_preflight("ibkr_paper")
-            await self._assert_flat()
             if blockers:
                 await self._save(operation, BrokerSwitchStatus.BLOCKED, blockers=blockers, error_code=blockers[0].code)
                 return
@@ -200,7 +190,6 @@ class IBAccountModeCoordinator:
             await self.control.restart("broker-runner")
             await self._save(operation, BrokerSwitchStatus.VERIFYING_TARGET)
             await self._verify(operation.target_adapter_id)
-            await self._assert_flat()
             await self._save(operation, BrokerSwitchStatus.REFRESHING_DEPENDENTS)
             await self.control.refresh_dependents()
             await self._save(operation, BrokerSwitchStatus.COMPLETED)
@@ -225,7 +214,7 @@ class IBAccountModeCoordinator:
                         error_code="ib_account_mode_recovery_required", error_message="IB switch requires recovery; order admission remains blocked")
             else:
                 await self._save(operation, BrokerSwitchStatus.BLOCKED, error_code="ib_account_mode_preflight_failed",
-                    error_message="IB switch preflight failed; verify positions, orders, strategies and connection")
+                    error_message="IB switch preflight failed. Verify orders, strategies and the connection.")
         finally:
             renewal.cancel()
             with suppress(asyncio.CancelledError):
