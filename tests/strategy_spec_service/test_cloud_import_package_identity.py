@@ -803,7 +803,10 @@ async def test_cloud_409_upgrade_guidance_survives_http_boundary() -> None:
 
 
 @pytest.mark.asyncio
-async def test_check_updates_uses_installed_remote_workflow_version_as_current_version() -> None:
+@pytest.mark.parametrize(("active_version", "available"), [(38, False), (9, True)])
+async def test_check_updates_uses_installed_remote_workflow_version_as_current_version(
+    active_version: int, available: bool,
+) -> None:
     service = StrategySpecService(
         repository=_UpdateCheckRemoteVersionRepository(),  # type: ignore[arg-type]
         cloud_base_url="http://cloud.test",
@@ -815,7 +818,7 @@ async def test_check_updates_uses_installed_remote_workflow_version_as_current_v
 
     async def _fetch_remote_workflow_active_version(**kwargs):  # type: ignore[no-untyped-def]
         return {
-            "version": 38,
+            "version": active_version,
             "updatedAt": "2026-07-02T14:35:03+00:00",
             "isActiveVersion": True,
             "isLatestVersion": True,
@@ -839,9 +842,9 @@ async def test_check_updates_uses_installed_remote_workflow_version_as_current_v
     assert item.local_version_label == "v38"
     assert item.current_version_label == "v38"
     assert item.current_workflow_version == 38
-    assert item.remote_version_label == "v38"
-    assert item.remote_workflow_version == 38
-    assert item.has_update is False
+    assert item.remote_version_label == f"v{active_version}"
+    assert item.remote_workflow_version == active_version
+    assert item.has_update is available
     assert item.update_reason is None
 
 
@@ -896,9 +899,9 @@ async def test_remote_active_version_merges_release_notes_from_version_list() ->
                 200,
                 json={
                     "workflow": {"workflowId": "workflow-a", "name": "Workflow A"},
-                    "versionNumber": 38,
+                    "versionNumber": 42,
                     "activeVersionNumber": 38,
-                    "latestVersionNumber": 38,
+                    "latestVersionNumber": 42,
                     "updatedAt": "2026-06-23T03:23:06+00:00",
                 },
             )
@@ -907,6 +910,7 @@ async def test_remote_active_version_merges_release_notes_from_version_list() ->
                 200,
                 json={
                     "items": [
+                        {"version": 42, "isLatestVersion": True, "changeNote": "Newer draft"},
                         {
                             "workflowId": "workflow-a",
                             "version": 38,
@@ -1179,3 +1183,48 @@ async def test_install_update_overwrites_same_workflow_version_without_reading_o
 
     assert response.ok is True
     assert captured_overwrite == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pointer", [None, 0, -1, True, 9.5, "9", "draft"])
+async def test_remote_active_pointer_must_be_a_positive_integer(pointer) -> None:
+    service = StrategySpecService(repository=SimpleNamespace(), cloud_base_url="http://cloud.test")
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        return httpx.Response(200, json={
+            "versionNumber": 12,
+            "latestVersionNumber": 12,
+            **({"activeVersionNumber": pointer} if pointer is not None else {}),
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await service._fetch_remote_workflow_active_version(
+            client=client, cloud_base_url="http://cloud.test", workflow_id="workflow-a",
+        )
+    assert isinstance(result, str) and "active version" in result
+    assert seen == ["/strategy-studio/workflows/workflow-a"]
+
+
+@pytest.mark.asyncio
+async def test_install_update_rejects_stale_requested_version_before_download() -> None:
+    service = StrategySpecService(
+        repository=_InstallUpdateRepository(),  # type: ignore[arg-type]
+        cloud_base_url="http://cloud.test",
+    )
+
+    async def resolve(**kwargs):
+        return ("workflow-a", "cloud-workflow-a")
+
+    async def active(**kwargs):
+        return {"version": 9}
+
+    async def not_called(**kwargs):
+        raise AssertionError("A mismatched check must not fetch or install anything")
+
+    service._resolve_remote_workflow_identity = resolve  # type: ignore[method-assign]
+    service._fetch_remote_workflow_active_version = active  # type: ignore[method-assign]
+    service._fetch_remote_workflow_version_spec = not_called  # type: ignore[method-assign]
+    with pytest.raises(ValueError, match="Studio active version has changed"):
+        await service.install_update(7, StrategySpecInstallUpdateRequest(targetVersionLabel="v12"))
