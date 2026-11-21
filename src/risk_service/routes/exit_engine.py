@@ -13,7 +13,7 @@ from typing import Mapping
 from ati_shared_sdk.common.market_data.aggregation import normalize_interval_token
 from ati_shared_sdk.common.pricing_defaults import resolve_min_price_increment
 from ati_shared_sdk.common.risk.models import PositionLimit, RiskRule
-from ati_shared_sdk.common.risk_api import PositionExitLevelUpdate
+from ati_shared_sdk.common.risk_api import CopilotTrailUpdate, PositionExitLevelUpdate
 from src.risk_service.service import RiskRuleConflictError
 from src.risk_service.schemas import (
     ExitEngineSummaryResponse,
@@ -35,7 +35,7 @@ _REVERSE_SIGNAL_POLICIES = {"ignore", "reduce_only", "close_only", "reduce_then_
 async def update_position_exit_level(
     request: Request, payload: PositionExitLevelUpdate, broker_account_id: str,
 ) -> dict[str, object]:
-    from src.risk_service.position_protection import editable_position, trailing_points
+    from src.risk_service.position_protection import editable_position, is_copilot_protection
 
     service = _get_service(request)
     try:
@@ -50,7 +50,7 @@ async def update_position_exit_level(
         signed_gap = (price - market) * direction
         if price <= 0 or (payload.field == "sl" and signed_gap >= 0) or (payload.field == "tp" and signed_gap <= 0):
             raise ValueError("exit_level_on_wrong_side_of_market")
-        if trailing_points(record):
+        if is_copilot_protection(record):
             price = await service._position_protection.edit_trailing_level(record, context, payload.field, price)
         else:
             await service._position_protection.save_level(context, payload.field, price)
@@ -62,6 +62,28 @@ async def update_position_exit_level(
         raise HTTPException(409, detail=str(exc)) from exc
     return {"position_id": payload.position_id, "field": payload.field, "desired_price": price,
             "stop_loss_execution": mode, "confirmed_stop_price": service._position_protection.confirmed(context)}
+
+
+@router.put("/copilot-trail")
+async def update_copilot_trail(request: Request, payload: CopilotTrailUpdate,
+                               broker_account_id: str) -> dict[str, object]:
+    from src.risk_service.position_protection import editable_position
+
+    service = _get_service(request)
+    try:
+        record, context, _ = await editable_position(
+            service, symbol=payload.symbol.strip().upper(), contract_id=payload.contract_id,
+            position_id=payload.position_id, broker_account_id=broker_account_id,
+        )
+        selected = await service._position_protection.change_copilot_trail(
+            record, context, owner_id="copilot-plan:" + payload.operation_id,
+            enabled=payload.enabled, expected_revision=payload.expected_revision,
+        )
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    await service.publish_exit_summary_snapshot(evaluate_positions=False, force=True)
+    return {"position_id": payload.position_id, "enabled": selected.enabled, "revision": selected.revision,
+            "stop_loss_price": selected.levels.stop, "take_profit_price": selected.levels.target}
 
 
 def _extract_exit_settings_from_notes(notes: str | None) -> dict[str, object]:

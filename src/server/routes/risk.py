@@ -28,6 +28,7 @@ from ati_shared_sdk.common.risk_api import (
     PositionEvaluationRequest,
     PositionEvaluationResponse,
     PositionExitLevelUpdate,
+    CopilotTrailUpdate,
     RiskEventsResponse,
     RiskOverviewResponse,
     RiskPerformanceSummary,
@@ -898,6 +899,22 @@ async def update_position_exit_level(
     client = _get_risk_client(request)
     try:
         return await client.update_position_exit_level(
+            await _require_broker_account(request, broker_account_id), payload,
+        )
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.put("/exit/copilot-trail")
+async def update_copilot_trail(
+    request: Request, payload: CopilotTrailUpdate, broker_account_id: str,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Mapping[str, object]:
+    client = _get_risk_client(request)
+    try:
+        return await client.update_copilot_trail(
             await _require_broker_account(request, broker_account_id), payload,
         )
     except RiskServiceUnavailable as exc:

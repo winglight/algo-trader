@@ -19,6 +19,9 @@ from ati_shared_sdk.common.risk.engine import PositionRiskContext
 from ati_shared_sdk.common.strategy_orders_api import OrderSubmissionRequest
 
 from .global_state import GlobalRiskCache
+from .copilot_trail_mode import (
+    ProtectionLevels, TrailMode, apply_trail_mode, change_trail_mode, mode_override,
+)
 from .protective_stop_recovery import stop_lock
 
 BROKER = "broker_stp"
@@ -43,8 +46,12 @@ def editable(context, record) -> bool:
     )))
 
 
+def is_copilot_protection(record):
+    return record is not None and record.metadata.get("kind") == "copilot_order_protection"
+
+
 def trailing_points(record):
-    if record.metadata.get("kind") == "copilot_order_protection":
+    if is_copilot_protection(record):
         return record.metadata.get("trailingPoints") or {}
     return {}
 
@@ -137,6 +144,8 @@ class PositionProtection:
         if not values or self.service._spec_ee_state_store is None:
             return
         state = ee_state(self.service, record, context)
+        if is_copilot_protection(record) and mode_override(state) is not None:
+            return  # The old manual-price cache cannot overwrite this lifecycle mode.
         if "sl" in values:
             state.risk.current_stop_price = values["sl"]
             state.risk.effective_stop_price = values["sl"]
@@ -144,12 +153,95 @@ class PositionProtection:
             state.risk.current_take_profit_price = values["tp"]
             state.risk.manual_take_profit_price = values["tp"]
 
+    async def change_copilot_trail(self, record, context, *, owner_id, enabled, expected_revision):
+        service = self.service
+        if not (is_copilot_protection(record) and context.quantity and context.position_lifecycle_id
+                and owner_id == context.position_owner_id):
+            raise ValueError("copilot_trail_position_unavailable")
+        if service._spec_ee_state_store is None or service._redis_manager is None:
+            raise ValueError("position_protection_storage_unavailable")
+        key = service._protective_stop_key(record=record, context=context)
+        async with stop_lock(service, key):
+            adapter, stop_execution = await self.routing(context)
+            confirmed_stop = None
+            if stop_execution == BROKER:
+                if not adapter:
+                    raise ValueError("copilot_trail_stop_confirmation_unavailable")
+                receipt = await self.observe(context, adapter)
+                confirmed_stop = receipt.get("confirmed_stop_price")
+                pending_stop = receipt.get("requested_stop_price")
+                if (not receipt.get("id") or receipt.get("status") not in {
+                        "Submitted", "PreSubmitted", "Working", "PartiallyFilled",
+                    }
+                        or type(confirmed_stop) not in (int, float)
+                        or (pending_stop is not None and pending_stop != confirmed_stop)):
+                    raise ValueError("copilot_trail_stop_confirmation_unavailable")
+            async with service._lock:
+                if not await service._protective_position_is_current(context):
+                    raise ValueError("position_lifecycle_closed")
+                await service._restore_spec_ee_state(record=record, context=context, strict=True)
+                from .entry_references import restore as restore_entry_references
+                await restore_entry_references(service, record, context)
+                await self.apply_copilot_levels(record, context)
+                state = ee_state(service, record, context)
+                configured = mode_override(state) or (bool(trailing_points(record)), 0)
+                risk = state.risk
+                current_stop = risk.effective_stop_price or risk.current_stop_price or risk.initial_stop_price
+                current_tp = risk.current_take_profit_price or risk.manual_take_profit_price or risk.initial_take_profit_price
+                partial_id = "copilot-partial-target"
+                partial_rule = any(rule.rule_id == partial_id and rule.enabled
+                                   for rule in record.exit_engine_spec.strategy_ee_spec.layers.profit)
+                partial = None
+                if partial_rule and not state.triggered_rules.get(partial_id, {}).get("triggered"):
+                    partial = state.orders.get("entryReference:" + partial_id)
+                    if partial is None:
+                        raise ValueError("copilot_trail_effective_levels_unavailable")
+                if current_stop is None or current_tp is None:
+                    raise ValueError("copilot_trail_effective_levels_unavailable")
+                last = service._parse_datetime_value(risk.trailing_price_timestamp)
+                if enabled and last is not None and (context.market_timestamp is None or context.market_timestamp < last):
+                    raise ValueError("fresh_position_market_price_required")
+                current = TrailMode(configured[0], configured[1], ProtectionLevels(current_stop, current_tp, partial),
+                                    dict(risk.reference_trailing_points))
+                selected = change_trail_mode(current, enabled=enabled, expected_revision=expected_revision,
+                                             market_price=context.market_price, is_long=context.quantity > 0,
+                                             confirmed_stop=confirmed_stop)
+                if selected is not current:
+                    old_risk = risk.model_copy(deep=True)
+                    old_orders = dict(state.orders)
+                    apply_trail_mode(state, selected)
+                    if (context.market_timestamp is not None
+                            and (last is None or context.market_timestamp >= last)):
+                        risk.trailing_price_timestamp = context.market_timestamp.isoformat()
+                    try:
+                        await service._persist_spec_ee_state(record=record, context=context, strict=True)
+                    except BaseException:
+                        state.risk, state.orders = old_risk, old_orders
+                        raise
+                return selected
+
     async def edit_trailing_level(self, record, context, field, price):
         service = self.service
         async with service._lock:
             await service._restore_spec_ee_state(record=record, context=context, strict=True)
             state = ee_state(service, record, context)
             risk = state.risk
+            override = mode_override(state)
+            if not override and not trailing_points(record):
+                await self.save_level(context, field, price)
+                return price
+            if override and not override[0]:
+                old = risk.model_copy(deep=True)
+                if field == "sl":
+                    risk.current_stop_price = risk.effective_stop_price = price
+                else:
+                    risk.current_take_profit_price = risk.manual_take_profit_price = price
+                try:
+                    await service._persist_spec_ee_state(record=record, context=context, strict=True)
+                except BaseException:
+                    state.risk = old
+                    raise
+                return price
             defaults = trailing_points(record)
             points = {**defaults, **risk.reference_trailing_points}
             distance = float(abs(Decimal(str(price)) - Decimal(str(context.market_price))))
@@ -252,7 +344,7 @@ class PositionProtection:
             record = service._resolve_spec_exit_record_for_position(context, require_attribution=True)
             if record is None:
                 continue
-            async with service._lock if trailing_points(record) else nullcontext():
+            async with service._lock if is_copilot_protection(record) else nullcontext():
                 target = await desired_stop(service, record, context)
                 if target is None and record.exit_engine_spec and service._spec_ee_state_store is not None:
                     await service._restore_spec_ee_state(record=record, context=context)
@@ -271,15 +363,26 @@ class PositionProtection:
         adapter, mode = await self.routing(context)
         if not adapter:
             return
-        override = (await self.levels(context)).get("sl") if editable(context, record) and not trailing_points(record) else None
-        if override is not None:
-            target = override
+        override = None
         identity = self._identity(context)
         key = service._protective_stop_key(record=record, context=context)
-        if target is not None and (not math.isfinite(target) or target <= 0):
-            return
-        signature = (mode, target, context.quantity)
         async with stop_lock(service, key):
+            updated_mode = None
+            if is_copilot_protection(record) and service._spec_ee_state_store is not None:
+                async with service._lock:
+                    await service._restore_spec_ee_state(record=record, context=context, strict=True)
+                    state = ee_state(service, record, context)
+                    updated_mode = mode_override(state)
+                    if updated_mode is not None:
+                        # A deferred calculation may straddle a mode switch.
+                        target = state.risk.effective_stop_price or state.risk.current_stop_price
+            if updated_mode is None and editable(context, record) and not trailing_points(record):
+                override = (await self.levels(context)).get("sl")
+                if override is not None:
+                    target = override
+            if target is not None and (not math.isfinite(target) or target <= 0):
+                return
+            signature = (mode, target, context.quantity)
             prior = self._checked.get(identity)
             now = time.monotonic()
             if not force and prior and prior[0] == signature and now < prior[1]:

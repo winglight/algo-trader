@@ -110,7 +110,10 @@ async def prepare(service: Any, pending: Any):
 async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
     """Read each lifecycle's executable state, without evaluating exits in a UI read."""
     from ati_shared_sdk.common.ee_engine import initialize_ee_entry_protection
-    from .position_protection import MANUAL_RECORD, editable, ee_state, manual_levels, trailing_points
+    from .copilot_trail_mode import mode_override
+    from .position_protection import (
+        MANUAL_RECORD, editable, ee_state, is_copilot_protection, manual_levels, trailing_points,
+    )
     result = []
     for position in await service._state_store.list_positions():
         if position.symbol.upper() != symbol.upper() or not position.quantity:
@@ -127,17 +130,23 @@ async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
                 continue
             can_edit = editable(context, record) and position.sec_type in {"FUT", "STK"}
             trailing = bool(trailing_points(record))
+            trail_mode = None
             atr = atr_timeframe = entry_atr = initial_stop = None
             if record is MANUAL_RECORD:
                 levels = await manual_levels(service, context)
                 sl, tp = levels.get("sl"), levels.get("tp")
             else:
                 from .entry_references import restore as restore_entry_references
-                levels = await service._position_protection.levels(context) if can_edit and not trailing else {}
-                async with service._lock if trailing else nullcontext():
+                async with service._lock if is_copilot_protection(record) else nullcontext():
                     await service._restore_spec_ee_state(record=record, context=context)
                     await restore_entry_references(service, record, context)
                     state = ee_state(service, record, context)
+                    mode_state = mode_override(state) if is_copilot_protection(record) else None
+                    levels = (await service._position_protection.levels(context)
+                              if can_edit and not trailing and mode_state is None else {})
+                    if can_edit and is_copilot_protection(record):
+                        enabled, revision = mode_state or (trailing, 0)
+                        trail_mode = {"enabled": enabled, "revision": revision}
                     entry_atr, initial_stop = state.risk.initial_atr, state.risk.initial_stop_price
                     sl = levels.get("sl") or state.risk.current_stop_price or initial_stop
                     tp = levels.get("tp") or state.risk.current_take_profit_price or state.risk.initial_take_profit_price
@@ -158,5 +167,6 @@ async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
                 "atr_value": atr, "atr_timeframe": atr_timeframe, "entry_atr_value": entry_atr,
                 "initial_stop_loss_price": initial_stop, "stop_loss_price": sl, "take_profit_price": tp,
                 "price_editable": can_edit, "stop_loss_execution": mode,
-                "confirmed_stop_price": service._position_protection.confirmed(context)})
+                "confirmed_stop_price": service._position_protection.confirmed(context),
+                **({"copilot_trail": trail_mode} if trail_mode is not None else {})})
     return result

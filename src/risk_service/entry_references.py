@@ -2,7 +2,8 @@
 from collections.abc import Mapping
 from ati_shared_sdk.common.ee_engine import bind_ee_entry_references
 from ati_shared_sdk.common.risk_ee_spec import resolve_ee_rule_semantic
-from .position_protection import ee_state, trailing_points
+from .position_protection import ee_state, is_copilot_protection, trailing_points
+from .copilot_trail_mode import mode_override
 from .spec_exit_scope import verified_detail
 
 
@@ -10,6 +11,10 @@ async def restore(service, record, position):
     spec = record.exit_engine_spec
     if not spec or not spec.strategy_ee_spec or not service._spec_ee_state_store:
         return
+    if is_copilot_protection(record):
+        state = ee_state(service, record, position)
+        if mode_override(state) is not None:
+            return  # An explicit lifecycle mode must survive every later restore.
     points = trailing_points(record)
     if points:
         state = ee_state(service, record, position)
