@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
 
@@ -54,6 +54,7 @@ async def test_noop_paper_never_connects_live_or_restarts_services():
 @pytest.mark.asyncio
 async def test_success_gates_during_mutation_and_idempotency_reuses_operation():
     c = fixture()
+    c.control._get.return_value = [{"position": 0}]
     async def gateway(operation, mode):
         assert c.gates.gate["operation_id"] == operation.operation_id
         assert c.store.selection == mode
@@ -63,6 +64,8 @@ async def test_success_gates_during_mutation_and_idempotency_reuses_operation():
     assert (await c.store.get_current_operation()).status == BrokerSwitchStatus.COMPLETED
     repeated = await c.start("ibkr_paper", request(confirm_live=True), "one", "admin", "trace")
     assert repeated["operation_id"] == result["operation_id"]
+    positions_request = call("http://runner/broker/account/positions")
+    assert c.control._get.await_args_list == [positions_request, positions_request]
     assert c._gateway.await_count == 1
     assert c.gates.gate is None and c.gates.lock is None
 

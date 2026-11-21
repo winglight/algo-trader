@@ -100,7 +100,7 @@ class IBAccountModeCoordinator:
                 await self.gates.release_lock(token)
 
     async def _assert_flat(self):
-        rows = await self.control._get(self.control.broker_runner_url + "/broker/positions")
+        rows = await self.control._get(self.control.broker_runner_url + "/broker/account/positions")
         if not isinstance(rows, list):
             raise RuntimeError("Native position response is unavailable")
         for row in rows:
