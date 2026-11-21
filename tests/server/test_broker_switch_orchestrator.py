@@ -791,6 +791,21 @@ async def test_market_data_degraded_is_accepted_only_when_idle_and_core_dependen
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('payload', [{}, {'total': None}, {'total': -1}, {'total': True}])
+async def test_orders_preflight_rejects_invalid_counts(payload) -> None:
+    control = HttpBrokerSwitchControl(broker_runner_url='http://runner',
+        watchdog_url='http://watchdog', service_urls={'orders': 'http://orders'})
+
+    async def fake_get(url: str):
+        assert url == 'http://orders/orders/broker-switch/preflight'
+        return payload
+
+    control._get = fake_get  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match='Invalid broker switch order count'):
+        await control._orders_blockers()
+
+
+@pytest.mark.asyncio
 async def test_current_preflight_allows_switching_away_from_disconnected_provider() -> None:
     control = HttpBrokerSwitchControl(
         broker_runner_url="http://runner",
@@ -811,7 +826,7 @@ async def test_current_preflight_allows_switching_away_from_disconnected_provide
             raise httpx.ReadTimeout("disconnected provider did not answer")
         if url.endswith("/broker/streams/status"):
             return {"active_stream_count": 0, "blocker": None}
-        if "/orders" in url:
+        if url.endswith("/orders/broker-switch/preflight"):
             return {"total": 0}
         if url.endswith("/strategies"):
             return {"strategies": []}
@@ -847,7 +862,7 @@ async def test_current_preflight_blocks_unavailable_order_check_when_connected()
             raise httpx.ReadTimeout("connected provider did not answer")
         if url.endswith("/broker/streams/status"):
             return {"active_stream_count": 0, "blocker": None}
-        if "/orders" in url:
+        if url.endswith("/orders/broker-switch/preflight"):
             return {"total": 0}
         if url.endswith("/strategies"):
             return {"strategies": []}

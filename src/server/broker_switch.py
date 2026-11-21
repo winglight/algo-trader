@@ -28,12 +28,6 @@ DEPENDENT_SERVICES = (
     "risk",
     "strategy-spec",
 )
-ACTIVE_ORDER_STATUSES = (
-    "PendingSubmit",
-    "PreSubmitted",
-    "Submitted",
-    "Unknown",
-)
 RUNNING_STATES = {"starting", "running", "stopping"}
 BROKER_PROFILE_FUND_FRESH_SECONDS = 300.0
 
@@ -361,11 +355,11 @@ class HttpBrokerSwitchControl:
 
     async def _orders_blockers(self) -> list[BrokerSwitchBlocker]:
         base = self.service_urls["orders"]
-        payload = await self._get(
-            f"{base}/orders",
-            params=[("status", status) for status in ACTIVE_ORDER_STATUSES] + [("page_size", "1")],
-        )
-        return [_blocker("broker_switch_open_orders_present", "orders", "Orders database contains active orders", {"count": int(payload.get("total") or 0)})] if int(payload.get("total") or 0) else []
+        payload = await self._get(f"{base}/orders/broker-switch/preflight")
+        total = payload.get("total") if isinstance(payload, Mapping) else None
+        if type(total) is not int or total < 0:
+            raise RuntimeError("Invalid broker switch order count")
+        return [_blocker("broker_switch_open_orders_present", "orders", "Orders database contains active orders", {"count": total})] if total else []
 
 
     async def _deployment_blockers(self) -> list[BrokerSwitchBlocker]:

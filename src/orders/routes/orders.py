@@ -1004,6 +1004,11 @@ async def _account_history_scope(
     }
 
 
+@router.get("/orders/broker-switch/preflight", summary="Count open orders and option groups for a broker switch")
+async def broker_switch_preflight(request: Request) -> dict[str, int]:
+    return {"total": await _get_repository(request).count_broker_switch_blockers()}
+
+
 @router.get("/orders", summary="List orders with optional filters")
 async def list_orders(
     request: Request,

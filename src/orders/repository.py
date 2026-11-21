@@ -12,7 +12,7 @@ from ati_shared_sdk.common.accounting.rounding import MoneyRoundingPolicy
 from ati_shared_sdk.common.schemas import FundingLedgerEntryV1, canonical_decimal_string
 from enum import Enum
 
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from algo_trader_broker_sdk.metadata import validate_adapter_metadata
 
 from ati_shared_sdk.common.orders import OrderSide
@@ -29,6 +29,13 @@ from .models import (
     TradeLogType,
     PositionEffect,
 )
+
+
+def _is_missing_table(error: DBAPIError | sqlite3.OperationalError) -> bool:
+    cause = error.orig if isinstance(error, DBAPIError) else error
+    return bool(cause.args and cause.args[0] == 1146) or (
+        isinstance(cause, sqlite3.OperationalError) and str(cause).startswith("no such table:")
+    )
 
 
 class OrderRepository(BaseRepository):
@@ -822,6 +829,46 @@ class OrderRepository(BaseRepository):
         else:
             total = row[0]
         return int(total or 0)
+
+    async def count_broker_switch_blockers(self) -> int:
+        legacy_orders = OrderQuery(statuses=[
+            OrderStatus.PENDING_SUBMIT, OrderStatus.PRESUBMITTED,
+            OrderStatus.SUBMITTED, OrderStatus.UNKNOWN,
+        ])
+        where_sql, params = await self._build_filters(legacy_orders)
+        try:
+            # Grouped legs keep their original order rows for the execution ledger.
+            # Count the authoritative group once, even if its legs were hidden.
+            result = await self.fetch_one(f"""
+                SELECT (
+                    SELECT COUNT(*) FROM orders WHERE {where_sql}
+                    AND NOT EXISTS (
+                        SELECT 1 FROM option_order_leg AS leg
+                        JOIN option_order_group AS grp ON grp.group_id = leg.group_id
+                        WHERE leg.order_id = orders.id
+                    )
+                ) + (
+                    SELECT COUNT(*) FROM option_order_group
+                    WHERE status IS NULL OR status NOT IN ('FILLED', 'CANCELED', 'REJECTED', 'EXPIRED')
+                ) AS total
+            """, params)
+        except (DBAPIError, sqlite3.OperationalError) as exc:
+            if not _is_missing_table(exc):
+                raise
+            # An installation predating native option groups has neither table.
+            # A partial schema must never silently fall back to stale leg status.
+            for table in ("option_order_leg", "option_order_group"):
+                try:
+                    await self.fetch_one(f"SELECT 1 FROM {table} WHERE 1 = 0")
+                except (DBAPIError, sqlite3.OperationalError) as probe_error:
+                    if not _is_missing_table(probe_error):
+                        raise
+                else:
+                    raise exc
+            return await self.count(legacy_orders)
+        if result is None:
+            raise RuntimeError("Broker switch order count unavailable")
+        return int(result["total"])
 
     async def list_for_pnl_calendar(self, query: OrderQuery) -> List[OrderRecord]:
         window_start = query.created_from
