@@ -123,9 +123,13 @@ def test_mnq_recap_searches_public_news_and_reads_higher_bars_from_minute_chart(
         if request.url.path=='/market/historical':
             frame=request.url.params['timeframe']
             market_calls.append(frame)
-            assert request.url.params['schedule_backfill']=='false'
-            if frame=='1w':
-                return httpx.Response(503)
+            if frame == '5m':
+                assert request.url.params['schedule_backfill'] == 'false'
+                assert 'wait_for_backfill' not in request.url.params
+            else:
+                assert 'schedule_backfill' not in request.url.params
+                assert request.url.params['wait_for_backfill'] == 'true'
+                assert request.extensions['timeout']['read'] > 120
             return httpx.Response(200,json={'items':[
                 {'timestamp':'2026-11-19T04:00:00+00:00','end':'2026-11-19T22:00:00+00:00','is_closed':True,'close':101},
                 {'timestamp':'2026-11-20T00:00:00+00:00','is_closed':False,'close':999},
@@ -159,9 +163,11 @@ def test_mnq_recap_searches_public_news_and_reads_higher_bars_from_minute_chart(
     assert parts['market.research_window']['date']=='2026-11-19'
     assert parts['market.bars.1d']['timeframe']=='1d' and parts['market.bars.1d']['count']==1
     assert parts['market.bars.1d']['items'][0]['close']==101
+    assert parts['market.bars.4h']['count'] == parts['market.bars.1w']['count'] == 1
     articles=parts['market.external_news']['items']
     assert [(item['citation'],item['title']) for item in articles]==[('news_a','Event')]
-    assert {'MARKET_BARS_1W_UNAVAILABLE','MARKET_EXTERNAL_NEWS_PARTIAL'}<=set(packet['missingInputs'])
+    assert 'MARKET_EXTERNAL_NEWS_PARTIAL' in packet['missingInputs']
+    assert not any(code.startswith(('MARKET_BARS_4H_', 'MARKET_BARS_1W_')) for code in packet['missingInputs'])
 
 
 def test_daily_data_question_requests_daily_bars_without_a_chart_or_unneeded_news():

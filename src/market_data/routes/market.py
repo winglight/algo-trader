@@ -10,7 +10,7 @@ import logging
 import time
 from datetime import UTC, datetime, timedelta
 import re
-from typing import Any, Mapping, Sequence
+from typing import Annotated, Any, Mapping, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
@@ -27,6 +27,7 @@ from ati_shared_sdk.common.broker.dto import BrokerHistoricalNewsRequest
 from ati_shared_sdk.common.broker.errors import BrokerCapabilityError, BrokerError
 from ati_shared_sdk.common.broker.contracts import ContractParams, IBError, INDEX_FUTURE_SYMBOLS
 from ati_shared_sdk.common.market_data.timeframes import coerce_supported_bar_timeframe as _coerce_supported_bar_timeframe
+from ati_shared_sdk.common.workflow_timeframes import workflow_timeframe_seconds
 from src.market_data import financialjuice
 from src.market_data.futures_daily import is_cme_index_daily
 from src.market_data.query import MarketDataQueryError, MarketDataQueryService
@@ -936,9 +937,8 @@ def _detect_historical_gap_ranges(
     if request_start is None or request_end is None:
         return []
 
-    try:
-        interval_seconds = max(resolve_interval_spec(timeframe.replace("bar_", "")).seconds, 1)
-    except Exception:
+    interval = _resolve_bar_interval(timeframe)
+    if interval is None:
         return []
 
     start_point = ensure_utc_datetime(request_start)
@@ -946,7 +946,6 @@ def _detect_historical_gap_ranges(
     if start_point is None or end_point is None or end_point <= start_point:
         return []
 
-    interval = timedelta(seconds=interval_seconds)
     tolerance = interval * 2
     timestamps = sorted(
         parsed
@@ -1205,9 +1204,12 @@ def _merge_bar_records(*collections: list[Mapping[str, Any]]) -> list[dict[str, 
 def _resolve_bar_interval(timeframe: str) -> timedelta | None:
     try:
         spec = resolve_interval_spec(timeframe.replace("bar_", ""))
-    except Exception:
-        return None
-    return timedelta(seconds=max(spec.seconds, 1))
+        return timedelta(seconds=max(spec.seconds, 1))
+    except ValueError:
+        # Native history includes weekly bars, even though the chart
+        # aggregation interval parser does not accept weeks.
+        seconds = workflow_timeframe_seconds(timeframe)
+        return timedelta(seconds=seconds) if seconds is not None else None
 
 
 def _targets_latest_historical_window(
@@ -1764,6 +1766,7 @@ async def get_historical(
     stream: bool = Query(False, description="Return the immediate cached response as a JSON stream"),
     service: MarketDataQueryService = Depends(_get_query_service),
     default_timeframe: str = Depends(_get_default_timeframe),
+    wait_for_backfill: Annotated[bool, Query(description="Wait briefly for requested backfill, then read the cache again")] = False,
 ) -> Any:
     if start and end and end < start:
         raise HTTPException(
@@ -1775,24 +1778,25 @@ async def get_historical(
     # All source/stream variants share the same Redis dataset. Broker requests
     # belong exclusively to the background backfill worker.
     manager = getattr(request.app.state, "history_cache_manager", None)
-    try:
-        if manager is not None:
-            items = await manager.read_bars(
-                symbol=symbol, timeframe=timeframe_value, start=start, end=end,
-            )
-        else:
-            items = await service.fetch_range(
+
+    async def read_cache():
+        try:
+            if manager is not None:
+                return await manager.read_bars(
+                    symbol=symbol, timeframe=timeframe_value, start=start, end=end,
+                )
+            return await service.fetch_range(
                 symbol, timeframe=timeframe_value, start=start, end=end,
             )
-    except MarketDataQueryError as exc:
-        if exc.reason == "cache_miss" or exc.status_code == 404:
-            items = []
-        else:
+        except MarketDataQueryError as exc:
+            if exc.reason == "cache_miss" or exc.status_code == 404:
+                return []
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    except Exception as exc:
-        LOGGER.exception("Historical cache read failed", extra={"symbol": symbol, "timeframe": timeframe_value})
-        raise HTTPException(status_code=503, detail="Historical cache temporarily unavailable") from exc
+        except Exception as exc:
+            LOGGER.exception("Historical cache read failed", extra={"symbol": symbol, "timeframe": timeframe_value})
+            raise HTTPException(status_code=503, detail="Historical cache temporarily unavailable") from exc
 
+    items = await read_cache()
     if schedule_backfill:
         now = datetime.now(UTC)
         end_point = ensure_utc_datetime(end) or now
@@ -1818,6 +1822,12 @@ async def get_historical(
                 ranges=[*tail, *((start, min(stop, gap_end)) for start, stop in missing)],
                 timezone=timezone,
             )
+            if wait_for_backfill:
+                task = _IB_HISTORICAL_BACKFILL_TASKS.get(_historical_backfill_task_key(symbol, timeframe_value))
+                if task is not None:
+                    # A shared backfill continues if this reader times out.
+                    await asyncio.wait({task}, timeout=120)
+                    items = await read_cache()
     payload = _build_historical_response(
         symbol=symbol, timeframe=timeframe_value, items=items, start=start, end=end,
     )

@@ -1138,6 +1138,11 @@ class MarketDataBarPayload(BaseModel):
     volume: float | None = Field(None, description="Traded volume for the interval")
 
 
+class MarketDataHistoricalBarPayload(MarketDataBarPayload):
+    end: datetime | None = None
+    is_closed: bool | None = None
+
+
 class MarketDataRangeResponse(BaseModel):
     """Payload returned when querying raw historical bars."""
 
@@ -1146,7 +1151,7 @@ class MarketDataRangeResponse(BaseModel):
     symbol: str = Field(..., description="Symbol identifier")
     timeframe: str = Field(..., description="Timeframe of the cached data")
     count: int = Field(..., ge=0, description="Number of bars returned")
-    items: list[MarketDataBarPayload] = Field(
+    items: list[MarketDataHistoricalBarPayload] = Field(
         default_factory=list,
         description="Collection of bar entries from the downstream service",
     )
@@ -3076,6 +3081,7 @@ class MarketDataServiceClient:
         source: str | None = None,
         force_ib: bool | None = None,
         schedule_backfill: bool | None = None,
+        wait_for_backfill: bool = False,
     ) -> MarketDataRangeResponse:
         params: dict[str, Any] = {"symbol": symbol}
         if timeframe:
@@ -3091,6 +3097,8 @@ class MarketDataServiceClient:
             params["source"] = source_value
         if schedule_backfill is not None:
             params["schedule_backfill"] = "true" if schedule_backfill else "false"
+        if wait_for_backfill:
+            params["wait_for_backfill"] = "true"
 
         payload = await self._request("GET", "/market/historical", params=params)
         try:
@@ -4642,11 +4650,10 @@ class MarketDataServiceClient:
         headers: Mapping[str, str] | None = None,
     ) -> httpx.Response:
         client = await self._ensure_client()
-        # History is a cache-only read; backfill runs asynchronously in the
-        # market data service, regardless of the legacy source parameter.
         request_timeout: float | httpx.Timeout = self._timeout
         if target_path.rstrip("/").endswith("market/historical"):
-            request_timeout = 15.0
+            # Leave time to reread the cache after the 120-second backfill wait.
+            request_timeout = 130.0 if params and params.get("wait_for_backfill") == "true" else 15.0
         try:
             return await client.request(
                 method,

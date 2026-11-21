@@ -133,7 +133,8 @@ class NativeContextClient:
                 headers={'Authorization':'Bearer '+token}) as client:
             async def read(path,params=None,body=None):
                 # Exact paths are built below; redirects cannot change the peer.
-                async with client.stream('POST' if body is not None else 'GET',path,params=params,**({'json':body} if body is not None else {})) as response:
+                timeout = httpx.Timeout(15, read=140) if params and params.get('wait_for_backfill') == 'true' else 15
+                async with client.stream('POST' if body is not None else 'GET',path,params=params,timeout=timeout,**({'json':body} if body is not None else {})) as response:
                     if response.status_code!=200:
                         raise ValueError('NATIVE_CONTEXT_ACCESS_DENIED' if response.status_code in {401,403,404} else 'NATIVE_CONTEXT_UNAVAILABLE')
                     raw=bytearray()
@@ -182,10 +183,15 @@ class NativeContextClient:
                 timeframe=None
             requests=[('market.price','/market/price/latest',{'symbol':symbol})]
 
-            def add_chart(frame, *, suffix='', end=now):
+            def add_chart(frame, *, suffix='', end=now, backfill=False):
                 interval=require_fixed_bar_timeframe_seconds(frame)
                 start=end-timedelta(seconds=min(interval*128,366*86400))
-                requests.extend([('market.bars'+suffix,'/market/historical',dict(symbol=symbol,timeframe=frame,start=start.isoformat(),end=end.isoformat(),schedule_backfill='false')),
+                params = dict(symbol=symbol, timeframe=frame, start=start.isoformat(), end=end.isoformat())
+                if backfill:
+                    params['wait_for_backfill'] = 'true'
+                else:
+                    params['schedule_backfill'] = 'false'
+                requests.extend([('market.bars'+suffix,'/market/historical',params),
                                  ('market.indicators'+suffix,'/market/indicators/snapshot',dict(symbol=symbol,timeframe=frame))])
 
             researched_primary=False
@@ -193,7 +199,7 @@ class NativeContextClient:
                 for frame in research.timeframes:
                     end=min(now,research.end) if research.start < research.end else now
                     primary=end==now and normalize_workflow_timeframe_token(timeframe)==frame
-                    add_chart(timeframe if primary else frame,suffix='' if primary else '.'+frame,end=end)
+                    add_chart(timeframe if primary else frame,suffix='' if primary else '.'+frame,end=end,backfill=True)
                     researched_primary|=primary
             if timeframe and not researched_primary:
                 try:

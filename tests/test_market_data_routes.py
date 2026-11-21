@@ -6,6 +6,7 @@ from http import HTTPStatus
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -97,6 +98,61 @@ async def test_history_returns_before_backfill_then_caches_and_pushes(monkeypatc
     finally:
         release.set()
         await task
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeframe", ["bar_4h", "bar_1w"])
+async def test_history_can_wait_for_cold_cache_backfill(monkeypatch, timeframe):
+    from src.server.market_data import MarketDataServiceClient
+    from src.server.routes import market as market_gateway
+
+    end = datetime(2026, 11, 20, 23, tzinfo=timezone.utc)
+    start = end - timedelta(days=14)
+    bar_end = start + (timedelta(hours=4) if timeframe == "bar_4h" else timedelta(weeks=1))
+    cached = []
+    fetch = AsyncMock(return_value=market_routes._IBHistoricalFetchResult(items=[
+        {"timestamp": start.isoformat(), "open": 100, "high": 101, "low": 99, "close": 100,
+         "is_closed": True, "end": bar_end.isoformat()}
+    ]))
+
+    async def store(**kwargs):
+        cached.extend(kwargs["bars"])
+
+    manager = SimpleNamespace(
+        read_bars=AsyncMock(side_effect=lambda **kwargs: list(cached)),
+        store_bars=AsyncMock(side_effect=store),
+    )
+    upstream = FastAPI()
+    upstream.include_router(market_routes.router)
+    upstream.state.history_cache_manager = manager
+    upstream.state.market_data_query = SimpleNamespace()
+    monkeypatch.setattr(market_routes, "_fetch_ib_bars", fetch)
+    monkeypatch.setattr(market_routes, "_broker_adapter_is_simulated", AsyncMock(return_value=False))
+    monkeypatch.setattr(market_routes, "_is_non_trading_backfill_range", lambda **kwargs: False)
+    monkeypatch.setattr(market_gateway, "require_service_license", lambda *args, **kwargs: None)
+    gateway = FastAPI()
+    gateway.include_router(market_gateway.router)
+    gateway.state.auth_optional = True
+    native_client = MarketDataServiceClient(
+        "http://market-data", transport=httpx.ASGITransport(app=upstream), retry_attempts=0,
+    )
+    gateway.state.market_data_client = native_client
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway), base_url="http://api") as client:
+            response = await client.get("/market/historical", params={
+                "symbol": "MNQ", "timeframe": timeframe, "start": start.isoformat(), "end": end.isoformat(),
+                "wait_for_backfill": "true",
+            })
+    finally:
+        await native_client.aclose()
+
+    assert response.status_code == 200
+    fetch.assert_awaited_once()
+    assert fetch.await_args.kwargs == dict(symbol="MNQ", timeframe=timeframe, start=start, end=end, timezone=None)
+    assert manager.read_bars.await_count == 2
+    bar, = response.json()["items"]
+    assert bar["close"] == 100 and bar["is_closed"] is True
+    assert datetime.fromisoformat(bar["end"]) == bar_end
 
 
 @pytest.mark.asyncio

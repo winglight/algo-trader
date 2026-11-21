@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
-from typing import Any, Mapping, Sequence
+from typing import Annotated, Any, Mapping, Sequence
 
 from ati_shared_sdk.common.account_api import (
     AccountServiceClient,
@@ -1351,6 +1351,7 @@ async def get_historical_market_data(
     end: datetime | None = Query(None, description="Inclusive end timestamp"),
     schedule_backfill: bool = Query(True, description="Allow native backfill scheduling; false reads cached history only"),
     user: AuthenticatedUser = Depends(get_current_user),
+    wait_for_backfill: Annotated[bool, Query(description="Wait for historical backfill before returning cached bars")] = False,
 ) -> MarketDataRangeResponse:
     client = _get_market_client(request)
     try:
@@ -1360,6 +1361,7 @@ async def get_historical_market_data(
             start=start,
             end=end,
             **({"schedule_backfill":False} if not schedule_backfill else {}),
+            **({"wait_for_backfill": True} if wait_for_backfill else {}),
         )
     except MarketDataServiceUnavailable as exc:
         LOGGER.warning(
