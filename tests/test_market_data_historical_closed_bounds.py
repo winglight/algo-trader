@@ -269,3 +269,36 @@ async def test_paxos_daily_chart_rebuilds_weekend_and_updates_the_actual_session
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+
+
+@pytest.mark.asyncio
+async def test_daily_cache_does_not_offer_a_broker_bar_labelled_in_the_future(monkeypatch):
+    as_of = datetime(2026, 11, 21, 7, tzinfo=UTC)
+    future = {"timestamp": "2026-11-23T05:00:00+00:00", "close": 57890}
+    previous = {"timestamp": "2026-11-20T05:00:00+00:00", "close": 58344.25}
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return as_of.astimezone(tz)
+
+    monkeypatch.setattr(module, "datetime", Clock)
+    monkeypatch.setattr(market_routes, "datetime", Clock)
+    service = module.MarketDataService(MarketDataServiceSettings())
+    manager = SimpleNamespace(
+        latest_bar=AsyncMock(return_value=future),
+        read_bars=AsyncMock(return_value=[previous]),
+    )
+    service._history_cache_manager = manager
+    latest = await service.get_latest_bar_by_symbol("BTCUSD", timeframe="bar_1d", ensure_snapshot=False)
+    assert latest["timestamp"] == previous["timestamp"]
+    assert manager.read_bars.await_args.kwargs["end"] == as_of
+
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(history_cache_manager=manager)))
+    result = await market_routes.get_historical(
+        request, symbol="BTCUSD", timeframe="bar_1d", start=None, end=None, source=None,
+        timezone=None, stream=False, schedule_backfill=False, service=SimpleNamespace(),
+        default_timeframe="bar_1m",
+    )
+    assert result["items"][0]["timestamp"] == previous["timestamp"]
+    assert manager.read_bars.await_args.kwargs["end"] == as_of

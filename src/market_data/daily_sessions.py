@@ -64,6 +64,17 @@ def paxos_daily_session(stamp: datetime) -> tuple[datetime, datetime, datetime] 
     )
 
 
+def is_paxos_daily(timeframe: str, sec_type: str, exchange: str | None) -> bool:
+    return timeframe == "bar_1d" and sec_type == "CRYPTO" and exchange == "PAXOS"
+
+
+def paxos_native_day_is_closed(label: datetime, *, as_of: datetime) -> bool:
+    # The provider can label its active Friday-to-Monday aggregate as Monday.
+    # Its date label is neither a safe close timestamp nor a chart session.
+    day = label.astimezone(_EASTERN).date()
+    return as_of >= datetime.combine(day, time(16), _EASTERN)
+
+
 def aggregate_paxos_days(bars: Iterable[HistoricalBar], *, as_of: datetime) -> list[dict[str, Any]]:
     """Regroup IB's hourly AGGTRADES bars by the actual daily session."""
     sessions = defaultdict(dict)

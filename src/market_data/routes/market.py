@@ -1779,15 +1779,19 @@ async def get_historical(
     # All source/stream variants share the same Redis dataset. Broker requests
     # belong exclusively to the background backfill worker.
     manager = getattr(request.app.state, "history_cache_manager", None)
+    cache_end = end
+    if timeframe_value == "bar_1d":
+        now = datetime.now(UTC)
+        cache_end = min(ensure_utc_datetime(end) or now, now)
 
     async def read_cache():
         try:
             if manager is not None:
                 return await manager.read_bars(
-                    symbol=symbol, timeframe=timeframe_value, start=start, end=end,
+                    symbol=symbol, timeframe=timeframe_value, start=start, end=cache_end,
                 )
             return await service.fetch_range(
-                symbol, timeframe=timeframe_value, start=start, end=end,
+                symbol, timeframe=timeframe_value, start=start, end=cache_end,
             )
         except MarketDataQueryError as exc:
             if exc.reason == "cache_miss" or exc.status_code == 404:

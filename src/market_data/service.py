@@ -29,7 +29,10 @@ from ati_shared_sdk.common.broker.instrument_factory import BrokerContractFactor
 from ati_shared_sdk.common.market_history_bounds import (
     intraday_history_request_bounds, historical_bar_is_complete,
 )
-from .daily_sessions import DailySession, aggregate_paxos_days, native_daily_session, paxos_daily_session
+from .daily_sessions import (
+    DailySession, aggregate_paxos_days, is_paxos_daily, native_daily_session,
+    paxos_daily_session, paxos_native_day_is_closed,
+)
 from ati_shared_sdk.common.runtime_control import invoke_runtime_action
 from ati_shared_sdk.common.broker import (
     BrokerCapabilityError,
@@ -2093,9 +2096,8 @@ class _SubscriptionHandle:
                     ):
                         daily_session = self.service._native_daily_session(self.config, timeframe, use_rth)
                         if (
-                            self.config.sec_type == "CRYPTO"
-                            and self.config.exchange == "PAXOS"
-                            and daily_chart_task is None
+                            daily_chart_task is None
+                            and is_paxos_daily(timeframe, self.config.sec_type, self.config.exchange)
                         ):
                             self.daily_chart_quotes = asyncio.Queue(maxsize=1)
                             daily_chart_task = asyncio.create_task(
@@ -4153,6 +4155,18 @@ class MarketDataService:
                 if callable(reader):
                     try:
                         latest = await reader(symbol=symbol, timeframe=timeframe_key)
+                        now = datetime.now(UTC)
+                        if (
+                            latest is not None
+                            and timeframe_key == "bar_1d"
+                            and (stamp := _parse_iso_timestamp(latest.get("timestamp"))) is not None
+                            and stamp > now
+                        ):
+                            recent = await manager.read_bars(
+                                symbol=symbol, timeframe=timeframe_key,
+                                start=now - timedelta(days=7), end=now,
+                            )
+                            latest = recent[-1] if recent else None
                     except Exception as exc:
                         raise RealTimeDataUnavailableError(
                             "Historical bar cache is unavailable", reason="cache_unavailable",
@@ -5273,6 +5287,12 @@ class MarketDataService:
                     and (bounds := daily_session(stamp)) is not None
                     and bounds[1] <= end_time
                 ]
+            elif is_paxos_daily(timeframe, handle.config.sec_type, handle.config.exchange):
+                combined_bars = [
+                    row for row in combined_bars
+                    if (stamp := _parse_iso_timestamp(row.get("timestamp"))) is not None
+                    and paxos_native_day_is_closed(stamp, as_of=end_time)
+                ]
         normalization_context = self._normalization_context(handle.config)
         normalised_combined: list[dict[str, Any]] = []
         for record in combined_bars:
@@ -6067,6 +6087,9 @@ class MarketDataService:
                 bars = [self._normalise_bar_values(handle.config, dict(row))[0] for row in rows]
                 await self._publish_daily_chart(handle.config, bars, source="paxos_daily_chart")
             quote = await quotes.get()
+            await asyncio.sleep(0.25)
+            if not quotes.empty():
+                quote = quotes.get_nowait()
 
     def _offer_paxos_chart_price(self, payload: Mapping[str, Any]) -> None:
         symbol = str(payload.get("symbol") or "").upper()
@@ -6108,6 +6131,11 @@ class MarketDataService:
                 preview, _ = self._normalise_bar_values(handle.config, bar_dict)
                 await self._publish_daily_chart(handle.config, [preview], source="broker_daily_preview")
                 return
+        elif (
+            is_paxos_daily(timeframe, handle.config.sec_type, handle.config.exchange)
+            and not paxos_native_day_is_closed(bar.time, as_of=received_at)
+        ):
+            return
         is_new_bar = watermark is None or (timestamp is not None and timestamp > watermark)
         bar_dict, context = self._normalise_bar_values(handle.config, bar_dict)
         payload = self._serialize_bar_update(handle, bar_dict, context=context)
@@ -6560,6 +6588,13 @@ class MarketDataService:
                     reason="ib_request_failed",
                 ) from exc
 
+        if (
+            bars
+            and is_paxos_daily(timeframe, snapshot_config.sec_type, snapshot_config.exchange)
+            and await self._active_broker_adapter_id() == "ibkr_paper"
+        ):
+            now = datetime.now(UTC)
+            bars = [bar for bar in bars if paxos_native_day_is_closed(bar.time, as_of=now)]
         if not bars:
             placeholder = self._build_placeholder_snapshot(
                 snapshot_config,
@@ -6719,10 +6754,13 @@ class MarketDataService:
 
         bar_size = _timeframe_to_ib_bar_size(timeframe_token)
         daily_session = None
+        paxos_daily = False
         if timeframe_token == "bar_1d" and await self._active_broker_adapter_id() == "ibkr_paper":
             daily_session = self._native_daily_session(
                 config, timeframe_token, config.resolved_bar_use_rth(self.settings) if use_rth is None else use_rth,
             )
+            paxos_daily = is_paxos_daily(timeframe_token, config.sec_type, config.exchange)
+        as_of = min(end_utc, datetime.now(UTC))
         all_bars: list[Any] = []
         historical_gate = self._historical_gate
         sub_span_days = 7 if interval_td <= timedelta(minutes=1) else 30
@@ -6919,6 +6957,8 @@ class MarketDataService:
             if start_utc and timestamp < start_utc:
                 continue
             if timestamp > end_utc:
+                continue
+            if paxos_daily and not paxos_native_day_is_closed(timestamp, as_of=as_of):
                 continue
             record = _bar_to_dict(bar)
             record["symbol"] = symbol
