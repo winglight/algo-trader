@@ -29,7 +29,8 @@ from ati_shared_sdk.common.broker.contracts import ContractParams, IBError, INDE
 from ati_shared_sdk.common.market_data.timeframes import coerce_supported_bar_timeframe as _coerce_supported_bar_timeframe
 from ati_shared_sdk.common.workflow_timeframes import workflow_timeframe_seconds
 from src.market_data import financialjuice
-from src.market_data.futures_daily import is_cme_index_daily
+from ati_shared_sdk.common.broker.contracts import infer_security_type
+from src.market_data.daily_sessions import native_daily_session
 from src.market_data.query import MarketDataQueryError, MarketDataQueryService
 from src.market_data.service import (
     MarketDataService,
@@ -1804,7 +1805,11 @@ async def get_historical(
         start_point = ensure_utc_datetime(start) or end_point - interval * 1000
         tail = []
         gap_end = end_point
-        if is_cme_index_daily(symbol, timeframe_value) and end_point >= now - timedelta(hours=1):
+        daily_session = native_daily_session(
+            symbol, timeframe_value, sec_type=infer_security_type(symbol, None, {}),
+            exchange=None, currency=None, use_rth=False,
+        )
+        if daily_session and end_point >= now - timedelta(hours=1):
             # Refresh the last closed sessions even when all their labels are
             # cached. A prior request may have read them before settlement.
             tail_end = min(end_point, now)

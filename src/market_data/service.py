@@ -29,7 +29,7 @@ from ati_shared_sdk.common.broker.instrument_factory import BrokerContractFactor
 from ati_shared_sdk.common.market_history_bounds import (
     intraday_history_request_bounds, historical_bar_is_complete,
 )
-from .futures_daily import cme_index_daily_session, is_cme_index_daily
+from .daily_sessions import DailySession, aggregate_paxos_days, native_daily_session, paxos_daily_session
 from ati_shared_sdk.common.runtime_control import invoke_runtime_action
 from ati_shared_sdk.common.broker import (
     BrokerCapabilityError,
@@ -1817,6 +1817,7 @@ class _SubscriptionHandle:
     bar_task: asyncio.Task[None] | None = None
     dom_task: asyncio.Task[None] | None = None
     ticker_task: asyncio.Task[None] | None = None
+    daily_chart_quotes: asyncio.Queue[tuple[datetime, float]] | None = field(default=None, init=False, repr=False)
     last_bar_monotonic: float = 0.0
     last_dom_monotonic: float = 0.0
     last_ticker_monotonic: float = 0.0
@@ -2047,6 +2048,7 @@ class _SubscriptionHandle:
 
     async def _run_bar_stream(self) -> None:
         competing_session_failures = 0
+        daily_chart_task = None
         try:
             LOGGER.info(
                 "Live bar stream task entered",
@@ -2083,12 +2085,22 @@ class _SubscriptionHandle:
                         self.service.settings
                     )
                     use_rth = self.config.resolved_bar_use_rth(self.service.settings)
-                    cme_daily = (
-                        self.config.keep_up_to_date
-                        and not use_rth
-                        and is_cme_index_daily(self.config.symbol, timeframe)
+                    daily_session = None
+                    if (
+                        timeframe == "bar_1d"
+                        and self.config.keep_up_to_date
                         and await self.service._active_broker_adapter_id() == "ibkr_paper"
-                    )
+                    ):
+                        daily_session = self.service._native_daily_session(self.config, timeframe, use_rth)
+                        if (
+                            self.config.sec_type == "CRYPTO"
+                            and self.config.exchange == "PAXOS"
+                            and daily_chart_task is None
+                        ):
+                            self.daily_chart_quotes = asyncio.Queue(maxsize=1)
+                            daily_chart_task = asyncio.create_task(
+                                self.service._run_paxos_daily_chart(self, client, contract, self.daily_chart_quotes)
+                            )
                     async with self.service._claim_live_request(
                         stream="bars",
                         symbol=self.config.symbol,
@@ -2116,7 +2128,7 @@ class _SubscriptionHandle:
                                     use_rth=use_rth,
                                     keep_up_to_date=self.config.keep_up_to_date,
                                     emit_history=False,
-                                    **({"include_open": True} if cme_daily else {}),
+                                    **({"include_open": True} if daily_session else {}),
                                 )
                         )
                         LOGGER.info(
@@ -2134,8 +2146,8 @@ class _SubscriptionHandle:
                             async for bar in stream:
                                 if not self.owns_stream_task("bars"):
                                     break
-                                if cme_daily:
-                                    await self.service._handle_bar_update(self, bar, cme_daily=True)
+                                if daily_session:
+                                    await self.service._handle_bar_update(self, bar, daily_session=daily_session)
                                 else:
                                     await self.service._handle_bar_update(self, bar)
                                 competing_session_failures = 0
@@ -2147,6 +2159,8 @@ class _SubscriptionHandle:
                 except Exception as exc:
                     if not self.config.should_auto_restart(self.service.settings) or not (is_transport_failure(exc) or isinstance(exc, httpx.TransportError)):
                         self._await_source('bars', exc)
+                        if daily_chart_task is not None:
+                            await daily_chart_task
                         break
                     LOGGER.warning('Native stream transport disconnected for %s: %s', self.config.subscription_id, exc)
                     await asyncio.sleep(max(.1, self.config.restart_delay(self.service.settings)))
@@ -2156,6 +2170,11 @@ class _SubscriptionHandle:
                         break
                     await asyncio.sleep(max(0.1, self.config.restart_delay(self.service.settings)))
         finally:
+            self.daily_chart_quotes = None
+            if daily_chart_task is not None:
+                daily_chart_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await daily_chart_task
             self.bar_request_id = None
             current_task = _safe_current_task()
             if self.bar_task is current_task:
@@ -5243,16 +5262,17 @@ class MarketDataService:
                     stamp, interval, request_start=stamp, request_end=end_time,
                 )
             ]
-        elif (
-            not handle.config.resolved_bar_use_rth(self.settings)
-            and is_cme_index_daily(handle.config.symbol, timeframe)
-            and await self._active_broker_adapter_id() == "ibkr_paper"
-        ):
-            combined_bars = [
-                row for row in combined_bars
-                if (stamp := _parse_iso_timestamp(row.get("timestamp"))) is not None
-                and cme_index_daily_session(stamp)[1] <= end_time
-            ]
+        elif timeframe == "bar_1d" and await self._active_broker_adapter_id() == "ibkr_paper":
+            daily_session = self._native_daily_session(
+                handle.config, timeframe, handle.config.resolved_bar_use_rth(self.settings),
+            )
+            if daily_session:
+                combined_bars = [
+                    row for row in combined_bars
+                    if (stamp := _parse_iso_timestamp(row.get("timestamp"))) is not None
+                    and (bounds := daily_session(stamp)) is not None
+                    and bounds[1] <= end_time
+                ]
         normalization_context = self._normalization_context(handle.config)
         normalised_combined: list[dict[str, Any]] = []
         for record in combined_bars:
@@ -5985,9 +6005,86 @@ class MarketDataService:
         config.contract = contract_candidate
         return contract_candidate
 
+    @staticmethod
+    def _native_daily_session(config: MarketDataSubscription, timeframe: str, use_rth: bool) -> DailySession | None:
+        return native_daily_session(
+            config.symbol, timeframe, sec_type=config.sec_type, exchange=config.exchange,
+            currency=config.currency, use_rth=use_rth,
+        )
+
+    async def _publish_daily_chart(
+        self, config: MarketDataSubscription, bars: list[dict[str, Any]], *, source: str,
+    ) -> None:
+        await self._publish(self.settings.channel_name("market_data.backfill.history"), {
+            "symbol": config.symbol,
+            "timeframe": "bar_1d",
+            "bars": bars,
+            "is_snapshot": True,
+            "source": source,
+        })
+
+    async def _run_paxos_daily_chart(
+        self, handle: _SubscriptionHandle, client: BrokerRunnerClient, contract: Any,
+        quotes: asyncio.Queue[tuple[datetime, float]],
+    ) -> None:
+        # IB groups weekend trades in its Monday daily candle. Hourly
+        # AGGTRADES observes the actual 16:01–16:00 ET session boundaries.
+        # Seed from broker OHLCV, then use the existing price push to advance
+        # the active bar and refresh broker volume when the source hour changes.
+        rows = []
+        quote = None
+        requested = None
+        retry_at = 0.0
+        while True:
+            as_of = datetime.now(UTC)
+            session = paxos_daily_session(as_of)
+            request_key = (as_of.replace(minute=0, second=0, microsecond=0), session)
+            if request_key != requested or (retry_at and monotonic() >= retry_at):
+                requested = request_key
+                try:
+                    async with self._claim_live_request(
+                        stream="historical_bars", symbol=handle.config.symbol, timeframe="bar_1h",
+                    ):
+                        async with _optional_historical_gate(self._historical_gate, priority=True):
+                            hourly = await client.get_historical_data(
+                                contract, end_datetime="", duration="5 D", bar_size="1 hour",
+                                what_to_show="AGGTRADES", use_rth=False,
+                            )
+                    if aggregate := aggregate_paxos_days(hourly or [], as_of=as_of):
+                        rows = aggregate
+                except Exception:
+                    LOGGER.warning("Paxos chart history unavailable for %s", handle.config.symbol, exc_info=True)
+                has_active = session is None or (rows and rows[-1]["timestamp"] == session[0].isoformat())
+                retry_at = 0.0 if has_active else monotonic() + 30
+                if not quotes.empty():
+                    quote = quotes.get_nowait()
+            if rows:
+                tail = rows[-1]
+                if quote is not None and session and tail["timestamp"] == session[0].isoformat():
+                    stamp, price = quote
+                    if session[1] <= stamp < session[2]:
+                        tail.update(high=max(tail["high"], price), low=min(tail["low"], price), close=price)
+                bars = [self._normalise_bar_values(handle.config, dict(row))[0] for row in rows]
+                await self._publish_daily_chart(handle.config, bars, source="paxos_daily_chart")
+            quote = await quotes.get()
+
+    def _offer_paxos_chart_price(self, payload: Mapping[str, Any]) -> None:
+        symbol = str(payload.get("symbol") or "").upper()
+        handle = self._subscriptions.get(f"{symbol}|bar_1d")
+        if handle is None or handle.daily_chart_quotes is None:
+            return
+        stamp = _parse_iso_timestamp(payload.get("timestamp"))
+        price = payload.get("price")
+        if stamp is None or payload.get("price_source") != "last" or not isinstance(price, (int, float)):
+            return
+        quotes = handle.daily_chart_quotes
+        if quotes.full():
+            quotes.get_nowait()
+        quotes.put_nowait((stamp, price))
+
     async def _handle_bar_update(
         self, handle: _SubscriptionHandle, bar: HistoricalBar, *,
-        delivery_kind="PUSH", cme_daily: bool = False,
+        delivery_kind="PUSH", daily_session: DailySession | None = None,
     ) -> None:
         received_at = datetime.now(UTC)
         started_at = monotonic()
@@ -5996,8 +6093,11 @@ class MarketDataService:
         timeframe = handle.config.resolved_bar_timeframe(self.settings)
         timestamp = bar_dict["timestamp"]
         watermark = self._bar_watermarks.get(handle.config.subscription_id)
-        if cme_daily:
-            session_start, session_end = cme_index_daily_session(bar.time)
+        if daily_session:
+            bounds = daily_session(bar.time)
+            if bounds is None:
+                return
+            session_start, session_end = bounds
             if received_at < session_start or (watermark and timestamp < watermark):
                 return
             closed = received_at >= session_end
@@ -6006,13 +6106,7 @@ class MarketDataService:
             )
             if not closed:
                 preview, _ = self._normalise_bar_values(handle.config, bar_dict)
-                await self._publish(self.settings.channel_name("market_data.backfill.history"), {
-                    "symbol": handle.config.symbol,
-                    "timeframe": timeframe,
-                    "bars": [preview],
-                    "is_snapshot": True,
-                    "source": "broker_daily_preview",
-                })
+                await self._publish_daily_chart(handle.config, [preview], source="broker_daily_preview")
                 return
         is_new_bar = watermark is None or (timestamp is not None and timestamp > watermark)
         bar_dict, context = self._normalise_bar_values(handle.config, bar_dict)
@@ -6152,6 +6246,7 @@ class MarketDataService:
         payload = self._serialize_price_tick(handle, tick)
         latest_price_payload = _build_latest_price_payload(payload, observed_at=datetime.now(UTC))
         latest_price_payload['delivery_kind'] = 'PUSH'
+        self._offer_paxos_chart_price(latest_price_payload)
         async with self._state_lock:
             self._latest_ticker[handle.config.subscription_id] = payload
             self._latest_price[handle.config.subscription_id] = latest_price_payload
@@ -6623,11 +6718,11 @@ class MarketDataService:
                 raise MarketDataServiceError("IB client unavailable for historical bars")
 
         bar_size = _timeframe_to_ib_bar_size(timeframe_token)
-        cme_daily = (
-            is_cme_index_daily(symbol, timeframe_token)
-            and not (config.resolved_bar_use_rth(self.settings) if use_rth is None else use_rth)
-            and await self._active_broker_adapter_id() == "ibkr_paper"
-        )
+        daily_session = None
+        if timeframe_token == "bar_1d" and await self._active_broker_adapter_id() == "ibkr_paper":
+            daily_session = self._native_daily_session(
+                config, timeframe_token, config.resolved_bar_use_rth(self.settings) if use_rth is None else use_rth,
+            )
         all_bars: list[Any] = []
         historical_gate = self._historical_gate
         sub_span_days = 7 if interval_td <= timedelta(minutes=1) else 30
@@ -6695,17 +6790,15 @@ class MarketDataService:
                         range_start, range_end, interval_td, overall_end=end_utc,
                     ) if intraday else (range_start, range_end)
                 )
-                if cme_daily:
+                if daily_session:
                     # The bar's date is inside the requested range even when
                     # its session opens on the prior evening. Extend internal
                     # chunks through the closing bell without reading past
                     # the caller's actual as-of time.
                     request_start = range_start - timedelta(days=1)
-                    request_end = min(
-                        max(range_end, cme_index_daily_session(range_end)[1]),
-                        end_utc, datetime.now(UTC),
-                    )
-                if (intraday or cme_daily) and request_end <= request_start:
+                    bounds = daily_session(range_end)
+                    request_end = min(max(range_end, bounds[1]) if bounds else range_end, end_utc, datetime.now(UTC))
+                if (intraday or daily_session) and request_end <= request_start:
                     return []
                 duration = _duration_from_bounds(request_start, request_end)
                 end_stamp = _format_broker_timestamp(request_end, tz=timezone)
@@ -6747,12 +6840,13 @@ class MarketDataService:
                                 request_start=request_start, request_end=request_end,
                             )
                         ]
-                    if cme_daily:
+                    if daily_session:
                         return [
                             bar for bar in chunk_bars or []
                             if (stamp := _ensure_datetime(getattr(bar, "time", None))) is not None
                             and range_start <= stamp <= range_end
-                            and cme_index_daily_session(stamp)[1] <= request_end
+                            and (bounds := daily_session(stamp)) is not None
+                            and bounds[1] <= request_end
                         ]
                     return list(chunk_bars or [])
                 except Exception as exc:
@@ -6828,8 +6922,8 @@ class MarketDataService:
                 continue
             record = _bar_to_dict(bar)
             record["symbol"] = symbol
-            if cme_daily:
-                session_start, session_end = cme_index_daily_session(timestamp)
+            if daily_session and (bounds := daily_session(timestamp)) is not None:
+                session_start, session_end = bounds
                 record.update(
                     start=session_start.isoformat(), end=session_end.isoformat(), is_closed=True,
                 )

@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -6,6 +7,7 @@ import pytest
 
 from src.market_data import service as module
 from src.market_data.config import MarketDataServiceSettings, MarketDataSubscription
+from src.market_data.daily_sessions import paxos_daily_session
 from src.market_data.routes import market as market_routes
 
 UTC = timezone.utc
@@ -150,7 +152,8 @@ async def test_mnq_evening_daily_stream_only_sends_active_session_to_chart(monke
     monkeypatch.setattr(service, "_publish", publish)
     bar = SimpleNamespace(time=stamp, open=26599.25, high=26606, low=26371.25,
                           close=26430.5, volume=371294, wap=None, count=None)
-    await service._handle_bar_update(handle, bar, cme_daily=True)
+    daily_session = service._native_daily_session(config, "bar_1d", False)
+    await service._handle_bar_update(handle, bar, daily_session=daily_session)
 
     channel, payload = publish.await_args.args
     assert channel.endswith("market_data.backfill.history")
@@ -161,3 +164,108 @@ async def test_mnq_evening_daily_stream_only_sends_active_session_to_chart(monke
     assert preview["is_closed"] is False
     assert config.subscription_id not in service._latest_bar
     assert config.subscription_id not in service._bar_watermarks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hour, label_day, expects_preview", [
+    (15, 20, True),  # Friday, during the regular session
+    (22, 20, True),  # Friday, during the extended session
+    (15, 21, False),  # Saturday
+])
+async def test_us_equity_daily_preview_respects_the_session(monkeypatch, hour, label_day, expects_preview):
+    stamp = datetime(2026, 11, label_day, 5, tzinfo=UTC)
+    as_of = stamp.replace(hour=hour)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return as_of.astimezone(tz)
+
+    monkeypatch.setattr(module, "datetime", Clock)
+    service = module.MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(
+        symbol="NVDA", exchange="SMART", currency="USD", bar_timeframe="bar_1d",
+    )
+    publish = AsyncMock()
+    monkeypatch.setattr(service, "_publish", publish)
+    bar = SimpleNamespace(time=stamp, open=143.94, high=144.69, low=124.51,
+                          close=130.01, volume=466523641, wap=None, count=None)
+    await service._handle_bar_update(
+        SimpleNamespace(config=config), bar,
+        daily_session=service._native_daily_session(config, "bar_1d", False),
+    )
+    assert publish.await_count == int(expects_preview)
+    if expects_preview:
+        preview, = publish.await_args.args[1]["bars"]
+        assert preview["timestamp"] == stamp.isoformat()
+        assert preview["open"] == 143.94
+        assert preview["close"] == 130.01
+        assert preview["is_closed"] is False
+    assert not service._latest_bar
+    assert not service._bar_watermarks
+
+
+@pytest.mark.asyncio
+async def test_paxos_daily_chart_rebuilds_weekend_and_updates_the_actual_session(monkeypatch):
+    as_of = datetime(2026, 11, 21, 7, 21, tzinfo=UTC)
+    friday_label, friday_open, friday_close = paxos_daily_session(as_of - timedelta(days=1))
+    saturday_label, saturday_open, saturday_close = paxos_daily_session(as_of)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return as_of.astimezone(tz)
+
+    monkeypatch.setattr(module, "datetime", Clock)
+    def hourly(stamp, open_, high, low, close, volume):
+        return SimpleNamespace(time=stamp, open=open_, high=high, low=low, close=close, volume=volume)
+
+    bars = [
+        hourly(friday_open - timedelta(hours=2), 63150, 63777, 62500, 63000, 200),
+        hourly(friday_open, 62000, 62157, 61360.25, 61471.5, 15),
+        hourly(friday_close - timedelta(hours=1), 58473, 58705.5, 57673.75, 58353.25, 120),
+        hourly(saturday_open, 58395.25, 59297, 58078.25, 58885.5, 86),
+        hourly(as_of.replace(minute=0), 55713.25, 57746.25, 55093.25, 57702.25, 22),
+    ]
+    client = SimpleNamespace(get_historical_data=AsyncMock(return_value=bars))
+    service = module.MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(symbol="BTCUSD", sec_type="CRYPTO", exchange="PAXOS",
+                                    bar_timeframe="bar_1d", enable_bars=True)
+    handle = module._SubscriptionHandle(service, config, None)
+    handle.daily_chart_quotes = asyncio.Queue(maxsize=1)
+    service._subscriptions[config.subscription_id] = handle
+    published = asyncio.Queue()
+
+    async def publish(channel, payload):
+        assert channel.endswith("market_data.backfill.history")
+        assert payload["source"] == "paxos_daily_chart"
+        published.put_nowait(payload["bars"])
+
+    monkeypatch.setattr(service, "_publish", publish)
+    task = asyncio.create_task(service._run_paxos_daily_chart(handle, client, None, handle.daily_chart_quotes))
+    try:
+        completed, active = await asyncio.wait_for(published.get(), timeout=1)
+        assert completed["timestamp"] == friday_label.isoformat()
+        assert completed["close"] == 58353.25
+        assert completed["is_closed"] is True
+        assert active["timestamp"] == saturday_label.isoformat()
+        assert active["end"] == saturday_close.isoformat()
+        assert active["open"] == 58395.25
+        assert active["close"] == 57702.25
+        assert active["volume"] == 108
+        assert active["is_closed"] is False
+
+        service._offer_paxos_chart_price({
+            "symbol": "BTCUSD", "timestamp": as_of.isoformat(), "price": 54800, "price_source": "last",
+        })
+        completed_after_quote, active_after_quote = await asyncio.wait_for(published.get(), timeout=1)
+        assert completed_after_quote == completed
+        assert active_after_quote["close"] == active_after_quote["low"] == 54800
+        assert active_after_quote["volume"] == 108
+        assert not service._latest_bar
+        assert not service._bar_watermarks
+        assert client.get_historical_data.await_count == 1
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
