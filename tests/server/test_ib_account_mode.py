@@ -10,7 +10,7 @@ from src.server.broker_switch import BrokerSwitchConflict
 from ati_shared_sdk.common.broker_switch import BrokerSwitchOperation, BrokerSwitchStatus, BrokerSwitchBlocker
 from tests.server.test_broker_switch_orchestrator import _Store
 from src.broker_adapters.ib_account_mode import ib_account_mode_config
-from tools.ib_account_mode import persist_gateway_mode, replacement_config
+from tools.ib_account_mode import persist_gateway_mode, read_gateway_login, replacement_config
 
 
 def fixture():
@@ -149,6 +149,48 @@ def test_compose_persistence_changes_only_mode(tmp_path):
     before = file.read_text()
     with pytest.raises(ValueError): persist_gateway_mode(file, "arbitrary")
     assert file.read_text() == before
+
+
+def test_mode_specific_gateway_login_uses_dotenv_and_persists_references(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    initial = (
+        "services:\n  ib-gateway:\n    environment:\n"
+        "      - TWS_USERID=${TWS_USERID}\n"
+        "      - TWS_PASSWORD=${TWS_PASSWORD}\n"
+        "      - TRADING_MODE=paper\n"
+    )
+    compose.write_text(initial)
+    env = tmp_path / ".env"
+    env.write_text("TWS_USERID=paper-test\nTWS_PASSWORD=paper-pass\n"
+                   "TWS_LIVE_USERID=live-test\nTWS_LIVE_PASSWORD='local$literal${UNCHANGED}'\n")
+    paper_env = ["TWS_USERID=paper-test", "TWS_PASSWORD=paper-pass", "TRADING_MODE=paper", "TZ=UTC"]
+    before = {"Config": {"Env": paper_env}, "Image": "sha256:pinned", "HostConfig": {}}
+
+    live = replacement_config(before, "live", read_gateway_login(compose, "live"))
+    persist_gateway_mode(compose, "live", mode_specific_login=True)
+    live_text = compose.read_text()
+    assert set(live["Env"]) == {"TWS_USERID=live-test", "TWS_PASSWORD=local$literal${UNCHANGED}",
+                               "TRADING_MODE=live", "TZ=UTC"}
+    assert live_text == initial.replace("${TWS_USERID}", "${TWS_LIVE_USERID}").replace(
+        "${TWS_PASSWORD}", "${TWS_LIVE_PASSWORD}").replace("TRADING_MODE=paper", "TRADING_MODE=live")
+
+    restored = replacement_config({**before, "Config": {"Env": live["Env"]}}, "paper", read_gateway_login(compose, "paper"))
+    persist_gateway_mode(compose, "paper", mode_specific_login=True)
+    assert set(restored["Env"]) == set(paper_env)
+    assert compose.read_text() == initial
+
+
+def test_incomplete_live_or_rollback_credentials_are_refused(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text("      - TRADING_MODE=paper\n")
+    assert read_gateway_login(compose, "live") == {}
+    env = tmp_path / ".env"
+    env.write_text("TWS_LIVE_USERID=live-test\n")
+    with pytest.raises(ValueError, match="requires both configured credentials"):
+        read_gateway_login(compose, "live")
+    env.write_text("TWS_LIVE_USERID=live-test\nTWS_LIVE_PASSWORD=live-pass\n")
+    with pytest.raises(ValueError, match="requires the PAPER credentials for rollback"):
+        read_gateway_login(compose, "live")
 
 
 def test_container_replacement_preserves_runtime_and_never_pulls_tag():
