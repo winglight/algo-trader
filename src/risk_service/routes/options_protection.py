@@ -9,6 +9,7 @@ from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import ExecutionTarget
 from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionTighten
+from ati_shared_sdk.common.options.trail_mode import ProtectionTrailToggle
 
 from .exposure import body, limit_context
 
@@ -83,6 +84,11 @@ def close_authority_projection(details):
 @router.post("/{session_id}/tighten")
 async def tighten(request: Request, session_id: str = Depends(identity)):
     return await repository(request).change(session_id, await body(request, ProtectionTighten))
+
+
+@router.post("/{session_id}/trail-mode")
+async def set_trail(request: Request, session_id: str = Depends(identity)):
+    return await repository(request).set_trail(session_id, await body(request, ProtectionTrailToggle))
 
 
 @router.post("/{session_id}/close-requests", status_code=202)

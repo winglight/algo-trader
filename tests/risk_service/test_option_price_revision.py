@@ -3,10 +3,13 @@ import json
 from pathlib import Path
 from copy import deepcopy
 from decimal import Decimal
+from unittest.mock import AsyncMock
 import pytest
 from ati_shared_sdk.common.options.models import OptionExecutionSpec, OptionExitPolicy
 from ati_shared_sdk.common.options.protection import ProtectionDetails, ProtectionTighten
 from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.canonical import utc_datetime
+from ati_shared_sdk.common.options.trail_mode import OptionTrailMode, ProtectionTrailToggle
 from src.risk_service.options_protection import OptionProtectionRepository
 
 FIXTURE=Path(__file__).parents[3]/'ati-shared-sdk/tests/options/fixtures/golden-lifecycle.json'
@@ -60,3 +63,37 @@ async def test_legacy_tighten_still_refuses_to_restore_a_lower_fixed_stop():
     with pytest.raises(OptionDomainError,match='STOP_LOOSENING_FORBIDDEN'):
         await repo.change(repo.value.session.protection_session_id,command(repo,spec,price_revision=False))
     assert not repo.saved
+
+
+@pytest.mark.asyncio
+async def test_freeze_does_not_need_market_and_cannot_overwrite_a_pending_close():
+    repo, spec = scenario()
+    repo._now = AsyncMock(return_value=utc_datetime(spec.entry_policy.valid_from))
+    policy = spec.exit_policy.model_dump(mode='json')
+    legs = spec.legs
+    policy['rule'] = dict(mode='any', underlying_direction=None, underlying_stop=None, keep_take_profit=True,
+        leg_prices=[dict(leg_id=leg.leg_id, entry='1', stop='0.6' if leg.ratio > 0 else '1.4',
+                         take_profit='1.6' if leg.ratio > 0 else '0.4') for leg in legs])
+    stops = {legs[0].leg_id: '1.12', legs[1].leg_id: '0.92'}
+    targets = {legs[0].leg_id: '1.9', legs[1].leg_id: '0.3'}
+    repo.value = repo._change(repo.value, reservation_id=None, trail_revision=3,
+        trail_mode=OptionTrailMode(enabled=True, distances={}, quote_times={}),
+        leg_stops=stops, leg_targets=targets, trailing_active=True,
+        exit_policy_override=OptionExitPolicy.model_validate(policy),
+        session={'actual_legs': [dict(leg_id=leg.leg_id, signed_contracts=leg.ratio) for leg in legs]})
+    identity = repo.value.session.protection_session_id
+    request = ProtectionTrailToggle(context=spec.execution_target, command_id='freeze', expected_revision=3, enabled=False)
+    frozen = await repo.set_trail(identity, request)
+    assert not frozen.trail_mode.enabled and frozen.trail_revision == 4
+    assert frozen.leg_stops == stops and frozen.leg_targets == targets
+    assert frozen.account_evidence is None and frozen.market_evidence is None
+    with pytest.raises(OptionDomainError, match='TRAIL_REVISION_CHANGED'):
+        await repo.set_trail(identity, request)
+    enable = request.model_copy(update={'command_id': 'enable', 'expected_revision': 4, 'enabled': True})
+    with pytest.raises(OptionDomainError, match='TRAIL_QUOTE_UNAVAILABLE'):
+        await repo.set_trail(identity, enable)
+    repo.value = repo._change(frozen, active_close_intent_id='close-triggered',
+                             session={'status': 'EXIT_REQUESTED'})
+    with pytest.raises(OptionDomainError, match='TRAIL_HOLDING_UNAVAILABLE'):
+        await repo.set_trail(identity, enable)
+    assert repo.saved == ['TRAIL_MODE_CHANGED']

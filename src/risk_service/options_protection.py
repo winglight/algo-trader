@@ -21,6 +21,7 @@ from ati_shared_sdk.common.options.canonical import decimal_string, decimal_valu
 from ati_shared_sdk.common.options.models import ExecutionTarget, ProtectionSession
 from ati_shared_sdk.common.options.orders_control import WriterLease
 from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionDetails, ProtectionTighten, ProtectionOrdersEvidence, ProtectionEvaluation, ProtectionTerminalReceipt, ProtectionReplacementReceipt, reconcile_protection, evaluate_protection, require_terminal_flat
+from ati_shared_sdk.common.options.trail_mode import ProtectionTrailToggle, change_trail_mode
 from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
 from ati_shared_sdk.common.options.market import OptionMarketEvidence
 from ati_shared_sdk.common.options.close_authorization import build_close_authorization
@@ -36,8 +37,9 @@ LOGGER = logging.getLogger(__name__)
 
 def protection_progress(details):
     state = details.session
+    trail = (details.leg_stops, details.leg_targets) if details.trail_mode is not None else None
     return (state.status, state.actual_legs, state.active_close_group_id, details.active_close_intent_id,
-            details.close_reason, details.requested_groups)
+            details.close_reason, details.requested_groups, trail)
 
 
 def close_authority_projection(details):
@@ -164,7 +166,7 @@ class OptionProtectionRepository:
         if kind not in {'GUARDIAN_LEASE_OBSERVED', 'PROTECTION_INPUTS_OBSERVED',
                         'PROTECTION_INPUTS_UNAVAILABLE', 'PROTECTION_EVALUATED', 'OVERNIGHT_REVIEWED'}:
             notify_committed(session, 'risk.options.progress', params['key'])
-        if kind in {'TIGHTEN', 'REQUEST_CLOSE', 'OVERNIGHT_APPROVED',
+        if kind in {'TIGHTEN', 'REQUEST_CLOSE', 'TRAIL_MODE_CHANGED', 'OVERNIGHT_APPROVED',
                     'LATE_EXPOSURE_RESTORED', 'RESIDUAL_EXIT_REQUESTED','PARTIAL_CLOSE_COMPLETED'}:
             notify_committed(session, 'risk.options.command', params['key'])
         if kind in {'CLOSE_PERMIT_ISSUED', 'CLOSE_REPLACEMENT_AUTHORIZED'}:
@@ -284,6 +286,41 @@ class OptionProtectionRepository:
             retained_payload_hash=source_hash,omitted_observation_fields=omitted),
             context={'closed_archive_financial_evidence':True})
 
+    async def set_trail(self, identity, request):
+        request = ProtectionTrailToggle.model_validate(request.model_dump(mode='json'))
+
+        async def apply(session):
+            details = await self._read(session, identity, request.context)
+            state = details.session
+            policy = details.exit_policy_override or details.spec.exit_policy
+            require(details.trail_revision == request.expected_revision, 'TRAIL_REVISION_CHANGED',
+                    'The current Trail Stop mode changed. Read the latest protection before retrying.')
+            require(details.reservation_id is None and state.status == 'ARMED'
+                    and not details.active_close_intent_id and not state.active_close_group_id
+                    and not details.recovery and not details.residual_exit
+                    and any(leg.signed_contracts for leg in state.actual_legs)
+                    and policy.rule is not None and policy.rule.mode in {'any', 'trailLeg'},
+                    'TRAIL_HOLDING_UNAVAILABLE', 'Trail Stop requires a live direct position before any exit starts.')
+            now = await self._now(session)
+            require(now < utc_datetime(details.effective_due_at or policy.due_at), 'TRAIL_HOLDING_UNAVAILABLE',
+                    'The position has reached its exit deadline.')
+            active = details.trail_mode is not None and details.trail_mode.enabled
+            if request.enabled == active:
+                return details.model_dump(mode='json')
+            market = details.market_evidence
+            if request.enabled:
+                decision, value, _, _ = evaluate_protection(details, market, now=now)
+                require(value is not None, 'TRAIL_QUOTE_UNAVAILABLE',
+                        'Trail Stop needs current executable quotes for this order.')
+                require(decision.action == 'HOLD', 'TRAIL_LEVEL_CROSSED',
+                        'An effective exit is already triggered; keep the current protection.')
+            changes = change_trail_mode(details, enabled=request.enabled, quotes=market.quotes if market else ())
+            return (await self._save(session, self._change(details, **changes), 'TRAIL_MODE_CHANGED')).model_dump(mode='json')
+
+        body = {'session_id': identity, 'request': request.model_dump(mode='json')}
+        result = await self._command(request.context, request.command_id, 'TRAIL_MODE_CHANGED', body, apply)
+        return ProtectionDetails.model_validate(result)
+
     async def change(self, identity, request):
         model = ProtectionTighten if isinstance(request, ProtectionTighten) else ProtectionCloseRequest
         request = model.model_validate(request.model_dump(mode="json"))
@@ -341,6 +378,8 @@ class OptionProtectionRepository:
                 if user_revision:
                     checkpoints['session']['highwater_value'] = None
                     checkpoints.update(leg_targets={}, trailing_active=False)
+                    if details.trail_mode is not None:
+                        checkpoints.update(trail_mode=None, trail_revision=details.trail_revision + 1)
                 details = self._change(details, **checkpoints)
             else:
                 require(request.requested_groups is None or request.requested_groups <= details.spec.groups,
@@ -720,12 +759,16 @@ class OptionProtectionRepository:
                 liquidation_value=value, entry_signed_premium=premium, market_snapshot_hash=market.snapshot_hash if market else None,
                 orders_checkpoint=details.session.orders_checkpoint, account_checkpoint=details.session.account_checkpoint,
                 quality_reasons=reasons, input_mode='OWNED_FILL_OBSERVATION' if observation_only else None)
+            trail = details.trail_mode
+            if trail is not None and value is not None:
+                trail = trail.observed(market.quotes)
             result = self._change(details, session=updates, health_reasons=sorted(health),
                 active_close_intent_id=payload["active_close_intent_id"], close_reason=payload["close_reason"],
                 requested_groups=payload["requested_groups"], selected_leg_ids=payload.get("selected_leg_ids"), trailing_active=decision.state.trailing_active,
                 profit_stage_intent_id=payload.get('profit_stage_intent_id'),
                 leg_stops={key: decimal_string(value) for key, value in decision.state.leg_stops.items()},
                 leg_targets={key: decimal_string(value) for key, value in decision.state.leg_targets.items()},
+                trail_mode=trail,
                 underlying_stop=decimal_string(decision.state.underlying_stop) if decision.state.underlying_stop is not None else None,
                 underlying_evidence=underlying.model_dump(mode='json') if underlying else None,
                 market_evidence=market.model_dump(mode="json") if market else None, last_evaluation=evaluation.model_dump(mode="json"))
