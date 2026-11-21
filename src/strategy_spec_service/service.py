@@ -10804,12 +10804,15 @@ class StrategySpecService:
                         continue
                     _, remote_spec = remote_version_spec
                     remote_spec_hash = self._stable_strategy_spec_hash(remote_spec)
-                remote_version_newer = bool(
+                # The active version is the update target, even when Studio
+                # deliberately activated an older revision.
+                active_version_changed = (
                     remote_version_number is not None
-                    and (
-                        current_workflow_version is None
-                        or remote_version_number > current_workflow_version
-                    )
+                    and remote_version_number != current_workflow_version
+                )
+                remote_version_newer = remote_version_number is not None and (
+                    current_workflow_version is None
+                    or remote_version_number > current_workflow_version
                 )
                 same_version_content_changed = bool(
                     remote_version_number is not None
@@ -10818,7 +10821,7 @@ class StrategySpecService:
                     and remote_spec_hash is not None
                     and local_spec_hash != remote_spec_hash
                 )
-                has_update = remote_version_newer or same_version_content_changed
+                has_update = active_version_changed or same_version_content_changed
                 update_reason = (
                     "remote_version_newer"
                     if remote_version_newer
@@ -10847,34 +10850,6 @@ class StrategySpecService:
                 )
         return StrategySpecUpdateCheckResponse(items=items)
 
-    def _select_remote_workflow_version(
-        self,
-        remote_versions: list[dict[str, Any]],
-        target_version_number: int | None = None,
-    ) -> dict[str, Any] | None:
-        if target_version_number is not None:
-            return next(
-                (
-                    item
-                    for item in remote_versions
-                    if self._coerce_int(item.get("version")) == target_version_number
-                ),
-                None,
-            )
-        return next(
-            (
-                item
-                for item in remote_versions
-                if (
-                    item.get("is_active_version")
-                    or item.get("isActiveVersion")
-                    or item.get("is_latest_version")
-                    or item.get("isLatestVersion")
-                )
-            ),
-            remote_versions[0] if remote_versions else None,
-        )
-
     async def install_update(
         self,
         package_id: int,
@@ -10900,47 +10875,25 @@ class StrategySpecService:
             timeout=self._request_timeout,
             headers=self._cloud_authorization_headers_for_request(cloud_request_headers),
         ) as client:
-            target_version_number = self._parse_workflow_version_label(request.target_version_label)
-            if target_version_number is None:
-                selected_remote = await self._fetch_remote_workflow_active_version(
-                    client=client,
-                    cloud_base_url=self._resolve_cloud_base_url(request.cloud_base_url),
-                    workflow_id=workflow_id,
-                )
-                if isinstance(selected_remote, str):
-                    raise ValueError(selected_remote)
-                if selected_remote is None:
-                    raise ValueError("remote workflow has no active version")
-                target_version_number = self._coerce_int(selected_remote.get("version"))
-            else:
-                selected_remote = {
-                    "version": target_version_number,
-                    "updatedAt": None,
-                    "isActiveVersion": False,
-                    "isLatestVersion": False,
-                    "changeNote": None,
-                }
-                remote_versions = await self._fetch_remote_workflow_versions(
-                    client=client,
-                    cloud_base_url=self._resolve_cloud_base_url(request.cloud_base_url),
-                    workflow_id=workflow_id,
-                )
-                if not isinstance(remote_versions, str):
-                    version_metadata = self._select_remote_workflow_version(
-                        remote_versions,
-                        target_version_number=target_version_number,
-                    )
-                    if version_metadata is not None:
-                        selected_remote.update(
-                            {
-                                "updatedAt": version_metadata.get("updatedAt"),
-                                "isActiveVersion": bool(version_metadata.get("isActiveVersion")),
-                                "isLatestVersion": bool(version_metadata.get("isLatestVersion")),
-                                "changeNote": self._string_or_none(version_metadata.get("changeNote")),
-                            }
-                        )
-            if target_version_number is None or target_version_number < 1:
+            expected_version = self._parse_workflow_version_label(request.target_version_label)
+            if request.target_version_label is not None and (
+                expected_version is None or expected_version < 1
+            ):
                 raise ValueError("target workflow version is invalid")
+            selected_remote = await self._fetch_remote_workflow_active_version(
+                client=client,
+                cloud_base_url=self._resolve_cloud_base_url(request.cloud_base_url),
+                workflow_id=workflow_id,
+            )
+            if isinstance(selected_remote, str):
+                raise ValueError(selected_remote)
+            if selected_remote is None:
+                raise ValueError("remote workflow has no active version")
+            target_version_number = self._coerce_int(selected_remote.get("version"))
+            if target_version_number is None or target_version_number < 1:
+                raise ValueError("remote workflow active version is invalid")
+            if expected_version is not None and expected_version != target_version_number:
+                raise ValueError("Studio active version has changed; check updates again before installing")
             remote_version_label = self._workflow_version_label(target_version_number)
             remote_version_spec = await self._fetch_remote_workflow_version_spec(
                 client=client,
@@ -16884,13 +16837,12 @@ class StrategySpecService:
             raise
         except RuntimeError as exc:
             return str(exc)
-        version = (
-            self._coerce_int(payload.get("activeVersionNumber"))
-            or self._coerce_int(payload.get("versionNumber"))
-            or self._coerce_int(payload.get("latestVersionNumber"))
-        )
-        if version is None:
-            return "cloud workflow detail payload is missing active version"
+        # The Studio detail API exposes the authoritative active pointer as
+        # an integer. Neither a detail revision nor the newest history entry
+        # proves which version is active.
+        version = payload.get("activeVersionNumber")
+        if type(version) is not int or version < 1:
+            return "cloud workflow detail payload is missing or has an invalid active version"
         active_version = {
             "version": version,
             "updatedAt": self._string_or_none(payload.get("updatedAt")),
@@ -16904,9 +16856,9 @@ class StrategySpecService:
             workflow_id=workflow_id,
         )
         if not isinstance(remote_versions, str):
-            version_metadata = self._select_remote_workflow_version(
-                remote_versions,
-                target_version_number=version,
+            version_metadata = next(
+                (item for item in remote_versions if item["version"] == version),
+                None,
             )
             if version_metadata is not None:
                 active_version.update(
