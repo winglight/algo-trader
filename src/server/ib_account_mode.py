@@ -21,21 +21,32 @@ class IBAccountModeCoordinator:
         self.store = ib_account_mode_store(self.control.redis_manager)
         self.tasks = {}
 
-    async def snapshot(self, profile_id):
+    async def snapshot(self, profile_id, *, allow_unavailable=False):
         if profile_id != "ibkr_paper":
             raise BrokerSwitchConflict("ib_account_mode_unsupported", "Select the installed IB connection")
-        profiles, manifest, connection, group = await asyncio.gather(
-            self.control.profiles(), self.control._get(self.control.broker_runner_url + "/broker/manifest"),
-            self.control._get(self.control.broker_runner_url + "/broker/connection"),
-            self._group(profile_id))
-        mode = str(manifest.get("environment") or "").lower()
-        active = profiles.get("active_profile_id") == profile_id
-        if mode not in {"paper", "live"} or not active or not connection.get("connected"):
-            mode = None
+        mode = None
+        connected = False
+        identity_hash = None
+        try:
+            profiles, manifest, connection = await asyncio.gather(
+                self.control.profiles(), self.control._get(self.control.broker_runner_url + "/broker/manifest"),
+                self.control._get(self.control.broker_runner_url + "/broker/connection"))
+            environment = str(manifest.get("environment") or "").lower()
+            connected = bool(connection.get("connected"))
+            if profiles.get("active_profile_id") == profile_id and connected and environment in {"paper", "live"}:
+                group = await self._group(profile_id)
+                identity_hash = (group.get("observed") or {}).get("identity_hash")
+                mode = environment
+        except (httpx.RequestError, httpx.HTTPStatusError) as exc:
+            if not allow_unavailable or (isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code < 500):
+                raise
+            # The runner can be unavailable during its expected restart. The
+            # durable receipt still describes the switch, even without a peer.
+            connected = False
         operation = await self.store.get_current_operation()
         gate = await self.gates.read_gate()
-        return {"profile_id": profile_id, "mode": mode, "connected": bool(connection.get("connected")),
-                "identity_hash": group.get("observed", {}).get("identity_hash"),
+        return {"profile_id": profile_id, "mode": mode, "connected": connected,
+                "identity_hash": identity_hash,
                 "operation": operation.to_dict() if operation else None,
                 "gate_active": gate is not None,
                 "recovery_required": bool(gate and gate.get("operation_type") == "ib_account_mode" and

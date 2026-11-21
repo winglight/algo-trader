@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, call
 
+import httpx
 import pytest
 
 from src.server.ib_account_mode import IBAccountModeCoordinator
@@ -28,6 +29,43 @@ def fixture():
 
 def request(mode="live", **kwargs):
     return IBAccountModeRequest(mode=mode, expected_mode="paper", expected_identity_hash="native", **kwargs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error_type", [httpx.ConnectError, httpx.RemoteProtocolError])
+async def test_status_retains_pending_receipt_while_runner_restarts(error_type):
+    c = fixture()
+    del c.snapshot
+    operation = BrokerSwitchOperation.create(operation_id="ibmode_test", previous_adapter_id="paper",
+        target_adapter_id="live", actor="admin", correlation_id="trace", idempotency_key="one")
+    await c.store.save_operation(operation)
+    c.gates.gate = {"operation_type": "ib_account_mode", "operation_id": operation.operation_id}
+    c.tasks[operation.operation_id] = object()
+    c.control.profiles = AsyncMock(side_effect=error_type("runner restarting"))
+    c._group = AsyncMock()
+
+    result = await c.snapshot("ibkr_paper", allow_unavailable=True)
+
+    assert result == {"profile_id": "ibkr_paper", "mode": None, "connected": False, "identity_hash": None,
+        "operation": operation.to_dict(), "gate_active": True, "recovery_required": False}
+    c._group.assert_not_awaited()
+    with pytest.raises(error_type):
+        await c.snapshot("ibkr_paper")
+
+
+@pytest.mark.asyncio
+async def test_status_skips_account_identity_while_runner_is_disconnected():
+    c = fixture()
+    del c.snapshot
+    c.control.profiles = AsyncMock(return_value={"active_profile_id": "ibkr_paper"})
+    c.control._get.side_effect = [{"environment": "LIVE"}, {"connected": False}]
+    c._group = AsyncMock()
+
+    result = await c.snapshot("ibkr_paper", allow_unavailable=True)
+
+    assert result["mode"] is None and not result["connected"]
+    assert result["identity_hash"] is None
+    c._group.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -132,7 +170,8 @@ async def test_facade_uses_authenticated_admin_and_strict_payload():
     from ati_shared_sdk.common.http_security import get_current_user, AuthenticatedUser
     from src.server.routes.broker_accounts import router
     app = FastAPI(); app.include_router(router)
-    coordinator = SimpleNamespace(start=AsyncMock(return_value={"status": "completed"}))
+    coordinator = SimpleNamespace(start=AsyncMock(return_value={"status": "completed"}),
+        snapshot=AsyncMock(return_value={"mode": None, "gate_active": True}))
     app.state.ib_account_mode_coordinator = coordinator
     now = datetime.now(timezone.utc)
     role = ["admin"]
@@ -142,6 +181,13 @@ async def test_facade_uses_authenticated_admin_and_strict_payload():
         result = await client.post("/runtime/broker-accounts/ibkr_paper/ib-account-mode", json=body, headers={"Idempotency-Key": "one"})
         assert result.status_code == 202
         assert coordinator.start.await_args.args[3] == "operator"
+        result = await client.get("/runtime/broker-accounts/ibkr_paper/ib-account-mode")
+        assert result.status_code == 200 and result.json()["gate_active"]
+        coordinator.snapshot.assert_awaited_once_with("ibkr_paper", allow_unavailable=True)
+        coordinator.start.side_effect = httpx.ConnectError("runner restarting")
+        unreachable = await client.post("/runtime/broker-accounts/ibkr_paper/ib-account-mode", json=body,
+            headers={"Idempotency-Key": "two"})
+        assert unreachable.status_code == 503
         bad = await client.post("/runtime/broker-accounts/ibkr_paper/ib-account-mode", json={**body, "host": "untrusted"})
         assert bad.status_code == 422
         role[:] = ["viewer"]

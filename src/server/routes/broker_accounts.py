@@ -400,9 +400,12 @@ def _ib_mode(request):
 async def get_ib_account_mode(profile_id: str, request: Request, user: AuthenticatedUser = Depends(get_current_user)):
     _require_admin(user)
     try:
-        return await _ib_mode(request).snapshot(profile_id)
+        return await _ib_mode(request).snapshot(profile_id, allow_unavailable=True)
     except BrokerSwitchConflict as exc:
         raise HTTPException(409, detail={"code": exc.code, "message": str(exc)}) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(503, detail={"code": "ib_account_mode_status_unavailable",
+            "message": "IB connection status is temporarily unavailable"}) from exc
 
 
 @router.post("/broker-accounts/{profile_id}/ib-account-mode", status_code=202)
@@ -415,6 +418,9 @@ async def change_ib_account_mode(profile_id: str, payload: IBAccountModeRequest,
             user.username, str(getattr(request.state, "request_id", "") or ""))
     except BrokerSwitchConflict as exc:
         raise HTTPException(409, detail={"code": exc.code, "message": str(exc)}) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(503, detail={"code": "ib_account_mode_status_unavailable",
+            "message": "IB connection status is temporarily unavailable"}) from exc
 
 
 @router.post("/broker-accounts/{profile_id}/ib-account-mode/recover", status_code=202)
