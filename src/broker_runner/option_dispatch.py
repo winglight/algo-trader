@@ -2,6 +2,7 @@
 
 import logging
 import asyncio
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 
 from algo_trader_broker_sdk import dataclass_to_payload
@@ -221,6 +222,7 @@ class GuardedOptionDispatch:
         self.repository, self.context, self.orders = repository, context, orders
         self.trading_gate = trading_gate
         self._recovery_locks = {}
+        self._recovery_observations = OrderedDict()
 
     async def recover(self, command):
         try:
@@ -247,10 +249,24 @@ class GuardedOptionDispatch:
         saved = await self.repository.recorded(command)
         original = command.order_group.execution_target
         current = await self.context.current_target()
-        require(current.broker == original.broker and current.environment == original.environment == 'PAPER'
+        require(saved is not None and current.broker == original.broker and current.environment == original.environment
             and (current.account_id,current.profile_id) == (original.account_id,original.profile_id)
-            and current.expected_generation > original.expected_generation,
-            'OPTION_DISPATCH_UNKNOWN', 'Native recovery waits for the same account on a newer verified connection.')
+            and current.expected_generation >= original.expected_generation,
+            'OPTION_DISPATCH_UNKNOWN', 'Native recovery requires the same verified broker account.')
+        retired = current.expected_generation > original.expected_generation
+        can_prove_absence = original.environment == 'PAPER' and retired
+        require(can_prove_absence or (original.broker == 'IBKR' and (retired or saved['phase'] == 'UNKNOWN')),
+                'OPTION_DISPATCH_UNKNOWN', 'Wait for the original send or its verified native outcome.')
+        group_id = command.order_group.order_group_id
+        query = (group_id,current.expected_generation)
+        now = asyncio.get_running_loop().time()
+        previous = self._recovery_observations.get(query)
+        require(previous is None or now - previous >= 5, 'OPTION_DISPATCH_UNKNOWN',
+                'Waiting for a new observation of the same native order.')
+        self._recovery_observations[query] = now
+        self._recovery_observations.move_to_end(query)
+        if len(self._recovery_observations) > 256:
+            self._recovery_observations.popitem(last=False)
         scope = RunnerOptionContext.scope(current)
         active, verified = await self.context.current_account(scope)
         active.bind_option_account(verified)
@@ -269,6 +285,10 @@ class GuardedOptionDispatch:
         if observed['order'] is not None:
             receipt = OptionDispatchReceipt(command_hash=command.payload_hash, native=dataclass_to_payload(observed['order']))
             return await self.repository.recovered(command, receipt)
+        # A matched broker order is positive evidence in either environment.
+        # An empty read only supports the existing retired PAPER proof path.
+        require(can_prove_absence, 'OPTION_DISPATCH_UNKNOWN',
+                'The original order has no matching native observation yet.')
         await self.repository.no_effect(command, 'BROKER_RETIRED_CONNECTION_ABSENCE_V1',
             dict(snapshot_raw=observed['snapshot_raw'], snapshot_ref=observed['snapshot_ref'],
                 current_context=current.model_dump(mode='json')))

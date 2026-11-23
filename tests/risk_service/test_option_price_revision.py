@@ -1,14 +1,18 @@
 """Risk adapter semantics over validated protection envelopes; no broker or DB IO."""
 import json
 from pathlib import Path
+from contextlib import asynccontextmanager
 from copy import deepcopy
+from datetime import timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import pytest
 from ati_shared_sdk.common.options.models import OptionExecutionSpec, OptionExitPolicy
 from ati_shared_sdk.common.options.protection import ProtectionDetails, ProtectionTighten
 from ati_shared_sdk.common.options.errors import OptionDomainError
-from ati_shared_sdk.common.options.canonical import utc_datetime
+from ati_shared_sdk.common.options.canonical import utc_datetime, utc_string
+from ati_shared_sdk.common.options.orders_control import WriterLease
 from ati_shared_sdk.common.options.trail_mode import OptionTrailMode, ProtectionTrailToggle
 from src.risk_service.options_protection import OptionProtectionRepository
 
@@ -42,6 +46,37 @@ async def test_risk_adapter_applies_explicit_fixed_price_revision_without_cost_m
     assert result.session.effective_stop_value==spec.exit_policy.initial_stop_value
     assert result.exit_policy_override.take_profit_value!=spec.exit_policy.take_profit_value
     assert repo.saved==['REVISE_PRICES']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('changed_owner', [True,False])
+async def test_guardian_lease_only_fences_price_edit_when_writer_changes(monkeypatch, changed_owner):
+    repo,spec=scenario()
+    now=utc_datetime(spec.confirmation.confirmed_at)
+    repo.value=repo._change(repo.value,session=dict(guardian_owner='first',guardian_epoch=2,
+        lease_expires_at=utc_string(now+timedelta(seconds=30))))
+    @asynccontextmanager
+    async def sessions():yield None
+    repo.sessions=sessions
+    repo.exposure=SimpleNamespace(_lock=AsyncMock())
+    repo._now=AsyncMock(return_value=now)
+    monkeypatch.setattr('src.risk_service.options_protection.notify_committed',lambda *_:None)
+    state=repo.value.session
+    edit=command(repo,spec)
+    expiry=utc_string(now+timedelta(seconds=60))
+    lease=WriterLease(execution_target=spec.execution_target,protection_session_id=state.protection_session_id,
+        guardian_instance_id='next' if changed_owner else 'first',guardian_epoch=3 if changed_owner else 2,
+        expires_at=expiry,resource_version=3)
+    renewal=await repo.record_lease(lease)
+    assert renewal.session.lease_expires_at==expiry
+    if changed_owner:
+        assert renewal.session.resource_version>state.resource_version
+        with pytest.raises(OptionDomainError,match='EXIT_AMENDMENT_UNAVAILABLE'):
+            await repo.change(state.protection_session_id,edit)
+    else:
+        assert renewal.session.resource_version==state.resource_version
+        result=await repo.change(state.protection_session_id,edit)
+        assert result.session.resource_version>state.resource_version
 
 
 @pytest.mark.asyncio

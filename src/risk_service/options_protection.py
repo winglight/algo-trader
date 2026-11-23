@@ -328,6 +328,11 @@ class OptionProtectionRepository:
         async def apply(session):
             details = await self._read(session, identity, request.context)
             state = details.session
+            require(state.status != "CLOSED", "PROTECTION_CLOSED", "Closed protection cannot be changed.")
+            if model is ProtectionTighten and request.price_revision:
+                require(state.status == 'ARMED' and not details.active_close_intent_id
+                        and not state.active_close_group_id and not details.recovery and not details.residual_exit,
+                        'EXIT_AMENDMENT_UNAVAILABLE', 'Amendment requires an open, reconciled holding.')
             # A close is a persistent reduction intent, not an order derived
             # from a stale price/quantity. Guardian resolves the current lots
             # and limit price separately. Lease/quote callbacks must not make
@@ -335,7 +340,6 @@ class OptionProtectionRepository:
             require((state.resource_version == request.expected_version if model is ProtectionTighten
                      else request.expected_version <= state.resource_version),
                     "VERSION_CONFLICT", "Protection version changed.")
-            require(state.status != "CLOSED", "PROTECTION_CLOSED", "Closed protection cannot be changed.")
             if model is ProtectionTighten:
                 user_revision = request.price_revision and request.reason == 'USER' and (
                     details.spec.confirmation.manual_override_reason == 'USER_FIXED_PER_LEG_LIMIT_PRICES')
@@ -476,9 +480,14 @@ class OptionProtectionRepository:
             reasons = set(details.health_reasons) - {"GUARDIAN_LEASE_REQUIRED"}
             if changed_owner:
                 reasons.add("RECOVERY_RECONCILIATION_REQUIRED")
-            details = self._change(details, session=dict(guardian_owner=lease.guardian_instance_id,
-                guardian_epoch=lease.guardian_epoch, lease_expires_at=lease.expires_at,
-                status="RECOVERING" if changed_owner else state.status), health_reasons=sorted(reasons))
+            if (state.guardian_owner, state.guardian_epoch) == (lease.guardian_instance_id, lease.guardian_epoch) and reasons == set(details.health_reasons):
+                # A renewal by the same writer extends its lease without
+                # invalidating a price edit for the unchanged protection.
+                details = details.model_copy(update={'session':state.model_copy(update={'lease_expires_at':lease.expires_at})})
+            else:
+                details = self._change(details, session=dict(guardian_owner=lease.guardian_instance_id,
+                    guardian_epoch=lease.guardian_epoch, lease_expires_at=lease.expires_at,
+                    status="RECOVERING" if changed_owner else state.status), health_reasons=sorted(reasons))
             result = await self._save(session, details, "GUARDIAN_LEASE_OBSERVED")
             if changed_owner:
                 notify_committed(session, 'risk.options.state', account_key(lease.execution_target))

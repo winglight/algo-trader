@@ -10,13 +10,14 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from algo_trader_broker_sdk import dataclass_to_payload
-from algo_trader_broker_sdk.options import BrokerOptionBinding, OptionExecutionRequest, OptionLegIntent
+from algo_trader_broker_sdk.options import BrokerOptionBinding, OptionExecutionRequest, OptionLegIntent, OptionLegOrderState, OptionOrderState
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_string
 from ati_shared_sdk.common.options.models import ExecutionTarget
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.order_events import client_order_reference
 from ati_shared_sdk.common.options.market_reads import market_scope
 from src.broker_adapters.options.no_effect import NativeNoEffectProof, validate_no_effect
+from src.broker_runner.option_dispatch import GuardedOptionDispatch
 from src.broker_runner.options_context import RunnerOptionContext
 from tests.orders.test_options_groups_mariadb import inputs, closing, rehash
 
@@ -33,7 +34,7 @@ def fixture(target=None, *, opening_only=False):
         authorization_ref=group.close_permit_id or 'synthetic-opening-authority', quote_snapshot_ref=command.quote_snapshot_hash,
         valid_until=command.expires_at, capability_revision='synthetic', groups=group.groups, order_type='LMT',
         signed_limit=group.signed_limit, tif='DAY', max_slippage='0', legs=tuple(OptionLegIntent(l.leg_id,
-            BrokerOptionBinding(adapter_id='ibkr_paper', adapter_version='fixture', environment='paper', account_scope=target.account_id,
+            BrokerOptionBinding(adapter_id='ibkr_paper', adapter_version='fixture', environment=target.environment.lower(), account_scope=target.account_id,
                 canonical_id=l.contract_id, broker_contract_id=b.provider_contract_id, local_symbol=b.local_symbol,
                 exchange=b.exchange, qualified_at=b.qualified_at, metadata_version='fixture'),
             l.side, l.position_intent.split('_TO_')[1], l.ratio_qty) for l,b in zip(group.legs,command.bindings)))
@@ -70,6 +71,35 @@ def test_retired_same_account_absence_has_native_window_witness_and_no_synthetic
     assert 'fill' not in type(proof).model_fields and 'status' not in type(proof).model_fields
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('matched', [True,False])
+async def test_live_unknown_dispatch_recovers_exact_rejection_without_absence_authority(monkeypatch, matched):
+    original = ExecutionTarget(account_id='synthetic',broker='IBKR',environment='LIVE',profile_id='fixture',expected_generation=8)
+    command,native,_,record,_ = fixture(original,opening_only=True)
+    active = N(bind_option_account=Mock())
+    context = RunnerOptionContext(N(),profile_service=None,active_adapter=None,active_profile=None,selected_profile=None,switch_guard=None)
+    context.current_target = AsyncMock(return_value=original)
+    context.current_account = AsyncMock(return_value=(active,'verified'))
+    repository = N(receipt=AsyncMock(side_effect=OptionDomainError('OPTION_DISPATCH_UNKNOWN','Pending native reply')),
+        recorded=AsyncMock(return_value={**record,'client_order_id':native.client_order_id}),
+        native_request=AsyncMock(return_value=native),recovered=AsyncMock(side_effect=lambda _, receipt:receipt),
+        no_effect=AsyncMock(),sessions=None)
+    legs=tuple(OptionLegOrderState(leg.leg_id,leg.binding.canonical_id,'synthetic-parent',0,native.groups*leg.ratio) for leg in native.legs)
+    order=OptionOrderState(native.command_id,native.client_order_id,'synthetic-parent','REJECTED',native.groups,0,native.groups,
+                           legs,False,utc_string(datetime.now(timezone.utc)),rejection_reason='Synthetic broker reason')
+    observe = AsyncMock(return_value={'order':order if matched else None})
+    monkeypatch.setattr('src.broker_adapters.options.state_extension',lambda _:N(observe_dispatch=observe))
+    dispatch = GuardedOptionDispatch(repository,context)
+    if matched:
+        assert (await dispatch.recover(command)).check(command)==order
+    else:
+        with pytest.raises(OptionDomainError,match='OPTION_DISPATCH_UNKNOWN'):
+            await dispatch.recover(command)
+        repository.recovered.assert_not_awaited()
+    observe.assert_awaited_once()
+    repository.no_effect.assert_not_awaited()
+
+
 @pytest.mark.parametrize('case',['missing_history','empty_witness','missing_end','old_source','other_account','same_generation',
     'other_client','matching_order','matching_execution','unidentified_economics','witness_after_request','bad_hash'])
 def test_incomplete_or_ambiguous_native_evidence_cannot_clear_unknown(case):
@@ -102,12 +132,19 @@ def test_gate_proof_requires_false_consumption_and_exact_original_native_request
 
 
 @pytest.mark.asyncio
-async def test_native_reobservation_restores_original_parent_instead_of_absence_or_resubmission():
+@pytest.mark.parametrize('completed_status,expected_status,reason', [
+    ('Cancelled', 'CANCELED', None),
+    ('Rejected by System:\nInsufficient funds.<br>Initial margin required.', 'REJECTED',
+     'Insufficient funds. Initial margin required.'),
+])
+async def test_native_reobservation_restores_original_parent_instead_of_absence_or_resubmission(
+    completed_status, expected_status, reason,
+):
     from src.broker_adapters.options.ibkr.dispatch_recovery import observe
     command,native,proof,record,snapshot=fixture()
     prepared=json.loads(record['prepared_native_payload'])
     parent=dict(order_id=prepared['order_id'], received_at=proof.observed_at,
-        state=dict(status='Cancelled'),
+        state=dict(status='Cancelled', completedStatus=completed_status),
         contract=dict(secType='BAG',currency='USD',comboLegs=[dict(conId=leg.binding.broker_contract_id,
             ratio=leg.ratio,action=leg.side,openClose=0) for leg in native.legs]),
         order=dict(orderId=prepared['order_id'],clientId=40,permId=12345,account='DU_SYNTHETIC',
@@ -128,7 +165,8 @@ async def test_native_reobservation_restores_original_parent_instead_of_absence_
     result=await observe(adapter,scope,native,prepared,retain)
     restored=result['order']
     assert restored.client_order_id==native.client_order_id and restored.parent_order_ref=='12345'
-    assert restored.status=='CANCELED' and restored.filled_groups==0
+    assert restored.status==expected_status and restored.filled_groups==0
+    assert restored.rejection_reason==reason
     assert archived==[raw]
 
 

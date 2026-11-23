@@ -1,5 +1,7 @@
-"""IB current-day native observations for an exact retired API submission."""
-from dataclasses import asdict
+"""IB current-day native observations for an exact API submission."""
+
+import re
+from dataclasses import asdict, replace
 from datetime import timedelta
 from hashlib import sha256
 
@@ -45,7 +47,16 @@ async def observe(adapter, scope, native, prepared, retain):
     order = None
     if by_parent:
         from algo_trader_broker_adapter_ibkr_paper.options_reconciliation import order_state
-        order = order_state(native, next(iter(by_parent.values())), snapshot['executions']['executions'], prepared['native_account_ref'])
+        row = next(iter(by_parent.values()))
+        order = order_state(native, row, snapshot['executions']['executions'], prepared['native_account_ref'])
+        completed_status = row['state'].get('completedStatus')
+        if (order.status == 'CANCELED' and not any(leg.filled_contracts for leg in order.legs)
+                and isinstance(completed_status, str)):
+            marker, separator, reason = completed_status.partition(':')
+            if marker.strip().casefold() == 'rejected by system' and separator:
+                message = ' '.join(re.sub(r'<br\s*/?>', ' ', reason, flags=re.IGNORECASE).split())
+                if message:
+                    order = replace(order, status='REJECTED', rejection_reason=message[:4096])
     return dict(snapshot_raw=raw.decode(), snapshot_ref=state.source_checkpoint, order=order)
 
 
