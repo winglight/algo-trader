@@ -3,7 +3,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from algo_trader_broker_sdk.errors import BrokerError, BrokerConnectionError
+from algo_trader_broker_sdk.errors import BrokerCapabilityError, BrokerError, BrokerConnectionError
+from ati_shared_sdk.common.broker.instrument_query import BrokerContract
 from src.market_data.service import MarketDataService, _SubscriptionHandle, SubscriptionFeatureState
 from src.market_data.config import MarketDataServiceSettings, MarketDataSubscription
 from tests.orders.test_options_journal_push import until
@@ -147,6 +148,75 @@ async def test_vx_entitlement_rejection_survives_owner_refresh_until_forced_rest
 
         await service.upsert_subscription(request(), owner_id=owner, force_restart=True)
         await until(lambda: native.await_count == 2)
+    finally:
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_vx_entitlement_rejection_survives_subscription_recreation_and_quote_reads(caplog):
+    service = MarketDataService(MarketDataServiceSettings())
+    service._live_market_data_paused = lambda **_: (False, 0)
+    service._broker_uses_realtime_latest_price = AsyncMock(return_value=True)
+    december = 'VXZ6'
+    january = 'VXF7'
+    contracts = {
+        december: BrokerContract.create(conId=866999753, symbol='VIX', secType='FUT', localSymbol=december),
+        january: BrokerContract.create(conId=900000001, symbol='VIX', secType='FUT', localSymbol=january),
+    }
+    service._resolve_contract = AsyncMock(side_effect=lambda config: contracts[config.local_symbol])
+
+    async def rejected_price():
+        raise BrokerCapabilityError(
+            'Requested market data is not subscribed.',
+            code='broker_market_data_not_subscribed',
+            details={'nativeCode': 354, 'recovery': 'WAIT_SOURCE'},
+        )
+        yield
+
+    native = AsyncMock(side_effect=lambda *_args, **_kwargs: rejected_price())
+    service._ensure_ib_client = AsyncMock(return_value=SimpleNamespace(stream_real_time_price=native))
+
+    def request(month, *, ticker=False):
+        return MarketDataSubscription(
+            symbol='VX', sec_type='FUT', exchange='CFE', local_symbol=month,
+            enable_latest_price=not ticker, enable_bars=False, enable_ticker=ticker, enable_dom=False,
+        )
+
+    async def subscribe(config, owner, *, force=False):
+        result = await service.upsert_subscription(config, owner_id=owner, force_restart=force)
+        handle = service._subscriptions[result.subscription_id]
+        await until(lambda: bool(handle.blocked_streams) and handle.ticker_task is None)
+        return handle
+
+    try:
+        first = await subscribe(request(december), 'ws:first')
+        await service.remove_subscription(first.config.subscription_id, owner_id='ws:first')
+        second = await subscribe(request(december, ticker=True), 'ws:second')
+        assert second is not first
+        assert 'ticker' in second.blocked_streams
+        native.assert_awaited_once()
+
+        with pytest.raises(BrokerCapabilityError, match='Requested market data') as rejected:
+            await service._fetch_ticker_snapshot(
+                config=second.config, is_active=True, symbol='VX', sec_type='FUT',
+                exchange='CFE', currency='USD', local_symbol=december, snapshot=True,
+            )
+        assert rejected.value.code == 'broker_market_data_not_subscribed'
+        native.assert_awaited_once()
+        errors = [r for r in caplog.records if 'awaits an actual source change' in r.message]
+        assert len(errors) == 1
+
+        await subscribe(request(january), 'ws:second')
+        assert native.await_count == 2
+        assert native.await_args.args[0] is contracts[january]
+
+        await subscribe(request(december, ticker=True), 'ws:second', force=True)
+        assert native.await_count == 3
+        assert native.await_args.args[0] is contracts[december]
+
+        await service.resubscribe_all()
+        await until(lambda: native.await_count == 4)
+        assert native.await_args.args[0] is contracts[december]
     finally:
         await service.shutdown()
 

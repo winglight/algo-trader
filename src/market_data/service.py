@@ -22,7 +22,7 @@ from typing import Any, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
 import httpx
-from algo_trader_broker_sdk.errors import is_transport_failure
+from algo_trader_broker_sdk.errors import BrokerError, is_transport_failure
 from ati_shared_sdk.common.broker.instrument_query import BrokerContract as Contract, contract_descriptor
 from ati_shared_sdk.common.broker.instrument_factory import BrokerContractFactory
 
@@ -103,6 +103,12 @@ _SYSTEM_NOTIFICATION_MAX_SIZE = 500
 _LATEST_PRICE_BAR_TIMEFRAME = "bar_5s"
 _LATEST_PRICE_SNAPSHOT_TIMEOUT_SECONDS = 15.0
 _LATEST_PRICE_HISTORY_TIMEOUT_SECONDS = 8.0
+_PRICE_ENTITLEMENT_ERROR_CODE = "broker_market_data_not_subscribed"
+_PRICE_ENTITLEMENT_MAX_CONTRACTS = 1024
+
+
+class _CachedPriceEntitlementError(BrokerCapabilityError):
+    """A new local subscription encountered a known broker rejection."""
 
 
 @dataclass(slots=True)
@@ -2044,6 +2050,8 @@ class _SubscriptionHandle:
 
     def _await_source(self, stream, exc):
         self.blocked_streams[stream] = str(exc)
+        if isinstance(exc, _CachedPriceEntitlementError):
+            return
         LOGGER.error('Market stream awaits an actual source change | subscription=%s stream=%s error=%s',
             self.config.subscription_id, stream, exc)
         if self.service.change_signals is not None:
@@ -2368,21 +2376,18 @@ class _SubscriptionHandle:
                                 self.ticker_request_id = None
                                 await _close_async_iterator(stream)
                         else:
-                            stream = await _resolve_async_iterator(
-                                client.stream_real_time_price(
-                                    contract, snapshot=snapshot_flag
-                                )
-                            )
-                            try:
+                            async with self.service._real_time_price_request(
+                                client, contract, snapshot=snapshot_flag,
+                            ) as stream:
                                 self.ticker_request_id = getattr(stream, "req_id", None)
-                                async for tick in stream:
-                                    if not self.owns_stream_task("ticker"):
-                                        break
-                                    had_data = True
-                                    await self.service._handle_price_tick(self, tick)
-                            finally:
-                                self.ticker_request_id = None
-                                await _close_async_iterator(stream)
+                                try:
+                                    async for tick in stream:
+                                        if not self.owns_stream_task("ticker"):
+                                            break
+                                        had_data = True
+                                        await self.service._handle_price_tick(self, tick)
+                                finally:
+                                    self.ticker_request_id = None
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
@@ -2455,6 +2460,7 @@ class MarketDataService:
         self._broker_manifest_cache: Mapping[str, Any] | None = None
         # Share only in-flight discovery, never completed front-month identities.
         self._contract_qualification_epoch = 0
+        self._price_entitlement_rejections: dict[int, tuple[str, dict[str, Any]]] = {}
         self._contract_qualification_tasks: dict[tuple[Any, ...], asyncio.Task[Any]] = {}
         self._contract_qualification_waiters: dict[asyncio.Task[Any], int] = {}
         self._ib_lock = asyncio.Lock()
@@ -3293,6 +3299,7 @@ class MarketDataService:
                     upgrade_handle,
                     reason="subscription_restart",
                 )
+            self._forget_price_entitlement_rejection(upgrade_handle.contract)
             await upgrade_handle.start(start_bars=True)
             self._ensure_stream_watchdog()
             return SubscriptionUpsertResult(
@@ -3380,6 +3387,8 @@ class MarketDataService:
                 handle_to_start,
                 reason="subscription_start",
             )
+            if force_restart:
+                self._forget_price_entitlement_rejection(handle_to_start.contract)
             await handle_to_start.start(start_bars=True)
             self._ensure_stream_watchdog()
             created_new_stream = True
@@ -5752,6 +5761,7 @@ class MarketDataService:
         """Restart all live subscriptions after an IB reconnect."""
 
         self._contract_qualification_epoch += 1
+        self._price_entitlement_rejections = {}
 
         # Re-read the broker manifest after a reconnect. Adapter switches reuse
         # the same Redis keys, so the source marker must reflect the currently
@@ -7172,6 +7182,40 @@ class MarketDataService:
             await self._store_passive_config(snapshot_config)
         return payload
 
+    def _forget_price_entitlement_rejection(self, contract: Any) -> None:
+        self._price_entitlement_rejections.pop(getattr(contract, "conId", 0), None)
+
+    @asynccontextmanager
+    async def _real_time_price_request(self, client: Any, contract: Any, *, snapshot: bool):
+        # A WebSocket owner can leave and recreate its subscription while the
+        # broker is unchanged. Retain only native permission denials, keyed by
+        # qualified contract ID so a futures roll is a new request.
+        contract_id = getattr(contract, "conId", 0)
+        epoch = self._contract_qualification_epoch
+        rejection = self._price_entitlement_rejections.get(contract_id)
+        if rejection is not None:
+            message, details = rejection
+            raise _CachedPriceEntitlementError(message, code=_PRICE_ENTITLEMENT_ERROR_CODE, details=details)
+        stream = None
+        try:
+            stream = await _resolve_async_iterator(
+                client.stream_real_time_price(contract, snapshot=snapshot)
+            )
+            yield stream
+        except BrokerError as exc:
+            if exc.code != _PRICE_ENTITLEMENT_ERROR_CODE:
+                raise
+            if type(contract_id) is int and contract_id > 0 and epoch == self._contract_qualification_epoch:
+                rejections = self._price_entitlement_rejections
+                rejections[contract_id] = (str(exc), dict(exc.details))
+                if len(rejections) > _PRICE_ENTITLEMENT_MAX_CONTRACTS:
+                    rejections.pop(next(iter(rejections)))
+            if not isinstance(exc, BrokerCapabilityError):
+                raise BrokerCapabilityError(str(exc), code=exc.code, details=exc.details) from exc
+            raise
+        finally:
+            await _close_async_iterator(stream)
+
     async def _fetch_ticker_snapshot(
         self,
         *,
@@ -7298,13 +7342,8 @@ class MarketDataService:
                 )
                 if payload is not None:
                     return payload
-            async with aclosing(
-                await _resolve_async_iterator(
-                    client.stream_real_time_price(
-                        contract,
-                        snapshot=snapshot_config.ticker_snapshot,
-                    )
-                )
+            async with self._real_time_price_request(
+                client, contract, snapshot=snapshot_config.ticker_snapshot,
             ) as stream:
                 try:
                     tick = await stream.__anext__()
@@ -7315,6 +7354,8 @@ class MarketDataService:
                     )
                     tick = None
                 except IBMarketDataError as exc:
+                    if exc.code == _PRICE_ENTITLEMENT_ERROR_CODE:
+                        raise
                     error_text = str(exc)
                     if _is_competing_live_session_error(error_text):
                         await self._record_competing_live_session(
@@ -7343,6 +7384,8 @@ class MarketDataService:
                         reason="ib_request_failed",
                     ) from exc
                 except Exception as exc:
+                    if isinstance(exc, BrokerError) and exc.code == _PRICE_ENTITLEMENT_ERROR_CODE:
+                        raise
                     LOGGER.exception(
                         "Failed to fetch ticker snapshot for symbol",
                         extra=log_extra,
