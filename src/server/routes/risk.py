@@ -27,7 +27,6 @@ from ati_shared_sdk.common.risk_api import (
     PreEntryEvaluationResponse,
     PositionEvaluationRequest,
     PositionEvaluationResponse,
-    PositionExitLevelUpdate,
     CopilotTrailUpdate,
     RiskEventsResponse,
     RiskOverviewResponse,
@@ -40,6 +39,7 @@ from ati_shared_sdk.common.risk_api import (
     RiskServiceResponseError,
     RiskServiceUnavailable,
 )
+from src.position_exit_level_contract import PositionExitLevelUpdate
 from src.server.license import require_service_license
 from ati_shared_sdk.common.orders_api import (
     OrderServiceResponseError,

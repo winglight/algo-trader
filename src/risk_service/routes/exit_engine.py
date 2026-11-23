@@ -13,7 +13,8 @@ from typing import Mapping
 from ati_shared_sdk.common.market_data.aggregation import normalize_interval_token
 from ati_shared_sdk.common.pricing_defaults import resolve_min_price_increment
 from ati_shared_sdk.common.risk.models import PositionLimit, RiskRule
-from ati_shared_sdk.common.risk_api import CopilotTrailUpdate, PositionExitLevelUpdate
+from ati_shared_sdk.common.risk_api import CopilotTrailUpdate
+from src.position_exit_level_contract import PositionExitLevelUpdate
 from src.risk_service.service import RiskRuleConflictError
 from src.risk_service.schemas import (
     ExitEngineSummaryResponse,
@@ -39,9 +40,11 @@ async def update_position_exit_level(
 
     service = _get_service(request)
     try:
+        manual_net = getattr(payload, "position_scope", None) == "manual_net"
+        selector = {"expected_position_quantity": payload.expected_position_quantity} if manual_net else {}
         record, context, sec_type = await editable_position(
             service, symbol=payload.symbol.strip().upper(), contract_id=payload.contract_id,
-            position_id=payload.position_id, broker_account_id=broker_account_id,
+            position_id=payload.position_id, broker_account_id=broker_account_id, **selector,
         )
         market = context.market_price
         direction = 1 if context.quantity > 0 else -1
@@ -60,8 +63,10 @@ async def update_position_exit_level(
         await service.publish_exit_summary_snapshot(evaluate_positions=False, force=True)
     except ValueError as exc:
         raise HTTPException(409, detail=str(exc)) from exc
-    return {"position_id": payload.position_id, "field": payload.field, "desired_price": price,
-            "stop_loss_execution": mode, "confirmed_stop_price": service._position_protection.confirmed(context)}
+    return {"position_id": context.position_lifecycle_id if manual_net else payload.position_id,
+            "field": payload.field, "desired_price": price, "stop_loss_execution": mode,
+            "confirmed_stop_price": service._position_protection.confirmed(context),
+            **({"position_scope": "manual_net"} if manual_net else {})}
 
 
 @router.put("/copilot-trail")
