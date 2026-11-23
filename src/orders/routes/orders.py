@@ -1294,8 +1294,11 @@ async def get_performance_ledger(
 @router.get("/orders/strategy-positions", summary="Read surviving strategy lots from native executions")
 async def get_strategy_positions(request: Request, symbol: str) -> dict[str, Any]:
     from src.orders.performance_service import PerformanceService, PerformanceScopeError
+    from hashlib import sha256
+    performance = PerformanceService(_get_repository(request))
+    scopes = []
     try:
-        ledger = await PerformanceService(_get_repository(request)).current_account_ledger()
+        ledger = await performance.current_account_ledger(presentation_scope=scopes)
         try:
             async with asyncio.timeout(ACCOUNT_IDENTITY_READ_TIMEOUT_SECONDS):
                 client = await _get_service(request)._ensure_ib_client()
@@ -1330,8 +1333,22 @@ async def get_strategy_positions(request: Request, symbol: str) -> dict[str, Any
         raise HTTPException(503, detail=exc.detail) from None
     except (OrderExecutionError, ValueError) as exc:
         raise HTTPException(503, detail=str(exc)) from None
-    return {"schemaVersion": "strategy-positions.v1", "ledgerRevision": ledger.revision,
-            "positions": owned}
+    payload = {"schemaVersion": "strategy-positions.v1", "ledgerRevision": ledger.revision,
+               "positions": owned}
+    if owned and scopes:
+        observed = scopes[0]
+        # The existing double-checked replay scope is part of this same
+        # observation; never relabel an old lot with a later account selection.
+        # The native position loop above already requires this exact account.
+        current = observed
+        if ledger.account_scope == {"adapterId": current.adapter_id, "accountId": current.account}:
+            payload["presentationScope"] = {
+                "schemaVersion": "strategy-position-presentation-scope.v1",
+                "brokerAccountId": observed.broker_account_id, "brokerProfileId": observed.profile_id,
+                "brokerEnvironment": observed.broker_environment,
+                "accountFingerprint": sha256(observed.account.encode()).hexdigest(),
+            }
+    return payload
 
 
 @router.get("/orders/managed-stop/observation")
@@ -1775,5 +1792,3 @@ async def sync_orders(request: Request) -> dict[str, Any]:
         "status": sync_state,
         "received_at": datetime.now(timezone.utc).isoformat(),
     }
-
-

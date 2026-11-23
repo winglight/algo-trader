@@ -530,8 +530,9 @@ def manual_fixed_rules(service, context):
     return rules
 
 
-async def manual_levels(service, context):
-    levels = await service._position_protection.levels(context)
+async def manual_levels(service, context, *, saved_levels=None):
+    levels = (await service._position_protection.levels(context)
+              if saved_levels is None else dict(saved_levels))
     position = await service._state_store.get_position(
         context.symbol, local_symbol=context.local_symbol, contract_id=context.contract_id,
     )
