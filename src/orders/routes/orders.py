@@ -1792,3 +1792,5 @@ async def sync_orders(request: Request) -> dict[str, Any]:
         "status": sync_state,
         "received_at": datetime.now(timezone.utc).isoformat(),
     }
+
+
