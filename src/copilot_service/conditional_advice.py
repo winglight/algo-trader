@@ -1,7 +1,6 @@
 """Market-only plausibility filter for a short-lived Copilot recommendation."""
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from statistics import median
-from zoneinfo import ZoneInfo
 
 from ati_shared_sdk.common.broker.contract_builder import infer_security_type
 from ati_shared_sdk.common.copilot.facts import numeric
@@ -13,7 +12,6 @@ LOOKBACK = 6
 HORIZON = 2
 QUOTE_AGE = timedelta(seconds=30)
 CLOSE_GRACE = timedelta(seconds=60)
-NY = ZoneInfo("America/New_York")
 
 
 def stamp(value):
@@ -50,9 +48,6 @@ def near_term(plans, context, now=None, *, facts=None, diagnostics=None):
                 or not timedelta(0) <= at - window_end < BAR):
             return "COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE", None
 
-        local = at.astimezone(NY)
-        start = datetime.combine(local.date(), time(9, 30), NY)
-        stop = datetime.combine(local.date(), time(11, 30), NY)
         rows = bars["items"][-(LOOKBACK + 1):]
         if len(rows) != LOOKBACK + 1:
             return "COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE", None
@@ -74,9 +69,7 @@ def near_term(plans, context, now=None, *, facts=None, diagnostics=None):
             return "COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE", None
 
         earliest = previous_end if previous_end == at else previous_end + BAR
-        deadline = min(stop, earliest + HORIZON * BAR + CLOSE_GRACE)
-        if local.weekday() >= 5 or not start <= local < stop:
-            return "COPILOT_ADVICE_WINDOW_UNAVAILABLE", None
+        deadline = earliest + HORIZON * BAR + CLOSE_GRACE
         normal_range = median(ranges)
         current = numeric(quote["price"])
         if normal_range <= 0 or current <= 0:
@@ -89,17 +82,13 @@ def near_term(plans, context, now=None, *, facts=None, diagnostics=None):
             path = fact["sources"][0]["pointer"].split("/")
             if len(path) != 4 or path[1] != "items" or path[3] not in {"open", "high", "low", "close"}:
                 return "COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE", None
-            # A same-day observed level can be valid even when it was formed
-            # before the last six bars; its distance is checked separately.
+            # An earlier level in the frozen history can still be relevant.
+            # Its distance from the latest trade is checked separately.
             level_bar = bars["items"][int(path[2])]
             level_label = stamp(level_bar["timestamp"])
             level_end = stamp(level_bar["end"]) if level_bar.get("is_closed") is True and level_bar.get("end") else level_label + BAR
-            if (level_bar.get("is_closed") is False or level_end - level_label != BAR
-                    or level_end > window_end or level_label.astimezone(NY).date() != local.date()):
+            if level_bar.get("is_closed") is False or level_end - level_label != BAR or level_end > window_end:
                 return "COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE", None
-            steps = HORIZON if plan["trigger"] == "close_break_retest" else 1
-            if earliest + steps * BAR >= deadline:
-                return "COPILOT_ADVICE_WINDOW_UNAVAILABLE", None
             level = numeric(plan["entryPrice"])
             direction = 1 if plan["side"] == "buy" else -1
             distance = abs(level - current)

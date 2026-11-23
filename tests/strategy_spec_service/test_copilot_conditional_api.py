@@ -57,8 +57,8 @@ class Repository:
         return [dict(row) for row in self.db.execute(sql, args).fetchall()]
 
 
-def confirmed(minutes, low=25885, high=25900, close=25893, **changes):
-    end = NOW.replace(minute=minutes)
+def confirmed(minutes, low=25885, high=25900, close=25893, *, clock=NOW, **changes):
+    end = clock.replace(minute=minutes)
     return {
         "schemaVersion": "market.confirmed-close.v1", "isClosed": True, "timeframe": "5m",
         "symbol": "MNQ", "contractId": 42, "localSymbol": "MNQZ6", "subscriptionId": "MNQ|bar_5m",
@@ -143,6 +143,32 @@ class ConditionalApiTests(IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.delete(PATH)).json()["status"], "cancelled")
         self.risk.assert_not_called()
         self.orders.assert_not_called()
+
+    async def test_sunday_evening_arms_and_routes_only_after_the_confirmed_bar(self):
+        armed_at = api.datetime(2026, 11, 22, 23, 31, tzinfo=api.UTC)
+        self.now = armed_at
+        self.evidence.update(trigger="close_break", adviceValidUntil=(armed_at + timedelta(minutes=15)).timestamp())
+        preview = await self.review()
+        self.assertTrue(preview["canArm"])
+        self.assertNotIn("session", preview["conditionalPlan"])
+        response = await self.client.post(PATH, json={**self.body, "previewBinding": preview["previewBinding"]})
+        self.assertEqual(response.status_code, 200, response.text)
+        receipt = response.json()
+        self.assertEqual(receipt["firstEligibleBarStart"], armed_at.replace(minute=35).isoformat())
+        self.assertEqual(receipt["expiresAt"], self.evidence["adviceValidUntil"])
+        self.risk.evaluate_order.assert_not_awaited()
+        self.orders.submit_order_intent.assert_not_awaited()
+
+        self.now = armed_at.replace(minute=35, second=2)
+        await api.consume_confirmed_bar(self.service, confirmed(35, clock=armed_at))
+        self.risk.evaluate_order.assert_not_awaited()
+        self.risk.evaluate_order.return_value = SimpleNamespace(permitted=False)
+        self.now = armed_at.replace(minute=40, second=2)
+        await api.consume_confirmed_bar(self.service, confirmed(40, clock=armed_at))
+        result = (await self.client.get(PATH)).json()
+        self.assertEqual(result["reason"], "COPILOT_CONDITIONAL_RISK_UNAVAILABLE_OR_DENIED")
+        self.risk.evaluate_order.assert_awaited_once()
+        self.orders.submit_order_intent.assert_not_awaited()
 
     async def test_active_only_read_checks_owned_waiting_journal_and_never_previews_or_reconciles(self):
         path = PATH + "?activeOnly=true"

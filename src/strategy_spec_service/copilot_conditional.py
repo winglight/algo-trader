@@ -5,7 +5,8 @@ import hmac
 import json
 import logging
 from contextlib import asynccontextmanager, suppress
-from datetime import datetime, timedelta
+from datetime import datetime
+from math import ceil
 
 from fastapi import Depends, HTTPException, Query, Request
 from pydantic import ConfigDict, Field
@@ -17,8 +18,8 @@ from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 
 from src.copilot_conditional_events import CLOSE_CHANNEL, STATUS_TOPIC
 from .copilot_conditional_state import (
-    ACTIVE, BAR, MAX_RETEST_BARS, NEW_YORK, UTC,
-    FinalBar, cap_allows_trigger, entry_cap, expire, session_window, step, terminal,
+    ACTIVE, BAR, MAX_RETEST_BARS, UTC,
+    FinalBar, cap_allows_trigger, entry_cap, expire, step, terminal,
 )
 from .copilot_plans import (
     ProtectionChoices, SCHEMA, apply_confirmed_choices, authority,
@@ -167,7 +168,6 @@ async def make_plan(service, evidence, now, *, target_index=0, protected=None, c
         include_historical=False, symbols=[evidence["symbol"]], streams=["bars"], cache_ttl_seconds=0.0,
     )
     cid, local, stream = read_source(rows, evidence["symbol"])
-    start, end = session_window(now)
     tick = resolve_min_price_increment(evidence["symbol"], "FUT")
     if tick is None:
         raise reject("COPILOT_CONDITIONAL_TICK_SIZE_UNAVAILABLE")
@@ -189,8 +189,6 @@ async def make_plan(service, evidence, now, *, target_index=0, protected=None, c
         "tickSize": str(tick), "contract": {"id": cid, "localSymbol": local},
         "sourceSubscriptionId": stream, "entryPriceBoundary": configured["entryPrice"],
         "priceEvidence": "finalized_trade_bar_close", "adviceValidUntil": deadline,
-        "session": {"timezone": "America/New_York", "start": "09:30", "end": "11:30",
-                    "startsAt": start.isoformat(), "endsAt": end.isoformat()},
     }
     try:
         plan["entryPriceBoundary"] = format(entry_cap(plan).normalize(), "f")
@@ -207,12 +205,6 @@ def has_edited_choices(choices):
 
 def preview_binding(identity, turn_id, plan_id, evidence, provenance, plan):
     """Seal the owned evidence, native contract, and exact server-validated draft."""
-    policy = {key: value for key, value in plan.items() if key != "session"}
-    session = plan["session"]
-    policy["session"] = {key: session[key] for key in ("timezone", "start", "end")}
-    # A newly read preview within the same session has no clock churn, but a
-    # previously confirmed plan cannot silently roll into another trading day.
-    policy["session"]["tradingDate"] = session["startsAt"].split("T")[0]
     sealed = {
         "version": "ati.copilot.conditional-preview.v1",
         "owner": identity["owner"],
@@ -221,7 +213,7 @@ def preview_binding(identity, turn_id, plan_id, evidence, provenance, plan):
         "contextHash": provenance.get("contextHash"),
         "takeProfitChoices": evidence["takeProfitPrices"],
         "dispatchMode": "standard",
-        "policy": policy,
+        "policy": plan,
     }
     return hashlib.sha256(canonical(sealed).encode()).hexdigest()
 
@@ -346,20 +338,13 @@ async def arm_conditional(
         if not listener_ready(request):
             raise reject("COPILOT_CONDITIONAL_FINAL_BAR_SOURCE_UNAVAILABLE", 503)
         armed = _now()
-        start, end = session_window(armed)
-        if plan["session"]["endsAt"] != end.isoformat():
-            raise reject("COPILOT_CONDITIONAL_SESSION_CHANGED")
-        effective_expiry = min(end.timestamp(), payload.expires_at, plan["adviceValidUntil"])
+        effective_expiry = min(payload.expires_at, plan["adviceValidUntil"])
         # Every triggering bar must be entirely after arming. A partial or prior
         # bar cannot become the breakout retroactively.
-        elapsed = (max(armed, start) - start).total_seconds()
         interval = int(BAR.total_seconds())
-        next_start = start + timedelta(seconds=interval * ((int(elapsed) + interval - 1) // interval))
-        if next_start < max(armed, start):
-            next_start += BAR
+        next_start = datetime.fromtimestamp(ceil(armed.timestamp() / interval) * interval, UTC)
         required_bars = 2 if plan["trigger"] == "close_break_retest" else 1
-        if (armed.astimezone(NEW_YORK).weekday() >= 5
-                or (next_start + required_bars * BAR).timestamp() >= effective_expiry):
+        if (next_start + required_bars * BAR).timestamp() >= effective_expiry:
             raise reject("COPILOT_CONDITIONAL_EXPIRY_TOO_SOON")
         plan["quantity"] = payload.quantity
         if not conditional_rollout_enabled(service):

@@ -15,8 +15,9 @@ from ati_shared_sdk.common.copilot.facts import resolve_facts
 from ati_shared_sdk.common.copilot.trade_plans import (
     CONDITIONAL_TRIGGERS, PlanProposal, prepare_existing_plans, resolve_plans,
 )
-from src.copilot_service.conditional_advice import NY, POLICY, near_term, stamp
+from src.copilot_service.conditional_advice import POLICY, near_term, stamp
 from src.copilot_service.hold_rationale import closed_bar_explanation
+from src.copilot_service.market_research import EASTERN
 from src.strategy_spec_service.copilot_plans import owned_plan, execution_disposition
 
 
@@ -30,7 +31,7 @@ def producer():
                      and node.targets[0].id in modules)]
     scope = {"CopilotError":CopilotError,"PlanProposal":PlanProposal,"resolve_plans":resolve_plans,
              "resolve_facts":resolve_facts,"CONDITIONAL_TRIGGERS":CONDITIONAL_TRIGGERS,
-             "POLICY":POLICY, "NY":NY, "stamp":stamp, "near_term":near_term, "closed_bar_explanation":closed_bar_explanation,
+             "POLICY":POLICY, "EASTERN":EASTERN, "stamp":stamp, "near_term":near_term, "closed_bar_explanation":closed_bar_explanation,
              "re":re,"_NEWS_CITATION":re.compile(r"\{\{source:(news_[a-z])\}\}")}
     exec(compile(tree,str(path),"exec"),scope)
     return SimpleNamespace(**{name:scope[name] for name in methods})
@@ -217,16 +218,17 @@ class AuthoritativePlanDispositionTests(IsolatedAsyncioTestCase):
             self.assertEqual(result["adviceReason"], "COPILOT_ADVICE_TRIGGER_ALREADY_PASSED")
             self.assertEqual(result["tradePlans"], [])
 
-    def test_recent_premarket_bars_are_baseline_not_eligible_trigger_bars(self):
-        now = self.window(distance=18, now=datetime(2026,11,23,14,31,tzinfo=timezone.utc))
-        result = self.producer.validate_answer(self.result, self.context, now=now)
-        self.assertEqual(result["recommendation"], "CONDITIONAL")
-        self.assertIn("Wait for", result["answer"])
-        self.assertEqual(result["tradePlans"][0]["adviceValidUntil"],
-                         datetime(2026,11,23,14,46,tzinfo=timezone.utc).timestamp())
-        now = self.window(distance=18, now=datetime(2026,11,23,14,26,tzinfo=timezone.utc))
-        result = self.producer.validate_answer(self.result, self.context, now=now)
-        self.assertEqual(result["adviceReason"], "COPILOT_ADVICE_WINDOW_UNAVAILABLE")
+    def test_premarket_sunday_evening_and_prior_date_levels_use_only_market_evidence(self):
+        for moment in ("2026-11-23T12:28:00Z", "2026-11-22T23:31:00Z", "2026-11-23T05:01:00Z",
+                       "2026-11-23T16:28:00Z"):
+            with self.subTest(moment=moment):
+                now = self.window(distance=18, now=stamp(moment))
+                result = self.producer.validate_answer(self.result, self.context, now=now)
+                self.assertEqual(result["recommendation"], "CONDITIONAL")
+                self.assertIn("Wait for", result["answer"])
+                next_slot = now.replace(minute=(now.minute // 5)*5, second=0) + timedelta(minutes=5)
+                self.assertEqual(result["tradePlans"][0]["adviceValidUntil"],
+                                 (next_slot + timedelta(minutes=11)).timestamp())
 
     def test_observation_only_for_typed_neutral_questions(self):
         for user in ("ATR 是什么？", "现在成交价是多少？", "What is ATR?", "What's the latest trade price?"):

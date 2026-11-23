@@ -1,17 +1,13 @@
 """Authored conditional plans advance only on qualified finalized market bars."""
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from zoneinfo import ZoneInfo
 
 UTC = timezone.utc
-NEW_YORK = ZoneInfo("America/New_York")
 BAR = timedelta(minutes=5)
 MAX_FINAL_EVENT_AGE = timedelta(seconds=60)
 MAX_RETEST_BARS = 3
 ACTIVE = frozenset({"waiting_breakout", "waiting_retest"})
-SESSION_OPEN = time(9, 30)
-SESSION_CLOSE = time(11, 30)
 
 
 def from_iso(value):
@@ -21,12 +17,6 @@ def from_iso(value):
     if parsed.tzinfo is None:
         raise ValueError("offset required")
     return parsed.astimezone(UTC)
-
-
-def session_window(now):
-    day = now.astimezone(NEW_YORK).date()
-    return (datetime.combine(day, SESSION_OPEN, NEW_YORK).astimezone(UTC),
-            datetime.combine(day, SESSION_CLOSE, NEW_YORK).astimezone(UTC))
 
 
 def amount(value):
@@ -137,10 +127,7 @@ def step(receipt, bar, now):
         return receipt
     if not timedelta(0) <= now - bar.end <= MAX_FINAL_EVENT_AGE:
         return receipt
-    session_start = from_iso(plan["session"]["startsAt"])
-    session_end = from_iso(plan["session"]["endsAt"])
-    if (bar.start < session_start or bar.end > session_end
-            or bar.start.timestamp() < receipt["armedAt"] or bar.end.timestamp() > receipt["expiresAt"]):
+    if bar.start.timestamp() < receipt["armedAt"] or bar.end.timestamp() > receipt["expiresAt"]:
         return receipt
     previous = from_iso(receipt["lastBarEnd"]) if receipt.get("lastBarEnd") else None
     if previous is not None and bar.end <= previous:

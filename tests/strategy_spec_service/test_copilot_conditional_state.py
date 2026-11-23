@@ -4,7 +4,7 @@ from decimal import Decimal
 from unittest import TestCase
 
 from src.strategy_spec_service.copilot_conditional_state import (
-    BAR, FinalBar, cap_allows_trigger, expire, from_iso, release_price, session_window, step, terminal,
+    BAR, FinalBar, cap_allows_trigger, expire, from_iso, release_price, step, terminal,
 )
 
 
@@ -14,7 +14,6 @@ def stamp(text):
 
 def fixture(side="buy"):
     long = side == "buy"
-    start, end = session_window(stamp("09:31"))
     return {
         "status": "waiting_breakout", "revision": 1, "barsWaited": 0, "brokerSubmitted": False,
         "armedAt": stamp("09:31").timestamp(), "expiresAt": stamp("10:15").timestamp(),
@@ -26,7 +25,6 @@ def fixture(side="buy"):
             "entryPriceBoundary": "25890" if long else "25820",
             "stopLossPrice": "25859.75" if long else "25886.75",
             "takeProfitPrice": "25953.25" if long else "25687.25", "tickSize": "0.25",
-            "session": {"startsAt": start.isoformat(), "endsAt": end.isoformat()},
         },
     }
 
@@ -109,11 +107,13 @@ class ConditionalStateTests(TestCase):
         missed = observe(waiting, bar("09:50", 25882, 25900, 25893))
         self.assertEqual(missed["reason"], "COPILOT_CONDITIONAL_BAR_GAP")
 
-    def test_wrong_session_slot_never_triggers(self):
-        for time in ("09:30", "12:00"):
-            current = fixture()
-            current["expiresAt"] = stamp("13:00").timestamp()
-            self.assertIs(observe(current, bar(time, 25885, 25900, 25893)), current)
+    def test_legacy_receipt_retains_its_sealed_expiry(self):
+        current = fixture()
+        current["conditionalPlan"]["session"] = {"startsAt": stamp("09:30").isoformat(),
+                                                 "endsAt": stamp("11:30").isoformat()}
+        self.assertIs(observe(current, bar("09:30", 25885, 25900, 25893)), current)
+        self.assertEqual(observe(current, bar("09:40", 25885, 25900, 25893))["status"], "waiting_retest")
+        self.assertEqual(observe(current, bar("10:15", 25885, 25900, 25893))["status"], "expired")
 
     def test_cap_and_floor_are_the_reviewed_limit_without_quote_or_fees(self):
         now = stamp("09:45")
