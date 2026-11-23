@@ -50,16 +50,6 @@ class Repository:
 @pytest.fixture
 def setup(monkeypatch, request):
     repository=Repository(pending_confirmation=getattr(request, 'param', False))
-    if request.function.__name__ != 'test_real_app_service_authentication_and_owned_execution':
-        # Exercise legacy direct internals with a synthetic server-owned
-        # immediate plan. The production resolver cannot create one from a bar plan.
-        resolve_owned = api.owned_plan
-
-        async def legacy_immediate(*args):
-            plan, provenance = await resolve_owned(*args)
-            return {**plan, 'trigger': 'immediate'}, provenance
-
-        monkeypatch.setattr(api, 'owned_plan', legacy_immediate)
     adopter=SimpleNamespace(adopt=AsyncMock(return_value={'packageId':7,'versionId':9}))
     monkeypatch.setattr(api,'NativeCandidateAdopter',lambda service:adopter,raising=False)
     service=SimpleNamespace(repository=repository)
@@ -155,8 +145,8 @@ def test_plan_api_retains_native_admin_boundary_and_rejects_browser_price_or_con
     service.create_deployment.assert_not_awaited();service.start_deployment.assert_not_awaited()
 
 
-@pytest.mark.parametrize('setup', [False, True], indirect=True, ids=['ready', 'pending-confirmation'])
-def test_real_app_service_authentication_and_owned_execution(setup, monkeypatch):
+@pytest.mark.parametrize('setup,pending_hold', [(False, False), (True, True)], indirect=['setup'], ids=['ready', 'pending-confirmation'])
+def test_real_app_service_authentication_and_owned_execution(setup, pending_hold, monkeypatch):
     from fastapi.testclient import TestClient
     from ati_shared_sdk.common.http_security import create_access_token
     from src.strategy_spec_service import application
@@ -188,15 +178,22 @@ def test_real_app_service_authentication_and_owned_execution(setup, monkeypatch)
     service.create_deployment.assert_not_awaited()
     authority.return_value = identity
     receipt_path = f'/spec/copilot/plans/{payload.turn_id}/{payload.plan_id}'
-    assert client.get(receipt_path, headers=headers).json() == {'status': 'not_started'}
+    read = client.get(receipt_path, headers=headers)
     service._orders_client.submit_order_intent.assert_not_awaited()
     first = client.post(path, json=body, headers=headers)
-    assert first.status_code == 409, first.text
-    assert first.json()['detail']['code'] == 'COPILOT_CONDITIONAL_ARM_REQUIRED'
+    if pending_hold:
+        assert read.status_code == 409
+        assert first.status_code == 409
+        assert first.json()["detail"]["code"] == "COPILOT_STRUCTURED_PLAN_REQUIRED"
+        assert read.json() == first.json()
+        service._orders_client.submit_order_intent.assert_not_awaited()
+    else:
+        assert read.json()["executionDisposition"] == "immediate"
+        assert first.status_code == 200, first.text
+        assert first.json()["order"]["id"] == 10
+        service._orders_client.submit_order_intent.assert_awaited_once()
     assert client.post(path, json=body, headers=headers).json() == first.json()
     authority.assert_awaited_with('operator', write=True)
-    assert client.get(receipt_path, headers=headers).json() == {'status': 'not_started'}
-    service._orders_client.submit_order_intent.assert_not_awaited()
     service.create_deployment.assert_not_awaited()
     service.start_deployment.assert_not_awaited()
 

@@ -12,10 +12,16 @@ from ati_shared_sdk.common.workflow_runtime.workflow_engine import StrategyStudi
 
 def grounded():
     ref='market.bars:'+'a'*64
-    context=dict(scope=dict(instrument='QQQ',timeframe='5m'),parts=[dict(id=ref,data={'close':'100.125','low':'98.25','high':'104.875'})],evidenceRefs=[ref],missingInputs=[])
-    answer=dict(answer='BUY {{fact:entry}}, SL {{fact:stop}}, TP {{fact:target}}',
-        facts=[dict(id=key,label=key,operation='value',sources=[dict(evidenceRef=ref,pointer='/'+field)]) for key,field in [('entry','close'),('stop','low'),('target','high')]],
-        tradePlans=[dict(id='long',side='buy',trigger='close_break_retest',entryFact='entry',stopFact='stop',targetFacts=['target'])])
+    quote='market.price:'+'b'*64
+    context=dict(scope=dict(instrument='QQQ',timeframe='5m'),parts=[
+        dict(id=ref,data={'close':'100.125','low':'98.25','high':'104.875'}),
+        dict(id=quote,kind='market.price',source='market-data',nativePath='/market/price/latest',
+             data=dict(price='100.125',symbol='QQQ',timestamp='2026-11-23T14:40:00Z',sourceAgeSeconds=2)),
+    ],evidenceRefs=[ref,quote],missingInputs=[])
+    answer=dict(answer='BUY {{fact:entry}}, SL {{fact:stop}}, TP {{fact:target}}', recommendation='IMMEDIATE',
+        facts=[dict(id=key,label=key,operation='value',sources=[dict(evidenceRef=source,pointer='/'+field)])
+               for key,source,field in [('entry',quote,'price'),('stop',ref,'low'),('target',ref,'high')]],
+        tradePlans=[dict(id='long',side='buy',trigger='immediate',entryFact='entry',stopFact='stop',targetFacts=['target'])])
     return answer,context
 
 
@@ -84,10 +90,15 @@ def test_close_only_plan_uses_first_future_completed_bar_and_one_entry():
 
 @pytest.mark.asyncio
 async def test_archived_answer_preparation_preserves_original_levels_and_context():
-    from src.copilot_service.trade_plans import prepare_existing_plans
+    from src.copilot_service.trade_plans import prepare_existing_plans, resolve_plans
     from unittest.mock import AsyncMock
     import json
-    answer,context=grounded();source=dict(id='synthetic-original',input={'text':'Original question'},result=validate_answer(answer,context))
+    from src.copilot_service.facts import resolve_facts
+    answer,context=grounded()
+    answer['tradePlans'][0]['trigger']='close_break_retest'
+    rendered=dict(answer,**resolve_facts(answer,context))
+    rendered['tradePlans']=resolve_plans(answer['tradePlans'],rendered['facts'],context)
+    source=dict(id='synthetic-original',input={'text':'Original question'},result=rendered)
     original=deepcopy(source)
     complete=AsyncMock(return_value={'tradePlans':answer['tradePlans']})
     result=await prepare_existing_plans(complete,source,context,request_id='synthetic-preparation')
@@ -102,7 +113,7 @@ async def test_archived_answer_preparation_preserves_original_levels_and_context
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('awaiting_confirmation',[False,True])
-async def test_service_prepares_owned_archived_answer_without_recapturing_market_evidence(awaiting_confirmation):
+async def test_service_rejects_archived_extraction_without_recapture_or_provider(awaiting_confirmation):
     from src.copilot_service.service import CopilotService
     from unittest.mock import AsyncMock
     from types import SimpleNamespace
@@ -118,19 +129,13 @@ async def test_service_prepares_owned_archived_answer_without_recapturing_market
     service=CopilotService(repository,ai,authority,context=live)
     turn=dict(id='synthetic-prepared',session_id='synthetic-session',request_id='synthetic-prepare-request',
         input=dict(feature='plan.prepare',text='Prepare',constraints={'sourceTurnId':source['id']},_principal='operator',_authorizationRevision='current',_productBinding={}))
-    if awaiting_confirmation:
-        with pytest.raises(CopilotError,match='COPILOT_STRUCTURED_PLAN_REQUIRED'):
-            await service._execute(turn,'worker')
-        repository.context.assert_not_awaited()
-        ai.complete.assert_not_awaited()
-        return
-    await service._execute(turn,'worker')
+    with pytest.raises(CopilotError,match='COPILOT_AUTHORED_DISPOSITION_UNAVAILABLE'):
+        await service._execute(turn,'worker')
     live.capture.assert_not_awaited()
-    repository.chat_turn.assert_awaited_once_with('owner',source['id'])
-    repository.save_context.assert_awaited_once_with('synthetic-prepared','worker',context)
-    result=repository.finish.await_args.kwargs['result']
-    assert result['answer']==source['result']['answer']
-    assert result['contextHash']==context['contextHash'] and result['contextId']=='synthetic-prepared'
+    repository.chat_turn.assert_not_awaited()
+    repository.context.assert_not_awaited()
+    ai.complete.assert_not_awaited()
+    repository.finish.assert_not_awaited()
 
 
 @pytest.mark.parametrize('side,entry,stop,target,market',[
