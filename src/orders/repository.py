@@ -1,3 +1,4 @@
+from __future__ import annotations
 
 import json
 import sqlite3
@@ -703,6 +704,42 @@ class OrderRepository(BaseRepository):
         if row is None:
             return None
         return OrderRecord.from_row(row)
+
+    async def restore_managed_stop_order_id(
+        self, order: OrderRecord, rejected: OrderRecord, identifier: str,
+    ) -> bool:
+        """Move a misattributed IBKR ID after a verified native open-order read."""
+        async with self.session_factory() as session:
+            now = self._format_datetime(datetime.now(timezone.utc))
+            released = await session.execute(
+                "UPDATE orders SET adapter_order_id = NULL, broker_order_id = NULL, updated_at = ? "
+                "WHERE id = ? AND adapter_id = ? AND adapter_order_id = ? AND is_deleted = 0 "
+                "AND status = 'Rejected' AND rejection_reason = 'close_quantity_already_filled_or_reserved' "
+                "AND COALESCE(adapter_order_ref, '') = '' AND COALESCE(broker_permanent_id, '') = '' "
+                "AND COALESCE(broker_order_id, '') IN ('', ?) AND executed_at IS NULL "
+                "AND COALESCE(filled_quantity, 0) = 0 AND COALESCE(remaining_quantity, 0) = 0 "
+                "AND NOT EXISTS (SELECT 1 FROM order_fills WHERE order_id = ?)",
+                (now, rejected.id, order.adapter_id, identifier, identifier, rejected.id),
+            )
+            if released.rowcount != 1:
+                return False
+            assigned = await session.execute(
+                "UPDATE orders SET adapter_order_id = ?, broker_order_id = ?, updated_at = ? "
+                "WHERE id = ? AND adapter_id = ? AND account = ? AND contract_fingerprint = ? "
+                "AND adapter_order_ref = ? AND client_order_id = ? AND is_deleted = 0 "
+                "AND status IN ('PendingSubmit', 'PreSubmitted', 'Submitted') "
+                "AND COALESCE(adapter_order_id, '') IN ('', '0', '0000') "
+                "AND COALESCE(broker_order_id, '') IN ('', '0', '0000')",
+                (identifier, identifier, now, order.id, order.adapter_id, order.account,
+                 order.contract_fingerprint, order.adapter_order_ref, order.client_order_id),
+            )
+            if assigned.rowcount != 1:
+                await session.rollback()
+                return False
+            await session.commit()
+        self._record_changed(rejected.id)
+        self._record_changed(order.id)
+        return True
 
     async def get_by_adapter_order_ref(
         self, adapter_id: str, adapter_order_ref: str

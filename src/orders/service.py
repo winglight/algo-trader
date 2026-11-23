@@ -69,7 +69,7 @@ from .models import (
     is_option_journal_order,
 )
 from .repository import OrderRepository
-from .managed_stop import is_managed_stop
+from .managed_stop import confirms_ibkr_future_stop_identity, is_managed_stop
 from ati_shared_sdk.common.performance_attribution import entry_links
 from ati_shared_sdk.common.trade_update import TradeUpdate
 
@@ -5446,6 +5446,10 @@ class OrderExecutionService:
             if perm_record is not None and not self._matches_managed_stop_update(perm_record, update):
                 perm_record = None
             if perm_record is not None:
+                if is_managed_stop(perm_record):
+                    # A protective stop can remain working for hours. Matching
+                    # its permanent ID takes precedence over event-time guesses.
+                    return perm_record
                 record = perm_record
         ib_identifier: str | None = None
         if update.adapter_order_id is not None:
@@ -5705,7 +5709,7 @@ class OrderExecutionService:
                                 record = None
                     else:
                         record = None
-        if record is not None and record.id is not None and ib_identifier:
+        if record is not None and record.id is not None and ib_identifier and not is_managed_stop(record):
             context = self._extract_trade_match_context(update)
             event_ts = (
                 self._ensure_aware_datetime(context.event_time) if context else None
@@ -9829,6 +9833,14 @@ class OrderExecutionService:
             )
             if existing_order is None or existing_order.id == order.id:
                 updates["adapter_order_id"] = incoming_ib
+            elif (not metrics_only and current_ib is None and is_managed_stop(order)
+                  and confirms_ibkr_future_stop_identity(order, update, incoming_ib)):
+                if await self._repository.restore_managed_stop_order_id(order, existing_order, incoming_ib):
+                    order = replace(order, adapter_order_id=incoming_ib, broker_order_id=incoming_ib)
+                    LOGGER.info(
+                        "Restored native order ID %s for managed stop %s from rejected order %s",
+                        incoming_ib, order.id, existing_order.id,
+                    )
             else:
                 can_reassign = await self._can_reassign_adapter_order_id(
                     existing=existing_order,
@@ -10638,7 +10650,6 @@ class OrderExecutionService:
             OrderStatus.PRESUBMITTED,
             OrderStatus.UNKNOWN,
         }
-        from .managed_stop import is_managed_stop
         if (is_managed_stop(order) and (status_for_update or order.status) in {
                 OrderStatus.PRESUBMITTED, OrderStatus.SUBMITTED} and not has_positive_fill_signal):
             # IBKR may report both counters as zero while it is arming the stop.

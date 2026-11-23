@@ -62,6 +62,31 @@ async def verify_terminal(client, order):
     return None
 
 
+def confirms_ibkr_future_stop_identity(order, update, identifier):
+    """Require the original client reference and the live IBKR order identity."""
+    if (order.adapter_id != "ibkr_paper" or update.adapter_id != order.adapter_id
+            or order.sec_type != "FUT" or order.order_type != OrderType.STOP
+            or not order.account or not order.client_order_id or not order.adapter_order_ref or not order.side
+            or update.status not in OPEN or update.adapter_order_ref != order.adapter_order_ref
+            or not identifier.isdecimal() or int(identifier) <= 0):
+        return False
+    message = update.message if isinstance(update.message, Mapping) else {}
+    native = message.get("order")
+    contract = message.get("contract")
+    return (
+        message.get("source") == "poll.open_orders"
+        and isinstance(native, Mapping) and isinstance(contract, Mapping)
+        and str(native.get("orderId")) == identifier
+        and str(native.get("permId")) == order.adapter_order_ref
+        and native.get("orderRef") == order.client_order_id
+        and native.get("account") == order.account
+        and order.contract_fingerprint == f"conid:{contract.get('conId')}"
+        and contract.get("secType") == "FUT"
+        and native.get("orderType") == order.order_type.value
+        and native.get("action") == order.side.value
+    )
+
+
 async def handoff(service, submission, pending, adapter_id):
     """Release only the exact stops whose lots this close may consume."""
     if pending.id is None or is_managed_stop(pending) or submission.order_type in {OrderType.STOP, OrderType.STOP_LIMIT}:

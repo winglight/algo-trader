@@ -49,6 +49,10 @@ class SQLiteSession:
         for callback in callbacks:
             callback()
 
+    async def rollback(self):
+        await asyncio.to_thread(self.connection.rollback)
+        self.finalized = True
+
     async def __aexit__(self, kind, error, traceback):
         try:
             if not self.finalized:
