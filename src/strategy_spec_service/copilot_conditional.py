@@ -1,4 +1,4 @@
-"""Owned conditional Copilot plans with explicit shadow and private Paper capability."""
+"""Owned conditional Copilot plans, with market-only arming and native handoff."""
 import asyncio
 import hashlib
 import hmac
@@ -6,7 +6,6 @@ import json
 import logging
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta
-from typing import Literal
 
 from fastapi import Depends, HTTPException, Query, Request
 from pydantic import ConfigDict, Field
@@ -18,10 +17,9 @@ from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 
 from src.copilot_conditional_events import CLOSE_CHANNEL, STATUS_TOPIC
 from .copilot_conditional_state import (
-    ACTIVE, BAR, MAX_RETEST_BARS, MINIMUM_NET_RR, NEW_YORK, UTC,
-    FinalBar, expire, price_boundary, session_window, step, terminal,
+    ACTIVE, BAR, MAX_RETEST_BARS, NEW_YORK, UTC,
+    FinalBar, cap_allows_trigger, entry_cap, expire, session_window, step, terminal,
 )
-from .copilot_conditional_paper import ConditionalPaperAuthority
 from .copilot_plans import (
     ProtectionChoices, SCHEMA, apply_confirmed_choices, authority,
     conditional_rollout_enabled, operation_id, owned_plan, router,
@@ -34,7 +32,6 @@ SCAN_PAGE_SIZE = 128
 
 class ConditionalProtection(ProtectionChoices):
     model_config = ConfigDict(extra="forbid", populate_by_name=True, strict=True, allow_inf_nan=False)
-    dispatch_mode: Literal["shadow", "paper"] = Field(default="shadow", alias="dispatchMode")
     quantity: int = Field(gt=0, le=100)
     target_index: int = Field(default=0, alias="targetIndex", ge=0, le=3)
 
@@ -77,6 +74,40 @@ async def locked(repository, operation, *, require=True):
 
 async def read_row(repository, operation):
     return await repository.fetch_one(f"SELECT * FROM {JOURNAL} WHERE operation_id=?", (operation,))
+
+
+async def reconcile_standard_outcome(service, row):
+    """Look up one retained exact command without replaying an uncertain send."""
+    if row is None or row.get("state") != "pending":
+        return row
+    initial = json.loads(row["receipt_json"]) if row.get("receipt_json") else {}
+    if initial.get("dispatchMode") != "standard" or initial.get("status") != "outcome_unknown":
+        return row
+    repository = service.repository
+    operation = row["operation_id"]
+    update = None
+    async with locked(repository, operation, require=False) as acquired:
+        if not acquired:
+            return row
+        current = await read_row(repository, operation)
+        if current is None or current["state"] != "pending" or current["receipt_json"] != row["receipt_json"]:
+            return current or row
+        try:
+            found = await service._orders_client.list_orders({"command_id":"copilot-plan:"+operation, "page_size":2})
+            items = found.items
+            if not isinstance(items, (list, tuple)) or len(items) != 1:
+                return current
+            from .copilot_conditional_handoff import promote_retained_order
+            outcome = await promote_retained_order(repository, initial, items[0], current["receipt_json"])
+        except Exception:
+            return current
+        if outcome is initial:
+            return current
+        update = outcome
+        row = await read_row(repository, operation)
+    if update is not None:
+        await notify(service, update)
+    return row
 
 
 def public(receipt):
@@ -140,15 +171,7 @@ async def make_plan(service, evidence, now, *, target_index=0, protected=None, c
     targets = configured["takeProfitPrices"]
     first_quantity = configured.get("partialCloseQuantity")
     target = targets[1 if first_quantity else target_index]
-    try:
-        gross = price_boundary(evidence["side"], configured["stopLossPrice"],
-                               targets[0] if first_quantity else target, 0, tick)
-        if choices is not None and choices.entry_price is not None:
-            from .copilot_direct import validate_future_limit
-            validate_future_limit(evidence["symbol"], "FUT", choices.entry_price)
-    except (ValueError, ArithmeticError) as error:
-        raise reject("COPILOT_CONDITIONAL_PRICE_BOUNDARY_UNAVAILABLE", 422) from error
-    return {
+    plan = {
         "schemaVersion": "ati.copilot.conditional-plan.v1",
         "symbol": evidence["symbol"], "timeframe": "5m", "side": evidence["side"],
         "trigger": evidence["trigger"], "breakoutPrice": evidence["entryPrice"],
@@ -159,15 +182,18 @@ async def make_plan(service, evidence, now, *, target_index=0, protected=None, c
             "takeProfitPrices": targets, "firstTakeProfitQuantity": first_quantity, "eeMode": choices.ee_mode,
             "entryLimitEdited": choices.entry_price is not None, "quantity": choices.quantity,
         }} if choices is not None else {}),
-        "minimumNetRewardRisk": str(MINIMUM_NET_RR),
         "maxRetestBars": MAX_RETEST_BARS if evidence["trigger"] == "close_break_retest" else 0,
         "tickSize": str(tick), "contract": {"id": cid, "localSymbol": local},
-        "sourceSubscriptionId": stream, "account": {"mode": "shadow"}, "entryPriceBoundary": None,
-        "illustrativeGrossBoundary": str(gross), "priceEvidence": "unavailable",
-        "feeAndSlippageEvidence": "unavailable", "maxQuoteAgeSeconds": 5,
+        "sourceSubscriptionId": stream, "entryPriceBoundary": configured["entryPrice"],
+        "priceEvidence": "finalized_trade_bar_close",
         "session": {"timezone": "America/New_York", "start": "09:30", "end": "11:30",
                     "startsAt": start.isoformat(), "endsAt": end.isoformat()},
     }
+    try:
+        plan["entryPriceBoundary"] = format(entry_cap(plan).normalize(), "f")
+    except (ValueError, ArithmeticError) as error:
+        raise reject("COPILOT_CONDITIONAL_PRICE_BOUNDARY_UNAVAILABLE", 422) from error
+    return plan
 
 
 def has_edited_choices(choices):
@@ -191,7 +217,7 @@ def preview_binding(identity, turn_id, plan_id, evidence, provenance, plan):
         "planId": plan_id,
         "contextHash": provenance.get("contextHash"),
         "takeProfitChoices": evidence["takeProfitPrices"],
-        "dispatchMode": plan["account"]["mode"],
+        "dispatchMode": "standard",
         "policy": policy,
     }
     return hashlib.sha256(canonical(sealed).encode()).hexdigest()
@@ -210,18 +236,12 @@ def listener_ready(request):
     return ready is not None and ready.is_set()
 
 
-def paper_port(service):
-    value = getattr(service, "_conditional_paper_authority", None)
-    return value if isinstance(value, ConditionalPaperAuthority) else None
-
-
 @router.get("/spec/copilot/plans/{turn_id}/{plan_id}/conditional")
 async def get_conditional(
     turn_id: str, plan_id: str, request: Request, user=Depends(get_current_user),
     target_index: int = Query(default=0, ge=0, le=3, alias="targetIndex"),
-    dispatch_mode: Literal["shadow", "paper"] = Query(default="shadow", alias="dispatchMode"),
 ):
-    return await _preview(turn_id, plan_id, request, user, target_index=target_index, dispatch_mode=dispatch_mode)
+    return await _preview(turn_id, plan_id, request, user, target_index=target_index)
 
 
 @router.post("/spec/copilot/plans/{turn_id}/{plan_id}/conditional/preview")
@@ -231,38 +251,33 @@ async def preview_conditional(
 ):
     # Validation only: no writer binding, durable arm or order.
     return await _preview(turn_id, plan_id, request, user, target_index=payload.target_index,
-                          choices=payload if has_edited_choices(payload) else None,
-                          dispatch_mode=payload.dispatch_mode)
+                          choices=payload if has_edited_choices(payload) else None)
 
 
-async def _preview(turn_id, plan_id, request, user, *, target_index, choices=None, dispatch_mode="shadow"):
+async def _preview(turn_id, plan_id, request, user, *, target_index, choices=None):
     identity = await authority(request, user, write=False)
     service = request.app.state.strategy_spec_service
     evidence, provenance = await _target(service, identity, turn_id, plan_id)
     operation = operation_id(identity["owner"], turn_id, plan_id)
     await service.repository.execute(SCHEMA)
     now = _now()
-    receipt = _receipt(await read_row(service.repository, operation))
+    row = await reconcile_standard_outcome(service, await read_row(service.repository, operation))
+    receipt = _receipt(row)
     rollout = conditional_rollout_enabled(service)
     if receipt is not None:
         return {**public(expire(receipt, now)), "conditionalRolloutEnabled":rollout}
     if not rollout:
         return {"status":"not_started", "operationId":operation, "revision":0, "executionMode":"conditional",
-                "dispatchMode":dispatch_mode, "brokerSubmitted":False, "barsWaited":0, "paperAvailable":False,
+                "dispatchMode":"standard", "brokerSubmitted":False, "barsWaited":0,
                 "canArm":False, "conditionalRolloutEnabled":False, "reason":"COPILOT_CONDITIONAL_ROLLOUT_DISABLED"}
     protected = None
     if choices is not None:
         protected, _ = apply_confirmed_choices(evidence, choices, provenance)
     plan = await make_plan(service, evidence, now, target_index=target_index, protected=protected, choices=choices)
-    configured = paper_port(service)
-    paper_available = configured is not None and await configured.available(plan)
-    ready = listener_ready(request)
-    if dispatch_mode == "paper":
-        plan["account"] = {"mode":"paper"}
-    reason = ("COPILOT_CONDITIONAL_FINAL_BAR_SOURCE_UNAVAILABLE" if not ready else
-              "COPILOT_CONDITIONAL_PAPER_UNAVAILABLE" if dispatch_mode == "paper" and not paper_available else None)
+    reason = ("COPILOT_CONDITIONAL_FINAL_BAR_SOURCE_UNAVAILABLE" if not listener_ready(request) else
+              "COPILOT_CONDITIONAL_ENTRY_CAP_REQUIRES_REVIEW" if not cap_allows_trigger(plan) else None)
     return {"status": "not_started", "operationId": operation, "executionMode": "conditional",
-            "dispatchMode": dispatch_mode, "paperAvailable": paper_available, "brokerSubmitted": False, "barsWaited": 0,
+            "dispatchMode": "standard", "brokerSubmitted": False, "barsWaited": 0,
             "revision": 0, "conditionalPlan": plan, "canArm": reason is None, "conditionalRolloutEnabled":True,
             "previewBinding": preview_binding(identity, turn_id, plan_id, evidence, provenance, plan),
             **({"reason": reason} if reason is not None else {})}
@@ -283,8 +298,6 @@ async def arm_conditional(
             request_values.pop(key)
     if request_values["eeMode"] == "fixed":
         request_values.pop("eeMode")
-    if request_values["dispatchMode"] == "shadow":
-        request_values.pop("dispatchMode")
     request_json = canonical(request_values)
     request_hash = hashlib.sha256(request_json.encode()).hexdigest()
     await repository.execute(SCHEMA)
@@ -306,12 +319,8 @@ async def arm_conditional(
             protected, provenance = apply_confirmed_choices(evidence, choices, provenance)
         plan = await make_plan(service, evidence, now, target_index=payload.target_index,
                                protected=protected, choices=choices)
-        configured = None
-        if payload.dispatch_mode == "paper":
-            configured = paper_port(service)
-            if configured is None or not await configured.available(plan):
-                raise reject("COPILOT_CONDITIONAL_PAPER_UNAVAILABLE", 503)
-            plan["account"] = {"mode":"paper"}
+        if not cap_allows_trigger(plan):
+            raise reject("COPILOT_CONDITIONAL_ENTRY_CAP_REQUIRES_REVIEW", 422)
         expected = preview_binding(identity, turn_id, plan_id, evidence, provenance, plan)
         if not hmac.compare_digest(payload.preview_binding, expected):
             raise reject("COPILOT_CONDITIONAL_PREVIEW_CHANGED")
@@ -334,24 +343,15 @@ async def arm_conditional(
                 or (next_start + required_bars * BAR).timestamp() >= effective_expiry):
             raise reject("COPILOT_CONDITIONAL_EXPIRY_TOO_SOON")
         plan["quantity"] = payload.quantity
-        binding = None
-        if configured is not None:
-            try:
-                binding = await configured.bind(operation, plan, effective_expiry)
-            except Exception:
-                raise reject("COPILOT_CONDITIONAL_PAPER_UNAVAILABLE", 503) from None
-            if _now() >= next_start or not listener_ready(request):
-                raise reject("COPILOT_CONDITIONAL_PREVIEW_CHANGED")
         if not conditional_rollout_enabled(service):
             raise reject("COPILOT_CONDITIONAL_ROLLOUT_DISABLED", 503)
         receipt = {
             "status": "waiting_breakout", "operationId": operation, "executionMode": "conditional",
-            "dispatchMode": payload.dispatch_mode, "brokerSubmitted": False, "barsWaited": 0,
+            "dispatchMode": "standard", "brokerSubmitted": False, "barsWaited": 0,
             "revision": 1, "conditionalPlan": plan, "armedAt": armed.timestamp(),
             "expiresAt": effective_expiry, "firstEligibleBarStart": next_start.isoformat(),
             "previewBinding": expected,
             "_username": user.username, "_provenance": provenance,
-            **({"_paperBinding": binding} if binding is not None else {}),
         }
         await repository.execute(f"""INSERT INTO {JOURNAL}
             (operation_id,owner,turn_id,plan_id,request_hash,request_json,armed_at,expires_at,state,receipt_json,created_at)
@@ -413,32 +413,64 @@ async def consume_confirmed_bar(service, payload, *, listener_since=None):
             return
         for row in rows:
             operation = row["operation_id"]
-            async with locked(repository, operation, require=False) as acquired:
-                if not acquired:
-                    continue  # An unseen slot never gets replayed after lock contention.
-                current = _receipt(await read_row(repository, operation))
-                if current is None:
-                    continue
-                if (current["status"] in ACTIVE and current.get("dispatchMode") == "paper"
-                        and not conditional_rollout_enabled(service)):
-                    update = terminal(current, "invalidated", "COPILOT_CONDITIONAL_ROLLOUT_DISABLED")
-                else:
-                    update = step(current, bar, _now())
-                if update is current:
-                    continue
-                validation = (paper_port(service) if current.get("dispatchMode") == "paper" else
-                              getattr(service, "_offline_conditional_validation", None))
-                if update.get("setupConfirmed") and validation is not None:
-                    from .copilot_conditional_handoff import attempt
-                    update = await attempt(service, validation, update, _now, persist)
-                else:
-                    if update.get("setupConfirmed") and current.get("dispatchMode") == "paper":
-                        update = {**update, "reason": "COPILOT_CONDITIONAL_PAPER_UNAVAILABLE"}
-                    await persist(repository, update)
-            await notify(service, update)
+            try:
+                await consume_operation(service, operation, bar)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                LOGGER.warning("Copilot conditional operation processing unavailable (%s)",
+                               type(error).__name__)
+                await retain_processing_error(service, operation)
         if len(rows) < SCAN_PAGE_SIZE:
             return
         cursor = rows[-1]["operation_id"]
+
+
+async def consume_operation(service, operation, bar):
+    repository = service.repository
+    async with locked(repository, operation, require=False) as acquired:
+        if not acquired:
+            return  # An unseen slot never gets replayed after lock contention.
+        current = _receipt(await read_row(repository, operation))
+        if current is None:
+            return
+        if (current["status"] in ACTIVE and current.get("dispatchMode") == "standard"
+                and not conditional_rollout_enabled(service)):
+            update = terminal(current, "invalidated", "COPILOT_CONDITIONAL_ROLLOUT_DISABLED")
+        else:
+            update = step(current, bar, _now())
+        if update is current:
+            return
+        if update.get("setupConfirmed") and current.get("dispatchMode") == "standard":
+            from .copilot_conditional_handoff import attempt
+            update = await attempt(service, update, bar, _now, persist, conditional_rollout_enabled)
+        else:
+            if update.get("setupConfirmed"):
+                update = {**update, "status":"invalidated", "reason":"COPILOT_CONDITIONAL_LEGACY_OBSERVATION"}
+            await persist(repository, update)
+    await notify(service, update)
+
+
+async def retain_processing_error(service, operation):
+    """Only invalidate an unsubmitted active plan. Never overwrite pending/known orders."""
+    repository = service.repository
+    try:
+        async with locked(repository, operation, require=False) as acquired:
+            if not acquired:
+                return
+            row = await read_row(repository, operation)
+            if row is None or row["state"] != "conditional":
+                return
+            current = _receipt(row)
+            if current is None or current["status"] not in ACTIVE:
+                return
+            update = terminal(current, "invalidated", "COPILOT_CONDITIONAL_PROCESSING_UNAVAILABLE")
+            await persist(repository, update)
+        await notify(service, update)
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        LOGGER.warning("Copilot conditional error receipt unavailable (%s)", type(error).__name__)
 
 
 async def listen_confirmed_bars(service, redis_manager, ready):

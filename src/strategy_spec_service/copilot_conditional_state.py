@@ -1,15 +1,13 @@
-"""Frozen, non-executing conditional plan state machine and price checks."""
+"""Authored conditional plans advance only on qualified finalized market bars."""
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
-from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 UTC = timezone.utc
 NEW_YORK = ZoneInfo("America/New_York")
 BAR = timedelta(minutes=5)
 MAX_FINAL_EVENT_AGE = timedelta(seconds=60)
-MAX_QUOTE_AGE = timedelta(seconds=5)
-MINIMUM_NET_RR = Decimal("2")
 MAX_RETEST_BARS = 3
 ACTIVE = frozenset({"waiting_breakout", "waiting_retest"})
 SESSION_OPEN = time(9, 30)
@@ -36,23 +34,6 @@ def amount(value):
     if not result.is_finite() or result <= 0:
         raise ValueError("positive finite price required")
     return result
-
-
-def price_boundary(side, stop, target, cost, tick):
-    """Worst fill still meeting minimum net RR, with same all-in cost on each outcome."""
-    stop, target, tick = amount(stop), amount(target), amount(tick)
-    cost = Decimal(str(cost))
-    if (side not in {"buy", "sell"} or not cost.is_finite() or cost < 0
-            or (side == "buy" and stop >= target) or (side == "sell" and stop <= target)):
-        raise ValueError("invalid cost or plan")
-    sign = Decimal(1 if side == "buy" else -1)
-    boundary = (target + MINIMUM_NET_RR * stop - sign * (1 + MINIMUM_NET_RR) * cost) / (1 + MINIMUM_NET_RR)
-    boundary = (boundary / tick).to_integral_value(
-        rounding=ROUND_FLOOR if sign > 0 else ROUND_CEILING
-    ) * tick
-    if (boundary - stop) * sign <= 0 or (target - boundary) * sign <= 0:
-        raise ValueError("no valid price boundary")
-    return boundary
 
 
 @dataclass(frozen=True)
@@ -88,15 +69,6 @@ class FinalBar:
         return cls(symbol, identity, local_symbol, subscription_id, start, end, low, high, close)
 
 
-@dataclass(frozen=True)
-class QuoteEvidence:
-    contract_id: int
-    observed_at: datetime
-    bid: Decimal
-    ask: Decimal
-    round_trip_cost_points: Decimal
-
-
 def first_target(plan):
     protection = plan.get("protection") or {}
     if protection.get("firstTakeProfitQuantity"):
@@ -104,30 +76,41 @@ def first_target(plan):
     return plan["takeProfitPrice"]
 
 
-def validate_entry(plan, quote, risk_approved, now):
-    """A quote/check is never permission to place an order; this returns only price evidence."""
-    if quote is None:
-        return "COPILOT_CONDITIONAL_QUOTE_UNAVAILABLE", None
-    if (quote.contract_id != plan["contract"]["id"] or quote.observed_at.tzinfo is None
-            or not timedelta(0) <= now - quote.observed_at <= MAX_QUOTE_AGE):
-        return "COPILOT_CONDITIONAL_QUOTE_STALE", None
+def matches_source(plan, bar):
+    return (
+        bar.symbol == plan["symbol"] and bar.contract_id == plan["contract"]["id"]
+        and bar.local_symbol == plan["contract"]["localSymbol"]
+        and bar.subscription_id == plan["sourceSubscriptionId"]
+    )
+
+
+def entry_cap(plan):
+    price = amount(plan["entryPriceBoundary"])
+    if price % amount(plan["tickSize"]):
+        raise ValueError("reviewed entry must be aligned to the native tick")
+    stop, target = amount(plan["stopLossPrice"]), amount(first_target(plan))
+    long = plan["side"] == "buy"
+    if not (stop < price < target if long else target < price < stop):
+        raise ValueError("reviewed entry is outside the protective limits")
+    return price
+
+
+def cap_allows_trigger(plan):
+    cap, trigger = entry_cap(plan), amount(plan["breakoutPrice"])
+    return cap > trigger if plan["side"] == "buy" else cap < trigger
+
+
+def release_price(plan, bar, now):
+    """Use only the final traded close already proving the trigger, never a bid/ask."""
+    if not matches_source(plan, bar) or not timedelta(0) <= now - bar.end <= MAX_FINAL_EVENT_AGE:
+        return "COPILOT_CONDITIONAL_BAR_STALE", None
     try:
-        bid, ask = amount(quote.bid), amount(quote.ask)
-        if bid > ask:
-            raise ValueError
-        stop, target = amount(plan["stopLossPrice"]), amount(first_target(plan))
-        boundary = price_boundary(plan["side"], stop, target, quote.round_trip_cost_points, plan["tickSize"])
+        cap = entry_cap(plan)
     except (ValueError, ArithmeticError):
-        return "COPILOT_CONDITIONAL_NET_RR_UNAVAILABLE", None
-    if plan["side"] == "buy":
-        allowed = stop < ask <= boundary < target
-    else:
-        allowed = target < boundary <= bid < stop
-    if not allowed:
-        return "COPILOT_CONDITIONAL_PRICE_OUTSIDE_BOUNDARY", boundary
-    if risk_approved is not True:
-        return "COPILOT_CONDITIONAL_RISK_UNAVAILABLE_OR_DENIED", boundary
-    return None, boundary
+        return "COPILOT_CONDITIONAL_PRICE_BOUNDARY_UNAVAILABLE", None
+    if (plan["side"] == "buy" and bar.close > cap) or (plan["side"] == "sell" and bar.close < cap):
+        return "COPILOT_CONDITIONAL_PRICE_OUTSIDE_BOUNDARY", None
+    return None, cap
 
 
 def terminal(receipt, status, reason):
@@ -140,10 +123,8 @@ def expire(receipt, now):
     return receipt
 
 
-def confirmed_setup(advanced, plan, now):
-    # The listener can use a trusted handoff; nothing dispatches by default.
-    reason, _ = validate_entry(plan, None, None, now)
-    return {**advanced, "status": "invalidated", "setupConfirmed": True, "reason": reason}
+def confirmed_setup(advanced):
+    return {**advanced, "status": "setup_confirmed", "setupConfirmed": True, "reason": None}
 
 
 def step(receipt, bar, now):
@@ -152,9 +133,7 @@ def step(receipt, bar, now):
     if expired is not receipt or receipt["status"] not in ACTIVE:
         return expired
     plan = receipt["conditionalPlan"]
-    if (bar.symbol != plan["symbol"] or bar.contract_id != plan["contract"]["id"]
-            or bar.local_symbol != plan["contract"]["localSymbol"]
-            or bar.subscription_id != plan["sourceSubscriptionId"]):
+    if not matches_source(plan, bar):
         return receipt
     if not timedelta(0) <= now - bar.end <= MAX_FINAL_EVENT_AGE:
         return receipt
@@ -187,7 +166,7 @@ def step(receipt, bar, now):
         if beyond:
             advanced["breakoutBarEnd"] = bar.end.isoformat()
             if plan.get("trigger") == "close_break":
-                return confirmed_setup(advanced, plan, now)
+                return confirmed_setup(advanced)
             return {**advanced, "status": "waiting_retest"}
         return advanced
     bars_waited = receipt["barsWaited"] + 1
@@ -196,7 +175,7 @@ def step(receipt, bar, now):
     if touched and not beyond:
         return {**advanced, "status": "invalidated", "reason": "COPILOT_CONDITIONAL_RETEST_FAILED"}
     if touched:
-        return confirmed_setup(advanced, plan, now)
+        return confirmed_setup(advanced)
     if bars_waited >= MAX_RETEST_BARS:
         return {**advanced, "status": "expired", "reason": "COPILOT_CONDITIONAL_RETEST_TIMEOUT"}
     return advanced

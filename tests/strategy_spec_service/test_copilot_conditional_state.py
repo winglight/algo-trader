@@ -4,8 +4,7 @@ from decimal import Decimal
 from unittest import TestCase
 
 from src.strategy_spec_service.copilot_conditional_state import (
-    BAR, FinalBar, QuoteEvidence, expire, from_iso, price_boundary, session_window,
-    step, terminal, validate_entry,
+    BAR, FinalBar, cap_allows_trigger, expire, from_iso, release_price, session_window, step, terminal,
 )
 
 
@@ -24,6 +23,7 @@ def fixture(side="buy"):
             "symbol": "MNQ", "contract": {"id": 42, "localSymbol": "MNQZ6"}, "side": side,
             "sourceSubscriptionId": "MNQ|bar_5m",
             "breakoutPrice": "25886.75" if long else "25825.00",
+            "entryPriceBoundary": "25890" if long else "25820",
             "stopLossPrice": "25859.75" if long else "25886.75",
             "takeProfitPrice": "25953.25" if long else "25687.25", "tickSize": "0.25",
             "session": {"startsAt": start.isoformat(), "endsAt": end.isoformat()},
@@ -57,7 +57,8 @@ class ConditionalStateTests(TestCase):
             second = observe(first, retest)
             self.assertTrue(second["setupConfirmed"])
             self.assertFalse(second["brokerSubmitted"])
-            self.assertEqual(second["reason"], "COPILOT_CONDITIONAL_QUOTE_UNAVAILABLE")
+            self.assertEqual(second["status"], "setup_confirmed")
+            self.assertIsNone(second["reason"])
             self.assertIs(observe(second, retest), second)
 
     def test_open_wrong_interval_prior_stale_or_wrong_contract_bar_is_ignored(self):
@@ -114,17 +115,16 @@ class ConditionalStateTests(TestCase):
             current["expiresAt"] = stamp("13:00").timestamp()
             self.assertIs(observe(current, bar(time, 25885, 25900, 25893)), current)
 
-    def test_gross_bounds_exact_and_net_checks_separate_risk_and_price(self):
-        tick = Decimal(".25")
-        self.assertEqual(price_boundary("buy", "25859.75", "25953.25", 0, tick), Decimal("25890.75"))
-        self.assertEqual(price_boundary("sell", "25886.75", "25687.25", 0, tick), Decimal("25820.25"))
+    def test_cap_and_floor_are_the_reviewed_limit_without_quote_or_fees(self):
         now = stamp("09:45")
-        buy, sell = fixture()["conditionalPlan"], fixture("sell")["conditionalPlan"]
-        o = QuoteEvidence(42, now, Decimal("25888.75"), Decimal("25889"), Decimal("1"))
-        self.assertEqual(validate_entry(buy, o, True, now), (None, Decimal("25889.75")))
-        self.assertEqual(validate_entry(buy, o, False, now)[0], "COPILOT_CONDITIONAL_RISK_UNAVAILABLE_OR_DENIED")
-        self.assertEqual(validate_entry(buy, o, True, now + timedelta(seconds=6))[0], "COPILOT_CONDITIONAL_QUOTE_STALE")
-        out = QuoteEvidence(42, now, Decimal("25890"), Decimal("25890.25"), Decimal("1"))
-        self.assertEqual(validate_entry(buy, out, True, now)[0], "COPILOT_CONDITIONAL_PRICE_OUTSIDE_BOUNDARY")
-        too_low = QuoteEvidence(42, now, Decimal("25820.5"), Decimal("25820.75"), Decimal("1"))
-        self.assertEqual(validate_entry(sell, too_low, True, now)[0], "COPILOT_CONDITIONAL_PRICE_OUTSIDE_BOUNDARY")
+        buy,sell = fixture()["conditionalPlan"],fixture("sell")["conditionalPlan"]
+        self.assertTrue(cap_allows_trigger(buy))
+        self.assertTrue(cap_allows_trigger(sell))
+        self.assertFalse(cap_allows_trigger({**buy,"entryPriceBoundary":buy["breakoutPrice"]}))
+        self.assertEqual(release_price(buy,bar("09:45",25888,25893,25889),now), (None,Decimal("25890")))
+        self.assertEqual(release_price(sell,bar("09:45",25818,25825,25821),now), (None,Decimal("25820")))
+        for plan,event in ((buy,bar("09:45",25888,25893,25891)),
+                           (sell,bar("09:45",25818,25825,25819))):
+            self.assertEqual(release_price(plan,event,now)[0], "COPILOT_CONDITIONAL_PRICE_OUTSIDE_BOUNDARY")
+        self.assertEqual(release_price(buy,bar("09:40",25885,25893,25889),now)[0],
+                         "COPILOT_CONDITIONAL_BAR_STALE")

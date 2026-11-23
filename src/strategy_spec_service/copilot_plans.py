@@ -245,9 +245,15 @@ async def read(turn_id:str,plan_id:str,request:Request,user=Depends(get_current_
         return dict(status='not_started', conditionalRolloutEnabled=enabled, executionDisposition=disposition)
     stored = json.loads(row['receipt_json']) if row.get('receipt_json') else {}
     if stored.get('executionMode') == 'conditional':
-        from .copilot_conditional import _now, public
+        from .copilot_conditional import _now, public, reconcile_standard_outcome
+        row = await reconcile_standard_outcome(service, row)
+        stored = json.loads(row["receipt_json"])
         from .copilot_conditional_state import expire
-        return {**public(expire(stored, _now())), "conditionalRolloutEnabled":enabled, "executionDisposition":"conditional"}
+        current = public(expire(stored, _now()))
+        if stored.get("dispatchMode") == "standard" and stored.get("status") in {"submitted", "rejected"}:
+            from .copilot_direct import observe
+            current = await observe(service, current)
+        return {**current, "conditionalRolloutEnabled":enabled, "executionDisposition":"conditional"}
     receipt = json.loads(row['receipt_json']) if row.get('receipt_json') and row['state']=='started' else dict(status='pending',operationId=row['operation_id'],deploymentId=row.get('deployment_id'),request=json.loads(row['request_json']))
     if row.get('deployment_id'):
         deployment = await repository.get_deployment(row['deployment_id'])
@@ -267,11 +273,12 @@ async def manage_limit(turn_id: str, plan_id: str, request: Request, payload: Am
                                enforce_disposition=False)
     operation = operation_id(identity['owner'], turn_id, plan_id)
     await service.repository.execute(SCHEMA)
-    row = await service.repository.fetch_one(
-        "SELECT receipt_json FROM strategy_copilot_plan_executions WHERE operation_id=? AND state='started'", (operation,))
-    receipt = json.loads(row['receipt_json']) if row and row['receipt_json'] else {}
+    from .copilot_conditional import read_row, reconcile_standard_outcome
+    row = await reconcile_standard_outcome(service, await read_row(service.repository, operation))
+    receipt = json.loads(row['receipt_json']) if row and row["state"] == "started" and row['receipt_json'] else {}
     order_id = (receipt.get('order') or {}).get('id')
-    if receipt.get('executionMode') != 'direct' or not order_id:
+    standard_conditional = receipt.get("executionMode") == "conditional" and receipt.get("dispatchMode") == "standard"
+    if (receipt.get('executionMode') != 'direct' and not standard_conditional) or not order_id:
         raise HTTPException(409, detail={'code': 'COPILOT_PLAN_LIMIT_NOT_WORKING'})
 
     from .copilot_direct import evaluate, order_snapshot, validate_future_limit
@@ -280,6 +287,10 @@ async def manage_limit(turn_id: str, plan_id: str, request: Request, payload: Am
     try:
         retained_order = await service._orders_client.get_order(order_id)
         current = order_snapshot(retained_order)
+        if standard_conditional:
+            from .copilot_conditional_handoff import matches_order
+            if current["id"] != order_id or not matches_order(receipt, retained_order):
+                raise HTTPException(409, detail={"code":"COPILOT_PLAN_LIMIT_NOT_WORKING"})
         if (retained_order.metrics_owner_id != 'copilot-plan:'+operation
                 or current['order_type'] != 'LMT' or current['status'] not in {'Submitted', 'PreSubmitted'}
                 or current['broker_native_status'] in {'PendingCancel', 'PendingCxl', 'CancelSubmitted'}):
@@ -296,6 +307,10 @@ async def manage_limit(turn_id: str, plan_id: str, request: Request, payload: Am
             from .copilot_order_protection import restore
             from ati_shared_sdk.common.pretrade_risk import resolve_pretrade_risk_distance
             entry, stop = payload.limit_price, float(receipt['confirmedStopLossPrice'])
+            if standard_conditional:
+                boundary = float(receipt["conditionalPlan"]["entryPriceBoundary"])
+                if (plan["side"] == "buy" and entry > boundary or plan["side"] == "sell" and entry < boundary):
+                    raise HTTPException(422, detail={"code":"COPILOT_CONDITIONAL_PRICE_OUTSIDE_BOUNDARY"})
             record = retained_order.model_dump(mode='json')
             validate_future_limit(plan['symbol'], record.get('sec_type'), entry)
             targets = [float(price) for price in receipt['confirmedTakeProfitPrices']]
