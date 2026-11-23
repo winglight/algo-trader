@@ -23,7 +23,7 @@ def stamp(value):
     return result.astimezone(timezone.utc)
 
 
-def near_term(plans, context, now=None, *, facts=None):
+def near_term(plans, context, now=None, *, facts=None, diagnostics=None):
     """Return a reason or a server-authored deadline; this is not a forecast."""
     try:
         scope = context["scope"]
@@ -107,6 +107,8 @@ def near_term(plans, context, now=None, *, facts=None):
             if (level - previous_close) * direction < 0:
                 return "COPILOT_ADVICE_TRIGGER_ALREADY_PASSED", None
             if distance > normal_range * HORIZON:
+                if diagnostics is not None:
+                    diagnostics.update(distance=distance, budget=normal_range * HORIZON)
                 return "COPILOT_ADVICE_TRIGGER_TOO_FAR", None
         return None, deadline.timestamp()
     except (ArithmeticError, AttributeError, IndexError, KeyError, TypeError, ValueError):

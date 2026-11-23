@@ -6,7 +6,6 @@ from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock
 from datetime import datetime, timedelta, timezone
-from decimal import InvalidOperation
 
 import re
 from fastapi import HTTPException
@@ -17,7 +16,7 @@ from ati_shared_sdk.common.copilot.trade_plans import (
     CONDITIONAL_TRIGGERS, PlanProposal, prepare_existing_plans, resolve_plans,
 )
 from src.copilot_service.conditional_advice import NY, POLICY, near_term, stamp
-from ati_shared_sdk.common.copilot.facts import numeric
+from src.copilot_service.hold_rationale import HOLD_LENSES, closed_bar_explanation
 from src.strategy_spec_service.copilot_plans import owned_plan, execution_disposition
 
 
@@ -31,7 +30,7 @@ def producer():
                      and node.targets[0].id in modules)]
     scope = {"CopilotError":CopilotError,"PlanProposal":PlanProposal,"resolve_plans":resolve_plans,
              "resolve_facts":resolve_facts,"CONDITIONAL_TRIGGERS":CONDITIONAL_TRIGGERS,
-             "POLICY":POLICY, "NY":NY, "stamp":stamp, "near_term":near_term, "InvalidOperation":InvalidOperation, "numeric":numeric,
+             "POLICY":POLICY, "NY":NY, "stamp":stamp, "near_term":near_term, "HOLD_LENSES":HOLD_LENSES, "closed_bar_explanation":closed_bar_explanation,
              "re":re,"_NEWS_CITATION":re.compile(r"\{\{source:(news_[a-z])\}\}")}
     exec(compile(tree,str(path),"exec"),scope)
     return SimpleNamespace(**{name:scope[name] for name in methods})
@@ -121,6 +120,49 @@ class AuthoritativePlanDispositionTests(IsolatedAsyncioTestCase):
         self.assertEqual(rendered["recommendation"], "HOLD")
         self.assertEqual((rendered["tradePlans"], rendered["contingencyPlans"]), ([], []))
         self.assertNotIn("25805.50", rendered["answer"])
+        self.assertIn("113.00 points", rendered["answer"])
+        self.assertIn("40.00-point", rendered["answer"])
+
+    def test_reported_hold_without_prior_bars_explains_close_without_recipe(self):
+        now = self.window(distance=18)
+        bars = self.context["parts"][1]["data"]
+        bars["items"] = [dict(bars["items"][-1], high=26104, low=26071, close=26082.75)]
+        self.result.update(recommendation="HOLD", answer="Sell at 26071; stop 26104; take profit 26000.")
+        rendered = self.producer.validate_answer(self.result, self.context, now=now)
+        self.assertIn("11.75 points above its low", rendered["answer"])
+        self.assertIn("21.25 points below its high", rendered["answer"])
+        self.assertIn("one bar does not confirm", rendered["answer"])
+        self.assertNotIn("26000", rendered["answer"])
+        self.assertEqual((rendered["tradePlans"], rendered["contingencyPlans"]), ([], []))
+
+    def test_reference_lens_does_not_invent_structure_and_bad_refs_fall_back(self):
+        now = self.window(distance=18)
+        bars = self.context["parts"][1]["data"]["items"]
+        bars[-1].update(high=26104, low=26071, close=26082.75)
+        for bar in bars[-4:-1]:
+            bar.update(high=26110, low=26070, close=26075)
+        self.result.update(recommendation="HOLD", answer="Already broke support; sell now",
+                           holdRationale=dict(kind="latest_closed_bar", evidenceRef="untrusted"))
+        result = self.producer.validate_answer(self.result, self.context, now=now)
+        self.assertIn("still inside the preceding bars", result["answer"])
+        self.assertIn("26070.00 to 26110.00", result["answer"])
+        self.assertNotIn("sell now", result["answer"])
+        self.result["holdRationale"]["evidenceRef"] = "bars"
+        result = self.producer.validate_answer(self.result, self.context, now=now)
+        self.assertIn("11.75 points above its low", result["answer"])
+        self.result.pop("holdRationale")
+        bars[-1].update(high=26120, close=26115)
+        result = self.producer.validate_answer(self.result, self.context, now=now)
+        self.assertIn("outside the upper edge", result["answer"])
+        self.assertIn("not whether price will hold", result["answer"])
+
+    def test_stale_or_unclosed_latest_never_reports_an_observed_break(self):
+        now = self.window(distance=18)
+        self.result.update(recommendation="HOLD", answer="Unsupported move.")
+        self.context["parts"][1]["data"]["items"][-1]["is_closed"] = False
+        result = self.producer.validate_answer(self.result, self.context, now=now)
+        self.assertIn("Recent completed bars could not be verified", result["answer"])
+        self.assertEqual(result["facts"], [])
 
     def test_nearby_conditional_waits_short_horizon_both_sides(self):
         for side in ("buy", "sell"):

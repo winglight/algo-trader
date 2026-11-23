@@ -115,21 +115,22 @@ async def test_low_rr_returns_hold_without_retry_prices_or_execution_action():
 async def test_low_rr_uses_closed_bar_as_neutral_observation_not_trade_trigger():
     original, context = proposal()
     ref = context["evidenceRefs"][0]
-    context["parts"][0]["kind"] = "market.bars"
-    context["parts"][0]["data"]["items"] = [{"high": "27316.25", "low": "27283.25", "close": "27300"},
-                                            {"high": "27310.5", "low": "27275.75", "close": "27291.25"}]
+    context["capturedAt"] = "2026-11-23T15:01:00Z"
+    context["parts"][0].update(kind="market.bars", source="market-data", nativePath="/market/historical")
+    context["parts"][0]["data"].update(symbol="MNQ", timeframe="5m", windowEnd=context["capturedAt"],
+        items=[dict(high="27310.5", low="27275.75", close="27291.25", timestamp="2026-11-23T14:55:00Z")])
 
     async def complete(**kwargs):
         return deepcopy(original)
 
     result = await answer_chat(complete, request_id="scenarios", user="Analyze the current chart",
                                messages=[], constraints={}, context=context)
-    assert "high 27310.50, low 27275.75, close 27291.25" in result["answer"]
+    assert "27291.25, 15.50 points above its low and 19.25 points below its high" in result["answer"]
     assert "closes above" not in result["answer"] and "closes below" not in result["answer"]
     assert result["recommendation"] == "HOLD" and result["tradePlans"] == []
     assert result["executionAuthority"] is False
     assert result["evidenceRefs"] == [ref]
-    assert [fact["sources"][0]["pointer"] for fact in result["facts"]] == ["/items/1/high", "/items/1/low", "/items/1/close"]
+    assert [fact["sources"][0]["pointer"] for fact in result["facts"]] == ["/items/0/close", "/items/0/close", "/items/0/high"]
 
 
 @pytest.mark.asyncio
