@@ -6332,6 +6332,10 @@ class RiskService:
                       "invalid_reference_stop", "invalid_reference_take_profit"}:
             # A liquidation price is not a configured stop threshold.
             target_price = None
+        is_take_profit = (
+            bool(rule_semantic and rule_semantic.startswith(("take_profit.", "partial_take_profit.")))
+            or reason in {"take_profit_reference_price", "partial_take_profit_reference_price"}
+        )
         breach_points: float | None = None
         if market_price is not None and target_price is not None:
             breach_points = (
@@ -6339,6 +6343,8 @@ class RiskService:
                 if side == "long"
                 else market_price - target_price
             )
+            if is_take_profit:
+                breach_points = -breach_points
 
         details: list[str] = []
         threshold_label = "target threshold"
@@ -6348,13 +6354,15 @@ class RiskService:
             threshold_label = "take profit threshold"
         elif rule_semantic and rule_semantic.startswith("partial_take_profit."):
             threshold_label = "partial take profit threshold"
+        elif is_take_profit:
+            threshold_label = "take profit threshold"
         elif rule_semantic == "max_unrealized_loss.points":
             threshold_label = "max loss threshold"
         elif rule_semantic == "profit_giveback.percent":
             threshold_label = "giveback threshold"
 
         if target_price is not None:
-            if rule_semantic and rule_semantic.startswith(("take_profit.", "partial_take_profit.")):
+            if is_take_profit:
                 comparator = ">=" if side == "long" else "<="
             elif rule_semantic == "profit_giveback.percent":
                 comparator = "<=" if side == "long" else ">="
@@ -6621,7 +6629,7 @@ class RiskService:
             metrics["target_price"] = target_price
             if rule_semantic and rule_semantic.startswith("hard_stop."):
                 metrics["stop_threshold"] = target_price
-            if rule_semantic and rule_semantic.startswith(("take_profit.", "partial_take_profit.")):
+            if is_take_profit:
                 metrics["take_profit_threshold"] = target_price
             if rule_semantic == "max_unrealized_loss.points":
                 metrics["max_loss_threshold"] = target_price

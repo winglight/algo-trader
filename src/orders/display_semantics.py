@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 from typing import Any, Mapping
 from math import isfinite
 
@@ -18,6 +19,10 @@ _NATIVE_EE_EXIT_NOTE = re.compile(
     r"^Strategy EE \S+ requested (EXIT_POSITION|PARTIAL_EXIT|PLACE_TAKE_PROFIT|MOVE_TAKE_PROFIT): "
     r"([a-z][a-z0-9_]*)(?:[.;]|$)",
     re.IGNORECASE,
+)
+_LEGACY_MANUAL_TARGET_NOTE = re.compile(
+    r"^(Strategy EE manual-target requested EXIT_POSITION: take_profit_reference_price\. )"
+    r"(LONG|SHORT) market price (\d+(?:\.\d+)?) [<>]= target threshold (\d+(?:\.\d+)?); breach [\d.]+ points"
 )
 _NATIVE_EE_EXIT_REASONS = {
     "EXIT_POSITION": {
@@ -244,3 +249,18 @@ def resolve_exit_reason_semantic(record: OrderRecord) -> str | None:
     if delta < -1e-9:
         return "stop_loss"
     return None
+
+
+def resolve_order_display_notes(notes: str | None) -> str | None:
+    """Correct the historical manual take-profit comparison on read."""
+    match = _LEGACY_MANUAL_TARGET_NOTE.match(notes or "")
+    if not match:
+        return notes
+    prefix, side, market, target = match.groups()
+    long = side == "LONG"
+    distance = Decimal(market) - Decimal(target)
+    breach = distance if long else -distance
+    if breach < 0:
+        return notes
+    return (f"{prefix}{side} market price {market} {'>=' if long else '<='} take profit threshold {target}; "
+            f"breach {breach.normalize():f} points{notes[match.end():]}")

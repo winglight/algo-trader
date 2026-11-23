@@ -172,8 +172,13 @@ async def enrich_order_payloads(
                     (payload, project_order_pnl(snapshot, order_ids_by_record[str(record.id)]))
                     for record, payload in batch
                 ]
+                recovered = {key[-1] for key in getattr(ledger, "recovered_manual_open_orders", ())
+                             if key[:2] == (adapter, scope_account)}
                 for payload, projection in projections:
                     payload.update(projection)
+                    if str(payload.get("id")) in recovered:
+                        payload.update(position_effect="OPEN", metrics_owner_id="MANUAL",
+                                       strategy="MANUAL", strategy_name="Manual")
             except Exception:
                 # Order visibility/status must survive an unavailable accounting
                 # service. Never fall back to the incompatible broker tax-lot PnL.

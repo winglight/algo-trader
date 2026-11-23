@@ -25,6 +25,7 @@ from src.orders.models import OrderQuery, OrderSource, OrderStatus, OrderType, O
 from src.orders.display_semantics import (
     resolve_executed_position_effect,
     resolve_exit_reason_semantic,
+    resolve_order_display_notes,
 )
 from ati_shared_sdk.common.strategy_performance import StrategyPerformanceQuery
 from src.orders.strategy_performance import OrdersStrategyPerformanceRepository
@@ -241,6 +242,8 @@ def _strip_account_fields(value: Any) -> Any:
 
 def _record_payload(record: OrderRecord) -> dict[str, Any]:
     payload = _strip_account_fields(record.as_dict())
+    if record.notes:
+        payload["notes"] = resolve_order_display_notes(record.notes)
     adapter_metadata = payload.get("adapter_metadata")
     if isinstance(adapter_metadata, Mapping):
         payload["adapter_metadata"] = {
@@ -327,6 +330,7 @@ def _record_list_payload(record: OrderRecord) -> dict[str, Any]:
             "strategy_name",
             "rule_id",
             "position_effect",
+            "entry_order_links",
             "execution_kind",
             "exit_reason_semantic",
         )

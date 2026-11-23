@@ -1339,6 +1339,15 @@ def test_spec_exit_note_formatter_includes_thresholds_values_and_conclusions_for
     assert take_profit_metrics["rr"] == 2
     assert take_profit_metrics["initial_risk_points"] == 10
 
+    short_message, short_metrics = service._format_spec_exit_message(
+        ee_rule_id="manual-target", action_type="EXIT_POSITION", reason="take_profit_reference_price",
+        side="short", quantity=1.0, context=PositionRiskContext("MNQ", -1, 26016.25, market_price=25894.75),
+        action={"targetPrice": 25934}, explanation={}, rule_layer="profit", rule_type=None, rule_params={},
+    )
+    assert "SHORT market price 25894.75 <= take profit threshold 25934; breach 39.25 points" in short_message
+    assert short_metrics["take_profit_threshold"] == 25934
+    assert short_metrics["breach_points"] == 39.25
+
     max_loss_message, max_loss_metrics = service._format_spec_exit_message(
         ee_rule_id="max_unrealized_loss.points",
         action_type="EXIT_POSITION",

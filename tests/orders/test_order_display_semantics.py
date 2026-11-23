@@ -1,11 +1,20 @@
 from src.orders.models import OrderRecord, OrderSource, PositionEffect
-from src.orders.display_semantics import resolve_exit_reason_semantic
+from src.orders.display_semantics import resolve_exit_reason_semantic, resolve_order_display_notes
 from ati_shared_sdk.common.orders import OrderSide
 from src.orders.service import OrderExecutionService
 
 
 def _build_service() -> OrderExecutionService:
     return OrderExecutionService.__new__(OrderExecutionService)
+
+
+def test_historical_manual_short_take_profit_note_shows_the_actual_crossing():
+    notes = ("Strategy EE manual-target requested EXIT_POSITION: take_profit_reference_price. "
+             "SHORT market price 25894.75 >= target threshold 25934; breach 0 points; runtime context: quantity=1")
+    assert resolve_order_display_notes(notes) == (
+        "Strategy EE manual-target requested EXIT_POSITION: take_profit_reference_price. "
+        "SHORT market price 25894.75 <= take profit threshold 25934; breach 39.25 points; runtime context: quantity=1"
+    )
 
 
 def test_profitable_no_overnight_exit_preserves_actual_session_reason():
