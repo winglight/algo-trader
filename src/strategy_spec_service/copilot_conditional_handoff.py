@@ -1,0 +1,159 @@
+"""Release one market-confirmed setup through the original Copilot Risk/Orders lane."""
+from datetime import timedelta
+from types import SimpleNamespace
+
+from ati_shared_sdk.common.copilot.contracts import canonical
+
+from .copilot_conditional_state import amount, release_price
+from .copilot_direct import evaluate, order_snapshot, prepare_native_intent, submit_native_intent
+from .copilot_order_protection import build, restore
+
+
+async def attempt(service, confirmed, bar, clock, persist, rollout_enabled):
+    """Called under the existing same-operation lock, with no broker lookup."""
+    repo = service.repository
+    plan = confirmed["conditionalPlan"]
+
+    async def invalidated(reason, *, status="invalidated"):
+        result = {**confirmed, "status":status, "reason":reason}
+        await persist(repo, result)
+        return result
+
+    if not (confirmed.get("setupConfirmed") is True and confirmed.get("dispatchMode") == "standard"
+            and confirmed["lastBarEnd"] == bar.end.isoformat()):
+        return await invalidated("COPILOT_CONDITIONAL_RELEASE_UNAVAILABLE")
+    if not rollout_enabled(service):
+        return await invalidated("COPILOT_CONDITIONAL_ROLLOUT_DISABLED")
+    if confirmed["expiresAt"] <= clock().timestamp():
+        return await invalidated("COPILOT_CONDITIONAL_EXPIRED", status="expired")
+    reason, limit = release_price(plan, bar, clock())
+    if reason:
+        return await invalidated(reason)
+
+    try:
+        operation = confirmed["operationId"]
+        command = "copilot-plan:" + operation
+        provenance = confirmed["_provenance"]
+        frozen = plan.get("protection")
+        credited = {**plan, "entryPrice":str(limit), "takeProfitPrices":[plan["takeProfitPrice"]]}
+        target_index, mode = 0, "fixed"
+        if frozen is not None:
+            credited.update(takeProfitPrices=frozen["takeProfitPrices"],
+                            partialCloseQuantity=frozen["firstTakeProfitQuantity"])
+            target_index, mode = plan["targetIndex"], frozen["eeMode"]
+        value = build(credited, operation, provenance, ee_mode=mode, target_index=target_index)
+        protection = restore(value)
+        owner = dict(package_key="copilot", package_name="copilot", metrics_owner_id=command)
+        # Same existing OrderIntent and Risk headers, with only the qualified
+        # market identity from the reviewed plan. No account or adapter route.
+        contract = {"sec_type":"FUT", "contract_id":plan["contract"]["id"],
+                    "local_symbol":plan["contract"]["localSymbol"]}
+        prepared = prepare_native_intent(
+            credited, SimpleNamespace(quantity=plan["quantity"], target_index=target_index), owner, protection,
+            operation, provenance, price=float(bar.close), entry=float(limit), kind="limit", contract=contract,
+        )
+        if prepared["intent"]["intentId"] != command:
+            return await invalidated("COPILOT_CONDITIONAL_IDENTITY_CHANGED")
+        decision = await evaluate(service, prepared, owner, protection)
+        risk_at = clock()
+        if decision.permitted is not True:
+            return await invalidated("COPILOT_CONDITIONAL_RISK_UNAVAILABLE_OR_DENIED")
+    except Exception:
+        return await invalidated("COPILOT_CONDITIONAL_PRETRADE_UNAVAILABLE")
+
+    if not rollout_enabled(service):
+        return await invalidated("COPILOT_CONDITIONAL_ROLLOUT_DISABLED")
+    if confirmed["expiresAt"] <= clock().timestamp():
+        return await invalidated("COPILOT_CONDITIONAL_EXPIRED", status="expired")
+    if (reason := release_price(plan, bar, clock())[0]) is not None:
+        return await invalidated(reason)
+
+    # Existing Risk reads 'pending' and 'started' owners. Store the exact
+    # protection first, before the ordinary Orders intent can be delivered.
+    pending = {**confirmed, "status":"outcome_unknown", "reason":"COPILOT_CONDITIONAL_OUTCOME_UNKNOWN",
+               "orderProtection":value, "_preparedNative":prepared, "brokerSubmitted":False,
+               "observedClosePrice":str(bar.close), "releasePriceSource":"finalized_trade_bar_close"}
+    payload = canonical(pending)
+    await repo.execute("""UPDATE strategy_copilot_plan_executions SET state='pending',receipt_json=?
+        WHERE operation_id=? AND state='conditional'""", (payload, operation))
+
+    try:
+        row = await repo.fetch_one("""SELECT state,receipt_json FROM strategy_copilot_plan_executions
+            WHERE operation_id=?""", (operation,))
+        if row is None or row["state"] != "pending" or row["receipt_json"] != payload:
+            return pending
+        reason = ("COPILOT_CONDITIONAL_ROLLOUT_DISABLED" if not rollout_enabled(service) else
+                  "COPILOT_CONDITIONAL_EXPIRED" if confirmed["expiresAt"] <= clock().timestamp() else
+                  "COPILOT_CONDITIONAL_RISK_UNAVAILABLE_OR_DENIED" if not timedelta(0) <= clock() - risk_at <= timedelta(seconds=5)
+                  else release_price(plan, bar, clock())[0])
+        if reason is not None:
+            # A known pre-send refusal is not an unknown broker outcome. No
+            # native call occurred and no protection owner may be advertised.
+            stopped = {**confirmed, "status":"expired" if reason == "COPILOT_CONDITIONAL_EXPIRED" else "invalidated",
+                       "reason":reason, "revision":pending["revision"] + 1}
+            await repo.execute("""UPDATE strategy_copilot_plan_executions SET state='conditional',receipt_json=?
+                WHERE operation_id=? AND state='pending' AND receipt_json=?""",
+                (canonical(stopped), operation, payload))
+            return stopped
+        order = await submit_native_intent(service, prepared)
+    except Exception:
+        return pending  # Ordinary lookup-on-lost-response may reconcile; no resend from this worker.
+
+    return await promote_retained_order(repo, pending, order, payload)
+
+
+def matches_order(receipt, order):
+    """Trust only the exact already-admitted ordinary order; no account context."""
+    raw = order.model_dump(mode="python") if hasattr(order, "model_dump") else order
+    if not isinstance(raw, dict):
+        return False
+    try:
+        command = "copilot-plan:" + receipt["operationId"]
+        plan = receipt["conditionalPlan"]
+        intent = receipt["_preparedNative"]["intent"]
+        identity = (
+            type(raw.get("id")) is int and raw["id"] > 0
+            and raw.get("command_id") == raw.get("metrics_owner_id") == intent["intentId"] == command
+            and raw.get("contract_fingerprint") == f"conid:{plan['contract']['id']}"
+            and raw.get("symbol") == intent["symbol"] == plan["symbol"]
+            and raw.get("side", "").lower() == intent["side"] == plan["side"]
+            and raw.get("order_type") == "LMT" and raw.get("position_effect") == "OPEN"
+            and amount(raw.get("quantity")) == amount(intent["quantity"])
+        )
+        return identity
+    except (ValueError, ArithmeticError, KeyError, AttributeError, TypeError):
+        return False
+
+
+async def promote_retained_order(repo, pending, order, expected_payload):
+    if not matches_order(pending, order):
+        return pending
+    raw = order.model_dump(mode="python") if hasattr(order, "model_dump") else order
+    if raw.get("status") not in {"PendingSubmit", "PreSubmitted", "Submitted", "PartiallyFilled", "Filled",
+                                 "PendingCancel", "Cancelled", "ApiCancelled", "Rejected", "Failed", "Error"}:
+        return pending
+    rejected = raw["status"] in {"Rejected", "Failed", "Error"}
+    prepared = pending["_preparedNative"]
+    levels = prepared["intent"]["metadata"]["entrySignal"]["referenceLevels"]
+    targets = [levels[name] for name in ("copilotPartialTarget", "copilotTarget") if name in levels]
+    frozen = pending["conditionalPlan"].get("protection") or {}
+    result = {**pending, "status":"rejected" if rejected else "submitted",
+              "reason":"COPILOT_CONDITIONAL_ORDER_REJECTED" if rejected else None,
+              "revision":pending["revision"] + 1, "order":order_snapshot(order),
+              "brokerSubmitted":bool(raw.get("adapter_order_id")) and raw["status"] in {
+                  "PreSubmitted", "Submitted", "PartiallyFilled", "Filled",
+              },
+              "orderOutcome":raw["status"], "orderType":prepared["orderType"],
+              "marketPrice":prepared["marketPrice"], "entryPrice":prepared["entryPrice"],
+              "confirmedStopLossPrice":str(levels["copilotStop"]),
+              "confirmedTakeProfitPrices":[str(target) for target in targets],
+              "firstTakeProfitQuantity":frozen.get("firstTakeProfitQuantity")}
+    protection = restore(pending["orderProtection"])
+    if protection.trailing_points:
+        result.update(eeMode="trail_stop", trailingPoints=protection.trailing_points)
+    await repo.execute("""UPDATE strategy_copilot_plan_executions SET state='started',receipt_json=?
+        WHERE operation_id=? AND state='pending' AND receipt_json=?""",
+        (canonical(result), pending["operationId"], expected_payload))
+    row = await repo.fetch_one("""SELECT state,receipt_json FROM strategy_copilot_plan_executions
+        WHERE operation_id=?""", (pending["operationId"],))
+    return result if row and row["state"] == "started" and row["receipt_json"] == canonical(result) else pending

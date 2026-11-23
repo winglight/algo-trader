@@ -50,6 +50,16 @@ class Repository:
 @pytest.fixture
 def setup(monkeypatch, request):
     repository=Repository(pending_confirmation=getattr(request, 'param', False))
+    if request.function.__name__ != 'test_real_app_service_authentication_and_owned_execution':
+        # Exercise legacy direct internals with a synthetic server-owned
+        # immediate plan. The production resolver cannot create one from a bar plan.
+        resolve_owned = api.owned_plan
+
+        async def legacy_immediate(*args):
+            plan, provenance = await resolve_owned(*args)
+            return {**plan, 'trigger': 'immediate'}, provenance
+
+        monkeypatch.setattr(api, 'owned_plan', legacy_immediate)
     adopter=SimpleNamespace(adopt=AsyncMock(return_value={'packageId':7,'versionId':9}))
     monkeypatch.setattr(api,'NativeCandidateAdopter',lambda service:adopter,raising=False)
     service=SimpleNamespace(repository=repository)
@@ -181,12 +191,12 @@ def test_real_app_service_authentication_and_owned_execution(setup, monkeypatch)
     assert client.get(receipt_path, headers=headers).json() == {'status': 'not_started'}
     service._orders_client.submit_order_intent.assert_not_awaited()
     first = client.post(path, json=body, headers=headers)
-    assert first.status_code == 200, first.text
-    assert first.headers['cache-control'] == 'no-store'
+    assert first.status_code == 409, first.text
+    assert first.json()['detail']['code'] == 'COPILOT_CONDITIONAL_ARM_REQUIRED'
     assert client.post(path, json=body, headers=headers).json() == first.json()
     authority.assert_awaited_with('operator', write=True)
-    assert client.get(receipt_path, headers=headers).json()['order']['id'] == first.json()['order']['id']
-    service._orders_client.submit_order_intent.assert_awaited_once()
+    assert client.get(receipt_path, headers=headers).json() == {'status': 'not_started'}
+    service._orders_client.submit_order_intent.assert_not_awaited()
     service.create_deployment.assert_not_awaited()
     service.start_deployment.assert_not_awaited()
 

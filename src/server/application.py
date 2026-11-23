@@ -71,6 +71,7 @@ from .notification_settings import (
     NotificationSettingsManager,
     NotificationSettingsRepository,
 )
+from src.copilot_conditional_events import STATUS_TOPIC as COPILOT_CONDITIONAL_TOPIC
 from src.copilot_notifications import CHANNEL as COPILOT_NOTIFICATION_CHANNEL, ORDER_EVENTS, REPLY
 from .cloud_runtime_config import CloudRuntimeConfigRepository
 from src.indicator_library.service import IndicatorLibraryService
@@ -1145,8 +1146,9 @@ def create_app(
                 if mapping.source and mapping.target
             }
             channel_mappings[COPILOT_NOTIFICATION_CHANNEL] = COPILOT_NOTIFICATION_CHANNEL
+            channel_mappings[COPILOT_CONDITIONAL_TOPIC] = COPILOT_CONDITIONAL_TOPIC
             prefix = settings.websocket_channel_prefix or ""
-            channel_patterns: set[str] = {COPILOT_NOTIFICATION_CHANNEL}
+            channel_patterns: set[str] = {COPILOT_NOTIFICATION_CHANNEL, COPILOT_CONDITIONAL_TOPIC}
             for channel in settings.websocket_channels:
                 if not channel:
                     continue
@@ -1178,6 +1180,14 @@ def create_app(
             ) -> bool | None:
                 if not isinstance(topic, str):
                     return
+                if topic == COPILOT_CONDITIONAL_TOPIC:
+                    if isinstance(payload, Mapping) and isinstance(payload.get("username"), str):
+                        await app.state.websocket_hub.broadcast_to_user(
+                            COPILOT_CONDITIONAL_TOPIC,
+                            {key: payload.get(key) for key in ("operationId", "revision")},
+                            username=payload["username"], require_authenticated=True,
+                        )
+                    return False
                 if topic == COPILOT_NOTIFICATION_CHANNEL:
                     try:
                         await _deliver_copilot_notification(app, payload)
@@ -1485,6 +1495,7 @@ def create_app(
             if mapping.target:
                 allowed_topics.add(mapping.target)
         allowed_topics.add("notifications")
+        allowed_topics.add(COPILOT_CONDITIONAL_TOPIC)
         allowed_topics.add("auth.current")
         allowed_topics.add("watchlist.changed")
         allowed_topics.add("license.snapshot")

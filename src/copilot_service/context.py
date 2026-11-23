@@ -231,7 +231,10 @@ class NativeContextClient:
                         packet['missingInputs'].append('PRICE_SOURCE_CLOCK_AHEAD');continue
                     if value.get('price') is None:packet['missingInputs'].append('PRICE_MISSING')
                     if stamp is None:packet['missingInputs'].append('PRICE_SOURCE_TIME_UNKNOWN')
-                    value=dict(value,sourceAgeSeconds=(now-stamp).total_seconds() if stamp else None)
+                    # The canonical latest-price payload intentionally omits
+                    # symbol; bind the exact instrument queried by this capture.
+                    value=dict(value, symbol=symbol.strip().upper(),
+                               sourceAgeSeconds=(now-stamp).total_seconds() if stamp else None)
                 if name.startswith('market.bars'):
                     closed=[]
                     interval=require_fixed_bar_timeframe_seconds(params['timeframe'])

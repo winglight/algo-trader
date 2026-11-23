@@ -1737,6 +1737,7 @@ class ActiveSubscriptionSnapshot:
     config: MarketDataSubscription
     owners: dict[str, dict[str, Any]] = field(default_factory=dict)
     streams: dict[str, Any] = field(default_factory=dict)
+    confirmed_conditional_close: dict[str, Any] | None = None
 
 
 def _bar_timeframe_from_subscription_id(subscription_id: str) -> str | None:
@@ -4404,6 +4405,24 @@ class MarketDataService:
             local_symbol=local_symbol,
         )
 
+    def _conditional_close_source(self, handle: _SubscriptionHandle) -> dict[str, Any] | None:
+        config = handle.config
+        if (not config.enable_bars or self._publisher is None
+                or config.resolved_bar_timeframe(self.settings) not in {"5m", "bar_5m"}
+                or str(config.resolved_bar_what_to_show(self.settings)).upper() != "TRADES"):
+            return None
+        contract = handle.contract or config.contract
+        contract_id = getattr(contract, "conId", None)
+        local_symbol = normalize_contract_local_symbol(getattr(contract, "localSymbol", None))
+        if (type(contract_id) is not int or contract_id <= 0 or not local_symbol
+                or str(getattr(contract, "secType", "")).upper() != "FUT"):
+            return None
+        if config.local_symbol and normalize_contract_local_symbol(config.local_symbol) != local_symbol:
+            return None
+        return {"schemaVersion": "market.confirmed-close-source.v1",
+                "subscriptionId": config.subscription_id, "contractId": contract_id,
+                "localSymbol": local_symbol, "timeframe": "5m", "whatToShow": "TRADES"}
+
     async def list_active(
         self,
         *,
@@ -4593,9 +4612,15 @@ class MarketDataService:
                         payload["pushed_at"] = _serialize_datetime(latest_pushed_at)
                     owners[owner_id] = payload
                 config_copy.metadata = streams or None
+                bar_task = getattr(handle, "bar_task", None)
                 snapshots.append(
                     ActiveSubscriptionSnapshot(
-                        config=config_copy, owners=owners, streams=streams
+                        config=config_copy, owners=owners, streams=streams,
+                        confirmed_conditional_close=(
+                            self._conditional_close_source(handle)
+                            if stream_activity["bars"] and bar_task is not None and not bar_task.done()
+                            else None
+                        ),
                     )
                 )
             return snapshots
@@ -4961,6 +4986,24 @@ class MarketDataService:
                 },
             )
             return
+        # Only this exact-close native confirmation, never open/clock-inferred
+        # updates or a bootstrap snapshot, may provide a conditional bar.
+        source = self._conditional_close_source(handle)
+        if source is not None and timedelta(0) <= datetime.now(UTC) - target_close <= timedelta(seconds=60):
+            from src.copilot_conditional_events import CLOSE_CHANNEL
+            confirmed = _bar_to_dict(matched)
+            confirmed, context = self._normalise_bar_values(handle.config, confirmed)
+            envelope = self._serialize_bar_update(handle, confirmed, context=context)
+            bar = envelope["bar"]
+            if (bar.get("is_closed") is True and envelope.get("contract_id") == source["contractId"]
+                    and envelope.get("local_symbol") == source["localSymbol"]):
+                await self._publish(CLOSE_CHANNEL, {
+                    "schemaVersion": "market.confirmed-close.v1", "isClosed": True,
+                    "symbol": envelope["symbol"], "timeframe": "5m",
+                    "contractId": source["contractId"], "localSymbol": source["localSymbol"],
+                    "subscriptionId": source["subscriptionId"],
+                    **{key: bar.get(key) for key in ("start", "end", "low", "high", "close")},
+                })
         watermark = self._bar_watermarks.get(subscription_id)
         if watermark is not None and matched_timestamp < watermark:
             return

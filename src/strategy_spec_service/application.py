@@ -705,7 +705,22 @@ def create_app(
                 _synchronize_market_data_subscriptions(),
                 name="strategy-spec-market-data-subscription-sync",
             )
-        yield
+        conditional_listener = None
+        if redis_manager is not None and repository is not None:
+            from .copilot_conditional import listen_confirmed_bars
+
+            ready = asyncio.Event()
+            app.state.copilot_conditional_listener_ready = ready
+            conditional_listener = asyncio.create_task(
+                listen_confirmed_bars(app.state.strategy_spec_service, redis_manager, ready),
+                name="copilot-conditional-confirmed-bars",
+            )
+        try:
+            yield
+        finally:
+            if conditional_listener is not None:
+                conditional_listener.cancel()
+                await asyncio.gather(conditional_listener, return_exceptions=True)
 
         screener_execution = getattr(app.state,'screener_execution',None)
         if screener_execution is not None:
@@ -832,7 +847,8 @@ def create_app(
     app.include_router(local_llm_router)
     from .copilot_adoption import router as copilot_adoption_router
     app.include_router(copilot_adoption_router)
-    from .copilot_plans import router as copilot_plans_router
+    # Import registers the distinct conditional routes on the same owned router.
+    from .copilot_conditional import router as copilot_plans_router
     app.include_router(copilot_plans_router)
     return app
 
