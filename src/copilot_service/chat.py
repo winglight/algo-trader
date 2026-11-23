@@ -7,7 +7,7 @@ from ati_shared_sdk.common.copilot.trade_plans import CONDITIONAL_TRIGGERS, MINI
 from .conditional_advice import NY, POLICY, near_term, stamp
 from .facts import resolve_facts
 from .generation import canonical
-from .hold_rationale import HOLD_LENSES, closed_bar_explanation
+from .hold_rationale import closed_bar_explanation
 from .market_research import safe_news_url
 from .repository import CopilotError
 from .trade_plans import PlanProposal, resolve_plans
@@ -24,7 +24,7 @@ _MARKET_BRIEF = [
 ]
 
 
-def _observation_only_hold(user, context, reason, *, lens=None, diagnostics=None):
+def _observation_only_hold(user, context, reason, *, diagnostics=None):
     """Render the proven reason; never reuse HOLD prose or expose a plan."""
     cn = any('\u4e00' <= char <= '\u9fff' for char in user)
     explanations = {
@@ -39,7 +39,7 @@ def _observation_only_hold(user, context, reason, *, lens=None, diagnostics=None
         'COPILOT_OUTPUT_PLAN_QUALITY': ('候选机会的可验证收益相对风险不足，未达到最低标准。需要更大的可验证空间，不能靠移动止损或目标来通过检查。',
                                         'The verified potential reward of the candidate does not meet the minimum relative to the risk. Reassess only when the market provides more room, not by moving the stop or target.'),
     }
-    observed, facts = closed_bar_explanation(context, cn, lens)
+    observed, facts = closed_bar_explanation(context, cn)
     reason_text = explanations.get(reason, ('', ''))[not cn]
     if reason == 'COPILOT_ADVICE_TRIGGER_TOO_FAR' and diagnostics:
         reason_text = (f'候选水平离当前成交价 {diagnostics["distance"]:.2f} 点，超过按近期完结K线计算的短期评估上限 '
@@ -48,15 +48,16 @@ def _observation_only_hold(user, context, reason, *, lens=None, diagnostics=None
                        f'beyond the {diagnostics["budget"]:.2f}-point short-term screen based on recent closed bars. '
                        'Reassess if the distance narrows or the market structure changes.')
     prefix = ('**HOLD：不交易。** ' if cn else '**HOLD: No trade.** ')
-    raw = dict(answer=prefix + (reason_text or observed), facts=[], evidenceRefs=[])
+    lead = prefix + (reason_text + '\n\n' if reason_text else '')
+    raw = dict(answer=lead + observed, facts=[], evidenceRefs=[])
     if facts:
         # Render validated observed values separately from server-calculated
         # rejection metrics. Raw model numeric text or labels never reach here.
         try:
             grounded = resolve_facts(dict(answer=observed, facts=facts), context)
-            raw.update(grounded, answer=prefix + (reason_text + '\n\n' if reason_text else '') + grounded['answer'])
+            raw.update(grounded, answer=lead + grounded['answer'])
         except CopilotError:
-            raw['answer'] = prefix + (reason_text or ('近期市场证据不足以判断方向。' if cn else 'The recent evidence is insufficient to assess direction.'))
+            raw['answer'] = lead + ('近期市场证据不足以判断方向。' if cn else 'The recent evidence is insufficient to assess direction.')
     return dict(raw, tradePlans=[], contingencyPlans=[], recommendation='HOLD',
                 missingInputs=(context or {}).get('missingInputs', ['NATIVE_CONTEXT_UNAVAILABLE']),
                 limitations=[], executionAuthority=False, adviceReason=reason, advicePolicy=POLICY)
@@ -109,9 +110,6 @@ def response_schema(context, *, user=""):
             'required': ['answer', 'evidenceRefs', 'missingInputs', 'facts', 'recommendation', 'tradePlans', 'contingencyPlans'], 'properties': {
                 'answer': {'type': 'string', 'minLength': 1},
                 'recommendation': {'enum': recommendations},
-                'holdRationale': {'type': 'object', 'additionalProperties': False,
-                                  'required': ['kind', 'evidenceRef'], 'properties': {
-                                      'kind': {'enum': list(HOLD_LENSES)}, 'evidenceRef': reference}},
                 'evidenceRefs': {'type': 'array', 'items': reference},
                 'missingInputs': {'type': 'array', 'maxItems': 50,
                                  'items': {'type': 'string', 'maxLength': 400}},
@@ -134,7 +132,7 @@ def validate_answer(result, context, *, user='', now=None):
         raise CopilotError('COPILOT_OUTPUT_INVALID', 502)
     recommendation = result.get('recommendation')
     if recommendation == 'HOLD':
-        return _observation_only_hold(user, context, 'COPILOT_ADVICE_NO_TRADE', lens=result.get('holdRationale'))
+        return _observation_only_hold(user, context, 'COPILOT_ADVICE_NO_TRADE')
     observation = _observation_request(user, context)
     has_plans = bool(result.get('tradePlans') or result.get('contingencyPlans'))
     if observation and (has_plans or recommendation in {'CONDITIONAL', 'IMMEDIATE'}):
@@ -218,7 +216,8 @@ async def answer_chat(complete, *, request_id, user, messages, constraints, cont
     schema = response_schema(context, user=user)
     prompt = dict(task='Answer the user in their language. Return one JSON object matching outputSchema.',
         rules=['No tools or trading authority. Never claim to have submitted an operation.',
-               'For directional analysis make exactly one recommendation. HOLD means no trade: tradePlans and contingencyPlans must both be empty. No contingency, draft, hypothetical order or entry/stop/target recipe in prose. For HOLD, use optional holdRationale to select the native recent_closed_range or latest_closed_bar evidence lens, using the exact market.bars evidenceRef. Do not supply a price, directional conclusion, trigger, or arbitrary text in this field. The server validates the comparison and renders its explanation.',
+               'For directional analysis make exactly one recommendation. HOLD means no trade: tradePlans and contingencyPlans must both be empty. No contingency, draft, hypothetical order or entry/stop/target recipe in prose. The server renders the verified chart structure for HOLD.',
+               'Before making a recommendation, assess the trend and support/resistance across multiple completed bars. Consider the selected and higher timeframes separately when available. Use chartStructure as a server-computed observation from the frozen native bars. Its levels are areas to watch, not proof of a valid trade. Treat conflicting timeframes and gaps in bar coverage as uncertainty.',
                'CONDITIONAL is only for one current evidence-backed setup plausibly confirmable in the next one or two complete bars in the active supported window. Use tradePlans, never contingencyPlans. If comparable recent bars, a fresh quote or the required window are missing, choose HOLD rather than moving prices or inventing a setup.',
                f'Before proposing a plan, calculate risk = abs(entry-stop), reward = abs(target-entry), and reward/risk from exact evidence-backed prices. Every selectable target must offer at least {MINIMUM_RECOMMENDATION_REWARD_RISK}:1 gross reward/risk; this is a minimum recommendation-quality floor, not proof of profitability. Assess nearby obstacles and room remaining after the move. Account for tick size, spread and fees when supplied; otherwise state that net reward is unknown. Never invent a distant target, move entry, or tighten a structurally justified stop to pass the floor. If supported prices cannot meet it, recommend HOLD and explain what evidence or setup change would justify reconsideration.',
                'State only the current recommendation and its principal reason. Never say a candle closed through a price unless the exact completed bar closed beyond it in the indicated direction; touches and latest quotes are not close confirmations. An IMMEDIATE entry has no future condition.',
@@ -236,6 +235,9 @@ async def answer_chat(complete, *, request_id, user, messages, constraints, cont
         prompt['marketAnalysisRules'] = _MARKET_BRIEF
     if _observation_request(user, context):
         prompt['rules'].append('This is a read-only question. Use OBSERVATION, answer the requested facts or explain the concept, and leave both plan arrays empty. Do not give trading advice, entries, stop-losses, take-profit targets or any actionable order instructions. For an explicitly dated recap discuss only that historical window.')
+    else:
+        observed, facts = closed_bar_explanation(context, False)
+        prompt['chartStructure'] = dict(answer=observed, facts=facts)
     for attempt in range(2):
         # Only a completed output rejected by deterministic validation may be
         # repaired. Transport/provider failures and unknown outcomes propagate;

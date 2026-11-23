@@ -1,10 +1,13 @@
 import asyncio
+import pytest
 from datetime import datetime,timedelta,timezone
 import hashlib
+import json
 import httpx
 from email.utils import format_datetime
 from xml.sax.saxutils import escape
 from ati_shared_sdk.common.http_security import verify_token
+from src.copilot_service.chat import answer_chat
 from src.copilot_service.context import NativeContextClient
 from src.copilot_service.generation import canonical
 from src.copilot_service.market_research import ExternalNewsClient
@@ -185,3 +188,57 @@ def test_daily_data_question_requests_daily_bars_without_a_chart_or_unneeded_new
     assert 'TIMEFRAME_REQUIRED' not in packet['missingInputs']
     assert {req.url.params['timeframe'] for req in calls if req.url.path=='/market/historical'}=={'1d','4h','1w'}
     assert 'MARKET_BARS_1D_EMPTY' in packet['missingInputs']
+
+
+@pytest.mark.parametrize('higher', ['1h', '1d'])
+def test_chart_chat_uses_completed_bars_for_trend_and_levels_on_two_timeframes(higher):
+    frames = {'5m': (5, [100, 104, 102, 106, 104, 108, 106, 110, 108, 112, 110, 111]),
+              higher: (60 if higher == '1h' else 1440, list(range(200, 188, -1)))}
+    historical_calls = []
+
+    def native(request):
+        if request.url.path == '/market/historical':
+            frame = request.url.params['timeframe']
+            historical_calls.append(frame)
+            assert request.url.params['schedule_backfill'] == 'false'
+            if frame not in frames:
+                return httpx.Response(503)
+            minutes, closes = frames[frame]
+            interval = timedelta(minutes=minutes)
+            bars = [dict(timestamp=(NOW - interval * (len(closes) - index)).isoformat(),
+                         low=close - 1, high=close + 1, close=close)
+                    for index, close in enumerate(closes)]
+            bars.append(dict(timestamp=NOW.isoformat(), is_closed=False, low=998, high=1000, close=999))
+            return httpx.Response(200, json=dict(symbol='MNQ', timeframe='bar_' + frame, items=bars, count=len(bars)))
+        return httpx.Response(503)
+
+    async def resolve():
+        return 'http://core'
+
+    async def complete(**kwargs):
+        prompt = json.loads(kwargs['prompt'])
+        assert 'Upward bias' in prompt['chartStructure']['answer']
+        assert 'Downward bias' in prompt['chartStructure']['answer']
+        assert 'holdRationale' not in kwargs['response_schema']['properties']
+        return dict(answer='Unverified model interpretation', recommendation='HOLD')
+
+    async def run():
+        user = 'Analyze the current chart.'
+        client = NativeContextClient(resolve, 'fixture-secret', transport=httpx.MockTransport(native), clock=lambda: NOW)
+        context = await client.capture(dict(domain='chart', instrument='MNQ', timeframe='5m'),
+                                       question=user, username='user', roles=[])
+        result = await answer_chat(complete, request_id='chart', user=user, messages=[], constraints={}, context=context)
+        return result, context
+
+    result, context = asyncio.run(run())
+    assert set(historical_calls) == {'5m', '1h', '1d'} and len(historical_calls) == 3
+    assert result['recommendation'] == 'HOLD' and result['tradePlans'] == []
+    assert '**5m** Latest completed close 111.00. Upward bias' in result['answer']
+    assert 'Support to watch at 107.00. Resistance to watch at 113.00.' in result['answer']
+    assert f'**{higher}** Latest completed close 189.00. Downward bias' in result['answer']
+    assert '999' not in result['answer']
+    parts = {part['kind']: part['id'] for part in context['parts']}
+    facts = {fact['id']: fact['sources'][0] for fact in result['facts']}
+    assert facts['support'] == dict(evidenceRef=parts['market.bars'], pointer='/items/8/low')
+    assert facts['resistance'] == dict(evidenceRef=parts['market.bars'], pointer='/items/9/high')
+    assert facts['higher_close'] == dict(evidenceRef=parts['market.bars.' + higher], pointer='/items/11/close')

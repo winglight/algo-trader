@@ -125,12 +125,13 @@ async def test_low_rr_uses_closed_bar_as_neutral_observation_not_trade_trigger()
 
     result = await answer_chat(complete, request_id="scenarios", user="Analyze the current chart",
                                messages=[], constraints={}, context=context)
-    assert "27291.25, 15.50 points above its low and 19.25 points below its high" in result["answer"]
+    assert "Latest completed close 27291.25" in result["answer"]
+    assert "Too few recent completed bars to assess trend, support and resistance" in result["answer"]
     assert "closes above" not in result["answer"] and "closes below" not in result["answer"]
     assert result["recommendation"] == "HOLD" and result["tradePlans"] == []
     assert result["executionAuthority"] is False
     assert result["evidenceRefs"] == [ref]
-    assert [fact["sources"][0]["pointer"] for fact in result["facts"]] == ["/items/0/close", "/items/0/close", "/items/0/high"]
+    assert [fact["sources"][0]["pointer"] for fact in result["facts"]] == ["/timeframe", "/items/0/close"]
 
 
 @pytest.mark.asyncio

@@ -14,7 +14,7 @@ import httpx
 from ati_shared_sdk.common.http_security import create_access_token
 from ati_shared_sdk.common.workflow_timeframes import normalize_workflow_timeframe_token, require_fixed_bar_timeframe_seconds
 from .generation import canonical
-from .market_research import NEWS_URL, mentioned_index, plan_market_research
+from .market_research import NEWS_URL, higher_chart_timeframes, mentioned_index, plan_market_research
 
 
 def parse_time(value):
@@ -112,17 +112,17 @@ class NativeContextClient:
         if research:
             part('market.research_window','',research.window(),source='analysis-request')
         if research and research.queries and self.news:
-            await asyncio.gather(self._capture_native(packet,part,research,now,username,roles),read_news())
+            await asyncio.gather(self._capture_native(packet,part,research,now,username,roles,question=question),read_news())
             # Keep public catalyst evidence if the combined chart snapshot reaches its cap.
             packet['parts'].sort(key=lambda item: item['kind'] not in {'market.research_window','market.external_news'})
         else:
             if research and research.queries:
                 packet['missingInputs'].append('MARKET_EXTERNAL_NEWS_UNAVAILABLE')
-            await self._capture_native(packet,part,research,now,username,roles)
+            await self._capture_native(packet,part,research,now,username,roles,question=question)
         packet['capturedAt']=self.clock().isoformat()
         return self.finish(packet)
 
-    async def _capture_native(self,packet,part,research,now,username,roles):
+    async def _capture_native(self,packet,part,research,now,username,roles,*,question):
         scope=packet['scope']
         base=await self.resolve_url()
         if not base:
@@ -183,7 +183,7 @@ class NativeContextClient:
                 timeframe=None
             requests=[('market.price','/market/price/latest',{'symbol':symbol})]
 
-            def add_chart(frame, *, suffix='', end=now, backfill=False):
+            def add_chart(frame, *, suffix='', end=now, backfill=False, indicators=True):
                 interval=require_fixed_bar_timeframe_seconds(frame)
                 start=end-timedelta(seconds=min(interval*128,366*86400))
                 params = dict(symbol=symbol, timeframe=frame, start=start.isoformat(), end=end.isoformat())
@@ -191,8 +191,9 @@ class NativeContextClient:
                     params['wait_for_backfill'] = 'true'
                 else:
                     params['schedule_backfill'] = 'false'
-                requests.extend([('market.bars'+suffix,'/market/historical',params),
-                                 ('market.indicators'+suffix,'/market/indicators/snapshot',dict(symbol=symbol,timeframe=frame))])
+                requests.append(('market.bars'+suffix,'/market/historical',params))
+                if indicators:
+                    requests.append(('market.indicators'+suffix,'/market/indicators/snapshot',dict(symbol=symbol,timeframe=frame)))
 
             researched_primary=False
             if research:
@@ -206,6 +207,9 @@ class NativeContextClient:
                     add_chart(timeframe)
                 except ValueError:
                     packet['missingInputs'].append('TIMEFRAME_UNSUPPORTED')
+            if question and scope.get('domain') in {'chart', 'trading'} and not (research and research.timeframes):
+                for higher in higher_chart_timeframes(timeframe):
+                    add_chart(higher, suffix='.'+higher, indicators=False)
             requests.extend([('market.news','/market/news',{'symbol':symbol,'limit':8}),
                              ('market.provider_news','/market/news/historical',{'symbol':symbol,'limit':8})])
             if scope.get('objectType')=='options_selection' and isinstance(scope.get('legsJson'),str):
@@ -241,7 +245,9 @@ class NativeContextClient:
                     cutoff=min(now,parse_time(params['end']))
                     supplemental=name!='market.bars'
                     retain=32 if supplemental else 64
-                    if not isinstance(value.get('items'),list):
+                    if (not isinstance(value.get('items'),list)
+                            or ('timeframe' in value and normalize_workflow_timeframe_token(value['timeframe'])
+                                != normalize_workflow_timeframe_token(params['timeframe']))):
                         packet['missingInputs'].append(code+'_INVALID' if supplemental else 'BARS_PAYLOAD_INVALID');continue
                     for bar in value['items']:
                         stamp=parse_time(bar.get('timestamp')) if isinstance(bar,dict) else None
@@ -249,7 +255,7 @@ class NativeContextClient:
                             continue
                         end=parse_time(bar.get('end')) if bar.get('is_closed') is True else None
                         if stamp<=cutoff and (end or stamp+timedelta(seconds=interval))<=cutoff:
-                            closed.append({key:bar[key] for key in ('timestamp','open','high','low','close','volume') if key in bar} if supplemental else bar)
+                            closed.append({key:bar[key] for key in ('timestamp','end','is_closed','open','high','low','close','volume') if key in bar} if supplemental else bar)
                     closed.sort(key=lambda row:parse_time(row['timestamp']))
                     value=dict(value,timeframe=params['timeframe'],nativeCount=value.get('count'),items=closed[-retain:],count=len(closed[-retain:]),
                                selection=f'last_{retain}_conservatively_closed_bars',windowEnd=cutoff.isoformat(),

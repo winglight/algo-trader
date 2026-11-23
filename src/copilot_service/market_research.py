@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from ati_shared_sdk.common.market_data.session_profiles import exact_session_profile, exact_session_schedule
+from ati_shared_sdk.common.workflow_timeframes import workflow_timeframe_seconds
 
 
 NEWS_URL = 'https://news.google.com/rss/search'
@@ -52,6 +53,15 @@ class MarketResearch:
 def mentioned_index(question):
     matches = {match.removesuffix('1!') for match in _INDEX.findall(question or '')}
     return next(iter(matches)) if len(matches) == 1 else None
+
+
+def higher_chart_timeframes(timeframe):
+    selected = workflow_timeframe_seconds(timeframe)
+    if selected is None:
+        return ()
+    higher = tuple(frame for frame in ('1h', '4h', '1d', '1w') if workflow_timeframe_seconds(frame) > selected)
+    # A recent daily close can still provide context if intraday aggregates lag.
+    return (higher[0], '1d') if '1d' in higher[1:] else higher[:1]
 
 
 def plan_market_research(question, symbol, now):
