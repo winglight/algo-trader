@@ -132,16 +132,11 @@ class CopilotService:
             return await self.ai.complete(**kwargs,expected_binding=payload['_productBinding'])
         async def event(value):
             await self.repository.emit(turn['id'],worker,value['type'],value)
+        if payload['feature'] == 'plan.prepare':
+            # Existing archive prose is not authority to create a new plan.
+            raise CopilotError('COPILOT_AUTHORED_DISPOSITION_UNAVAILABLE', 409)
         context=None
-        if payload['feature']=='plan.prepare':
-            source=await self.repository.chat_turn(identity['owner'],str(payload.get('constraints',{}).get('sourceTurnId') or ''))
-            if source['sessionId']!=turn['session_id']:
-                raise CopilotError('COPILOT_NOT_FOUND',404)
-            if source['result'].get('contingencyPlans'):
-                raise CopilotError('COPILOT_STRUCTURED_PLAN_REQUIRED',409)
-            context=await self.repository.context(identity['owner'],source['id'])
-            await self.repository.save_context(turn['id'],worker,context)
-        elif self.context is not None and payload['feature']!='strategy.adopt':
+        if self.context is not None and payload['feature']!='strategy.adopt':
             parent=await self.repository.session(identity['owner'],turn['session_id'])
             import json
             scope=json.loads(parent['scope_json'])
@@ -155,10 +150,7 @@ class CopilotService:
             context=await self.context.capture(scope,username=payload['_principal'],roles=payload.get('_principalRoles',[]),
                                                **({'question':payload['text']} if payload['feature']=='chat' else {}))
             await self.repository.save_context(turn['id'],worker,context)
-        if payload['feature']=='plan.prepare':
-            from .trade_plans import prepare_existing_plans
-            result=await prepare_existing_plans(complete,source,context,request_id=turn['request_id'])
-        elif payload['feature']=='strategy.adopt':
+        if payload['feature']=='strategy.adopt':
             if self.native is None:
                 raise CopilotError('COPILOT_NATIVE_SPEC_UNAVAILABLE',503)
             result=await self.native.adopt(payload['_adoption'],username=payload['_principal'],roles=payload['_principalRoles'],expected_binding=payload['_productBinding'])

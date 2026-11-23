@@ -41,8 +41,8 @@ def test_invalid_citation_is_repaired_against_exact_same_snapshot():
                          sources=[dict(evidenceRef=ref, pointer='/price')])]),
     ], context=context)
     result = asyncio.run(execute())
-    assert result['answer'] == '参考价 100.25。指标证据不完整。'
-    assert result['evidenceRefs'] == [ref]
+    assert result['recommendation'] == 'HOLD' and result['tradePlans'] == []
+    assert result['evidenceRefs'] == []
     assert result['missingInputs'] == context['missingInputs']
     assert result['executionAuthority'] is False
     assert [call['request_id'] for call in calls] == ['user-request', 'user-request:repair:1']
@@ -89,7 +89,7 @@ def test_coverage_limits_are_retained_separately_from_missing_inputs():
     execute, calls = run([dict(answer='The available bars support this analysis.', missingInputs=[],
                               limitations=['Only the captured historical window is covered.'])])
     result = asyncio.run(execute())
-    assert result['limitations'] == ['Only the captured historical window is covered.']
+    assert result['limitations'] == []  # Unclassified model prose is not trusted trade advice.
     assert result['missingInputs'] == ['MARKET_INDICATORS_TOO_LARGE']
     prompt = json.loads(calls[0]['prompt'])
     assert any('Chart analysis does not require strategy rules or account risk settings' in rule for rule in prompt['rules'])
@@ -106,9 +106,11 @@ def test_market_brief_renders_only_frozen_news_links_without_treating_urls_as_nu
     news_ref='market.external_news:'+('b'*64)
     window_ref='market.research_window:'+('c'*64)
     url='https://news.google.com/rss/articles/fixture123?key=456'
+    context['capturedAt']='2026-11-23T14:40:00Z'
     context['evidenceRefs'].extend([news_ref,window_ref])
     context['parts'].extend([
-        dict(id=window_ref,kind='market.research_window',data={'date':'2026-11-19'}),
+        dict(id=window_ref,kind='market.research_window',source='analysis-request',
+             data={'date':'2026-11-19','end_time':'2026-11-20T05:00:00Z'}),
         dict(id=news_ref,kind='market.external_news',data={'items':[
             dict(citation='news_a',publisher='Market 24',url=url),
         ]}),
@@ -116,6 +118,7 @@ def test_market_brief_renders_only_frozen_news_links_without_treating_urls_as_nu
     execute,calls=run([dict(answer='Unverified report {{source:news_z}}.'),
                        dict(answer='Reported event. {{source:news_a}}')],context=context)
     result=asyncio.run(execute())
+    assert result['recommendation'] == 'OBSERVATION'
     assert result['answer']==f'Reported event. [Market 24](<{url}>)'
     assert result['evidenceRefs']==[news_ref]
     first,second=(json.loads(call['prompt']) for call in calls)

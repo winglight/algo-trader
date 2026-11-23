@@ -102,7 +102,7 @@ class ConditionalApiTests(IsolatedAsyncioTestCase):
         self.app.dependency_overrides[api.get_current_user] = lambda: self.user
         self.body = {"quantity": 1, "targetIndex": 0, "entryPrice":25895.0, "expiresAt": (NOW + timedelta(minutes=40)).timestamp()}
 
-        self.evidence = {"trigger": "close_break_retest", "timeframe": "5m", "symbol": "MNQ",
+        self.evidence = {"adviceValidUntil": (NOW + timedelta(minutes=80)).timestamp(), "trigger": "close_break_retest", "timeframe": "5m", "symbol": "MNQ",
                          "side": "buy", "entryPrice": "25886.75", "stopLossPrice": "25859.75",
                          "takeProfitPrices": ["25953.25"]}
         self.provenance = {"contextHash": "original-context"}
@@ -128,6 +128,53 @@ class ConditionalApiTests(IsolatedAsyncioTestCase):
     def direct(self, *, turn="1"):
         return {"turnId": turn * 32, "planId": "long", "executionMode": "direct",
                 **{key: value for key, value in self.body.items() if key not in {"previewBinding", "entryPrice"}}}
+
+    async def test_advice_deadline_clamps_user_expiry_and_preserves_admitted_cancel(self):
+        horizon = NOW + timedelta(minutes=14, seconds=30)
+        self.evidence["adviceValidUntil"] = horizon.timestamp()
+        self.body["previewBinding"] = (await self.review())["previewBinding"]
+        receipt = (await self.client.post(PATH, json=self.body)).json()
+        self.assertEqual(receipt["expiresAt"], horizon.timestamp())
+        # The raw archived card is no longer eligible, but the admitted
+        # owner's receipt and cancellation must not be re-authorized as new.
+        with patch.object(api, "owned_plan", AsyncMock(side_effect=HTTPException(409))):
+            view = (await self.client.get(PATH)).json()
+            self.assertEqual(view["operationId"], receipt["operationId"])
+            self.assertEqual((await self.client.delete(PATH)).json()["status"], "cancelled")
+        self.risk.assert_not_called()
+        self.orders.assert_not_called()
+
+    async def test_active_only_read_checks_owned_waiting_journal_and_never_previews_or_reconciles(self):
+        path = PATH + "?activeOnly=true"
+        self.market.list_subscriptions.reset_mock()
+        with patch.object(api, "owned_plan", AsyncMock(side_effect=AssertionError("must not revalidate"))):
+            absent = await self.client.get(path)
+            self.assertEqual(absent.status_code, 404)
+            self.assertEqual(absent.json()["detail"]["code"], "COPILOT_CONDITIONAL_NO_ACTIVE_WATCH")
+        self.market.list_subscriptions.assert_not_awaited()
+        receipt = (await self.client.post(PATH, json=self.body)).json()
+        self.market.list_subscriptions.reset_mock()
+        with patch.object(api, "owned_plan", AsyncMock(side_effect=HTTPException(409))):
+            self.assertEqual((await self.client.get(path)).json(), receipt)
+            self.owner = {"owner":"different-owner"}
+            self.assertEqual((await self.client.get(path)).status_code, 404)
+            self.owner = OWNER
+            self.now = api.datetime.fromtimestamp(receipt["expiresAt"], api.UTC)
+            self.assertEqual((await self.client.get(path)).status_code, 404)
+        self.market.list_subscriptions.assert_not_awaited()
+        self.assertEqual(self.orders.mock_calls, [])
+        self.assertEqual(self.risk.mock_calls, [])
+
+    async def test_expired_or_missing_advice_cannot_advance_new_arm(self):
+        self.evidence["adviceValidUntil"] = NOW.timestamp()
+        result = await self.client.post(PATH, json=self.body)
+        self.assertEqual(result.json()["detail"]["code"], "COPILOT_CONDITIONAL_ADVICE_EXPIRED")
+        del self.evidence["adviceValidUntil"]
+        result = await self.client.get(PATH)
+        self.assertEqual(result.json()["detail"]["code"], "COPILOT_CONDITIONAL_ADVICE_EXPIRED")
+        self.market.list_subscriptions.assert_awaited_once()  # only setup preview
+        self.assertEqual(await self.repo.fetch_all("SELECT * FROM strategy_copilot_plan_executions"), [])
+        self.assertEqual(self.orders.mock_calls, [])
 
     async def test_post_only_arms_and_direct_endpoint_never_sends_conditioned_trade(self):
         preview = (await self.client.get(PATH)).json()

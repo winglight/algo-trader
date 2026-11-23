@@ -6,7 +6,8 @@ import pytest
 
 from src.copilot_service.chat import answer_chat, validate_answer
 from src.copilot_service.repository import CopilotError
-from src.copilot_service.trade_plans import prepare_existing_plans
+from src.copilot_service.trade_plans import prepare_existing_plans, resolve_plans
+from src.copilot_service.facts import resolve_facts
 
 
 def proposal(*, side="sell", entry="27283.25", stop="27316.5", targets=("27274.25", "27265.25")):
@@ -30,7 +31,7 @@ def test_original_reported_risk_thirty_three_points_target_nine_is_rejected():
     answer, context = proposal()
     before = deepcopy(context)
     with pytest.raises(CopilotError, match="COPILOT_OUTPUT_PLAN_QUALITY"):
-        validate_answer(answer, context)
+        resolve_plans(answer["tradePlans"], resolve_facts(answer, context)["facts"], context)
     assert context == before
 
 
@@ -40,38 +41,33 @@ def test_original_reported_risk_thirty_three_points_target_nine_is_rejected():
 ])
 def test_adequate_rr_is_calculated_from_exact_frozen_prices(side, entry, stop, target):
     answer, context = proposal(side=side, entry=entry, stop=stop, targets=(target,))
-    result = validate_answer(answer, context)
-    assert result["tradePlans"][0]["entryPrice"] == entry
-    assert result["recommendation"] == "CONDITIONAL"
+    result = resolve_plans(answer["tradePlans"], resolve_facts(answer, context)["facts"], context)
+    assert result[0]["entryPrice"] == entry
 
 
 def test_one_distant_target_cannot_hide_an_unattractive_selectable_first_target():
     answer, context = proposal(entry="100", stop="110", targets=("99", "70"))
     with pytest.raises(CopilotError, match="COPILOT_OUTPUT_PLAN_QUALITY"):
-        validate_answer(answer, context)
+        resolve_plans(answer["tradePlans"], resolve_facts(answer, context)["facts"], context)
 
 
 @pytest.mark.parametrize("side,stop,target", [("sell", "102", "97"), ("buy", "98", "103.999")])
 def test_user_selected_two_to_one_minimum_rejects_positive_but_insufficient_reward(side, stop, target):
     answer, context = proposal(side=side, entry="100", stop=stop, targets=(target,))
     with pytest.raises(CopilotError, match="COPILOT_OUTPUT_PLAN_QUALITY"):
-        validate_answer(answer, context)
+        resolve_plans(answer["tradePlans"], resolve_facts(answer, context)["facts"], context)
 
 
-@pytest.mark.parametrize("change", [
-    lambda answer: answer.update(recommendation="HOLD"),
-    lambda answer: answer.update(tradePlans=[]),
-])
-def test_structured_recommendation_cannot_contradict_executable_plans(change):
+def test_missing_conditional_is_not_an_executable_recommendation():
     answer, context = proposal(entry="100", stop="110", targets=("80",))
-    change(answer)
+    answer.update(tradePlans=[])
     with pytest.raises(CopilotError, match="COPILOT_OUTPUT_PLAN_INVALID"):
         validate_answer(answer, context)
 
 
 @pytest.mark.parametrize("side,entry,stop,target", [("buy", "105", "103", "110"), ("sell", "100", "102", "95")])
 @pytest.mark.asyncio
-async def test_hold_preserves_pending_trade_plan_without_offering_execution(side, entry, stop, target):
+async def test_hold_drops_pending_trade_plan_without_offering_execution(side, entry, stop, target):
     answer, context = proposal(side=side, entry=entry, stop=stop, targets=(target,))
     answer.update(answer="HOLD. Wait for a completed candle and retest.", recommendation="HOLD",
                   contingencyPlans=answer.pop("tradePlans"))
@@ -84,20 +80,19 @@ async def test_hold_preserves_pending_trade_plan_without_offering_execution(side
                                messages=[], constraints={}, context=context)
     assert result["recommendation"] == "HOLD" and result["tradePlans"] == []
     assert result["executionAuthority"] is False
-    plan, = result["contingencyPlans"]
-    assert (plan["side"], plan["trigger"]) == (side, "close_break_retest")
-    assert (plan["entryPrice"], plan["stopLossPrice"], plan["takeProfitPrices"]) == (entry, stop, [target])
+    assert result["contingencyPlans"] == []
+    assert "completed candle and retest" not in result["answer"]
 
 
-def test_contingency_plan_is_subject_to_same_reward_risk_check():
+def test_hold_suppresses_low_quality_legacy_contingency_without_repair():
     answer, context = proposal()
     answer.update(recommendation="HOLD", contingencyPlans=answer.pop("tradePlans"))
-    with pytest.raises(CopilotError, match="COPILOT_OUTPUT_PLAN_QUALITY"):
-        validate_answer(answer, context)
+    result = validate_answer(answer, context)
+    assert result["tradePlans"] == result["contingencyPlans"] == []
 
 
 @pytest.mark.asyncio
-async def test_low_rr_repair_can_return_hold_without_prices_or_execution_action():
+async def test_low_rr_returns_hold_without_retry_prices_or_execution_action():
     original, context = proposal()
     calls = []
     async def complete(**kwargs):
@@ -108,50 +103,33 @@ async def test_low_rr_repair_can_return_hold_without_prices_or_execution_action(
         messages=[], constraints={}, context=context)
     assert result["recommendation"] == "HOLD" and result["tradePlans"] == []
     assert result["executionAuthority"] is False
-    assert len(calls) == 2
-    prompts = [json.loads(call["prompt"]) for call in calls]
-    assert prompts[0]["evidenceSnapshot"] == prompts[1]["evidenceSnapshot"] == context
-    assert prompts[1]["validationFeedback"]["code"] == "COPILOT_OUTPUT_PLAN_QUALITY"
-    assert any("HOLD" in rule and "contingencyPlans" in rule for rule in prompts[0]["rules"])
-    assert "Retain qualifying pending setups in contingencyPlans" in prompts[1]["validationFeedback"]["instruction"]
-
-
-@pytest.mark.asyncio
-async def test_repeated_low_rr_yields_explicit_hold_without_reusing_invalid_sell_prose():
-    original, context = proposal()
-    calls = []
-    async def complete(**kwargs):
-        calls.append(kwargs)
-        return deepcopy(original)
-    result = await answer_chat(complete, request_id="quality", user="分析图表给出交易建议",
-        messages=[], constraints={}, context=context)
-    assert result["recommendation"] == "HOLD"
-    assert result["tradePlans"] == [] and result["facts"] == []
+    assert len(calls) == 1
+    assert result["adviceReason"] == "COPILOT_OUTPUT_PLAN_QUALITY"
+    prompt = json.loads(calls[0]["prompt"])
+    assert prompt["evidenceSnapshot"] == context
+    assert any("HOLD" in rule and "contingencyPlans" in rule for rule in prompt["rules"])
     assert "SELL" not in result["answer"] and "27283" not in result["answer"]
-    assert all(scenario in result["answer"] for scenario in ("向上突破", "向下跌破", "区间内"))
-    assert len(calls) == 2
 
 
 @pytest.mark.asyncio
-async def test_repeated_low_rr_uses_closed_bar_scenario_levels_without_creating_a_plan():
+async def test_low_rr_uses_closed_bar_as_neutral_observation_not_trade_trigger():
     original, context = proposal()
     ref = context["evidenceRefs"][0]
     context["parts"][0]["kind"] = "market.bars"
-    context["parts"][0]["data"]["items"] = [{"high": "27316.25", "low": "27283.25"},
-                                            {"high": "27310.5", "low": "27275.75"}]
+    context["parts"][0]["data"]["items"] = [{"high": "27316.25", "low": "27283.25", "close": "27300"},
+                                            {"high": "27310.5", "low": "27275.75", "close": "27291.25"}]
 
     async def complete(**kwargs):
         return deepcopy(original)
 
     result = await answer_chat(complete, request_id="scenarios", user="Analyze the current chart",
                                messages=[], constraints={}, context=context)
-    assert "closes above 27310.50" in result["answer"]
-    assert "closes below 27275.75" in result["answer"]
-    assert "Inside the range" in result["answer"]
+    assert "high 27310.50, low 27275.75, close 27291.25" in result["answer"]
+    assert "closes above" not in result["answer"] and "closes below" not in result["answer"]
     assert result["recommendation"] == "HOLD" and result["tradePlans"] == []
     assert result["executionAuthority"] is False
     assert result["evidenceRefs"] == [ref]
-    assert [fact["sources"][0]["pointer"] for fact in result["facts"]] == ["/items/1/high", "/items/1/low"]
+    assert [fact["sources"][0]["pointer"] for fact in result["facts"]] == ["/items/1/high", "/items/1/low", "/items/1/close"]
 
 
 @pytest.mark.asyncio

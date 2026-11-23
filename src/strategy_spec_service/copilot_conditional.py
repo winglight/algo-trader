@@ -152,6 +152,9 @@ def read_source(rows, symbol):
 
 
 async def make_plan(service, evidence, now, *, target_index=0, protected=None, choices=None):
+    deadline = evidence.get("adviceValidUntil")
+    if deadline is None or now.timestamp() >= deadline:
+        raise reject("COPILOT_CONDITIONAL_ADVICE_EXPIRED")
     if evidence["trigger"] not in {"close_break", "close_break_retest"} or evidence["timeframe"] != "5m":
         raise reject("COPILOT_CONDITIONAL_PATTERN_UNAVAILABLE", 422)
     configured = evidence if protected is None else protected
@@ -185,7 +188,7 @@ async def make_plan(service, evidence, now, *, target_index=0, protected=None, c
         "maxRetestBars": MAX_RETEST_BARS if evidence["trigger"] == "close_break_retest" else 0,
         "tickSize": str(tick), "contract": {"id": cid, "localSymbol": local},
         "sourceSubscriptionId": stream, "entryPriceBoundary": configured["entryPrice"],
-        "priceEvidence": "finalized_trade_bar_close",
+        "priceEvidence": "finalized_trade_bar_close", "adviceValidUntil": deadline,
         "session": {"timezone": "America/New_York", "start": "09:30", "end": "11:30",
                     "startsAt": start.isoformat(), "endsAt": end.isoformat()},
     }
@@ -240,7 +243,23 @@ def listener_ready(request):
 async def get_conditional(
     turn_id: str, plan_id: str, request: Request, user=Depends(get_current_user),
     target_index: int = Query(default=0, ge=0, le=3, alias="targetIndex"),
+    active_only: bool = Query(default=False, alias="activeOnly"),
 ):
+    if active_only:
+        identity = await authority(request, user, write=False)
+        service = request.app.state.strategy_spec_service
+        operation = operation_id(identity["owner"], turn_id, plan_id)
+        # Only the retained waiting journal. No reconciliation, preview or
+        # schema mutation here: a saved watch already requires this table.
+        row = await read_row(service.repository, operation)
+        if row and row.get("state") == "conditional" and row.get("owner") == identity["owner"]:
+            try:
+                receipt = _receipt(row)
+                if receipt and expire(receipt, _now())["status"] in ACTIVE:
+                    return public(receipt)
+            except (HTTPException, KeyError, TypeError, ValueError):
+                pass
+        raise reject("COPILOT_CONDITIONAL_NO_ACTIVE_WATCH", 404)
     return await _preview(turn_id, plan_id, request, user, target_index=target_index)
 
 
@@ -257,7 +276,6 @@ async def preview_conditional(
 async def _preview(turn_id, plan_id, request, user, *, target_index, choices=None):
     identity = await authority(request, user, write=False)
     service = request.app.state.strategy_spec_service
-    evidence, provenance = await _target(service, identity, turn_id, plan_id)
     operation = operation_id(identity["owner"], turn_id, plan_id)
     await service.repository.execute(SCHEMA)
     now = _now()
@@ -266,6 +284,7 @@ async def _preview(turn_id, plan_id, request, user, *, target_index, choices=Non
     rollout = conditional_rollout_enabled(service)
     if receipt is not None:
         return {**public(expire(receipt, now)), "conditionalRolloutEnabled":rollout}
+    evidence, provenance = await _target(service, identity, turn_id, plan_id)
     if not rollout:
         return {"status":"not_started", "operationId":operation, "revision":0, "executionMode":"conditional",
                 "dispatchMode":"standard", "brokerSubmitted":False, "barsWaited":0,
@@ -289,7 +308,6 @@ async def arm_conditional(
 ):
     identity = await authority(request, user, write=True)
     service = request.app.state.strategy_spec_service
-    evidence, provenance = await _target(service, identity, turn_id, plan_id)
     repository = service.repository
     operation = operation_id(identity["owner"], turn_id, plan_id)
     request_values = payload.model_dump(by_alias=True)
@@ -308,6 +326,7 @@ async def arm_conditional(
             if prior["request_hash"] != request_hash:
                 raise reject("COPILOT_PLAN_ALREADY_ARMED")
             return public(expire(receipt, _now()))
+        evidence, provenance = await _target(service, identity, turn_id, plan_id)
         if not conditional_rollout_enabled(service):
             raise reject("COPILOT_CONDITIONAL_ROLLOUT_DISABLED", 503)
         if not listener_ready(request):
@@ -330,7 +349,7 @@ async def arm_conditional(
         start, end = session_window(armed)
         if plan["session"]["endsAt"] != end.isoformat():
             raise reject("COPILOT_CONDITIONAL_SESSION_CHANGED")
-        effective_expiry = min(end.timestamp(), payload.expires_at)
+        effective_expiry = min(end.timestamp(), payload.expires_at, plan["adviceValidUntil"])
         # Every triggering bar must be entirely after arming. A partial or prior
         # bar cannot become the breakout retroactively.
         elapsed = (max(armed, start) - start).total_seconds()
@@ -371,7 +390,6 @@ async def persist(repository, receipt):
 async def cancel_conditional(turn_id: str, plan_id: str, request: Request, user=Depends(get_current_user)):
     identity = await authority(request, user, write=True)
     service = request.app.state.strategy_spec_service
-    await _target(service, identity, turn_id, plan_id)
     operation = operation_id(identity["owner"], turn_id, plan_id)
     repository = service.repository
     await repository.execute(SCHEMA)

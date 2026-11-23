@@ -1,6 +1,7 @@
 """Explicit, recoverable submission of one owned Copilot order with protection."""
 import hashlib
 import json
+import math
 import time
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -71,15 +72,25 @@ async def owned_plan(repository, owner, turn_id, plan_id, *, enforce_disposition
     recommendation = result.get('recommendation')
     trigger = raw.get('trigger')
     if enforce_disposition and (
-        not isinstance(trigger, str)
-        or trigger == 'immediate' and (lane != 'tradePlans' or recommendation != 'IMMEDIATE' or row['feature'] != 'chat')
-        or trigger in {'close_break', 'close_break_retest'} and lane == 'tradePlans' and recommendation != 'CONDITIONAL'
+        row['feature'] != 'chat'
+        or lane != 'tradePlans'
+        or not isinstance(trigger, str)
+        or trigger == 'immediate' and recommendation != 'IMMEDIATE'
+        or trigger in {'close_break', 'close_break_retest'} and (
+            recommendation != 'CONDITIONAL'
+            or result.get('advicePolicy') != 'near_term_confirmed_bars.v1'
+            or type(raw.get('adviceValidUntil')) not in (int, float)
+            or not math.isfinite(raw['adviceValidUntil'])
+            or raw['adviceValidUntil'] <= 0
+        )
     ):
         raise HTTPException(409,detail={'code':'COPILOT_AUTHORED_DISPOSITION_UNAVAILABLE'})
     try:
         plan = resolve_plans([{key:raw[key] for key in PlanProposal.model_fields}], result['facts'],context)[0]
     except (CopilotError,KeyError):
         raise HTTPException(409,detail={'code':'COPILOT_PLAN_REVALIDATION_FAILED'}) from None
+    if enforce_disposition and trigger in {'close_break', 'close_break_retest'}:
+        plan['adviceValidUntil'] = raw['adviceValidUntil']
     question = result.get('originQuestion') or json.loads(row['input_json']).get('text','')
     provenance = dict(sessionId=row['session_id'],turnId=turn_id,planId=plan_id,
         contextId=result.get('contextId'),contextHash=result['contextHash'],
