@@ -21,7 +21,7 @@ class Bar:
     close: Decimal
 
 
-def _closed_bars(part, symbol, timeframe, captured):
+def closed_bars(part, symbol, timeframe, captured, *, limit=LOOKBACK, continuous=False):
     """Read a bounded series in chronological order and identify gaps."""
     bars, gap = [], False
     try:
@@ -35,7 +35,7 @@ def _closed_bars(part, symbol, timeframe, captured):
         max_age = interval if interval < timedelta(days=1) else max(interval * 2, timedelta(days=4))
         items = data['items']
         next_start = None
-        for index in range(len(items) - 1, max(-1, len(items) - LOOKBACK - 1), -1):
+        for index in range(len(items) - 1, max(-1, len(items) - limit - 1), -1):
             row = items[index]
             start = stamp(row['timestamp'])
             end = stamp(row['end']) if row.get('is_closed') is True and row.get('end') else start + interval
@@ -45,6 +45,8 @@ def _closed_bars(part, symbol, timeframe, captured):
                     or (next_start is not None and end > next_start)):
                 break
             gap |= next_start is not None and end < next_start
+            if gap and continuous:
+                break
             bars.append(Bar(index, low, high, close))
             next_start = start
     except (ArithmeticError, AttributeError, IndexError, KeyError, TypeError, ValueError):
@@ -64,19 +66,24 @@ def _trend(bars, chinese):
     return '方向未一致，高点和低点未同步抬高或下移。' if chinese else 'Mixed structure. The highs and lows did not move in the same direction.'
 
 
+def swing_points(bars):
+    swing_lows, swing_highs = [], []
+    for left, bar, right in zip(bars, bars[1:], bars[2:]):
+        if bar.low < min(left.low, right.low):
+            swing_lows.append(bar)
+        if bar.high > max(left.high, right.high):
+            swing_highs.append(bar)
+    return swing_lows, swing_highs
+
+
 def _levels(prior, close):
     """Use the closest confirmed swings, or the prior range edges on that side."""
-    swing_lows, swing_highs = [], []
-    for left, bar, right in zip(prior, prior[1:], prior[2:]):
-        if bar.low < min(left.low, right.low, close):
-            swing_lows.append(bar)
-        if bar.high > max(left.high, right.high, close):
-            swing_highs.append(bar)
+    swing_lows, swing_highs = swing_points(prior)
     lower = min(prior, key=lambda bar: bar.low)
     upper = max(prior, key=lambda bar: bar.high)
     return (
-        max(swing_lows, key=lambda bar: bar.low, default=lower if lower.low < close else None),
-        min(swing_highs, key=lambda bar: bar.high, default=upper if upper.high > close else None),
+        max((bar for bar in swing_lows if bar.low < close), key=lambda bar: bar.low, default=lower if lower.low < close else None),
+        min((bar for bar in swing_highs if bar.high > close), key=lambda bar: bar.high, default=upper if upper.high > close else None),
     )
 
 
@@ -114,9 +121,8 @@ def _describe(part, bars, gap, chinese, *, prefix=''):
         closed_inside = lower.low <= bars[-1].close <= upper.high
         if closed_inside:
             bottom, top = fact('rangeLow', 'low', lower), fact('rangeHigh', 'high', upper)
-            message.append(f'收盘仍在此前观测区间 {bottom} 至 {top} 内。关注后续完结收盘是否越过区间边界。' if chinese else
-                           f'The close is still inside the preceding observed range ({bottom} to {top}). '
-                           'Watch for a later completed close outside that range.')
+            message.append(f'收盘仍在此前观测区间 {bottom} 至 {top} 内。' if chinese else
+                           f'The close is still inside the preceding observed range ({bottom} to {top}).')
         else:
             above = bars[-1].close > upper.high
             edge = fact('rangeEdge', 'high' if above else 'low', upper if above else lower)
@@ -152,7 +158,7 @@ def closed_bar_explanation(context, chinese):
     primary = [part for part in parts if part.get('kind') == 'market.bars']
     message, facts = unavailable, []
     if len(primary) == 1:
-        bars, gap = _closed_bars(primary[0], symbol, timeframe, captured)
+        bars, gap = closed_bars(primary[0], symbol, timeframe, captured)
         if bars:
             message, facts = _describe(primary[0], bars, gap, chinese)
 
@@ -165,7 +171,7 @@ def closed_bar_explanation(context, chinese):
             if seconds is not None and seconds > selected:
                 higher_parts.append((seconds, frame, part))
     for _, frame, part in sorted(higher_parts, key=lambda item: item[0]):
-        bars, gap = _closed_bars(part, symbol, frame, captured)
+        bars, gap = closed_bars(part, symbol, frame, captured)
         if len(bars) >= MINIMUM_TREND_BARS:
             higher, references = _describe(part, bars, gap, chinese, prefix='higher_')
             return message + '\n\n' + higher, facts + references

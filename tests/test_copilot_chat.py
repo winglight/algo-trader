@@ -2,11 +2,15 @@
 import asyncio
 import json
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from src.copilot_service.chat import answer_chat
+from src.copilot_service.conditional_advice import conditional_market
+from src.copilot_service.conditional_candidates import nearby_candidates
 from src.copilot_service.repository import CopilotError
 
 
@@ -99,6 +103,63 @@ def test_invalid_limitations_receive_bounded_validation_repair():
     execute, calls = run([dict(answer='Analysis', limitations='bad shape'), dict(answer='Analysis', limitations=[])])
     assert asyncio.run(execute())['limitations'] == []
     assert len(calls) == 2
+
+
+def pending_breakout_snapshot():
+    now = datetime(2026, 11, 23, 13, 42, tzinfo=timezone.utc)
+    slot = now.replace(minute=40)
+    prices = [(108, 98, 103), (130, 102, 115), (118, 105, 108), (115, 102, 106),
+              (116, 110, 114), (114, 111, 113), (115, 112, 114), (114, 111.5, 113),
+              (115, 110.5, 113), (115, 113, 114), (114.75, 112, 113.5)]
+    bars = [dict(timestamp=(slot - timedelta(minutes=5*(len(prices) - i))).isoformat(),
+                 high=high, low=low, close=close) for i, (high, low, close) in enumerate(prices)]
+    parts = [
+        dict(id='bars', kind='market.bars', source='market-data', nativePath='/market/historical',
+             data=dict(symbol='MNQ', timeframe='5m', windowEnd=now.isoformat(), items=bars)),
+        dict(id='quote', kind='market.price', source='market-data', nativePath='/market/price/latest',
+             data=dict(symbol='MNQ', price=114, price_source='last', timestamp=now.isoformat())),
+        dict(id='live', kind='market.current_bar', source='market-data', nativePath='/market/bar/latest',
+             data=dict(symbol='MNQ', timeframe='5m', timestamp=slot.isoformat(),
+                       open=113.5, high=115, low=112, close=113.75, volume=417, is_closed=False)),
+    ]
+    return now, dict(scope=dict(domain='chart', instrument='MNQ', timeframe='5m'), capturedAt=now.isoformat(),
+                     parts=parts, evidenceRefs=[part['id'] for part in parts], missingInputs=[])
+
+
+def test_qualified_plan_can_be_reviewed_before_breakout_after_a_generic_hold(monkeypatch):
+    now, context = pending_breakout_snapshot()
+    monkeypatch.setattr('src.copilot_service.chat.datetime', SimpleNamespace(now=lambda _: now))
+    prompts = []
+
+    async def complete(**kwargs):
+        prompt = json.loads(kwargs['prompt'])
+        prompts.append(prompt)
+        candidate, = prompt['nearbyConditionalCandidates']
+        assert candidate['distanceFromTrade'] == '2'
+        assert float(prompt['conditionalDistanceLimit']) >= 2
+        if 'validationFeedback' not in prompt:
+            return dict(answer='Wait for a confirmed breakout.', recommendation='HOLD')
+        return dict(answer='Pending breakout.', recommendation='CONDITIONAL',
+                    tradePlans=[candidate['proposal']], facts=candidate['facts'])
+
+    result = asyncio.run(answer_chat(complete, request_id='pending', user='Give a nearby conditional trade plan.',
+                                     messages=[], constraints={}, context=context))
+    assert len(prompts) == 2 and prompts[0]['evidenceSnapshot'] == prompts[1]['evidenceSnapshot']
+    assert result['recommendation'] == 'CONDITIONAL' and result['executionAuthority'] is False
+    plan, = result['tradePlans']
+    assert (plan['entryPrice'], plan['stopLossPrice'], plan['takeProfitPrices']) == ('116', '110.5', ['130'])
+    assert plan['adviceValidUntil'] > now.timestamp()
+    assert 'Review the plan now' in result['answer'] and 'Volume so far 417.00' in result['answer']
+
+
+def test_shortlist_uses_actual_trade_distance_and_the_forming_bar_range():
+    _, context = pending_breakout_snapshot()
+    too_far = deepcopy(context)
+    too_far['parts'][1]['data']['price'] = 102
+    assert nearby_candidates(too_far, conditional_market(too_far)[0]) == []
+    touched_stop = deepcopy(context)
+    touched_stop['parts'][2]['data']['low'] = 109
+    assert nearby_candidates(touched_stop, conditional_market(touched_stop)[0]) == []
 
 
 def test_market_brief_renders_only_frozen_news_links_without_treating_urls_as_numbers():

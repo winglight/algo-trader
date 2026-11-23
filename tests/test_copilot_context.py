@@ -8,6 +8,7 @@ from email.utils import format_datetime
 from xml.sax.saxutils import escape
 from ati_shared_sdk.common.http_security import verify_token
 from src.copilot_service.chat import answer_chat
+from src.copilot_service.chart_live import project_current_bar
 from src.copilot_service.context import NativeContextClient
 from src.copilot_service.generation import canonical
 from src.copilot_service.market_research import ExternalNewsClient
@@ -197,6 +198,14 @@ def test_chart_chat_uses_completed_bars_for_trend_and_levels_on_two_timeframes(h
     historical_calls = []
 
     def native(request):
+        if request.url.path == '/market/bar/latest':
+            assert request.url.params['force_refresh'] == 'false'
+            assert request.url.params['timeframe'] == '5m'
+            return httpx.Response(200, json=dict(status='ok', symbol='MNQ', timestamp=NOW.isoformat(),
+                                               open=111, high=114, low=110, close=113, volume=1234))
+        if request.url.path == '/market/price/latest':
+            return httpx.Response(200, json=dict(price=113.25, price_source='last',
+                                               timestamp=(NOW-timedelta(seconds=2)).isoformat()))
         if request.url.path == '/market/historical':
             frame = request.url.params['timeframe']
             historical_calls.append(frame)
@@ -220,6 +229,9 @@ def test_chart_chat_uses_completed_bars_for_trend_and_levels_on_two_timeframes(h
         assert 'Upward bias' in prompt['chartStructure']['answer']
         assert 'Downward bias' in prompt['chartStructure']['answer']
         assert 'holdRationale' not in kwargs['response_schema']['properties']
+        by_kind = {part['kind']: part['data'] for part in prompt['evidenceSnapshot']['parts']}
+        assert by_kind['market.current_bar']['volume'] == 1234
+        assert by_kind['market.current_bar']['is_closed'] is False
         return dict(answer='Unverified model interpretation', recommendation='HOLD')
 
     async def run():
@@ -236,9 +248,23 @@ def test_chart_chat_uses_completed_bars_for_trend_and_levels_on_two_timeframes(h
     assert '**5m** Latest completed close 111.00. Upward bias' in result['answer']
     assert 'Support to watch at 107.00. Resistance to watch at 113.00.' in result['answer']
     assert f'**{higher}** Latest completed close 189.00. Downward bias' in result['answer']
+    assert 'Forming bar Open 111.00, High 114.00, Low 110.00, Last in bar 113.00, Volume so far 1234.00' in result['answer']
+    assert 'Price is above the bar open' in result['answer']
+    assert 'Latest trade at capture 113.25' in result['answer']
     assert '999' not in result['answer']
     parts = {part['kind']: part['id'] for part in context['parts']}
     facts = {fact['id']: fact['sources'][0] for fact in result['facts']}
     assert facts['support'] == dict(evidenceRef=parts['market.bars'], pointer='/items/8/low')
     assert facts['resistance'] == dict(evidenceRef=parts['market.bars'], pointer='/items/9/high')
     assert facts['higher_close'] == dict(evidenceRef=parts['market.bars.' + higher], pointer='/items/11/close')
+    assert facts['live_trade'] == dict(evidenceRef=parts['market.price'], pointer='/price')
+
+
+def test_closed_future_or_wrong_timeframe_bar_is_not_reported_as_forming():
+    base = dict(status='ok', symbol='MNQ', timestamp=NOW.isoformat(),
+                open=111, high=114, low=110, close=113)
+    assert 'volume' not in project_current_bar(base, 'MNQ', '5m', NOW)
+    for update in (dict(is_closed=True), dict(timeframe='1h'), dict(symbol='NQ'),
+                   dict(timestamp=(NOW-timedelta(minutes=5)).isoformat()),
+                   dict(timestamp=(NOW+timedelta(minutes=1)).isoformat())):
+        assert project_current_bar(dict(base, **update), 'MNQ', '5m', NOW) is None

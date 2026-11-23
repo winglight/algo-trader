@@ -225,7 +225,7 @@ class AuthoritativePlanDispositionTests(IsolatedAsyncioTestCase):
                 now = self.window(distance=18, now=stamp(moment))
                 result = self.producer.validate_answer(self.result, self.context, now=now)
                 self.assertEqual(result["recommendation"], "CONDITIONAL")
-                self.assertIn("Wait for", result["answer"])
+                self.assertIn("Review the plan now", result["answer"])
                 next_slot = now.replace(minute=(now.minute // 5)*5, second=0) + timedelta(minutes=5)
                 self.assertEqual(result["tradePlans"][0]["adviceValidUntil"],
                                  (next_slot + timedelta(minutes=11)).timestamp())

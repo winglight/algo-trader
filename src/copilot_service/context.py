@@ -13,6 +13,7 @@ from urllib.parse import quote
 import httpx
 from ati_shared_sdk.common.http_security import create_access_token
 from ati_shared_sdk.common.workflow_timeframes import normalize_workflow_timeframe_token, require_fixed_bar_timeframe_seconds
+from .chart_live import CURRENT_BAR_PATH, PRICE_PATH, project_current_bar
 from .generation import canonical
 from .market_research import NEWS_URL, higher_chart_timeframes, mentioned_index, plan_market_research
 
@@ -181,7 +182,11 @@ class NativeContextClient:
                 if not research or not research.timeframes:
                     packet['missingInputs'].append('TIMEFRAME_REQUIRED')
                 timeframe=None
-            requests=[('market.price','/market/price/latest',{'symbol':symbol})]
+            requests=[('market.price', PRICE_PATH, {'symbol':symbol})]
+            chart_chat = question and scope.get('domain') in {'chart', 'trading'}
+            if chart_chat and timeframe:
+                requests.append(('market.current_bar', CURRENT_BAR_PATH,
+                                 dict(symbol=symbol, timeframe=timeframe, force_refresh='false')))
 
             def add_chart(frame, *, suffix='', end=now, backfill=False, indicators=True):
                 interval=require_fixed_bar_timeframe_seconds(frame)
@@ -207,7 +212,7 @@ class NativeContextClient:
                     add_chart(timeframe)
                 except ValueError:
                     packet['missingInputs'].append('TIMEFRAME_UNSUPPORTED')
-            if question and scope.get('domain') in {'chart', 'trading'} and not (research and research.timeframes):
+            if chart_chat and not (research and research.timeframes):
                 for higher in higher_chart_timeframes(timeframe):
                     add_chart(higher, suffix='.'+higher, indicators=False)
             requests.extend([('market.news','/market/news',{'symbol':symbol,'limit':8}),
@@ -239,6 +244,10 @@ class NativeContextClient:
                     # symbol; bind the exact instrument queried by this capture.
                     value=dict(value, symbol=symbol.strip().upper(),
                                sourceAgeSeconds=(now-stamp).total_seconds() if stamp else None)
+                if name=='market.current_bar':
+                    value=project_current_bar(value, symbol, timeframe, now)
+                    if value is None:
+                        packet['missingInputs'].append('MARKET_CURRENT_BAR_UNAVAILABLE');continue
                 if name.startswith('market.bars'):
                     closed=[]
                     interval=require_fixed_bar_timeframe_seconds(params['timeframe'])
