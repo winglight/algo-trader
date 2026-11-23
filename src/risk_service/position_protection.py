@@ -570,7 +570,19 @@ async def desired_stop(service, record, context):
     return state.risk.current_stop_price or state.risk.effective_stop_price or state.risk.initial_stop_price
 
 
-async def editable_position(service, *, symbol, contract_id, position_id, broker_account_id):
+async def editable_position(
+    service, *, symbol, contract_id, position_id, broker_account_id,
+    expected_position_quantity=None,
+):
+    # The manual-net selector discovers the current lifecycle at submit time.
+    # It is not an order or a claim that a broker stop already exists.
+    manual_net = position_id is None
+    if manual_net and (
+        type(expected_position_quantity) not in (float, int)
+        or not math.isfinite(expected_position_quantity)
+        or expected_position_quantity == 0
+    ):
+        raise ValueError("position_protection_quantity_required")
     from .strategy_positions import contexts
 
     if service._redis_manager is None:
@@ -588,6 +600,10 @@ async def editable_position(service, *, symbol, contract_id, position_id, broker
     if len(candidates) != 1:
         raise ValueError("position_lifecycle_closed")
     row = candidates[0]
+    if manual_net and not math.isclose(
+        row.quantity, expected_position_quantity, rel_tol=0, abs_tol=1e-9,
+    ):
+        raise ValueError("position_quantity_changed")
     price = await service._state_store.get_price(symbol, contract_id=contract_id, local_symbol=row.local_symbol)
     market, source = price.best_live_price_with_source(
         now=datetime.now(timezone.utc), ticker_stale_seconds=service.settings.price_ticker_stale_seconds,
@@ -599,7 +615,22 @@ async def editable_position(service, *, symbol, contract_id, position_id, broker
                                market_timestamp=price.risk_market_context_fields(source)["market_timestamp"],
                                contract_id=row.contract_id, local_symbol=row.local_symbol)
     await service._ensure_spec_position_management_for_context(base)
-    for context in await contexts(service, base, refresh=True):
+    try:
+        owned = await contexts(service, base, refresh=True)
+    except ValueError as exc:
+        if manual_net:
+            raise ValueError("position_protection_ownership_unavailable") from exc
+        raise
+    if manual_net:
+        if (
+            len(owned) != 1 or owned[0].position_owner_id != "MANUAL"
+            or not math.isclose(owned[0].quantity, row.quantity, rel_tol=0, abs_tol=1e-9)
+            or not owned[0].position_lifecycle_id or not owned[0].position_opened_at
+            or not owned[0].position_entry_links
+        ):
+            raise ValueError("position_protection_single_manual_lifecycle_required")
+        position_id = owned[0].position_lifecycle_id
+    for context in owned:
         if context.position_lifecycle_id != position_id:
             continue
         record = service._resolve_spec_exit_record_for_position(context, require_attribution=True)
