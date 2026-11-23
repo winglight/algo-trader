@@ -9,8 +9,8 @@ from .conditional_advice import POLICY, conditional_market, near_term, stamp
 from .conditional_candidates import nearby_candidates
 from .facts import resolve_facts
 from .generation import canonical
-from .hold_rationale import closed_bar_explanation
-from .market_research import EASTERN, safe_news_url
+from .hold_rationale import closed_bar_explanation, recent_price_move
+from .market_research import EASTERN, is_market_explanation, safe_news_url
 from .repository import CopilotError
 from .trade_plans import PlanProposal, resolve_plans
 
@@ -19,6 +19,7 @@ _NEWS_CITATION = re.compile(r'\{\{source:(news_[a-z])\}\}')
 _PLAN_REQUEST = re.compile(r'(交易|条件|入场|突破|跌破)\s*(计划|方案)|\b(trade|trading|entry|conditional|breakout)\s+plans?\b', re.I)
 _RECHECK_PLAN = {'COPILOT_ADVICE_NO_TRADE', 'COPILOT_ADVICE_TRIGGER_TOO_FAR',
                  'COPILOT_ADVICE_TRIGGER_ALREADY_PASSED', 'COPILOT_OUTPUT_PLAN_QUALITY'}
+_RECOMMENDATION_HEADING = re.compile(r'^\s*[#*>-]*\s*(?:HOLD|IMMEDIATE|CONDITIONAL)\b|^\s*[#*>-]*\s*不交易', re.I)
 
 _MARKET_BRIEF = [
     'These market analysis rules take priority over the general trade-plan instructions for a retrospective or data-only question. For a market explanation or session recap, lead with a one-sentence takeaway, followed by the best-supported catalyst and any distinct amplifiers or counterevidence. Separate reported events from your causal interpretation. Compare headline publication, event timing and the price move. A later report may describe an earlier event; publication timestamp alone does not prove what traders reacted to. A single ambiguous headline or coincident indicator cannot establish cause. Prefer corroboration and first-party reporting where available. If insufficient after external search, state what was found and what remains unconfirmed. For a data-only question, lead with the requested reading.',
@@ -102,7 +103,12 @@ _NEUTRAL_DATA = re.compile(
 def _observation_request(user, context):
     question = user.strip().rstrip('。？?！!').strip()
     return (_historical_observation(context) or _NEUTRAL_CONCEPT.fullmatch(question) is not None
-            or _NEUTRAL_DATA.fullmatch(question) is not None)
+            or _NEUTRAL_DATA.fullmatch(question) is not None or _causal_observation(user, context))
+
+
+def _causal_observation(user, context):
+    symbol = (context or {}).get('scope', {}).get('instrument')
+    return is_market_explanation(user, symbol)
 
 
 def response_schema(context, *, user=""):
@@ -111,7 +117,9 @@ def response_schema(context, *, user=""):
     source = {'type': 'object', 'additionalProperties': False,
               'required': ['evidenceRef', 'pointer'], 'properties': {
                   'evidenceRef': reference, 'pointer': {'type': 'string', 'maxLength': 256}}}
-    recommendations = ['OBSERVATION', 'HOLD'] if _observation_request(user, context) else ['HOLD', 'CONDITIONAL', 'IMMEDIATE']
+    causal = _causal_observation(user, context)
+    recommendations = (['OBSERVATION'] if causal else ['OBSERVATION', 'HOLD'] if _observation_request(user, context)
+                       else ['HOLD', 'CONDITIONAL', 'IMMEDIATE'])
     return {'type': 'object', 'additionalProperties': False,
             'required': ['answer', 'evidenceRefs', 'missingInputs', 'facts', 'recommendation', 'tradePlans', 'contingencyPlans'], 'properties': {
                 'answer': {'type': 'string', 'minLength': 1},
@@ -121,7 +129,7 @@ def response_schema(context, *, user=""):
                                  'items': {'type': 'string', 'maxLength': 400}},
                 'limitations': {'type': 'array', 'maxItems': 50,
                                 'items': {'type': 'string', 'maxLength': 400}},
-                'tradePlans': {'type': 'array', 'maxItems': 4, 'items': PlanProposal.model_json_schema()},
+                'tradePlans': {'type': 'array', 'maxItems': 0 if causal else 4, 'items': PlanProposal.model_json_schema()},
                 'contingencyPlans': {'type': 'array', 'maxItems': 0, 'items': {'not': {}}},
                 'facts': {'type': 'array', 'maxItems': 30, 'items': {
                     'type': 'object', 'additionalProperties': False,
@@ -137,10 +145,13 @@ def validate_answer(result, context, *, user='', now=None):
     if not isinstance(result, dict) or not isinstance(result.get('answer'), str) or not result['answer'].strip():
         raise CopilotError('COPILOT_OUTPUT_INVALID', 502)
     recommendation = result.get('recommendation')
+    has_plans = bool(result.get('tradePlans') or result.get('contingencyPlans'))
+    if _causal_observation(user, context) and (has_plans or recommendation not in (None, 'OBSERVATION')
+                                               or _RECOMMENDATION_HEADING.match(result['answer'])):
+        raise CopilotError('COPILOT_OUTPUT_MARKET_EXPLANATION_REQUIRED', 502)
     if recommendation == 'HOLD':
         return _observation_only_hold(user, context, 'COPILOT_ADVICE_NO_TRADE')
     observation = _observation_request(user, context)
-    has_plans = bool(result.get('tradePlans') or result.get('contingencyPlans'))
     if observation and (has_plans or recommendation in {'CONDITIONAL', 'IMMEDIATE'}):
         return _observation_only_hold(user, context, 'COPILOT_ADVICE_NO_TRADE')
     if (recommendation not in {None, 'CONDITIONAL', 'IMMEDIATE', 'OBSERVATION'}
@@ -220,7 +231,10 @@ def validate_answer(result, context, *, user='', now=None):
 
 async def answer_chat(complete, *, request_id, user, messages, constraints, context):
     schema = response_schema(context, user=user)
+    causal = _causal_observation(user, context)
     observation = _observation_request(user, context)
+    chinese = any('\u4e00' <= char <= '\u9fff' for char in user)
+    move, move_facts = recent_price_move(context, chinese) if causal and not _historical_observation(context) else ('', [])
     market, _ = (None, None) if observation else conditional_market(context)
     candidates = nearby_candidates(context, market) if market else []
     prompt = dict(task='Answer the user in their language. Return one JSON object matching outputSchema.',
@@ -241,8 +255,13 @@ async def answer_chat(complete, *, request_id, user, messages, constraints, cont
                'Use missingInputs for concrete data gaps needed to answer this question. Put scope limits (selected historical window, subscribed news coverage, non-atomic snapshot, freshness beyond capture) in limitations, without claiming they are missing prerequisites. Chart analysis does not require strategy rules or account risk settings; mention those only if the user asks about strategy compliance, position sizing or trading authorization. Do not imply that chart analysis requires complete market/news history. Keep reference IDs in evidenceRefs and fact sources, not inline in answer.'],
         outputSchema=schema, messages=messages, user=user, contextReferences=constraints,
         evidenceSnapshot=context)
-    if any(part.get('kind') == 'market.research_window' for part in (context or {}).get('parts', [])):
+    if causal or any(part.get('kind') == 'market.research_window' for part in (context or {}).get('parts', [])):
         prompt['marketAnalysisRules'] = _MARKET_BRIEF
+    if causal:
+        prompt['marketAnalysisRules'] = [*prompt['marketAnalysisRules'],
+            'Answer the requested cause or event as OBSERVATION. Verify the claimed direction, magnitude, interval and instrument first. For an abrupt discontinuity, distinguish a move recorded by one feed from independently corroborated trading. Look for a contemporaneous catalyst with a defensible timeline. If the cause or the move is unconfirmed, say exactly what can be verified and what evidence is missing. Do not jump from a large price change to a news explanation, market-data error or contract rollover without evidence. The server shows verifiedRecentMove separately, so focus the answer on what explains it and any remaining uncertainty.']
+        if move_facts:
+            prompt['verifiedRecentMove'] = dict(answer=move, facts=move_facts)
     if observation:
         prompt['rules'].append('This is a read-only question. Use OBSERVATION, answer the requested facts or explain the concept, and leave both plan arrays empty. Do not give trading advice, entries, stop-losses, take-profit targets or any actionable order instructions. For an explicitly dated recap discuss only that historical window.')
     else:
@@ -263,17 +282,34 @@ async def answer_chat(complete, *, request_id, user, messages, constraints, cont
             now = datetime.now(timezone.utc)
             validated = validate_answer(result, context, user=user, now=now)
         except CopilotError as error:
+            if causal and attempt:
+                validated = dict(answer=('目前证据不足以确认这次行情变化的原因。需要用同一合约的成交记录、独立行情源或当时发布的消息交叉核实。'
+                                         if chinese else 'The available evidence does not establish the cause. Verify the same contract’s trades, another feed, or reports published around the move.'),
+                                 recommendation='OBSERVATION', facts=[], evidenceRefs=[], tradePlans=[], contingencyPlans=[],
+                                 missingInputs=(context or {}).get('missingInputs', []), limitations=[],
+                                 executionAuthority=False, advicePolicy=POLICY)
+                break
             if attempt and error.code == 'COPILOT_OUTPUT_PLAN_QUALITY':
                 return _observation_only_hold(user, context, error.code)
             if attempt or error.code not in {'COPILOT_OUTPUT_INVALID', 'COPILOT_OUTPUT_EVIDENCE_INVALID',
-                                            'COPILOT_OUTPUT_FACT_INVALID', 'COPILOT_OUTPUT_NUMERIC_EVIDENCE_REQUIRED', 'COPILOT_OUTPUT_PLAN_INVALID', 'COPILOT_OUTPUT_PLAN_QUALITY'}:
+                                            'COPILOT_OUTPUT_FACT_INVALID', 'COPILOT_OUTPUT_NUMERIC_EVIDENCE_REQUIRED',
+                                            'COPILOT_OUTPUT_PLAN_INVALID', 'COPILOT_OUTPUT_PLAN_QUALITY', 'COPILOT_OUTPUT_MARKET_EXPLANATION_REQUIRED'}:
                 raise
             prompt['validationFeedback'] = dict(code=error.code,
-                instruction='Regenerate against the SAME frozen evidence and schema. Use exact allowed references, valid pointers and the exact source citation markers when using public headlines. For HOLD, omit all plans including in prose. CONDITIONAL can return one near-term plan only. Omit unsupported or low reward/risk plans. Never move entry, stop or targets to manufacture a qualifying ratio.')
+                instruction=('Regenerate an OBSERVATION explaining the move or what remains unverified. Use exact evidence and source citation markers.'
+                             if causal else 'Regenerate against the SAME frozen evidence and schema. Use exact allowed references, valid pointers and the exact source citation markers when using public headlines. For HOLD, omit all plans including in prose. CONDITIONAL can return one near-term plan only. Omit unsupported or low reward/risk plans. Never move entry, stop or targets to manufacture a qualifying ratio.'))
             continue
         if (attempt == 0 and candidates and _PLAN_REQUEST.search(user)
                 and validated.get('adviceReason') in _RECHECK_PLAN and conditional_market(context, now)[0] is not None):
             prompt['validationFeedback'] = dict(code=validated['adviceReason'],
                 instruction='Evaluate the supplied nearbyConditionalCandidates for this plan request. A future break is the trigger to monitor after enabling, not a prerequisite for offering the plan. Select one supported pending setup and copy its evidence, or keep HOLD if the market evidence makes those setups unsuitable. Do not move any price.')
             continue
-        return validated if observation else append_live_observations(validated, context, user)
+        break
+    if move_facts:
+        verified = resolve_facts(dict(answer=move, facts=move_facts), context)
+        existing = {fact['id'] for fact in verified['facts']}
+        validated = dict(validated, answer=validated['answer'] + '\n\n' + verified['answer'],
+                         facts=verified['facts'] + [fact for fact in validated['facts'] if fact['id'] not in existing],
+                         evidenceRefs=sorted(set(verified['evidenceRefs'] + validated['evidenceRefs'])))
+    return (append_live_observations(validated, context, user) if not observation or causal and not _historical_observation(context)
+            else validated)

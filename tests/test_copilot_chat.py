@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from src.copilot_service.chat import answer_chat
+from src.copilot_service.chat import answer_chat, response_schema
 from src.copilot_service.conditional_advice import conditional_market
 from src.copilot_service.conditional_candidates import nearby_candidates
 from src.copilot_service.repository import CopilotError
@@ -160,6 +160,61 @@ def test_shortlist_uses_actual_trade_distance_and_the_forming_bar_range():
     touched_stop = deepcopy(context)
     touched_stop['parts'][2]['data']['low'] = 109
     assert nearby_candidates(touched_stop, conditional_market(touched_stop)[0]) == []
+
+
+@pytest.mark.parametrize('second_is_valid', [True, False])
+def test_intraday_why_question_reports_verified_jump_and_preserves_causal_answer(second_is_valid):
+    _, context = pending_breakout_snapshot()
+    now = datetime(2026, 11, 23, 14, 7, tzinfo=timezone.utc)
+    slot = now.replace(minute=5)
+    context['capturedAt'] = now.isoformat()
+    data = context['parts'][0]['data']
+    data['windowEnd'] = now.isoformat()
+    closes = (25950.75, 25930, 25896.25, 25871.75, 26681.75, 26859.5)
+    data['items'] = [dict(timestamp=(slot-timedelta(minutes=5*(len(closes)-i))).isoformat(),
+                          low=price-5, high=price+5, close=price) for i, price in enumerate(closes)]
+    context['parts'][1]['data'].update(price=26860, timestamp=now.isoformat())
+    context['parts'].pop()
+    context['evidenceRefs'].remove('live')
+    article_url = 'https://news.google.com/rss/articles/fixture-catalyst'
+    context['parts'].append(dict(id='news', kind='market.external_news', data=dict(items=[
+        dict(citation='news_a', title='NVIDIA announces the return of its CEO', publisher='NVIDIA', url=article_url,
+             published_time=(now-timedelta(minutes=1)).isoformat()),
+    ])))
+    context['evidenceRefs'].append('news')
+    prompts = []
+
+    async def complete(**kwargs):
+        prompt = json.loads(kwargs['prompt'])
+        prompts.append(prompt)
+        assert prompt['outputSchema']['properties']['recommendation']['enum'] == ['OBSERVATION']
+        assert prompt['outputSchema']['properties']['tradePlans']['maxItems'] == 0
+        assert 'verifiedRecentMove' in prompt
+        assert 'nearbyConditionalCandidates' not in prompt
+        if len(prompts) == 2 and second_is_valid:
+            return dict(recommendation='OBSERVATION', answer='英伟达公告称黄仁勋复任，这是这段拉升的可能催化。 {{source:news_a}}',
+                        evidenceRefs=['news'])
+        return dict(recommendation='HOLD', answer='等待下一根完结 K 线。')
+
+    result = asyncio.run(answer_chat(complete, request_id='jump', user='发生了什么？ 为什么忽然大涨了800点？',
+                                     messages=[], constraints={}, context=context))
+    assert [prompt['evidenceSnapshot'] for prompt in prompts] == [context, context]
+    assert result['recommendation'] == 'OBSERVATION' and result['tradePlans'] == []
+    assert '从 25871.75 到 26681.75，变动 810.00 点' in result['answer']
+    assert '2026-11-23T13:55:00+00:00' in result['answer']
+    if second_is_valid:
+        assert result['answer'].startswith('英伟达公告称黄仁勋复任') and f'[NVIDIA](<{article_url}>)' in result['answer']
+    else:
+        assert '证据不足以确认这次行情变化的原因' in result['answer']
+    assert 'HOLD' not in result['answer'] and '等待下一根' not in result['answer']
+
+
+def test_cause_only_is_observational_and_mixed_trade_request_keeps_trade_contract():
+    _, context = pending_breakout_snapshot()
+    for question in ('What just happened?', 'Why did MNQ spike?', '为什么突然跳水？'):
+        assert response_schema(context, user=question)['properties']['recommendation']['enum'] == ['OBSERVATION']
+    for question in ('Why did MNQ spike and should I buy?', '为什么大涨？现在要不要做多？'):
+        assert 'CONDITIONAL' in response_schema(context, user=question)['properties']['recommendation']['enum']
 
 
 def test_market_brief_renders_only_frozen_news_links_without_treating_urls_as_numbers():

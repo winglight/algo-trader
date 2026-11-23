@@ -191,6 +191,33 @@ def test_daily_data_question_requests_daily_bars_without_a_chart_or_unneeded_new
     assert 'MARKET_BARS_1D_EMPTY' in packet['missingInputs']
 
 
+def test_intraday_move_question_searches_public_market_and_company_news():
+    calls = []
+
+    def rss(request):
+        calls.append(request.url.params['q'])
+        event = format_datetime(NOW - timedelta(minutes=10))
+        previous_day = format_datetime(NOW - timedelta(days=1))
+        rows = ''.join(f'<item><title>{title}</title><pubDate>{at}</pubDate><source>Newsroom</source>'
+                       f'<link>https://news.google.com/rss/articles/{key}</link></item>'
+                       for title, at, key in [('Company announcement', event, 'event'),
+                                              ('Old report', previous_day, 'old')])
+        return httpx.Response(200, text=f'<rss><channel>{rows}</channel></rss>')
+
+    async def resolve():
+        return 'http://core'
+
+    client = NativeContextClient(resolve, 'fixture-secret',
+                                 transport=httpx.MockTransport(lambda request: httpx.Response(503)),
+                                 news=ExternalNewsClient(transport=httpx.MockTransport(rss)), clock=lambda: NOW)
+    scope = dict(domain='chart', instrument='MNQ', timeframe='5m')
+    snapshot = asyncio.run(client.capture(scope, username='owner', roles=[], question='为什么刚才突然涨了800点？'))
+    assert len(calls) == 3 and any('Nvidia' in query and 'announces' in query for query in calls)
+    parts = {part['kind']: part['data'] for part in snapshot['parts']}
+    assert parts['market.research_window']['start_time'] == (NOW-timedelta(hours=4)).isoformat()
+    assert [item['title'] for item in parts['market.external_news']['items']] == ['Company announcement']
+
+
 @pytest.mark.parametrize('higher', ['1h', '1d'])
 def test_chart_chat_uses_completed_bars_for_trend_and_levels_on_two_timeframes(higher):
     frames = {'5m': (5, [100, 104, 102, 106, 104, 108, 106, 110, 108, 112, 110, 111]),

@@ -179,3 +179,37 @@ def closed_bar_explanation(context, chinese):
         message += ('\n\n更高周期缺少足够的近期完结K线。' if chinese else
                     '\n\nToo few recent completed bars to assess a higher timeframe.')
     return message, facts
+
+
+def recent_price_move(context, chinese):
+    """Find the largest adjacent close change in the recent verified chart bars."""
+    try:
+        scope = context['scope']
+        captured = stamp(context['capturedAt'])
+        part, = (part for part in context['parts'] if part.get('kind') == 'market.bars'
+                 and part.get('source') == 'market-data' and part.get('nativePath') == '/market/historical')
+        bars, _ = closed_bars(part, scope['instrument'].strip().upper(), scope['timeframe'], captured,
+                              limit=7, continuous=True)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return '', []
+    if len(bars) < 2:
+        return '', []
+    before, after = max(zip(bars, bars[1:]), key=lambda pair: (abs(pair[1].close - pair[0].close), pair[1].index))
+
+    def source(bar, key):
+        return dict(evidenceRef=part['id'], pointer=f'/items/{bar.index}/{key}')
+
+    earlier = source(before, 'close')
+    later = source(after, 'close')
+    facts = [dict(id=key, label=label, operation=operation, sources=sources) for key, label, operation, sources in (
+        ('verified_bar_time', 'Bar start', 'value', [source(after, 'timestamp')]),
+        ('verified_move_before', 'Previous close', 'value', [earlier]),
+        ('verified_move_after', 'Observed close', 'value', [later]),
+        ('verified_move_points', 'Change in points', 'difference', [later, earlier]),
+    )]
+    message = ('这路行情近期连续完结 K 线中，最大单根收盘变动出现在起始时间为 {{fact:verified_bar_time}} 的 K 线。'
+               '收盘从 {{fact:verified_move_before}} 到 {{fact:verified_move_after}}，变动 {{fact:verified_move_points}} 点。'
+               if chinese else 'In this feed, the largest recent bar-to-bar close change was on the bar that began at '
+               '{{fact:verified_bar_time}}. Its close moved from {{fact:verified_move_before}} to '
+               '{{fact:verified_move_after}}, a change of {{fact:verified_move_points}} points.')
+    return message, facts

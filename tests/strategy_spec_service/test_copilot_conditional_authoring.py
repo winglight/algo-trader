@@ -17,19 +17,20 @@ from ati_shared_sdk.common.copilot.trade_plans import (
 )
 from src.copilot_service.conditional_advice import POLICY, near_term, stamp
 from src.copilot_service.hold_rationale import closed_bar_explanation
-from src.copilot_service.market_research import EASTERN
+from src.copilot_service.market_research import EASTERN, is_market_explanation
 from src.strategy_spec_service.copilot_plans import owned_plan, execution_disposition
 
 
 def producer():
     path = Path(__file__).resolve().parents[2] / "src" / "copilot_service" / "chat.py"
     tree = ast.parse(path.read_text())
-    methods = {"response_schema","validate_answer","_observation_only_hold","_historical_observation","_observation_request"}
-    modules = {"_INDICATOR", "_NEUTRAL_CONCEPT", "_NEUTRAL_DATA"}
+    methods = {"response_schema","validate_answer","_observation_only_hold","_historical_observation","_observation_request","_causal_observation"}
+    modules = {"_INDICATOR", "_NEUTRAL_CONCEPT", "_NEUTRAL_DATA", "_RECOMMENDATION_HEADING"}
     tree.body = [node for node in tree.body if (isinstance(node,ast.FunctionDef) and node.name in methods)
                  or (isinstance(node,ast.Assign) and isinstance(node.targets[0],ast.Name)
                      and node.targets[0].id in modules)]
     scope = {"CopilotError":CopilotError,"PlanProposal":PlanProposal,"resolve_plans":resolve_plans,
+             "is_market_explanation":is_market_explanation,
              "resolve_facts":resolve_facts,"CONDITIONAL_TRIGGERS":CONDITIONAL_TRIGGERS,
              "POLICY":POLICY, "EASTERN":EASTERN, "stamp":stamp, "near_term":near_term, "closed_bar_explanation":closed_bar_explanation,
              "re":re,"_NEWS_CITATION":re.compile(r"\{\{source:(news_[a-z])\}\}")}

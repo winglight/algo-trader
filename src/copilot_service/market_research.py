@@ -30,7 +30,13 @@ _PREVIOUS = re.compile(r'昨日|昨天|昨晚|上一(?:个)?交易日|上个交�
 _WEEK = re.compile(r'上周|本周|这周|周线|周级|周[ＫK]|\b(?:weekly|(?:last|this) week|1w)\b', re.I)
 _DAY = re.compile(r'今天|今日|当日|日线|日级|日度|日[ＫK]|日涨跌|(?:日内|单日)涨跌|收盘价|收盘涨跌|全天|交易日|\b(?:daily|today|1d|day[- ]level|session close|daily close|close[- ]to[- ]close)\b', re.I)
 _FOUR_HOUR = re.compile(r'(?:四|4)小时|\b(?:4h|four[- ]hour)\b', re.I)
-_MARKET = re.compile(r'涨|跌|跳水|反弹|回调|走势|复盘|行情|异动|盘前|盘后|催化|驱动|资讯|新闻|归因|\b(?:rally|rallied|rose|rise|risen|plunge\w*|fell|drop\w*|down|up|sell[- ]?off|crash\w*|move\w*|outlook|catalyst\w*|news|headlines|market recap)\b', re.I)
+_MARKET = re.compile(r'涨|跌|跳水|反弹|回调|走势|复盘|行情|异动|盘前|盘后|催化|驱动|资讯|新闻|归因|\b(?:rally|rallied|rose|rise|risen|plunge\w*|fell|drop\w*|spik\w*|jump\w*|surge\w*|down|up|sell[- ]?off|crash\w*|mov(?:e\w*|ing)|outlook|catalyst\w*|news|headlines|market recap)\b', re.I)
+_CAUSE = re.compile(r'为什么|为何|怎么会|什么(?:消息|催化)|原因|发生了什么|\b(?:why|what (?:happened|caused|drove|triggered)|explain (?:this|the|today.s) (?:move|rally|drop|jump|spike))\b', re.I)
+_WHAT_HAPPENED = re.compile(r'(?:刚才|现在|刚刚)?\s*发生了什么|what (?:just )?happened(?: to (?:the )?(?:market|price|chart))?', re.I)
+_TRADE_REQUEST = re.compile(
+    r'(?:交易|条件|入场|做多|做空)\s*(?:计划|方案|建议)|(?:能不能|可以|应该|要不要|现在要)\s*(?:交易|做多|做空|追多|追空|追涨|追跌|入场|买|卖|开仓|平仓)|'
+    r'\b(?:trade|trading|entry|conditional|breakout)\s+(?:plans?|recommendations?)\b|'
+    r'\b(?:should|can|could) (?:I|we) (?:buy|sell|long|short|trade|enter|exit|take)\b', re.I)
 
 
 @dataclass(frozen=True)
@@ -64,6 +70,15 @@ def higher_chart_timeframes(timeframe):
     return (higher[0], '1d') if '1d' in higher[1:] else higher[:1]
 
 
+def is_market_explanation(question, symbol):
+    """Identify explicit requests for market attribution, including live moves."""
+    question = (question or '').strip().rstrip('。？?！!').strip()
+    if _TRADE_REQUEST.search(question):
+        return False
+    return bool((_CAUSE.search(question) and _MARKET.search(question))
+                or (symbol and _WHAT_HAPPENED.fullmatch(question)))
+
+
 def plan_market_research(question, symbol, now):
     if not question or not isinstance(symbol, str):
         return None
@@ -78,7 +93,9 @@ def plan_market_research(question, symbol, now):
     weekly = bool(_WEEK.search(question))
     daily = previous or bool(explicit or _DAY.search(question))
     timeframes = ('1d', '4h', '1w') if daily or weekly else ('4h',) if _FOUR_HOUR.search(question) else ()
-    market_news = bool(_MARKET.search(question))
+    causal = is_market_explanation(question, symbol)
+    intraday_cause = causal and not (daily or weekly)
+    market_news = bool(_MARKET.search(question)) or causal
     if not (timeframes or market_news):
         return None
 
@@ -87,6 +104,9 @@ def plan_market_research(question, symbol, now):
     close = focus = None
     start, end = local - timedelta(hours=48), local
     basis = 'recent publication window (US Eastern time)'
+    if intraday_cause:
+        start = local - timedelta(hours=4)
+        basis = 'intraday catalyst publication window (US Eastern time)'
     if explicit:
         try:
             focus = date(*map(int, explicit.groups()))
@@ -114,7 +134,13 @@ def plan_market_research(question, symbol, now):
         basis = 'latest completed US cash-equity session (news reference)' if close else 'requested date (US Eastern time)'
 
     queries = ()
-    if market_news and start < end:
+    if intraday_cause:
+        market = f'{topic} futures' if topic else f'"{ticker}" stock'
+        company_events = ('(Nvidia OR semiconductor) (announces OR shares OR board OR CEO)' if topic == 'Nasdaq'
+                          else f'{market} (announcement OR earnings OR leadership)')
+        queries = (f'{market} (jump OR surge OR plunge OR selloff)', company_events,
+                   f'{market} (Fed OR Treasury OR economic data)')
+    elif market_news and start < end:
         queries = (f'{topic} futures market', f'{topic} earnings stocks', f'{topic} Fed Treasury yields') if topic else (
             f'"{ticker}" stock market', f'"{ticker}" earnings news', 'US stocks Fed Treasury yields',
         )
