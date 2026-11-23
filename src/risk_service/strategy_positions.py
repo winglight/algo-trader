@@ -49,7 +49,7 @@ def _safe_price(value):
     return value if type(value) in (int, float) and math.isfinite(value) and value > 0 else None
 
 
-def confirmed_projection(context, identity, *, mode, risk_stop, risk_target, saved_stop=None):
+def confirmed_projection(context, identity, *, mode, risk_stop, risk_target, saved_stop=None, last_recorded_stop=None):
     if (not identity or not matches_presentation_account(identity, context)
             or type(context.contract_id) is not int or context.contract_id <= 0
             or not context.position_lifecycle_id or not context.position_opened_at):
@@ -64,6 +64,9 @@ def confirmed_projection(context, identity, *, mode, risk_stop, risk_target, sav
                   "take_profit_source": "risk_trigger" if tp is not None else None}
     if saved is not None and saved != sl:
         projection["saved_unconfirmed_stop_loss_price"] = saved
+    last_stop = _safe_price(last_recorded_stop)
+    if last_stop is not None and mode == "broker_stp":
+        projection["last_recorded_stop_loss_price"] = last_stop
     return {"broker_account_id": identity["brokerAccountId"], "broker_profile_id": identity["brokerProfileId"],
             "broker_environment": identity["brokerEnvironment"], "confirmed_protection": projection}
 
@@ -112,6 +115,11 @@ async def contexts(service: Any, context: PositionRiskContext, *, refresh: bool 
         if not matches_presentation_account(identity, context):
             return []
         display_scope.update(identity)
+    if display_scope is not None and identity is not None:
+        display_scope["lastManualStops"] = {
+            row["positionId"]: row["lastManagedStopPrice"] for row in rows
+            if row.get("ownerId") == "MANUAL" and row.get("positionId") and _safe_price(row.get("lastManagedStopPrice")) is not None
+        }
     result = []
     registry = service._spec_runtime_registry
     for row in rows:
@@ -176,7 +184,8 @@ async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
         MANUAL_RECORD, editable, ee_state, is_copilot_protection, manual_levels, trailing_points,
     )
     result = []
-    for position in await service._state_store.list_positions():
+    current_positions = await service._state_store.list_positions()
+    for position in current_positions:
         if position.symbol.upper() != symbol.upper() or not position.quantity:
             continue
         price = await service._state_store.get_price(symbol, local_symbol=position.local_symbol,
@@ -198,9 +207,16 @@ async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
                 saved = await service._position_protection.levels(context)
                 levels = await manual_levels(service, context, saved_levels=saved)
                 sl, tp = levels.get("sl"), levels.get("tp")
-                # Do not claim a legacy symbol-only template as a saved
-                # current lifecycle level in the Positions view.
-                risk_stop, risk_target = saved.get("sl"), saved.get("tp")
+                # manual_levels applies an enabled, persisted fixed Risk
+                # rule only to a full exact native lot. For display also
+                # require no sibling same-symbol expiry in this account.
+                exact_net_lifecycle = (
+                    identity and math.isclose(context.quantity, position.quantity, rel_tol=0, abs_tol=1e-9)
+                    and sum(1 for peer in current_positions if peer.quantity
+                            and peer.symbol.upper() == symbol.upper() and peer.account == position.account) == 1
+                )
+                applied = levels if exact_net_lifecycle else saved
+                risk_stop, risk_target = applied.get("sl"), applied.get("tp")
                 saved_stop = risk_stop
             else:
                 from .entry_references import restore as restore_entry_references
@@ -241,6 +257,7 @@ async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
                 "price_editable": can_edit, "stop_loss_execution": mode,
                 "confirmed_stop_price": service._position_protection.confirmed(context),
                 **confirmed_projection(context, identity, mode=mode if adapter else None,
-                                       risk_stop=risk_stop, risk_target=risk_target, saved_stop=saved_stop),
+                                       risk_stop=risk_stop, risk_target=risk_target, saved_stop=saved_stop,
+                                       last_recorded_stop=identity.get("lastManualStops", {}).get(context.position_lifecycle_id)),
                 **({"copilot_trail": trail_mode} if trail_mode is not None else {})})
     return result

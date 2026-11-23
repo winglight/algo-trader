@@ -1062,6 +1062,27 @@ class OrderRepository(BaseRepository):
         )
         return [OrderRecord.from_row(row) for row in rows]
 
+    async def list_manual_working_stops(
+        self, *, symbol: str, adapter_id: str, account: str,
+        contracts: tuple[str, ...], lifecycles: tuple[str, ...],
+    ) -> list[OrderRecord]:
+        if not contracts or not lifecycles or len(lifecycles) > 32:
+            return []
+        contract_ids = ", ".join("?" for _ in contracts)
+        cycle_ids = ", ".join("?" for _ in lifecycles)
+        rows = await self.fetch_all(
+            "SELECT * FROM orders WHERE is_deleted = 0 AND symbol = ? "
+            "AND adapter_id = ? AND account = ? AND order_type = 'STP' "
+            "AND metrics_owner_id = 'MANUAL' AND order_source = 'risk' "
+            "AND rule_id = 'spec-ee:manual:broker-stop' AND status IN ('Submitted', 'PreSubmitted') "
+            f"AND contract_fingerprint IN ({contract_ids}) "
+            "AND REPLACE(JSON_EXTRACT(CASE WHEN JSON_VALID(raw_payload) THEN raw_payload ELSE '{}' END, "
+            "'$.metadata.strategy_position_scope.positionId'), '\"', '') "
+            f"IN ({cycle_ids}) ORDER BY id DESC LIMIT 33",
+            [symbol, adapter_id, account, *contracts, *lifecycles],
+        )
+        return [OrderRecord.from_row(row) for row in rows]
+
     async def list_open_orders(self) -> List[OrderRecord]:
         active_statuses = [
             OrderStatus.PENDING_SUBMIT.value,
