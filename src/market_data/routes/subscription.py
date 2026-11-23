@@ -394,6 +394,9 @@ class SubscriptionStatus(BaseModel):
         default_factory=list,
         description="Subscribers currently attached to the bar stream",
     )
+    confirmed_conditional_close: dict[str, Any] | None = Field(
+        None, description="Native active final-close stream capability (not an execution grant)",
+    )
     stream_diagnostics: dict[str, dict[str, Any]] = Field(
         default_factory=dict,
         description="Per-stream runtime diagnostics and auto-recovery state",
@@ -710,6 +713,7 @@ def _snapshot_to_status(
         ticker_subscribers=subscriber_map.get("ticker", []),
         latest_price_subscribers=subscriber_map.get("latest_price", []),
         bar_subscribers=subscriber_map.get("bars", []),
+        confirmed_conditional_close=getattr(snapshot, "confirmed_conditional_close", None),
         stream_diagnostics={
             stream_key: dict(stream_payload.get("diagnostics", {}))
             for stream_key, stream_payload in (snapshot.streams or {}).items()

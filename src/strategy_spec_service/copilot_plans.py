@@ -122,6 +122,10 @@ async def execute_plan(service, payload, identity, username):
             if payload.execution_mode != 'direct' or (prior and prior.get('deployment_id')):
                 # Preserve legacy receipts; never create/restart their runners.
                 raise HTTPException(409, detail={'code':'COPILOT_PLAN_DIRECT_EXECUTION_REQUIRED'})
+            if plan.get('trigger') != 'immediate':
+                # Immediate must be explicit server-owned evidence, not a
+                # request executionMode or edits to a bar-conditioned setup.
+                raise HTTPException(409, detail={'code':'COPILOT_CONDITIONAL_ARM_REQUIRED'})
             from .copilot_order_protection import build, restore
             from .copilot_direct import prepare, submit
             now = time.time()
@@ -186,6 +190,10 @@ async def read(turn_id:str,plan_id:str,request:Request,user=Depends(get_current_
         (operation_id(identity['owner'],turn_id,plan_id),))
     if row is None:
         return dict(status='not_started')
+    if row['state'] == 'conditional':
+        from .copilot_conditional import _now, public
+        from .copilot_conditional_state import expire
+        return public(expire(json.loads(row['receipt_json']), _now()))
     receipt = json.loads(row['receipt_json']) if row.get('receipt_json') and row['state']=='started' else dict(status='pending',operationId=row['operation_id'],deploymentId=row.get('deployment_id'),request=json.loads(row['request_json']))
     if row.get('deployment_id'):
         deployment = await repository.get_deployment(row['deployment_id'])
