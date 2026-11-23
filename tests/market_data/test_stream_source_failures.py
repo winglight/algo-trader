@@ -2,11 +2,14 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from algo_trader_broker_sdk.errors import BrokerCapabilityError, BrokerError, BrokerConnectionError
 from ati_shared_sdk.common.broker.instrument_query import BrokerContract
+from fastapi import FastAPI
 from src.market_data.service import MarketDataService, _SubscriptionHandle, SubscriptionFeatureState
 from src.market_data.config import MarketDataServiceSettings, MarketDataSubscription
+from src.market_data.routes.subscription import router
 from tests.orders.test_options_journal_push import until
 
 
@@ -196,12 +199,17 @@ async def test_vx_entitlement_rejection_survives_subscription_recreation_and_quo
         assert 'ticker' in second.blocked_streams
         native.assert_awaited_once()
 
-        with pytest.raises(BrokerCapabilityError, match='Requested market data') as rejected:
-            await service._fetch_ticker_snapshot(
-                config=second.config, is_active=True, symbol='VX', sec_type='FUT',
-                exchange='CFE', currency='USD', local_symbol=december, snapshot=True,
-            )
-        assert rejected.value.code == 'broker_market_data_not_subscribed'
+        app = FastAPI()
+        app.include_router(router)
+        app.state.market_data_service = service
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as api:
+            for subscription_id in (second.config.subscription_id, 'missing'):
+                response = await api.get('/market/ticker/latest', params={
+                    'subscription_id': subscription_id, 'symbol': 'VX', 'sec_type': 'FUT',
+                    'exchange': 'CFE', 'local_symbol': december, 'snapshot': True,
+                })
+                assert response.status_code == 409
+                assert response.json()['detail']['code'] == 'broker_market_data_not_subscribed'
         native.assert_awaited_once()
         errors = [r for r in caplog.records if 'awaits an actual source change' in r.message]
         assert len(errors) == 1
