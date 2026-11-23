@@ -10,7 +10,7 @@ from decimal import Decimal, ROUND_HALF_UP
 import re
 from sqlalchemy.exc import IntegrityError
 from collections import OrderedDict
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 import hashlib
 import time
 from datetime import datetime, timedelta, timezone
@@ -275,6 +275,7 @@ class OrderSubmission:
     parent_order_id: str | None = None
     notes: str | None = None
     raw_payload: Mapping[str, Any] | None = None
+    copilot_conditional_release: Mapping[str, Any] | None = field(default=None, init=False, repr=False)
     workflow_id: str | None = None
     spec_hash: str | None = None
     decision_trace_id: str | None = None
@@ -1658,11 +1659,23 @@ class OrderExecutionService:
             except Exception:  # pragma: no cover - defensive cleanup
                 LOGGER.exception("Failed to disconnect IB client during shutdown")
 
+    async def _bind_copilot_conditional_future(self, *, command_id, contract_id, local_symbol, expires_at):
+        from .copilot_conditional_dispatch import bind
+        return await bind(self._guarded_runner_client, command_id=command_id, contract_id=contract_id,
+                          local_symbol=local_symbol, expires_at=expires_at)
+
+    async def _submit_copilot_conditional_intent(self, intent: RuntimeOrderIntent, *, proof) -> OrderRecord:
+        from .copilot_conditional_dispatch import validate_proof
+        return await self._submit_order_intent(intent, conditional_proof=validate_proof(proof))
+
     async def submit_order_intent(self, intent: RuntimeOrderIntent) -> OrderRecord:
         """Submit a standardized OrderIntent through the normal order path."""
+        return await self._submit_order_intent(intent)
 
-
+    async def _submit_order_intent(self, intent: RuntimeOrderIntent, *, conditional_proof=None) -> OrderRecord:
         metadata = dict(intent.metadata or {})
+        require("copilotConditionalRelease" not in metadata, "COPILOT_CONDITIONAL_ENTRY_INVALID",
+                "Public intents cannot supply conditional release authority.")
         metadata_exec_plan_id = self._metadata_text(
             metadata, "exec_plan_id", "execPlanId"
         )
@@ -1709,6 +1722,9 @@ class OrderExecutionService:
                 position = None
             position_qty = self._safe_float(getattr(position, "position", None))
         runtime_source = str(intent.source).strip().lower()
+        if conditional_proof is not None:
+            require(runtime_source == "copilot" and metadata_sec_type == "FUT" and not intent.reduce_only,
+                    "COPILOT_CONDITIONAL_ENTRY_INVALID", "Only a Copilot futures opening intent can release.")
         raw_metadata = {
             **metadata,
             "execution_kind": "intent",
@@ -1795,6 +1811,7 @@ class OrderExecutionService:
                 f"conid:{contract_id}" if contract_id is not None else None
             ),
             command_id=intent.intent_id,
+            tif="IOC" if conditional_proof is not None else None,
             client_order_id=self._metadata_text(
                 metadata, "client_order_id", "clientOrderId"
             ),
@@ -1870,6 +1887,7 @@ class OrderExecutionService:
             if "outside_rth" in metadata
             else self._boolish(metadata.get("outsideRth")),
         )
+        submission.copilot_conditional_release = conditional_proof
         return await self.submit_order(submission)
 
     async def submit_exit_signal(self, signal: RuntimeExitSignal) -> OrderRecord:
@@ -2329,7 +2347,14 @@ class OrderExecutionService:
             )
         submission.currency = currency
 
-        if submission.order_source in {OrderSource.STRATEGY, OrderSource.COPILOT} and order_type in {OrderType.MARKET, OrderType.LIMIT}:
+        if submission.copilot_conditional_release is not None:
+            # Risk saw this frozen price and this path has a separate bounded
+            # native IOC contract. Ordinary execution preferences cannot
+            # widen it, marketize it, or replace its expiry with DAY/GTC.
+            require(self._is_copilot_plan_entry(submission) and sec_type == "FUT"
+                    and order_type is OrderType.LIMIT and tif == "IOC" and not submission.reduce_only,
+                    "COPILOT_CONDITIONAL_ENTRY_INVALID", "Cannot modify a reviewed conditional limit.")
+        elif submission.order_source in {OrderSource.STRATEGY, OrderSource.COPILOT} and order_type in {OrderType.MARKET, OrderType.LIMIT}:
             await self._apply_execution_preferences(submission)
             order_type = submission.order_type
             tif = submission.tif
@@ -2963,11 +2988,31 @@ class OrderExecutionService:
         managed_stop_amendment: str | None = None,
     ) -> OrderResult:
         position_effect = self._native_position_effect(submission)
-        client = await self._ensure_ib_client() if admission_intent is None else None
         if admission_intent is not None:
             require(sec_type == "STK" and self._guarded_runner_client is not None and self._exposure_admission is not None,
                     "DISPATCH_AUTHORITY_UNAVAILABLE", "Admitted stock orders require the authenticated guarded Runner client.")
         metadata = (submission.raw_payload or {}).get('metadata') or {}
+        conditional_proof = submission.copilot_conditional_release
+        if conditional_proof is not None:
+            require(sec_type == "FUT" and position_effect == "OPEN" and tif == "IOC"
+                    and submission.order_type.value == "LMT" and not submission.reduce_only
+                    and adapter_order_id is None and submission.account and admission_intent is None
+                    and metadata.get("runtime_source") == "copilot"
+                    and metadata.get("executionPurpose") == "VALIDATION",
+                    "COPILOT_CONDITIONAL_ENTRY_INVALID", "Conditional release may never fall back to ordinary dispatch.")
+            from .copilot_conditional_dispatch import release
+            request = FutureOrderRequest(
+                symbol=submission.symbol, side=submission.side.value, quantity=submission.quantity,
+                order_type=submission.order_type.value, limit_price=submission.limit_price,
+                exchange=exchange, currency=currency, local_symbol=submission.local_symbol,
+                last_trade_date=submission.last_trade_date or "",
+                contract_id=self._contract_id_from_submission(submission), tif="IOC",
+                account=submission.account, client_order_id=submission.client_order_id,
+                position_effect=position_effect,
+            )
+            return await release(self._guarded_runner_client, command_id=submission.command_id,
+                                 request=request, proof=conditional_proof)
+        client = await self._ensure_ib_client() if admission_intent is None else None
         purpose = metadata.get('executionPurpose', 'LEDGER_TRADING')
         adapter_parameters = {'executionPurpose': purpose} if purpose is not None else {}
         if sec_type == "FUT":

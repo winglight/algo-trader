@@ -21,20 +21,22 @@ SCHEMA = '''CREATE TABLE IF NOT EXISTS strategy_copilot_plan_executions (
  UNIQUE KEY copilot_plan_once (owner,turn_id,plan_id))'''
 
 
-class ExecutePlan(BaseModel):
+class ProtectionChoices(BaseModel):
     model_config = ConfigDict(extra='forbid', populate_by_name=True, allow_inf_nan=False)
+    entry_price: float | None = Field(default=None, alias='entryPrice', gt=0)
+    stop_loss_price: float | None = Field(default=None, alias='stopLossPrice', gt=0)
+    take_profit_prices: list[float] | None = Field(default=None, alias='takeProfitPrices', min_length=1, max_length=2)
+    first_take_profit_quantity: float | None = Field(default=None, alias='firstTakeProfitQuantity', gt=0)
+    ee_mode: Literal['fixed', 'trail_stop'] = Field(default='fixed', alias='eeMode')
+
+
+class ExecutePlan(ProtectionChoices):
     turn_id: str = Field(alias='turnId', pattern=r'^[0-9a-f]{32}$')
     plan_id: str = Field(alias='planId', pattern=r'^[A-Za-z][A-Za-z0-9_]{0,31}$')
     quantity: float = Field(gt=0)
     target_index: int = Field(alias='targetIndex', ge=0, le=3)
     expires_at: float = Field(alias='expiresAt', gt=0)
-    entry_price: float | None = Field(default=None, alias='entryPrice', gt=0)
-    stop_loss_price: float | None = Field(default=None, alias='stopLossPrice', gt=0)
-    take_profit_prices: list[float] | None = Field(default=None, alias='takeProfitPrices', min_length=1, max_length=2)
-    first_take_profit_quantity: float | None = Field(default=None, alias='firstTakeProfitQuantity', gt=0)
     execution_mode: Literal['conditional', 'direct'] = Field(default='direct', alias='executionMode')
-    ee_mode: Literal['fixed', 'trail_stop'] = Field(default='fixed', alias='eeMode')
-
 
 class AmendLimit(BaseModel):
     model_config = ConfigDict(extra='forbid')
@@ -51,8 +53,8 @@ async def authority(request, user, *, write):
         raise HTTPException(error.status, detail={'code':error.code}) from None
 
 
-async def owned_plan(repository, owner, turn_id, plan_id):
-    row = await repository.fetch_one('''SELECT t.id,t.session_id,t.input_json,t.result_json,c.payload_json
+async def owned_plan(repository, owner, turn_id, plan_id, *, enforce_disposition=True):
+    row = await repository.fetch_one('''SELECT t.id,t.session_id,t.feature,t.input_json,t.result_json,c.payload_json
         FROM copilot_turns t JOIN copilot_sessions s ON s.id=t.session_id
         JOIN copilot_context_snapshots c ON c.id=t.id
         WHERE t.id=? AND s.owner=? AND t.feature IN ('chat','plan.prepare') AND t.state='completed' ''', (turn_id,owner))
@@ -61,10 +63,19 @@ async def owned_plan(repository, owner, turn_id, plan_id):
     result, context = json.loads(row['result_json']), json.loads(row['payload_json'])
     if result.get('contextHash') != context.get('contextHash'):
         raise HTTPException(409,detail={'code':'COPILOT_CONTEXT_CHANGED'})
-    raw = next((plan for key in ('tradePlans', 'contingencyPlans')
-                for plan in result.get(key, []) if plan.get('id') == plan_id), None)
-    if raw is None:
+    matches = [(key, plan) for key in ('tradePlans', 'contingencyPlans')
+               for plan in (result.get(key) or []) if isinstance(plan, dict) and plan.get('id') == plan_id]
+    if len(matches) != 1:
         raise HTTPException(409,detail={'code':'COPILOT_STRUCTURED_PLAN_REQUIRED'})
+    lane, raw = matches[0]
+    recommendation = result.get('recommendation')
+    trigger = raw.get('trigger')
+    if enforce_disposition and (
+        not isinstance(trigger, str)
+        or trigger == 'immediate' and (lane != 'tradePlans' or recommendation != 'IMMEDIATE' or row['feature'] != 'chat')
+        or trigger in {'close_break', 'close_break_retest'} and lane == 'tradePlans' and recommendation != 'CONDITIONAL'
+    ):
+        raise HTTPException(409,detail={'code':'COPILOT_AUTHORED_DISPOSITION_UNAVAILABLE'})
     try:
         plan = resolve_plans([{key:raw[key] for key in PlanProposal.model_fields}], result['facts'],context)[0]
     except (CopilotError,KeyError):
@@ -81,9 +92,8 @@ def operation_id(owner, turn_id, plan_id):
     return hashlib.sha256(canonical([owner,turn_id,plan_id]).encode()).hexdigest()
 
 
-async def execute_plan(service, payload, identity, username):
-    repository = service.repository
-    plan, provenance = await owned_plan(repository,identity['owner'],payload.turn_id,payload.plan_id)
+def apply_confirmed_choices(plan, payload, provenance):
+    """Reuse legacy order protection validation without rewriting authored evidence."""
     if any(value is not None for value in (
         payload.entry_price, payload.stop_loss_price, payload.take_profit_prices, payload.first_take_profit_quantity
     )):
@@ -98,6 +108,26 @@ async def execute_plan(service, payload, identity, username):
             'takeProfitPrices':plan['takeProfitPrices'],'firstTakeProfitQuantity':payload.first_take_profit_quantity,'source':'user_confirmed'}}
     if payload.target_index >= len(plan['takeProfitPrices']):
         raise HTTPException(422,detail={'code':'COPILOT_PLAN_TARGET_INVALID'})
+    return plan, provenance
+
+
+def execution_disposition(plan):
+    trigger = plan.get("trigger")
+    if trigger == "immediate":
+        return "immediate"
+    if trigger in ("close_break", "close_break_retest"):
+        return "conditional"
+    return "unavailable"
+
+
+def conditional_rollout_enabled(service):
+    # This latch can pause the watcher but never switches the meaning of a
+    # typed recommendation. The watcher itself does not enable Paper.
+    return getattr(service, "_copilot_conditional_rollout", True) is True
+
+
+async def execute_plan(service, payload, identity, username):
+    repository = service.repository
     operation = operation_id(identity['owner'],payload.turn_id,payload.plan_id)
     request_values = payload.model_dump()
     for key in ('entry_price','stop_loss_price','take_profit_prices','first_take_profit_quantity'):
@@ -117,19 +147,32 @@ async def execute_plan(service, payload, identity, username):
             prior = await repository.fetch_one('SELECT * FROM strategy_copilot_plan_executions WHERE operation_id=?',(operation,))
             if prior and prior['request_hash'] != request_hash:
                 raise HTTPException(409,detail={'code':'COPILOT_PLAN_ALREADY_ARMED'})
+            previous = json.loads(prior["receipt_json"]) if prior and prior.get("receipt_json") else None
+            if prior and (prior["state"] == "conditional"
+                          or (previous or {}).get("executionMode") == "conditional"):
+                raise HTTPException(409, detail={"code":"COPILOT_CONDITIONAL_ARM_REQUIRED"})
             if prior and prior['state']=='started':
-                return json.loads(prior['receipt_json'])
+                return previous
             if payload.execution_mode != 'direct' or (prior and prior.get('deployment_id')):
                 # Preserve legacy receipts; never create/restart their runners.
                 raise HTTPException(409, detail={'code':'COPILOT_PLAN_DIRECT_EXECUTION_REQUIRED'})
-            if plan.get('trigger') != 'immediate':
-                # Immediate must be explicit server-owned evidence, not a
-                # request executionMode or edits to a bar-conditioned setup.
-                raise HTTPException(409, detail={'code':'COPILOT_CONDITIONAL_ARM_REQUIRED'})
+            prior_direct = (prior and prior["state"] == "pending"
+                            and (previous or {}).get("executionMode") == "direct")
+            plan, provenance = await owned_plan(
+                repository, identity["owner"], payload.turn_id, payload.plan_id,
+                enforce_disposition=not prior_direct,
+            )
+            plan, provenance = apply_confirmed_choices(plan, payload, provenance)
+            if not prior_direct:
+                disposition = execution_disposition(plan)
+                if disposition == "conditional":
+                    raise HTTPException(409, detail={"code":"COPILOT_CONDITIONAL_ARM_REQUIRED"})
+                if disposition != "immediate":
+                    raise HTTPException(409, detail={"code":"COPILOT_AUTHORED_DISPOSITION_UNAVAILABLE"})
             from .copilot_order_protection import build, restore
             from .copilot_direct import prepare, submit
             now = time.time()
-            prepared = json.loads(prior['receipt_json']) if prior and prior.get('receipt_json') else None
+            prepared = previous
             protection = prepared['orderProtection'] if prepared else build(
                 plan, operation, provenance, ee_mode=payload.ee_mode, target_index=payload.target_index,
             )
@@ -183,23 +226,35 @@ async def execute(payload:ExecutePlan,request:Request,user=Depends(get_current_u
 @router.get('/spec/copilot/plans/{turn_id}/{plan_id}')
 async def read(turn_id:str,plan_id:str,request:Request,user=Depends(get_current_user)):
     identity = await authority(request,user,write=False)
-    repository = request.app.state.strategy_spec_service.repository
-    await owned_plan(repository,identity['owner'],turn_id,plan_id)
+    service = request.app.state.strategy_spec_service
+    repository = service.repository
+    enabled = conditional_rollout_enabled(service)
     await repository.execute(SCHEMA)
     row = await repository.fetch_one('SELECT * FROM strategy_copilot_plan_executions WHERE operation_id=?',
         (operation_id(identity['owner'],turn_id,plan_id),))
+    try:
+        plan, _ = await owned_plan(repository, identity["owner"], turn_id, plan_id)
+        disposition = execution_disposition(plan)
+    except HTTPException:
+        if row is None:
+            raise
+        # An admitted order belongs to this authenticated owner's journal. It
+        # stays observable without treating an old/invalid card as new authority.
+        disposition = "unavailable"
     if row is None:
-        return dict(status='not_started')
-    if row['state'] == 'conditional':
+        return dict(status='not_started', conditionalRolloutEnabled=enabled, executionDisposition=disposition)
+    stored = json.loads(row['receipt_json']) if row.get('receipt_json') else {}
+    if stored.get('executionMode') == 'conditional':
         from .copilot_conditional import _now, public
         from .copilot_conditional_state import expire
-        return public(expire(json.loads(row['receipt_json']), _now()))
+        return {**public(expire(stored, _now())), "conditionalRolloutEnabled":enabled, "executionDisposition":"conditional"}
     receipt = json.loads(row['receipt_json']) if row.get('receipt_json') and row['state']=='started' else dict(status='pending',operationId=row['operation_id'],deploymentId=row.get('deployment_id'),request=json.loads(row['request_json']))
     if row.get('deployment_id'):
         deployment = await repository.get_deployment(row['deployment_id'])
         receipt['deploymentStatus'] = deployment['status'] if deployment else 'unavailable'
     from .copilot_direct import observe
-    return await observe(request.app.state.strategy_spec_service, receipt)
+    return {**(await observe(service, receipt)), "conditionalRolloutEnabled":enabled,
+            "executionDisposition":disposition}
 
 
 @router.patch('/spec/copilot/plans/{turn_id}/{plan_id}/order')
@@ -208,7 +263,8 @@ async def manage_limit(turn_id: str, plan_id: str, request: Request, payload: Am
                        user=Depends(get_current_user)):
     identity = await authority(request, user, write=True)
     service = request.app.state.strategy_spec_service
-    plan, _ = await owned_plan(service.repository, identity['owner'], turn_id, plan_id)
+    plan, _ = await owned_plan(service.repository, identity['owner'], turn_id, plan_id,
+                               enforce_disposition=False)
     operation = operation_id(identity['owner'], turn_id, plan_id)
     await service.repository.execute(SCHEMA)
     row = await service.repository.fetch_one(

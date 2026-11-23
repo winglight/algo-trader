@@ -89,7 +89,7 @@ class ConditionalApiTests(IsolatedAsyncioTestCase):
         self.publish = AsyncMock()
         self.service = SimpleNamespace(
             repository=self.repo, _ensure_market_data_client=AsyncMock(return_value=self.market),
-            _orders_client=self.orders, _risk_client=self.risk,
+            _orders_client=self.orders, _risk_client=self.risk, _copilot_conditional_rollout=True,
             _event_publisher=SimpleNamespace(publish=self.publish),
         )
         self.app = FastAPI()
@@ -105,7 +105,7 @@ class ConditionalApiTests(IsolatedAsyncioTestCase):
                          "takeProfitPrices": ["25953.25"]}
         self.provenance = {"contextHash": "original-context"}
 
-        async def owned(repository, owner, turn_id, plan_id):
+        async def owned(repository, owner, turn_id, plan_id, **_options):
             if owner != OWNER["owner"]:
                 raise HTTPException(404)
             return self.evidence, self.provenance
@@ -180,7 +180,7 @@ class ConditionalApiTests(IsolatedAsyncioTestCase):
                       confirmed(40, subscriptionId="other|bar_5m")):
             await api.consume_confirmed_bar(self.service, event)
         await api.consume_confirmed_bar(self.service, confirmed(40), listener_since=self.now - timedelta(seconds=1))
-        self.assertEqual((await self.client.get(PATH)).json(), receipt)
+        self.assertEqual((await self.client.get(PATH)).json(), {**receipt, "conditionalRolloutEnabled":True})
         await api.consume_confirmed_bar(self.service, confirmed(40), listener_since=NOW)
         first = (await self.client.get(PATH)).json()
         self.assertEqual(first["status"], "waiting_retest")
@@ -271,13 +271,19 @@ class ConditionalApiTests(IsolatedAsyncioTestCase):
         self.assertEqual(response.json()["previewBinding"], original["previewBinding"])
         self.assertEqual(self.orders.mock_calls, [])
 
-    async def test_take_profit_selection_validates_separately_with_same_preview(self):
+    async def test_take_profit_selection_requires_the_specific_preview(self):
         self.evidence["takeProfitPrices"] = ["25953.25", "25990.75"]
         ready = (await self.client.get(PATH)).json()
         body = {**self.body, "previewBinding": ready["previewBinding"]}
         rejected = await self.client.post(PATH, json={**body, "targetIndex": 2})
         self.assertEqual(rejected.json()["detail"]["code"], "COPILOT_PLAN_TARGET_INVALID")
-        approved = await self.client.post(PATH, json={**body, "targetIndex": 1})
+        stale = await self.client.post(PATH, json={**body, "targetIndex": 1})
+        self.assertEqual(stale.json()["detail"]["code"], "COPILOT_CONDITIONAL_PREVIEW_CHANGED")
+        updated = (await self.client.get(PATH, params={"targetIndex": 1})).json()
+        self.assertEqual(updated["conditionalPlan"]["targetIndex"], 1)
+        self.assertEqual(updated["conditionalPlan"]["takeProfitPrice"], "25990.75")
+        approved = await self.client.post(PATH, json={**body, "targetIndex": 1,
+                                                     "previewBinding": updated["previewBinding"]})
         self.assertEqual(approved.status_code, 200)
         self.assertEqual(approved.json()["conditionalPlan"]["takeProfitPrice"], "25990.75")
         self.assertFalse(approved.json()["brokerSubmitted"])
@@ -323,3 +329,261 @@ class ConditionalApiTests(IsolatedAsyncioTestCase):
         self.now = api.datetime.fromtimestamp(submitted["expiresAt"] + 1, api.UTC)
         self.assertEqual((await self.client.get(PATH)).json()["status"], "expired")
         self.assertEqual(self.orders.mock_calls, [])
+
+    async def exercise_offline_risk_handoff(self, side, trigger, *, fail=None, options=None, levels=None):
+        from decimal import Decimal
+        from src.strategy_spec_service.copilot_conditional_handoff import (
+            PaperObservation, VALIDATION_CAPABILITY,
+        )
+        from src.strategy_spec_service.copilot_conditional_state import QuoteEvidence
+        from src.strategy_spec_service.copilot_order_protection import active_records
+        buy = side == "buy"
+        stop, target = ("25859.75", "25953.25") if buy else ("25886.75", "25687.25")
+        bid, ask = ("25888.75", "25889") if buy else ("25822.50", "25822.75")
+        first, retest = (
+            (confirmed(40, low=25887), confirmed(45, close=25890)) if buy else
+            (confirmed(40, low=25818, high=25827, close=25820),
+             confirmed(45, low=25818, high=25825, close=25822))
+        )
+        self.evidence.update(trigger=trigger, side=side, entryPrice="25886.75" if buy else "25825",
+                             stopLossPrice=stop, takeProfitPrices=[target])
+        if options is None:
+            preview_response = await self.client.get(PATH)
+        else:
+            preview_response = await self.client.post(PATH + "/preview", json=options)
+        self.assertEqual(preview_response.status_code, 200, preview_response.text)
+        preview = preview_response.json()
+        self.assertEqual(preview["conditionalPlan"]["trigger"], trigger)
+        if options is not None:
+            self.assertEqual(preview["conditionalPlan"]["breakoutPrice"], self.evidence["entryPrice"])
+            self.assertEqual(float(preview["conditionalPlan"]["protection"]["entryPrice"]), options["entryPrice"])
+            self.assertIsNone(await self.repo.fetch_one("SELECT operation_id FROM strategy_copilot_plan_executions"))
+        receipt = (await self.client.post(PATH, json={**self.body, **(options or {}),
+                                                     "previewBinding":preview["previewBinding"]})).json()
+        operation = receipt["operationId"]
+        owner = "copilot-plan:" + operation
+        paper = PaperObservation("profile", "paper-account", "fixture-account", "PAPER",
+                                 "LIVE" if fail == "live" else "PAPER", "adapter", "epoch", NOW, True)
+        scope = AsyncMock(return_value=paper)
+
+        async def quote(conid):
+            stamp = self.now - timedelta(seconds=30) if fail == "stale" else self.now
+            return QuoteEvidence(conid, stamp, Decimal(bid), Decimal(ask), Decimal("1"))
+
+        journal_at_send = []
+        references_at_send = []
+
+        async def risk(_request):
+            if fail == "reconnect":
+                from dataclasses import replace
+                scope.return_value = replace(paper, connection_epoch="replacement")
+            return SimpleNamespace(permitted=fail != "risk")
+
+        async def send(_intent):
+            journal_at_send.append(await self.repo.fetch_one(
+                "SELECT state,receipt_json FROM strategy_copilot_plan_executions WHERE operation_id=?", (operation,)))
+            self.orders.get_current_strategy_positions.return_value = {
+                "schemaVersion":"strategy-positions.v1", "positions":[{"ownerId":owner}]}
+            references_at_send.extend(await active_records(self.service, "MNQ"))
+            if fail == "unknown":
+                raise TimeoutError
+            return SimpleNamespace(order=dict(
+                id="fixture-order", status="Filled", command_id=owner, metrics_owner_id=owner,
+                contract_fingerprint="conid:42",
+                account="wrong-account" if fail == "wrong_account" else "fixture-account",
+            ))
+
+        self.service._offline_conditional_validation = SimpleNamespace(
+            capability=VALIDATION_CAPABILITY, scope=scope, quote=quote)
+        self.orders.list_orders = AsyncMock(return_value=SimpleNamespace(items=[]))
+        self.orders.submit_order_intent = AsyncMock(side_effect=send)
+        self.risk.evaluate_order = AsyncMock(side_effect=risk)
+        self.orders.submit_order_intent.assert_not_awaited()
+        self.now = NOW.replace(minute=40, second=2)
+        await api.consume_confirmed_bar(self.service, first, listener_since=NOW)
+        if trigger == "close_break_retest":
+            self.orders.submit_order_intent.assert_not_awaited()
+            self.now = NOW.replace(minute=45, second=2)
+            await api.consume_confirmed_bar(self.service, retest, listener_since=NOW)
+        result = (await self.client.get(PATH)).json()
+        terminal_event = first if trigger == "close_break" else retest
+        await api.consume_confirmed_bar(self.service, terminal_event, listener_since=NOW)
+
+        if fail in {"live", "risk", "stale", "reconnect", "edited_price"}:
+            self.orders.submit_order_intent.assert_not_awaited()
+            self.assertEqual(result["reason"], {
+                "live":"COPILOT_CONDITIONAL_PAPER_UNAVAILABLE",
+                "risk":"COPILOT_CONDITIONAL_RISK_UNAVAILABLE_OR_DENIED",
+                "stale":"COPILOT_CONDITIONAL_QUOTE_STALE",
+                "reconnect":"COPILOT_CONDITIONAL_PAPER_SCOPE_CHANGED",
+                "edited_price":"COPILOT_CONDITIONAL_PRICE_OUTSIDE_BOUNDARY",
+            }[fail])
+            self.assertEqual(self.risk.evaluate_order.await_count, int(fail in {"risk", "reconnect"}))
+            return
+
+        self.assertEqual(result["status"], "outcome_unknown" if fail else "submitted", result)
+        self.assertFalse(result["brokerSubmitted"])
+        self.assertNotIn("orderProtection", result)
+        self.assertNotIn("_preparedNative", result)
+        self.orders.submit_order_intent.assert_awaited_once()
+        self.risk.evaluate_order.assert_awaited_once()
+        intent = self.orders.submit_order_intent.await_args.args[0]
+        risk_request = self.risk.evaluate_order.await_args.args[0].model_dump(by_alias=True)
+        expected_levels = levels or {"copilotStop":float(stop), "copilotTarget":float(target)}
+        self.assertEqual(risk_request["referenceLevels"], expected_levels)
+        self.assertEqual(risk_request["stopPrice"], expected_levels["copilotStop"])
+        self.assertEqual(risk_request["contractId"], 42)
+        self.assertEqual(risk_request["decisionTraceId"], owner)
+        self.assertEqual((intent["intentId"], intent["orderType"], intent["side"]), (owner, "limit", side))
+        self.assertEqual(intent["limitPrice"], float(ask if buy else bid))
+        self.assertEqual(intent["quantity"], (options or {"quantity":1})["quantity"])
+        self.assertEqual(intent["metadata"]["entrySignal"]["referenceLevels"], expected_levels)
+        self.assertEqual(intent["metadata"]["conditionalTimeInForce"], "IOC")
+        self.assertEqual(intent["metadata"]["executionContext"]["connectionEpoch"], "epoch")
+        self.assertEqual(journal_at_send[0]["state"], "pending")
+        protection = json.loads(journal_at_send[0]["receipt_json"])["orderProtection"]
+        self.assertEqual(references_at_send, [protection])
+        self.assertEqual(protection["metadata"]["metricsOwnerId"], owner)
+        self.assertEqual(intent["metadata"]["specHash"], protection["specHash"])
+
+    async def test_offline_fixed_buy_break_release_reuses_exact_native_risk_and_order(self):
+        await self.exercise_offline_risk_handoff("buy", "close_break")
+
+    async def test_offline_fixed_sell_retest_release_reuses_exact_native_risk_and_order(self):
+        await self.exercise_offline_risk_handoff("sell", "close_break_retest")
+
+    async def test_offline_unknown_submit_never_releases_twice(self):
+        await self.exercise_offline_risk_handoff("buy", "close_break", fail="unknown")
+
+    async def test_offline_foreign_receipt_does_not_become_submitted(self):
+        await self.exercise_offline_risk_handoff("buy", "close_break", fail="wrong_account")
+
+    async def test_offline_actual_live_adapter_rejected_before_risk(self):
+        await self.exercise_offline_risk_handoff("buy", "close_break", fail="live")
+
+    async def test_offline_scope_reconnect_after_risk_rejects(self):
+        await self.exercise_offline_risk_handoff("buy", "close_break", fail="reconnect")
+
+    async def test_offline_stale_quote_never_evaluated_or_sent(self):
+        await self.exercise_offline_risk_handoff("buy", "close_break", fail="stale")
+
+    async def test_offline_risk_denial_never_sends(self):
+        await self.exercise_offline_risk_handoff("buy", "close_break", fail="risk")
+
+    async def test_original_fixed_split_protection_prepares_both_exact_targets_in_native_risk(self):
+        await self.exercise_offline_risk_handoff("buy", "close_break",
+            options={"quantity":2,"entryPrice":25890,"stopLossPrice":25859.50,"takeProfitPrices":[25953.25,26000.0],
+                     "firstTakeProfitQuantity":1,"eeMode":"fixed","targetIndex":0},
+            levels={"copilotStop":25859.50,"copilotPartialTarget":25953.25,"copilotTarget":26000.0})
+
+    async def test_original_trail_offsets_reuse_native_rule_preparation(self):
+        # Existing Copilot semantics derive offsets from the user-approved
+        # original plan and anchor them to the better executed entry limit.
+        await self.exercise_offline_risk_handoff("buy", "close_break",
+            options={"quantity":1,"entryPrice":25890,"stopLossPrice":25859.50,"takeProfitPrices":[25955.0],
+                     "eeMode":"trail_stop","targetIndex":0},
+            levels={"copilotStop":25858.50,"copilotTarget":25954.0})
+
+    async def test_entry_edit_never_chases_above_owner_approved_limit(self):
+        await self.exercise_offline_risk_handoff("buy", "close_break", fail="edited_price",
+            options={"quantity":1,"entryPrice":25888.75,"stopLossPrice":25859.50,"takeProfitPrices":[25955.0],
+                     "eeMode":"fixed","targetIndex":0})
+
+    async def test_preview_edited_fields_cannot_change_at_arm_without_new_binding(self):
+        edit = {"quantity":2,"entryPrice":25890,"stopLossPrice":25859.50,"takeProfitPrices":[25953.25,26000.0],
+                "firstTakeProfitQuantity":1,"eeMode":"fixed","targetIndex":0}
+        preview = (await self.client.post(PATH + "/preview", json=edit)).json()
+        self.assertEqual(preview["conditionalPlan"]["takeProfitPrice"], "26000.0")
+        self.assertEqual(preview["conditionalPlan"]["protection"]["firstTakeProfitQuantity"], 1)
+        for changed in ({"stopLossPrice":25859.0},{"quantity":3},{"eeMode":"trail_stop"},
+                        {"takeProfitPrices":[25953.25,26003.0]}):
+            with self.subTest(changed=changed):
+                res = await self.client.post(PATH, json={**self.body, **edit, **changed,
+                                                        "previewBinding":preview["previewBinding"]})
+                self.assertEqual(res.json()["detail"]["code"], "COPILOT_CONDITIONAL_PREVIEW_CHANGED")
+        self.assertIsNone(await self.repo.fetch_one("SELECT operation_id FROM strategy_copilot_plan_executions"))
+        arm = await self.client.post(PATH, json={**self.body, **edit, "previewBinding":preview["previewBinding"]})
+        self.assertEqual(arm.status_code, 200)
+        self.assertEqual(arm.json()["conditionalPlan"]["protection"], preview["conditionalPlan"]["protection"])
+        self.orders.submit_order_intent.assert_not_called()
+
+    async def test_rollout_off_does_not_change_authored_immediate_or_conditional(self):
+        from src.strategy_spec_service import copilot_direct
+        self.service._copilot_conditional_rollout = False
+        # Neither existing read nor disabled conditional preview may probe a
+        # live feed or bind the broker on the original delivery.
+        generic = (await self.client.get(PATH.removesuffix("/conditional"))).json()
+        self.assertEqual(generic, {"status":"not_started","conditionalRolloutEnabled":False,
+                                   "executionDisposition":"conditional"})
+        preview = (await self.client.get(PATH)).json()
+        self.assertFalse(preview["canArm"])
+        self.assertFalse(preview["conditionalRolloutEnabled"])
+        self.assertEqual(preview["reason"], "COPILOT_CONDITIONAL_ROLLOUT_DISABLED")
+        blocked = await self.client.post(PATH, json=self.body)
+        self.assertEqual(blocked.json()["detail"]["code"], "COPILOT_CONDITIONAL_ROLLOUT_DISABLED")
+        self.market.list_subscriptions.assert_awaited_once()  # Only the fixture startup preview.
+        direct = await self.client.post("/spec/copilot/plans/execute", json=self.direct())
+        self.assertEqual(direct.json()["detail"]["code"], "COPILOT_CONDITIONAL_ARM_REQUIRED")
+        self.evidence["trigger"] = "immediate"
+        self.evidence["timeframe"] = "15m"
+        self.assertEqual((await self.client.get(PATH.removesuffix("/conditional"))).json()["executionDisposition"],
+                         "immediate")
+        fill = {"id":101,"status":"Submitted"}
+        with patch.object(copilot_direct, "prepare", AsyncMock(return_value={
+                "executionMode":"direct","orderType":"limit","marketPrice":25887,"entryPrice":25886.75})) as prepare:
+            with patch.object(copilot_direct, "submit", AsyncMock(return_value=fill)) as submit:
+                response = await self.client.post("/spec/copilot/plans/execute", json=self.direct())
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["order"], fill)
+                self.assertEqual(response.json()["executionMode"], "direct")
+                prepare.assert_awaited_once()
+                submit.assert_awaited_once()
+
+    async def test_rollout_off_never_treats_explicit_conditional_as_legacy_direct(self):
+        self.service._copilot_conditional_rollout = False
+        response = await self.client.post("/spec/copilot/plans/execute",
+                                          json={**self.direct(), "executionMode":"conditional"})
+        self.assertEqual(response.json()["detail"]["code"], "COPILOT_PLAN_DIRECT_EXECUTION_REQUIRED")
+        self.assertEqual(self.orders.mock_calls, [])
+        self.assertIsNone(await self.repo.fetch_one("SELECT operation_id FROM strategy_copilot_plan_executions"))
+
+    async def test_turning_rollout_off_does_not_reinterpret_existing_conditional_receipt(self):
+        response = await self.client.post(PATH, json=self.body)
+        self.assertEqual(response.json()["executionMode"], "conditional")
+        self.service._copilot_conditional_rollout = False
+        result = await self.client.post("/spec/copilot/plans/execute", json=self.direct())
+        self.assertEqual(result.status_code, 409)
+        generic = (await self.client.get(PATH.removesuffix("/conditional"))).json()
+        self.assertFalse(generic["conditionalRolloutEnabled"])
+        self.assertEqual(generic["executionMode"], "conditional")
+        self.assertEqual((await self.client.delete(PATH)).json()["status"], "cancelled")
+        self.assertEqual(self.orders.mock_calls, [])
+
+    async def test_previously_pending_direct_can_only_recover_same_frozen_request(self):
+        import hashlib
+        from src.strategy_spec_service import copilot_direct
+        explicit = self.direct()
+        payload = legacy.ExecutePlan.model_validate(explicit)
+        operation = legacy.operation_id(OWNER["owner"], payload.turn_id, payload.plan_id)
+        request = payload.model_dump()
+        for key in ("entry_price", "stop_loss_price", "take_profit_prices", "first_take_profit_quantity", "ee_mode"):
+            request.pop(key)
+        digest = hashlib.sha256(legacy.canonical(request).encode()).hexdigest()
+        from src.strategy_spec_service.copilot_order_protection import build
+        retained = {"executionMode":"direct", "orderType":"limit", "marketPrice":25887,"entryPrice":25886.75,
+                    "orderProtection":build(self.evidence, operation, {}, target_index=0)}
+        self.repo.db.execute(
+            "INSERT INTO strategy_copilot_plan_executions VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (operation,OWNER["owner"],payload.turn_id,payload.plan_id,digest,"{}",
+             NOW.timestamp(),self.body["expiresAt"],None,"pending",json.dumps(retained),NOW.timestamp()),
+        )
+        self.assertTrue(self.service._copilot_conditional_rollout)
+        with patch.object(copilot_direct, "prepare", AsyncMock()) as prepare:
+            with patch.object(copilot_direct, "submit", AsyncMock(return_value={"id":101,"status":"Submitted"})) as submit:
+                altered = await self.client.post("/spec/copilot/plans/execute", json={**explicit,"quantity":2})
+                self.assertEqual(altered.status_code, 409)
+                receipt = await self.client.post("/spec/copilot/plans/execute", json=explicit)
+                self.assertEqual(receipt.status_code, 200, receipt.text)
+                prepare.assert_not_awaited()
+                submit.assert_awaited_once()
+                self.assertEqual(submit.await_args.args[1], retained)

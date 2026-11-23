@@ -37,16 +37,23 @@ async def prepare(service, plan, payload, deployment, spec, operation, provenanc
     price = float(raw) if raw is not None and not isinstance(raw, bool) else float('nan')
     if not math.isfinite(price) or price <= 0:
         raise HTTPException(409, detail={'code': 'COPILOT_PLAN_PRICE_UNAVAILABLE'})
-    entry, stop = float(plan['entryPrice']), float(plan['stopLossPrice'])
-    target_price = plan['takeProfitPrices'][1 if plan.get('partialCloseQuantity') else payload.target_index]
-    target = float(target_price)
+    entry = float(plan['entryPrice'])
     use_market = price <= entry if plan['side'] == 'buy' else price >= entry
     kind = 'market' if use_market else 'limit'
     contract = await service._resolve_strategy_runtime_contract_identity(symbol=plan['symbol'])
+    return prepare_native_intent(plan, payload, deployment, spec, operation, provenance,
+        price=price, entry=entry, kind=kind, contract=contract)
+
+
+def prepare_native_intent(plan, payload, deployment, spec, operation, provenance, *, price, entry, kind, contract):
+    """Shared native intent and Risk-owned protection reference serialization."""
     if kind == 'limit':
         validate_future_limit(plan['symbol'], contract.get('sec_type'), entry)
+    stop = float(plan['stopLossPrice'])
+    target_price = plan['takeProfitPrices'][1 if plan.get('partialCloseQuantity') else payload.target_index]
+    target = float(target_price)
     stamp = datetime.now(timezone.utc).isoformat()
-    expected_entry = price if use_market else entry
+    expected_entry = price if kind == 'market' else entry
     signal = dict(symbol=plan['symbol'], side=plan['side'], entryPrice=expected_entry,
         timestamp=stamp, referenceLevels=dict(copilotStop=stop, copilotTarget=target))
     if plan.get('partialCloseQuantity'):
@@ -90,8 +97,12 @@ async def submit(service, prepared, deployment, spec):
     decision = await evaluate(service, prepared, deployment, spec)
     if not decision.permitted:
         return dict(status='Rejected', rejectionReason=decision.reason)
-    command = await service._orders_client.submit_order_intent(intent)
-    return order_snapshot(command.order)
+    return order_snapshot(await submit_native_intent(service, prepared))
+
+
+async def submit_native_intent(service, prepared):
+    command = await service._orders_client.submit_order_intent(prepared['intent'])
+    return command.order
 
 
 async def evaluate(service, prepared, deployment, spec):

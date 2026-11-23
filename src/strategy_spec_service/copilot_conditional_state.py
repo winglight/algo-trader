@@ -97,6 +97,13 @@ class QuoteEvidence:
     round_trip_cost_points: Decimal
 
 
+def first_target(plan):
+    protection = plan.get("protection") or {}
+    if protection.get("firstTakeProfitQuantity"):
+        return protection["takeProfitPrices"][0]
+    return plan["takeProfitPrice"]
+
+
 def validate_entry(plan, quote, risk_approved, now):
     """A quote/check is never permission to place an order; this returns only price evidence."""
     if quote is None:
@@ -108,7 +115,7 @@ def validate_entry(plan, quote, risk_approved, now):
         bid, ask = amount(quote.bid), amount(quote.ask)
         if bid > ask:
             raise ValueError
-        stop, target = amount(plan["stopLossPrice"]), amount(plan["takeProfitPrice"])
+        stop, target = amount(plan["stopLossPrice"]), amount(first_target(plan))
         boundary = price_boundary(plan["side"], stop, target, quote.round_trip_cost_points, plan["tickSize"])
     except (ValueError, ArithmeticError):
         return "COPILOT_CONDITIONAL_NET_RR_UNAVAILABLE", None
@@ -131,6 +138,12 @@ def expire(receipt, now):
     if receipt["status"] in ACTIVE and now.timestamp() >= receipt["expiresAt"]:
         return terminal(receipt, "expired", "COPILOT_CONDITIONAL_EXPIRED")
     return receipt
+
+
+def confirmed_setup(advanced, plan, now):
+    # The listener can use a trusted handoff; nothing dispatches by default.
+    reason, _ = validate_entry(plan, None, None, now)
+    return {**advanced, "status": "invalidated", "setupConfirmed": True, "reason": reason}
 
 
 def step(receipt, bar, now):
@@ -164,7 +177,7 @@ def step(receipt, bar, now):
     if bar.start != expected_start:
         return terminal(receipt, "invalidated", "COPILOT_CONDITIONAL_BAR_GAP")
     long = plan["side"] == "buy"
-    threshold, stop, target = (amount(plan[key]) for key in ("breakoutPrice", "stopLossPrice", "takeProfitPrice"))
+    threshold, stop, target = amount(plan["breakoutPrice"]), amount(plan["stopLossPrice"]), amount(first_target(plan))
     advanced = {**receipt, "lastBarEnd": bar.end.isoformat(), "revision": receipt["revision"] + 1}
     exit_touched = (bar.low <= stop or bar.high >= target) if long else (bar.high >= stop or bar.low <= target)
     if exit_touched:
@@ -172,7 +185,10 @@ def step(receipt, bar, now):
     beyond = bar.close > threshold if long else bar.close < threshold
     if receipt["status"] == "waiting_breakout":
         if beyond:
-            return {**advanced, "status": "waiting_retest", "breakoutBarEnd": bar.end.isoformat()}
+            advanced["breakoutBarEnd"] = bar.end.isoformat()
+            if plan.get("trigger") == "close_break":
+                return confirmed_setup(advanced, plan, now)
+            return {**advanced, "status": "waiting_retest"}
         return advanced
     bars_waited = receipt["barsWaited"] + 1
     advanced["barsWaited"] = bars_waited
@@ -180,11 +196,7 @@ def step(receipt, bar, now):
     if touched and not beyond:
         return {**advanced, "status": "invalidated", "reason": "COPILOT_CONDITIONAL_RETEST_FAILED"}
     if touched:
-        # Shadow v1 has no licensed/atomic Paper bracket dispatcher. Record the
-        # setup, but never claim a Risk approval, cross a broker boundary, or replay it.
-        block_reason, boundary = validate_entry(plan, None, None, now)
-        return {**advanced, "status": "invalidated", "setupConfirmed": True, "reason": block_reason,
-                "entryPriceBoundary": str(boundary) if boundary is not None else None}
+        return confirmed_setup(advanced, plan, now)
     if bars_waited >= MAX_RETEST_BARS:
         return {**advanced, "status": "expired", "reason": "COPILOT_CONDITIONAL_RETEST_TIMEOUT"}
     return advanced

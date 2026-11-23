@@ -65,7 +65,7 @@ from .options_terminal import OptionTerminalService
 from ati_shared_sdk.common.discovery import RedisServiceDiscovery
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.http_errors import option_error_response
-from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
+from ati_shared_sdk.common.options.service_auth import OptionServiceAuth, SERVICE_NAMES
 
 __all__ = ["create_app"]
 
@@ -740,6 +740,11 @@ def create_app(
     app.state.settings = settings
     app.state.resources = resources
     app.state.options_service_auth = option_auth
+    from src.copilot_conditional_service_auth import TOKEN_SETTING, token_or_none
+    app.state.copilot_conditional_service_token = token_or_none(
+        env_map.get(TOKEN_SETTING),
+        disallowed=tuple(option_auth.outbound_token(role) for role in SERVICE_NAMES),
+    )
     app.state.option_dispatch_enabled = env_map.get("ORDERS_OPTIONS_DISPATCH_ENABLED", "").lower() in _TRUTHY
     app.state.option_dispatch_tasks = []
     app.state.cash_order_reconciler = None

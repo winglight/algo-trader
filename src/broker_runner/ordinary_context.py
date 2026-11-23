@@ -98,14 +98,22 @@ class OrdinaryAccountAuthority:
                 'EXECUTION_TARGET_CHANGED', 'Selected native account changed during preparation.')
         return self.selection.active_adapter(), target.native_account
 
-    async def guarded_future_order(self, target, request, *, authorize, before_native_send=None):
+    async def guarded_future_order(self, target, request, *, authorize, before_native_send=None,
+                                   conditional_ioc=False):
         return await self.guarded_stock_order(
             target, request, authorize=authorize, before_native_send=before_native_send,
+            conditional_ioc=conditional_ioc,
         )
 
-    async def guarded_stock_order(self, target, request, *, authorize, before_native_send=None):
+    async def guarded_stock_order(self, target, request, *, authorize, before_native_send=None,
+                                  conditional_ioc=False):
         active, native = await self.guard(target)
         method = 'place_future_order_guarded' if type(request) is FutureOrderRequest else 'place_stock_order_guarded'
+        if conditional_ioc:
+            require(type(request) is FutureOrderRequest and target.environment == 'PAPER'
+                    and getattr(active, 'conditional_future_ioc_version', None) == 1,
+                    'COPILOT_CONDITIONAL_PAPER_UNAVAILABLE', 'A verified Paper IOC route is required.')
+            method = 'place_conditional_future_order_guarded'
         require(getattr(active, 'submission_gate_version', None) == 1 and callable(getattr(active, method, None)),
                 'BROKER_SUBMISSION_GUARD_UNAVAILABLE', 'Adapter must support guarded native ordinary orders.')
         require(request.account in {None, '', native, target.account_id},
