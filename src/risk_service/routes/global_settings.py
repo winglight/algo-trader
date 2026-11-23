@@ -8,7 +8,11 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import ValidationError
+from redis.exceptions import RedisError
 from ati_shared_sdk.common.account_risk_scope import parse_account_risk_halt
+from src.risk_service.account_execution_settings import (
+    BASELINE_REVISION_KEY, KEYSPACE_MARKER, ExecutionValues, RiskExecutionBaseline,
+)
 from src.risk_service.account_settings_schema import AccountRiskSettingsPayload
 
 from src.risk_service.global_state import (
@@ -43,6 +47,25 @@ def _get_risk_service(request: Request) -> Any:
     if service is None:
         raise RuntimeError("Risk service unavailable in application state")
     return service
+
+
+@router.get("/internal/risk/account-execution-baseline", response_model=RiskExecutionBaseline, include_in_schema=False)
+async def account_execution_baseline(request: Request) -> RiskExecutionBaseline:
+    """Only effective startup values and a non-secret namespace marker; no write route."""
+    manager = getattr(request.app.state, "redis_manager", None)
+    if manager is None:
+        raise HTTPException(503, detail="ACCOUNT_RISK_EXECUTION_STORE_UNAVAILABLE")
+    try:
+        marker, revision = await (await manager.get_client()).mget(KEYSPACE_MARKER, BASELINE_REVISION_KEY)
+        if isinstance(marker, bytes):
+            marker = marker.decode("ascii")
+        settings = ExecutionValues.from_engine(_get_risk_service(request).engine.settings)
+        baseline = RiskExecutionBaseline(keyspace_marker=marker, settings=settings)
+        if revision not in (baseline.revision, baseline.revision.encode()):
+            raise RuntimeError("risk baseline revision mismatch")
+        return baseline
+    except (RedisError, RuntimeError, UnicodeError, ValidationError) as exc:
+        raise HTTPException(503, detail="ACCOUNT_RISK_EXECUTION_STORE_UNAVAILABLE") from exc
 
 
 @router.get("/risk/global-settings", summary="Get global risk settings")

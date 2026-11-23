@@ -8,6 +8,17 @@ from datetime import datetime
 from typing import Mapping
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
+from redis.exceptions import RedisError
+
+from src.risk_service.account_execution_settings import (
+    AccountExecutionSettingsStore,
+    ExecutionSettingsConflict,
+    ExecutionSettingsError,
+    ExecutionSettingsUpdate,
+    ExecutionSettingsView,
+    RiskExecutionBaseline,
+)
 
 from ati_shared_sdk.common.risk_api import (
     GlobalRiskHaltDiagnosticsResponse,
@@ -840,6 +851,69 @@ async def delete_exit_template(
         ) from exc
     except RiskServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+
+
+async def _report_execution_binding(store, view: ExecutionSettingsView) -> ExecutionSettingsView:
+    from src.risk_service.global_state import current_execution_binding_verified
+
+    try:
+        if await current_execution_binding_verified(store.redis, view.broker_account_id):
+            return view.model_copy(update={"binding_status": "VERIFIED"})
+    except (RedisError, UnicodeError):
+        pass  # The document is saved, but the active identity was not verified.
+    return view
+
+
+async def _execution_settings_dependencies(request: Request, broker_account_id: str):
+    await _require_broker_account(request, broker_account_id)
+    client = _get_risk_client(request)
+    redis = getattr(request.app.state, "redis_client", None)
+    if redis is None:
+        raise HTTPException(503, detail="ACCOUNT_RISK_EXECUTION_STORE_UNAVAILABLE")
+    try:
+        baseline = RiskExecutionBaseline.model_validate(await client.get_account_execution_baseline())
+    except (RiskServiceUnavailable, RiskServiceResponseError, ValidationError) as exc:
+        raise HTTPException(503, detail="ACCOUNT_RISK_EXECUTION_STORE_UNAVAILABLE") from exc
+    return AccountExecutionSettingsStore(redis), baseline
+
+
+@router.get("/account-execution-settings", response_model=ExecutionSettingsView)
+async def get_account_execution_settings(
+    request: Request, broker_account_id: str = Query(min_length=1, max_length=128),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> ExecutionSettingsView:
+    from .broker_accounts import _require_admin
+
+    _require_admin(user)
+    store, baseline = await _execution_settings_dependencies(request, broker_account_id)
+    try:
+        view = await store.read_view(broker_account_id, baseline)
+        return await _report_execution_binding(store, view)
+    except ExecutionSettingsError as exc:
+        raise HTTPException(409 if str(exc).endswith("_INVALID") else 503, detail=str(exc)) from exc
+    except RedisError as exc:
+        raise HTTPException(503, detail="ACCOUNT_RISK_EXECUTION_STORE_UNAVAILABLE") from exc
+
+
+@router.put("/account-execution-settings", response_model=ExecutionSettingsView)
+async def put_account_execution_settings(
+    request: Request, payload: ExecutionSettingsUpdate,
+    broker_account_id: str = Query(min_length=1, max_length=128),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> ExecutionSettingsView:
+    from .broker_accounts import _require_admin
+
+    _require_admin(user)
+    store, baseline = await _execution_settings_dependencies(request, broker_account_id)
+    try:
+        view = await store.save(broker_account_id, payload, baseline)
+        return await _report_execution_binding(store, view)
+    except ExecutionSettingsConflict as exc:
+        raise HTTPException(409, detail="VERSION_CONFLICT") from exc
+    except ExecutionSettingsError as exc:
+        raise HTTPException(409 if str(exc).endswith("_INVALID") else 503, detail=str(exc)) from exc
+    except RedisError as exc:
+        raise HTTPException(503, detail="ACCOUNT_RISK_EXECUTION_STORE_UNAVAILABLE") from exc
 
 
 @router.get(

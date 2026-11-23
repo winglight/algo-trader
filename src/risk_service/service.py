@@ -16,6 +16,7 @@ from collections import Counter, deque
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
+from time import monotonic
 from types import SimpleNamespace
 from uuid import uuid4
 from typing import (
@@ -32,6 +33,7 @@ from typing import (
 )
 
 import httpx
+from redis.exceptions import RedisError
 
 from ati_shared_sdk.common.market_data.aggregation import normalize_interval_token
 from ati_shared_sdk.common.market_hours import is_market_open, next_market_open
@@ -61,6 +63,7 @@ from ati_shared_sdk.common.risk.engine import (
     PositionRiskContext,
     RiskDecision,
     RiskEngine,
+    RiskPositionExecutionPolicy,
 )
 from ati_shared_sdk.common.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel, RiskRule
 from ati_shared_sdk.common.risk.repository import RiskRuleRepository
@@ -71,6 +74,7 @@ from ati_shared_sdk.common.strategy_orders_api import (
     OrdersClientUnavailable,
 )
 from ati_shared_sdk.common.audit import AuditEventReporter
+from .account_execution_settings import AccountExecutionSettingsStore, ExecutionSettingsError
 from .config import RiskServiceSettings
 from .live_position_orders import LivePositionOrders
 from .position_protection import BROKER, MANUAL_RECORD, STOP_REASONS, PositionProtection, is_copilot_protection, trailing_points
@@ -89,6 +93,19 @@ LOGGER = logging.getLogger(__name__)
 
 _REVERSE_SIGNAL_POLICIES = {"ignore", "reduce_only", "close_only", "reduce_then_close"}
 _AUTO_INACTIVE_ZOMBIE_REASON = "Auto-inactive: zombie order"
+_EXECUTION_PREFETCH_TIMEOUT_SECONDS = 0.75
+_EXECUTION_PREFETCH_INTERVAL_SECONDS = 2.0
+_EXECUTION_POLICY_VALID_SECONDS = 5.0
+_EXECUTION_PREFETCH_MAX_TASKS = 16
+_EXECUTION_PREFETCH_MAX_ENTRIES = 512
+
+
+@dataclass(slots=True)
+class _PositionExecutionCacheEntry:
+    refresh_after: float
+    verified_until: float = 0.0
+    scope: str | None = None
+    policy: RiskPositionExecutionPolicy | None = None
 
 
 @dataclass(slots=True)
@@ -452,6 +469,10 @@ class RiskService:
         self._spec_runtime_read_failures: dict[str, tuple[datetime, int]] = {}
         self._spec_ee_state_store = spec_ee_state_store
         self._redis_manager = redis_manager
+        self._execution_settings_degraded = False
+        self._position_execution_policy_cache: dict[tuple[str, str, str], _PositionExecutionCacheEntry] = {}
+        self._position_execution_prefetch: dict[tuple[str, str, str], asyncio.Task[None]] = {}
+        self._position_execution_prefetch_stopping = False
         self._audit_reporter = audit_reporter
         self._tracker = RiskPerformanceTracker(
             history_limit=self.settings.event_history_limit,
@@ -1800,8 +1821,7 @@ class RiskService:
                     if position_qty > 0
                     else market_price + atr_stop_distance
                 )
-                state_snapshot = self.engine.preview_atr_trailing_state(
-                    summary_rule,
+                display_context = self._position_execution_context(
                     PositionRiskContext(
                         symbol=str(getattr(position, "symbol", None) or rule.symbol),
                         quantity=position_qty,
@@ -1812,7 +1832,9 @@ class RiskService:
                         local_symbol=getattr(position, "local_symbol", None),
                         contract_id=getattr(position, "contract_id", None),
                     ),
+                    schedule_refresh=False,
                 )
+                state_snapshot = self.engine.preview_atr_trailing_state(summary_rule, display_context, update_state=False)
                 existing_stop = self._to_float(state_snapshot.get("trailing_stop_price"))
                 if position_qty > 0:
                     stop_price = (
@@ -3303,7 +3325,14 @@ class RiskService:
         }
 
     async def shutdown(self) -> None:  # pragma: no cover - placeholder for parity
+        self._position_execution_prefetch_stopping = True
         await self.stop_live_position_orders()
+        position_prefetch = tuple(self._position_execution_prefetch.values())
+        for task in position_prefetch:
+            task.cancel()
+        if position_prefetch:
+            await asyncio.gather(*position_prefetch, return_exceptions=True)
+        self._position_execution_prefetch.clear()
         refresh_task = self._subscription_refresh_task
         if refresh_task is not None:
             refresh_task.cancel()
@@ -8008,6 +8037,89 @@ class RiskService:
             return "ETH"
         return None
 
+    def _position_execution_lifecycle(self, context: PositionRiskContext) -> tuple[str, str, str] | None:
+        actual = str(context.account or "").strip()
+        contract = (
+            f"conid:{context.contract_id}" if context.contract_id else
+            f"symbol:{context.local_symbol.strip()}" if context.local_symbol and context.local_symbol.strip() else ""
+        )
+        lifecycle = context.position_lifecycle_id
+        if not lifecycle and context.position_opened_at is not None:
+            opened_at = self._parse_datetime_value(context.position_opened_at)
+            lifecycle = f"opened:{opened_at.isoformat()}" if opened_at else None
+        if not actual or not contract or not lifecycle:
+            return None
+        # Do not retain native account identifiers in the policy cache key or
+        # expose them as the engine's state identity.
+        return hashlib.sha256(actual.encode()).hexdigest(), contract, str(lifecycle)
+
+    async def _read_position_execution_policy(
+        self, account: str | None,
+    ) -> tuple[str | None, RiskPositionExecutionPolicy | None]:
+        from .global_state import GlobalRiskCache
+
+        cache = GlobalRiskCache(self._redis_manager)
+        binding = await cache.verified_position_execution_account(account)
+        if binding is None:
+            return None, None  # A definitive unbound result is not a transport failure.
+        account_id, scope = binding
+        store = AccountExecutionSettingsStore(await self._redis_manager.get_client())
+        record = await store.read_record(account_id)
+        if await cache.verified_position_execution_account(account) != binding:
+            return None, None  # The binding changed during the read.
+        return scope, RiskPositionExecutionPolicy(**record.settings.model_dump()) if record else None
+
+    async def _prefetch_position_execution_policy(
+        self, key: tuple[str, str, str], account: str | None, entry: _PositionExecutionCacheEntry,
+    ) -> None:
+        try:
+            scope, policy = await asyncio.wait_for(
+                self._read_position_execution_policy(account), timeout=_EXECUTION_PREFETCH_TIMEOUT_SECONDS,
+            )
+            entry.scope = scope
+            entry.policy = policy
+            entry.verified_until = monotonic() + _EXECUTION_POLICY_VALID_SECONDS
+            self._execution_settings_degraded = False
+        except (TimeoutError, ExecutionSettingsError, RedisError, RuntimeError, OSError):
+            if not self._execution_settings_degraded:
+                LOGGER.warning("Account execution settings refresh unavailable; existing protection continues")
+                self._execution_settings_degraded = True
+            # No refresh extends an old proof. Existing native lifecycle state
+            # remains usable without the account policy after this proof expires.
+        finally:
+            entry.refresh_after = monotonic() + _EXECUTION_PREFETCH_INTERVAL_SECONDS
+            self._position_execution_prefetch.pop(key, None)
+
+    def _position_execution_context(
+        self, context: PositionRiskContext, *, schedule_refresh: bool = True,
+    ) -> PositionRiskContext:
+        """Return immediately; the optional Redis reads never gate position evaluation."""
+        key = self._position_execution_lifecycle(context)
+        now = monotonic()
+        entry = self._position_execution_policy_cache.get(key) if key is not None else None
+        if (
+            key is not None and schedule_refresh and self._redis_manager is not None
+            and not self._position_execution_prefetch_stopping
+            and key not in self._position_execution_prefetch
+            and len(self._position_execution_prefetch) < _EXECUTION_PREFETCH_MAX_TASKS
+            and (entry is None or now >= entry.refresh_after)
+        ):
+            if entry is None:
+                if len(self._position_execution_policy_cache) >= _EXECUTION_PREFETCH_MAX_ENTRIES:
+                    stale = next((item for item in self._position_execution_policy_cache
+                                  if item not in self._position_execution_prefetch), None)
+                    if stale is not None:
+                        self._position_execution_policy_cache.pop(stale)
+                entry = _PositionExecutionCacheEntry(refresh_after=now)
+                self._position_execution_policy_cache[key] = entry
+            self._position_execution_prefetch[key] = asyncio.create_task(
+                self._prefetch_position_execution_policy(key, context.account, entry)
+            )
+        scope = entry.scope if entry is not None and now < entry.verified_until else None
+        return replace(context, execution_policy=entry.policy if scope else None, execution_scope=scope,
+                       execution_identity=(scope, key[1], key[2]) if scope and key else None,
+                       execution_native_identity=key)
+
     async def evaluate_position(
         self, context: PositionRiskContext, *, defer_order_io: bool = False, _spec_prepared: bool = False,
     ) -> Sequence[RiskEvent]:
@@ -8033,8 +8145,16 @@ class RiskService:
                 return ()
             events = []
             if not extended_hours_only:
+                net_context = context
+                # One authoritative surviving lot can identify the entire net
+                # position. Unattributed or mixed lots retain legacy policy.
+                if (len(owned) == 1 and owned[0].position_lifecycle_id and
+                        math.isclose(owned[0].quantity, context.quantity, abs_tol=self._exit_position_epsilon)):
+                    net_context = replace(context, position_lifecycle_id=owned[0].position_lifecycle_id,
+                                          position_opened_at=owned[0].position_opened_at)
+                net_context = self._position_execution_context(net_context)
                 async with self._lock:
-                    net_events = tuple(self.engine.evaluate_position(context, excluded_rule_ids=tuple(
+                    net_events = tuple(self.engine.evaluate_position(net_context, excluded_rule_ids=tuple(
                         rule.id for rule in self.engine.iter_rules_for_symbol(context.symbol)
                         if (rule.rule_type or "").lower() == "strategy_exit")))
                 if len(owned) == 1 and owned[0].position_owner_id == "MANUAL" and context.contract_id:
@@ -8061,6 +8181,8 @@ class RiskService:
             quote_time = self._parse_datetime_value(context.market_timestamp)
             if opened_at is not None and quote_time is not None and quote_time < opened_at:
                 return ()  # A queued quote may precede a position that has since reopened.
+        if not context.position_owner_id and not extended_hours_only:
+            context = self._position_execution_context(context)
         matched_rules: Sequence[str] = ()
         events: Sequence[RiskEvent] = ()
         async with self._lock:
@@ -8104,6 +8226,10 @@ class RiskService:
                 else None
             )
             shadowed_rule_ids = self._shadowed_strategy_exit_rule_ids(context)
+            if spec_exit_event is not None:
+                # This feature migrates only the legacy engine fallback knobs.
+                # Do not add prerequisites to native SPEC protective handoffs.
+                context = replace(context, execution_policy=None)
             legacy_events = () if context.position_owner_id or extended_hours_only else tuple(
                 self.engine.evaluate_position(
                     context,

@@ -477,6 +477,25 @@ def create_app(
                     if ok:
                         try:
                             app.state.redis_client = await resources.redis_manager.get_client()
+                            from uuid import uuid4
+                            from .account_execution_settings import (
+                                BASELINE_REVISION_KEY, KEYSPACE_MARKER, ExecutionValues, RiskExecutionBaseline,
+                            )
+                            # An installation namespace, not a policy or a secret. Both
+                            # processes must prove they are reading the same Redis store.
+                            try:
+                                redis = app.state.redis_client
+                                marker = uuid4().hex
+                                policy = RiskExecutionBaseline(
+                                    keyspace_marker=marker,
+                                    settings=ExecutionValues.from_engine(risk_service.engine.settings),
+                                )
+                                async with redis.pipeline(transaction=True) as pipe:
+                                    pipe.set(KEYSPACE_MARKER, marker, nx=True)
+                                    pipe.set(BASELINE_REVISION_KEY, policy.revision)
+                                    await pipe.execute()
+                            except Exception:
+                                LOGGER.warning("Account execution policy keyspace could not be initialized")
                         except Exception:
                             await asyncio.sleep(0.5)
                             continue

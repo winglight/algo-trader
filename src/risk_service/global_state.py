@@ -66,6 +66,30 @@ _RELEASE_INPUTS = {
 }
 
 
+async def current_execution_binding_verified(client, logical: str) -> bool:
+    """Confirm selected account is currently uniquely bound; no raw account data."""
+    active = await client.get(_KEY_ACTIVE_SCOPE)
+    if isinstance(active, bytes):
+        active = active.decode("ascii")
+    if not isinstance(active, str) or not active.startswith("v2:"):
+        return False
+    raw = await client.get(f"{_KEY_SCOPE_IDENTITY_PREFIX}{active}")
+    decoded = parse_account_risk_scope(active, raw)
+    if not decoded:
+        return False
+    actual = {field: decoded[field] for field in ("schemaVersion", "adapter_id", "account_fingerprint")}
+    actual["broker_account_id"] = None
+    actual_scope = "v2:" + hashlib.sha256(json.dumps(actual, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    claimed, routed, current = await client.mget(
+        f"{_KEY_ACTUAL_LOGICAL_PREFIX}{actual_scope}", f"{_KEY_BROKER_ACCOUNT_SCOPE_PREFIX}{logical}", _KEY_ACTIVE_SCOPE,
+    )
+    try:
+        logical_record = json.loads(claimed or "{}")
+    except (TypeError, ValueError):
+        return False
+    return logical_record == {"logical": logical} and all(value in (active, active.encode()) for value in (routed, current))
+
+
 @dataclass(slots=True)
 class GlobalRiskSettings:
     max_drawdown_ratio: float
@@ -274,6 +298,34 @@ class GlobalRiskCache:
                     parsed["routing_broker_account_id"] = routing
                     parsed["legacy_scope"] = f"account:{routing}"
         return parsed
+
+    async def verified_position_execution_account(self, account: str) -> tuple[str, str] | None:
+        """Read a uniquely pinned logical account for a native position, never bind."""
+        scope = await self.bind_active_scope()
+        if not scope or not scope.startswith("v2:") or not str(account or "").strip():
+            return None
+        identity = await self.scope_identity()
+        if not identity:
+            return None
+        logical = identity.get("routing_broker_account_id") or identity.get("broker_account_id")
+        if not logical:
+            return None
+        actual_scope, actual = build_account_risk_scope(adapter_id=identity["adapter_id"], account=account)
+        if actual["account_fingerprint"] != identity["account_fingerprint"]:
+            return None
+        client = await self._client()
+        actual_index, logical_index, current = await client.mget(
+            f"{_KEY_ACTUAL_LOGICAL_PREFIX}{actual_scope}", f"{_KEY_BROKER_ACCOUNT_SCOPE_PREFIX}{logical}", _KEY_ACTIVE_SCOPE,
+        )
+        try:
+            actual_record = json.loads(actual_index or "{}")
+        except (TypeError, ValueError):
+            return None
+        if actual_record != {"logical": logical}:
+            return None
+        if logical_index not in (scope, scope.encode()) or current not in (scope, scope.encode()):
+            return None
+        return logical, scope
 
     async def _legacy_halt_value(self, base: str) -> Any:
         identity = await self.scope_identity()
