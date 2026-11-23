@@ -11,27 +11,32 @@ from ati_shared_sdk.common.position_limits import PositionQuantityLimits
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from src.broker_runner.admission_control import RunnerAdmissionControl
 from src.broker_runner.ordinary_context import OrdinaryAccountAuthority
-from src.broker_runner.position_limits import place_guarded
+from src.broker_runner.position_limits import ib_live_mnq_limits, place_guarded
 
 
-def fixture(symbol='AAPL', asset='STK', quantity=1):
+def fixture(symbol='AAPL', asset='STK', quantity=1, *, ib_account_mode=None):
     state = N(connected=True, connected_since=datetime.now(timezone.utc)-timedelta(seconds=2))
-    active = N(adapter_id='ibkr_paper', manifest=lambda:N(environment='PAPER'),
+    environment = (ib_account_mode or 'paper').upper()
+    active = N(adapter_id='ibkr_paper', manifest=lambda:N(environment=environment),
         connection_state_snapshot=lambda:state, submission_gate_version=1,
         get_account_summary=AsyncMock(return_value=[N(account='DU_TEST')]),
-        get_positions=AsyncMock(return_value=[]), request_open_orders=AsyncMock(return_value=[]))
+        get_positions=AsyncMock(return_value=[]), request_open_orders=AsyncMock(return_value=[]),
+        request_open_orders_for_quantity_limit=AsyncMock(return_value=[]))
     active.qualify_contract=AsyncMock(side_effect=lambda contract:contract)
     profile = N(id='profile-uuid', current_broker_account_id='logical', revision=1, enabled=True,
                 deleted_at=None, configuration_status='valid', adapter_type='ibkr_paper', environment='PAPER')
     repository = N(get_profile=AsyncMock(return_value=profile),
-        account_view=AsyncMock(return_value=dict(profile_id='profile-uuid',broker_account_ref='DU_TEST')))
+        account_view=AsyncMock(return_value=dict(profile_id='profile-uuid', broker_account_ref='DU_TEST',
+            environment=environment, environment_source='USER_CONFIRMED')))
     async def forbidden(*args, **kwargs):raise AssertionError('Unrelated option authority was queried')
     selection = N(profiles=N(repository=repository), active_profile=lambda:'ibkr_paper', active_adapter=lambda:active,
         selected_profile=AsyncMock(return_value='ibkr_paper'), switch_guard=AsyncMock(),
         current_target=AsyncMock(side_effect=forbidden),guard=AsyncMock(side_effect=forbidden),
         capability_read=AsyncMock(side_effect=forbidden))
-    control = RunnerAdmissionControl(selection, sessions=forbidden,
-        position_limits=PositionQuantityLimits('ibkr_paper','PAPER',{'MNQ':1,'QQQ':40}))
+    limits = (ib_live_mnq_limits('1') if ib_account_mode == 'live'
+              else PositionQuantityLimits('ibkr_paper', 'PAPER', {'MNQ': 1, 'QQQ': 40}))
+    control = RunnerAdmissionControl(selection, sessions=forbidden, position_limits=limits,
+        ordinary_context=OrdinaryAccountAuthority(selection, ib_account_mode=ib_account_mode))
     control._ordinary_account = AsyncMock(side_effect=forbidden)
     cls=StockOrderRequest if asset=='STK' else FutureOrderRequest
     request=cls(symbol=symbol,side='BUY',quantity=quantity,order_type='MKT',position_effect='OPEN',account='DU_TEST')
@@ -57,11 +62,8 @@ async def test_all_products_dispatch_without_option_fence_policy_permissions_or_
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', ['live', 'paper'])
 async def test_ib_mode_uses_the_confirmed_native_account_for_ordinary_orders(mode):
-    control, active, request, _, _, sent = fixture('MNQ', 'FUT')
-    control.ordinary_context = OrdinaryAccountAuthority(control.context, ib_account_mode=mode)
-    active.manifest = lambda: N(environment=mode.upper())
+    control, active, request, _, _, sent = fixture('MNQ', 'FUT', ib_account_mode=mode)
     account = control.context.profiles.repository.account_view.return_value
-    account.update(environment=mode.upper(), environment_source='USER_CONFIRMED')
 
     async with control.ordinary(active, request) as target:
         assert target.environment == mode.upper()
@@ -72,6 +74,72 @@ async def test_ib_mode_uses_the_confirmed_native_account_for_ordinary_orders(mod
     with pytest.raises(OptionDomainError, match='BROKER_ACCOUNT_ENVIRONMENT_MISMATCH'):
         await control.verify_ordinary(active, request)
     assert len(sent) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('symbol,quantity,existing,error', [
+    ('MNQ', 2, None, 'MAX_ORDER_QUANTITY'),
+    ('MNQ', 1, 'position', 'MAX_SYMBOL_POSITION'),
+    ('MNQ', 1, 'open-order', 'MAX_SYMBOL_POSITION'),
+    ('MNQ', 1, 'no-limit', 'FUTURE_LIVE_LIMIT_REQUIRED'),
+    ('MES', 1, None, 'FUTURE_LIVE_LIMIT_REQUIRED'),
+])
+async def test_live_futures_require_mnq_limit_and_free_capacity(symbol, quantity, existing, error):
+    control, active, request, _, _, sent = fixture(symbol, 'FUT', quantity, ib_account_mode='live')
+    if existing == 'position':
+        active.get_positions.return_value = [PositionItem('DU_TEST', 123, 'MNQ', 'FUT', 'CME', 'USD', 1, 30000)]
+    elif existing == 'open-order':
+        active.request_open_orders_for_quantity_limit.return_value = [TradeUpdate(adapter_id='ibkr_paper',
+            adapter_order_id='88', message={'order': {'account': 'DU_TEST'},
+                                            'contract': {'symbol': 'MNQ', 'secType': 'FUT'}})]
+    elif existing == 'no-limit':
+        control.position_limits = None
+
+    with pytest.raises(OptionDomainError, match=error):
+        await control.verify_ordinary(active, request)
+    active.request_open_orders.assert_not_awaited()
+    assert not sent
+
+
+@pytest.mark.asyncio
+async def test_live_futures_open_order_read_failure_cannot_reach_native_send():
+    control, active, request, _, _, sent = fixture('MNQ', 'FUT', ib_account_mode='live')
+    async with control.ordinary(active, request) as target:
+        active.request_open_orders_for_quantity_limit.side_effect = TimeoutError('incomplete native download')
+        with pytest.raises(TimeoutError, match='incomplete native download'):
+            await place_guarded(control, active, request, target)
+    assert not sent
+
+
+@pytest.mark.asyncio
+async def test_live_futures_reduction_uses_the_account_wide_open_order_snapshot():
+    control, active, request, _, _, sent = fixture('MNQ', 'FUT', ib_account_mode='live')
+    request = replace(request, side='SELL', position_effect='CLOSE', contract_id=123)
+    active.get_positions.return_value = [PositionItem('DU_TEST', 123, 'MNQ', 'FUT', 'CME', 'USD', 1, 30000)]
+
+    async with control.ordinary(active, request) as target:
+        assert await place_guarded(control, active, request, target) == 'accepted'
+
+    active.request_open_orders.assert_not_awaited()
+    assert len(sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_live_limit_amendment_cannot_exclude_another_clients_order_with_the_same_id():
+    control, active, request, state, _, sent = fixture('MNQ', 'FUT', ib_account_mode='live')
+    state.client_id = 40
+    request = replace(request, order_type='LMT', limit_price=25000, adapter_order_id='9', client_order_id='entry')
+    order = {'account': 'DU_TEST', 'action': 'BUY', 'openClose': 'O', 'clientId': 40, 'orderRef': 'entry'}
+    contract = {'symbol': 'MNQ', 'secType': 'FUT'}
+    own = TradeUpdate(adapter_id='ibkr_paper', adapter_order_id='9', message={'order': order, 'contract': contract})
+    other = TradeUpdate(adapter_id='ibkr_paper', adapter_order_id='9',
+                        message={'order': {**order, 'clientId': 41}, 'contract': contract})
+    active.request_open_orders.return_value = [own]
+    active.request_open_orders_for_quantity_limit.return_value = [own, other]
+
+    with pytest.raises(OptionDomainError, match='ORDINARY_ORDER_IDENTITY_MISMATCH'):
+        await control.verify_ordinary(active, request)
+    assert not sent
 
 
 @pytest.mark.asyncio

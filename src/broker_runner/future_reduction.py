@@ -21,7 +21,14 @@ def _quantity(value):
     return number
 
 
-async def verify_future_reduction(active, request):
+def verify_live_amendment_identity(active, request, native_order):
+    client_id = active.connection_state_snapshot().client_id
+    require(client_id is not None and native_order.get('clientId') == client_id
+            and bool(request.client_order_id) and native_order.get('orderRef') == request.client_order_id,
+            'ORDINARY_ORDER_IDENTITY_MISMATCH', 'The LIVE amendment must match the native client and order reference.')
+
+
+async def verify_future_reduction(active, request, *, read_open_orders=None):
     # A caller's CLOSE flag alone cannot establish native reducing capacity.
     require(isinstance(request, FutureOrderRequest)
             and _value(request.position_effect) == "CLOSE"
@@ -44,7 +51,7 @@ async def verify_future_reduction(active, request):
     # Both reads are native requests. Failure or missing identity never proves
     # available capacity. The enclosing ordinary writer lock covers the send.
     started = time.monotonic()
-    orders = await active.request_open_orders()
+    orders = await (read_open_orders or active.request_open_orders)()
     positions = await active.get_positions()
     require(time.monotonic() - started <= 5.0, "FUTURE_REDUCTION_UNCONFIRMED", "Native close evidence expired during collection.")
     require(isinstance(orders, list) and isinstance(positions, list),
@@ -73,6 +80,8 @@ async def verify_future_reduction(active, request):
             continue
         require(identity not in {None, 0, ""}, "FUTURE_REDUCTION_UNCONFIRMED", "An active native order has unresolved contract identity.")
         if request.adapter_order_id is not None and str(update.adapter_order_id) == str(request.adapter_order_id):
+            if read_open_orders is not None:
+                verify_live_amendment_identity(active, request, order)
             require(order.get('account') == request.account and order.get('action') == side
                     and order.get('orderType') == _value(request.order_type)
                     and _value(request.order_type) in {'STP','LMT'}

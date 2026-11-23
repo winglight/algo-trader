@@ -5,6 +5,17 @@ from time import monotonic
 
 from algo_trader_broker_sdk import FutureOrderRequest, StockOrderRequest
 from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.position_limits import PositionQuantityLimits
+
+
+def ib_live_mnq_limits(value: str | None) -> PositionQuantityLimits | None:
+    if not value or not value.strip():
+        return None
+    value = value.strip()
+    quantity = int(value) if value.isascii() and value.isdecimal() else 0
+    if quantity <= 0:
+        raise ValueError('BROKER_RUNNER_LIVE_MNQ_MAX_QUANTITY must be a positive whole number.')
+    return PositionQuantityLimits('ibkr_paper', 'LIVE', {'MNQ': quantity})
 
 
 def amount(value):
@@ -23,14 +34,18 @@ async def verify_quantity(control, active, request):
         return None
     sec_type='FUT' if type(request) is FutureOrderRequest else 'STK'
     closing = getattr(request.position_effect,'value',request.position_effect) == 'CLOSE'
-    covered = policy is not None and policy.covers(runtime.active_profile(),active.manifest().environment,request.symbol,sec_type)
+    environment = active.manifest().environment
+    covered = policy is not None and policy.covers(runtime.active_profile(),environment,request.symbol,sec_type)
+    live_ib_futures = sec_type == 'FUT' and environment == 'LIVE' and active.adapter_id == 'ibkr_paper'
+    if live_ib_futures:
+        require(covered, 'FUTURE_LIVE_LIMIT_REQUIRED', 'Guarded LIVE futures require the configured MNQ limit.')
     if not covered and not closing:
         return None
     target=await runtime.current_target()
     scope=runtime.scope(target)
     selected,native=await runtime.guard(scope)
     require(selected is active and (not covered or target.profile_id==policy.profile_id and target.environment==policy.environment),
-            'EXECUTION_TARGET_CHANGED', 'Quantity control must retain the selected paper account.')
+            'EXECUTION_TARGET_CHANGED', 'Quantity control must retain the selected broker account.')
     require(request.account in {None,'',native,target.account_id}, 'EXECUTION_TARGET_CHANGED', 'Order overrides the selected account.')
     quantity=amount(request.quantity)
     limit=policy.quantities[request.symbol] if covered else None
@@ -38,13 +53,14 @@ async def verify_quantity(control, active, request):
             and (closing or quantity <= limit),
             'MAX_ORDER_QUANTITY', 'Order quantity exceeds the configured instrument maximum.')
     request.account=native
+    read_open_orders = active.request_open_orders_for_quantity_limit if live_ib_futures else active.request_open_orders
     if closing and sec_type == 'FUT':
         from .future_reduction import verify_future_reduction
-        await verify_future_reduction(active,request)
+        await verify_future_reduction(active, request, read_open_orders=read_open_orders if live_ib_futures else None)
         return target
     started=monotonic()
+    orders=await read_open_orders()
     positions=await active.get_positions()
-    orders=await active.request_open_orders()
     require(isinstance(positions,list) and isinstance(orders,list), 'POSITION_QUANTITY_UNAVAILABLE', 'Complete native snapshots are required.')
     held,signed=Decimal(0),Decimal(0)
     for row in positions:
@@ -61,6 +77,9 @@ async def verify_quantity(control, active, request):
         if contract.get('symbol')!=request.symbol or order.get('account') not in {None,'',native}:
             continue
         if request.adapter_order_id is not None and str(update.adapter_order_id)==str(request.adapter_order_id):
+            if live_ib_futures:
+                from .future_reduction import verify_live_amendment_identity
+                verify_live_amendment_identity(active, request, order)
             already_filled=amount(update.filled or 0)
             require(0 <= already_filled <= quantity, 'POSITION_QUANTITY_UNAVAILABLE', 'Modification cannot discard an existing fill.')
             continue

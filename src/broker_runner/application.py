@@ -711,6 +711,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         option_activity_task = None
         selected_persisted_mode = None
         selected_ib_mode = None
+        live_mnq_policy = None
         if redis_manager is not None:
             await redis_manager.init_pool()
         if settings.database_profile_registry_enabled:
@@ -760,6 +761,10 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 selected_ib_mode = await ib_account_mode_store(redis_manager, active_profile.profile_id).read_selection()
                 if selected_ib_mode is not None:
                     active_config = ib_account_mode_config(active_config, selected_ib_mode, env_map)
+                if selected_ib_mode == "live":
+                    from .position_limits import ib_live_mnq_limits
+                    live_mnq_policy = ib_live_mnq_limits(env_map.get("BROKER_RUNNER_LIVE_MNQ_MAX_QUANTITY"))
+                active_config["ib_live_mnq_enabled"] = live_mnq_policy is not None
             mode_store = BrokerSwitchStore(redis_manager)
             persisted_mode = await mode_store.read_execution_mode(active_profile.profile_id)
             if persisted_mode is not None:
@@ -963,7 +968,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 sessions=create_session_factory(database_engine),
                 ordinary_context=OrdinaryAccountAuthority(app.state.option_context, ib_account_mode=selected_ib_mode),
                 trading_gate=_check_trading_gate,
-                position_limits=PositionQuantityLimits.from_json(env_map.get('STRATEGY_POSITION_LIMITS_JSON')))
+                position_limits=live_mnq_policy or PositionQuantityLimits.from_json(env_map.get('STRATEGY_POSITION_LIMITS_JSON')))
         adapter_start_task = asyncio.create_task(
             _start_adapter_with_recovery(active_adapter),
             name="broker-runner.adapter-start",
