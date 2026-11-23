@@ -15,6 +15,7 @@ from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import ExecutionTarget
 
+from .account_observation import execution_account_environment
 from .account_security import account_ref_hash
 from .options_context_repository import OptionContextRepository, VerifiedOptionConnection
 
@@ -23,11 +24,13 @@ class RunnerOptionContext:
     def __init__(self, repository: OptionContextRepository, *, profile_service,
                  active_adapter: Callable, active_profile: Callable, selected_profile: Callable,
                  switch_guard: Callable,
-                 runner_instance_id: str | None = None, journal=None, normalizer=None, certificates=None, calendar_rules=None):
+                 runner_instance_id: str | None = None, journal=None, normalizer=None, certificates=None, calendar_rules=None,
+                 ib_account_mode: str | None = None):
         self.repository = repository
         self.profiles = profile_service
         self.active_adapter, self.active_profile = active_adapter, active_profile
         self.selected_profile, self.switch_guard = selected_profile, switch_guard
+        self.ib_account_mode = ib_account_mode
         self.instance = runner_instance_id or str(uuid4())
         self._nonce = str(uuid4())
         self._bound: tuple[VerifiedOptionConnection, ExecutionTarget, str] | None = None
@@ -95,27 +98,28 @@ class RunnerOptionContext:
         broker = getattr(manifest, "provider_id", None)
         require(broker is not None and active.adapter_id == profile.adapter_type and manifest.adapter_id == profile.adapter_type,
                 "EXECUTION_TARGET_CHANGED", "Active adapter does not match the profile.")
-        require(manifest.environment == profile.environment and manifest.environment in {"PAPER", "LIVE"},
-                "EXECUTION_TARGET_CHANGED", "Broker and profile environments differ.")
         account = await self.profiles.repository.account_view(profile.current_broker_account_id)
         require(account is not None and account.get("deleted_at") is None and account["profile_id"] == profile.id,
                 "ACCOUNT_REGISTRY_UNAVAILABLE", "The selected profile account binding is unavailable.")
+        environment = execution_account_environment(profile.environment, account, self.ib_account_mode)
+        require(manifest.environment == environment and environment in {"PAPER", "LIVE"},
+                "EXECUTION_TARGET_CHANGED", "The native broker environment differs from the selected mode.")
         state = active.connection_state_snapshot()
         require(state.connected and state.connected_since is not None and state.connected_since.tzinfo is not None,
                 "BROKER_CONNECTION_UNAVAILABLE", "An observed live broker connection is required.")
         require(state.connected_since <= datetime.now(timezone.utc), "BROKER_CONNECTION_UNAVAILABLE", "Broker connection timestamp is in the future.")
         require(self.active_adapter() is active and self.active_profile() == profile_id,
                 "EXECUTION_TARGET_CHANGED", "Broker profile changed while checking identity.")
-        return active, profile, account, broker, utc_string(state.connected_since), self._nonce
+        return active, profile, account, broker, environment, utc_string(state.connected_since), self._nonce
 
     @staticmethod
     def _matches(proof, current):
-        _, profile, account, broker, connected, nonce = current
+        _, profile, _, broker, environment, connected, nonce = current
         return (proof.profile_id, proof.profile_account_id,
                 proof.connection_revision if proof.connection_revision is not None else proof.profile_revision, proof.broker,
                 proof.environment, proof.connected_at, proof.connection_nonce) == (
                 profile.profile_id, profile.current_broker_account_id, getattr(profile, "effective_connection_revision", profile.revision), broker,
-                profile.environment, connected, nonce)
+                environment, connected, nonce)
 
     async def establish(self, request: OptionContextRequest) -> OptionConnectionContext:
         async with self._lock:
@@ -123,26 +127,30 @@ class RunnerOptionContext:
             if self._bound is not None and current[0] is not self._bound_adapter:
                 self.connection_changed()
                 current = await self._current(request.profile_id)
-            active, profile, account, broker, connected, nonce = current
+            active, profile, account, broker, environment, connected, nonce = current
             require((request.broker, request.environment.upper(), request.profile_account_id, request.profile_revision) ==
-                    (broker, profile.environment, profile.current_broker_account_id, profile.revision),
+                    (broker, environment, profile.current_broker_account_id, profile.revision),
                     "EXECUTION_TARGET_CHANGED", "Explicit profile/account selection is no longer current.")
             if self._bound is not None and self._bound_adapter is active and self._matches(self._bound[0], current):
                 proof, target, native = self._bound
                 await self.repository.guard(target, proof.connection_id)
             else:
-                # The connected account is authoritative. A stale profile
-                # binding must not impose a separate broker eligibility gate.
+                # Resolve identity from the current connection. Switched IB
+                # sessions must match the account confirmed for that mode.
                 identities = getattr(active, 'option_account_identities', None)
                 if callable(identities):
                     candidates = {str(account).strip() for account in await identities() if account}
                 else:
                     summaries = await active.get_account_summary(None)
                     candidates = {str(item.account).strip() for item in summaries if item.account}
-                native = (next(iter(candidates)) if len(candidates) == 1
-                    else account.get('broker_account_ref'))
-                proof = VerifiedOptionConnection(broker=broker, environment=profile.environment,
-                    native_identity_hash=account_ref_hash(f"options:{broker}:{profile.environment}", native),
+                native = account.get('broker_account_ref')
+                if self.ib_account_mode is not None:
+                    require(native and native in candidates,
+                            'BROKER_ACCOUNT_IDENTITY_MISMATCH', 'Native broker account differs from the selected profile.')
+                elif len(candidates) == 1:
+                    native = next(iter(candidates))
+                proof = VerifiedOptionConnection(broker=broker, environment=environment,
+                    native_identity_hash=account_ref_hash(f"options:{broker}:{environment}", native),
                     profile_id=profile.profile_id, profile_account_id=profile.current_broker_account_id,
                     profile_revision=profile.revision, connection_revision=getattr(profile, "effective_connection_revision", profile.revision),
                     runner_instance_id=self.instance,
@@ -253,9 +261,9 @@ class RunnerOptionContext:
         require(bool(selected), 'OPTION_CONTEXT_REQUIRED', 'Select and connect an option broker account in the main account page.')
         current = await self._current(selected)
         if self._bound is None or self._bound_adapter is not current[0] or not self._matches(self._bound[0], current):
-            _, profile, _, broker, _, _ = current
+            _, profile, _, broker, environment, _, _ = current
             await self.establish(OptionContextRequest(protocol_version='options/1.0', broker=broker,
-                environment=profile.environment.lower(), profile_id=profile.profile_id,
+                environment=environment.lower(), profile_id=profile.profile_id,
                 profile_account_id=profile.current_broker_account_id, profile_revision=profile.revision))
         target = self._bound[1]
         await self.guard(self.scope(target))

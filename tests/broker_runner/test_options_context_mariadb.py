@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlparse
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -24,6 +25,7 @@ from algo_trader_broker_sdk.options_capabilities import OPTIONS_METHODS
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import digest
 from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.models import ExecutionTarget
 from ati_shared_sdk.database.engine import create_async_engine
 from ati_shared_sdk.database.settings import DatabaseSettings
 from src.broker_runner.account_security import account_ref_hash
@@ -182,6 +184,41 @@ def runtime(repo, native_hash, *, broker="ALPACA"):
         selected_profile=selection, switch_guard=no_switch, runner_instance_id="fixture-runner")
     request = OptionContextRequest("options/1.0", broker, "paper", profile.profile_id, "legacy-a", 1)
     return context, request, adapter, profile, account, selected
+
+
+@pytest.mark.parametrize("failure", [None, "wrong-environment", "unconfirmed", "wrong-native-account"])
+def test_ib_live_option_context_uses_mode_and_confirmed_native_account(failure):
+    async def scenario():
+        repo = SimpleNamespace(activate=AsyncMock(), guard=AsyncMock())
+        context, _, adapter, profile, account, selected = runtime(repo, "fixture", broker="IBKR")
+        context.ib_account_mode = "live"
+        profile.profile_id = selected[0] = "ibkr_paper"
+        adapter.manifest = lambda: SimpleNamespace(adapter_id="ibkr_paper", provider_id="IBKR", environment="LIVE")
+        adapter.option_account_identities = AsyncMock(return_value=(adapter.native,))
+        account.update(environment="LIVE", environment_source="USER_CONFIRMED")
+        target = ExecutionTarget(broker="IBKR", environment="LIVE", account_id="option-live",
+                                 profile_id="ibkr_paper", expected_generation=1)
+        repo.activate.return_value = target
+        if failure == "wrong-environment":
+            account["environment"] = "PAPER"
+        elif failure == "unconfirmed":
+            account["environment_source"] = "UNKNOWN"
+        elif failure == "wrong-native-account":
+            adapter.option_account_identities.return_value = ("other-account",)
+        if failure:
+            error = ("BROKER_ACCOUNT_IDENTITY_MISMATCH" if failure == "wrong-native-account"
+                     else "BROKER_ACCOUNT_ENVIRONMENT_MISMATCH")
+            with pytest.raises(OptionDomainError, match=error):
+                await context.current_target()
+            repo.activate.assert_not_awaited()
+        else:
+            assert await context.current_target() == target
+            evidence = repo.activate.await_args.args[0]
+            assert evidence.environment == "LIVE"
+            assert evidence.native_identity_hash == account_ref_hash("options:IBKR:LIVE", adapter.native)
+            assert (await context.guard(context.scope(target)))[1] == adapter.native
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("provider", ["ALPACA", "IBKR", "provider-v3"])

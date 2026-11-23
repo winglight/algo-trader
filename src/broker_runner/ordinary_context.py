@@ -7,6 +7,8 @@ from algo_trader_broker_sdk import FutureOrderRequest
 from algo_trader_broker_sdk.submission_gate import SubmissionGate, order_fingerprint
 from ati_shared_sdk.common.options.errors import require
 
+from .account_observation import execution_account_environment
+
 
 @dataclass(frozen=True)
 class OrdinaryAccountScope:
@@ -28,8 +30,9 @@ class OrdinaryAccountAuthority:
     The selection port contains the registry and switch-lock callbacks. No option
     context, permissions, admission tables, cash budget or Guardian is consulted.
     """
-    def __init__(self, selection):
+    def __init__(self, selection, *, ib_account_mode: str | None = None):
         self.selection = selection
+        self.ib_account_mode = ib_account_mode
         self._epoch = 0
 
     def connection_notice(self, state, payload):
@@ -51,12 +54,14 @@ class OrdinaryAccountAuthority:
                 'EXECUTION_TARGET_CHANGED', 'The selected broker profile changed.')
         profile = await selection.profiles.repository.get_profile(profile_id)
         require(profile is not None and profile.enabled and profile.deleted_at is None
-                and profile.configuration_status == 'valid' and profile.adapter_type == active.adapter_id
-                and profile.environment == active.manifest().environment,
+                and profile.configuration_status == 'valid' and profile.adapter_type == active.adapter_id,
                 'ACCOUNT_PROFILE_UNREADY', 'Ordinary orders require a current broker profile.')
         account = await selection.profiles.repository.account_view(profile.current_broker_account_id)
         require(account is not None and account.get('deleted_at') is None and account['profile_id'] == profile.id,
                 'ACCOUNT_REGISTRY_UNAVAILABLE', 'The selected broker account binding is unavailable.')
+        environment = execution_account_environment(profile.environment, account, self.ib_account_mode)
+        require(environment == active.manifest().environment,
+                'EXECUTION_TARGET_CHANGED', 'The native broker environment differs from the selected mode.')
         state = active.connection_state_snapshot()
         require(state.connected and isinstance(state.connected_since, datetime)
                 and state.connected_since.tzinfo is not None and state.connected_since <= datetime.now(timezone.utc),
@@ -68,7 +73,7 @@ class OrdinaryAccountAuthority:
         require(native and native in candidates,
                 'BROKER_ACCOUNT_IDENTITY_MISMATCH', 'Native broker account differs from the selected profile.')
         result = OrdinaryAccountScope(profile_id, profile.current_broker_account_id, native, active.adapter_id,
-            profile.environment, getattr(profile, 'effective_connection_revision', getattr(profile, 'revision', None)), state.connected_since, self._epoch, id(active))
+            environment, getattr(profile, 'effective_connection_revision', getattr(profile, 'revision', None)), state.connected_since, self._epoch, id(active))
         require(before == (active.connection_state_snapshot().connected_since, self._epoch),
                 'EXECUTION_TARGET_CHANGED', 'Connection changed while observing the native account.')
         self.current(result)

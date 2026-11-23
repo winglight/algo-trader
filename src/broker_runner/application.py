@@ -37,6 +37,7 @@ from src.broker_runner.fund_collector import InactiveProfileFundCollector
 from src.broker_runner.account_routes import router as broker_account_admin_router
 from src.broker_runner.options_routes import router as broker_options_router
 from src.broker_runner.admission_control import RunnerAdmissionControl, ordinary_entry
+from src.broker_runner.ordinary_context import OrdinaryAccountAuthority
 from src.broker_runner.options_stream_routes import router as option_stream_router
 from src.broker_runner.options_bar_stream_routes import router as option_bar_stream_router, capability_router as option_bar_capability_router
 from src.broker_runner.option_underlying_routes import router as option_underlying_router
@@ -709,6 +710,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         dispatch_bootstrap = dispatch_bootstrap_task = None
         option_activity_task = None
         selected_persisted_mode = None
+        selected_ib_mode = None
         if redis_manager is not None:
             await redis_manager.init_pool()
         if settings.database_profile_registry_enabled:
@@ -753,11 +755,11 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 )
             secrets = await repository.get_profile_secrets(active_profile.id) or {}
             active_config = dict(active_profile.config)
-            if active_profile.adapter_type == "ibkr_paper":
+            if active_profile.profile_id == active_profile.adapter_type == "ibkr_paper":
                 from src.broker_adapters.ib_account_mode import ib_account_mode_store, ib_account_mode_config
-                ib_mode = await ib_account_mode_store(redis_manager, active_profile.profile_id).read_selection()
-                if ib_mode is not None:
-                    active_config = ib_account_mode_config(active_config, ib_mode, env_map)
+                selected_ib_mode = await ib_account_mode_store(redis_manager, active_profile.profile_id).read_selection()
+                if selected_ib_mode is not None:
+                    active_config = ib_account_mode_config(active_config, selected_ib_mode, env_map)
             mode_store = BrokerSwitchStore(redis_manager)
             persisted_mode = await mode_store.read_execution_mode(active_profile.profile_id)
             if persisted_mode is not None:
@@ -913,7 +915,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 OptionContextRepository(create_session_factory(database_engine)),
                 profile_service=broker_account_profile_service, active_adapter=_active_adapter,
                 active_profile=lambda: app.state.active_profile_id, selected_profile=selected_option_profile,
-                switch_guard=guard_option_switch,
+                switch_guard=guard_option_switch, ib_account_mode=selected_ib_mode,
                 journal=app.state.option_journal,
                 normalizer=RunnerOptionNormalizer(app.state.option_journal),
                 calendar_rules=BrokerCalendarRules.from_json(settings.options_calendar_rules_json),
@@ -959,6 +961,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             from ati_shared_sdk.common.position_limits import PositionQuantityLimits
             app.state.admission_control = RunnerAdmissionControl(app.state.option_context,
                 sessions=create_session_factory(database_engine),
+                ordinary_context=OrdinaryAccountAuthority(app.state.option_context, ib_account_mode=selected_ib_mode),
                 trading_gate=_check_trading_gate,
                 position_limits=PositionQuantityLimits.from_json(env_map.get('STRATEGY_POSITION_LIMITS_JSON')))
         adapter_start_task = asyncio.create_task(
@@ -1209,6 +1212,9 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             )
             for view in profile_views:
                 if view.get("active"):
+                    if active_profile_id == active.adapter_id == "ibkr_paper":
+                        view["environment"] = manifest_payload["environment"]
+                        view["display_name"] = manifest_payload["display_name"]
                     view.update(
                         adapter_version=manifest_payload.get("adapter_version"),
                         protocol_version=manifest_payload.get("protocol_version"),

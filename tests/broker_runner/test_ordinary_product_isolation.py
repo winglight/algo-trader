@@ -10,6 +10,7 @@ from algo_trader_broker_sdk import StockOrderRequest, FutureOrderRequest, Positi
 from ati_shared_sdk.common.position_limits import PositionQuantityLimits
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from src.broker_runner.admission_control import RunnerAdmissionControl
+from src.broker_runner.ordinary_context import OrdinaryAccountAuthority
 from src.broker_runner.position_limits import place_guarded
 
 
@@ -51,6 +52,26 @@ async def test_all_products_dispatch_without_option_fence_policy_permissions_or_
     assert len(sent)==1 and sent[0].account=='DU_TEST'
     control.context.current_target.assert_not_awaited();control.context.guard.assert_not_awaited()
     control._ordinary_account.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', ['live', 'paper'])
+async def test_ib_mode_uses_the_confirmed_native_account_for_ordinary_orders(mode):
+    control, active, request, _, _, sent = fixture('MNQ', 'FUT')
+    control.ordinary_context = OrdinaryAccountAuthority(control.context, ib_account_mode=mode)
+    active.manifest = lambda: N(environment=mode.upper())
+    account = control.context.profiles.repository.account_view.return_value
+    account.update(environment=mode.upper(), environment_source='USER_CONFIRMED')
+
+    async with control.ordinary(active, request) as target:
+        assert target.environment == mode.upper()
+        assert await place_guarded(control, active, request, target) == 'accepted'
+    assert len(sent) == 1
+
+    account['environment_source'] = 'UNKNOWN'
+    with pytest.raises(OptionDomainError, match='BROKER_ACCOUNT_ENVIRONMENT_MISMATCH'):
+        await control.verify_ordinary(active, request)
+    assert len(sent) == 1
 
 
 @pytest.mark.asyncio

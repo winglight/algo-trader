@@ -5,6 +5,19 @@ mapping on a registered account, never inferred from an adapter name or port.
 """
 from typing import Any, Mapping, Sequence
 
+from ati_shared_sdk.common.options.errors import require
+
+
+def execution_account_environment(profile_environment: str, account: Mapping[str, Any],
+                                  ib_account_mode: str | None) -> str:
+    """A switched IB session uses the confirmed ledger for its selected mode."""
+    if ib_account_mode is None:
+        return profile_environment
+    environment = ib_account_mode.upper()
+    require(account.get("environment_source") == "USER_CONFIRMED" and account.get("environment") == environment,
+            "BROKER_ACCOUNT_ENVIRONMENT_MISMATCH", "Confirm the connected IB account for the selected mode.")
+    return environment
+
 
 def observe_registered_account(
     accounts: Sequence[Mapping[str, Any]], actual_accounts: Sequence[str]
