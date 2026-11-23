@@ -501,9 +501,18 @@ async def get_exit_summary(
         compact_settings = {
             "rule_id", "active_rule_id", "enabled", "rule_type", "exit_mode", "template_id"
         }
-        compact_runtime = {
-            "local_symbol", "contract_id", "stop_loss_price", "take_profit_price", "atr_value"
-        }
+        def compact_runtime(runtime):
+            keys = {"local_symbol", "contract_id", "stop_loss_price", "take_profit_price", "atr_value",
+                    "ownership_status", "ownership_reason"}
+            compact = {key: value for key, value in runtime.items() if key in keys and value is not None}
+            rows = runtime.get("strategy_positions")
+            if isinstance(rows, list):
+                compact["strategy_positions"] = [
+                    row for row in rows
+                    if isinstance(row, dict) and isinstance(row.get("confirmed_protection"), dict)
+                ]
+            return compact
+
         compact_stats = {
             "strategy_signals_processed", "exit_price_updates",
             "triggered_orders", "intercepted_orders",
@@ -517,10 +526,7 @@ async def get_exit_summary(
                             key: value for key, value in item.settings.items()
                             if key in compact_settings and value is not None
                         },
-                        "runtime": {
-                            key: value for key, value in item.runtime.items()
-                            if key in compact_runtime and value is not None
-                        },
+                        "runtime": compact_runtime(item.runtime),
                         "stats": {
                             key: value for key, value in item.stats.items()
                             if key in compact_stats

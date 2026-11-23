@@ -578,6 +578,20 @@ class BrokerAccountRepository(BaseRepository):
             "SELECT * FROM broker_accounts WHERE id = ? AND deleted_at IS NULL", (account_id,)
         )
 
+    async def performance_account_view(self, account_id: str) -> Mapping[str, Any] | None:
+        """Raw execution history is keyed by adapter/native ref, not logical ID."""
+        return await self.fetch_one(
+            """SELECT a.*, NOT EXISTS (
+                SELECT 1 FROM broker_accounts other
+                JOIN broker_adapter_profiles other_profile ON other_profile.id = other.profile_id
+                WHERE other_profile.adapter_type = p.adapter_type AND other.id <> a.id
+                  AND (other.broker_account_ref_hash = a.broker_account_ref_hash
+                       OR other.broker_account_ref = a.broker_account_ref)
+            ) AS performance_ref_unique
+            FROM broker_accounts a JOIN broker_adapter_profiles p ON p.id = a.profile_id
+            WHERE a.id = ? AND a.deleted_at IS NULL AND p.deleted_at IS NULL""", (account_id,)
+        )
+
     async def list_profile_accounts(self, profile_uuid: str) -> list[Mapping[str, Any]]:
         return list(await self.fetch_all(
             "SELECT * FROM broker_accounts WHERE profile_id = ? AND deleted_at IS NULL ORDER BY created_at, id",

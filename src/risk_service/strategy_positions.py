@@ -1,7 +1,9 @@
 """Adapt Orders' native lot projection to independent strategy EE contexts."""
+from collections.abc import Mapping
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import datetime, timezone
+from hashlib import sha256
 import math
 from typing import Any
 
@@ -20,7 +22,54 @@ def invalidate(service: Any, symbol: str | None = None) -> None:
             cache.pop(key, None)
 
 
-async def contexts(service: Any, context: PositionRiskContext, *, refresh: bool = False):
+def presentation_scope(payload):
+    identity = payload.get("presentationScope") if isinstance(payload, Mapping) else None
+    if not isinstance(identity, Mapping) or identity.get("schemaVersion") != "strategy-position-presentation-scope.v1":
+        return None
+    environment = identity.get("brokerEnvironment")
+    if not isinstance(environment, str) or environment not in ("PAPER", "LIVE"):
+        return None
+    values = [identity.get(key) for key in ("brokerAccountId", "brokerProfileId", "accountFingerprint")]
+    if any(not isinstance(value, str) or not value or value != value.strip() for value in values):
+        return None
+    digest = values[2]
+    if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+        return None
+    return {"schemaVersion": "strategy-position-presentation-scope.v1",
+            "brokerAccountId": values[0], "brokerProfileId": values[1],
+            "accountFingerprint": digest, "brokerEnvironment": environment}
+
+
+def matches_presentation_account(identity, context):
+    return (isinstance(context.account, str) and bool(context.account)
+            and sha256(context.account.encode()).hexdigest() == identity["accountFingerprint"])
+
+
+def _safe_price(value):
+    return value if type(value) in (int, float) and math.isfinite(value) and value > 0 else None
+
+
+def confirmed_projection(context, identity, *, mode, risk_stop, risk_target, saved_stop=None):
+    if (not identity or not matches_presentation_account(identity, context)
+            or type(context.contract_id) is not int or context.contract_id <= 0
+            or not context.position_lifecycle_id or not context.position_opened_at):
+        return {}
+    # Retained broker ACKs have no attested current logical selection, broker
+    # observation timestamp, or cancellation watermark. Never promote them.
+    sl = _safe_price(risk_stop) if mode == "risk_market" else None
+    tp = _safe_price(risk_target)
+    saved = _safe_price(saved_stop)
+    projection = {"stop_loss_price": sl, "take_profit_price": tp,
+                  "stop_loss_source": mode if sl is not None else None,
+                  "take_profit_source": "risk_trigger" if tp is not None else None}
+    if saved is not None and saved != sl:
+        projection["saved_unconfirmed_stop_loss_price"] = saved
+    return {"broker_account_id": identity["brokerAccountId"], "broker_profile_id": identity["brokerProfileId"],
+            "broker_environment": identity["brokerEnvironment"], "confirmed_protection": projection}
+
+
+async def contexts(service: Any, context: PositionRiskContext, *, refresh: bool = False,
+                   display_scope=None):
     """Read a projection, verify its net coverage, then preserve each native cycle."""
     cache = getattr(service, "_native_position_cache", None)
     if cache is None:
@@ -31,10 +80,16 @@ async def contexts(service: Any, context: PositionRiskContext, *, refresh: bool 
     cached = cache.get(key)
     if not refresh and cached and cached[0] == signature and (now - cached[1]).total_seconds() < 5:
         rows = cached[2]
+        identity = cached[3] if len(cached) > 3 else None
     else:
         payload = await service._orders_client.strategy_positions(context.symbol)
-        if payload.get("schemaVersion") != "strategy-positions.v1" or not isinstance(payload.get("positions"), list):
+        if (not isinstance(payload, Mapping) or payload.get("schemaVersion") != "strategy-positions.v1"
+                or not isinstance(payload.get("positions"), list)):
             raise ValueError("strategy_position_projection_unavailable")
+        identity = presentation_scope(payload)
+        if (display_scope is not None and identity is not None
+                and not matches_presentation_account(identity, context)):
+            return []  # Summary only: never let an unrelated account borrow this ledger.
         rows = [row for row in payload["positions"]
                 if row.get("account") == context.account and row.get("symbol", "").upper() == context.symbol.upper()
                 and ((str(row.get("contractId")) == str(context.contract_id))
@@ -50,7 +105,13 @@ async def contexts(service: Any, context: PositionRiskContext, *, refresh: bool 
         # in the opposite direction without increasing the broker's exposure.
         if any(value * context.quantity <= 0 for value in quantities):
             raise ValueError("strategy_position_opposing_inventory_unresolved")
-        cache[key] = (signature, now, rows)
+        # Keep the proof and lots atomically together on the pre-existing
+        # short TTL. Nothing reads new account/protection facts on cache hits.
+        cache[key] = (signature, now, rows, identity)
+    if display_scope is not None and identity is not None:
+        if not matches_presentation_account(identity, context):
+            return []
+        display_scope.update(identity)
     result = []
     registry = service._spec_runtime_registry
     for row in rows:
@@ -124,7 +185,8 @@ async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
             account=position.account, local_symbol=position.local_symbol, contract_id=position.contract_id,
             market_price=price.best_price() if price else None)
         await service._ensure_spec_position_management_for_context(base)
-        for context in await contexts(service, base):
+        identity = {}
+        for context in await contexts(service, base, display_scope=identity):
             record = service._resolve_spec_exit_record_for_position(context, require_attribution=True)
             if record is None:
                 continue
@@ -133,8 +195,13 @@ async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
             trail_mode = None
             atr = atr_timeframe = entry_atr = initial_stop = None
             if record is MANUAL_RECORD:
-                levels = await manual_levels(service, context)
+                saved = await service._position_protection.levels(context)
+                levels = await manual_levels(service, context, saved_levels=saved)
                 sl, tp = levels.get("sl"), levels.get("tp")
+                # Do not claim a legacy symbol-only template as a saved
+                # current lifecycle level in the Positions view.
+                risk_stop, risk_target = saved.get("sl"), saved.get("tp")
+                saved_stop = risk_stop
             else:
                 from .entry_references import restore as restore_entry_references
                 async with service._lock if is_copilot_protection(record) else nullcontext():
@@ -150,6 +217,11 @@ async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
                     entry_atr, initial_stop = state.risk.initial_atr, state.risk.initial_stop_price
                     sl = levels.get("sl") or state.risk.current_stop_price or initial_stop
                     tp = levels.get("tp") or state.risk.current_take_profit_price or state.risk.initial_take_profit_price
+                    # Read only real lifecycle EE state, not the chart
+                    # estimates initialized on the detached copy below.
+                    risk_stop = levels.get("sl") or state.risk.current_stop_price or state.risk.effective_stop_price or initial_stop
+                    risk_target = tp
+                    saved_stop = risk_stop
                     preview_state = state.model_copy(deep=True)
                 atr = await service._spec_atr_value(record, symbol, context)
                 atr_timeframe = service._spec_ee_atr_timeframe(record)
@@ -157,7 +229,7 @@ async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
                     atr=atr, timeframe=atr_timeframe)
                 sl = sl or preview["stopLoss"]
                 tp = tp or preview["takeProfit"]
-            _, mode = await service._position_protection.routing(context)
+            adapter, mode = await service._position_protection.routing(context)
             result.append({"position_id": context.position_lifecycle_id, "owner_id": context.position_owner_id,
                 "deployment_id": record.metadata.get("deploymentId"),
                 "strategy_name": context.position_owner_name or context.position_owner_id,
@@ -168,5 +240,7 @@ async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
                 "initial_stop_loss_price": initial_stop, "stop_loss_price": sl, "take_profit_price": tp,
                 "price_editable": can_edit, "stop_loss_execution": mode,
                 "confirmed_stop_price": service._position_protection.confirmed(context),
+                **confirmed_projection(context, identity, mode=mode if adapter else None,
+                                       risk_stop=risk_stop, risk_target=risk_target, saved_stop=saved_stop),
                 **({"copilot_trail": trail_mode} if trail_mode is not None else {})})
     return result

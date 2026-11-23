@@ -58,6 +58,7 @@ class CurrentPerformanceAccountScope:
     broker_account_id: str
     account: str = field(repr=False)
     profile_revision: int = 0
+    broker_environment: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -74,28 +75,31 @@ class PerformanceService:
     def __init__(self, repository: Any) -> None:
         self.repository = repository
 
-    async def current_account_ledger(
-        self, *, as_of: datetime | None = None, matched_reporting: bool = False,
-    ) -> PerformanceLedger:
-        """Pin current card totals to a selected account."""
+    async def current_account_scope(self) -> CurrentPerformanceAccountScope | None:
         provider = getattr(self.repository, "performance_account_scope_provider", None)
         if provider is None:
+            return None
+        try:
+            scope = await asyncio.wait_for(provider(), timeout=MANIFEST_TIMEOUT_SECONDS)
+            if not isinstance(scope, CurrentPerformanceAccountScope):
+                raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE")
+            return scope
+        except PerformanceScopeError:
+            raise
+        except TimeoutError:
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "PROVIDER_TIMEOUT") from None
+        except Exception:
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE") from None
+
+    async def current_account_ledger(
+        self, *, as_of: datetime | None = None, matched_reporting: bool = False,
+        presentation_scope: list[CurrentPerformanceAccountScope] | None = None,
+    ) -> PerformanceLedger:
+        """Pin current card totals to a selected account."""
+        before = await self.current_account_scope()
+        if before is None:
             # Standalone repositories retain the strict, single-account contract.
-            # The running Orders service always installs the verified provider.
             return await self.ledger(as_of=as_of, matched_reporting=matched_reporting)
-
-        async def read_scope():
-            try:
-                return await asyncio.wait_for(provider(), timeout=MANIFEST_TIMEOUT_SECONDS)
-            except PerformanceScopeError:
-                raise
-            except TimeoutError:
-                raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "PROVIDER_TIMEOUT") from None
-            except Exception:
-                # Broker failures may include account data; expose only a stable code.
-                raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE") from None
-
-        before = await read_scope()
         cache = getattr(self.repository, "daily_metrics_cache", None)
         if cache is not None and as_of is None:
             ledger = await cache.read_ledger(before, matched_reporting=matched_reporting)
@@ -104,8 +108,12 @@ class PerformanceService:
                 as_of=as_of, matched_reporting=matched_reporting,
                 adapter_id=before.adapter_id, account=before.account,
             )
-        if before != await read_scope():
+        after = await self.current_account_scope()
+        if before != after:
             raise PerformanceScopeError("ACCOUNT_SCOPE_CHANGED", "LEDGER_SCOPE_CHANGED")
+        if (presentation_scope is not None and before.broker_environment in {"PAPER", "LIVE"}
+                and before.broker_environment == after.broker_environment):
+            presentation_scope.append(before)
         return ledger
 
     async def execution_snapshot(
@@ -428,6 +436,8 @@ def persisted_account_scope_provider(client_factory, *, internal_token: str = ""
             raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "SCOPE_FIELDS_INVALID")
         if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
             raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "SCOPE_REVISION_INVALID")
-        return CurrentPerformanceAccountScope(*values, profile_revision=revision)
+        environment = payload.get("brokerEnvironment")
+        return CurrentPerformanceAccountScope(*values, profile_revision=revision,
+            broker_environment=environment if environment in ("PAPER", "LIVE") else None)
 
     return read

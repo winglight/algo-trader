@@ -46,7 +46,8 @@ async def persisted_performance_scope(
         if not profile.current_broker_account_id:
             raise unavailable("ACCOUNT_UNBOUND")
         stage = 'account.read'
-        account = await service.repository.account_view(profile.current_broker_account_id)
+        lookup = getattr(service.repository, "performance_account_view", None) or service.repository.account_view
+        account = await lookup(profile.current_broker_account_id)
         stage = 'scope.validate'
         if not account:
             raise unavailable("ACCOUNT_NOT_FOUND")
@@ -75,6 +76,13 @@ async def persisted_performance_scope(
         if observed != identity(after, second):
             reason = "PROFILE_REVISION_CHANGED" if observed[3] != after.revision else "BINDING_CHANGED"
             raise PerformanceAccountScopeError("ACCOUNT_SCOPE_CHANGED", reason)
+        environment = account.get("environment")
+        environment_confirmed = (
+            isinstance(environment, str) and environment in ("PAPER", "LIVE")
+            and account.get("environment_source") == second.get("environment_source") == "USER_CONFIRMED"
+            and environment == second.get("environment")
+            and account.get("performance_ref_unique") == second.get("performance_ref_unique") == 1
+        )
         return {
             "schemaVersion": "performance-account-scope.v1",
             "adapterId": adapter_id,
@@ -82,6 +90,7 @@ async def persisted_performance_scope(
             "profileRevision": after.revision,
             "brokerAccountId": after.current_broker_account_id,
             "account": actual,
+            **({"brokerEnvironment": environment} if environment_confirmed else {}),
         }
     except BrokerAccountManagementError:
         raise
