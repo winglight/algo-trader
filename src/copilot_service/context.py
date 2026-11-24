@@ -212,8 +212,11 @@ class NativeContextClient:
             chart_chat = question and scope.get('domain') in {'chart', 'trading'}
             plan_chart = chart_chat and PLAN_REQUEST.search(question) and conditional_chart(symbol.strip().upper(), timeframe)
             if chart_chat and timeframe:
+                live_params = dict(symbol=symbol, timeframe=timeframe, force_refresh='false')
+                if conditional_chart(symbol.strip().upper(), timeframe):
+                    live_params['forming'] = 'true'
                 requests.append(('market.current_bar', CURRENT_BAR_PATH,
-                                 dict(symbol=symbol, timeframe=timeframe, force_refresh='false')))
+                                 live_params))
 
             def add_chart(frame, *, suffix='', end=now, backfill=False, indicators=True):
                 interval=require_fixed_bar_timeframe_seconds(frame)

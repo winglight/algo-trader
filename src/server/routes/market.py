@@ -1246,6 +1246,7 @@ async def get_latest_bar(
         False, description="Force refresh from IB for the latest bar"
     ),
     user: AuthenticatedUser = Depends(get_current_user),
+    forming: bool = False,
 ) -> MarketLatestBarResponse:
     client = _get_market_client(request)
     try:
@@ -1257,6 +1258,7 @@ async def get_latest_bar(
             exchange=exchange,
             currency=currency,
             local_symbol=local_symbol,
+            **({"forming": True} if forming else {}),
         )
     except MarketDataServiceUnavailable as exc:
         raise HTTPException(

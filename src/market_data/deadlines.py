@@ -81,7 +81,8 @@ class MarketDeadlines:
                     extended_hours=(stream in {'bars', 'latest_price'} and not handle.config.resolved_bar_use_rth(service.settings)),
                 )
                 bootstrap = service._bootstrap_tasks.get(identity)
-                if stream == 'bars' and bootstrap is not None and not bootstrap.done():
+                if (stream == 'bars' and bootstrap is not None and not bootstrap.done()
+                        and handle.stream_started_at(stream) is None):
                     continue
                 key = ('stream',identity,stream)
                 origin = self.origins.get(key)

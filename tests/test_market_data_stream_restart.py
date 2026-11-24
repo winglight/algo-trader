@@ -1373,22 +1373,25 @@ async def test_stream_watchdog_respects_bar_restart_backoff_during_persistent_st
 
 
 @pytest.mark.asyncio
-async def test_stream_watchdog_skips_bar_restart_while_bootstrap_task_is_running() -> None:
+@pytest.mark.parametrize('live_started', [False, True])
+async def test_stream_watchdog_during_bootstrap_tracks_the_live_bar_task(live_started) -> None:
     service = MarketDataService(MarketDataServiceSettings())
     service._ib_client = SimpleNamespace(
         connection_state_snapshot=lambda: {"connected": True}
     )
+    service._live_market_data_paused = lambda **_: (False, 0)
     service._subscription_owners["MNQ"] = {"owner": SimpleNamespace(dom=0, ticker=0, bars=1)}
     service._subscriptions["MNQ"] = SimpleNamespace(
         config=SimpleNamespace(
             subscription_id="MNQ",
+            symbol="MNQ",
             enable_dom=False,
             enable_ticker=False,
             enable_bars=True,
             resolved_bar_timeframe=lambda _settings: "bar_5m",
             resolved_bar_use_rth=lambda _settings: False,
         ),
-        stream_started_at=lambda stream: monotonic() - 900.0,
+        stream_started_at=lambda stream: monotonic() - 900.0 if live_started else None,
     )
     restart_stream = AsyncMock()
     service._restart_stream = restart_stream
@@ -1407,7 +1410,10 @@ async def test_stream_watchdog_skips_bar_restart_while_bootstrap_task_is_running
             await service._bootstrap_tasks["MNQ"]
         service._bootstrap_tasks.pop("MNQ", None)
 
-    restart_stream.assert_not_awaited()
+    if live_started:
+        restart_stream.assert_awaited_once_with(service._subscriptions["MNQ"], "bars", force=True)
+    else:
+        restart_stream.assert_not_awaited()
 
 
 @pytest.mark.asyncio

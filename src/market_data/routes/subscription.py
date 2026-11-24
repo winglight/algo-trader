@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from time import monotonic
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Annotated, Any, Iterable, Mapping, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, model_validator
@@ -1407,6 +1407,7 @@ async def get_latest_bar(
         description="Force refresh from the downstream provider within the request timeout",
     ),
     service: MarketDataService = Depends(_get_service),
+    forming: Annotated[bool, Query(description="Read the current native forming bar from the active subscription")] = False,
 ) -> dict[str, Any]:
     subscription_id_value = (
         subscription_id.strip()
@@ -1427,6 +1428,12 @@ async def get_latest_bar(
 
     async def _read_latest() -> Mapping[str, Any] | None:
         try:
+            if forming:
+                return await service.get_forming_bar(
+                    symbol_value, subscription_id=subscription_id_value, timeframe=timeframe,
+                    sec_type=sec_type_value, exchange=exchange_value, currency=currency_value,
+                    local_symbol=local_symbol_value,
+                )
             if subscription_id_value:
                 latest = await service.get_latest_bar(
                     subscription_id_value,

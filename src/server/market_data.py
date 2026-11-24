@@ -3673,6 +3673,7 @@ class MarketDataServiceClient:
         exchange: str | None = None,
         currency: str | None = None,
         local_symbol: str | None = None,
+        forming: bool = False,
     ) -> MarketLatestBarResponse:
         normalized_identifier = str(subscription_id or symbol).strip()
         params: dict[str, Any] = {}
@@ -3693,6 +3694,8 @@ class MarketDataServiceClient:
         # False must be explicit: downstream defaults may differ between
         # independently deployed service versions.
         params["force_refresh"] = "true" if force_refresh else "false"
+        if forming:
+            params["forming"] = "true"
         try:
             payload = await asyncio.wait_for(
                 self._request("GET", "/market/bar/latest", params=params),

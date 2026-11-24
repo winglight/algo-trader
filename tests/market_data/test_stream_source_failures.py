@@ -1,10 +1,12 @@
 import asyncio
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 from algo_trader_broker_sdk.errors import BrokerCapabilityError, BrokerError, BrokerConnectionError
+from ati_shared_sdk.common.broker import HistoricalBar
 from ati_shared_sdk.common.broker.instrument_query import BrokerContract
 from fastapi import FastAPI
 from src.market_data.service import MarketDataService, _SubscriptionHandle, SubscriptionFeatureState
@@ -14,11 +16,140 @@ from tests.orders.test_options_journal_push import until
 
 
 @pytest.mark.asyncio
+async def test_mnq_retry_replaces_live_owner_while_old_cleanup_and_hydration_are_pending(monkeypatch):
+    service = MarketDataService(MarketDataServiceSettings(stream_watchdog_restart_threshold=6))
+    config = MarketDataSubscription(symbol='MNQ', sec_type='FUT', exchange='CME', bar_timeframe='bar_5m',
+                                    enable_bars=True, enable_dom=False, enable_ticker=False)
+    identity = config.subscription_id
+    handle = _SubscriptionHandle(service, config, object())
+    service._subscriptions[identity] = handle
+    owner = SubscriptionFeatureState()
+    owner.add_reference('risk-service', config)
+    service._subscription_owners[identity] = {'risk-service': owner}
+    service._live_market_data_paused = lambda **_: (False, 0)
+    service._active_broker_adapter_id = AsyncMock(return_value='ibkr_paper')
+    service._probe_ib_health = AsyncMock(return_value=True)
+    service._request_service_restart = AsyncMock()
+    monkeypatch.setattr('src.market_data.service.random.uniform', lambda *_: 0)
+    release = asyncio.Event()
+    attached = asyncio.Event()
+
+    class Stream:
+        def __init__(self, req_id):
+            self.req_id = req_id
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            attached.set()
+            await asyncio.Future()
+
+        async def aclose(self):
+            if self.req_id == 1:
+                await release.wait()
+
+    native = AsyncMock(side_effect=[Stream(1), Stream(2)])
+    service._ensure_ib_client = AsyncMock(return_value=SimpleNamespace(stream_historical_bars=native))
+    hydration = asyncio.create_task(release.wait())
+    service._bootstrap_tasks[identity] = hydration
+
+    async def stop(self):
+        return await self._stop_stream_task('bars', timeout=.01)
+
+    monkeypatch.setattr(_SubscriptionHandle, 'stop_bar_stream', stop)
+    handle.ensure_bar_stream_started()
+    old_task = handle.bar_task
+    try:
+        await asyncio.wait_for(attached.wait(), 1)
+        attached.clear()
+        await service._deadlines.sync()
+        assert ('stream', identity, 'bars') in service._deadlines.timers
+        service._stream_resubscribe_attempts[identity] = {'bars': 27}
+        await asyncio.wait_for(service._restart_stream(handle, 'bars', force=True), .5)
+        await asyncio.wait_for(attached.wait(), 1)
+        assert native.await_count == 2 and native.await_args.kwargs['include_open'] is True
+        assert handle.bar_request_id == 2 and handle.bar_task is not old_task
+        assert not old_task.done() and not hydration.done()
+        service._request_service_restart.assert_not_awaited()
+        release.set()
+        await asyncio.gather(old_task, return_exceptions=True)
+        assert handle.bar_request_id == 2 and handle.bar_started_at is not None
+    finally:
+        release.set()
+        await asyncio.gather(old_task, hydration, return_exceptions=True)
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_mnq_forming_ohlcv_is_readable_and_two_native_rollovers_only_persist_closed_bars(monkeypatch):
+    from src.market_data import service as module
+
+    start = datetime(2026, 11, 24, 13, 0, tzinfo=timezone.utc)
+    step = timedelta(minutes=5)
+
+    class Clock(datetime):
+        current = start + timedelta(seconds=15)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current
+
+    monkeypatch.setattr(module, 'datetime', Clock)
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(symbol='MNQ', sec_type='FUT', exchange='CME', bar_timeframe='bar_5m',
+                                    enable_bars=True, enable_dom=False, enable_ticker=False)
+    handle = _SubscriptionHandle(service, config, object())
+    identity = config.subscription_id
+    service._subscriptions[identity] = handle
+    service._history_cache_manager = SimpleNamespace(append_bars=AsyncMock())
+    service._broker_adapter_is_simulated = AsyncMock(return_value=False)
+    service._append_bars_to_redis = AsyncMock()
+    service._publish = AsyncMock()
+    service._schedule_bar_close_confirmation = Mock()
+    app = FastAPI()
+    app.include_router(router)
+    app.state.market_data_service = service
+
+    def bar(stamp, *, closed, volume):
+        return HistoricalBar(time=stamp, open=100, high=104, low=99, close=103, volume=volume,
+                             wap=None, count=None, is_closed=closed)
+
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+            params = {'symbol': 'MNQ', 'timeframe': '5m', 'forming': 'true'}
+            await service._handle_bar_update(handle, bar(start, closed=False, volume=20))
+            await service._handle_bar_update(handle, bar(start, closed=False, volume=42))
+            preview = (await client.get('/market/bar/latest', params=params)).json()
+            assert [preview[key] for key in ('open', 'high', 'low', 'close', 'volume', 'is_closed')] == [100, 104, 99, 103, 42, False]
+            service._append_bars_to_redis.assert_not_awaited()
+            service._history_cache_manager.append_bars.assert_not_awaited()
+            service._publish.assert_not_awaited()
+            for offset in (0, 1):
+                opening = start + step * offset
+                Clock.current = opening + step + timedelta(seconds=1)
+                assert (await client.get('/market/bar/latest', params=params)).status_code == 404
+                await service._handle_bar_update(handle, bar(opening, closed=False, volume=77))
+                await service._handle_bar_update(handle, bar(opening, closed=True, volume=120 + offset))
+                await service._handle_bar_update(handle, bar(opening + step, closed=False, volume=3))
+                active = (await client.get('/market/bar/latest', params=params)).json()
+                assert datetime.fromisoformat(active['timestamp']) == opening + step
+                assert active['is_closed'] is False
+
+        for write in (service._append_bars_to_redis, service._history_cache_manager.append_bars):
+            rows = [call.args[1][0] if call.args else call.kwargs['bars'][0] for call in write.await_args_list]
+            assert [row['is_closed'] for row in rows] == [True, True]
+            assert [row['volume'] for row in rows] == [120, 121]
+            assert [datetime.fromisoformat(row['timestamp']) for row in rows] == [start, start + step]
+        assert len(await service.get_historical_bars(identity)) == 2
+    finally:
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_runner_owner_loss_automatically_resubscribes_and_publishes_the_next_qqq_bar(monkeypatch):
-    from datetime import datetime, timedelta, timezone
-    from unittest.mock import Mock
     from ati_shared_sdk.common.broker.client import BrokerRunnerClient, _RemoteStream
-    from ati_shared_sdk.common.broker.dto import HistoricalBar, dataclass_to_payload
+    from ati_shared_sdk.common.broker.dto import dataclass_to_payload
 
     class Listener:
         def __init__(self, bar=None):

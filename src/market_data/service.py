@@ -10,7 +10,7 @@ import inspect
 from collections import deque
 from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
-from contextlib import suppress, aclosing, asynccontextmanager
+from contextlib import AsyncExitStack, suppress, aclosing, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
 import math
@@ -1828,6 +1828,7 @@ class _SubscriptionHandle:
     dom_task: asyncio.Task[None] | None = None
     ticker_task: asyncio.Task[None] | None = None
     daily_chart_quotes: asyncio.Queue[tuple[datetime, float]] | None = field(default=None, init=False, repr=False)
+    forming_bar: Mapping[str, Any] | None = field(default=None, init=False, repr=False)
     last_bar_monotonic: float = 0.0
     last_dom_monotonic: float = 0.0
     last_ticker_monotonic: float = 0.0
@@ -1961,11 +1962,8 @@ class _SubscriptionHandle:
             return True
         if not task.done():
             task.cancel()
-            try:
-                await asyncio.wait_for(task, timeout=timeout)
-            except asyncio.CancelledError:
-                pass
-            except asyncio.TimeoutError:
+            done, _ = await asyncio.wait({task}, timeout=timeout)
+            if not done:
                 LOGGER.warning(
                     "Timed out waiting for %s stream to stop for %s",
                     stream,
@@ -1979,13 +1977,16 @@ class _SubscriptionHandle:
                         "forced_detach": True,
                     },
                 )
-                if getattr(self, attr) is task:
-                    setattr(self, attr, None)
-                self._mark_stream_stopped(stream)
-                return True
+                task.add_done_callback(lambda finished: None if finished.cancelled() else finished.exception())
+            else:
+                with suppress(asyncio.CancelledError):
+                    task.result()
         if getattr(self, attr) is task:
             setattr(self, attr, None)
-        self._mark_stream_stopped(stream)
+        if getattr(self, attr) is None:
+            if stream == "bars":
+                self.forming_bar = None
+            self._mark_stream_stopped(stream)
         return True
 
     async def stop_bar_stream(self) -> bool:
@@ -2058,8 +2059,13 @@ class _SubscriptionHandle:
             for owner in self.service._subscription_owners.get(self.config.subscription_id, {}):
                 self.service.change_signals.notify('market.subscription.lost', owner)
 
+    async def _close_bar_stream(self, stream) -> None:
+        if self.owns_stream_task("bars"):
+            self.bar_request_id = None
+            self.forming_bar = None
+        await _close_async_iterator(stream)
+
     async def _run_bar_stream(self) -> None:
-        competing_session_failures = 0
         daily_chart_task = None
         try:
             LOGGER.info(
@@ -2098,11 +2104,10 @@ class _SubscriptionHandle:
                     )
                     use_rth = self.config.resolved_bar_use_rth(self.service.settings)
                     daily_session = None
-                    if (
-                        timeframe == "bar_1d"
-                        and self.config.keep_up_to_date
-                        and await self.service._active_broker_adapter_id() == "ibkr_paper"
-                    ):
+                    futures_preview = timeframe == "bar_5m" and self.config.sec_type in {"FUT", "FUTURE"}
+                    ibkr_updates = (self.config.keep_up_to_date and (timeframe == "bar_1d" or futures_preview)
+                                    and await self.service._active_broker_adapter_id() == "ibkr_paper")
+                    if ibkr_updates and timeframe == "bar_1d":
                         daily_session = self.service._native_daily_session(self.config, timeframe, use_rth)
                         if (
                             daily_chart_task is None
@@ -2112,7 +2117,9 @@ class _SubscriptionHandle:
                             daily_chart_task = asyncio.create_task(
                                 self.service._run_paxos_daily_chart(self, client, contract, self.daily_chart_quotes)
                             )
-                    async with self.service._claim_live_request(
+                    # Exit the claim before waiting for the old remote owner to
+                    # close, so a stalled DELETE cannot block a replacement.
+                    async with AsyncExitStack() as cleanup, self.service._claim_live_request(
                         stream="bars",
                         symbol=self.config.symbol,
                         timeframe=timeframe,
@@ -2139,9 +2146,10 @@ class _SubscriptionHandle:
                                     use_rth=use_rth,
                                     keep_up_to_date=self.config.keep_up_to_date,
                                     emit_history=False,
-                                    **({"include_open": True} if daily_session else {}),
+                                    **({"include_open": True} if daily_session or (ibkr_updates and futures_preview) else {}),
                                 )
-                        )
+                            )
+                        cleanup.push_async_callback(self._close_bar_stream, stream)
                         LOGGER.info(
                             "Live bar stream subscribed",
                             extra={
@@ -2152,19 +2160,14 @@ class _SubscriptionHandle:
                                 "duration": _live_bar_stream_duration(timeframe),
                             },
                         )
-                        try:
-                            self.bar_request_id = getattr(stream, "req_id", None)
-                            async for bar in stream:
-                                if not self.owns_stream_task("bars"):
-                                    break
-                                if daily_session:
-                                    await self.service._handle_bar_update(self, bar, daily_session=daily_session)
-                                else:
-                                    await self.service._handle_bar_update(self, bar)
-                                competing_session_failures = 0
-                        finally:
-                            self.bar_request_id = None
-                            await _close_async_iterator(stream)
+                        self.bar_request_id = getattr(stream, "req_id", None)
+                        async for bar in stream:
+                            if not self.owns_stream_task("bars"):
+                                break
+                            if daily_session:
+                                await self.service._handle_bar_update(self, bar, daily_session=daily_session)
+                            else:
+                                await self.service._handle_bar_update(self, bar)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
@@ -2186,11 +2189,12 @@ class _SubscriptionHandle:
                 daily_chart_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await daily_chart_task
-            self.bar_request_id = None
             current_task = _safe_current_task()
             if self.bar_task is current_task:
+                self.bar_request_id = None
+                self.forming_bar = None
                 self.bar_task = None
-            self._mark_stream_stopped("bars")
+                self._mark_stream_stopped("bars")
 
     async def _run_dom_stream(self) -> None:
         depth = self.config.depth_rows or self.service.settings.default_depth_rows
@@ -4203,6 +4207,26 @@ class MarketDataService:
             local_symbol=local_symbol,
         )
 
+    async def get_forming_bar(
+        self, symbol: str, *, subscription_id: str | None = None, timeframe: str | None = None,
+        sec_type: str | None = None, exchange: str | None = None, currency: str | None = None,
+        local_symbol: str | None = None,
+    ) -> Mapping[str, Any] | None:
+        if subscription_id is None:
+            try:
+                config, _ = await self._resolve_subscription(
+                    symbol, timeframe=timeframe, sec_type=sec_type, exchange=exchange,
+                    currency=currency, local_symbol=local_symbol, require_active=True, required_capability="bars",
+                )
+            except SymbolSubscriptionNotFoundError:
+                return None
+            subscription_id = config.subscription_id
+        handle = self._subscriptions.get(subscription_id)
+        bar = handle.forming_bar if handle is not None and handle.config.enable_bars else None
+        if bar is None or datetime.now(UTC) >= bar["end"]:
+            return None
+        return bar
+
     async def get_latest_dom_by_symbol(
         self,
         symbol: str,
@@ -5106,6 +5130,9 @@ class MarketDataService:
         subscription_id = handle.config.subscription_id
         existing = self._bootstrap_tasks.get(subscription_id)
         if existing is not None and not existing.done():
+            # A recovery can replace the live task while an older history
+            # hydration is still pending. Deduplicate the read, not the stream.
+            self._maybe_start_bar_stream_after_bootstrap(handle)
             return
 
         async def _run() -> None:
@@ -6169,6 +6196,27 @@ class MarketDataService:
         timeframe = handle.config.resolved_bar_timeframe(self.settings)
         timestamp = bar_dict["timestamp"]
         watermark = self._bar_watermarks.get(handle.config.subscription_id)
+        native_closed = getattr(bar, "is_closed", None)
+        if native_closed is not None:
+            if watermark and timestamp < watermark:
+                return
+            _, _, start, end = _resolve_bar_interval_metadata(
+                timeframe=timeframe, bar_size=handle.config.resolved_bar_size(self.settings), timestamp=timestamp,
+            )
+            if start is None or end is None or received_at < start:
+                return
+            if native_closed is False:
+                if received_at >= end or timestamp == watermark:
+                    return
+                preview, _ = self._normalise_bar_values(handle.config, bar_dict)
+                handle.forming_bar = dict(
+                    preview, status="ok", symbol=handle.config.symbol, subscription_id=handle.config.subscription_id,
+                    timeframe=timeframe, start=start, end=end, is_closed=False, observed_at=received_at,
+                )
+                return
+            if received_at < end:
+                return
+            bar_dict.update(start=start, end=end, is_closed=True)
         if daily_session:
             bounds = daily_session(bar.time)
             if bounds is None:
@@ -8958,7 +9006,8 @@ class MarketDataService:
                 )
                 if paused:
                     continue
-                if stream == "bars" and bootstrap_task is not None and not bootstrap_task.done():
+                if (stream == "bars" and bootstrap_task is not None and not bootstrap_task.done()
+                        and handle.stream_started_at(stream) is None):
                     continue
                 latest_price_payload = latest_price_snapshot.get(subscription_id)
                 if latest_price_payload is not None and (latest_price_payload.get('delivery_kind') in {'READ','CACHED'} or latest_price_payload.get('heartbeat')):
@@ -10448,7 +10497,12 @@ class MarketDataService:
             0, int(getattr(self.settings, "stream_watchdog_restart_threshold", 0) or 0)
         )
         if threshold and attempt_number >= threshold:
-            if stream == "latest_price":
+            if stream == "bars" and self._competing_live_session_snapshot() is None:
+                # Replace the individual bar owner while the broker is up.
+                # The broker health path handles real connection outages.
+                if not await self._probe_ib_health():
+                    return
+            elif stream == "latest_price":
                 LOGGER.warning(
                     "market.subscription.latest_price_stream_restart_exhausted",
                     extra={
