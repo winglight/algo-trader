@@ -218,8 +218,10 @@ def test_intraday_move_question_searches_public_market_and_company_news():
     assert [item['title'] for item in parts['market.external_news']['items']] == ['Company announcement']
 
 
-@pytest.mark.parametrize('higher', ['1h', '1d'])
-def test_chart_chat_uses_completed_bars_for_trend_and_levels_on_two_timeframes(higher):
+@pytest.mark.parametrize('higher, forming_source', [
+    ('1h', '/market/bar/latest'), ('1d', '/market/bar/latest'), ('1h', '/market/historical'), ('1h', None),
+])
+def test_chart_chat_uses_completed_bars_for_trend_and_levels_on_two_timeframes(higher, forming_source):
     frames = {'5m': (5, [100, 104, 102, 106, 104, 108, 106, 110, 108, 112, 110, 111]),
               higher: (60 if higher == '1h' else 1440, list(range(200, 188, -1)))}
     historical_calls = []
@@ -228,6 +230,8 @@ def test_chart_chat_uses_completed_bars_for_trend_and_levels_on_two_timeframes(h
         if request.url.path == '/market/bar/latest':
             assert request.url.params['force_refresh'] == 'false'
             assert request.url.params['timeframe'] == '5m'
+            if forming_source != request.url.path:
+                return httpx.Response(404)
             return httpx.Response(200, json=dict(status='ok', symbol='MNQ', timestamp=NOW.isoformat(),
                                                open=111, high=114, low=110, close=113, volume=1234))
         if request.url.path == '/market/price/latest':
@@ -244,7 +248,12 @@ def test_chart_chat_uses_completed_bars_for_trend_and_levels_on_two_timeframes(h
             bars = [dict(timestamp=(NOW - interval * (len(closes) - index)).isoformat(),
                          low=close - 1, high=close + 1, close=close)
                     for index, close in enumerate(closes)]
-            bars.append(dict(timestamp=NOW.isoformat(), is_closed=False, low=998, high=1000, close=999))
+            if frame == '5m' and forming_source == request.url.path:
+                bars.append(dict(timestamp=NOW.isoformat(), is_closed=False, open=111, low=110,
+                                 high=114, close=113, volume=1234))
+            else:
+                bars.append(dict(timestamp=NOW.isoformat(), end=(NOW + interval).isoformat(), is_closed=True,
+                                 open=999, low=998, high=1000, close=999))
             return httpx.Response(200, json=dict(symbol='MNQ', timeframe='bar_' + frame, items=bars, count=len(bars)))
         return httpx.Response(503)
 
@@ -257,8 +266,12 @@ def test_chart_chat_uses_completed_bars_for_trend_and_levels_on_two_timeframes(h
         assert 'Downward bias' in prompt['chartStructure']['answer']
         assert 'holdRationale' not in kwargs['response_schema']['properties']
         by_kind = {part['kind']: part['data'] for part in prompt['evidenceSnapshot']['parts']}
-        assert by_kind['market.current_bar']['volume'] == 1234
-        assert by_kind['market.current_bar']['is_closed'] is False
+        if forming_source:
+            current = next(part for part in prompt['evidenceSnapshot']['parts'] if part['kind'] == 'market.current_bar')
+            assert current['nativePath'] == forming_source
+            assert current['data']['volume'] == 1234 and current['data']['is_closed'] is False
+        else:
+            assert 'market.current_bar' not in by_kind
         return dict(answer='Unverified model interpretation', recommendation='HOLD')
 
     async def run():
@@ -275,8 +288,12 @@ def test_chart_chat_uses_completed_bars_for_trend_and_levels_on_two_timeframes(h
     assert '**5m** Latest completed close 111.00. Upward bias' in result['answer']
     assert 'Support to watch at 107.00. Resistance to watch at 113.00.' in result['answer']
     assert f'**{higher}** Latest completed close 189.00. Downward bias' in result['answer']
-    assert 'Forming bar Open 111.00, High 114.00, Low 110.00, Last in bar 113.00, Volume so far 1234.00' in result['answer']
-    assert 'Price is above the bar open' in result['answer']
+    if forming_source:
+        assert 'Forming bar Open 111.00, High 114.00, Low 110.00, Last in bar 113.00, Volume so far 1234.00' in result['answer']
+        assert 'Price is above the bar open' in result['answer']
+        assert 'MARKET_CURRENT_BAR_UNAVAILABLE' not in context['missingInputs']
+    else:
+        assert 'The forming bar is unavailable.' in result['answer']
     assert 'Latest trade at capture 113.25' in result['answer']
     assert '999' not in result['answer']
     parts = {part['kind']: part['id'] for part in context['parts']}

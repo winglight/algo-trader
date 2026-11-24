@@ -19,6 +19,9 @@ _NEWS_CITATION = re.compile(r'\{\{source:(news_[a-z])\}\}')
 _PLAN_REQUEST = re.compile(r'(交易|条件|入场|突破|跌破)\s*(计划|方案)|\b(trade|trading|entry|conditional|breakout)\s+plans?\b', re.I)
 _RECHECK_PLAN = {'COPILOT_ADVICE_NO_TRADE', 'COPILOT_ADVICE_TRIGGER_TOO_FAR',
                  'COPILOT_ADVICE_TRIGGER_ALREADY_PASSED', 'COPILOT_OUTPUT_PLAN_QUALITY'}
+_SCREEN_REASONS = ('COPILOT_OUTPUT_PLAN_QUALITY', 'COPILOT_ADVICE_INVALIDATED_STRUCTURE',
+                   'COPILOT_ADVICE_NO_STRUCTURAL_TARGET', 'COPILOT_ADVICE_NO_STRUCTURAL_STOP',
+                   'COPILOT_ADVICE_TRIGGER_TOO_FAR')
 _RECOMMENDATION_HEADING = re.compile(r'^\s*[#*>-]*\s*(?:HOLD|IMMEDIATE|CONDITIONAL)\b|^\s*[#*>-]*\s*不交易', re.I)
 
 _MARKET_BRIEF = [
@@ -43,6 +46,18 @@ def _observation_only_hold(user, context, reason, *, diagnostics=None):
                                              'Conditional trade advice currently requires a five-minute futures chart.'),
         'COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE': ('未能同时核验同一标的的近期连续完结K线和最新实际成交价。先等所需数据齐备，再评估方向。',
                                                       'A recent continuous series of completed bars and a fresh traded price could not both be verified for the same instrument. Reassess when both are available.'),
+        'COPILOT_ADVICE_SNAPSHOT_EXPIRED': ('回答生成期间，行情快照已超过条件计划的有效时限。请基于最新行情重新分析。',
+                                           'The chart snapshot expired while the reply was generated. Reassess using current market data.'),
+        'COPILOT_ADVICE_CANDIDATE_NOT_CONFIRMED': ('模型复核后暂缓推荐已通过规则初筛的近端候选。',
+                                                  'Model review withheld the nearby setup after it passed the rule-based screen.'),
+        'COPILOT_ADVICE_NO_PENDING_LEVEL': ('近期完结K线没有可核验且尚待收盘确认的突破水平。',
+                                           'The recent completed bars did not establish a breakout level that still awaits close confirmation.'),
+        'COPILOT_ADVICE_NO_STRUCTURAL_STOP': ('近端候选缺少可核验的结构止损位。',
+                                             'The nearby setup lacks a verified structural stop.'),
+        'COPILOT_ADVICE_NO_STRUCTURAL_TARGET': ('近端候选的触发位之外，当前样本没有可核验的目标结构。',
+                                               'The sampled bars do not establish a target beyond the nearby trigger.'),
+        'COPILOT_ADVICE_INVALIDATED_STRUCTURE': ('近期价格已经触及候选的止损或目标区域，原有结构不适合提前布控。',
+                                                 'Recent price action has already reached the stop or target area of the setup.'),
         'COPILOT_OUTPUT_PLAN_QUALITY': ('候选机会的可验证收益相对风险不足，未达到最低标准。需要更大的可验证空间，不能靠移动止损或目标来通过检查。',
                                         'The verified potential reward of the candidate does not meet the minimum relative to the risk. Reassess only when the market provides more room, not by moving the stop or target.'),
     }
@@ -54,6 +69,13 @@ def _observation_only_hold(user, context, reason, *, diagnostics=None):
                        if cn else f'The candidate is {diagnostics["distance"]:.2f} points from the latest trade, '
                        f'beyond the {diagnostics["budget"]:.2f}-point short-term screen based on recent closed bars. '
                        'Reassess if the distance narrows or the market structure changes.')
+    if reason == 'COPILOT_OUTPUT_PLAN_QUALITY' and diagnostics:
+        risk, reward = diagnostics['risk'], diagnostics['reward']
+        minimum = MINIMUM_RECOMMENDATION_REWARD_RISK
+        reason_text = (f'最接近门槛的候选有 {reward:.2f} 点目标空间和 {risk:.2f} 点结构风险，'
+                       f'毛收益风险比为 {reward / risk:.2f}:1，低于 {minimum}:1 的要求。'
+                       if cn else f'The best screened setup offers {reward:.2f} points of potential reward for '
+                       f'{risk:.2f} points of structural risk. The gross ratio is {reward / risk:.2f}:1, below the {minimum}:1 minimum.')
     prefix = ('**HOLD：不交易。** ' if cn else '**HOLD: No trade.** ')
     lead = prefix + (reason_text + '\n\n' if reason_text else '')
     raw = dict(answer=lead + observed, facts=[], evidenceRefs=[])
@@ -235,13 +257,15 @@ async def answer_chat(complete, *, request_id, user, messages, constraints, cont
     observation = _observation_request(user, context)
     chinese = any('\u4e00' <= char <= '\u9fff' for char in user)
     move, move_facts = recent_price_move(context, chinese) if causal and not _historical_observation(context) else ('', [])
-    market, _ = (None, None) if observation else conditional_market(context)
-    candidates = nearby_candidates(context, market) if market else []
+    plan_requested = not observation and _PLAN_REQUEST.search(user)
+    market, market_reason = (None, None) if observation else conditional_market(context)
+    rejections = {}
+    candidates = nearby_candidates(context, market, rejected=rejections) if market else []
     prompt = dict(task='Answer the user in their language. Return one JSON object matching outputSchema.',
         rules=['No tools or trading authority. Never claim to have submitted an operation.',
                'For directional analysis make exactly one recommendation. HOLD means no trade: tradePlans and contingencyPlans must both be empty. No contingency, draft, hypothetical order or entry/stop/target recipe in prose. The server renders the verified chart structure for HOLD.',
                'Before making a recommendation, assess the trend and support/resistance across multiple completed bars. Consider the selected and higher timeframes separately when available. Use chartStructure as a server-computed observation from the frozen native bars. Its levels are areas to watch, not proof of a valid trade. Treat conflicting timeframes and gaps in bar coverage as uncertainty.',
-               'When the user asks for a plan, evaluate it before the event. A nearby breakout level can support a plan while price is in range and has yet to close beyond the level. Use CONDITIONAL to offer one evidenced plan for review now, with a future finalized five-minute close as the trigger. Check the distance from the latest trade against conditionalDistanceLimit. Use nearbyConditionalCandidates when supplied and copy the chosen proposal and facts exactly. If evidence cannot support a nearby plan or fresh market data is missing, choose HOLD.',
+               'When the user asks for a plan, evaluate it before the event. A nearby breakout level can support a plan while price is in range and has yet to close beyond the level. Use CONDITIONAL to offer one evidenced plan for review now, with a future finalized five-minute close as the trigger. Check the distance from the latest trade against conditionalDistanceLimit. When nearbyConditionalCandidates are supplied, choose one and copy its proposal and facts exactly unless current evidence invalidates all of them. A pending trigger and missing optional forming-bar data are not reasons on their own to reject a setup that passes the screen. If evidence cannot support a nearby plan or fresh market data is missing, choose HOLD.',
                'Use market.current_bar open, high, low, bar-to-date close and accumulated volume together with the most recent actual trade. Read the forming bar for location, range, price movement from open and whether price has touched levels. Its volume is partial; compare it only with comparable coverage. Use finalized bars for price structure and completed-close confirmation. The trade and bar have independent source clocks; state missing intrabar data and never substitute a previous close as the live trade.',
                f'Before proposing a plan, calculate risk = abs(entry-stop), reward = abs(target-entry), and reward/risk from exact evidence-backed prices. Every selectable target must offer at least {MINIMUM_RECOMMENDATION_REWARD_RISK}:1 gross reward/risk; this is a minimum recommendation-quality floor, not proof of profitability. Assess nearby obstacles and room remaining after the move. Account for tick size, spread and fees when supplied; otherwise state that net reward is unknown. Never invent a distant target, move entry, or tighten a structurally justified stop to pass the floor. If supported prices cannot meet it, recommend HOLD and explain what evidence or setup change would justify reconsideration.',
                'State only the current recommendation and its principal reason. Never say a candle closed through a price unless the exact completed bar closed beyond it in the indicated direction; touches and latest quotes are not close confirmations. An IMMEDIATE entry has no future condition.',
@@ -299,12 +323,22 @@ async def answer_chat(complete, *, request_id, user, messages, constraints, cont
                 instruction=('Regenerate an OBSERVATION explaining the move or what remains unverified. Use exact evidence and source citation markers.'
                              if causal else 'Regenerate against the SAME frozen evidence and schema. Use exact allowed references, valid pointers and the exact source citation markers when using public headlines. For HOLD, omit all plans including in prose. CONDITIONAL can return one near-term plan only. Omit unsupported or low reward/risk plans. Never move entry, stop or targets to manufacture a qualifying ratio.'))
             continue
-        if (attempt == 0 and candidates and _PLAN_REQUEST.search(user)
-                and validated.get('adviceReason') in _RECHECK_PLAN and conditional_market(context, now)[0] is not None):
+        if (attempt == 0 and candidates and plan_requested and validated.get('adviceReason') in _RECHECK_PLAN
+                and conditional_market(context, now)[0] is not None):
             prompt['validationFeedback'] = dict(code=validated['adviceReason'],
                 instruction='Evaluate the supplied nearbyConditionalCandidates for this plan request. A future break is the trigger to monitor after enabling, not a prerequisite for offering the plan. Select one supported pending setup and copy its evidence, or keep HOLD if the market evidence makes those setups unsuitable. Do not move any price.')
             continue
         break
+    if plan_requested and validated.get('adviceReason') in {
+            'COPILOT_ADVICE_NO_TRADE', 'COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE'}:
+        reason = market_reason
+        if market and conditional_market(context, now)[0] is None:
+            reason = 'COPILOT_ADVICE_SNAPSHOT_EXPIRED'
+        elif market and validated['adviceReason'] == 'COPILOT_ADVICE_NO_TRADE':
+            reason = ('COPILOT_ADVICE_CANDIDATE_NOT_CONFIRMED' if candidates else
+                      next((code for code in _SCREEN_REASONS if code in rejections), 'COPILOT_ADVICE_NO_PENDING_LEVEL'))
+        if reason:
+            validated = _observation_only_hold(user, context, reason, diagnostics=rejections.get(reason))
     if move_facts:
         verified = resolve_facts(dict(answer=move, facts=move_facts), context)
         existing = {fact['id'] for fact in verified['facts']}

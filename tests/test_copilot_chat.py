@@ -126,7 +126,8 @@ def pending_breakout_snapshot():
                      parts=parts, evidenceRefs=[part['id'] for part in parts], missingInputs=[])
 
 
-def test_qualified_plan_can_be_reviewed_before_breakout_after_a_generic_hold(monkeypatch):
+@pytest.mark.parametrize('endorsed', [True, False])
+def test_qualified_plan_is_reviewed_before_breakout_after_a_generic_hold(monkeypatch, endorsed):
     now, context = pending_breakout_snapshot()
     monkeypatch.setattr('src.copilot_service.chat.datetime', SimpleNamespace(now=lambda _: now))
     prompts = []
@@ -137,7 +138,7 @@ def test_qualified_plan_can_be_reviewed_before_breakout_after_a_generic_hold(mon
         candidate, = prompt['nearbyConditionalCandidates']
         assert candidate['distanceFromTrade'] == '2'
         assert float(prompt['conditionalDistanceLimit']) >= 2
-        if 'validationFeedback' not in prompt:
+        if 'validationFeedback' not in prompt or not endorsed:
             return dict(answer='Wait for a confirmed breakout.', recommendation='HOLD')
         return dict(answer='Pending breakout.', recommendation='CONDITIONAL',
                     tradePlans=[candidate['proposal']], facts=candidate['facts'])
@@ -145,6 +146,10 @@ def test_qualified_plan_can_be_reviewed_before_breakout_after_a_generic_hold(mon
     result = asyncio.run(answer_chat(complete, request_id='pending', user='Give a nearby conditional trade plan.',
                                      messages=[], constraints={}, context=context))
     assert len(prompts) == 2 and prompts[0]['evidenceSnapshot'] == prompts[1]['evidenceSnapshot']
+    if not endorsed:
+        assert result['recommendation'] == 'HOLD' and result['tradePlans'] == []
+        assert result['adviceReason'] == 'COPILOT_ADVICE_CANDIDATE_NOT_CONFIRMED'
+        return
     assert result['recommendation'] == 'CONDITIONAL' and result['executionAuthority'] is False
     plan, = result['tradePlans']
     assert (plan['entryPrice'], plan['stopLossPrice'], plan['takeProfitPrices']) == ('116', '110.5', ['130'])
@@ -160,6 +165,84 @@ def test_shortlist_uses_actual_trade_distance_and_the_forming_bar_range():
     touched_stop = deepcopy(context)
     touched_stop['parts'][2]['data']['low'] = 109
     assert nearby_candidates(touched_stop, conditional_market(touched_stop)[0]) == []
+
+
+@pytest.mark.parametrize('forming_available', [True, False])
+def test_latest_closed_edge_can_be_monitored_without_an_extra_bar(monkeypatch, forming_available):
+    now, context = pending_breakout_snapshot()
+    monkeypatch.setattr('src.copilot_service.chat.datetime', SimpleNamespace(now=lambda _: now))
+    context['parts'][0]['data']['items'][-1].update(high=117, close=116.25)
+    context['parts'][1]['data']['price'] = 116.5
+    if forming_available:
+        context['parts'][2]['data'].update(open=116.25, high=116.75, low=114.25, close=116.5)
+    else:
+        context['parts'].pop()
+        context['evidenceRefs'].remove('live')
+        context['missingInputs'] = ['MARKET_CURRENT_BAR_UNAVAILABLE']
+
+    async def complete(**kwargs):
+        candidate, = json.loads(kwargs['prompt'])['nearbyConditionalCandidates']
+        return dict(answer='Pending breakout.', recommendation='CONDITIONAL',
+                    tradePlans=[candidate['proposal']], facts=candidate['facts'])
+
+    result = asyncio.run(answer_chat(complete, request_id='closed-edge', user='Give a nearby conditional trade plan.',
+                                     messages=[], constraints={}, context=context))
+    assert result['recommendation'] == 'CONDITIONAL'
+    plan, = result['tradePlans']
+    assert (plan['entryPrice'], plan['stopLossPrice'], plan['takeProfitPrices']) == ('117', '110.5', ['130'])
+    assert result['executionAuthority'] is False
+
+
+def test_mnq_pullback_reports_screened_reward_and_risk_after_model_hold(monkeypatch):
+    _, context = pending_breakout_snapshot()
+    now = datetime(2026, 11, 24, 1, 27, 20, tzinfo=timezone.utc)
+    monkeypatch.setattr('src.copilot_service.chat.datetime', SimpleNamespace(now=lambda _: now))
+    prices = [
+        (26858.5, 26799.5, 26845.25), (26863.75, 26794.5, 26796.5),
+        (26828.25, 26775, 26814.75), (26847.75, 26809.5, 26836.75),
+        (26837.5, 26813.75, 26829.25), (26835.75, 26807.25, 26833.25),
+        (26880.75, 26827.75, 26874), (26930.25, 26866.75, 26901.5),
+        (27020, 26892.5, 27013.75), (27035.75, 26958, 26990.25),
+        (27003.25, 26942.25, 26946), (26979.25, 26941.25, 26952),
+    ]
+    context['capturedAt'] = now.isoformat()
+    slot = now.replace(minute=25, second=0)
+    context['parts'][0]['data'].update(windowEnd=now.isoformat(), items=[
+        dict(timestamp=(slot - timedelta(minutes=5 * (len(prices) - index))).isoformat(),
+             high=high, low=low, close=close)
+        for index, (high, low, close) in enumerate(prices)
+    ])
+    context['parts'][1]['data'].update(price=26959.25, timestamp='2026-11-24T01:27:19.589846Z')
+    context['parts'].pop()
+    context['evidenceRefs'].remove('live')
+    context['missingInputs'] = ['MARKET_CURRENT_BAR_UNAVAILABLE']
+
+    async def complete(**kwargs):
+        assert 'nearbyConditionalCandidates' not in json.loads(kwargs['prompt'])
+        return dict(answer='No plan available.', recommendation='HOLD')
+
+    result = asyncio.run(answer_chat(complete, request_id='mnq-pullback', user='Give a nearby conditional trade plan.',
+                                     messages=[], constraints={}, context=context))
+    assert result['adviceReason'] == 'COPILOT_OUTPUT_PLAN_QUALITY'
+    assert result['tradePlans'] == []
+    assert '134.00 points of potential reward for 94.50 points of structural risk' in result['answer']
+    assert '1.42:1' in result['answer']
+    assert 'The forming bar is unavailable.' in result['answer']
+
+
+def test_expired_market_snapshot_is_reported_instead_of_generic_hold(monkeypatch):
+    now, context = pending_breakout_snapshot()
+    monkeypatch.setattr('src.copilot_service.chat.datetime',
+                        SimpleNamespace(now=lambda _: now + timedelta(seconds=31)))
+
+    async def complete(**kwargs):
+        assert kwargs['request_id'] == 'expired'
+        return dict(answer='Wait.', recommendation='HOLD')
+
+    result = asyncio.run(answer_chat(complete, request_id='expired', user='Give a nearby conditional trade plan.',
+                                     messages=[], constraints={}, context=context))
+    assert result['adviceReason'] == 'COPILOT_ADVICE_SNAPSHOT_EXPIRED'
+    assert result['tradePlans'] == []
 
 
 @pytest.mark.parametrize('second_is_valid', [True, False])

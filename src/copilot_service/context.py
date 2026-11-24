@@ -13,7 +13,7 @@ from urllib.parse import quote
 import httpx
 from ati_shared_sdk.common.http_security import create_access_token
 from ati_shared_sdk.common.workflow_timeframes import normalize_workflow_timeframe_token, require_fixed_bar_timeframe_seconds
-from .chart_live import CURRENT_BAR_PATH, PRICE_PATH, project_current_bar
+from .chart_live import CURRENT_BAR_PATH, HISTORICAL_BAR_PATH, PRICE_PATH, project_current_bar
 from .generation import canonical
 from .market_research import NEWS_URL, higher_chart_timeframes, mentioned_index, plan_market_research
 
@@ -196,7 +196,7 @@ class NativeContextClient:
                     params['wait_for_backfill'] = 'true'
                 else:
                     params['schedule_backfill'] = 'false'
-                requests.append(('market.bars'+suffix,'/market/historical',params))
+                requests.append(('market.bars'+suffix,HISTORICAL_BAR_PATH,params))
                 if indicators:
                     requests.append(('market.indicators'+suffix,'/market/indicators/snapshot',dict(symbol=symbol,timeframe=frame)))
 
@@ -258,6 +258,23 @@ class NativeContextClient:
                             or ('timeframe' in value and normalize_workflow_timeframe_token(value['timeframe'])
                                 != normalize_workflow_timeframe_token(params['timeframe']))):
                         packet['missingInputs'].append(code+'_INVALID' if supplemental else 'BARS_PAYLOAD_INVALID');continue
+                    if (not supplemental and 'MARKET_CURRENT_BAR_UNAVAILABLE' in packet['missingInputs']
+                            and value.get('symbol') == symbol.strip().upper() and value.get('timeframe')):
+                        # The shared chart cache may have an explicit open bar even when
+                        # the latest-bar read has no suitable subscription snapshot.
+                        forming = []
+                        for row in value['items']:
+                            if (not isinstance(row, dict) or row.get('is_closed') is not False
+                                    or row.get('symbol', value['symbol']) != value['symbol']):
+                                continue
+                            native = dict(row, status='ok', symbol=value['symbol'],
+                                          timeframe=row.get('timeframe', value['timeframe']))
+                            current = project_current_bar(native, symbol, timeframe, now)
+                            if current is not None:
+                                forming.append(current)
+                        if len(forming) == 1:
+                            part('market.current_bar', path, forming[0])
+                            packet['missingInputs'].remove('MARKET_CURRENT_BAR_UNAVAILABLE')
                     for bar in value['items']:
                         stamp=parse_time(bar.get('timestamp')) if isinstance(bar,dict) else None
                         if not stamp or bar.get('is_closed') is False:

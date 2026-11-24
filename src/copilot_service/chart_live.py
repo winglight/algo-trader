@@ -8,6 +8,7 @@ from ati_shared_sdk.common.workflow_timeframes import normalize_workflow_timefra
 from .conditional_advice import QUOTE_AGE, stamp
 
 CURRENT_BAR_PATH = '/market/bar/latest'
+HISTORICAL_BAR_PATH = '/market/historical'
 PRICE_PATH = '/market/price/latest'
 OHLC = ('open', 'high', 'low', 'close')
 
@@ -40,14 +41,22 @@ def project_current_bar(value, symbol, timeframe, at):
     return result
 
 
+def current_chart_bar(context):
+    scope = (context or {}).get('scope', {})
+    symbol = (scope.get('instrument') or '').strip().upper()
+    return next((part for part in (context or {}).get('parts', [])
+                 if part.get('kind') == 'market.current_bar' and part.get('source') == 'market-data'
+                 and part.get('nativePath') in {CURRENT_BAR_PATH, HISTORICAL_BAR_PATH}
+                 and part['data'].get('symbol') == symbol
+                 and part['data'].get('timeframe') == scope.get('timeframe')), None)
+
+
 def append_live_observations(result, context, user):
     scope = (context or {}).get('scope', {})
     if scope.get('domain') not in {'chart', 'trading'} or not scope.get('instrument') or not scope.get('timeframe'):
         return result
     chinese = any('\u4e00' <= char <= '\u9fff' for char in user)
     symbol = scope['instrument'].strip().upper()
-    parts = {(part.get('kind'), part.get('nativePath')): part for part in context['parts']
-             if part.get('source') == 'market-data' and part['data'].get('symbol') == symbol}
     facts = []
     used = {fact['id'] for fact in result['facts']}
 
@@ -63,8 +72,8 @@ def append_live_observations(result, context, user):
         return '{{fact:' + identity + '}}'
 
     live = []
-    current = parts.get(('market.current_bar', CURRENT_BAR_PATH))
-    if current and current['data'].get('timeframe') == scope['timeframe']:
+    current = current_chart_bar(context)
+    if current:
         labels = ('开', '高', '低', '当前') if chinese else ('Open', 'High', 'Low', 'Last in bar')
         values = [f'{label} {fact(current, field, "live_" + field, label)}' for field, label in zip(OHLC, labels)]
         if 'volume' in current['data']:
@@ -78,7 +87,9 @@ def append_live_observations(result, context, user):
         live.append(('未完结 K 线 ' + '，'.join(values) + '。' if chinese else 'Forming bar ' + ', '.join(values) + '. ') + direction)
     elif any(key.startswith('MARKET_CURRENT_BAR_') for key in context.get('missingInputs', [])):
         live.append('当前未完结 K 线暂不可用。' if chinese else 'The forming bar is unavailable.')
-    quote = parts.get(('market.price', PRICE_PATH))
+    quote = next((part for part in context['parts'] if part.get('kind') == 'market.price'
+                  and part.get('source') == 'market-data' and part.get('nativePath') == PRICE_PATH
+                  and part['data'].get('symbol') == symbol), None)
     fresh = False
     if quote:
         data = quote['data']
