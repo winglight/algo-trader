@@ -182,7 +182,8 @@ class OptionGroupService:
         require(self.runner is not None and self.guard is not None, "OPTION_DISPATCH_UNAVAILABLE", "An authenticated Runner transport is required.")
         group = command.order_group
         state = await self.repository.details(group.execution_target, group.order_group_id)
-        recover = state["order_group"]["status"] in {"SENDING", "SUBMISSION_UNKNOWN"}
+        status = state["order_group"]["status"]
+        recover = status in {"SENDING", "SUBMISSION_UNKNOWN", "CANCEL_PENDING", "CANCELED"}
         # Retained-receipt recovery cannot send. It must remain available when
         # the original connection generation has retired. A NOT_FOUND result
         # can expire an attempt only through the existing atomic no-send proof.
@@ -227,7 +228,8 @@ class OptionGroupService:
                 except Exception:LOGGER.exception('copilot.options.post_assessment.unavailable')
             return receipt
         except BaseException as exc:
-            if recover and getattr(exc, 'code', None) in {'OPTION_DISPATCH_NOT_FOUND', 'OPTION_DISPATCH_NOT_STARTED'}:
+            if (recover and status in {'SENDING', 'SUBMISSION_UNKNOWN'}
+                    and getattr(exc, 'code', None) in {'OPTION_DISPATCH_NOT_FOUND', 'OPTION_DISPATCH_NOT_STARTED'}):
                 await self.dispatches.expire_not_started(command)
             if not recover:
                 if (group.action == 'OPEN' and group.reservation_id is None

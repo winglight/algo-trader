@@ -250,7 +250,7 @@ class OptionOwnershipRepository:
                     require(digest(receipt) == state['dispatch_receipt_hash'],
                         'DISPATCH_RECEIPT_INVALID', 'Stored native receipt changed.')
                     native = OptionDispatchReceipt.model_validate(receipt)
-                    if native.native['status'] == 'REJECTED':
+                    if native.native['status'] in {'CANCELED', 'REJECTED'}:
                         rejection = native.native.get('rejection_reason')
                 selected.append(dict(order_group={**group.model_dump(mode="json"), "status": state["status"]},
                     resource_version=state["resource_version"], active_close=state["active_close_key"] is not None,

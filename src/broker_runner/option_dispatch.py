@@ -87,6 +87,12 @@ class OptionDispatchRepository:
         await self.ensure_schema()
         group = command.order_group
         async with self.sessions() as session:
+            if source == 'BROKER_RETIRED_CONNECTION_ABSENCE_V1':
+                state = await _row(session, '''SELECT status FROM option_order_group
+                    WHERE account_key=:key AND group_id=:id FOR UPDATE''',
+                    dict(key=account_key(group.execution_target), id=group.order_group_id))
+                require(state is not None and state['status'] in {'SENDING', 'SUBMISSION_UNKNOWN'},
+                        'ORDER_MAY_HAVE_BEEN_SENT', 'A later order status prevents inferring no native submission.')
             saved = await _row(session, '''SELECT d.*,n.proof AS no_effect_proof,n.proof_hash AS no_effect_hash
                 FROM broker_option_dispatch d LEFT JOIN broker_option_no_effect n
                 ON n.account_key=d.account_key AND n.group_id=d.group_id

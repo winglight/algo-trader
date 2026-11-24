@@ -13,7 +13,7 @@ from tests.orders.test_options_journal_push import Signals, until
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('status',['PENDING','SENDING','SUBMISSION_UNKNOWN'])
+@pytest.mark.parametrize('status',['PENDING','SENDING','SUBMISSION_UNKNOWN','CANCEL_PENDING','CANCELED'])
 async def test_expired_queue_never_collects_new_funds_but_unknown_native_attempts_still_recover(status):
     command=N(expires_at=utc_string(datetime.now(timezone.utc)-timedelta(seconds=1)),order_group=N(
         order_group_id='group',action='OPEN',reservation_id=None,execution_target=N(
@@ -37,6 +37,24 @@ async def test_expired_queue_never_collects_new_funds_but_unknown_native_attempt
     service.risk.entry_reservation.assert_not_awaited()
     service.risk.claim_entry.assert_not_awaited()
     service.dispatches.begin.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('status', ['CANCEL_PENDING', 'CANCELED'])
+async def test_missing_native_receipt_cannot_retire_a_cancellation_as_unsent(status):
+    command = N(expires_at=utc_string(datetime.now(timezone.utc)), order_group=N(order_group_id='group',
+        execution_target=N(account_id='account', broker='IBKR', environment='LIVE')))
+    service = OptionGroupService(N(sessions=None, details=AsyncMock(return_value={'order_group': {'status': status}})),
+        guard=N(guard=AsyncMock()), runner=N(submit_option_group=AsyncMock(side_effect=OptionDomainError(
+            'OPTION_DISPATCH_NOT_FOUND', 'No retained native receipt.'))), risk=None)
+    service.dispatches = N(begin=AsyncMock(), expire_not_started=AsyncMock())
+
+    with pytest.raises(OptionDomainError, match='OPTION_DISPATCH_NOT_FOUND'):
+        await service.dispatch(command)
+
+    service.runner.submit_option_group.assert_awaited_once_with(command, recover=True)
+    service.dispatches.begin.assert_not_awaited()
+    service.dispatches.expire_not_started.assert_not_awaited()
 
 
 @pytest.mark.asyncio

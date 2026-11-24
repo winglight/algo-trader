@@ -134,7 +134,7 @@ def test_gate_proof_requires_false_consumption_and_exact_original_native_request
 @pytest.mark.asyncio
 @pytest.mark.parametrize('completed_status,expected_status,reason', [
     ('Cancelled', 'CANCELED', None),
-    ('Rejected by System:\nInsufficient funds.<br>Initial margin required.', 'REJECTED',
+    ('Rejected by System:\nInsufficient funds.<br>Initial margin required.', 'CANCELED',
      'Insufficient funds. Initial margin required.'),
 ])
 async def test_native_reobservation_restores_original_parent_instead_of_absence_or_resubmission(

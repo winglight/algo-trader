@@ -56,7 +56,9 @@ async def observe(adapter, scope, native, prepared, retain):
             if marker.strip().casefold() == 'rejected by system' and separator:
                 message = ' '.join(re.sub(r'<br\s*/?>', ' ', reason, flags=re.IGNORECASE).split())
                 if message:
-                    order = replace(order, status='REJECTED', rejection_reason=message[:4096])
+                    # The completed-order callback also publishes CANCELED.
+                    # Add the rejection explanation to that same native outcome.
+                    order = replace(order, rejection_reason=message[:4096])
     return dict(snapshot_raw=raw.decode(), snapshot_ref=state.source_checkpoint, order=order)
 
 

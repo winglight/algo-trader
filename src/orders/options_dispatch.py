@@ -2,6 +2,7 @@
 
 from datetime import timezone
 
+from ati_shared_sdk.common.change_workers import notify_committed
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_datetime, utc_string
 from ati_shared_sdk.common.options.errors import require
@@ -37,7 +38,12 @@ class OptionGroupDispatchRepository:
             predicate += ' AND account_key IN (' + ','.join(':'+key for key in params if key.startswith('key_')) + ')'
         async with self.sessions() as session:
             pending = await rows(session, """SELECT request,created_at,group_id FROM option_order_group WHERE
-                status IN ('PENDING','SENDING','SUBMISSION_UNKNOWN') AND admission_phase<>'ABORTED' AND dispatch_receipt IS NULL
+                (status IN ('PENDING','SENDING','SUBMISSION_UNKNOWN','CANCEL_PENDING') OR (
+                    status='CANCELED' AND created_at>=UTC_TIMESTAMP(6)-INTERVAL 1 DAY AND EXISTS (
+                        SELECT 1 FROM broker_option_dispatch d
+                        WHERE d.account_key=option_order_group.account_key AND d.group_id=option_order_group.group_id
+                        AND d.phase IN ('UNKNOWN','ACKNOWLEDGED') AND d.prepared_native_payload IS NOT NULL)))
+                AND admission_phase<>'ABORTED' AND dispatch_receipt IS NULL
                 AND (status<>'PENDING' OR (
                     (action='OPEN' AND JSON_EXTRACT(request,'$.order_group.reservation_id') = 'null')
                     OR (action<>'OPEN' AND expires_at>UTC_TIMESTAMP(6))))
@@ -209,3 +215,5 @@ class OptionGroupDispatchRepository:
             await session.execute("""UPDATE option_order_raw_inbox SET processing_state='APPLIED',reason=NULL,
                 result_ref=:result,applied_at=UTC_TIMESTAMP(6) WHERE receipt_id=:id""",
                 {"id": raw["receipt_id"], "result": canonical_bytes(result).decode()})
+            if native.rejection_reason:
+                notify_committed(session, 'orders.options.state', state['account_key'])
