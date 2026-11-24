@@ -1,0 +1,23 @@
+name: Local installation or runtime issue
+description: Report a reproducible ATI Trading System problem.
+title: "[Runtime] "
+body:
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the Trader release, operating system, architecture, Docker / Compose versions, install method, and adapter family.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps and result
+      description: Describe the steps, expected result, observed result, and any redacted error code.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Redacted logs
+      description: Remove passwords, tokens, API keys, account identifiers, and private trading data before posting.

@@ -4,7 +4,7 @@ Product names: **ATI Trading System** (English) / **ATI交易系统** (Chinese).
 
 **Research a strategy with evidence. Observe its execution in your own environment.**
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [Website](https://ati.broyustudio.com/) · [Open Studio](https://ati-studio.broyustudio.com/) · [One-line install](https://github.com/winglight/algo-trader-ib) · [Videos](https://ati.broyustudio.com/resources)
+[English](README.md) · [简体中文](README.zh-CN.md) · [Website](https://ati.broyustudio.com/local-runtime) · [Open Studio](https://ati-studio.broyustudio.com/) · [One-line install](https://github.com/winglight/algo-trader-ib) · [Videos](https://ati.broyustudio.com/resources)
 
 ATI Local Runtime is the execution component of **ATI Trading System**: strategy packages, accounts, orders, market data, risk controls, exit rules, performance reports, and a browser console. It shares execution semantics with ATI's research tools through the Shared SDK.
 
@@ -21,7 +21,7 @@ Historical backtest and simulation use the same shared replay kernel. In the ins
 
 ## Unified AI / MCP (P2 source)
 
-Open **AI** beside **PnL** in the top bar to configure the local AI provider, find the MCP address, and manage client authorizations. The `/automation/mcp` endpoint uses local-account OAuth / PKCE; the legacy Options endpoint remains compatible. Research consent cannot start trading, change execution connections or invoke Options trading permissions. Grants can be revoked and never expand automatically. stdio now requires an explicitly authorized private credential file and never reads administrator passwords. Native strategy import, start/stop and replay retain idempotent receipts; unknown outcomes are not automatically replayed.
+Open **AI** beside **PnL** in the top bar to configure the local AI provider, find the MCP address, and manage client authorizations. The `/automation/mcp` endpoint uses local-account OAuth / PKCE. Research consent cannot start trading, change execution connections or invoke Options trading permissions. Grants can be revoked and never expand automatically. stdio now requires an explicitly authorized private credential file and never reads administrator passwords. Native strategy import, start/stop and replay retain idempotent receipts; unknown outcomes are not automatically replayed.
 
 See the [local AI / MCP guide](https://github.com/winglight/algo-trader-ib/blob/main/docs/local-ai-mcp.md) for setup. Bounded native rule backtests/simulations produce `LOCAL_USER` evidence; full ML research keeps its existing research executor. P2 still needs delivery through a reviewed image; this is not an announcement of a new published version.
 
@@ -85,7 +85,6 @@ Broker Runner owns the active broker connection and execution routing. Research,
 | --- | --- | --- |
 | Strategy SPEC | Versioned packages, validation, runtime state, risk and exit configuration | Package compatibility and current signature / trust checks still apply |
 | ML strategies | Portable model packages and local inference integration; candidate filtering, signal scoring, and target-position contracts | Supported model / feature contracts only; inference sidecar currently admits SHADOW / PAPER |
-| Options | Chain and quote inspection, model-based valuation, Greeks / exposure, combination preparation, execution records and review | **Experimental: the complete options trading workflow has not been fully tested** |
 | Strategy optimization | Performance evidence, candidate / configuration review, local replay and a research-feedback loop | Scientific research and validation are coordinated with Studio; changes do not imply automatic live deployment |
 | MCP and AI Agents | Authenticated local tools, stdio bridge, and Studio research integration | Tool scopes and configured controls apply; Local MCP and Studio research MCP are different services |
 | Historical validation | Shared replay semantics and supported local replay tools | The current offline CLI supports a limited single-asset / single-timeframe subset; it does not cover every ML, stateful or multi-asset workflow |
@@ -109,7 +108,7 @@ The table follows this repository's [source Compose](docker/docker-compose.yml).
 
 | Compose service | Port | Responsibility |
 | --- | --- | --- |
-| `frontend` | `5173 → 80` | Nginx serves the React console and proxies API / WebSocket traffic; proxies `/options/` when options are enabled |
+| `frontend` | `5173 → 80` | Nginx serves the React console and proxies API / WebSocket traffic |
 | `backend` | `8000 → 8000` | Browser API gateway: authentication, authorization, configuration, service discovery, and aggregation of business-service APIs |
 | `broker-runner-service` | `8115 → 8115` | Owns broker profiles, adapters, connections, market subscriptions, and order execution routing, including Sim |
 | `account-service` | `8100 → 8100` | Account balances, assets, positions, and watchlists for the current broker account |
@@ -120,8 +119,6 @@ The table follows this repository's [source Compose](docker/docker-compose.yml).
 | `strategy-spec-service` | `8114 → 8114` | Strategy-package import and validation, versions, deployments, execution, performance, combination reports, and optimization tasks |
 | `screeners-service` | `8116 → 8116` | Scan configuration, scheduling, candidate results, and logs; connects configured actions to watchlists and strategy deployments |
 | `ml-inference-runtime` | Container network only: `8120` | Isolated model inference with read-only code mounts; no broker, order, Redis, or database credentials; currently accepts SHADOW / PAPER |
-| `options-service` | `127.0.0.1:8118 → 8118` | Optional `options` profile: chains, valuation, combination preparation, and options APIs |
-| `frontend-options` | `127.0.0.1:5175 → 80` | Optional `options` profile: separate options UI integrated through `/options/` |
 
 Supporting dependencies and optional components are defined separately from the source Compose above:
 
@@ -130,11 +127,10 @@ Supporting dependencies and optional components are defined separately from the 
 | `redis` | Installer [middleware Compose](https://github.com/winglight/algo-trader-ib/blob/main/middle/docker-compose.yml), container port `6379` | Market-data hot caches, event Pub/Sub, service registration, and some runtime coordination state |
 | `mariadb` | Same middleware Compose, container port `3306` | Durable business records: account configuration, orders / fills, strategy deployments, and reports |
 | `ib-gateway` | Middleware Compose, `ib` profile | IBKR Paper login and API access; unnecessary for Sim or other brokers |
-| `service-watchdog` | Installer main Compose, container port `8110` | Health checks and controlled restarts; not a separate service in the source Compose |
 | `trading-connector` / `research-worker` | Installer [Trading connector](https://github.com/winglight/algo-trader-ib/blob/main/docker-compose.trading-connector.yml) / [Research Compose](https://github.com/winglight/algo-trader-ib/blob/main/docker-compose.research.yml) | Studio environment connectivity, capability advertisement, and supported research execution; the installer manages identity and component handoff |
 | `local-tools` | Installer [Local tools Compose](https://github.com/winglight/algo-trader-ib/blob/main/docker-compose.local-tools.yml) | Temporary offline data / replay tools invoked by a command, not a persistent trading service |
 
-Source Compose requires the external `stack` network and separately configured Redis / MariaDB. Screeners appear in source and current installer configuration but are absent from this repository's older GHCR Compose. The ML sidecar and options profile are also not universal defaults in released installations. Check the selected version's images, configuration, and actual health status.
+Source Compose requires the external `stack` network and separately configured Redis / MariaDB. Screeners appear in source and current installer configuration but are absent from this repository's older GHCR Compose. The ML sidecar is a separate execution dependency. Check the selected version's images, configuration, and actual health status.
 
 Inspect without starting services: in this repository, run `docker compose -f docker/docker-compose.yml ps -a`; in the installer directory, run `docker compose -f docker-compose.yml ps -a` and `docker compose -f middle/docker-compose.yml ps -a`. Connectors / research components in other Compose projects require their own Compose files and environment configuration.
 
@@ -157,7 +153,6 @@ The default console address is `http://localhost:5173`. Routes below follow the 
 | Docs `/docs` | API documentation and usage information, an API operation explorer, and WebSocket debugging tools |
 | Mobile `/mobile` | Compact account, trading, strategy, and screener monitoring with related actions |
 | Login `/login`, Onboarding `/onboarding` | Sign-in, consent, environment binding, and activation required by the installed version |
-| Options `/options/` | Options research, combinations, and execution workspace when its services / UI are enabled; the complete trading workflow remains experimental |
 
 ### Main dialogs and side panels
 
@@ -277,6 +272,8 @@ See [Strategy Audit](https://ati.broyustudio.com/strategy-audit), [Studio](https
 
 ## Installation
 
+The Docker installer starts the trading console, Broker Runner, account, order, market-data, risk, SPEC, Screeners and Audit services with Redis and MariaDB. Watchdog and ATI Options are maintained separately. Start with Trading and Sim, then sign in using the local account.
+
 Install the ATI trading system with the one-line installer from [winglight/algo-trader-ib](https://github.com/winglight/algo-trader-ib):
 
 ```bash
@@ -295,15 +292,27 @@ cd algo-trader-ib
 
 Read the installer instructions and review its configuration before running it. Released images can differ from the current source branch. The source-publication transition does not remove requirements from an already published installer.
 
-### Developer checkout
+### Build the Docker images from source
 
-The console is a separate submodule. The Shared SDK and worker project are independent sibling repositories, not code to copy into this repository. Python dependencies are declared in `requirements.txt`; frontend commands live in its [README](https://github.com/winglight/ati-frontend#readme).
+Check out Trader, Shared SDK and the installer as sibling directories. Use the
+source commits in the release manifest and retain the console and adapter revisions
+pinned by the Trader commit.
 
 ```bash
 git clone --recurse-submodules https://github.com/winglight/algo-trader.git
+git clone https://github.com/winglight/ati-shared-sdk.git
+git clone https://github.com/winglight/algo-trader-ib.git
+cd algo-trader
+docker buildx bake --allow=fs.read=../ati-shared-sdk -f docker/docker-bake.trader.hcl --load
+cd ../algo-trader-ib
+./setup_and_run.sh --local-images local --components trading --no-studio-connect \
+  --enabled-adapters sim --initial-adapter sim
 ```
 
-The reviewed installer is the user entrypoint. A clean, fully independent source-build workflow remains part of the publication roadmap.
+Bake builds the trading images from the pinned Python base and loads them into
+local Docker. Open `http://127.0.0.1:5173` after installation. Redis, MariaDB
+and build dependencies must be available during setup. Check the release
+manifest for public checkout and platform verification.
 
 ## Watch and learn
 
@@ -343,7 +352,6 @@ The following are development directions, not shipped features or delivery-date 
 - [x] Remove local membership gates while retaining local authentication and optional Studio connectivity (P1 source; image rollout pending).
 - [ ] Complete basic self-authored strategy generation, validation, packaging and import without a local Designer / Canvas.
 - [ ] Broaden independent replay / simulation coverage and ML inference compatibility.
-- [ ] Complete options end-to-end validation across supported data and broker profiles before expanding delivery claims.
 - [x] Unify local AI / MCP entrypoints, delegated scopes and durable command recovery (P2 source; image delivery pending).
 - [ ] Productize recurring strategy revalidation and research-to-runtime feedback in Studio; validate team workflows before expanding them.
 - [ ] Record English and Chinese installation / upgrade videos.

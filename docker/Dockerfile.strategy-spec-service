@@ -17,6 +17,7 @@ RUN pip install --no-cache-dir --timeout "${PIP_DEFAULT_TIMEOUT}" --retries 5 \
 COPY src/__init__.py ./src/__init__.py
 COPY src/config.py ./src/config.py
 COPY src/performance_cache.py ./src/performance_cache.py
+COPY src/copilot_conditional_events.py ./src/copilot_conditional_events.py
 COPY src/ai_provider ./src/ai_provider
 COPY src/strategy_spec_service ./src/strategy_spec_service
 
@@ -36,6 +37,8 @@ RUN /bin/bash --version >/dev/null && chmod +x ./docker/start_managed_service.sh
 
 ENV PYTHONPATH=/app/packages/ati-shared-sdk/src:/app/packages/broker-sdk/src:/app/src \
     LOG_DIR=/app/logs
+
+RUN python -c "from src.strategy_spec_service.application import app"
 
 EXPOSE 8114
 

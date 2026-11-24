@@ -19,7 +19,7 @@ ATI Local Runtime 是 **ATI交易系统** 的本地执行部分，提供策略�
 
 ## 统一 AI / MCP（P2 源码）
 
-点击顶栏 **PnL** 左侧的 **AI**，可配置本地 AI 服务商、查看 MCP 服务地址和管理客户端授权。MCP 入口为 `/automation/mcp`，使用本地账户 OAuth / PKCE；旧期权入口继续兼容。研究授权不能启动交易、切换执行连接或调用期权交易权限；客户端可随时撤销，已有授权不会自动扩大。stdio 已移除自动读取管理员密码的行为，需显式授权的私有凭据文件。普通策略导入、启停、回放保留幂等回执，不自动重放未知结果。
+点击顶栏 **PnL** 左侧的 **AI**，可配置本地 AI 服务商、查看 MCP 服务地址和管理客户端授权。MCP 入口为 `/automation/mcp`，使用本地账户 OAuth / PKCE。研究授权不能启动交易、切换执行连接或调用期权交易权限；客户端可随时撤销，已有授权不会自动扩大。stdio 已移除自动读取管理员密码的行为，需显式授权的私有凭据文件。普通策略导入、启停、回放保留幂等回执，不自动重放未知结果。
 
 配置与授权见[本地 AI / MCP 指南](https://github.com/winglight/algo-trader-ib/blob/main/docs/local-ai-mcp.md)。MCP 回放复用有界原生规则回测／模拟，仅输出 `LOCAL_USER` 结果；完整 ML 研究继续使用现有研究执行器。P2 仍需后续已审查镜像交付，本文不声明新版本已发布。
 
@@ -83,7 +83,6 @@ Broker Runner 负责实际连接和执行路由。研究、策略导入和 Agent
 | --- | --- | --- |
 | 策略 SPEC | 版本化策略包、校验、运行状态、风控和退出配置 | 仍检查包兼容性及当前签名／信任规则 |
 | ML 策略 | 可移植模型包、本地推理集成；候选过滤、信号评分和目标仓位契约 | 仅支持已实现的模型与特征契约；推理侧车当前接受 SHADOW / PAPER |
-| 期权交易 | 期权链与报价、模型估值、Greeks／敞口、组合准备、执行记录及复查 | **实验性：完整期权交易流程尚未完成全面测试** |
 | 策略优化 | 绩效证据、候选与配置评审、本地回放、研究反馈闭环 | 科学研究与验证和 Studio 协作完成；修改不等于自动部署实盘 |
 | MCP 与 AI Agent | 带身份验证的本地工具、stdio 桥接、Studio 研究接入 | 遵守工具权限及已配置控制；Local MCP 与 Studio 研究 MCP 是不同服务 |
 | 历史验证 | 共享回放语义及已支持的本地回放工具 | 当前离线 CLI 只覆盖有限的单资产／单周期子集，不覆盖全部 ML、有状态或多资产工作流 |
@@ -99,7 +98,7 @@ Broker Runner 负责实际连接和执行路由。研究、策略导入和 Agent
 | CCXT / OKX | 受控的 OKX Demo 现货和 USDT 永续范围 |
 | ProjectX / Topstep | 受控 dry-run／只读范围 |
 
-源码公开不会自动开启实盘。选择市场和券商前，请查看[适配器兼容矩阵](https://github.com/winglight/algo-trader-broker-adapters)。期权、ML 和多腿交易需分别完成能力检查与端到端验收。
+源码公开不会自动开启实盘。选择市场和券商前，请查看[适配器兼容矩阵](https://github.com/winglight/algo-trader-broker-adapters)。ML 与多腿交易需分别完成能力检查与端到端验收。
 
 ## 运行时容器与模块职责
 
@@ -107,7 +106,7 @@ Broker Runner 负责实际连接和执行路由。研究、策略导入和 Agent
 
 | Compose 服务 | 端口 | 功能与协作关系 |
 | --- | --- | --- |
-| `frontend` | `5173 → 80` | Nginx 托管 React 控制台，代理 API 和 WebSocket；启用期权时代理 `/options/` |
+| `frontend` | `5173 → 80` | Nginx 托管 React 控制台，代理 API 和 WebSocket |
 | `backend` | `8000 → 8000` | 浏览器 API 网关，负责登录、授权、配置、服务发现和跨服务接口聚合，将业务请求转给对应服务 |
 | `broker-runner-service` | `8115 → 8115` | 管理 broker profile、适配器和券商连接，统一处理行情订阅及订单执行路由；Sim 也由此接入 |
 | `account-service` | `8100 → 8100` | 提供账户余额、资产、持仓和自选列表，读取当前账户的 broker 数据 |
@@ -118,8 +117,6 @@ Broker Runner 负责实际连接和执行路由。研究、策略导入和 Agent
 | `strategy-spec-service` | `8114 → 8114` | 导入和校验策略包，管理版本与部署，执行策略，记录绩效，提供组合报告和优化任务接口 |
 | `screeners-service` | `8116 → 8116` | 管理扫描配置、调度、候选结果及运行日志；按配置衔接自选列表和策略部署 |
 | `ml-inference-runtime` | 仅容器网络 `8120` | 隔离执行 ML 推理，只读挂载策略与共享代码；不持有券商、订单、Redis 或数据库凭据，当前接受 SHADOW / PAPER |
-| `options-service` | `127.0.0.1:8118 → 8118` | 可选 `options` profile：期权链、定价、组合准备及期权业务接口 |
-| `frontend-options` | `127.0.0.1:5175 → 80` | 可选 `options` profile：独立期权界面，通过主控制台 `/options/` 集成 |
 
 以下是外围依赖及按需组件，不是上述源码 Compose 默认定义的业务服务：
 
@@ -128,11 +125,10 @@ Broker Runner 负责实际连接和执行路由。研究、策略导入和 Agent
 | `redis` | 安装器 [`middle/docker-compose.yml`](https://github.com/winglight/algo-trader-ib/blob/main/middle/docker-compose.yml)，容器端口 `6379` | 行情热缓存、事件发布订阅、服务注册及部分运行协调状态 |
 | `mariadb` | 同一 middleware Compose，容器端口 `3306` | 业务持久化，包括账户配置、订单成交、策略部署及报告记录 |
 | `ib-gateway` | middleware Compose 的 `ib` profile | IBKR Paper 登录和 API 接入；使用 Sim 或其他券商时不需要 |
-| `service-watchdog` | 安装器主 Compose，容器端口 `8110` | 健康检查与受控重启；源码 Compose 没有独立声明该服务 |
 | `trading-connector` / `research-worker` | 安装器的 [Trading connector](https://github.com/winglight/algo-trader-ib/blob/main/docker-compose.trading-connector.yml) / [Research Compose](https://github.com/winglight/algo-trader-ib/blob/main/docker-compose.research.yml) | 本地环境与 Studio 的连接、能力上报及已支持研究任务的执行；身份与组件交接由安装器管理 |
 | `local-tools` | 安装器的 [Local tools Compose](https://github.com/winglight/algo-trader-ib/blob/main/docker-compose.local-tools.yml) | 按命令临时运行的离线数据／回测工具，不是常驻交易服务 |
 
-源码 Compose 使用外部 `stack` 网络，Redis、MariaDB 需另行准备并配置连接。`screeners-service` 已在源码和当前安装器配置中出现，但未列入本仓库旧版 GHCR Compose；ML 侧车、期权 profile 也不应视为所有发行安装都默认提供。以所选版本的镜像、配置和健康检查结果为准。
+源码 Compose 使用外部 `stack` 网络，Redis、MariaDB 需另行准备并配置连接。`screeners-service` 已在源码和当前安装器配置中出现，但未列入本仓库旧版 GHCR Compose；ML 侧车有独立执行依赖。以所选版本的镜像、配置和健康检查结果为准。
 
 查看容器而不启动服务：在本仓库运行 `docker compose -f docker/docker-compose.yml ps -a`；在安装器目录运行 `docker compose -f docker-compose.yml ps -a` 和 `docker compose -f middle/docker-compose.yml ps -a`。不同 Compose 项目中的 connector／研究组件需使用各自的 Compose 文件和环境配置查看。
 
@@ -155,7 +151,6 @@ Broker Runner 负责实际连接和执行路由。研究、策略导入和 Agent
 | Docs `/docs` | 查看接口文档和使用说明，使用 API 操作浏览器与 WebSocket 调试工具 |
 | Mobile `/mobile` | 窄屏监控入口，集中展示账户、交易与策略／扫描状态及相关操作 |
 | Login `/login`、Onboarding `/onboarding` | 本地登录、条款确认与可选 Studio 绑定／试用入口 |
-| Options `/options/` | 启用期权服务和界面后，进入期权研究、组合及执行工作区；完整交易流程仍属实验范围 |
 
 ### 关键弹窗与侧栏
 
@@ -275,6 +270,8 @@ python -m ati_shared_sdk.common.historical_runtime.local_cli \
 
 ## 安装
 
+交易端安装范围包含 Docker 中的交易工作台、Broker Runner、账户、订单、行情、风控、SPEC、筛选器和审计。Redis 和 MariaDB 由安装器一并启动。watchdog 和 ATI Options 单独维护。首次体验请选择交易端与 Sim，并使用本机账号登录。
+
 ATI 交易系统的一键安装入口是 [winglight/algo-trader-ib](https://github.com/winglight/algo-trader-ib)，在终端执行：
 
 ```bash
@@ -293,15 +290,25 @@ cd algo-trader-ib
 
 运行前请阅读安装说明并检查配置。已发布镜像和当前源码分支可能不同，源码公开准备不会自动移除现有安装器的要求。
 
-### 开发者源码
+### 从源码构建 Docker 镜像
 
-控制台是独立子模块；Shared SDK 和 Worker 项目是相邻的独立仓库，不应复制到本仓库。Python 依赖见 `requirements.txt`，前端构建命令见[前端 README](https://github.com/winglight/ati-frontend#readme)。
+在同一目录下检出 Trader、Shared SDK 和安装器。请使用发布清单中对应的源码提交，
+并以 Trader 提交锁定的版本检出 Console 与 Broker adapters 子模块。
 
 ```bash
 git clone --recurse-submodules https://github.com/winglight/algo-trader.git
+git clone https://github.com/winglight/ati-shared-sdk.git
+git clone https://github.com/winglight/algo-trader-ib.git
+cd algo-trader
+docker buildx bake --allow=fs.read=../ati-shared-sdk -f docker/docker-bake.trader.hcl --load
+cd ../algo-trader-ib
+./setup_and_run.sh --local-images local --components trading --no-studio-connect \
+  --enabled-adapters sim --initial-adapter sim
 ```
 
-普通用户以已审查安装器为入口。完整、独立的源码构建流程仍属于公开发布验收工作。
+Bake 从固定的 Python 基础镜像构建交易端镜像，结果保存在本机 Docker。登录地址默认为
+`http://127.0.0.1:5173`。首次安装仍需取得 Redis、MariaDB 和构建依赖。
+发布前的匿名检出和多架构验收以发行清单为准。
 
 ## 视频教程
 
@@ -341,7 +348,6 @@ ATI 自有代码已确认的发布政策：
 - [x] 移除本地商业会员门禁，保留本地安全认证与可选 Studio 连接（P1 源码完成，镜像待发布）。
 - [ ] 补齐基础自建策略生成、校验、打包与导入，不提供本地 Designer / Canvas。
 - [ ] 扩展独立回测／历史模拟和 ML 推理兼容范围。
-- [ ] 完成受支持数据与券商组合下的期权端到端验证，再扩展交付声明。
 - [ ] 统一 AI / MCP 入口、权限及持久任务恢复。
 - [ ] 在 Studio 产品化持续复验和研究—运行反馈；先验证团队需求，再扩展协作。
 - [ ] 录制中英文安装、升级教程。
