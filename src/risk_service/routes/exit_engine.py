@@ -13,7 +13,7 @@ from typing import Mapping
 from ati_shared_sdk.common.market_data.aggregation import normalize_interval_token
 from ati_shared_sdk.common.pricing_defaults import resolve_min_price_increment
 from ati_shared_sdk.common.risk.models import PositionLimit, RiskRule
-from ati_shared_sdk.common.risk_api import CopilotTrailUpdate
+from ati_shared_sdk.common.risk_api import CopilotTrailUpdate, PositionTrailUpdate
 from src.position_exit_level_contract import PositionExitLevelUpdate
 from src.risk_service.service import RiskRuleConflictError
 from src.risk_service.schemas import (
@@ -56,7 +56,7 @@ async def update_position_exit_level(
         if is_copilot_protection(record):
             price = await service._position_protection.edit_trailing_level(record, context, payload.field, price)
         else:
-            await service._position_protection.save_level(context, payload.field, price)
+            await service._position_protection.edit_manual_level(context, payload.field, price)
         _, mode = await service._position_protection.routing(context)
         if payload.field == "sl":
             service._position_protection.schedule(record, context, price)
@@ -83,6 +83,29 @@ async def update_copilot_trail(request: Request, payload: CopilotTrailUpdate,
         selected = await service._position_protection.change_copilot_trail(
             record, context, owner_id="copilot-plan:" + payload.operation_id,
             enabled=payload.enabled, expected_revision=payload.expected_revision,
+        )
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    await service.publish_exit_summary_snapshot(evaluate_positions=False, force=True)
+    return {"position_id": payload.position_id, "enabled": selected.enabled, "revision": selected.revision,
+            "stop_loss_price": selected.levels.stop, "take_profit_price": selected.levels.target}
+
+
+@router.put("/manual-trail")
+async def update_manual_position_trail(request: Request, payload: PositionTrailUpdate,
+                                       broker_account_id: str) -> dict[str, object]:
+    from src.risk_service.position_protection import MANUAL_RECORD, editable_position
+
+    service = _get_service(request)
+    try:
+        record, context, _ = await editable_position(
+            service, symbol=payload.symbol.strip().upper(), contract_id=payload.contract_id,
+            position_id=payload.position_id, broker_account_id=broker_account_id,
+        )
+        if record is not MANUAL_RECORD:
+            raise ValueError("position_protection_edit_not_allowed")
+        selected = await service._position_protection.change_manual_trail(
+            context, enabled=payload.enabled, expected_revision=payload.expected_revision,
         )
     except ValueError as exc:
         raise HTTPException(409, detail=str(exc)) from exc

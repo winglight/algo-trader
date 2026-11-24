@@ -103,6 +103,75 @@ class PositionProtection:
         client = await self.service._redis_manager.get_client()
         await client.hset(self._redis_key(context), field, str(price))
 
+    async def _save_manual_trail(self, context, **fields):
+        client = await self.service._redis_manager.get_client()
+        await client.hset(self._redis_key(context), mapping={key: str(value) for key, value in fields.items()})
+
+    async def edit_manual_level(self, context, field, price):
+        async with self.service._lock:
+            saved = await self.levels(context)
+            if not saved.get("trail_enabled"):
+                await self.save_level(context, field, price)
+                return
+            quote = context.market_timestamp
+            if quote is None or quote.timestamp() < saved["trail_quote_time"]:
+                raise ValueError("fresh_position_market_price_required")
+            await self._save_manual_trail(context, **{
+                field: price, f"trail_{field}_points": abs(context.market_price - price),
+                "trail_quote_time": quote.timestamp(),
+            })
+
+    async def change_manual_trail(self, context, *, enabled, expected_revision):
+        service = self.service
+        key = service._protective_stop_key(record=MANUAL_RECORD, context=context)
+        async with stop_lock(service, key):
+            confirmed_stop = await self._confirmed_stop_for_trail(context)
+            async with service._lock:
+                if not await service._protective_position_is_current(context):
+                    raise ValueError("position_lifecycle_closed")
+                saved = await manual_levels(service, context)
+                if not saved.get("sl") or not saved.get("tp"):
+                    raise ValueError("copilot_trail_effective_levels_unavailable")
+                quote = context.market_timestamp
+                if quote is None or quote.timestamp() < saved.get("trail_quote_time", 0):
+                    raise ValueError("fresh_position_market_price_required")
+                current = TrailMode(bool(saved.get("trail_enabled")), int(saved.get("trail_revision", 0)),
+                                    ProtectionLevels(saved["sl"], saved["tp"]), {})
+                selected = change_trail_mode(current, enabled=enabled, expected_revision=expected_revision,
+                                             market_price=context.market_price, is_long=context.quantity > 0,
+                                             confirmed_stop=confirmed_stop)
+                if selected is not current:
+                    await self._save_manual_trail(context, sl=selected.levels.stop, tp=selected.levels.target,
+                        trail_enabled=int(enabled), trail_revision=selected.revision, trail_quote_time=quote.timestamp(),
+                        trail_sl_points=selected.points.get("copilotStop", 0),
+                        trail_tp_points=selected.points.get("copilotTarget", 0))
+                return selected
+
+    async def evaluate_manual_levels(self, context):
+        levels = await manual_levels(self.service, context)
+        sl, tp = levels.get("sl"), levels.get("tp")
+        if not levels.get("trail_revision"):
+            return crossing(context, sl, tp)
+        quote_time = context.market_timestamp
+        if quote_time is None or quote_time.timestamp() < levels["trail_quote_time"]:
+            return None
+        crossed = crossing(context, sl, tp)
+        if crossed is not None or not levels.get("trail_enabled"):
+            return crossed
+        side = "long" if context.quantity > 0 else "short"
+        target_side = "short" if side == "long" else "long"
+        sign = 1 if side == "long" else -1
+        price = Decimal(str(context.market_price))
+        stop = normalize_stop_order_price(float(price - sign * Decimal(str(levels["trail_sl_points"]))),
+                                          symbol=context.symbol, side=side)
+        target = normalize_stop_order_price(float(price + sign * Decimal(str(levels["trail_tp_points"]))),
+                                            symbol=context.symbol, side=target_side)
+        tighter = max if side == "long" else min
+        tightened = tighter(sl, stop) if stop > 0 else sl
+        await self._save_manual_trail(context, sl=tightened, tp=target if target > 0 else tp,
+                                      trail_quote_time=quote_time.timestamp())
+        return None
+
     async def routing(self, context):
         service = self.service
         if (not context.account or not context.contract_id
@@ -153,6 +222,22 @@ class PositionProtection:
             state.risk.current_take_profit_price = values["tp"]
             state.risk.manual_take_profit_price = values["tp"]
 
+    async def _confirmed_stop_for_trail(self, context):
+        adapter, stop_execution = await self.routing(context)
+        if stop_execution != BROKER:
+            return None
+        if not adapter:
+            raise ValueError("copilot_trail_stop_confirmation_unavailable")
+        receipt = await self.observe(context, adapter)
+        confirmed_stop = receipt.get("confirmed_stop_price")
+        pending_stop = receipt.get("requested_stop_price")
+        if (not receipt.get("id") or receipt.get("status") not in {
+                "Submitted", "PreSubmitted", "Working", "PartiallyFilled",
+            } or type(confirmed_stop) not in (int, float)
+                or (pending_stop is not None and pending_stop != confirmed_stop)):
+            raise ValueError("copilot_trail_stop_confirmation_unavailable")
+        return confirmed_stop
+
     async def change_copilot_trail(self, record, context, *, owner_id, enabled, expected_revision):
         service = self.service
         if not (is_copilot_protection(record) and context.quantity and context.position_lifecycle_id
@@ -162,20 +247,7 @@ class PositionProtection:
             raise ValueError("position_protection_storage_unavailable")
         key = service._protective_stop_key(record=record, context=context)
         async with stop_lock(service, key):
-            adapter, stop_execution = await self.routing(context)
-            confirmed_stop = None
-            if stop_execution == BROKER:
-                if not adapter:
-                    raise ValueError("copilot_trail_stop_confirmation_unavailable")
-                receipt = await self.observe(context, adapter)
-                confirmed_stop = receipt.get("confirmed_stop_price")
-                pending_stop = receipt.get("requested_stop_price")
-                if (not receipt.get("id") or receipt.get("status") not in {
-                        "Submitted", "PreSubmitted", "Working", "PartiallyFilled",
-                    }
-                        or type(confirmed_stop) not in (int, float)
-                        or (pending_stop is not None and pending_stop != confirmed_stop)):
-                    raise ValueError("copilot_trail_stop_confirmation_unavailable")
+            confirmed_stop = await self._confirmed_stop_for_trail(context)
             async with service._lock:
                 if not await service._protective_position_is_current(context):
                     raise ValueError("position_lifecycle_closed")

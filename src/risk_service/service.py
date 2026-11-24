@@ -6789,9 +6789,8 @@ class RiskService:
         ):
             return None, None, None
         if record is MANUAL_RECORD:
-            from .position_protection import crossing, manual_levels
-            levels = await manual_levels(self, context)
-            return record, crossing(context, levels.get("sl"), levels.get("tp")), f"manual-ee:{uuid4().hex[:12]}"
+            decision = await self._position_protection.evaluate_manual_levels(context)
+            return record, decision, f"manual-ee:{uuid4().hex[:12]}"
         # Resolve ATR from the owning deployment after order attribution.  It
         # is the authoritative value for multi-deployment symbols and also
         # covers direct/API evaluations whose caller did not prefill ATR.

@@ -202,6 +202,7 @@ async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
             can_edit = editable(context, record) and position.sec_type in {"FUT", "STK"}
             trailing = bool(trailing_points(record))
             trail_mode = None
+            manual_trail = None
             atr = atr_timeframe = entry_atr = initial_stop = None
             if record is MANUAL_RECORD:
                 saved = await service._position_protection.levels(context)
@@ -218,6 +219,9 @@ async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
                 applied = levels if exact_net_lifecycle else saved
                 risk_stop, risk_target = applied.get("sl"), applied.get("tp")
                 saved_stop = risk_stop
+                if can_edit and risk_stop is not None and risk_target is not None:
+                    manual_trail = {"enabled": bool(saved.get("trail_enabled")),
+                                    "revision": int(saved.get("trail_revision", 0))}
             else:
                 from .entry_references import restore as restore_entry_references
                 async with service._lock if is_copilot_protection(record) else nullcontext():
@@ -259,5 +263,6 @@ async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
                 **confirmed_projection(context, identity, mode=mode if adapter else None,
                                        risk_stop=risk_stop, risk_target=risk_target, saved_stop=saved_stop,
                                        last_recorded_stop=identity.get("lastManualStops", {}).get(context.position_lifecycle_id)),
-                **({"copilot_trail": trail_mode} if trail_mode is not None else {})})
+                **({"copilot_trail": trail_mode} if trail_mode is not None else {}),
+                **({"manual_trail": manual_trail} if manual_trail is not None else {})})
     return result
