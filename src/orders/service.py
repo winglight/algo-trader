@@ -215,6 +215,7 @@ _TRANSIENT_MARKET_TERMINAL_STATUS_GRACE_SECONDS = 3.0
 _TRANSIENT_TERMINAL_STATUS_SOURCES: frozenset[str] = frozenset(
     {"orderStatusEvent", "poll.open_orders", "errorEvent"}
 )
+_IBKR_ADAPTER_IDS = frozenset({"ibkr_paper", "ibkr_live", "ibkr"})
 _AUTO_INACTIVE_ZOMBIE_REASON = "Auto-inactive: zombie order"
 
 
@@ -9224,7 +9225,7 @@ class OrderExecutionService:
     def _confirms_working_ibkr_order(self, order: OrderRecord, update: TradeUpdate) -> bool:
         remaining = self._safe_float(update.remaining)
         return bool(
-            order.adapter_id in {"ibkr_paper", "ibkr_live", "ibkr"}
+            order.adapter_id in _IBKR_ADAPTER_IDS
             and update.adapter_id == order.adapter_id
             and order.adapter_order_id
             and self._normalise_identifier(update.adapter_order_id) == order.adapter_order_id
@@ -9235,6 +9236,15 @@ class OrderExecutionService:
             and self._trade_update_source(update) in {"orderStatusEvent", "trade.orderStatusEvent", "poll.open_orders"}
             and remaining is not None and remaining > 0
         )
+
+    async def _read_ibkr_open_orders_for_inactive_check(self) -> list[TradeUpdate]:
+        try:
+            async with asyncio.timeout(3):
+                client = await self._ensure_ib_client()
+                return await client.request_open_orders()
+        except Exception as exc:
+            LOGGER.warning("Could not verify IBKR Inactive update against open orders: %s", type(exc).__name__)
+            return []
 
     def _merge_status_values(self, current: Any, incoming: Any) -> Any:
         current_status = self._coerce_status(current) if current is not None else None
@@ -9505,6 +9515,7 @@ class OrderExecutionService:
                 return
             self._pending_order_updates = {}
 
+        open_ibkr_orders: list[TradeUpdate] | None = None
         for order_id, buffered in pending.items():
             if not buffered:
                 continue
@@ -9525,12 +9536,17 @@ class OrderExecutionService:
                 latest_update = buffered[0].trade_update
                 latest_status_time = None
                 recovered_working_order = None
+                inactive_item = None
                 for item in buffered:
                     if item.event_time >= latest_event_time:
                         latest_event_time = item.event_time
                         latest_update = item.trade_update
                     if "status" in item.updates:
                         status_order = item.order or base_order
+                        if item.updates["status"] is OrderStatus.INACTIVE and (
+                            inactive_item is None or item.event_time >= inactive_item.event_time
+                        ):
+                            inactive_item = item
                         was_inactive = merged.get("status") is OrderStatus.INACTIVE
                         if ((was_inactive or status_order.status is OrderStatus.INACTIVE)
                                 and item.updates["status"] in {OrderStatus.SUBMITTED, OrderStatus.PRESUBMITTED}
@@ -9552,17 +9568,52 @@ class OrderExecutionService:
                 if extra_buffered:
                     buffered.extend(extra_buffered)
                     continue
+
+                defer_status = self._should_defer_terminal_status(
+                    order=base_order,
+                    merged_updates=merged,
+                    latest_update=latest_update,
+                    latest_event_time=latest_event_time,
+                )
+                if (
+                    not defer_status and merged.get("status") is OrderStatus.INACTIVE
+                    and base_order.adapter_id in _IBKR_ADAPTER_IDS
+                    and base_order.order_type == OrderType.LIMIT
+                    and base_order.status in {OrderStatus.SUBMITTED, OrderStatus.PRESUBMITTED, OrderStatus.INACTIVE}
+                    and base_order.adapter_order_id and base_order.adapter_order_ref
+                    and not base_order.rejection_reason and not merged.get("rejection_reason")
+                    and inactive_item is not None
+                    and self._trade_update_source(inactive_item.trade_update) != "poll.open_orders"
+                ):
+                    if open_ibkr_orders is None:
+                        open_ibkr_orders = await self._read_ibkr_open_orders_for_inactive_check()
+                        # A fill or cancellation may have arrived during the broker read.
+                        extra_buffered = await self._pull_newly_buffered_updates_for_flush(order_id, [])
+                        if extra_buffered:
+                            buffered.extend(extra_buffered)
+                            continue
+                    for snapshot in open_ibkr_orders:
+                        observed_at = self._ensure_aware_datetime(snapshot.event_time)
+                        if (
+                            observed_at is not None and observed_at >= inactive_item.event_time
+                            and self._confirms_working_ibkr_order(base_order, snapshot)
+                        ):
+                            merged["status"] = self._coerce_status(snapshot.status)
+                            merged["remaining_quantity"] = snapshot.remaining
+                            recovered_working_order = base_order
+                            latest_event_time, latest_update = observed_at, snapshot
+                            LOGGER.info(
+                                "IBKR open orders confirmed order %s is working after %s reported %s",
+                                order_id, self._trade_update_source(inactive_item.trade_update),
+                                inactive_item.trade_update.status,
+                            )
+                            break
                 break
 
             if not merged:
                 continue
 
-            if self._should_defer_terminal_status(
-                order=base_order,
-                merged_updates=merged,
-                latest_update=latest_update,
-                latest_event_time=latest_event_time,
-            ):
+            if defer_status:
                 ready_at = (
                     latest_event_time
                     + self._transient_terminal_status_grace_window(
@@ -9662,6 +9713,15 @@ class OrderExecutionService:
 
             status_after = updated.status
             status_changed = status_after != status_before
+            if status_changed and status_after is OrderStatus.INACTIVE and inactive_item is not None:
+                callback = inactive_item.trade_update
+                LOGGER.info(
+                    "Order %s became Inactive | broker_order_id=%s perm_id=%s source=%s "
+                    "event_time=%s reported_status=%s filled=%s remaining=%s has_rejection=%s",
+                    order_id, updated.adapter_order_id, updated.adapter_order_ref,
+                    self._trade_update_source(callback), inactive_item.event_time.isoformat(),
+                    callback.status, callback.filled, callback.remaining, bool(updated.rejection_reason),
+                )
 
             await self._maybe_publish_status(
                 updated,
@@ -10645,6 +10705,15 @@ class OrderExecutionService:
                 update_last_fill_value,
             )
         )
+        working_ibkr_limit = (
+            order.adapter_id in _IBKR_ADAPTER_IDS
+            and order.order_type == OrderType.LIMIT
+            and self._coerce_status(update.status) in {OrderStatus.SUBMITTED, OrderStatus.PRESUBMITTED}
+            and not has_positive_fill_signal
+        )
+        # Zero counters on a working acknowledgement do not describe a fill or cancellation.
+        if working_ibkr_limit and self._safe_float(updates.get("remaining_quantity")) == 0:
+            updates.pop("remaining_quantity")
         allowed_for_inference = status_for_update is None or status_for_update in {
             OrderStatus.SUBMITTED,
             OrderStatus.PRESUBMITTED,
@@ -10777,6 +10846,7 @@ class OrderExecutionService:
                 remaining_exhausted
                 and filled_total is not None
                 and filled_total <= tolerance
+                and not working_ibkr_limit
             ):
                 updates["status"] = OrderStatus.INACTIVE
                 updates["remaining_quantity"] = 0.0

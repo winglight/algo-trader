@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -1822,6 +1823,70 @@ async def test_ibkr_working_evidence_can_correct_only_an_inactive_order(initial,
         record.status = later_status
     await service._flush_order_updates()
     assert record.status is expected
+
+
+@pytest.mark.asyncio
+async def test_zero_quantity_working_ibkr_limit_update_keeps_order_working():
+    record = OrderRecord(
+        id=2278, adapter_id="ibkr_paper", adapter_order_id="8792", adapter_order_ref="42",
+        symbol="MNQ", sec_type="FUT", side=OrderSide.BUY, status=OrderStatus.SUBMITTED,
+        order_type=OrderType.LIMIT, quantity=1, filled_quantity=0, remaining_quantity=1,
+    )
+    repository = _FlushRepository(record)
+    service = OrderExecutionService(repository, OrdersServiceSettings())
+    service._ensure_flush_task = lambda: None
+
+    updated = await service._apply_trade_update(record, TradeUpdate(
+        adapter_id="ibkr_paper", adapter_order_id="8792", adapter_order_ref="42",
+        status="Submitted", filled=0, remaining=0, message={"source": "orderStatusEvent"},
+    ))
+    assert updated.status is OrderStatus.SUBMITTED
+    await service._flush_order_updates()
+
+    assert record.status is OrderStatus.SUBMITTED
+    assert record.remaining_quantity == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("snapshot_perm", "reason", "expected", "reads"), [
+    ("42", None, OrderStatus.SUBMITTED, 1),
+    ("43", None, OrderStatus.INACTIVE, 1),
+    (None, None, OrderStatus.INACTIVE, 1),
+    ("42", "Explicit broker rejection", OrderStatus.INACTIVE, 0),
+])
+async def test_inactive_ibkr_limit_is_checked_against_native_open_orders(
+    snapshot_perm, reason, expected, reads,
+):
+    record = OrderRecord(
+        id=2278, adapter_id="ibkr_paper", adapter_order_id="8792", adapter_order_ref="42",
+        symbol="MNQ", sec_type="FUT", side=OrderSide.BUY, status=OrderStatus.SUBMITTED,
+        order_type=OrderType.LIMIT, quantity=1, filled_quantity=0, remaining_quantity=1,
+    )
+    repository = _FlushRepository(record)
+    service = OrderExecutionService(repository, OrdersServiceSettings())
+    service._ensure_flush_task = lambda: None
+    client = AsyncMock()
+    client.request_open_orders.return_value = [TradeUpdate(
+        adapter_id="ibkr_paper", adapter_order_id="8792", adapter_order_ref=snapshot_perm,
+        status="Submitted", filled=0, remaining=1, event_time=datetime.now(timezone.utc),
+        message={"source": "poll.open_orders"},
+    )]
+    if snapshot_perm is None:
+        client.request_open_orders.side_effect = TimeoutError
+    service._ensure_ib_client = AsyncMock(return_value=client)
+
+    await service._apply_trade_update(record, TradeUpdate(
+        adapter_id="ibkr_paper", adapter_order_id="8792", adapter_order_ref="42",
+        status="Inactive", filled=0, remaining=1, rejection_reason=reason,
+        event_time=datetime.now(timezone.utc) - timedelta(seconds=2),
+        message={"source": "orderStatusEvent"},
+    ))
+    await service._flush_order_updates()
+
+    assert record.status is expected
+    assert record.rejection_reason == reason
+    assert record.remaining_quantity == 1
+    assert client.request_open_orders.await_count == reads
 
 
 @pytest.mark.asyncio
