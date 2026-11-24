@@ -760,7 +760,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 selected_ib_mode = await ib_account_mode_store(redis_manager, active_profile.profile_id).read_selection()
                 if selected_ib_mode is not None:
                     active_config = ib_account_mode_config(active_config, selected_ib_mode, env_map)
-                # The guarded writer verifies the selected account's MNQ cap at send time.
+                # The guarded writer verifies the selected account's MNQ cap, if set, at send time.
                 active_config["ib_live_mnq_enabled"] = selected_ib_mode == "live"
             mode_store = BrokerSwitchStore(redis_manager)
             persisted_mode = await mode_store.read_execution_mode(active_profile.profile_id)

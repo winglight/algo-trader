@@ -81,10 +81,9 @@ async def test_ib_mode_uses_the_confirmed_native_account_for_ordinary_orders(mod
     ('MNQ', 2, None, 'MAX_ORDER_QUANTITY'),
     ('MNQ', 1, 'position', 'MAX_SYMBOL_POSITION'),
     ('MNQ', 1, 'open-order', 'MAX_SYMBOL_POSITION'),
-    ('MNQ', 1, 'no-limit', 'FUTURE_LIVE_LIMIT_REQUIRED'),
-    ('MES', 1, None, 'FUTURE_LIVE_LIMIT_REQUIRED'),
+    ('MES', 1, None, 'FUTURE_LIVE_SYMBOL_UNSUPPORTED'),
 ])
-async def test_live_futures_require_mnq_limit_and_free_capacity(symbol, quantity, existing, error):
+async def test_live_futures_enforce_the_selected_mnq_limit(symbol, quantity, existing, error):
     control, active, request, _, _, sent = fixture(symbol, 'FUT', quantity, ib_account_mode='live')
     if existing == 'position':
         active.get_positions.return_value = [PositionItem('DU_TEST', 123, 'MNQ', 'FUT', 'CME', 'USD', 1, 30000)]
@@ -92,15 +91,25 @@ async def test_live_futures_require_mnq_limit_and_free_capacity(symbol, quantity
         active.request_open_orders_for_quantity_limit.return_value = [TradeUpdate(adapter_id='ibkr_paper',
             adapter_order_id='88', message={'order': {'account': 'DU_TEST'},
                                             'contract': {'symbol': 'MNQ', 'secType': 'FUT'}})]
-    elif existing == 'no-limit':
-        redis = await control.redis_manager.get_client()
-        redis.get.side_effect = None
-        redis.get.return_value = None
-
     with pytest.raises(OptionDomainError, match=error):
         await control.verify_ordinary(active, request)
     active.request_open_orders.assert_not_awaited()
     assert not sent
+
+
+@pytest.mark.asyncio
+async def test_live_mnq_without_a_configured_cap_keeps_native_checks():
+    control, active, request, _, _, sent = fixture('MNQ', 'FUT', 2, ib_account_mode='live')
+    redis = await control.redis_manager.get_client()
+    redis.get.side_effect = None
+    redis.get.return_value = json.dumps({'position_quantity_limits': {}})
+    active.get_positions.return_value = [PositionItem('DU_TEST', 123, 'MNQ', 'FUT', 'CME', 'USD', 1, 30000)]
+
+    async with control.ordinary(active, request) as target:
+        assert await place_guarded(control, active, request, target) == 'accepted'
+    assert len(sent) == 1
+    active.request_open_orders_for_quantity_limit.assert_awaited()
+    active.request_open_orders.assert_not_awaited()
 
 
 @pytest.mark.asyncio

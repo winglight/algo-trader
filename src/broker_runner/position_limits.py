@@ -53,13 +53,13 @@ async def verify_quantity(control, active, request, target):
     sec_type='FUT' if type(request) is FutureOrderRequest else 'STK'
     closing = getattr(request.position_effect,'value',request.position_effect) == 'CLOSE'
     live_ib_futures = sec_type == 'FUT' and target.environment == 'LIVE' and active.adapter_id == 'ibkr_paper'
+    if live_ib_futures:
+        require(request.symbol == 'MNQ', 'FUTURE_LIVE_SYMBOL_UNSUPPORTED', 'Guarded LIVE futures support MNQ only.')
     limit = None
     if (target.environment == 'PAPER' or live_ib_futures) and POSITION_QUANTITY_ASSET_TYPES.get(request.symbol) == sec_type:
         limit = (await load_quantity_limits(control.redis_manager, target)).get(request.symbol)
     covered = limit is not None
-    if live_ib_futures:
-        require(covered, 'FUTURE_LIVE_LIMIT_REQUIRED', 'Guarded LIVE futures require the configured MNQ limit.')
-    if not covered and not closing:
+    if not covered and not closing and not live_ib_futures:
         return None
     scope=runtime.scope(target)
     selected,native=await runtime.guard(scope)
@@ -68,7 +68,7 @@ async def verify_quantity(control, active, request, target):
     require(request.account in {None,'',native,target.account_id}, 'EXECUTION_TARGET_CHANGED', 'Order overrides the selected account.')
     quantity=amount(request.quantity)
     require(quantity > 0 and (not covered and sec_type=='STK' or quantity == quantity.to_integral_value())
-            and (closing or quantity <= limit),
+            and (closing or limit is None or quantity <= limit),
             'MAX_ORDER_QUANTITY', 'Order quantity exceeds the configured instrument maximum.')
     request.account=native
     read_open_orders = active.request_open_orders_for_quantity_limit if live_ib_futures else active.request_open_orders
@@ -107,7 +107,7 @@ async def verify_quantity(control, active, request, target):
         side=getattr(request.side,'value',request.side)
         require(0 < quantity <= abs(signed) and ((side=='SELL' and signed>0) or (side=='BUY' and signed<0)),
                 'POSITION_REDUCTION_UNCONFIRMED', 'Closing stock order must reduce the actual native position.')
-    else:
+    elif limit is not None:
         require(held+quantity-already_filled <= limit, 'MAX_SYMBOL_POSITION', 'Combined native position and new order exceed the instrument maximum.')
     checked,after_native=await runtime.guard(scope)
     require(checked is active and after_native==native and monotonic()-started<=5,
