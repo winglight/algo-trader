@@ -44,7 +44,7 @@ See the [local AI / MCP guide](https://github.com/winglight/algo-trader-ib/blob/
   - [Local simulation options](#local-simulation-options)
 - [Why use ATI Studio?](#why-use-ati-studio)
 - [Installation](#installation)
-  - [Developer checkout](#developer-checkout)
+  - [Build the Docker images from source](#build-the-docker-images-from-source)
 - [Watch and learn](#watch-and-learn)
 - [Source scope and commercial authorization](#source-scope-and-commercial-authorization)
 - [Roadmap](#roadmap)
