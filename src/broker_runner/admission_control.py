@@ -28,12 +28,12 @@ async def ordinary_entry(app, active, request=None):
 
 
 class RunnerAdmissionControl:
-    def __init__(self, context, *, sessions=None, position_limits=None, ordinary_context=None, trading_gate=None):
+    def __init__(self, context, *, sessions=None, redis_manager=None, ordinary_context=None, trading_gate=None):
         self.context = context
         from .ordinary_context import OrdinaryAccountAuthority
         self.ordinary_context = ordinary_context or (OrdinaryAccountAuthority(context) if context is not None else None)
         self.trading_gate = trading_gate
-        self.position_limits = position_limits
+        self.redis_manager = redis_manager
         self.sessions = sessions if sessions is not None else context.repository.sessions
         # Drain ordinary in-flight writes before persisting enforcement. The
         # SQL transaction itself never holds a lock over broker I/O.
@@ -117,7 +117,7 @@ class RunnerAdmissionControl:
         if request.adapter_order_id is not None:
             from .ordinary_reduction import verify_modification
             await verify_modification(active, request)
-        checked = await verify_quantity(self, active, request)
+        checked = await verify_quantity(self, active, request, target)
         require(checked in (None, target), 'EXECUTION_TARGET_CHANGED', 'Quantity evidence changed account.')
         self.ordinary_context.current(target)
         return target

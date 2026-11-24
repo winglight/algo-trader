@@ -1,21 +1,39 @@
 """Serialize product quantity checks against real native positions and orders."""
+import json
 from copy import deepcopy
 from decimal import Decimal, InvalidOperation
 from time import monotonic
 
 from algo_trader_broker_sdk import FutureOrderRequest, StockOrderRequest
-from ati_shared_sdk.common.options.errors import require
-from ati_shared_sdk.common.position_limits import PositionQuantityLimits
+from ati_shared_sdk.common.account_risk_scope import account_risk_settings_key
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.position_limits import POSITION_QUANTITY_ASSET_TYPES, PositionQuantityCaps
+from pydantic import TypeAdapter
+from redis.exceptions import RedisError
 
 
-def ib_live_mnq_limits(value: str | None) -> PositionQuantityLimits | None:
-    if not value or not value.strip():
-        return None
-    value = value.strip()
-    quantity = int(value) if value.isascii() and value.isdecimal() else 0
-    if quantity <= 0:
-        raise ValueError('BROKER_RUNNER_LIVE_MNQ_MAX_QUANTITY must be a positive whole number.')
-    return PositionQuantityLimits('ibkr_paper', 'LIVE', {'MNQ': quantity})
+_CAPS = TypeAdapter(PositionQuantityCaps)
+
+
+async def load_quantity_limits(redis_manager, target) -> PositionQuantityCaps:
+    if redis_manager is None:
+        return {}
+    try:
+        client = await redis_manager.get_client()
+        raw = await client.get(account_risk_settings_key(target.account_id))
+        settings = json.loads(raw) if raw is not None else {}
+        if not isinstance(settings, dict):
+            raise ValueError("Account risk settings must be a JSON object.")
+        caps = _CAPS.validate_python(settings.get("position_quantity_limits", {}))
+    except (RedisError, RuntimeError, TypeError, ValueError) as exc:
+        raise OptionDomainError(
+            "POSITION_QUANTITY_LIMITS_UNAVAILABLE", "Account position quantity limits are unavailable.", status=503,
+        ) from exc
+    if target.environment == "PAPER":
+        return caps
+    if target.environment == "LIVE" and target.adapter_id == "ibkr_paper" and "MNQ" in caps:
+        return {"MNQ": caps["MNQ"]}
+    return {}
 
 
 def amount(value):
@@ -27,28 +45,28 @@ def amount(value):
     return result
 
 
-async def verify_quantity(control, active, request):
+async def verify_quantity(control, active, request, target):
     """The enclosing Runner writer lock stays held through native acknowledgement."""
-    policy, runtime = control.position_limits, control.ordinary_context
+    runtime = control.ordinary_context
     if type(request) not in {FutureOrderRequest,StockOrderRequest}:
         return None
     sec_type='FUT' if type(request) is FutureOrderRequest else 'STK'
     closing = getattr(request.position_effect,'value',request.position_effect) == 'CLOSE'
-    environment = active.manifest().environment
-    covered = policy is not None and policy.covers(runtime.active_profile(),environment,request.symbol,sec_type)
-    live_ib_futures = sec_type == 'FUT' and environment == 'LIVE' and active.adapter_id == 'ibkr_paper'
+    live_ib_futures = sec_type == 'FUT' and target.environment == 'LIVE' and active.adapter_id == 'ibkr_paper'
+    limit = None
+    if (target.environment == 'PAPER' or live_ib_futures) and POSITION_QUANTITY_ASSET_TYPES.get(request.symbol) == sec_type:
+        limit = (await load_quantity_limits(control.redis_manager, target)).get(request.symbol)
+    covered = limit is not None
     if live_ib_futures:
         require(covered, 'FUTURE_LIVE_LIMIT_REQUIRED', 'Guarded LIVE futures require the configured MNQ limit.')
     if not covered and not closing:
         return None
-    target=await runtime.current_target()
     scope=runtime.scope(target)
     selected,native=await runtime.guard(scope)
-    require(selected is active and (not covered or target.profile_id==policy.profile_id and target.environment==policy.environment),
+    require(selected is active,
             'EXECUTION_TARGET_CHANGED', 'Quantity control must retain the selected broker account.')
     require(request.account in {None,'',native,target.account_id}, 'EXECUTION_TARGET_CHANGED', 'Order overrides the selected account.')
     quantity=amount(request.quantity)
-    limit=policy.quantities[request.symbol] if covered else None
     require(quantity > 0 and (not covered and sec_type=='STK' or quantity == quantity.to_integral_value())
             and (closing or quantity <= limit),
             'MAX_ORDER_QUANTITY', 'Order quantity exceeds the configured instrument maximum.')

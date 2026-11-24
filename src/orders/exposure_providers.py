@@ -103,10 +103,9 @@ class ConfiguredCashExposurePlanner(CashExposurePlanner):
         return await super().plan(order, submission, modification=modification)
 
 
-def build_cash_admission(repository, *, policies_json, runner, guard, account, risk, position_limits=None):
+def build_cash_admission(repository, *, policies_json, runner, guard, account, risk):
     require(all(value is not None for value in (runner, guard, account, risk)),
             "EXPOSURE_POLICY_UNAVAILABLE", "Configured admission requires Runner, Account and Risk service clients.")
     planner = ConfiguredCashExposurePlanner(repository, policies=ConfiguredCashPolicies(policies_json, runner),
         instruments=RunnerCashInstruments(runner), account=account)
-    planner.position_limits = position_limits
     return LegacyExposureAdmission(repository, planner=planner, risk=risk, guard=guard)

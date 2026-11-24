@@ -27,7 +27,7 @@ def native_service(held):
 
     async def place(request):
         # Exercise the actual native quantity guard, rather than asserting a flag.
-        assert await verify_quantity(control, adapter, request) == target
+        assert await verify_quantity(control, adapter, request, target) == target
         sent.append(request)
         return "native-ack"
 

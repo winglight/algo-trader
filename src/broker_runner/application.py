@@ -711,7 +711,6 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         option_activity_task = None
         selected_persisted_mode = None
         selected_ib_mode = None
-        live_mnq_policy = None
         if redis_manager is not None:
             await redis_manager.init_pool()
         if settings.database_profile_registry_enabled:
@@ -761,10 +760,8 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 selected_ib_mode = await ib_account_mode_store(redis_manager, active_profile.profile_id).read_selection()
                 if selected_ib_mode is not None:
                     active_config = ib_account_mode_config(active_config, selected_ib_mode, env_map)
-                if selected_ib_mode == "live":
-                    from .position_limits import ib_live_mnq_limits
-                    live_mnq_policy = ib_live_mnq_limits(env_map.get("BROKER_RUNNER_LIVE_MNQ_MAX_QUANTITY"))
-                active_config["ib_live_mnq_enabled"] = live_mnq_policy is not None
+                # The guarded writer verifies the selected account's MNQ cap at send time.
+                active_config["ib_live_mnq_enabled"] = selected_ib_mode == "live"
             mode_store = BrokerSwitchStore(redis_manager)
             persisted_mode = await mode_store.read_execution_mode(active_profile.profile_id)
             if persisted_mode is not None:
@@ -963,12 +960,11 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         # Keep the HTTP service alive so health checks and callers can receive
         # an explicit connection error instead of a restart loop or 500.
         if database_engine is not None:
-            from ati_shared_sdk.common.position_limits import PositionQuantityLimits
             app.state.admission_control = RunnerAdmissionControl(app.state.option_context,
                 sessions=create_session_factory(database_engine),
                 ordinary_context=OrdinaryAccountAuthority(app.state.option_context, ib_account_mode=selected_ib_mode),
                 trading_gate=_check_trading_gate,
-                position_limits=live_mnq_policy or PositionQuantityLimits.from_json(env_map.get('STRATEGY_POSITION_LIMITS_JSON')))
+                redis_manager=redis_manager)
         adapter_start_task = asyncio.create_task(
             _start_adapter_with_recovery(active_adapter),
             name="broker-runner.adapter-start",
@@ -1872,16 +1868,19 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
 
     @app.get('/broker/execution/quantity-limits')
     async def quantity_limits():
+        from .position_limits import load_quantity_limits
+
         control = getattr(app.state, 'admission_control', None)
-        policy = getattr(control, 'position_limits', None)
-        if policy is None:
+        if control is None or not getattr(app.state, 'active_broker_account_id', None):
             return {'configured': False, 'active': False, 'symbols': []}
-        active = _active_adapter()
-        return {'configured': True, 'active': control.context.active_profile() == policy.profile_id
-                and active.manifest().environment == policy.environment,
-                'profileId': policy.profile_id, 'environment': policy.environment,
+        target = await control.ordinary_context.current_target()
+        caps = await load_quantity_limits(control.redis_manager, target)
+        if not caps:
+            return {'configured': False, 'active': False, 'symbols': []}
+        return {'configured': True, 'active': True,
+                'profileId': target.profile_id, 'environment': target.environment,
                 'symbols': [{'symbol': symbol, 'maxOrderQuantity': quantity, 'maxSymbolPosition': quantity}
-                            for symbol, quantity in sorted(policy.quantities.items())]}
+                            for symbol, quantity in sorted(caps.items())]}
 
     @app.post("/broker/orders/stock")
     async def stock_order(payload: Mapping[str, Any]) -> dict[str, Any]:

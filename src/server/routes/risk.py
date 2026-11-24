@@ -883,6 +883,10 @@ async def update_global_settings(
     broker_account_id: str,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> GlobalRiskSettingsResponse:
+    if payload.position_quantity_limits is not None:
+        from src.server.routes.broker_accounts import _require_admin
+
+        _require_admin(user)
     client = _get_risk_client(request)
     try:
         return await client.update_global_settings(

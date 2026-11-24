@@ -7,7 +7,7 @@ import math
 import hashlib
 from time import monotonic
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from uuid import UUID, uuid4
@@ -20,8 +20,9 @@ from ati_shared_sdk.redis_client.manager import RedisClientManager
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from ati_shared_sdk.common.orders_api import OrderServiceClient
 from ati_shared_sdk.common.account_risk_scope import (
-    build_account_risk_scope, parse_account_risk_scope,
+    account_risk_settings_key, build_account_risk_scope, parse_account_risk_scope,
 )
+from ati_shared_sdk.common.position_limits import PositionQuantityCaps
 from ati_shared_sdk.common.notification_localization import build_global_halt_localized_content
 from ati_shared_sdk.common.risk.models import RiskEvent, RiskEventLevel
 from .config import RiskServiceSettings
@@ -31,7 +32,6 @@ from .account_settings_schema import AccountRiskSettingsPayload
 LOGGER = logging.getLogger(__name__)
 
 
-_KEY_BROKER_ACCOUNT_SETTINGS_PREFIX = "risk:broker_account:settings:"
 _KEY_INITIAL = "risk:global:today:initial_equity"
 _KEY_PEAK = "risk:global:today:peak_equity"
 _KEY_DRAW_RATIO = "risk:global:today:drawdown_ratio"
@@ -76,6 +76,7 @@ class GlobalRiskSettings:
     daily_max_loss: float | None = None
     weekend_force_close: bool = False
     stop_loss_execution: str = "broker_stp"
+    position_quantity_limits: PositionQuantityCaps = field(default_factory=dict)
 
 
 def default_account_risk_settings() -> GlobalRiskSettings:
@@ -376,12 +377,12 @@ class GlobalRiskCache:
         client = await self._client()
         normalized_account_id, _ = await self._settings_target(adapter_id, broker_account_id)
         raw = (
-            await client.get(f"{_KEY_BROKER_ACCOUNT_SETTINGS_PREFIX}{normalized_account_id}")
+            await client.get(account_risk_settings_key(normalized_account_id))
             if normalized_account_id
             else None
         )
         if raw is None and normalized_account_id:
-            key = f"{_KEY_BROKER_ACCOUNT_SETTINGS_PREFIX}{normalized_account_id}"
+            key = account_risk_settings_key(normalized_account_id)
             # First settings-page read and background evaluation share this
             # path. NX never replaces an explicit policy saved concurrently.
             created = await client.set(
@@ -426,17 +427,7 @@ class GlobalRiskCache:
         normalized_account_id, _ = await self._settings_target(adapter_id, broker_account_id)
         if not normalized_account_id:
             raise ValueError("broker_account_id is required for account risk settings")
-        payload = {
-            "max_drawdown_ratio": settings.max_drawdown_ratio,
-            "max_loss_streak_trades": settings.max_loss_streak_trades,
-            "consecutive_loss_days_threshold": settings.consecutive_loss_days_threshold,
-            "halt_duration_days": settings.halt_duration_days,
-            "single_trade_max_loss": settings.single_trade_max_loss,
-            "daily_max_loss": settings.daily_max_loss,
-            "weekend_force_close": settings.weekend_force_close,
-            "stop_loss_execution": settings.stop_loss_execution,
-        }
-        await client.set(f"{_KEY_BROKER_ACCOUNT_SETTINGS_PREFIX}{normalized_account_id}", json.dumps(payload))
+        await client.set(account_risk_settings_key(normalized_account_id), json.dumps(asdict(settings)))
         if self.signals is not None:
             self.signals.notify('risk.global.settings', normalized_account_id)
 
@@ -811,7 +802,7 @@ class GlobalRiskCache:
         release_key = await self._key(_KEY_HALT_RELEASE)
         inputs = {name: await self._key(base) for name, base in _RELEASE_INPUTS.items()}
         logical, _ = await self._settings_target(None, None)
-        inputs["settings"] = f"{_KEY_BROKER_ACCOUNT_SETTINGS_PREFIX}{logical}"
+        inputs["settings"] = account_risk_settings_key(logical)
         receipt_key = ("risk:global:reset_receipt:" + hashlib.sha256(request_id.encode()).hexdigest()
                        if request_id is not None else None)
         for _ in range(3):

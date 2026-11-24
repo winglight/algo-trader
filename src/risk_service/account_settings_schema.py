@@ -1,6 +1,7 @@
 """Explicit account policy validation, shared by storage reads and writes."""
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
+from ati_shared_sdk.common.position_limits import PositionQuantityCaps
 
 
 class AccountRiskSettingsPayload(BaseModel):
@@ -14,4 +15,5 @@ class AccountRiskSettingsPayload(BaseModel):
     daily_max_loss: float | None = Field(gt=0)
     weekend_force_close: bool
     stop_loss_execution: Literal["broker_stp", "risk_market"] = "broker_stp"
+    position_quantity_limits: PositionQuantityCaps = Field(default_factory=dict)
 

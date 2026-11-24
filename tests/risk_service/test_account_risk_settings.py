@@ -41,10 +41,27 @@ async def test_account_save_is_isolated_and_nullable_limits_can_be_cleared(cache
 
 
 @pytest.mark.asyncio
+async def test_quantity_caps_default_empty_for_stored_policies_and_require_explicit_removal(cache):
+    request = SimpleNamespace()
+    response = await routes.get_global_settings(request, broker_account_id="A")
+    legacy = {key: value for key, value in response["settings"].items() if key != "position_quantity_limits"}
+    cache._manager.client.values["risk:broker_account:settings:A"] = json.dumps(legacy)
+    assert (await routes.get_global_settings(request, broker_account_id="A"))["settings"]["position_quantity_limits"] == {}
+    await routes.update_global_settings(request, {"position_quantity_limits": {"MNQ": 2}}, broker_account_id="A")
+    response = await routes.update_global_settings(request, {"daily_max_loss": 500}, broker_account_id="A")
+    assert response["settings"]["position_quantity_limits"] == {"MNQ": 2}
+    response = await routes.update_global_settings(request, {"position_quantity_limits": {}}, broker_account_id="A")
+    assert response["settings"]["position_quantity_limits"] == {}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("payload", [
     {"max_drawdown_ratio": float("nan")}, {"max_drawdown_ratio": 2},
     {"max_loss_streak_trades": 1.5}, {"halt_duration_days": 0},
     {"single_trade_max_loss": -1}, {"daily_max_loss": 0}, {"unknown": True},
+    {"position_quantity_limits": {"MNQ": 0}}, {"position_quantity_limits": {"MNQ": True}},
+    {"position_quantity_limits": {"MNQ": 1.5}}, {"position_quantity_limits": {"QQQ": "40"}},
+    {"position_quantity_limits": {"MES": 1}},
 ])
 async def test_invalid_values_are_rejected_without_reporting_success(cache, payload):
     with pytest.raises(HTTPException) as error:

@@ -1,5 +1,6 @@
 """All ordinary products use native identity and their own risk, never option admission."""
 import asyncio
+import json
 from datetime import datetime, timezone, timedelta
 from types import SimpleNamespace as N
 from unittest.mock import AsyncMock
@@ -7,11 +8,10 @@ from dataclasses import replace
 
 import pytest
 from algo_trader_broker_sdk import StockOrderRequest, FutureOrderRequest, PositionItem, TradeUpdate
-from ati_shared_sdk.common.position_limits import PositionQuantityLimits
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from src.broker_runner.admission_control import RunnerAdmissionControl
 from src.broker_runner.ordinary_context import OrdinaryAccountAuthority
-from src.broker_runner.position_limits import ib_live_mnq_limits, place_guarded
+from src.broker_runner.position_limits import place_guarded
 
 
 def fixture(symbol='AAPL', asset='STK', quantity=1, *, ib_account_mode=None):
@@ -33,9 +33,9 @@ def fixture(symbol='AAPL', asset='STK', quantity=1, *, ib_account_mode=None):
         selected_profile=AsyncMock(return_value='ibkr_paper'), switch_guard=AsyncMock(),
         current_target=AsyncMock(side_effect=forbidden),guard=AsyncMock(side_effect=forbidden),
         capability_read=AsyncMock(side_effect=forbidden))
-    limits = (ib_live_mnq_limits('1') if ib_account_mode == 'live'
-              else PositionQuantityLimits('ibkr_paper', 'PAPER', {'MNQ': 1, 'QQQ': 40}))
-    control = RunnerAdmissionControl(selection, sessions=forbidden, position_limits=limits,
+    limits = {"MNQ": 1, "QQQ": 40}
+    redis = N(get=AsyncMock(side_effect=lambda key: json.dumps({"position_quantity_limits": limits})))
+    control = RunnerAdmissionControl(selection, sessions=forbidden, redis_manager=N(get_client=AsyncMock(return_value=redis)),
         ordinary_context=OrdinaryAccountAuthority(selection, ib_account_mode=ib_account_mode))
     control._ordinary_account = AsyncMock(side_effect=forbidden)
     cls=StockOrderRequest if asset=='STK' else FutureOrderRequest
@@ -93,12 +93,36 @@ async def test_live_futures_require_mnq_limit_and_free_capacity(symbol, quantity
             adapter_order_id='88', message={'order': {'account': 'DU_TEST'},
                                             'contract': {'symbol': 'MNQ', 'secType': 'FUT'}})]
     elif existing == 'no-limit':
-        control.position_limits = None
+        redis = await control.redis_manager.get_client()
+        redis.get.side_effect = None
+        redis.get.return_value = None
 
     with pytest.raises(OptionDomainError, match=error):
         await control.verify_ordinary(active, request)
     active.request_open_orders.assert_not_awaited()
     assert not sent
+
+
+@pytest.mark.asyncio
+async def test_native_send_reads_saved_quantity_again_for_the_selected_account():
+    from src.risk_service.global_state import GlobalRiskCache
+    from src.risk_service.routes import global_settings
+    from tests.risk_service.test_account_identity_scope import Manager
+
+    control, active, request, _, _, sent = fixture('MNQ', 'FUT', 2)
+    control.redis_manager = manager = Manager()
+    risk = N(app=N(state=N(redis_manager=manager)))
+    await global_settings.update_global_settings(risk, {"position_quantity_limits": {"MNQ": 2}}, broker_account_id="logical")
+    await global_settings.update_global_settings(risk, {"position_quantity_limits": {"MNQ": 5}}, broker_account_id="another")
+
+    async with control.ordinary(active, request) as target:
+        await global_settings.update_global_settings(risk, {"position_quantity_limits": {"MNQ": 1}}, broker_account_id="logical")
+        with pytest.raises(OptionDomainError, match="MAX_ORDER_QUANTITY"):
+            await place_guarded(control, active, request, target)
+
+    assert not sent
+    other_policy = await GlobalRiskCache(manager).load_settings(broker_account_id="another")
+    assert other_policy.position_quantity_limits == {"MNQ": 5}
 
 
 @pytest.mark.asyncio

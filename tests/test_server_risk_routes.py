@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from ati_shared_sdk.common.http_security import get_current_user
+from ati_shared_sdk.common.risk_api import RiskServiceClient
 from fastapi import FastAPI, HTTPException
 from src.server.risk import RiskServiceResponseError, RiskServiceUnavailable
 from src.server.routes.risk import _require_broker_account, list_exit_templates, router
@@ -107,6 +108,33 @@ async def test_global_settings_uses_single_authenticated_identity_read(monkeypat
     assert len(transports) == 1
     repo.account_with_profile.assert_awaited_once_with(account_id)
     risk_client.get_global_settings.assert_awaited_once_with(account_id)
+
+
+@pytest.mark.asyncio
+async def test_position_limits_cross_the_gateway_and_require_an_admin(monkeypatch, licensed_risk):
+    account = "paper-account"
+    settings = {"max_drawdown_ratio": .05, "max_loss_streak_trades": 3,
+                "consecutive_loss_days_threshold": 2, "halt_duration_days": 1,
+                "position_quantity_limits": {"MNQ": 2}}
+    identity = {"broker_account_id": account, "profile_id": "ibkr_paper"}
+    monkeypatch.setattr("src.server.routes.broker_accounts._proxy", AsyncMock(return_value=(200, identity, {})))
+    risk_client = RiskServiceClient("http://risk")
+    send = AsyncMock(return_value={"broker_account_id": account, "settings": settings})
+    monkeypatch.setattr(risk_client, "_request", send)
+    app = FastAPI()
+    app.include_router(router)
+    app.state.risk_client = risk_client
+    user = SimpleNamespace(roles=[])
+    app.dependency_overrides[get_current_user] = lambda: user
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://main") as client:
+        path = f"/risk/global-settings?broker_account_id={account}"
+        assert (await client.post(path, json=settings)).status_code == 403
+        send.assert_not_awaited()
+        user.roles = ["admin"]
+        response = await client.post(path, json=settings)
+        assert response.status_code == 200, response.text
+    assert response.json()["settings"]["position_quantity_limits"] == {"MNQ": 2}
+    send.assert_awaited_once_with("POST", "/risk/global-settings", params={"broker_account_id": account}, json=settings)
 
 
 @pytest.mark.asyncio
