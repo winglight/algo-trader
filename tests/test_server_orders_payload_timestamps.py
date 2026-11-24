@@ -1,6 +1,11 @@
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import HTTPException
 
 from src.server.orders import OrderRecordPayload
+from src.server.routes import orders
 from src.server.routes.orders import (
     _build_order_from_position,
     _normalise_submission_payload,
@@ -119,3 +124,36 @@ def test_build_close_position_payload_preserves_contract_identity() -> None:
     assert payload["trading_class"] == "MNQ"
     assert payload["contract_fingerprint"] == "conid:793356225"
     assert payload["raw_payload"]["contract_id"] == 793356225
+
+
+@pytest.mark.asyncio
+async def test_close_position_routes_same_contract_to_selected_account(monkeypatch) -> None:
+    def position(account, quantity):
+        return SimpleNamespace(symbol="MNQ", contract_id=42, local_symbol="MNQZ6",
+                               account=account, position=quantity, sec_type="FUT",
+                               currency="USD", exchange="CME")
+
+    snapshot = SimpleNamespace(positions=[position("OTHER", 4), position("SELECTED", -2)])
+    account_client = SimpleNamespace(fetch_positions=AsyncMock(return_value=snapshot))
+    order_client = SimpleNamespace(submit_order=AsyncMock(return_value=OrderRecordPayload.model_validate(
+        {"id": 42, "adapter_id": "fixture", "symbol": "MNQ", "status": "Submitted"}
+    )))
+    monkeypatch.setattr(orders, "_get_account_client", AsyncMock(return_value=account_client))
+    monkeypatch.setattr(orders, "_get_orders_client", lambda _: order_client)
+    request = SimpleNamespace()
+
+    for account_id in (None, "MISSING"):
+        with pytest.raises(HTTPException) as error:
+            await orders.close_position(request, orders.ClosePositionRequest(
+                symbol="MNQ", contract_id=42, local_symbol="MNQZ6", account_id=account_id,
+            ))
+        assert error.value.status_code == 400
+    order_client.submit_order.assert_not_awaited()
+
+    await orders.close_position(request, orders.ClosePositionRequest(
+        symbol="MNQ", contract_id=42, local_symbol="MNQZ6", account_id="SELECTED",
+    ))
+    order_client.submit_order.assert_awaited_once()
+    payload = order_client.submit_order.await_args.args[0]
+    assert (payload["account"], payload["side"], payload["quantity"]) == ("SELECTED", "BUY", 2)
+    assert payload["reduce_only"] is True

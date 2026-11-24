@@ -135,6 +135,10 @@ class SymbolOnlyRequest(BaseModel):
     local_symbol: str | None = None
 
 
+class ClosePositionRequest(SymbolOnlyRequest):
+    account_id: str | None = None
+
+
 _INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
     {
         "ES",
@@ -313,6 +317,7 @@ async def _find_position(
     *,
     contract_id: int | None = None,
     local_symbol: str | None = None,
+    account_id: str | None = None,
 ) -> AccountPosition | None:
     client = await _get_account_client(request)
     try:
@@ -349,6 +354,8 @@ async def _find_position(
             continue
         if position_symbol != normalized or not position.position:
             continue
+        if account_id is not None and position.account != account_id:
+            continue
         if contract_id is not None and position.contract_id != contract_id:
             continue
         position_local_symbol = (
@@ -359,7 +366,12 @@ async def _find_position(
         matches.append(position)
     if not matches:
         return None
-    if contract_id is None and not requested_local_symbol and len(matches) > 1:
+    if len(matches) > 1:
+        if contract_id is not None or requested_local_symbol:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Multiple open positions match the requested contract; select a unique account position",
+            )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
@@ -906,7 +918,7 @@ async def submit_exit_signal(
 )
 async def close_position(
     request: Request,
-    payload: SymbolOnlyRequest,
+    payload: ClosePositionRequest,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> OrderResponse:
     position = await _find_position(
@@ -914,6 +926,7 @@ async def close_position(
         payload.symbol,
         contract_id=payload.contract_id,
         local_symbol=payload.local_symbol,
+        account_id=payload.account_id,
     )
     if position is None:
         raise HTTPException(
