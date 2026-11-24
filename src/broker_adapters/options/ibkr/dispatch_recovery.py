@@ -1,5 +1,6 @@
 """IB current-day native observations for an exact API submission."""
 
+import json
 import re
 from dataclasses import asdict, replace
 from datetime import timedelta
@@ -35,7 +36,11 @@ async def observe(adapter, scope, native, prepared, retain):
     require(state.scope == scope and state.source_checkpoint in sources,
         'NATIVE_NO_EFFECT_INVALID', 'Native recovery changed account scope or omitted its source.')
     raw = sources[state.source_checkpoint]
-    snapshot = strict_json_loads(raw)
+    # This is the adapter's archived native JSON, not a canonical wire DTO.
+    # IB can include 64-bit unset values in unrelated fields. Decoding them
+    # losslessly lets the exact order/economics checks below use the fields
+    # they need without changing the retained bytes.
+    snapshot = json.loads(raw)
     completed = snapshot.get('completed_orders')
     require(completed is not None, 'NATIVE_HISTORY_UNAVAILABLE', 'Exact submission recovery needs the native completed-order end marker.')
     rows = snapshot['orders']['orders'] + completed['orders']

@@ -149,7 +149,8 @@ async def test_native_reobservation_restores_original_parent_instead_of_absence_
             ratio=leg.ratio,action=leg.side,openClose=0) for leg in native.legs]),
         order=dict(orderId=prepared['order_id'],clientId=40,permId=12345,account='DU_SYNTHETIC',
             orderRef=native.client_order_id,whatIf=False,modelCode='',action='BUY',totalQuantity=native.groups,
-            lmtPrice=native.signed_limit,orderType='LMT',tif='DAY',outsideRth=False,openClose='C'))
+            lmtPrice=native.signed_limit,orderType='LMT',tif='DAY',outsideRth=False,openClose='C',
+            native_unset_integer=2**63-1))
     snapshot['completed_orders']['orders'].append(parent)
     raw=json.dumps(snapshot).encode()
     scope=market_scope(command.order_group.execution_target.model_copy(update={'expected_generation':2}))
