@@ -36,6 +36,46 @@ class FakeAi:
 
 
 @pytest.mark.integration
+def test_recommendation_settings_are_owner_scoped_and_frozen_at_turn_acceptance(monkeypatch):
+    state = state_fixture(monkeypatch)
+
+    async def check():
+        async with isolated_database() as db:
+            repo = CopilotRepository(db.session_factory())
+            app = create_app(CopilotService(repo, FakeAi(), ProductAuthority(lambda: deepcopy(state))),
+                             jwt_secret='fixture-secret')
+            token = create_access_token('local-user', secret='fixture-secret', roles=['reader'], expire_minutes=10)
+            path = '/copilot/recommendation-settings'
+            async with app.router.lifespan_context(app), httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url='http://copilot',
+                headers={'Authorization': 'Bearer ' + token},
+            ) as client:
+                assert (await client.get(path)).json() == {'minimumRewardRisk': '2', 'revision': 0}
+                for invalid in ('0', '1.401', '10000', 'NaN'):
+                    assert (await client.post(path, json={'minimumRewardRisk': invalid, 'expectedRevision': 0})).status_code == 422
+                saved = await client.post(path, json={'minimumRewardRisk': '1.40', 'expectedRevision': 0})
+                assert saved.json() == {'minimumRewardRisk': '1.4', 'revision': 1}
+                conflict = await client.post(path, json={'minimumRewardRisk': '3', 'expectedRevision': 0})
+                assert conflict.status_code == 409
+                assert conflict.json()['detail']['code'] == 'COPILOT_RECOMMENDATION_SETTINGS_CONFLICT'
+                other = create_access_token('other-user', secret='fixture-secret', roles=['reader'], expire_minutes=10)
+                assert (await client.get(path, headers={'Authorization': 'Bearer ' + other})).json()['minimumRewardRisk'] == '2'
+
+                resolved = await client.post('/copilot/sessions/resolve', json={'scope': {'domain': 'chart', 'instrument': 'MNQ'}})
+                turns = '/copilot/sessions/' + resolved.json()['id'] + '/turns'
+                request = {'requestId': 'frozen-policy', 'text': 'Analyze the chart.'}
+                assert (await client.post(turns, json={**request, '_minimumRewardRisk': '0.01'})).status_code == 422
+                accepted = await client.post(turns, json=request)
+                assert accepted.status_code == 202
+                assert (await client.post(path, json={'minimumRewardRisk': '3', 'expectedRevision': 1})).json() == {
+                    'minimumRewardRisk': '3', 'revision': 2}
+                assert (await client.post(turns, json=request)).json()['duplicate'] is True
+                stored = await repo.fetch_one('SELECT input_json FROM copilot_turns WHERE id=?', (accepted.json()['id'],))
+                assert json.loads(stored['input_json'])['_minimumRewardRisk'] == '1.4'
+    asyncio.run(check())
+
+
+@pytest.mark.integration
 def test_recent_chats_are_real_owner_scoped_and_new_chat_resolves_idempotently(monkeypatch):
     state=state_fixture(monkeypatch)
     async def check():

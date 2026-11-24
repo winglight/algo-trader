@@ -3,6 +3,7 @@ import asyncio
 import json
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from types import SimpleNamespace
 
 import httpx
@@ -193,7 +194,8 @@ def test_latest_closed_edge_can_be_monitored_without_an_extra_bar(monkeypatch, f
     assert result['executionAuthority'] is False
 
 
-def test_mnq_pullback_reports_screened_reward_and_risk_after_model_hold(monkeypatch):
+@pytest.mark.parametrize('minimum_reward_risk, recommendation', [('2', 'HOLD'), ('1.4', 'CONDITIONAL')])
+def test_mnq_pullback_uses_saved_reward_risk_for_shortlist_and_validation(monkeypatch, minimum_reward_risk, recommendation):
     _, context = pending_breakout_snapshot()
     now = datetime(2026, 11, 24, 1, 27, 20, tzinfo=timezone.utc)
     monkeypatch.setattr('src.copilot_service.chat.datetime', SimpleNamespace(now=lambda _: now))
@@ -218,11 +220,24 @@ def test_mnq_pullback_reports_screened_reward_and_risk_after_model_hold(monkeypa
     context['missingInputs'] = ['MARKET_CURRENT_BAR_UNAVAILABLE']
 
     async def complete(**kwargs):
-        assert 'nearbyConditionalCandidates' not in json.loads(kwargs['prompt'])
+        prompt = json.loads(kwargs['prompt'])
+        assert any(f'at least {minimum_reward_risk}:1 gross reward/risk' in rule for rule in prompt['rules'])
+        if recommendation == 'CONDITIONAL':
+            candidate, = prompt['nearbyConditionalCandidates']
+            return dict(answer='Pending breakout.', recommendation='CONDITIONAL',
+                        tradePlans=[candidate['proposal']], facts=candidate['facts'])
+        assert 'nearbyConditionalCandidates' not in prompt
         return dict(answer='No plan available.', recommendation='HOLD')
 
     result = asyncio.run(answer_chat(complete, request_id='mnq-pullback', user='Give a nearby conditional trade plan.',
-                                     messages=[], constraints={}, context=context))
+                                     messages=[], constraints={}, context=context,
+                                     minimum_reward_risk=Decimal(minimum_reward_risk)))
+    assert result['recommendation'] == recommendation
+    if recommendation == 'CONDITIONAL':
+        plan, = result['tradePlans']
+        assert plan['side'] == 'sell'
+        assert result['executionAuthority'] is False
+        return
     assert result['adviceReason'] == 'COPILOT_OUTPUT_PLAN_QUALITY'
     assert result['tradePlans'] == []
     assert '134.00 points of potential reward for 94.50 points of structural risk' in result['answer']
@@ -352,7 +367,7 @@ def test_worker_captures_once_and_rechecks_binding_before_repair(revoke):
     service = CopilotService(SimpleNamespace(session=session, save_context=save_context, history=history, finish=finish),
         SimpleNamespace(complete=complete), SimpleNamespace(authorize=authorize), context=SimpleNamespace(capture=capture))
     turn = dict(id='turn', session_id='session', request_id='user-request', input=dict(
-        _principal='user', _authorizationRevision='original', _productBinding={'bindingGeneration': 'current'},
+        _principal='user', _authorizationRevision='original', _productBinding={'bindingGeneration': 'current'}, _minimumRewardRisk='1.4',
         feature='chat', text='Analyze the chart.'))
     if revoke:
         with pytest.raises(CopilotError, match='COPILOT_AUTHORIZATION_CHANGED'):
@@ -364,3 +379,4 @@ def test_worker_captures_once_and_rechecks_binding_before_repair(revoke):
         assert all(call['expected_binding'] == turn['input']['_productBinding'] for call in calls)
         assert writes[0]['contextHash'] == 'frozen-hash' and writes[0]['contextId'] == 'turn'
     assert len(captures) == 1
+    assert all('at least 1.4:1 gross reward/risk' in call['prompt'] for call in calls)

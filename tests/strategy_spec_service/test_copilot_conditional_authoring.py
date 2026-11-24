@@ -1,5 +1,6 @@
 """Exercise actual SDK/authoring decisions without an AI provider or broker."""
 import ast
+from decimal import Decimal
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,6 +34,7 @@ def producer():
              "is_market_explanation":is_market_explanation,
              "resolve_facts":resolve_facts,"CONDITIONAL_TRIGGERS":CONDITIONAL_TRIGGERS,
              "POLICY":POLICY, "EASTERN":EASTERN, "stamp":stamp, "near_term":near_term, "closed_bar_explanation":closed_bar_explanation,
+             "MINIMUM_RECOMMENDATION_REWARD_RISK":Decimal('2'),
              "re":re,"_NEWS_CITATION":re.compile(r"\{\{source:(news_[a-z])\}\}")}
     exec(compile(tree,str(path),"exec"),scope)
     return SimpleNamespace(**{name:scope[name] for name in methods})
@@ -287,3 +289,17 @@ class AuthoritativePlanDispositionTests(IsolatedAsyncioTestCase):
             await owned_plan(repository,"owner","1"*32,"p")
         self.assertEqual(error.exception.detail["code"],"COPILOT_AUTHORED_DISPOSITION_UNAVAILABLE")
         self.assertEqual(execution_disposition({}),"unavailable")
+
+    async def test_owner_revalidates_against_the_turns_saved_reward_risk(self):
+        self.context["parts"][1]["data"]["high"] = 114
+        rendered = self.producer.validate_answer(self.result, self.context, minimum_reward_risk=Decimal('1.4'))
+        rendered["contextHash"] = "frozen"
+        row = {"feature":"chat","session_id":"fixture","input_json":json.dumps({"_minimumRewardRisk":"1.4"}),
+               "result_json":json.dumps(rendered),"payload_json":json.dumps(self.context)}
+        repository = SimpleNamespace(fetch_one=AsyncMock(return_value=row))
+        plan, _ = await owned_plan(repository,"owner","1"*32,"p")
+        self.assertEqual(plan["takeProfitPrices"], ["114"])
+        row["input_json"] = "{}"
+        with self.assertRaises(HTTPException) as error:
+            await owned_plan(repository,"owner","1"*32,"p")
+        self.assertEqual(error.exception.detail["code"], "COPILOT_PLAN_REVALIDATION_FAILED")

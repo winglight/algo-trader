@@ -4,6 +4,7 @@ import hashlib
 import json
 import time
 from uuid import uuid4
+from ati_shared_sdk.common.copilot.trade_plans import MINIMUM_RECOMMENDATION_REWARD_RISK
 from ati_shared_sdk.database import BaseRepository
 from .generation import canonical
 
@@ -45,7 +46,14 @@ SCHEMA = (
  id VARCHAR(64) PRIMARY KEY, session_id VARCHAR(64) NOT NULL, context_hash CHAR(64) NOT NULL,
  payload_json LONGTEXT NOT NULL, created_at DOUBLE NOT NULL,
  FOREIGN KEY (session_id) REFERENCES copilot_sessions(id))''',
+'''CREATE TABLE IF NOT EXISTS copilot_recommendation_settings (
+ owner CHAR(64) PRIMARY KEY, minimum_reward_risk DECIMAL(6,2) NOT NULL, revision BIGINT NOT NULL)''',
 )
+RECOMMENDATION_SETTINGS = 'SELECT minimum_reward_risk,revision FROM copilot_recommendation_settings WHERE owner=?'
+
+
+def _recommendation_settings(value, revision):
+    return dict(minimumRewardRisk=format(value.normalize(), 'f'), revision=revision)
 
 
 class CopilotRepository(BaseRepository):
@@ -65,6 +73,24 @@ class CopilotRepository(BaseRepository):
     async def _one(self, session, sql, params=()):
         rows = await self._consume(await session.execute(sql, params), many=False)
         return rows[0] if rows else None
+
+    async def recommendation_settings(self, owner):
+        row = await self.fetch_one(RECOMMENDATION_SETTINGS, (owner,))
+        if row is None:
+            return _recommendation_settings(MINIMUM_RECOMMENDATION_REWARD_RISK, 0)
+        return _recommendation_settings(row['minimum_reward_risk'], row['revision'])
+
+    async def save_recommendation_settings(self, owner, minimum_reward_risk, expected_revision):
+        if expected_revision == 0:
+            saved = await self.execute('''INSERT IGNORE INTO copilot_recommendation_settings
+                (owner,minimum_reward_risk,revision) VALUES (?,?,1)''', (owner, minimum_reward_risk))
+        else:
+            saved = await self.execute('''UPDATE copilot_recommendation_settings
+                SET minimum_reward_risk=?,revision=revision+1 WHERE owner=? AND revision=?''',
+                (minimum_reward_risk, owner, expected_revision))
+        if saved.rowcount != 1:
+            raise CopilotError('COPILOT_RECOMMENDATION_SETTINGS_CONFLICT')
+        return _recommendation_settings(minimum_reward_risk, expected_revision + 1)
 
     async def resolve(self, owner, scope):
         encoded = canonical(scope)
@@ -106,7 +132,6 @@ class CopilotRepository(BaseRepository):
                               (identity,turn,row['event_seq'],kind,canonical(payload),time.time()))
 
     async def begin(self, owner, identity, request_id, payload):
-        encoded = canonical(payload)
         digest = hashlib.sha256(canonical({key:value for key,value in payload.items() if not key.startswith('_')}).encode()).hexdigest()
         async with self.session_factory() as session:
             parent = await self._one(session,'SELECT id FROM copilot_sessions WHERE id=? AND owner=? FOR UPDATE',(identity,owner))
@@ -121,8 +146,12 @@ class CopilotRepository(BaseRepository):
             result = await session.execute('UPDATE copilot_sessions SET active_turn=? WHERE id=? AND active_turn IS NULL',(turn,identity))
             if result.rowcount != 1:
                 raise CopilotError('COPILOT_SESSION_BUSY')
+            if payload['feature'] == 'chat':
+                settings = await self._one(session, RECOMMENDATION_SETTINGS, (owner,))
+                threshold = settings['minimum_reward_risk'] if settings is not None else MINIMUM_RECOMMENDATION_REWARD_RISK
+                payload = dict(payload, _minimumRewardRisk=format(threshold.normalize(), 'f'))
             await session.execute('INSERT INTO copilot_turns (id,session_id,request_id,input_digest,feature,state,input_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)',
-                                  (turn,identity,request_id,digest,payload['feature'],'queued',encoded,time.time(),time.time()))
+                                  (turn,identity,request_id,digest,payload['feature'],'queued',canonical(payload),time.time(),time.time()))
             await self._event(session,identity,turn,'turn.accepted',dict(turnId=turn,state='queued'))
         return dict(id=turn,state='queued',duplicate=False)
 

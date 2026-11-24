@@ -2,7 +2,9 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
+from decimal import Decimal
 from uuid import uuid4
+from ati_shared_sdk.common.copilot.trade_plans import MINIMUM_RECOMMENDATION_REWARD_RISK
 from .generation import GenerationRequest, StrategyGenerator, canonical
 from .repository import CopilotError
 
@@ -167,7 +169,8 @@ class CopilotService:
                 prior.insert(0,message)
             from .chat import answer_chat
             result = await answer_chat(complete, request_id=turn['request_id'], user=payload['text'],
-                                       messages=prior, constraints=payload.get('constraints', {}), context=context)
+                                       messages=prior, constraints=payload.get('constraints', {}), context=context,
+                                       minimum_reward_risk=Decimal(payload.get('_minimumRewardRisk', MINIMUM_RECOMMENDATION_REWARD_RISK)))
         if context is not None:
             import hashlib
             result.update(contextId=turn['id'],contextHash=context['contextHash'])

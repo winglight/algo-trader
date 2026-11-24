@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime,timezone
+from decimal import Decimal
 import json
 import hashlib
 from time import perf_counter
@@ -78,6 +79,12 @@ class TurnRequest(BaseModel):
         if not value.strip():
             raise ValueError('Text is required')
         return value
+
+
+class RecommendationSettingsWrite(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    minimum_reward_risk: Decimal = Field(alias='minimumRewardRisk', gt=0, max_digits=6, decimal_places=2)
+    expected_revision: int = Field(alias='expectedRevision', strict=True, ge=0, le=2**53-2)
 
 
 class AdoptVersion(BaseModel):
@@ -176,6 +183,17 @@ def create_app(service,*,jwt_secret,start_callbacks=(),close_callbacks=()):
 
     def products(scope):
         return ('copilot','options') if str(scope.get('domain','')).startswith('options.') else ('copilot',)
+
+    @app.get('/copilot/recommendation-settings')
+    async def recommendation_settings(user=Depends(get_current_user)):
+        identity = await service.authority.authorize(user.username)
+        return await service.repository.recommendation_settings(identity['owner'])
+
+    @app.post('/copilot/recommendation-settings')
+    async def save_recommendation_settings(payload: RecommendationSettingsWrite, user=Depends(get_current_user)):
+        identity = await service.authority.authorize(user.username, write=True)
+        return await service.repository.save_recommendation_settings(
+            identity['owner'], payload.minimum_reward_risk, payload.expected_revision)
 
     @app.get('/copilot/sessions')
     async def recent_sessions(response:Response,limit:int=Query(20,ge=1,le=50),has_activity:bool=False,user=Depends(get_current_user)):

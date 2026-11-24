@@ -3,6 +3,7 @@ import hashlib
 import json
 import math
 import time
+from decimal import Decimal, InvalidOperation
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -10,7 +11,9 @@ from ati_shared_sdk.common.http_security import get_current_user
 from ati_shared_sdk.common.copilot.authorization import ProductAuthority
 from ati_shared_sdk.common.copilot.contracts import canonical
 from ati_shared_sdk.common.copilot.contracts import CopilotError
-from ati_shared_sdk.common.copilot.trade_plans import PlanProposal, resolve_plans, confirmed_execution_plan
+from ati_shared_sdk.common.copilot.trade_plans import (
+    MINIMUM_RECOMMENDATION_REWARD_RISK, PlanProposal, confirmed_execution_plan, resolve_plans,
+)
 from ati_shared_sdk.common.orders_api import OrderServiceError, OrderServiceResponseError
 
 router = APIRouter(tags=['copilot-plans'])
@@ -86,12 +89,15 @@ async def owned_plan(repository, owner, turn_id, plan_id, *, enforce_disposition
     ):
         raise HTTPException(409,detail={'code':'COPILOT_AUTHORED_DISPOSITION_UNAVAILABLE'})
     try:
-        plan = resolve_plans([{key:raw[key] for key in PlanProposal.model_fields}], result['facts'],context)[0]
-    except (CopilotError,KeyError):
+        inputs = json.loads(row['input_json'])
+        minimum_reward_risk = Decimal(inputs.get('_minimumRewardRisk', MINIMUM_RECOMMENDATION_REWARD_RISK))
+        plan = resolve_plans([{key:raw[key] for key in PlanProposal.model_fields}], result['facts'], context,
+                             minimum_reward_risk=minimum_reward_risk)[0]
+    except (CopilotError, KeyError, TypeError, InvalidOperation, ValueError):
         raise HTTPException(409,detail={'code':'COPILOT_PLAN_REVALIDATION_FAILED'}) from None
     if enforce_disposition and trigger in {'close_break', 'close_break_retest'}:
         plan['adviceValidUntil'] = raw['adviceValidUntil']
-    question = result.get('originQuestion') or json.loads(row['input_json']).get('text','')
+    question = result.get('originQuestion') or inputs.get('text','')
     provenance = dict(sessionId=row['session_id'],turnId=turn_id,planId=plan_id,
         contextId=result.get('contextId'),contextHash=result['contextHash'],
         question=question[:20000],answer=str(result.get('answer',''))[:24000],

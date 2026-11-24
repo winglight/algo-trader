@@ -8,7 +8,7 @@ from .conditional_advice import stamp
 from .hold_rationale import LOOKBACK, closed_bars, swing_points
 
 
-def nearby_candidates(context, market, *, rejected=None):
+def nearby_candidates(context, market, *, rejected=None, minimum_reward_risk=MINIMUM_RECOMMENDATION_REWARD_RISK):
     scope = context['scope']
     bars, _ = closed_bars(market.primary, scope['instrument'].strip().upper(), scope['timeframe'],
                           stamp(context['capturedAt']), limit=64, continuous=True)
@@ -66,7 +66,7 @@ def nearby_candidates(context, market, *, rejected=None):
                 continue
             reward = sign * getattr(target, trigger_field) - threshold
             risk = threshold - stop_price
-            if reward < risk * MINIMUM_RECOMMENDATION_REWARD_RISK:
+            if reward < risk * minimum_reward_risk:
                 previous = rejected.get('COPILOT_OUTPUT_PLAN_QUALITY')
                 if previous is None or reward * previous['risk'] > previous['reward'] * risk:
                     rejected['COPILOT_OUTPUT_PLAN_QUALITY'] = dict(risk=risk, reward=reward)
