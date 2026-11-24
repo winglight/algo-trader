@@ -184,9 +184,11 @@ def test_plan_request_recovers_recent_closed_bars_from_broker(monkeypatch, cache
                for row in primary['items']]
     cached = history if cache == 'fresh' else history[:-6] if cache == 'stale' else history[:-4] + history[-3:]
     verifying = []
+    paths = []
 
     def native(request):
         path, params = request.url.path, request.url.params
+        paths.append(path)
         if path == '/market/price/latest':
             return httpx.Response(200, json=quote)
         if path == '/market/historical' and params['timeframe'] == '5m':
@@ -223,6 +225,7 @@ def test_plan_request_recovers_recent_closed_bars_from_broker(monkeypatch, cache
                                  constraints={}, context=context), context
 
     result, context = asyncio.run(run_request())
+    assert '/market/news/historical' not in paths
     assert result['recommendation'] == recommendation and result['executionAuthority'] is False
     if cache == 'fresh':
         assert not verifying
@@ -332,6 +335,72 @@ def test_expired_market_snapshot_is_reported_instead_of_generic_hold(monkeypatch
                                      messages=[], constraints={}, context=context))
     assert result['adviceReason'] == 'COPILOT_ADVICE_SNAPSHOT_EXPIRED'
     assert result['tradePlans'] == []
+
+
+@pytest.mark.parametrize('state', ['approved', 'changed_terms', 'invalidated', 'unconfirmed', 'stale_trade', 'timed_out'])
+def test_worker_rechecks_slow_chart_reply_once_and_persists_the_answer_evidence(monkeypatch, state):
+    from unittest.mock import AsyncMock
+    from src.copilot_service.service import CopilotService
+
+    now, original = pending_breakout_snapshot()
+    original['contextHash'] = 'original'
+    at = now + timedelta(seconds=35)
+    monkeypatch.setattr('src.copilot_service.chat.datetime', SimpleNamespace(now=lambda _: at))
+    fresh = deepcopy(original)
+    fresh.update(contextHash='refreshed', capturedAt=at.isoformat())
+    for part in fresh['parts']:
+        part['id'] += '-refreshed'
+    fresh['evidenceRefs'] = [part['id'] for part in fresh['parts']]
+    fresh['parts'][0]['data']['windowEnd'] = at.isoformat()
+    if state != 'stale_trade':
+        fresh['parts'][1]['data'].update(price=114.25, timestamp=at.isoformat())
+    if state == 'invalidated':
+        fresh['parts'][2]['data'].update(low=109)
+    if state == 'changed_terms':
+        fresh['parts'][0]['data']['items'][1]['high'] = 131
+    repository = SimpleNamespace(session=AsyncMock(return_value=dict(scope_json=json.dumps(original['scope']))),
+                                 history=AsyncMock(return_value=[]), save_context=AsyncMock(),
+                                 finish=AsyncMock(return_value=True))
+    read = AsyncMock(side_effect=[original, TimeoutError() if state == 'timed_out' else fresh])
+
+    async def complete(**kwargs):
+        prompt = json.loads(kwargs['prompt'])
+        assert prompt['evidenceSnapshot'] == original
+        candidate, = prompt['nearbyConditionalCandidates']
+        if state == 'unconfirmed':
+            return dict(answer='Wait.', recommendation='HOLD')
+        return dict(answer='Pending setup.', recommendation='CONDITIONAL',
+                    facts=candidate['facts'], tradePlans=[candidate['proposal']])
+
+    model = AsyncMock(side_effect=complete)
+    authority = SimpleNamespace(authorize=AsyncMock(return_value=dict(owner='owner', revision='current')))
+    service = CopilotService(repository, SimpleNamespace(complete=model), authority, context=SimpleNamespace(capture=read))
+    turn = dict(id='turn', session_id='session', request_id='slow', input=dict(
+        _principal='user', _authorizationRevision='current', _productBinding={}, feature='chat',
+        text='Give a nearby conditional trade plan.'))
+    asyncio.run(service._execute(turn, 'worker'))
+
+    result = repository.finish.await_args.kwargs['result']
+    model.assert_awaited_once()
+    assert read.await_count == 2 and authority.authorize.await_count == 3
+    evidence = original if state == 'timed_out' else fresh
+    repository.save_context.assert_awaited_once_with('turn', 'worker', evidence)
+    assert result['contextHash'] == evidence['contextHash'] and result['contextId'] == 'turn'
+    assert set(result['evidenceRefs']) <= set(evidence['evidenceRefs'])
+    if state == 'approved':
+        plan, = result['tradePlans']
+        assert (plan['entryPrice'], plan['stopLossPrice'], plan['takeProfitPrices']) == ('116', '110.5', ['130'])
+        assert result['recommendation'] == 'CONDITIONAL' and result['executionAuthority'] is False
+        assert 'Latest trade at capture 114.25' in result['answer']
+        return
+    assert result['tradePlans'] == [] and result['recommendation'] == 'HOLD'
+    assert result['adviceReason'] == {
+        'changed_terms': 'COPILOT_ADVICE_MARKET_CHANGED',
+        'invalidated': 'COPILOT_ADVICE_INVALIDATED_STRUCTURE',
+        'unconfirmed': 'COPILOT_ADVICE_CANDIDATE_NOT_CONFIRMED',
+        'stale_trade': 'COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE',
+        'timed_out': 'COPILOT_ADVICE_SNAPSHOT_EXPIRED',
+    }[state]
 
 
 @pytest.mark.parametrize('second_is_valid', [True, False])

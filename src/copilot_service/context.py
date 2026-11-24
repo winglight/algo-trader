@@ -245,8 +245,9 @@ class NativeContextClient:
             if chart_chat and not (research and research.timeframes):
                 for higher in higher_chart_timeframes(timeframe):
                     add_chart(higher, suffix='.'+higher, indicators=False)
-            requests.extend([('market.news','/market/news',{'symbol':symbol,'limit':8}),
-                             ('market.provider_news','/market/news/historical',{'symbol':symbol,'limit':8})])
+            requests.append(('market.news','/market/news',{'symbol':symbol,'limit':8}))
+            if not plan_chart or (research and research.queries):
+                requests.append(('market.provider_news','/market/news/historical',{'symbol':symbol,'limit':8}))
             if scope.get('objectType')=='options_selection' and isinstance(scope.get('legsJson'),str):
                 try:
                     import json

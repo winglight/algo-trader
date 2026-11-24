@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager, suppress
 from decimal import Decimal
 from uuid import uuid4
 from ati_shared_sdk.common.copilot.trade_plans import MINIMUM_RECOMMENDATION_REWARD_RISK
+from .conditional_advice import PLAN_REQUEST, conditional_chart
 from .generation import GenerationRequest, StrategyGenerator, canonical
 from .repository import CopilotError
 
@@ -138,6 +139,7 @@ class CopilotService:
             # Existing archive prose is not authority to create a new plan.
             raise CopilotError('COPILOT_AUTHORED_DISPOSITION_UNAVAILABLE', 409)
         context=None
+        refreshable_chart=False
         if self.context is not None and payload['feature']!='strategy.adopt':
             parent=await self.repository.session(identity['owner'],turn['session_id'])
             import json
@@ -151,7 +153,13 @@ class CopilotService:
                 scope.update(instrument=analysis['instrument'],timeframe=analysis['timeframe'])
             context=await self.context.capture(scope,username=payload['_principal'],roles=payload.get('_principalRoles',[]),
                                                **({'question':payload['text']} if payload['feature']=='chat' else {}))
-            await self.repository.save_context(turn['id'],worker,context)
+            captured_scope = context['scope']
+            refreshable_chart = (payload['feature'] == 'chat' and captured_scope.get('domain') in {'chart', 'trading'}
+                                 and PLAN_REQUEST.search(payload['text']) is not None
+                                 and conditional_chart(str(captured_scope.get('instrument') or '').strip().upper(),
+                                                       captured_scope.get('timeframe')))
+            if not refreshable_chart:
+                await self.repository.save_context(turn['id'],worker,context)
         if payload['feature']=='strategy.adopt':
             if self.native is None:
                 raise CopilotError('COPILOT_NATIVE_SPEC_UNAVAILABLE',503)
@@ -168,9 +176,29 @@ class CopilotService:
                 if len(canonical([message,*prior]).encode())>24000:break
                 prior.insert(0,message)
             from .chat import answer_chat
-            result = await answer_chat(complete, request_id=turn['request_id'], user=payload['text'],
-                                       messages=prior, constraints=payload.get('constraints', {}), context=context,
-                                       minimum_reward_risk=Decimal(payload.get('_minimumRewardRisk', MINIMUM_RECOMMENDATION_REWARD_RISK)))
+
+            async def refresh_context():
+                nonlocal context
+                current = await self.authority.authorize(payload['_principal'], write=True,
+                                                         products=payload.get('_products', ('copilot',)))
+                if current['revision'] != payload['_authorizationRevision']:
+                    raise CopilotError('COPILOT_AUTHORIZATION_CHANGED', 403)
+                try:
+                    async with asyncio.timeout(5):
+                        context = await self.context.capture(context['scope'], username=payload['_principal'],
+                            roles=payload.get('_principalRoles', []), question=payload['text'])
+                except TimeoutError:
+                    return None
+                return context
+
+            try:
+                result = await answer_chat(complete, request_id=turn['request_id'], user=payload['text'],
+                                           messages=prior, constraints=payload.get('constraints', {}), context=context,
+                                           refresh_context=refresh_context if refreshable_chart else None,
+                                           minimum_reward_risk=Decimal(payload.get('_minimumRewardRisk', MINIMUM_RECOMMENDATION_REWARD_RISK)))
+            finally:
+                if refreshable_chart and not self.stopped.is_set():
+                    await self.repository.save_context(turn['id'], worker, context)
         if context is not None:
             import hashlib
             result.update(contextId=turn['id'],contextHash=context['contextHash'])

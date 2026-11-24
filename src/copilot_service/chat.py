@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 import re
 
+from ati_shared_sdk.common.copilot.facts import numeric
 from ati_shared_sdk.common.copilot.trade_plans import CONDITIONAL_TRIGGERS, MINIMUM_RECOMMENDATION_REWARD_RISK
 
 from .chart_live import append_live_observations
@@ -48,6 +49,8 @@ def _observation_only_hold(user, context, reason, *, diagnostics=None,
                                                       'A recent continuous series of completed bars and a fresh traded price could not both be verified for the same instrument. Reassess when both are available.'),
         'COPILOT_ADVICE_SNAPSHOT_EXPIRED': ('回答生成期间，行情快照已超过条件计划的有效时限。请基于最新行情重新分析。',
                                            'The chart snapshot expired while the reply was generated. Reassess using current market data.'),
+        'COPILOT_ADVICE_MARKET_CHANGED': ('用最新行情复核后，未能确认原先审阅的条件计划仍符合当前结构。',
+                                          'A recheck against current market data could not confirm that the reviewed plan still fits the current structure.'),
         'COPILOT_ADVICE_CANDIDATE_NOT_CONFIRMED': ('模型复核后暂缓推荐已通过规则初筛的近端候选。',
                                                   'Model review withheld the nearby setup after it passed the rule-based screen.'),
         'COPILOT_ADVICE_NO_PENDING_LEVEL': ('近期完结K线没有可核验且尚待收盘确认的突破水平。',
@@ -256,7 +259,45 @@ def validate_answer(result, context, *, user='', now=None, minimum_reward_risk=M
                 limitations=list(dict.fromkeys(limitations)), executionAuthority=False)
 
 
-async def answer_chat(complete, *, request_id, user, messages, constraints, context,
+def _screened_hold(user, context, candidates, rejections, minimum_reward_risk):
+    reason = ('COPILOT_ADVICE_CANDIDATE_NOT_CONFIRMED' if candidates else
+              next((code for code in _SCREEN_REASONS if code in rejections), 'COPILOT_ADVICE_NO_PENDING_LEVEL'))
+    return _observation_only_hold(user, context, reason, diagnostics=rejections.get(reason),
+                                  minimum_reward_risk=minimum_reward_risk)
+
+
+def _plan_terms(plan):
+    return (plan['side'], numeric(plan['entryPrice']), numeric(plan['stopLossPrice']),
+            tuple(numeric(price) for price in plan['takeProfitPrices']))
+
+
+def _recheck_expired_reply(raw, user, original, refreshed, at, minimum_reward_risk):
+    market, reason = conditional_market(refreshed, at)
+    if not market:
+        return _observation_only_hold(user, refreshed, reason, minimum_reward_risk=minimum_reward_risk)
+    rejections = {}
+    candidates = nearby_candidates(refreshed, market, rejected=rejections, minimum_reward_risk=minimum_reward_risk)
+    if not candidates or raw.get('recommendation') != 'CONDITIONAL':
+        return _screened_hold(user, refreshed, candidates, rejections, minimum_reward_risk)
+
+    # The model reviewed the original immutable evidence. Retain that decision
+    # only if the same terms independently pass on the new native evidence.
+    reviewed = validate_answer(raw, original, user=user, now=stamp(original['capturedAt']),
+                                minimum_reward_risk=minimum_reward_risk)['tradePlans']
+    if reviewed:
+        plan, = reviewed
+        for candidate in candidates:
+            proposal = dict(candidate['proposal'], id=plan['id'], trigger=plan['trigger'])
+            checked = validate_answer(dict(answer='Pending setup.', recommendation='CONDITIONAL',
+                                           tradePlans=[proposal], facts=candidate['facts']),
+                                      refreshed, user=user, now=at, minimum_reward_risk=minimum_reward_risk)
+            if checked['tradePlans'] and _plan_terms(checked['tradePlans'][0]) == _plan_terms(plan):
+                return checked
+    return _observation_only_hold(user, refreshed, 'COPILOT_ADVICE_MARKET_CHANGED',
+                                  minimum_reward_risk=minimum_reward_risk)
+
+
+async def answer_chat(complete, *, request_id, user, messages, constraints, context, refresh_context=None,
                       minimum_reward_risk=MINIMUM_RECOMMENDATION_REWARD_RISK):
     schema = response_schema(context, user=user)
     causal = _causal_observation(user, context)
@@ -336,14 +377,18 @@ async def answer_chat(complete, *, request_id, user, messages, constraints, cont
                 instruction='Evaluate the supplied nearbyConditionalCandidates for this plan request. A future break is the trigger to monitor after enabling, not a prerequisite for offering the plan. Select one supported pending setup and copy its evidence, or keep HOLD if the market evidence makes those setups unsuitable. Do not move any price.')
             continue
         break
-    if plan_requested and validated.get('adviceReason') in {
+    expired = plan_requested and market and validated.get('recommendation') != 'IMMEDIATE' and conditional_market(context, now)[0] is None
+    refreshed = await refresh_context() if expired and refresh_context else None
+    if refreshed is not None:
+        validated = _recheck_expired_reply(result, user, context, refreshed, datetime.now(timezone.utc), minimum_reward_risk)
+        context = refreshed
+    elif plan_requested and validated.get('adviceReason') in {
             'COPILOT_ADVICE_NO_TRADE', 'COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE'}:
         reason = market_reason
-        if market and conditional_market(context, now)[0] is None:
+        if expired:
             reason = 'COPILOT_ADVICE_SNAPSHOT_EXPIRED'
         elif market and validated['adviceReason'] == 'COPILOT_ADVICE_NO_TRADE':
-            reason = ('COPILOT_ADVICE_CANDIDATE_NOT_CONFIRMED' if candidates else
-                      next((code for code in _SCREEN_REASONS if code in rejections), 'COPILOT_ADVICE_NO_PENDING_LEVEL'))
+            validated = _screened_hold(user, context, candidates, rejections, minimum_reward_risk)
         if reason:
             validated = _observation_only_hold(user, context, reason, diagnostics=rejections.get(reason),
                                                minimum_reward_risk=minimum_reward_risk)
