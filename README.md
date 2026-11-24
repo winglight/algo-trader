@@ -330,6 +330,8 @@ These bilingual videos are listed in the [official resource library](https://ati
 
 ## Source scope and commercial authorization
 
+[ATI Trading System source release statement](docs/release-statement.md#ati-trading-system-source-release-statement)
+
 The intended public scope covers the local runtime, console, shared execution components, and reviewed worker / connector components. Studio's commercial web application, Designer / Canvas, internal research orchestration, private deployment material and internal documents are outside that scope. Repository publication and component separation are still being reviewed; visibility is not a release certification.
 
 ATI's confirmed release policy for its own code is:
