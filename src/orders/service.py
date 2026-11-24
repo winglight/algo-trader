@@ -4924,6 +4924,13 @@ class OrderExecutionService:
             if remaining_value is not None and abs(remaining_value) <= 1e-9:
                 remaining = None
 
+        if (
+            order.adapter_id in _IBKR_ADAPTER_IDS and submission.order_type == OrderType.LIMIT
+            and status in {OrderStatus.SUBMITTED, OrderStatus.PRESUBMITTED}
+            and not filled and remaining == 0
+        ):
+            remaining = None
+
         updates: dict[str, Any] = {
             "status": status,
             "exchange": exchange,
@@ -6221,7 +6228,15 @@ class OrderExecutionService:
         )
 
     def _extract_perm_identifier(self, update: TradeUpdate) -> str | None:
-        return self._normalise_identifier(update.adapter_order_ref)
+        perm_id = self._normalise_identifier(update.adapter_order_ref)
+        if perm_id is not None or update.adapter_id not in _IBKR_ADAPTER_IDS:
+            return perm_id
+        if self._trade_update_source(update) in {"orderStatusEvent", "trade.orderStatusEvent"}:
+            # IBKR's status callback can supply permId before openOrder updates the order object.
+            native_status = update.message.get("status")
+            if isinstance(native_status, Mapping):
+                return self._normalise_identifier(native_status.get("permId"))
+        return None
 
     def _extract_execution_fill(self, update: TradeUpdate) -> _ExecutionFill | None:
         message = update.message if isinstance(update.message, Mapping) else None
@@ -9580,11 +9595,23 @@ class OrderExecutionService:
                     and base_order.adapter_id in _IBKR_ADAPTER_IDS
                     and base_order.order_type == OrderType.LIMIT
                     and base_order.status in {OrderStatus.SUBMITTED, OrderStatus.PRESUBMITTED, OrderStatus.INACTIVE}
-                    and base_order.adapter_order_id and base_order.adapter_order_ref
                     and not base_order.rejection_reason and not merged.get("rejection_reason")
                     and inactive_item is not None
                     and self._trade_update_source(inactive_item.trade_update) != "poll.open_orders"
                 ):
+                    recovery_order = base_order
+                    if not base_order.adapter_order_id or not base_order.adapter_order_ref:
+                        persisted = await self._repository.get_by_id(order_id)
+                        if persisted is not None and (
+                            not base_order.adapter_order_id
+                            or persisted.adapter_order_id == base_order.adapter_order_id
+                        ) and (
+                            not base_order.adapter_order_ref
+                            or persisted.adapter_order_ref == base_order.adapter_order_ref
+                        ):
+                            recovery_order = persisted
+                    if not recovery_order.adapter_order_id or not recovery_order.adapter_order_ref:
+                        break
                     if open_ibkr_orders is None:
                         open_ibkr_orders = await self._read_ibkr_open_orders_for_inactive_check()
                         # A fill or cancellation may have arrived during the broker read.
@@ -9596,11 +9623,11 @@ class OrderExecutionService:
                         observed_at = self._ensure_aware_datetime(snapshot.event_time)
                         if (
                             observed_at is not None and observed_at >= inactive_item.event_time
-                            and self._confirms_working_ibkr_order(base_order, snapshot)
+                            and self._confirms_working_ibkr_order(recovery_order, snapshot)
                         ):
                             merged["status"] = self._coerce_status(snapshot.status)
                             merged["remaining_quantity"] = snapshot.remaining
-                            recovered_working_order = base_order
+                            recovered_working_order = recovery_order
                             latest_event_time, latest_update = observed_at, snapshot
                             LOGGER.info(
                                 "IBKR open orders confirmed order %s is working after %s reported %s",
@@ -9713,14 +9740,17 @@ class OrderExecutionService:
 
             status_after = updated.status
             status_changed = status_after != status_before
-            if status_changed and status_after is OrderStatus.INACTIVE and inactive_item is not None:
+            if (
+                status_after is OrderStatus.INACTIVE and merged.get("status") is OrderStatus.INACTIVE
+                and inactive_item is not None and not updated.rejection_reason
+            ):
                 callback = inactive_item.trade_update
-                LOGGER.info(
-                    "Order %s became Inactive | broker_order_id=%s perm_id=%s source=%s "
-                    "event_time=%s reported_status=%s filled=%s remaining=%s has_rejection=%s",
+                LOGGER.warning(
+                    "Order %s persisted as Inactive without a rejection reason | broker_order_id=%s "
+                    "perm_id=%s source=%s event_time=%s reported_status=%s filled=%s remaining=%s",
                     order_id, updated.adapter_order_id, updated.adapter_order_ref,
                     self._trade_update_source(callback), inactive_item.event_time.isoformat(),
-                    callback.status, callback.filled, callback.remaining, bool(updated.rejection_reason),
+                    callback.status, callback.filled, callback.remaining,
                 )
 
             await self._maybe_publish_status(
@@ -10705,14 +10735,15 @@ class OrderExecutionService:
                 update_last_fill_value,
             )
         )
-        working_ibkr_limit = (
-            order.adapter_id in _IBKR_ADAPTER_IDS
-            and order.order_type == OrderType.LIMIT
-            and self._coerce_status(update.status) in {OrderStatus.SUBMITTED, OrderStatus.PRESUBMITTED}
-            and not has_positive_fill_signal
-        )
-        # Zero counters on a working acknowledgement do not describe a fill or cancellation.
-        if working_ibkr_limit and self._safe_float(updates.get("remaining_quantity")) == 0:
+        ibkr_limit = order.adapter_id in _IBKR_ADAPTER_IDS and order.order_type == OrderType.LIMIT
+        # The submission snapshot and later status callbacks can both carry placeholder counters.
+        if (
+            ibkr_limit and not has_positive_fill_signal
+            and (status_for_update or order.status) in {
+                OrderStatus.PENDING_SUBMIT, OrderStatus.PRESUBMITTED, OrderStatus.SUBMITTED, OrderStatus.UNKNOWN,
+            }
+            and self._safe_float(updates.get("remaining_quantity")) == 0
+        ):
             updates.pop("remaining_quantity")
         allowed_for_inference = status_for_update is None or status_for_update in {
             OrderStatus.SUBMITTED,
@@ -10846,7 +10877,7 @@ class OrderExecutionService:
                 remaining_exhausted
                 and filled_total is not None
                 and filled_total <= tolerance
-                and not working_ibkr_limit
+                and not ibkr_limit
             ):
                 updates["status"] = OrderStatus.INACTIVE
                 updates["remaining_quantity"] = 0.0

@@ -190,10 +190,12 @@ class _FlushRepository:
     async def update_fields(self, order_id: int, fields: dict[str, object], *, working_recovery_identity=None) -> OrderRecord | None:
         if self.record.id != order_id:
             return None
-        if working_recovery_identity is not None and self.record.status not in {
-            OrderStatus.INACTIVE, OrderStatus.SUBMITTED, OrderStatus.PRESUBMITTED,
-        }:
-            return self.record
+        if working_recovery_identity is not None:
+            identity = (self.record.adapter_id, self.record.adapter_order_id, self.record.adapter_order_ref)
+            if identity != working_recovery_identity or self.record.status not in {
+                OrderStatus.INACTIVE, OrderStatus.SUBMITTED, OrderStatus.PRESUBMITTED,
+            }:
+                return self.record
         self.updated_payloads.append(dict(fields))
         for key, value in fields.items():
             setattr(self.record, key, value)
@@ -1010,7 +1012,11 @@ async def test_empty_inactive_market_update_without_commission_is_ignored() -> N
 
 
 @pytest.mark.asyncio
-async def test_finalise_submission_drops_empty_inactive_ack() -> None:
+@pytest.mark.parametrize(("order_type", "status", "expected_filled"), [
+    (OrderType.MARKET, "Inactive", None),
+    (OrderType.LIMIT, "PendingSubmit", 0.0),
+])
+async def test_finalise_submission_ignores_placeholder_ack_counters(order_type, status, expected_filled):
     order = OrderRecord(
         adapter_id="ibkr_paper",
         id=7211,
@@ -1018,7 +1024,7 @@ async def test_finalise_submission_drops_empty_inactive_ack() -> None:
         side=OrderSide.SELL,
         action="SELL",
         quantity=1.0,
-        order_type=OrderType.MARKET,
+        order_type=order_type,
         status=OrderStatus.PENDING_SUBMIT,
         created_at=datetime(2026, 6, 26, 9, 55, 6, tzinfo=timezone.utc),
         order_timestamp=datetime(2026, 6, 26, 9, 55, 6, tzinfo=timezone.utc),
@@ -1036,14 +1042,14 @@ async def test_finalise_submission_drops_empty_inactive_ack() -> None:
             symbol="MNQ",
             side=OrderSide.SELL,
             quantity=1.0,
-            order_type=OrderType.MARKET,
+            order_type=order_type,
             sec_type="FUT",
             exchange="CME",
         ),
         OrderResult(
             adapter_id="ibkr_paper",
             adapter_order_id="29",
-            status="Inactive",
+            status=status,
             filled=0.0,
             remaining=0.0,
             avg_fill_price=None,
@@ -1057,10 +1063,9 @@ async def test_finalise_submission_drops_empty_inactive_ack() -> None:
 
     assert repository.updated_payloads
     assert repository.updated_payloads[-1]["status"] == OrderStatus.SUBMITTED
-    assert "filled_quantity" not in repository.updated_payloads[-1]
     assert "remaining_quantity" not in repository.updated_payloads[-1]
     assert updated.status == OrderStatus.SUBMITTED
-    assert updated.filled_quantity is None
+    assert updated.filled_quantity == expected_filled
     assert updated.remaining_quantity is None
 
 
@@ -1787,13 +1792,17 @@ async def test_apply_trade_update_recovers_from_inactive_using_persisted_fill_me
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("initial", "perm", "later_status", "expected"), [
-    (OrderStatus.INACTIVE, "42", None, OrderStatus.SUBMITTED),
-    (OrderStatus.INACTIVE, "43", None, OrderStatus.INACTIVE),
-    (OrderStatus.INACTIVE, "42", OrderStatus.CANCELLED, OrderStatus.CANCELLED),
-    (OrderStatus.PRESUBMITTED, "42", None, OrderStatus.SUBMITTED),
+@pytest.mark.parametrize(("initial", "perm", "native_perm", "later_status", "expected"), [
+    (OrderStatus.INACTIVE, "42", None, None, OrderStatus.SUBMITTED),
+    (OrderStatus.INACTIVE, "43", None, None, OrderStatus.INACTIVE),
+    (OrderStatus.INACTIVE, "0", 42, None, OrderStatus.SUBMITTED),
+    (OrderStatus.INACTIVE, "0", 43, None, OrderStatus.INACTIVE),
+    (OrderStatus.INACTIVE, "42", None, OrderStatus.CANCELLED, OrderStatus.CANCELLED),
+    (OrderStatus.PRESUBMITTED, "42", None, None, OrderStatus.SUBMITTED),
 ])
-async def test_ibkr_working_evidence_can_correct_only_an_inactive_order(initial, perm, later_status, expected):
+async def test_ibkr_working_evidence_can_correct_only_an_inactive_order(
+    initial, perm, native_perm, later_status, expected,
+):
     record = OrderRecord(
         id=3000, adapter_id="ibkr_paper", adapter_order_id="219594", adapter_order_ref="42",
         symbol="MNQ", sec_type="FUT", side=OrderSide.BUY, status=initial,
@@ -1816,7 +1825,10 @@ async def test_ibkr_working_evidence_can_correct_only_an_inactive_order(initial,
     working = TradeUpdate(
         adapter_id="ibkr_paper", adapter_order_id="219594", adapter_order_ref=perm,
         status="Submitted", filled=0, remaining=1, event_time=when,
-        message={"source": "poll.open_orders"},
+        message=(
+            {"source": "orderStatusEvent", "status": {"permId": native_perm}}
+            if native_perm is not None else {"source": "poll.open_orders"}
+        ),
     )
     await service._apply_trade_update(pending, working)
     if later_status is not None:
@@ -1826,7 +1838,13 @@ async def test_ibkr_working_evidence_can_correct_only_an_inactive_order(initial,
 
 
 @pytest.mark.asyncio
-async def test_zero_quantity_working_ibkr_limit_update_keeps_order_working():
+@pytest.mark.parametrize(("status", "expected"), [
+    ("PendingSubmit", OrderStatus.SUBMITTED),
+    (None, OrderStatus.SUBMITTED),
+    ("PreSubmitted", OrderStatus.PRESUBMITTED),
+    ("Submitted", OrderStatus.SUBMITTED),
+])
+async def test_zero_quantity_working_ibkr_limit_update_keeps_order_working(status, expected):
     record = OrderRecord(
         id=2278, adapter_id="ibkr_paper", adapter_order_id="8792", adapter_order_ref="42",
         symbol="MNQ", sec_type="FUT", side=OrderSide.BUY, status=OrderStatus.SUBMITTED,
@@ -1838,24 +1856,25 @@ async def test_zero_quantity_working_ibkr_limit_update_keeps_order_working():
 
     updated = await service._apply_trade_update(record, TradeUpdate(
         adapter_id="ibkr_paper", adapter_order_id="8792", adapter_order_ref="42",
-        status="Submitted", filled=0, remaining=0, message={"source": "orderStatusEvent"},
+        status=status, filled=0, remaining=0, message={"source": "trade.placeOrder"},
     ))
-    assert updated.status is OrderStatus.SUBMITTED
+    assert updated.status is expected
     await service._flush_order_updates()
 
-    assert record.status is OrderStatus.SUBMITTED
+    assert record.status is expected
     assert record.remaining_quantity == 1
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("snapshot_perm", "reason", "expected", "reads"), [
-    ("42", None, OrderStatus.SUBMITTED, 1),
-    ("43", None, OrderStatus.INACTIVE, 1),
-    (None, None, OrderStatus.INACTIVE, 1),
-    ("42", "Explicit broker rejection", OrderStatus.INACTIVE, 0),
+@pytest.mark.parametrize(("snapshot_perm", "reason", "identity_arrived", "expected", "reads"), [
+    ("42", None, False, OrderStatus.SUBMITTED, 1),
+    ("42", None, True, OrderStatus.SUBMITTED, 1),
+    ("43", None, False, OrderStatus.INACTIVE, 1),
+    (None, None, False, OrderStatus.INACTIVE, 1),
+    ("42", "Explicit broker rejection", False, OrderStatus.INACTIVE, 0),
 ])
 async def test_inactive_ibkr_limit_is_checked_against_native_open_orders(
-    snapshot_perm, reason, expected, reads,
+    snapshot_perm, reason, identity_arrived, expected, reads,
 ):
     record = OrderRecord(
         id=2278, adapter_id="ibkr_paper", adapter_order_id="8792", adapter_order_ref="42",
@@ -1875,12 +1894,16 @@ async def test_inactive_ibkr_limit_is_checked_against_native_open_orders(
         client.request_open_orders.side_effect = TimeoutError
     service._ensure_ib_client = AsyncMock(return_value=client)
 
+    if identity_arrived:
+        record.adapter_order_ref = None
     await service._apply_trade_update(record, TradeUpdate(
         adapter_id="ibkr_paper", adapter_order_id="8792", adapter_order_ref="42",
         status="Inactive", filled=0, remaining=1, rejection_reason=reason,
         event_time=datetime.now(timezone.utc) - timedelta(seconds=2),
         message={"source": "orderStatusEvent"},
     ))
+    if identity_arrived:
+        record.adapter_order_ref = "42"
     await service._flush_order_updates()
 
     assert record.status is expected
