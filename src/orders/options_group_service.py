@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.canonical import utc_datetime
 from ati_shared_sdk.common.options.models import OptionOrderGroupCommand
+from ati_shared_sdk.common.options.option_dispatch import OptionDispatchNoEffect
 from .options_dispatch import OptionGroupDispatchRepository
 from .options_cancel import OptionCancelRepository
 from .options_store import row
@@ -27,6 +28,11 @@ class OptionGroupService:
         self.cancels = OptionCancelRepository(repository.sessions)
         self._dispatch_slots = asyncio.Semaphore(4)
         self._account_dispatch_locks = {}
+
+    async def _expire_recovered_dispatch(self, command, error):
+        if isinstance(error, OptionDispatchNoEffect):
+            return await self.dispatches.expire_not_started(command, no_effect_snapshot_hash=error.snapshot_hash)
+        return await self.dispatches.expire_not_started(command)
 
     async def replace(self, group_id, request, *, issuer):
         from .options_reprice import OptionRepriceRepository
@@ -81,7 +87,7 @@ class OptionGroupService:
             except OptionDomainError as recovery_error:
                 if recovery_error.code not in {'OPTION_DISPATCH_NOT_FOUND', 'OPTION_DISPATCH_NOT_STARTED'}:
                     raise
-                changed = await self.dispatches.expire_not_started(original)
+                changed = await self._expire_recovered_dispatch(original, recovery_error)
                 if not changed:
                     raise exc
             else:
@@ -230,7 +236,7 @@ class OptionGroupService:
         except BaseException as exc:
             if (recover and status in {'SENDING', 'SUBMISSION_UNKNOWN'}
                     and getattr(exc, 'code', None) in {'OPTION_DISPATCH_NOT_FOUND', 'OPTION_DISPATCH_NOT_STARTED'}):
-                await self.dispatches.expire_not_started(command)
+                await self._expire_recovered_dispatch(command, exc)
             if not recover:
                 if (group.action == 'OPEN' and group.reservation_id is None
                         and getattr(exc, 'code', None) in {'BROKER_OPTIONS_CONTRACT_INVALID', 'ACCOUNT_HALTED'}):
@@ -256,7 +262,7 @@ class OptionGroupService:
                         receipt = await self.runner.submit_option_group(command, recover=True)
                     except Exception as recovery_error:
                         if getattr(recovery_error, 'code', None) in {'OPTION_DISPATCH_NOT_FOUND', 'OPTION_DISPATCH_NOT_STARTED'}:
-                            await self.dispatches.expire_not_started(command)
+                            await self._expire_recovered_dispatch(command, recovery_error)
                     else:
                         await self.dispatches.finish(command, receipt)
                         return receipt

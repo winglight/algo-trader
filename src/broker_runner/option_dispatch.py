@@ -13,7 +13,9 @@ from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_str
 from ati_shared_sdk.common.options.economics import quote_boundary_limit, quote_value
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import EconomicLeg, OptionOrderGroupCommand, Quote
-from ati_shared_sdk.common.options.option_dispatch import OptionDispatchReceipt
+from ati_shared_sdk.common.options.option_dispatch import (
+    OptionDispatchNoEffect, OptionDispatchReceipt, native_no_effect_snapshot_hash,
+)
 from ati_shared_sdk.common.options.order_events import client_order_reference
 from ati_shared_sdk.common.options.residual import execution_structure
 from ati_shared_sdk.common.options.semantics import execution_status_available
@@ -159,8 +161,11 @@ class OptionDispatchRepository:
         from src.broker_adapters.options.no_effect import validate_no_effect
         stored = await self.recorded(command)
         if stored is not None and stored['no_effect_proof'] is not None:
+            require(stored['receipt_payload'] is None, 'NATIVE_NO_EFFECT_INVALID',
+                    'A retained receipt prevents no-effect recovery.')
             validate_no_effect(stored, command)
-            raise OptionDomainError('OPTION_DISPATCH_NOT_STARTED', 'The exact native attempt has a retained no-effect proof.')
+            raise OptionDispatchNoEffect('The exact native attempt has a retained no-effect proof.',
+                                        native_no_effect_snapshot_hash(stored))
         if stored is None:
             return None
         require(stored["phase"] == "ACKNOWLEDGED", "OPTION_DISPATCH_UNKNOWN", "Native outcome requires reconciliation; the command cannot be resent.")
@@ -295,10 +300,13 @@ class GuardedOptionDispatch:
         # An empty read only supports the existing retired PAPER proof path.
         require(can_prove_absence, 'OPTION_DISPATCH_UNKNOWN',
                 'The original order has no matching native observation yet.')
-        await self.repository.no_effect(command, 'BROKER_RETIRED_CONNECTION_ABSENCE_V1',
+        recorded = await self.repository.no_effect(command, 'BROKER_RETIRED_CONNECTION_ABSENCE_V1',
             dict(snapshot_raw=observed['snapshot_raw'], snapshot_ref=observed['snapshot_ref'],
                 current_context=current.model_dump(mode='json')))
-        raise OptionDomainError('OPTION_DISPATCH_NOT_STARTED', 'The original request has a retained native absence certificate.')
+        require(recorded, 'OPTION_DISPATCH_UNKNOWN', 'The native absence proof could not be retained.')
+        receipt = await self.repository.receipt(command)
+        require(receipt is not None, 'OPTION_DISPATCH_UNKNOWN', 'The original native attempt is no longer available.')
+        return receipt
 
     async def submit(self, command):
         command = OptionOrderGroupCommand.model_validate(command.model_dump(mode="json"))

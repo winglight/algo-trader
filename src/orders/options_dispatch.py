@@ -7,7 +7,7 @@ from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_datetime, utc_string
 from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.models import OptionExecutionSpec, OptionOrderGroupCommand
-from ati_shared_sdk.common.options.option_dispatch import OptionDispatchApproval
+from ati_shared_sdk.common.options.option_dispatch import OptionDispatchApproval, native_no_effect_snapshot_hash
 from ati_shared_sdk.common.options.order_events import BrokerCorrelation, BrokerOrderStatusFact, client_order_reference
 
 from .options_inbox import OptionEventInbox
@@ -139,8 +139,8 @@ class OptionGroupDispatchRepository:
             result.check(command, now)
             return result
 
-    async def expire_not_started(self, command):
-        """A Runner NOT_FOUND read plus an expired command excludes a send.
+    async def expire_not_started(self, command, *, no_effect_snapshot_hash=None):
+        """An expired command needs an absent attempt or an exact Runner proof.
 
         The expired command cannot acquire another dispatch authorization.
         Retain this local fact; no synthetic native status or fill is emitted.
@@ -163,12 +163,17 @@ class OptionGroupDispatchRepository:
             # NOT_FOUND is never enough for an unexpired in-flight request.
             native = await row(session, '''SELECT d.*,n.proof AS no_effect_proof,n.proof_hash AS no_effect_hash
                 FROM broker_option_dispatch d LEFT JOIN broker_option_no_effect n
-                ON n.account_key=d.account_key AND n.group_id=d.group_id WHERE d.account_key=:key AND d.group_id=:id''',
+                ON n.account_key=d.account_key AND n.group_id=d.group_id
+                WHERE d.account_key=:key AND d.group_id=:id FOR UPDATE''',
                                {'key':state['account_key'],'id':group.order_group_id})
             if native is not None:
-                from src.broker_adapters.options.no_effect import validate_no_effect
-                require(native['no_effect_proof'] is not None, 'ORDER_MAY_HAVE_BEEN_SENT', 'A retained Runner attempt requires native reconciliation.')
-                validate_no_effect(native, command)
+                require(native['receipt_payload'] is None and native['no_effect_proof'] is not None
+                        and no_effect_snapshot_hash is not None
+                        and native_no_effect_snapshot_hash(native) == no_effect_snapshot_hash,
+                        'ORDER_MAY_HAVE_BEEN_SENT', 'A retained Runner attempt requires an exact no-effect proof.')
+            else:
+                require(no_effect_snapshot_hash is None, 'ORDER_MAY_HAVE_BEEN_SENT',
+                        'The validated Runner attempt disappeared before recovery.')
             state['resource_version'] += 1
             await session.execute("UPDATE option_order_group SET status='PENDING',admission_phase='PENDING',resource_version=:version WHERE group_id=:id",
                                   {'version':state['resource_version'],'id':group.order_group_id})

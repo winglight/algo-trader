@@ -9,6 +9,7 @@ from types import SimpleNamespace as N
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+import httpx
 from algo_trader_broker_sdk import dataclass_to_payload
 from algo_trader_broker_sdk.options import BrokerOptionBinding, OptionExecutionRequest, OptionLegIntent, OptionLegOrderState, OptionOrderState
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_string
@@ -16,8 +17,11 @@ from ati_shared_sdk.common.options.models import ExecutionTarget
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.order_events import client_order_reference
 from ati_shared_sdk.common.options.market_reads import market_scope
+from ati_shared_sdk.common.options.option_dispatch import (
+    OptionDispatchNoEffect, OptionRunnerDispatchClient, native_no_effect_snapshot_hash,
+)
 from src.broker_adapters.options.no_effect import NativeNoEffectProof, validate_no_effect
-from src.broker_runner.option_dispatch import GuardedOptionDispatch
+from src.broker_runner.option_dispatch import GuardedOptionDispatch, OptionDispatchRepository
 from src.broker_runner.options_context import RunnerOptionContext
 from tests.orders.test_options_groups_mariadb import inputs, closing, rehash
 
@@ -69,6 +73,31 @@ def test_retired_same_account_absence_has_native_window_witness_and_no_synthetic
     command,_,proof,record,_=fixture()
     assert validate_no_effect(record,command)==proof
     assert 'fill' not in type(proof).model_fields and 'status' not in type(proof).model_fields
+
+
+@pytest.mark.asyncio
+async def test_runner_returns_attestation_only_for_a_validated_no_effect_snapshot():
+    command, _, _, record, _ = fixture()
+    repository = OptionDispatchRepository(None)
+    repository.recorded = AsyncMock(return_value={**record, 'receipt_payload': None})
+
+    async def respond(request):
+        assert request.url.path == '/broker/options/v1/orders/receipt'
+        assert request.headers['Authorization'] == 'Bearer test-orders-service'
+        with pytest.raises(OptionDispatchNoEffect) as retained:
+            await repository.receipt(command)
+        error = retained.value
+        return httpx.Response(error.status, json=error.response('test-correlation'))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond), base_url='http://runner') as http:
+        client = OptionRunnerDispatchClient('http://runner', service_token='test-orders-service', client=http)
+        with pytest.raises(OptionDispatchNoEffect, match='OPTION_DISPATCH_NOT_STARTED') as received:
+            await client.submit(command, recover=True)
+        assert received.value.snapshot_hash == native_no_effect_snapshot_hash(record)
+
+    repository.recorded.return_value['no_effect_hash'] = '0' * 64
+    with pytest.raises(OptionDomainError, match='NATIVE_NO_EFFECT_INVALID'):
+        await repository.receipt(command)
 
 
 @pytest.mark.asyncio
