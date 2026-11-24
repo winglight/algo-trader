@@ -156,6 +156,40 @@ async def test_history_can_wait_for_cold_cache_backfill(monkeypatch, timeframe):
 
 
 @pytest.mark.asyncio
+async def test_gateway_preserves_verified_broker_bar_clocks_and_coverage(monkeypatch):
+    from src.server.market_data import MarketDataServiceClient
+    from src.server.routes import market as market_gateway
+
+    end = datetime(2026, 11, 24, 9, 55, tzinfo=timezone.utc)
+    start = end - timedelta(hours=2)
+    fetch = AsyncMock(return_value=[dict(timestamp=start.isoformat(), open=100, high=101, low=99, close=100)])
+    monkeypatch.setattr(market_routes, '_get_market_service', lambda _: SimpleNamespace(fetch_direct_bars=fetch))
+    monkeypatch.setattr(market_routes, '_VERIFIED_HISTORY_RESULTS', {})
+    monkeypatch.setattr(market_gateway, 'require_service_license', lambda *args, **kwargs: None)
+    upstream, gateway = FastAPI(), FastAPI()
+    upstream.include_router(market_routes.router)
+    gateway.include_router(market_gateway.router)
+    gateway.state.auth_optional = True
+    native = MarketDataServiceClient('http://market-data', transport=httpx.ASGITransport(app=upstream), retry_attempts=0)
+    gateway.state.market_data_client = native
+    params = dict(symbol='MNQ', timeframe='5m', start=start.isoformat(), end=end.isoformat())
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway), base_url='http://api') as client:
+            result = await client.get('/market/historical/verified', params=params)
+            oversized = await client.get('/market/historical/verified', params=dict(
+                params, start=(start - timedelta(minutes=5)).isoformat()))
+    finally:
+        await native.aclose()
+
+    assert result.status_code == 200 and oversized.status_code == 422
+    fetch.assert_awaited_once_with('MNQ', timeframe='bar_5m', start=start, end=end, use_rth=False, require_complete=True)
+    payload = result.json()
+    assert payload['sourceCoverage']['complete'] is True and payload['sourceCoverage']['symbol'] == 'MNQ'
+    bar, = payload['items']
+    assert bar['is_closed'] is True and datetime.fromisoformat(bar['end']) == start + timedelta(minutes=5)
+
+
+@pytest.mark.asyncio
 async def test_get_availability_maps_redis_cache_status_to_public_contract() -> None:
     class _HistoryCacheManager:
         async def status(self) -> list[dict[str, object]]:

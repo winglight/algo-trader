@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import re
 from statistics import median
 
 from ati_shared_sdk.common.broker.contract_builder import infer_security_type
@@ -14,6 +15,10 @@ LOOKBACK = 6
 HORIZON = 2
 QUOTE_AGE = timedelta(seconds=30)
 CLOSE_GRACE = timedelta(seconds=60)
+HISTORICAL_BAR_PATH = '/market/historical'
+VERIFIED_BAR_PATH = '/market/historical/verified'
+COMPLETED_BAR_PATHS = {HISTORICAL_BAR_PATH, VERIFIED_BAR_PATH}
+PLAN_REQUEST = re.compile(r'(交易|条件|入场|突破|跌破)\s*(计划|方案)|\b(trade|trading|entry|conditional|breakout)\s+plans?\b', re.I)
 
 
 def stamp(value):
@@ -33,16 +38,58 @@ class ConditionalMarket:
     deadline: datetime
 
 
+def conditional_chart(symbol, timeframe):
+    return timeframe == '5m' and infer_security_type(symbol, None, {}) == 'FUT'
+
+
+def recent_closed_sequence(bars, at):
+    """Require the exact consecutive five-minute slots used by plan validation."""
+    window_end = stamp(bars['windowEnd'])
+    rows = bars['items'][-(LOOKBACK + 1):]
+    if (require_fixed_bar_timeframe_seconds(bars['timeframe']) != BAR.total_seconds()
+            or not timedelta(0) <= at - window_end < BAR or len(rows) != LOOKBACK + 1):
+        raise ValueError('Incomplete recent bar window')
+    previous_end = previous_close = None
+    ranges = []
+    for row in rows:
+        begin = stamp(row['timestamp'])
+        end = stamp(row['end']) if row.get('is_closed') is True and row.get('end') else begin + BAR
+        low, high, close = (numeric(row[key]) for key in ('low', 'high', 'close'))
+        if (row.get('is_closed') is False or end - begin != BAR
+                or begin.minute % 5 or begin.second or begin.microsecond
+                or end > window_end or not 0 < low <= close <= high
+                or (previous_end is not None and begin != previous_end)):
+            raise ValueError('Invalid or discontinuous recent bars')
+        if previous_close is not None:
+            ranges.append(max(high - low, abs(high - previous_close), abs(low - previous_close)))
+        previous_end, previous_close = end, close
+    if not timedelta(0) <= at - previous_end < BAR:
+        raise ValueError('Latest closed bar is stale')
+    return window_end, previous_end, previous_close, ranges
+
+
+def fresh_trade(quote, symbol, at):
+    """Return a verified last trade for the instrument at the specified clock."""
+    try:
+        trade_at = stamp(quote['timestamp'])
+        price = numeric(quote['price'])
+        if (quote.get('symbol') == symbol and quote.get('price_source') == 'last'
+                and price > 0 and timedelta(0) <= at - trade_at <= QUOTE_AGE):
+            return price
+    except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
+        pass
+    return None
+
+
 def conditional_market(context, now=None):
     """Resolve recent closed bars and a fresh last trade for a conditional plan."""
     try:
         scope = context["scope"]
         symbol = scope["instrument"].strip().upper()
-        if (scope["timeframe"] != "5m"
-                or infer_security_type(symbol, None, {}) != "FUT"):
+        if not conditional_chart(symbol, scope['timeframe']):
             return None, "COPILOT_ADVICE_WINDOW_UNAVAILABLE"
         primary = [part for part in context["parts"] if part["kind"] == "market.bars"
-                   and part["source"] == "market-data" and part["nativePath"] == "/market/historical"]
+                   and part["source"] == "market-data" and part["nativePath"] in COMPLETED_BAR_PATHS]
         quotes = [part for part in context["parts"] if part["kind"] == "market.price"
                   and part["source"] == "market-data" and part["nativePath"] == "/market/price/latest"]
         if len(primary) != 1 or len(quotes) != 1:
@@ -50,41 +97,15 @@ def conditional_market(context, now=None):
         bars, quote = primary[0]["data"], quotes[0]["data"]
         captured = stamp(context["capturedAt"])
         at = now or captured
-        quote_at = stamp(quote["timestamp"])
-        window_end = stamp(bars["windowEnd"])
-        if (quote.get("symbol") != symbol or bars.get("symbol") != symbol
-                or quote.get("price_source") != "last"
-                or require_fixed_bar_timeframe_seconds(bars["timeframe"]) != BAR.total_seconds()
-                or not timedelta(0) <= captured - quote_at <= QUOTE_AGE
-                or not timedelta(0) <= at - quote_at <= QUOTE_AGE
-                or not timedelta(0) <= at - window_end < BAR):
+        current = fresh_trade(quote, symbol, at)
+        if bars.get('symbol') != symbol or current is None or fresh_trade(quote, symbol, captured) is None:
             return None, "COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE"
-
-        rows = bars["items"][-(LOOKBACK + 1):]
-        if len(rows) != LOOKBACK + 1:
-            return None, "COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE"
-        previous_end = previous_close = None
-        ranges = []
-        for row in rows:
-            begin = stamp(row["timestamp"])
-            end = stamp(row["end"]) if row.get("is_closed") is True and row.get("end") else begin + BAR
-            low, high, close = (numeric(row[key]) for key in ("low", "high", "close"))
-            if (row.get("is_closed") is False or end - begin != BAR
-                    or begin.minute % 5 or begin.second or begin.microsecond
-                    or end > window_end or not 0 < low <= close <= high
-                    or (previous_end is not None and begin != previous_end)):
-                return None, "COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE"
-            if previous_close is not None:
-                ranges.append(max(high - low, abs(high - previous_close), abs(low - previous_close)))
-            previous_end, previous_close = end, close
-        if not timedelta(0) <= at - previous_end < BAR:
-            return None, "COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE"
+        window_end, previous_end, previous_close, ranges = recent_closed_sequence(bars, at)
 
         earliest = previous_end if previous_end == at else previous_end + BAR
         deadline = earliest + HORIZON * BAR + CLOSE_GRACE
         normal_range = median(ranges)
-        current = numeric(quote["price"])
-        if normal_range <= 0 or current <= 0:
+        if normal_range <= 0:
             return None, "COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE"
         return ConditionalMarket(primary[0], previous_close, current, normal_range * HORIZON, window_end, deadline), None
     except (ArithmeticError, AttributeError, IndexError, KeyError, TypeError, ValueError):

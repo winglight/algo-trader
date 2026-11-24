@@ -6,7 +6,7 @@ from decimal import Decimal
 from ati_shared_sdk.common.copilot.facts import numeric
 from ati_shared_sdk.common.workflow_timeframes import require_fixed_bar_timeframe_seconds, workflow_timeframe_seconds
 
-from .conditional_advice import stamp
+from .conditional_advice import COMPLETED_BAR_PATHS, stamp
 from .market_research import higher_chart_timeframes
 
 LOOKBACK = 24
@@ -151,7 +151,7 @@ def closed_bar_explanation(context, chinese):
         captured = stamp(context['capturedAt'])
         selected = require_fixed_bar_timeframe_seconds(timeframe)
         parts = [part for part in context['parts'] if part.get('source') == 'market-data'
-                 and part.get('nativePath') == '/market/historical']
+                 and part.get('nativePath') in COMPLETED_BAR_PATHS]
     except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
         return unavailable, []
 
@@ -187,7 +187,7 @@ def recent_price_move(context, chinese):
         scope = context['scope']
         captured = stamp(context['capturedAt'])
         part, = (part for part in context['parts'] if part.get('kind') == 'market.bars'
-                 and part.get('source') == 'market-data' and part.get('nativePath') == '/market/historical')
+                 and part.get('source') == 'market-data' and part.get('nativePath') in COMPLETED_BAR_PATHS)
         bars, _ = closed_bars(part, scope['instrument'].strip().upper(), scope['timeframe'], captured,
                               limit=7, continuous=True)
     except (AttributeError, KeyError, TypeError, ValueError):

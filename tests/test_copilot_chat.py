@@ -12,6 +12,7 @@ import pytest
 from src.copilot_service.chat import answer_chat, response_schema
 from src.copilot_service.conditional_advice import conditional_market
 from src.copilot_service.conditional_candidates import nearby_candidates
+from src.copilot_service.context import NativeContextClient
 from src.copilot_service.repository import CopilotError
 
 
@@ -166,6 +167,79 @@ def test_shortlist_uses_actual_trade_distance_and_the_forming_bar_range():
     touched_stop = deepcopy(context)
     touched_stop['parts'][2]['data']['low'] = 109
     assert nearby_candidates(touched_stop, conditional_market(touched_stop)[0]) == []
+
+
+@pytest.mark.parametrize('cache, broker, recommendation', [
+    ('fresh', 'unused', 'CONDITIONAL'),
+    ('stale', 'verified', 'CONDITIONAL'),
+    ('gap', 'verified', 'CONDITIONAL'),
+    ('stale', 'incomplete', 'HOLD'),
+    ('stale', 'timeout', 'HOLD'),
+])
+def test_plan_request_recovers_recent_closed_bars_from_broker(monkeypatch, cache, broker, recommendation):
+    now, fixture = pending_breakout_snapshot()
+    monkeypatch.setattr('src.copilot_service.chat.datetime', SimpleNamespace(now=lambda _: now))
+    primary, quote, live = [part['data'] for part in fixture['parts']]
+    history = [dict(row, is_closed=True, end=(datetime.fromisoformat(row['timestamp']) + timedelta(minutes=5)).isoformat())
+               for row in primary['items']]
+    cached = history if cache == 'fresh' else history[:-6] if cache == 'stale' else history[:-4] + history[-3:]
+    verifying = []
+
+    def native(request):
+        path, params = request.url.path, request.url.params
+        if path == '/market/price/latest':
+            return httpx.Response(200, json=quote)
+        if path == '/market/historical' and params['timeframe'] == '5m':
+            assert params['schedule_backfill'] == 'false'
+            return httpx.Response(200, json=dict(symbol='MNQ', timeframe='bar_5m', items=[*cached, live]))
+        if path == '/market/historical/verified':
+            verifying.append(dict(params))
+            if broker == 'timeout':
+                raise httpx.ReadTimeout('broker history timed out', request=request)
+            return httpx.Response(200, json=dict(symbol='MNQ', timeframe='bar_5m',
+                items=history[:-1] if broker == 'incomplete' else history,
+                sourceCoverage=dict(complete=True, symbol='MNQ', timeframe='bar_5m',
+                                    start=params['start'], end=params['end'])))
+        return httpx.Response(503)
+
+    async def resolve():
+        return 'http://core'
+
+    async def complete(**kwargs):
+        prompt = json.loads(kwargs['prompt'])
+        if recommendation == 'HOLD':
+            assert 'nearbyConditionalCandidates' not in prompt
+            return dict(answer='No plan available.', recommendation='HOLD')
+        candidate, = prompt['nearbyConditionalCandidates']
+        return dict(answer='Pending breakout.', recommendation='CONDITIONAL',
+                    tradePlans=[candidate['proposal']], facts=candidate['facts'])
+
+    async def run_request():
+        user = 'Give a nearby conditional trade plan.'
+        client = NativeContextClient(resolve, 'fixture-secret', transport=httpx.MockTransport(native), clock=lambda: now)
+        context = await client.capture(dict(domain='chart', instrument='MNQ', timeframe='5m'),
+                                       username='reader', roles=[], question=user)
+        return await answer_chat(complete, request_id='recover-chart', user=user, messages=[],
+                                 constraints={}, context=context), context
+
+    result, context = asyncio.run(run_request())
+    assert result['recommendation'] == recommendation and result['executionAuthority'] is False
+    if cache == 'fresh':
+        assert not verifying
+    else:
+        boundary = now.replace(minute=40)
+        assert verifying == [dict(symbol='MNQ', timeframe='5m', start=(boundary - timedelta(hours=2)).isoformat(),
+                                  end=boundary.isoformat())]
+    bars = next(part for part in context['parts'] if part['kind'] == 'market.bars')
+    assert bars['nativePath'] == ('/market/historical/verified' if broker == 'verified' else '/market/historical')
+    assert 'Volume so far 417.00' in result['answer']
+    if recommendation == 'HOLD':
+        assert result['tradePlans'] == []
+        assert 'MARKET_RECENT_CLOSED_BARS_UNAVAILABLE' in result['missingInputs']
+        assert 'Neither the market cache nor the broker history supplied' in result['answer']
+    else:
+        assert result['tradePlans'][0]['entryPrice'] == '116'
+        assert bars['id'] in result['evidenceRefs']
 
 
 @pytest.mark.parametrize('forming_available', [True, False])

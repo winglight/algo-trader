@@ -13,8 +13,11 @@ from urllib.parse import quote
 import httpx
 from ati_shared_sdk.common.http_security import create_access_token
 from ati_shared_sdk.common.workflow_timeframes import normalize_workflow_timeframe_token, require_fixed_bar_timeframe_seconds
-from .chart_live import CURRENT_BAR_PATH, HISTORICAL_BAR_PATH, PRICE_PATH, project_current_bar
+from .chart_live import CURRENT_BAR_PATH, PRICE_PATH, project_current_bar
+from .conditional_advice import (BAR, HISTORICAL_BAR_PATH, PLAN_REQUEST, VERIFIED_BAR_PATH,
+                                 conditional_chart, recent_closed_sequence)
 from .generation import canonical
+from .hold_rationale import LOOKBACK as CHART_LOOKBACK
 from .market_research import NEWS_URL, higher_chart_timeframes, mentioned_index, plan_market_research
 
 
@@ -25,6 +28,29 @@ def parse_time(value):
         return result.astimezone(timezone.utc) if result.tzinfo is not None else None
     except ValueError:
         return None
+
+
+def completed_rows(items, interval, cutoff):
+    rows = []
+    for bar in items:
+        start = parse_time(bar.get('timestamp')) if isinstance(bar, dict) else None
+        if not start or bar.get('is_closed') is False:
+            continue
+        end = parse_time(bar.get('end')) if bar.get('is_closed') is True else None
+        if start <= cutoff and (end or start + interval) <= cutoff:
+            rows.append(bar)
+    return sorted(rows, key=lambda row: parse_time(row['timestamp']))
+
+
+def usable_recent_bars(value, symbol, cutoff):
+    try:
+        if value['symbol'] != symbol:
+            return False
+        recent_closed_sequence(dict(value, windowEnd=cutoff.isoformat(),
+                                   items=completed_rows(value['items'], BAR, cutoff)), cutoff)
+    except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
+        return False
+    return True
 
 
 def project_indicators(value, *, now, interval, retain=24):
@@ -184,6 +210,7 @@ class NativeContextClient:
                 timeframe=None
             requests=[('market.price', PRICE_PATH, {'symbol':symbol})]
             chart_chat = question and scope.get('domain') in {'chart', 'trading'}
+            plan_chart = chart_chat and PLAN_REQUEST.search(question) and conditional_chart(symbol.strip().upper(), timeframe)
             if chart_chat and timeframe:
                 requests.append(('market.current_bar', CURRENT_BAR_PATH,
                                  dict(symbol=symbol, timeframe=timeframe, force_refresh='false')))
@@ -227,10 +254,44 @@ class NativeContextClient:
                     packet['missingInputs'].append('OPTION_LEG_REFERENCES_INVALID')
             if model_legs:
                 requests.append(('options.valuation','/options-api/v1/research/valuation',None))
-            replies=await asyncio.gather(*(read(path,params,{'legs':model_legs} if name=='options.valuation' else None) for name,path,params in requests),return_exceptions=True)
+
+            async def read_part(name, path, params):
+                if name != 'market.bars' or not plan_chart or params.get('wait_for_backfill') == 'true':
+                    return path, await read(path, params, {'legs': model_legs} if name == 'options.valuation' else None), None
+                try:
+                    cached = await read(path, params)
+                except (httpx.HTTPError, ValueError) as error:
+                    cached = error
+                cutoff = parse_time(params['end'])
+                symbol_key = symbol.strip().upper()
+                if isinstance(cached, dict) and usable_recent_bars(cached, symbol_key, cutoff):
+                    return path, cached, None
+
+                # Anchor concurrent requests to the same last closed slot. The
+                # native endpoint shares in-flight reads for identical ranges.
+                end = cutoff.replace(minute=cutoff.minute // 5 * 5, second=0, microsecond=0)
+                start = end - CHART_LOOKBACK * BAR
+                try:
+                    verified = await asyncio.wait_for(read(VERIFIED_BAR_PATH, dict(
+                        symbol=symbol_key, timeframe=timeframe, start=start.isoformat(), end=end.isoformat())), timeout=8)
+                    coverage = verified['sourceCoverage']
+                    if (coverage['complete'] is True and coverage['symbol'] == symbol_key
+                            and require_fixed_bar_timeframe_seconds(coverage['timeframe']) == BAR.total_seconds()
+                            and parse_time(coverage['start']) == start and parse_time(coverage['end']) == end
+                            and usable_recent_bars(verified, symbol_key, cutoff)):
+                        return VERIFIED_BAR_PATH, verified, cached if isinstance(cached, dict) else None
+                except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError, httpx.HTTPError, TimeoutError):
+                    pass
+                packet['missingInputs'].append('MARKET_RECENT_CLOSED_BARS_UNAVAILABLE')
+                return path, cached, None
+
+            replies=await asyncio.gather(*(read_part(name,path,params) for name,path,params in requests),return_exceptions=True)
             now=self.clock()
             for (name,path,params),value in zip(requests,replies):
                 code=name.upper().replace('.','_')
+                cached_history=None
+                if isinstance(value, tuple):
+                    path,value,cached_history=value
                 if isinstance(value,BaseException):
                     packet['missingInputs'].append(code+'_UNAVAILABLE')
                     continue
@@ -249,8 +310,7 @@ class NativeContextClient:
                     if value is None:
                         packet['missingInputs'].append('MARKET_CURRENT_BAR_UNAVAILABLE');continue
                 if name.startswith('market.bars'):
-                    closed=[]
-                    interval=require_fixed_bar_timeframe_seconds(params['timeframe'])
+                    interval=timedelta(seconds=require_fixed_bar_timeframe_seconds(params['timeframe']))
                     cutoff=min(now,parse_time(params['end']))
                     supplemental=name!='market.bars'
                     retain=32 if supplemental else 64
@@ -258,36 +318,35 @@ class NativeContextClient:
                             or ('timeframe' in value and normalize_workflow_timeframe_token(value['timeframe'])
                                 != normalize_workflow_timeframe_token(params['timeframe']))):
                         packet['missingInputs'].append(code+'_INVALID' if supplemental else 'BARS_PAYLOAD_INVALID');continue
+                    live_history=cached_history if path == VERIFIED_BAR_PATH else value
                     if (not supplemental and 'MARKET_CURRENT_BAR_UNAVAILABLE' in packet['missingInputs']
-                            and value.get('symbol') == symbol.strip().upper() and value.get('timeframe')):
+                            and live_history and live_history.get('symbol') == symbol.strip().upper()
+                            and live_history.get('timeframe') and isinstance(live_history.get('items'), list)):
                         # The shared chart cache may have an explicit open bar even when
                         # the latest-bar read has no suitable subscription snapshot.
                         forming = []
-                        for row in value['items']:
+                        for row in live_history['items']:
                             if (not isinstance(row, dict) or row.get('is_closed') is not False
-                                    or row.get('symbol', value['symbol']) != value['symbol']):
+                                    or row.get('symbol', live_history['symbol']) != live_history['symbol']):
                                 continue
-                            native = dict(row, status='ok', symbol=value['symbol'],
-                                          timeframe=row.get('timeframe', value['timeframe']))
+                            native = dict(row, status='ok', symbol=live_history['symbol'],
+                                          timeframe=row.get('timeframe', live_history['timeframe']))
                             current = project_current_bar(native, symbol, timeframe, now)
                             if current is not None:
                                 forming.append(current)
                         if len(forming) == 1:
-                            part('market.current_bar', path, forming[0])
+                            part('market.current_bar', HISTORICAL_BAR_PATH, forming[0])
                             packet['missingInputs'].remove('MARKET_CURRENT_BAR_UNAVAILABLE')
-                    for bar in value['items']:
-                        stamp=parse_time(bar.get('timestamp')) if isinstance(bar,dict) else None
-                        if not stamp or bar.get('is_closed') is False:
-                            continue
-                        end=parse_time(bar.get('end')) if bar.get('is_closed') is True else None
-                        if stamp<=cutoff and (end or stamp+timedelta(seconds=interval))<=cutoff:
-                            closed.append({key:bar[key] for key in ('timestamp','end','is_closed','open','high','low','close','volume') if key in bar} if supplemental else bar)
-                    closed.sort(key=lambda row:parse_time(row['timestamp']))
+                    closed=completed_rows(value['items'], interval, cutoff)
+                    if supplemental:
+                        fields=('timestamp','end','is_closed','open','high','low','close','volume')
+                        closed=[{key:bar[key] for key in fields if key in bar} for bar in closed]
                     value=dict(value,timeframe=params['timeframe'],nativeCount=value.get('count'),items=closed[-retain:],count=len(closed[-retain:]),
                                selection=f'last_{retain}_conservatively_closed_bars',windowEnd=cutoff.isoformat(),
                                completionCheck='Native finalized bar end or timestamp plus fixed interval must be within the data window. May omit session-specific closed bars.')
                     if not closed:packet['missingInputs'].append(code+'_EMPTY' if supplemental else 'CLOSED_BARS_MISSING')
-                    if not supplemental and len(closed)<64:packet['missingInputs'].append('BAR_LOOKBACK_PARTIAL')
+                    if not supplemental and len(closed)<(CHART_LOOKBACK if path == VERIFIED_BAR_PATH else 64):
+                        packet['missingInputs'].append('BAR_LOOKBACK_PARTIAL')
                 if name.startswith('market.indicators'):
                     supplemental=name!='market.indicators'
                     cutoff=min(now,research.end) if supplemental and research.start < research.end else now

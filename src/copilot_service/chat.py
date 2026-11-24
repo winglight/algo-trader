@@ -5,7 +5,7 @@ import re
 from ati_shared_sdk.common.copilot.trade_plans import CONDITIONAL_TRIGGERS, MINIMUM_RECOMMENDATION_REWARD_RISK
 
 from .chart_live import append_live_observations
-from .conditional_advice import POLICY, conditional_market, near_term, stamp
+from .conditional_advice import PLAN_REQUEST, POLICY, conditional_market, near_term, stamp
 from .conditional_candidates import nearby_candidates
 from .facts import resolve_facts
 from .generation import canonical
@@ -16,7 +16,6 @@ from .trade_plans import PlanProposal, resolve_plans
 
 
 _NEWS_CITATION = re.compile(r'\{\{source:(news_[a-z])\}\}')
-_PLAN_REQUEST = re.compile(r'(交易|条件|入场|突破|跌破)\s*(计划|方案)|\b(trade|trading|entry|conditional|breakout)\s+plans?\b', re.I)
 _RECHECK_PLAN = {'COPILOT_ADVICE_NO_TRADE', 'COPILOT_ADVICE_TRIGGER_TOO_FAR',
                  'COPILOT_ADVICE_TRIGGER_ALREADY_PASSED', 'COPILOT_OUTPUT_PLAN_QUALITY'}
 _SCREEN_REASONS = ('COPILOT_OUTPUT_PLAN_QUALITY', 'COPILOT_ADVICE_INVALIDATED_STRUCTURE',
@@ -64,6 +63,10 @@ def _observation_only_hold(user, context, reason, *, diagnostics=None,
     }
     observed, facts = closed_bar_explanation(context, cn)
     reason_text = explanations.get(reason, ('', ''))[not cn]
+    if (reason == 'COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE'
+            and 'MARKET_RECENT_CLOSED_BARS_UNAVAILABLE' in (context or {}).get('missingInputs', [])):
+        reason_text = ('行情缓存和券商历史数据未能提供近期连续完结的 5 分钟 K 线。' if cn else
+                       'Neither the market cache nor the broker history supplied the recent consecutive closed five-minute bars.')
     if reason == 'COPILOT_ADVICE_TRIGGER_TOO_FAR' and diagnostics:
         reason_text = (f'候选水平离当前成交价 {diagnostics["distance"]:.2f} 点，超过按近期完结K线计算的短期评估上限 '
                        f'{diagnostics["budget"]:.2f} 点。等待距离缩小或市场结构改变后再评估。'
@@ -260,7 +263,7 @@ async def answer_chat(complete, *, request_id, user, messages, constraints, cont
     observation = _observation_request(user, context)
     chinese = any('\u4e00' <= char <= '\u9fff' for char in user)
     move, move_facts = recent_price_move(context, chinese) if causal and not _historical_observation(context) else ('', [])
-    plan_requested = not observation and _PLAN_REQUEST.search(user)
+    plan_requested = not observation and PLAN_REQUEST.search(user)
     market, market_reason = (None, None) if observation else conditional_market(context)
     rejections = {}
     candidates = nearby_candidates(context, market, rejected=rejections,

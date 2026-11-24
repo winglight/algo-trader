@@ -5,10 +5,9 @@ from datetime import timedelta
 from ati_shared_sdk.common.copilot.facts import numeric, resolve_facts
 from ati_shared_sdk.common.workflow_timeframes import normalize_workflow_timeframe_token, require_fixed_bar_timeframe_seconds
 
-from .conditional_advice import QUOTE_AGE, stamp
+from .conditional_advice import HISTORICAL_BAR_PATH, fresh_trade, stamp
 
 CURRENT_BAR_PATH = '/market/bar/latest'
-HISTORICAL_BAR_PATH = '/market/historical'
 PRICE_PATH = '/market/price/latest'
 OHLC = ('open', 'high', 'low', 'close')
 
@@ -90,19 +89,15 @@ def append_live_observations(result, context, user):
     quote = next((part for part in context['parts'] if part.get('kind') == 'market.price'
                   and part.get('source') == 'market-data' and part.get('nativePath') == PRICE_PATH
                   and part['data'].get('symbol') == symbol), None)
-    fresh = False
-    if quote:
-        data = quote['data']
-        try:
-            fresh = (data.get('price_source') == 'last' and numeric(data['price']) > 0
-                     and timedelta(0) <= stamp(context['capturedAt']) - stamp(data['timestamp']) <= QUOTE_AGE)
-        except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
-            fresh = False
-        if fresh:
-            price = fact(quote, 'price', 'live_trade', '最新成交价' if chinese else 'Latest trade')
-            time = fact(quote, 'timestamp', 'live_trade_time', '成交时间' if chinese else 'Trade time')
-            live.append(f'快照时最新成交 {price}（{time}）。' if chinese else f'Latest trade at capture {price} ({time}).')
-    if not fresh:
+    try:
+        fresh = quote and fresh_trade(quote['data'], symbol, stamp(context['capturedAt'])) is not None
+    except (AttributeError, KeyError, TypeError, ValueError):
+        fresh = False
+    if fresh:
+        price = fact(quote, 'price', 'live_trade', '最新成交价' if chinese else 'Latest trade')
+        time = fact(quote, 'timestamp', 'live_trade_time', '成交时间' if chinese else 'Trade time')
+        live.append(f'快照时最新成交 {price}（{time}）。' if chinese else f'Latest trade at capture {price} ({time}).')
+    else:
         live.append('快照时无可核验的新鲜成交价。' if chinese else 'A fresh traded price was unavailable at capture.')
     grounded = resolve_facts(dict(answer=' '.join(live), facts=facts), context)
     return dict(result, answer=result['answer'] + '\n\n' + grounded['answer'],

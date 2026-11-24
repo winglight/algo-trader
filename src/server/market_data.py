@@ -3115,6 +3115,13 @@ class MarketDataServiceClient:
                 pass
             raise MarketDataServiceResponseError(400, detail)
 
+    async def fetch_verified_history(
+        self, *, symbol: str, timeframe: str, start: datetime, end: datetime,
+    ) -> Mapping[str, Any]:
+        return await self._request('GET', '/market/historical/verified', params=dict(
+            symbol=symbol, timeframe=timeframe, start=start.isoformat(), end=end.isoformat(),
+        ))
+
     async def fetch_kline(
         self,
         *,

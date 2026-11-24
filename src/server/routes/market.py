@@ -7,13 +7,14 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
-from typing import Annotated, Any, Mapping, Sequence
+from typing import Annotated, Any, Literal, Mapping, Sequence
 
 from ati_shared_sdk.common.account_api import (
     AccountServiceClient,
     AccountServiceResponseError,
     AccountServiceUnavailable,
 )
+from ati_shared_sdk.common.broker.contract_builder import infer_security_type
 from src.server.market_data import (
     MarketDataAvailability,
     MarketDataKlineResponse,
@@ -1391,6 +1392,29 @@ async def get_historical_market_data(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Market data service temporarily unavailable",
         ) from exc
+
+
+@router.get('/historical/verified', summary='Verify a bounded recent futures bar range')
+async def get_verified_historical_market_data(
+    request: Request,
+    symbol: str = Query(min_length=1, max_length=64),
+    timeframe: Literal['5m'] = Query(),
+    start: datetime = Query(),
+    end: datetime = Query(),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Mapping[str, Any]:
+    symbol = symbol.strip().upper()
+    if (infer_security_type(symbol, None, {}) != 'FUT' or start.tzinfo is None or end.tzinfo is None
+            or not timedelta(0) < end - start <= timedelta(hours=2)):
+        raise HTTPException(status_code=422, detail='Expected a timezone-aware futures range of up to two hours')
+    try:
+        return await _get_market_client(request).fetch_verified_history(
+            symbol=symbol, timeframe=timeframe, start=start, end=end,
+        )
+    except MarketDataServiceUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except MarketDataServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
 
 
 @router.get(
