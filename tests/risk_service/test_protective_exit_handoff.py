@@ -42,6 +42,26 @@ async def handoff(service, states, context):
 
 
 @pytest.mark.asyncio
+async def test_initial_stop_retries_unavailable_ownership_without_repeating_each_snapshot(monkeypatch):
+    from src.risk_service import position_protection
+
+    service, _, _, context = setup_case()
+    protection = service._position_protection
+    prepare = AsyncMock(side_effect=[OrdersClientResponseError(
+        status_code=503, detail="strategy_position_flat_boundary_unavailable"), None])
+    monkeypatch.setattr(protection, "_prepare_initial_stops", prepare)
+    now = 100
+    monkeypatch.setattr(position_protection, "time", SimpleNamespace(monotonic=lambda: now))
+    await protection._refresh_initial_stop(context)
+    for now in range(101, 110):
+        await protection._refresh_initial_stop(context)
+    prepare.assert_awaited_once_with(context)
+    now = 110
+    await protection._refresh_initial_stop(context)
+    assert prepare.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_live_evaluator_keeps_first_crossing_while_protective_cancel_is_pending():
     service = RiskService(RiskServiceSettings())
     cancel_started, release_cancel, dispatched = (asyncio.Event() for _ in range(3))

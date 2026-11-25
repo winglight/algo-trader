@@ -1,6 +1,35 @@
 """Present the last ledger-observed MANUAL stop without asking the broker."""
+import asyncio
 from collections.abc import Mapping
 from decimal import Decimal, InvalidOperation
+import logging
+
+
+LOGGER = logging.getLogger(__name__)
+
+
+async def read_manual_stop_projection(state, repository, positions, scope, *, symbol):
+    # The response has a short latency budget. Let the optional database read
+    # finish and return its connection normally even if the request moves on.
+    # Keep at most one outstanding optional read per Orders process.
+    pending = getattr(state, "manual_stop_projection_task", None)
+    if pending is not None and not pending.done():
+        return positions
+    if not any(row.get("ownerId") == "MANUAL" for row in positions):
+        return positions
+    snapshot = [dict(row) for row in positions]
+
+    async def project():
+        try:
+            await attach_last_manual_stops(repository, snapshot, scope, symbol=symbol)
+        except Exception:
+            LOGGER.warning("Persisted manual stop projection unavailable")
+            return positions
+        return snapshot
+
+    task = state.manual_stop_projection_task = asyncio.create_task(project())
+    done, _ = await asyncio.wait({task}, timeout=0.1)
+    return task.result() if done else positions
 
 
 def _value(value):

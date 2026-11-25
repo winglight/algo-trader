@@ -1346,15 +1346,10 @@ async def get_strategy_positions(request: Request, symbol: str) -> dict[str, Any
         # The native position loop above already requires this exact account.
         current = observed
         if ledger.account_scope == {"adapterId": current.adapter_id, "accountId": current.account}:
-            from src.orders.manual_protection_projection import attach_last_manual_stops
-            repository = _get_repository(request)
-            try:
-                async with asyncio.timeout(0.1):
-                    await attach_last_manual_stops(repository, owned, current, symbol=symbol)
-            except Exception:
-                # Presentation evidence cannot interrupt the existing Risk
-                # ownership reader; no account details in this message.
-                LOGGER.warning("Persisted manual stop projection unavailable")
+            from src.orders.manual_protection_projection import read_manual_stop_projection
+            payload["positions"] = await read_manual_stop_projection(
+                request.app.state, _get_repository(request), owned, current, symbol=symbol,
+            )
             payload["presentationScope"] = {
                 "schemaVersion": "strategy-position-presentation-scope.v1",
                 "brokerAccountId": observed.broker_account_id, "brokerProfileId": observed.profile_id,

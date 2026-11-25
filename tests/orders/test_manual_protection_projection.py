@@ -49,6 +49,37 @@ def test_query_selection_is_bounded_to_current_owned_cycles_and_contracts():
     assert all("lastManagedStopPrice" not in row for row in rows[1:])
 
 
+def test_optional_read_finishes_transaction_after_response_deadline():
+    import asyncio
+    from unittest.mock import AsyncMock
+    from src.orders.manual_protection_projection import read_manual_stop_projection
+
+    async def check():
+        release = asyncio.Event()
+
+        async def read(**kwargs):
+            await release.wait()
+            return [stop()]
+
+        state = SimpleNamespace()
+        reader = AsyncMock(side_effect=read)
+        repository = SimpleNamespace(list_manual_working_stops=reader)
+        scope = SimpleNamespace(account="fake", adapter_id="ibkr")
+        owned = [position()]
+        assert await read_manual_stop_projection(state, repository, owned, scope, symbol="MNQ") is owned
+        pending = state.manual_stop_projection_task
+        assert not pending.done()
+        assert await read_manual_stop_projection(state, repository, owned, scope, symbol="MNQ") is owned
+        reader.assert_awaited_once()
+        release.set()
+        assert (await pending)[0]["lastManagedStopPrice"] == 26076.75
+        assert "lastManagedStopPrice" not in owned[0]
+        assert (await read_manual_stop_projection(state, repository, owned, scope, symbol="MNQ"))[0][
+            "lastManagedStopPrice"] == 26076.75
+
+    asyncio.run(check())
+
+
 def test_repository_query_matches_sqlite_exact_cycle_even_with_575_unrelated_orders():
     import ast
     import asyncio

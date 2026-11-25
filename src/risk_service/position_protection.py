@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from decimal import Decimal
 from functools import partial
 from hashlib import sha256
+import logging
 import math
 import time
 from types import SimpleNamespace
@@ -16,7 +16,7 @@ from ati_shared_sdk.common.ee_engine import trailing_reference_price
 from ati_shared_sdk.common.orders import OrderSide, OrderSource, OrderType
 from ati_shared_sdk.common.pricing_defaults import normalize_stop_order_price
 from ati_shared_sdk.common.risk.engine import PositionRiskContext
-from ati_shared_sdk.common.strategy_orders_api import OrderSubmissionRequest
+from ati_shared_sdk.common.strategy_orders_api import OrderSubmissionRequest, OrdersClientResponseError
 
 from .global_state import GlobalRiskCache
 from .copilot_trail_mode import (
@@ -29,6 +29,8 @@ RISK = "risk_market"
 SUPPORTED_ADAPTERS = {"ibkr_paper", "ibkr_live", "ibkr"}
 TERMINAL = {"Cancelled", "ApiCancelled", "Rejected", "Inactive", "Filled"}
 REJECTED_STOP_RETRY_SECONDS = 60
+INITIAL_STOP_RETRY_SECONDS = 10
+LOGGER = logging.getLogger(__name__)
 STOP_REASONS = {
     "current_stop_crossed", "stop_crossed", "reference_stop_crossed",
     "hard_stop_crossed", "percent_hard_stop_crossed", "atr_hard_stop_crossed",
@@ -78,6 +80,7 @@ class PositionProtection:
         self._policy = {}
         self._checked = {}
         self._receipts = {}
+        self._initial_stop_retry_at = {}
 
     def invalidate_policy(self):
         self._policy.clear()
@@ -390,6 +393,10 @@ class PositionProtection:
     def refresh_positions(self, positions):
         if self.service._redis_manager is None:
             return
+        now = time.monotonic()
+        self._initial_stop_retry_at = {
+            key: until for key, until in self._initial_stop_retry_at.items() if until > now
+        }
         for position in positions:
             if not position.quantity or position.sec_type not in {"FUT", "STK"} or not position.contract_id:
                 continue
@@ -399,8 +406,23 @@ class PositionProtection:
             )
             self.service._live_position_orders.enqueue(
                 ("initial_stop", position.account, position.contract_id),
-                partial(self._prepare_initial_stops, context),
+                partial(self._refresh_initial_stop, context),
                 target_key="initial_stop",
+            )
+
+    async def _refresh_initial_stop(self, context):
+        key = (context.account, context.contract_id, context.quantity)
+        if time.monotonic() < self._initial_stop_retry_at.get(key, 0):
+            return
+        try:
+            await self._prepare_initial_stops(context)
+        except OrdersClientResponseError as exc:
+            if exc.status_code != 503:
+                raise
+            self._initial_stop_retry_at[key] = time.monotonic() + INITIAL_STOP_RETRY_SECONDS
+            LOGGER.warning(
+                "Initial stop awaits Orders evidence | symbol=%s contract_id=%s retry_in=%ss detail=%s",
+                context.symbol, context.contract_id, INITIAL_STOP_RETRY_SECONDS, exc.detail,
             )
 
     async def _prepare_initial_stops(self, base):
