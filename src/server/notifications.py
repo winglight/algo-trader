@@ -8,6 +8,7 @@ from collections import deque
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from hashlib import sha256
 from typing import Any, Iterable, Mapping, Sequence, TYPE_CHECKING
 from uuid import uuid4
 from .notification_localization import infer_legacy_localized_content
@@ -33,6 +34,19 @@ logger = logging.getLogger(__name__)
 _SYSTEM_NOTIFICATION_REDIS_KEY = "notifications:system"
 _SYSTEM_NOTIFICATION_TTL_SECONDS = 24 * 60 * 60
 _SYSTEM_NOTIFICATION_ID_PREFIX = "sys:"
+_COPILOT_REPLY_ID_PREFIX = "copilot_reply:"
+
+_PRIVATE_NOTIFICATION_SCHEMA = """
+CREATE TABLE IF NOT EXISTS private_copilot_notifications (
+    owner_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    notification_id VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    payload JSON NOT NULL,
+    created_at DATETIME(6) NOT NULL,
+    read_at DATETIME(6) NULL,
+    PRIMARY KEY (owner_hash, notification_id),
+    KEY idx_private_notifications_recent (owner_hash, created_at, notification_id)
+)
+"""
 
 
 NOTIFICATIONS_SCHEMA = """
@@ -147,6 +161,47 @@ class NotificationRepository(BaseRepository):
     """MariaDB-backed CRUD operations for notifications."""
 
     _DEFAULT_SORT = "ORDER BY created_at DESC, id DESC"
+
+    async def ensure_private_notifications_schema(self) -> None:
+        await self.execute(_PRIVATE_NOTIFICATION_SCHEMA, ())
+
+    async def save_private_reply(self, owner: str, notification: Notification, keep: int) -> None:
+        await self.execute(
+            """INSERT INTO private_copilot_notifications (owner_hash, notification_id, payload, created_at)
+               VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE notification_id=notification_id""",
+            (owner, notification.id, json.dumps(notification.to_dict()),
+             notification.created_at.astimezone(timezone.utc).replace(tzinfo=None)),
+        )
+        await self.execute(
+            """DELETE FROM private_copilot_notifications WHERE owner_hash=? AND notification_id NOT IN (
+               SELECT notification_id FROM (SELECT notification_id FROM private_copilot_notifications
+               WHERE owner_hash=? ORDER BY created_at DESC, notification_id DESC LIMIT ?) AS recent)""",
+            (owner, owner, keep),
+        )
+
+    async def private_replies(self, owner: str) -> list[tuple[Any, Any]]:
+        rows = await self.fetch_all(
+            """SELECT payload, read_at FROM private_copilot_notifications WHERE owner_hash=?
+               ORDER BY created_at DESC, notification_id DESC""", (owner,),
+        )
+        return [(row["payload"], row["read_at"]) for row in rows]
+
+    async def acknowledge_private_replies(self, owner: str, ids: set[str] | None) -> int:
+        if ids is not None and not ids:
+            return 0
+        sql = """UPDATE private_copilot_notifications SET read_at=CURRENT_TIMESTAMP(6)
+                 WHERE owner_hash=? AND read_at IS NULL"""
+        params = [owner]
+        if ids is not None:
+            sql += " AND notification_id IN (" + ", ".join("?" for _ in ids) + ")"
+            params.extend(sorted(ids))
+        return (await self.execute(sql, params)).rowcount
+
+    async def remove_private_reply(self, owner: str, identifier: str) -> bool:
+        result = await self.execute(
+            "DELETE FROM private_copilot_notifications WHERE owner_hash=? AND notification_id=?", (owner, identifier),
+        )
+        return result.rowcount > 0
 
     async def create(self, notification: Notification) -> Notification:
         created_at = notification.created_at
@@ -354,6 +409,7 @@ class NotificationManager:
     ) -> None:
         self._max_size = max(1, max_size)
         self._notifications: deque[Notification] = deque()
+        self._private_replies: dict[str, dict[str, Notification]] = {}
         self._lock = asyncio.Lock()
         self._repository = repository
         self._loaded = repository is None
@@ -361,6 +417,53 @@ class NotificationManager:
         self._redis_manager = redis_manager
         self._system_redis_key = (system_redis_key or _SYSTEM_NOTIFICATION_REDIS_KEY).strip()
         self._system_ttl_seconds = max(60, int(system_ttl_seconds))
+
+    async def push_private_reply(self, username: str, payload: Mapping[str, Any]) -> Notification:
+        owner = sha256(username.encode()).hexdigest()
+        notification = self._notification_from_payload(payload)
+        if not notification.id or not notification.id.startswith(_COPILOT_REPLY_ID_PREFIX):
+            raise ValueError("Invalid Copilot reply notification identifier")
+        if self._repository is not None:
+            await self._repository.save_private_reply(owner, notification, self._max_size)
+            items = await self._list_private_replies(username)
+            return next((item for item in items if item.id == notification.id), notification)
+        async with self._lock:
+            items = self._private_replies.setdefault(owner, {})
+            notification = items.setdefault(notification.id, notification)
+            while len(items) > self._max_size:
+                items.pop(next(iter(items)))
+            return notification
+
+    async def _list_private_replies(self, username: str | None) -> list[Notification]:
+        if not username:
+            return []
+        owner = sha256(username.encode()).hexdigest()
+        if self._repository is None:
+            async with self._lock:
+                return list(self._private_replies.get(owner, {}).values())
+        items = []
+        for raw, read_at in await self._repository.private_replies(owner):
+            payload = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+            if isinstance(payload, dict):
+                notification = self._notification_from_payload(payload)
+                notification.read_at = _deserialize_datetime(read_at)
+                notification.read = notification.read_at is not None
+                items.append(notification)
+        return items
+
+    async def _acknowledge_private(self, username: str | None, ids: set[str] | None = None) -> int:
+        if not username:
+            return 0
+        owner = sha256(username.encode()).hexdigest()
+        if self._repository is not None:
+            return await self._repository.acknowledge_private_replies(owner, ids)
+        async with self._lock:
+            items = self._private_replies.get(owner, {})
+            now = datetime.now(timezone.utc)
+            pending = [item for identifier, item in items.items() if not item.read and (ids is None or identifier in ids)]
+            for item in pending:
+                item.read, item.read_at = True, now
+            return len(pending)
 
     async def push(
         self,
@@ -485,6 +588,7 @@ class NotificationManager:
         *,
         limit: int | None = None,
         unread_only: bool = False,
+        username: str | None = None,
     ) -> tuple[list[Notification], int, int]:
         """Return a notification page and counts from a single snapshot."""
 
@@ -493,6 +597,7 @@ class NotificationManager:
             items = list(self._notifications)
             if self._use_redis_system_storage():
                 items.extend(await self._load_system_notifications_locked())
+        items.extend(await self._list_private_replies(username))
         if items:
             items.sort(key=lambda item: item.created_at, reverse=True)
             unique: dict[str, Notification] = {}
@@ -532,9 +637,12 @@ class NotificationManager:
             unread = sum(1 for item in items if not item.read)
         return total, unread
 
-    async def acknowledge(self, notification_id: str) -> Notification | None:
+    async def acknowledge(self, notification_id: str, *, username: str | None = None) -> Notification | None:
         """Mark a notification as read."""
 
+        if notification_id.startswith(_COPILOT_REPLY_ID_PREFIX):
+            await self._acknowledge_private(username, {notification_id})
+            return next((item for item in await self._list_private_replies(username) if item.id == notification_id), None)
         now = datetime.now(timezone.utc)
         await self._ensure_loaded()
         if self._is_system_notification_id(notification_id):
@@ -564,7 +672,7 @@ class NotificationManager:
                     return item
         return None
 
-    async def acknowledge_many(self, notification_ids: Iterable[str]) -> int:
+    async def acknowledge_many(self, notification_ids: Iterable[str], *, username: str | None = None) -> int:
         """Mark multiple notifications as read."""
 
         ids = {
@@ -574,7 +682,11 @@ class NotificationManager:
         }
         if not ids:
             return 0
-        count = 0
+        private = {item for item in ids if item.startswith(_COPILOT_REPLY_ID_PREFIX)}
+        count = await self._acknowledge_private(username, private) if private else 0
+        ids.difference_update(private)
+        if not ids:
+            return count
         now = datetime.now(timezone.utc)
         await self._ensure_loaded()
         system_ids = {item for item in ids if self._is_system_notification_id(item)}
@@ -605,11 +717,11 @@ class NotificationManager:
                         count += 1
         return count
 
-    async def acknowledge_all(self) -> int:
+    async def acknowledge_all(self, *, username: str | None = None) -> int:
         """Mark all notifications as read."""
 
         now = datetime.now(timezone.utc)
-        count = 0
+        count = await self._acknowledge_private(username)
         await self._ensure_loaded()
         if self._use_redis_system_storage():
             async with self._lock:
@@ -635,9 +747,17 @@ class NotificationManager:
                         count += 1
         return count
 
-    async def remove(self, notification_id: str) -> bool:
+    async def remove(self, notification_id: str, *, username: str | None = None) -> bool:
         """Remove a notification if it exists."""
 
+        if notification_id.startswith(_COPILOT_REPLY_ID_PREFIX):
+            if not username:
+                return False
+            owner = sha256(username.encode()).hexdigest()
+            if self._repository is not None:
+                return await self._repository.remove_private_reply(owner, notification_id)
+            async with self._lock:
+                return self._private_replies.get(owner, {}).pop(notification_id, None) is not None
         await self._ensure_loaded()
         if self._is_system_notification_id(notification_id):
             async with self._lock:

@@ -857,6 +857,16 @@ CREATE TABLE IF NOT EXISTS notifications (
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS private_copilot_notifications (
+    owner_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    notification_id VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    payload JSON NOT NULL,
+    created_at DATETIME(6) NOT NULL,
+    read_at DATETIME(6) NULL,
+    PRIMARY KEY (owner_hash, notification_id),
+    KEY idx_private_notifications_recent (owner_hash, created_at, notification_id)
+);
+
 SET @idx_exists = (
     SELECT COUNT(*)
     FROM INFORMATION_SCHEMA.STATISTICS

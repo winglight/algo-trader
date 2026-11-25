@@ -111,12 +111,20 @@ def test_replies_are_private_and_order_notices_use_the_center_identity(monkeypat
         owner, other, anonymous = [[call.args[0]['payload'] for call in ws.send_json.await_args_list]
                                    for ws in sockets]
         assert [item['metadata']['event'] for item in owner] == [REPLY, ASSESSMENT, INTERCEPTION]
-        assert owner[0]['desktopOnly'] and 'pending plan' in owner[0]['message']
+        assert 'desktopOnly' not in owner[0] and 'pending plan' in owner[0]['message']
         assert 'Entry 100' in owner[0]['message'] and 'Private conversation text' not in str(owner)
         assert datetime.fromisoformat(owner[0]['created_at']).tzinfo is not None
         assert other == anonymous == owner[1:]
         history = {item.id: item for item in await manager.list()}
         assert set(history) == {item['id'] for item in other}
+        owner_history, total, unread = await manager.list_with_stats(username='owner')
+        assert total == unread == 3
+        assert {item.id for item in owner_history} == {item['id'] for item in owner}
+        reply_id = owner[0]['id']
+        assert await manager.acknowledge(reply_id, username='other') is None
+        assert not await manager.remove(reply_id, username='other')
+        assert (await manager.acknowledge(reply_id, username='owner')).read
+        assert await manager.remove(reply_id, username='owner')
         assert 'Block' in other[0]['message'] and other[1]['level'] == 'warning'
         dispatcher._send_telegram.assert_not_awaited()
         dispatcher._send_email.assert_not_awaited()

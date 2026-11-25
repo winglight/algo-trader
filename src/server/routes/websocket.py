@@ -926,8 +926,12 @@ async def websocket_events(websocket: WebSocket) -> None:
                     manager = getattr(app.state, "notifications", None)
                     if manager is not None:
                         try:
-                            notifications = await manager.list(limit=100)
-                            total, unread = await manager.stats()
+                            username = metadata.get("username") if metadata.get("anonymous") is False else None
+                            if username and hasattr(manager, "list_with_stats"):
+                                notifications, total, unread = await manager.list_with_stats(limit=100, username=username)
+                            else:
+                                notifications = await manager.list(limit=100)
+                                total, unread = await manager.stats()
                         except Exception:
                             LOGGER.exception(
                                 "Failed to push initial notifications snapshot to %s",

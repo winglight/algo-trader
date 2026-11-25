@@ -87,6 +87,11 @@ def _get_manager(request: Request) -> NotificationManager:
     return manager
 
 
+def _owner_scope(request: Request) -> dict[str, str]:
+    user = getattr(getattr(request, "state", None), "user", None)
+    return {"username": user.username} if isinstance(user, AuthenticatedUser) and not user.is_expired else {}
+
+
 def _get_settings_manager(request: Request) -> NotificationSettingsManager:
     manager = getattr(request.app.state, "notification_settings", None)
     if manager is None:
@@ -109,6 +114,7 @@ async def list_notifications(
         notifications, total, unread = await list_with_stats(
             limit=limit,
             unread_only=unread_only,
+            **_owner_scope(request),
         )
     else:
         notifications = await manager.list(limit=limit, unread_only=unread_only)
@@ -149,7 +155,7 @@ async def acknowledge_notification(request: Request, notification_id: str) -> di
     identifier = _normalize_identifier(notification_id)
     if identifier is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid notification identifier")
-    notification = await manager.acknowledge(identifier)
+    notification = await manager.acknowledge(identifier, **_owner_scope(request))
     if notification is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
     return notification.to_dict()
@@ -163,14 +169,14 @@ async def acknowledge_many(request: Request, payload: NotificationAckMany) -> di
         for identifier in (_normalize_identifier(value) for value in payload.ids)
         if identifier is not None
     ]
-    updated = await manager.acknowledge_many(identifiers)
+    updated = await manager.acknowledge_many(identifiers, **_owner_scope(request))
     return {"updated": updated}
 
 
 @router.post("/ack-all", summary="Mark all notifications as read")
 async def acknowledge_all(request: Request) -> dict[str, Any]:
     manager = _get_manager(request)
-    updated = await manager.acknowledge_all()
+    updated = await manager.acknowledge_all(**_owner_scope(request))
     return {"updated": updated}
 
 
@@ -184,7 +190,7 @@ async def delete_notification(request: Request, notification_id: str) -> Respons
     identifier = _normalize_identifier(notification_id)
     if identifier is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid notification identifier")
-    removed = await manager.remove(identifier)
+    removed = await manager.remove(identifier, **_owner_scope(request))
     if not removed:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
     return Response(status_code=status.HTTP_204_NO_CONTENT)

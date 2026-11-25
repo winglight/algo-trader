@@ -643,9 +643,13 @@ async def _deliver_copilot_notification(app: FastAPI, envelope: Any) -> None:
     hub = app.state.websocket_hub
     if event == REPLY:
         if isinstance(username, str) and username:
-            # Reply summaries can contain private plan prices. Only the owner
-            # receives them and they never enter the shared notification center.
-            await hub.broadcast_to_user('notifications', {**payload, 'desktopOnly': True},
+            try:
+                notification = await app.state.notifications.push_private_reply(username, payload)
+                delivery = notification.to_dict()
+            except Exception as error:
+                LOGGER.warning("Failed to save a private Copilot reply notification (%s)", type(error).__name__)
+                delivery = payload
+            await hub.broadcast_to_user('notifications', delivery,
                                         username=username, require_authenticated=True)
     elif isinstance(event, str) and event in ORDER_EVENTS and username is None:
         notification = await app.state.notifications.push(
@@ -1106,6 +1110,7 @@ def create_app(
                     return text
                 app.state.ai_provider_service.native_completion=native_completion
                 notification_repository = NotificationRepository(session_factory)
+                await notification_repository.ensure_private_notifications_schema()
                 app.state.notification_repository = notification_repository
                 notification_settings_repository = NotificationSettingsRepository(session_factory)
                 app.state.notification_settings_repository = notification_settings_repository
