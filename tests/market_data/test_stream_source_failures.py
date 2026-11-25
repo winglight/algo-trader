@@ -308,7 +308,11 @@ async def test_vx_entitlement_rejection_survives_subscription_recreation_and_quo
         yield
 
     native = AsyncMock(side_effect=lambda *_args, **_kwargs: rejected_price())
-    service._ensure_ib_client = AsyncMock(return_value=SimpleNamespace(stream_real_time_price=native))
+    manifest = {'adapter_id': 'ibkr_paper', 'environment': 'LIVE', 'profile_id': 'selected'}
+    service._broker_manifest_cache = dict(manifest)
+    service._ensure_ib_client = AsyncMock(return_value=SimpleNamespace(
+        stream_real_time_price=native, get_manifest=AsyncMock(side_effect=lambda: dict(manifest)),
+    ))
 
     def request(month, *, ticker=False):
         return MarketDataSubscription(
@@ -349,12 +353,24 @@ async def test_vx_entitlement_rejection_survives_subscription_recreation_and_quo
         assert native.await_count == 2
         assert native.await_args.args[0] is contracts[january]
 
-        await subscribe(request(december, ticker=True), 'ws:second', force=True)
+        current = await subscribe(request(december, ticker=True), 'ws:second', force=True)
         assert native.await_count == 3
         assert native.await_args.args[0] is contracts[december]
 
-        await service.resubscribe_all()
+        await service._resubscribe_active_streams()
+        await until(lambda: 'ticker' in current.blocked_streams and current.ticker_task is None)
+        assert native.await_count == 3
+        assert await service._escalate_persistent_stale_stream(current, 'ticker', staleness_seconds=3600)
+        await service._restart_stream(current, 'ticker', force=True)
+        assert not service._stream_resubscribe_attempts.get(current.config.subscription_id)
+
+        manifest['profile_id'] = 'replacement'
+        await service._resubscribe_active_streams()
         await until(lambda: native.await_count == 4)
+        assert native.await_args.args[0] is contracts[december]
+
+        await service.resubscribe_all()
+        await until(lambda: native.await_count == 5)
         assert native.await_args.args[0] is contracts[december]
     finally:
         await service.shutdown()

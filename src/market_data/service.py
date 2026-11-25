@@ -5784,11 +5784,11 @@ class MarketDataService:
             )
         return False
 
-    async def _resubscribe_active_streams(self) -> None:
+    async def _resubscribe_active_streams(self, *, retry_entitlements: bool = False) -> None:
         """Restart all live subscriptions after an IB reconnect."""
 
+        previous_source = self._price_entitlement_source()
         self._contract_qualification_epoch += 1
-        self._price_entitlement_rejections = {}
 
         # Re-read the broker manifest after a reconnect. Adapter switches reuse
         # the same Redis keys, so the source marker must reflect the currently
@@ -5812,6 +5812,12 @@ class MarketDataService:
                 extra={"event": "market.subscriptions.resubscribe", "reason": "ib_none"},
             )
             return
+
+        if self._price_entitlement_rejections:
+            if not retry_entitlements:
+                await self._broker_cache_source()  # Fill the manifest with the reconnected source.
+            if retry_entitlements or previous_source is None or previous_source != self._price_entitlement_source():
+                self._price_entitlement_rejections.clear()
 
         async with self._subscriptions_lock:
             handles = list(self._subscriptions.values())
@@ -5896,7 +5902,7 @@ class MarketDataService:
         )
 
     async def resubscribe_all(self) -> None:
-        await self._resubscribe_active_streams()
+        await self._resubscribe_active_streams(retry_entitlements=True)
 
     def _schedule_qualification_recovery(self, config, exc):
         task = self._qualification_recovery_task
@@ -7232,6 +7238,16 @@ class MarketDataService:
 
     def _forget_price_entitlement_rejection(self, contract: Any) -> None:
         self._price_entitlement_rejections.pop(getattr(contract, "conId", 0), None)
+
+    def _price_entitlement_source(self) -> tuple[str, str, str] | None:
+        manifest = self._broker_manifest_cache
+        if not isinstance(manifest, Mapping):
+            return None
+        adapter, environment, profile = (
+            str(manifest.get(field) or "").strip()
+            for field in ("adapter_id", "environment", "profile_id")
+        )
+        return (adapter, environment, profile) if adapter and environment and profile else None
 
     @asynccontextmanager
     async def _real_time_price_request(self, client: Any, contract: Any, *, snapshot: bool):
@@ -8994,7 +9010,7 @@ class MarketDataService:
             bootstrap_task = self._bootstrap_tasks.get(subscription_id)
             active_streams = self._monitored_streams_for_handle(handle, owners)
             for stream, enabled in active_streams.items():
-                if not enabled:
+                if not enabled or stream in getattr(handle, "blocked_streams", {}):
                     continue
                 if allowed_streams is not None and (subscription_id,stream) not in allowed_streams:
                     continue
@@ -10228,6 +10244,8 @@ class MarketDataService:
         *,
         staleness_seconds: float | None,
     ) -> bool:
+        if stream in getattr(handle, "blocked_streams", {}):
+            return True
         threshold_seconds = max(
             0.0,
             float(
@@ -10445,11 +10463,10 @@ class MarketDataService:
     ) -> None:
         subscription_id = handle.config.subscription_id
         blocked = getattr(handle, "blocked_streams", {})
-        if force:
-            blocked.pop(stream, None)
-            getattr(handle, 'unsupported_streams', {}).pop(stream, None)
-        elif stream in blocked:
+        if stream in blocked:
             return
+        if force:
+            getattr(handle, 'unsupported_streams', {}).pop(stream, None)
         attempts = self._stream_resubscribe_attempts.setdefault(subscription_id, {})
         attempt_number = attempts.get(stream, 0) + 1
         last_restart_at = self._stream_restart_marks.get(subscription_id, {}).get(stream)
