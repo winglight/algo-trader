@@ -5787,7 +5787,8 @@ class MarketDataService:
     async def _resubscribe_active_streams(self, *, retry_entitlements: bool = False) -> None:
         """Restart all live subscriptions after an IB reconnect."""
 
-        previous_source = self._price_entitlement_source()
+        rejections = getattr(self, "_price_entitlement_rejections", None)
+        previous_source = self._price_entitlement_source() if rejections else None
         self._contract_qualification_epoch += 1
 
         # Re-read the broker manifest after a reconnect. Adapter switches reuse
@@ -5813,11 +5814,11 @@ class MarketDataService:
             )
             return
 
-        if self._price_entitlement_rejections:
+        if rejections:
             if not retry_entitlements:
                 await self._broker_cache_source()  # Fill the manifest with the reconnected source.
             if retry_entitlements or previous_source is None or previous_source != self._price_entitlement_source():
-                self._price_entitlement_rejections.clear()
+                rejections.clear()
 
         async with self._subscriptions_lock:
             handles = list(self._subscriptions.values())
