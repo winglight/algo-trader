@@ -300,6 +300,9 @@ class OptionContractQuery(OptionScope):
     strike_max: str | None
     cursor: str | None
     limit: int
+    expirations_only: bool | None = field(default=None, metadata={"omit_if_none": True})
+    strike_center: str | None = field(default=None, metadata={"omit_if_none": True})
+    strike_page: int | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self):
         OptionScope.__post_init__(self)
@@ -314,6 +317,15 @@ class OptionContractQuery(OptionScope):
                 check(decimal_wire(value) > 0, "Strike bounds must be positive")
         if self.strike_min is not None and self.strike_max is not None:
             check(Decimal(self.strike_min) <= Decimal(self.strike_max), "Strike bounds are reversed")
+        if self.expirations_only:
+            check(self.cursor is None and self.strike_center is None and self.right is None
+                  and self.strike_min is None and self.strike_max is None, "Expiration discovery takes only date bounds")
+        if self.strike_center is not None:
+            check(self.expiry_from == self.expiry_to and decimal_wire(self.strike_center) > 0,
+                  "Strike-priority paging requires a positive reference and exactly one expiration")
+        if self.strike_page is not None:
+            check(self.strike_center is not None and self.cursor is None and 0 <= self.strike_page <= 2500,
+                  "Indexed strike pages require a reference and cannot also use a cursor")
 
 
 @dataclass(frozen=True, slots=True)
@@ -456,12 +468,24 @@ class ContractPage(OptionDTO):
     complete: bool
     observed_at: str
     bindings: tuple[BrokerOptionBinding, ...] | None = field(default=None, metadata={"omit_if_none": True})
+    listed_expirations: tuple[str, ...] | None = field(default=None, metadata={"omit_if_none": True})
+    checked_candidates: int | None = field(default=None, metadata={"omit_if_none": True})
+    next_strike_page: int | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
         check(not self.complete or self.next_cursor is None, "Complete page cannot contain a next cursor")
         check(len({contract.canonical_id for contract in self.contracts}) == len(self.contracts), "Duplicate contract identity")
         timestamp(self.observed_at)
+        if self.listed_expirations is not None:
+            check(not self.contracts and self.complete, "Expiration discovery does not contain qualified contracts")
+            check(tuple(sorted({date.fromisoformat(value).isoformat() for value in self.listed_expirations}))
+                  == self.listed_expirations, "Listed expirations must be unique ordered ISO dates")
+        if self.checked_candidates is not None:
+            check(len(self.contracts) <= self.checked_candidates <= 200, "Invalid checked-candidate count")
+        if self.next_strike_page is not None:
+            check(self.checked_candidates is not None and not self.complete and self.next_cursor is None
+                  and 1 <= self.next_strike_page <= 2500, "Invalid next indexed strike page")
         if self.bindings is not None:
             check(len(self.bindings)==len(self.contracts) and {b.canonical_id for b in self.bindings}=={c.canonical_id for c in self.contracts}, "Catalog bindings must cover exactly the native page")
             check(all(timestamp(b.qualified_at)<=timestamp(self.observed_at) for b in self.bindings), "Catalog binding time exceeds its native observation")
