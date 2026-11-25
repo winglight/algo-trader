@@ -154,10 +154,13 @@ def near_term(plans, context, now=None, *, facts=None, diagnostics=None):
             distance = abs(level - market.price)
             # A live print beyond the threshold is not a closed-bar break.
             if (level - market.latest_close) * direction < 0:
+                if diagnostics is not None:
+                    diagnostics.update(side=plan['side'], level=level, close=market.latest_close)
                 return "COPILOT_ADVICE_TRIGGER_ALREADY_PASSED", None
             if distance > market.budget:
                 if diagnostics is not None:
-                    diagnostics.update(distance=distance, budget=market.budget)
+                    diagnostics.update(side=plan['side'], level=level, price=market.price,
+                                       distance=distance, budget=market.budget)
                 return "COPILOT_ADVICE_TRIGGER_TOO_FAR", None
         return None, market.deadline.timestamp()
     except (ArithmeticError, AttributeError, IndexError, KeyError, TypeError, ValueError):

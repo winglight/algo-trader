@@ -20,12 +20,14 @@ def nearby_candidates(context, market, *, rejected=None, minimum_reward_risk=MIN
     recent_start = bars[-LOOKBACK].index if len(bars) >= LOOKBACK else bars[0].index
     latest = bars[-1]
     rejected = rejected if rejected is not None else {}
+    rows = market.primary['data']['items']
 
     candidates = []
     for side, levels, stops, trigger_field, stop_field, sign in (
         ('buy', highs, lows, 'high', 'low', 1),
         ('sell', lows, highs, 'low', 'high', -1),
     ):
+        failures = rejected.setdefault(side, {})
         projected_price = sign * market.price
         intrabar_extreme = min(projected_price, sign * numeric(current[stop_field])) if current else projected_price
         intrabar_target = max(projected_price, sign * numeric(current[trigger_field])) if current else projected_price
@@ -35,41 +37,64 @@ def nearby_candidates(context, market, *, rejected=None, minimum_reward_risk=MIN
             # It can be monitored without first waiting for a right-hand bar.
             entries = [*levels, latest]
         for entry in sorted(entries, key=lambda bar: (abs(getattr(bar, trigger_field) - market.price), -bar.index)):
-            threshold = sign * getattr(entry, trigger_field)
-            if entry.index < recent_start or any(sign * bar.close > threshold for bar in bars if bar.index > entry.index):
+            if entry.index < recent_start:
+                continue
+            level = getattr(entry, trigger_field)
+            threshold = sign * level
+            passed = next((bar for bar in reversed(bars) if bar.index > entry.index and sign * bar.close > threshold), None)
+            if passed is not None:
+                failures.setdefault('COPILOT_ADVICE_TRIGGER_ALREADY_PASSED', dict(
+                    level=level, close=passed.close, bar_start=stamp(rows[passed.index]['timestamp'])))
                 continue
             distance = abs(threshold - projected_price)
             if distance > market.budget:
-                previous = rejected.get('COPILOT_ADVICE_TRIGGER_TOO_FAR')
-                if previous is None or distance < previous['distance']:
-                    rejected['COPILOT_ADVICE_TRIGGER_TOO_FAR'] = dict(distance=distance, budget=market.budget)
+                failures.setdefault('COPILOT_ADVICE_TRIGGER_TOO_FAR', dict(
+                    level=level, price=market.price, distance=distance, budget=market.budget))
                 continue
             stop = next((bar for bar in reversed(stops) if entry is latest or bar.index > entry.index), None)
-            if stop is None or sign * getattr(stop, stop_field) >= threshold:
-                rejected.setdefault('COPILOT_ADVICE_NO_STRUCTURAL_STOP', {})
-                continue
-            stop_price = sign * getattr(stop, stop_field)
-            if (stop_price >= intrabar_extreme
-                    or any(sign * getattr(bar, stop_field) < stop_price for bar in bars if bar.index > stop.index)):
-                rejected.setdefault('COPILOT_ADVICE_INVALIDATED_STRUCTURE', {})
+            stop_level = getattr(stop, stop_field) if stop is not None else None
+            if stop_level is None or sign * stop_level >= threshold:
+                failures.setdefault('COPILOT_ADVICE_NO_STRUCTURAL_STOP', dict(
+                    level=level, stop=stop_level, later_swing_required=entry is not latest))
                 continue
             # Use the nearest verified obstacle beyond the trigger, even if a
             # more distant level would give a better ratio.
             target = min((bar for bar in levels if bar.index < entry.index
                           and sign * getattr(bar, trigger_field) > threshold),
                          key=lambda bar: sign * getattr(bar, trigger_field), default=None)
+            stop_price = sign * stop_level
+            crossed_stop = next((bar for bar in reversed(bars)
+                                 if bar.index > stop.index and sign * getattr(bar, stop_field) < stop_price), None)
+            if stop_price >= intrabar_extreme or crossed_stop is not None:
+                if stop_price >= intrabar_extreme:
+                    observed = sign * intrabar_extreme
+                    source = 'forming' if current and numeric(current[stop_field]) == observed else 'trade'
+                    bar_start = stamp(current['timestamp']) if source == 'forming' else None
+                else:
+                    observed = getattr(crossed_stop, stop_field)
+                    source = 'closed'
+                    bar_start = stamp(rows[crossed_stop.index]['timestamp'])
+                failures.setdefault('COPILOT_ADVICE_INVALIDATED_STRUCTURE', dict(
+                    level=level, invalidated='stop', threshold=stop_level, observed=observed,
+                    source=source, bar_start=bar_start, field=stop_field, target_missing=target is None))
+                continue
             if target is None:
-                rejected.setdefault('COPILOT_ADVICE_NO_STRUCTURAL_TARGET', {})
+                failures.setdefault('COPILOT_ADVICE_NO_STRUCTURAL_TARGET', dict(level=level))
                 continue
-            if sign * getattr(target, trigger_field) <= intrabar_target:
-                rejected.setdefault('COPILOT_ADVICE_INVALIDATED_STRUCTURE', {})
+            target_level = getattr(target, trigger_field)
+            if sign * target_level <= intrabar_target:
+                observed = sign * intrabar_target
+                source = 'forming' if current and numeric(current[trigger_field]) == observed else 'trade'
+                failures.setdefault('COPILOT_ADVICE_INVALIDATED_STRUCTURE', dict(
+                    level=level, invalidated='target', threshold=target_level, observed=observed, source=source,
+                    bar_start=stamp(current['timestamp']) if source == 'forming' else None, field=trigger_field))
                 continue
-            reward = sign * getattr(target, trigger_field) - threshold
+            reward = sign * target_level - threshold
             risk = threshold - stop_price
             if reward < risk * minimum_reward_risk:
-                previous = rejected.get('COPILOT_OUTPUT_PLAN_QUALITY')
+                previous = failures.get('COPILOT_OUTPUT_PLAN_QUALITY')
                 if previous is None or reward * previous['risk'] > previous['reward'] * risk:
-                    rejected['COPILOT_OUTPUT_PLAN_QUALITY'] = dict(risk=risk, reward=reward)
+                    failures['COPILOT_OUTPUT_PLAN_QUALITY'] = dict(level=level, risk=risk, reward=reward)
                 continue
             fields = (('entry', entry, trigger_field), ('stop', stop, stop_field), ('target', target, trigger_field))
             facts = [dict(id=side + '_' + key, label=key, operation='value', sources=[

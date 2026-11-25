@@ -169,6 +169,56 @@ def test_shortlist_uses_actual_trade_distance_and_the_forming_bar_range():
     assert nearby_candidates(touched_stop, conditional_market(touched_stop)[0]) == []
 
 
+@pytest.mark.parametrize('question, expected', [
+    ('Give a nearby conditional trade plan.', (
+        'The forming bar low (opened 2026-11-23 13:40 UTC) was 62.00, below the stop threshold of 94.00.',
+        'The completed bar high (opened 2026-11-23 13:35 UTC) was 158.00, above the stop threshold of 154.00.',
+        'Earlier swings provide no target strictly below 94.00.',
+        '84.00 points (2 × the median true range of the last 6 completed bars)', 'at least 2.25:1',
+    )),
+    ('请给出一个条件交易计划。', (
+        '形成中 K 线低点（2026-11-23 13:40 UTC 开盘）为 62.00，低于止损阈值 94.00。',
+        '完结 K 线高点（2026-11-23 13:35 UTC 开盘）为 158.00，高于止损阈值 154.00。',
+        '此前的摆动点没有提供严格低于 94.00 的目标。', '最多 84.00 点', '至少 2.25:1',
+    )),
+])
+def test_hold_explains_each_side_with_source_and_active_thresholds(monkeypatch, question, expected):
+    now, context = pending_breakout_snapshot()
+    monkeypatch.setattr('src.copilot_service.chat.datetime', SimpleNamespace(now=lambda _: now))
+    historical, quote, live = (part['data'] for part in context['parts'])
+    prices = [(199, 131, 137), (184, 123, 162), (164, 134, 148), (155, 104, 115), (139, 100, 116),
+              (164, 94, 141), (150, 111, 147), (154, 109, 127), (145, 108, 136), (158, 102, 110)]
+    historical['items'] = [dict(row, high=high, low=low, close=close)
+                          for row, (high, low, close) in zip(historical['items'][-len(prices):], prices)]
+    quote['price'] = 85
+    live.update(open=110, high=140, low=62, close=90)
+
+    async def complete(**kwargs):
+        assert 'nearbyConditionalCandidates' not in json.loads(kwargs['prompt'])
+        return dict(answer='Model supplied no specific explanation.', recommendation='HOLD')
+
+    result = asyncio.run(answer_chat(complete, request_id='screen', user=question, messages=[], constraints={},
+                                     context=context, minimum_reward_risk=Decimal('2.25')))
+    assert result['adviceReason'] == 'COPILOT_ADVICE_INVALIDATED_STRUCTURE'
+    assert result['tradePlans'] == result['contingencyPlans'] == [] and result['executionAuthority'] is False
+    assert all(fragment in result['answer'] for fragment in expected)
+
+
+def test_hold_distinguishes_a_touched_target_from_a_broken_stop(monkeypatch):
+    now, context = pending_breakout_snapshot()
+    monkeypatch.setattr('src.copilot_service.chat.datetime', SimpleNamespace(now=lambda _: now))
+    context['parts'][1]['data']['price'] = 116
+    context['parts'][2]['data']['high'] = 130
+
+    async def complete(**kwargs):
+        return dict(answer='Wait.', recommendation='HOLD')
+
+    result = asyncio.run(answer_chat(complete, request_id='target-touch', user='Give a nearby conditional trade plan.',
+                                     messages=[], constraints={}, context=context))
+    assert result['tradePlans'] == []
+    assert '130.00, equal to the target threshold of 130.00' in result['answer']
+
+
 @pytest.mark.parametrize('cache, broker, recommendation', [
     ('fresh', 'unused', 'CONDITIONAL'),
     ('stale', 'verified', 'CONDITIONAL'),

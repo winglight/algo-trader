@@ -76,6 +76,64 @@ def swing_points(bars):
     return swing_lows, swing_highs
 
 
+def describe_rejection(reason, side, values, chinese, minimum_reward_risk):
+    """Describe a failed test using only prices and clocks resolved by the server."""
+    buy = side == 'buy'
+    level = values['level']
+    if reason == 'COPILOT_ADVICE_TRIGGER_TOO_FAR':
+        price, distance, budget = (values[key] for key in ('price', 'distance', 'budget'))
+        return (f'候选水平 {level:.2f} 距最新成交 {price:.2f} 有 {distance:.2f} 点，超过 {budget:.2f} 点上限。'
+                if chinese else f'Level {level:.2f} is {distance:.2f} points from the latest trade at {price:.2f}, '
+                f'above the {budget:.2f}-point limit.')
+    if reason == 'COPILOT_ADVICE_TRIGGER_ALREADY_PASSED':
+        bar_start = values.get('bar_start')
+        clock = f' ({bar_start:%Y-%m-%d %H:%M UTC})' if bar_start else ''
+        relation = ('高于' if buy else '低于') if chinese else ('above' if buy else 'below')
+        return (f'完结 K 线{clock}已收于 {values["close"]:.2f}，{relation}候选水平 {level:.2f}。'
+                if chinese else f'A completed bar{clock} closed at {values["close"]:.2f}, {relation} level {level:.2f}.')
+    if reason == 'COPILOT_ADVICE_NO_STRUCTURAL_STOP':
+        stop = values['stop']
+        if chinese:
+            relation, swing = ('低于', '低点') if buy else ('高于', '高点')
+            later = '，且该摆动点须晚于候选水平形成' if values['later_swing_required'] else ''
+            detail = f'已找到的摆动点为 {stop:.2f}。' if stop is not None else ''
+            return f'结构止损需要一个严格{relation} {level:.2f} 的摆动{swing}{later}。当前样本未满足。{detail}'
+        condition = 'a swing low strictly below' if buy else 'a swing high strictly above'
+        later = ' formed after the candidate level' if values['later_swing_required'] else ''
+        detail = f' The observed swing was {stop:.2f}.' if stop is not None else ''
+        return f'A structural stop requires {condition} {level:.2f}{later}. The sampled bars did not meet that condition.{detail}'
+    if reason == 'COPILOT_OUTPUT_PLAN_QUALITY':
+        risk, reward = values['risk'], values['reward']
+        return (f'候选水平 {level:.2f} 的目标空间为 {reward:.2f} 点，结构风险为 {risk:.2f} 点，'
+                f'毛收益风险比 {reward / risk:.2f}:1，低于 {minimum_reward_risk:f}:1 门槛。'
+                if chinese else f'The setup at {level:.2f} offers {reward:.2f} points of potential reward for '
+                f'{risk:.2f} points of structural risk. The gross ratio is {reward / risk:.2f}:1, below the {minimum_reward_risk:f}:1 minimum.')
+
+    missing_target = (f'此前的摆动点没有提供严格{"高于" if buy else "低于"} {level:.2f} 的目标。'
+                      if chinese else f'Earlier swings provide no target strictly {"above" if buy else "below"} {level:.2f}.')
+    if reason == 'COPILOT_ADVICE_NO_STRUCTURAL_TARGET':
+        return missing_target
+
+    threshold, observed = values['threshold'], values['observed']
+    bar_start, source = values['bar_start'], values['source']
+    if chinese:
+        field = '高点' if values['field'] == 'high' else '低点'
+        source_text = ('最新实际成交价' if source == 'trade' else
+                       f'{"完结" if source == "closed" else "形成中"} K 线{field}（{bar_start:%Y-%m-%d %H:%M UTC} 开盘）')
+        relation = '高于' if observed > threshold else '低于' if observed < threshold else '等于'
+        limit = '止损' if values['invalidated'] == 'stop' else '目标'
+        detail = f'候选水平 {level:.2f} 的{limit}已触及。{source_text}为 {observed:.2f}，{relation}{limit}阈值 {threshold:.2f}。'
+        return detail + (missing_target if values.get('target_missing') else '')
+    source_text = ('The latest trade' if source == 'trade' else
+                   f'The {"completed" if source == "closed" else "forming"} bar {values["field"]} '
+                   f'(opened {bar_start:%Y-%m-%d %H:%M UTC})')
+    relation = 'above' if observed > threshold else 'below' if observed < threshold else 'equal to'
+    limit = values['invalidated']
+    detail = (f'The {limit} for level {level:.2f} was reached. {source_text} was {observed:.2f}, '
+              f'{relation} the {limit} threshold of {threshold:.2f}.')
+    return detail + (' ' + missing_target if values.get('target_missing') else '')
+
+
 def _levels(prior, close):
     """Use the closest confirmed swings, or the prior range edges on that side."""
     swing_lows, swing_highs = swing_points(prior)

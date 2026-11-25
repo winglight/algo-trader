@@ -6,12 +6,13 @@ from ati_shared_sdk.common.copilot.facts import numeric
 from ati_shared_sdk.common.copilot.trade_plans import CONDITIONAL_TRIGGERS, MINIMUM_RECOMMENDATION_REWARD_RISK
 
 from .chart_live import append_live_observations
-from .conditional_advice import (CLOSED_BARS_UNAVAILABLE, FRESH_TRADE_UNAVAILABLE, PLAN_REQUEST, POLICY,
+from .conditional_advice import (CLOSED_BARS_UNAVAILABLE, FRESH_TRADE_UNAVAILABLE, HORIZON,
+                                 LOOKBACK as RANGE_LOOKBACK, PLAN_REQUEST, POLICY, QUOTE_AGE,
                                  conditional_market, near_term, stamp)
 from .conditional_candidates import nearby_candidates
 from .facts import resolve_facts
 from .generation import canonical
-from .hold_rationale import closed_bar_explanation, recent_price_move
+from .hold_rationale import LOOKBACK as CHART_LOOKBACK, closed_bar_explanation, describe_rejection, recent_price_move
 from .market_research import EASTERN, is_market_explanation, safe_news_url
 from .repository import CopilotError
 from .trade_plans import PlanProposal, resolve_plans
@@ -22,7 +23,7 @@ _RECHECK_PLAN = {'COPILOT_ADVICE_NO_TRADE', 'COPILOT_ADVICE_TRIGGER_TOO_FAR',
                  'COPILOT_ADVICE_TRIGGER_ALREADY_PASSED', 'COPILOT_OUTPUT_PLAN_QUALITY'}
 _SCREEN_REASONS = ('COPILOT_OUTPUT_PLAN_QUALITY', 'COPILOT_ADVICE_INVALIDATED_STRUCTURE',
                    'COPILOT_ADVICE_NO_STRUCTURAL_TARGET', 'COPILOT_ADVICE_NO_STRUCTURAL_STOP',
-                   'COPILOT_ADVICE_TRIGGER_TOO_FAR')
+                   'COPILOT_ADVICE_TRIGGER_TOO_FAR', 'COPILOT_ADVICE_TRIGGER_ALREADY_PASSED')
 _RECOMMENDATION_HEADING = re.compile(r'^\s*[#*>-]*\s*(?:HOLD|IMMEDIATE|CONDITIONAL)\b|^\s*[#*>-]*\s*不交易', re.I)
 
 _MARKET_BRIEF = [
@@ -34,7 +35,7 @@ _MARKET_BRIEF = [
 ]
 
 
-def _observation_only_hold(user, context, reason, *, diagnostics=None,
+def _observation_only_hold(user, context, reason, *, diagnostics=None, screen=None,
                            minimum_reward_risk=MINIMUM_RECOMMENDATION_REWARD_RISK):
     """Render the proven reason; never reuse HOLD prose or expose a plan."""
     cn = any('\u4e00' <= char <= '\u9fff' for char in user)
@@ -48,16 +49,17 @@ def _observation_only_hold(user, context, reason, *, diagnostics=None,
                                              'Conditional trade advice currently requires a five-minute futures chart.'),
         'COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE': ('未能同时核验同一标的的近期连续完结K线和最新实际成交价。先等所需数据齐备，再评估方向。',
                                                       'A recent continuous series of completed bars and a fresh traded price could not both be verified for the same instrument. Reassess when both are available.'),
-        CLOSED_BARS_UNAVAILABLE: ('未能核验截至最新收盘时点的连续完结五分钟 K 线。',
-                                  'Consecutive completed five-minute bars through the latest close could not be verified.'),
-        FRESH_TRADE_UNAVAILABLE: ('未能核验同一标的的最新实际成交价。',
-                                  'A fresh actual trade price for the instrument could not be verified.'),
+        CLOSED_BARS_UNAVAILABLE: (f'未能核验截至最新收盘时点的连续 {RANGE_LOOKBACK + 1} 根完结五分钟 K 线。',
+                                  f'The latest {RANGE_LOOKBACK + 1} consecutive completed five-minute bars could not be verified.'),
+        FRESH_TRADE_UNAVAILABLE: (f'未能核验同一标的的最新实际成交价。成交时间须距校验时刻不超过 {QUOTE_AGE.total_seconds():.0f} 秒。',
+                                  'A fresh actual trade price for the instrument could not be verified. '
+                                  f'The trade must be at most {QUOTE_AGE.total_seconds():.0f} seconds old at validation.'),
         'COPILOT_ADVICE_SNAPSHOT_EXPIRED': ('回答生成期间，行情快照已超过条件计划的有效时限。请基于最新行情重新分析。',
                                            'The chart snapshot expired while the reply was generated. Reassess using current market data.'),
         'COPILOT_ADVICE_MARKET_CHANGED': ('用最新行情复核后，未能确认原先审阅的条件计划仍符合当前结构。',
                                           'A recheck against current market data could not confirm that the reviewed plan still fits the current structure.'),
-        'COPILOT_ADVICE_CANDIDATE_NOT_CONFIRMED': ('模型复核后暂缓推荐已通过规则初筛的近端候选。',
-                                                  'Model review withheld the nearby setup after it passed the rule-based screen.'),
+        'COPILOT_ADVICE_CANDIDATE_NOT_CONFIRMED': ('有候选通过规则初筛，本轮未获得模型确认。',
+                                                  'A setup passed the rule-based screen and remains unconfirmed by the model.'),
         'COPILOT_ADVICE_NO_PENDING_LEVEL': ('近期完结K线没有可核验且尚待收盘确认的突破水平。',
                                            'The recent completed bars did not establish a breakout level that still awaits close confirmation.'),
         'COPILOT_ADVICE_NO_STRUCTURAL_STOP': ('近端候选缺少可核验的结构止损位。',
@@ -73,23 +75,17 @@ def _observation_only_hold(user, context, reason, *, diagnostics=None,
     reason_text = explanations.get(reason, ('', ''))[not cn]
     if (reason == CLOSED_BARS_UNAVAILABLE
             and 'MARKET_RECENT_CLOSED_BARS_UNAVAILABLE' in (context or {}).get('missingInputs', [])):
-        reason_text = ('行情缓存和券商历史数据未能提供近期连续完结的 5 分钟 K 线。' if cn else
-                       'Neither the market cache nor the broker history supplied the recent consecutive closed five-minute bars.')
-    if reason == 'COPILOT_ADVICE_TRIGGER_TOO_FAR' and diagnostics:
-        reason_text = (f'候选水平离当前成交价 {diagnostics["distance"]:.2f} 点，超过按近期完结K线计算的短期评估上限 '
-                       f'{diagnostics["budget"]:.2f} 点。等待距离缩小或市场结构改变后再评估。'
-                       if cn else f'The candidate is {diagnostics["distance"]:.2f} points from the latest trade, '
-                       f'beyond the {diagnostics["budget"]:.2f}-point short-term screen based on recent closed bars. '
-                       'Reassess if the distance narrows or the market structure changes.')
-    if reason == 'COPILOT_OUTPUT_PLAN_QUALITY' and diagnostics:
-        risk, reward = diagnostics['risk'], diagnostics['reward']
-        minimum = format(minimum_reward_risk, 'f')
-        reason_text = (f'最接近门槛的候选有 {reward:.2f} 点目标空间和 {risk:.2f} 点结构风险，'
-                       f'毛收益风险比为 {reward / risk:.2f}:1，低于 {minimum}:1 的要求。'
-                       if cn else f'The best screened setup offers {reward:.2f} points of potential reward for '
-                       f'{risk:.2f} points of structural risk. The gross ratio is {reward / risk:.2f}:1, below the {minimum}:1 minimum.')
-    prefix = ('**HOLD：不交易。** ' if cn else '**HOLD: No trade.** ')
-    lead = prefix + (reason_text + '\n\n' if reason_text else '')
+        reason_text = (f'行情缓存和券商历史数据未能提供截至最新收盘时点的连续 {RANGE_LOOKBACK + 1} 根完结五分钟 K 线。' if cn else
+                       f'Neither the market cache nor the broker history supplied the latest {RANGE_LOOKBACK + 1} '
+                       'consecutive completed five-minute bars.')
+    if diagnostics:
+        reason_text = describe_rejection(reason, diagnostics['side'], diagnostics, cn, minimum_reward_risk)
+    if screen and reason != 'COPILOT_ADVICE_CANDIDATE_NOT_CONFIRMED':
+        reason_text = ''
+    heading = '**HOLD：不交易。**' if cn else '**HOLD: No trade.**'
+    lead = heading + (f' {reason_text}' if reason_text else '') + '\n\n'
+    if screen:
+        lead += screen + '\n\n'
     raw = dict(answer=lead + observed, facts=[], evidenceRefs=[])
     if facts:
         # Render validated observed values separately from server-calculated
@@ -244,7 +240,8 @@ def validate_answer(result, context, *, user='', now=None, minimum_reward_risk=M
         diagnostics = {}
         reason, deadline = near_term(plans, context, now, facts=result.get('facts'), diagnostics=diagnostics)
         if reason is not None:
-            return _observation_only_hold(user, context, reason, diagnostics=diagnostics)
+            return _observation_only_hold(user, context, reason, diagnostics=diagnostics,
+                                          minimum_reward_risk=minimum_reward_risk)
         plan = plans[0]
         plan['adviceValidUntil'] = deadline
         cn = any('\u4e00' <= char <= '\u9fff' for char in user)
@@ -264,10 +261,33 @@ def validate_answer(result, context, *, user='', now=None, minimum_reward_risk=M
                 limitations=list(dict.fromkeys(limitations)), executionAuthority=False)
 
 
-def _screened_hold(user, context, candidates, rejections, minimum_reward_risk):
-    reason = ('COPILOT_ADVICE_CANDIDATE_NOT_CONFIRMED' if candidates else
-              next((code for code in _SCREEN_REASONS if code in rejections), 'COPILOT_ADVICE_NO_PENDING_LEVEL'))
-    return _observation_only_hold(user, context, reason, diagnostics=rejections.get(reason),
+def _screened_hold(user, context, market, candidates, rejections, minimum_reward_risk):
+    chinese = any('\u4e00' <= char <= '\u9fff' for char in user)
+    accepted_sides = {candidate['proposal']['side'] for candidate in candidates}
+    reason = ('COPILOT_ADVICE_CANDIDATE_NOT_CONFIRMED' if candidates else next(
+        (code for code in _SCREEN_REASONS if any(code in side for side in rejections.values())),
+        'COPILOT_ADVICE_NO_PENDING_LEVEL'))
+    notes = []
+    for side, label, direction in (('buy', '多头' if chinese else 'Long', '高点' if chinese else 'high'),
+                                   ('sell', '空头' if chinese else 'Short', '低点' if chinese else 'low')):
+        failures = rejections.get(side, {})
+        failed = next((code for code in _SCREEN_REASONS if code in failures), None)
+        if side in accepted_sides:
+            detail = '规则初筛有合格候选，待模型确认。' if chinese else 'A candidate passed the rule-based screen and awaits model confirmation.'
+        elif failed:
+            detail = describe_rejection(failed, side, failures[failed], chinese, minimum_reward_risk)
+        else:
+            detail = (f'最近 {CHART_LOOKBACK} 根完结 K 线中没有尚待收盘确认的候选{direction}。' if chinese else
+                      f'The last {CHART_LOOKBACK} completed bars supplied no candidate {direction} awaiting a close beyond it.')
+        notes.append(f'- **{label}** {detail}')
+    thresholds = (
+        f'**本轮门槛** 触发水平距最新实际成交最多 {market.budget:.2f} 点（最近 {RANGE_LOOKBACK} 根完结 K 线真实波幅中位数 × {HORIZON}），'
+        f'毛收益风险比至少 {minimum_reward_risk:f}:1。突破须等完结 5 分钟 K 线严格收在水平外侧。' if chinese else
+        f'**Screening thresholds** Distance from the latest trade must be at most {market.budget:.2f} points '
+        f'({HORIZON} × the median true range of the last {RANGE_LOOKBACK} completed bars), and gross reward/risk must be at least '
+        f'{minimum_reward_risk:f}:1. A breakout requires a completed five-minute bar to close strictly beyond the level.')
+    screen = '\n'.join(notes) + '\n\n' + thresholds
+    return _observation_only_hold(user, context, reason, screen=screen,
                                   minimum_reward_risk=minimum_reward_risk)
 
 
@@ -283,7 +303,7 @@ def _recheck_expired_reply(raw, user, original, refreshed, at, minimum_reward_ri
     rejections = {}
     candidates = nearby_candidates(refreshed, market, rejected=rejections, minimum_reward_risk=minimum_reward_risk)
     if not candidates or raw.get('recommendation') != 'CONDITIONAL':
-        return _screened_hold(user, refreshed, candidates, rejections, minimum_reward_risk)
+        return _screened_hold(user, refreshed, market, candidates, rejections, minimum_reward_risk)
 
     # The model reviewed the original immutable evidence. Retain that decision
     # only if the same terms independently pass on the new native evidence.
@@ -394,10 +414,9 @@ async def answer_chat(complete, *, request_id, user, messages, constraints, cont
         if expired:
             reason = 'COPILOT_ADVICE_SNAPSHOT_EXPIRED'
         elif market and validated['adviceReason'] == 'COPILOT_ADVICE_NO_TRADE':
-            validated = _screened_hold(user, context, candidates, rejections, minimum_reward_risk)
+            validated = _screened_hold(user, context, market, candidates, rejections, minimum_reward_risk)
         if reason:
-            validated = _observation_only_hold(user, context, reason, diagnostics=rejections.get(reason),
-                                               minimum_reward_risk=minimum_reward_risk)
+            validated = _observation_only_hold(user, context, reason, minimum_reward_risk=minimum_reward_risk)
     if move_facts:
         verified = resolve_facts(dict(answer=move, facts=move_facts), context)
         existing = {fact['id'] for fact in verified['facts']}
