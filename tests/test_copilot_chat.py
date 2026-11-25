@@ -245,6 +245,73 @@ def test_plan_request_recovers_recent_closed_bars_from_broker(monkeypatch, cache
         assert bars['id'] in result['evidenceRefs']
 
 
+@pytest.mark.parametrize('next_close_available', [True, False])
+def test_plan_capture_recovers_once_when_history_cutoff_crosses_a_five_minute_close(monkeypatch, next_close_available):
+    _, fixture = pending_breakout_snapshot()
+    boundary = datetime(2026, 11, 25, 14, 5, tzinfo=timezone.utc)
+    before = boundary - timedelta(microseconds=159532)
+    after = boundary + timedelta(microseconds=498444)
+    current_time = before
+    monkeypatch.setattr('src.copilot_service.chat.datetime', SimpleNamespace(now=lambda _: after))
+    original_rows = fixture['parts'][0]['data']['items']
+    rows = [dict(row, timestamp=(boundary - timedelta(minutes=5 * (len(original_rows) + 1 - index))).isoformat())
+            for index, row in enumerate(original_rows)]
+    newest = dict(timestamp=(boundary - timedelta(minutes=5)).isoformat(), end=boundary.isoformat(),
+                  is_closed=True, low=112, high=115, close=114)
+    cutoffs, trade_times, verified_cutoffs, prompts = [], [], [], []
+
+    def native(request):
+        nonlocal current_time
+        path, params = request.url.path, request.url.params
+        if path == '/market/price/latest':
+            traded_at = boundary - timedelta(microseconds=112843) if not trade_times else after
+            trade_times.append(traded_at)
+            return httpx.Response(200, json=dict(price=114, price_source='last', timestamp=traded_at.isoformat()))
+        if path == '/market/historical' and params['timeframe'] == '5m':
+            cutoff = datetime.fromisoformat(params['end'])
+            cutoffs.append(cutoff)
+            current_time = after
+            items = [*rows, newest] if cutoff >= boundary and next_close_available else rows
+            return httpx.Response(200, json=dict(symbol='MNQ', timeframe='5m', items=items))
+        if path == '/market/historical/verified':
+            verified_cutoffs.append(datetime.fromisoformat(params['end']))
+        return httpx.Response(404)
+
+    async def resolve():
+        return 'http://core'
+
+    async def complete(**kwargs):
+        prompt = json.loads(kwargs['prompt'])
+        prompts.append(prompt)
+        if not next_close_available:
+            assert 'nearbyConditionalCandidates' not in prompt
+            return dict(answer='Wait.', recommendation='HOLD')
+        candidate, = prompt['nearbyConditionalCandidates']
+        return dict(answer='Pending breakout.', recommendation='CONDITIONAL',
+                    tradePlans=[candidate['proposal']], facts=candidate['facts'])
+
+    async def run_request():
+        user = 'Give a nearby conditional trade plan.'
+        client = NativeContextClient(resolve, 'fixture-secret', transport=httpx.MockTransport(native),
+                                     clock=lambda: current_time)
+        context = await client.capture(fixture['scope'], username='reader', roles=[], question=user)
+        assert len(prompts) == 0
+        return await answer_chat(complete, request_id='boundary', user=user, messages=[], constraints={}, context=context)
+
+    result = asyncio.run(run_request())
+    assert cutoffs == [before, after] and len(trade_times) == 2 and len(prompts) == 1
+    assert verified_cutoffs == ([] if next_close_available else [boundary])
+    evidence = {part['kind']: part['data'] for part in prompts[0]['evidenceSnapshot']['parts']}
+    assert evidence['market.price']['timestamp'] == after.isoformat()
+    assert 'MARKET_CURRENT_BAR_UNAVAILABLE' in result['missingInputs']
+    if next_close_available:
+        assert evidence['market.bars']['items'][-1] == newest
+        assert result['recommendation'] == 'CONDITIONAL' and len(result['tradePlans']) == 1
+    else:
+        assert result['adviceReason'] == 'COPILOT_ADVICE_CLOSED_BARS_UNAVAILABLE'
+        assert not result['tradePlans']
+
+
 @pytest.mark.parametrize('forming_available', [True, False])
 def test_latest_closed_edge_can_be_monitored_without_an_extra_bar(monkeypatch, forming_available):
     now, context = pending_breakout_snapshot()
@@ -398,9 +465,11 @@ def test_worker_rechecks_slow_chart_reply_once_and_persists_the_answer_evidence(
         'changed_terms': 'COPILOT_ADVICE_MARKET_CHANGED',
         'invalidated': 'COPILOT_ADVICE_INVALIDATED_STRUCTURE',
         'unconfirmed': 'COPILOT_ADVICE_CANDIDATE_NOT_CONFIRMED',
-        'stale_trade': 'COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE',
+        'stale_trade': 'COPILOT_ADVICE_FRESH_TRADE_UNAVAILABLE',
         'timed_out': 'COPILOT_ADVICE_SNAPSHOT_EXPIRED',
     }[state]
+    if state == 'stale_trade':
+        assert 'A fresh actual trade price for the instrument could not be verified.' in result['answer']
 
 
 @pytest.mark.parametrize('second_is_valid', [True, False])

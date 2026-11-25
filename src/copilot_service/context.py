@@ -14,8 +14,8 @@ import httpx
 from ati_shared_sdk.common.http_security import create_access_token
 from ati_shared_sdk.common.workflow_timeframes import normalize_workflow_timeframe_token, require_fixed_bar_timeframe_seconds
 from .chart_live import CURRENT_BAR_PATH, PRICE_PATH, project_current_bar
-from .conditional_advice import (BAR, HISTORICAL_BAR_PATH, PLAN_REQUEST, VERIFIED_BAR_PATH,
-                                 conditional_chart, recent_closed_sequence)
+from .conditional_advice import (BAR, HISTORICAL_BAR_PATH, VERIFIED_BAR_PATH, closed_bar_boundary,
+                                 conditional_chart, conditional_chart_request, recent_closed_sequence, stamp)
 from .generation import canonical
 from .hold_rationale import LOOKBACK as CHART_LOOKBACK
 from .market_research import NEWS_URL, higher_chart_timeframes, mentioned_index, plan_market_research
@@ -104,6 +104,21 @@ class NativeContextClient:
         self.news=news
 
     async def capture(self,scope,*,username,roles,question=None):
+        packet = await self._capture_once(scope, username=username, roles=roles, question=question)
+        if not conditional_chart_request(packet['scope'], question):
+            return packet
+        first_boundary = closed_bar_boundary(stamp(packet['captureStartedAt']))
+        if closed_bar_boundary(stamp(packet['capturedAt'])) > first_boundary:
+            # History was requested with a cutoff before the close. Re-read the
+            # chart and quote once before sending the frozen evidence to the model.
+            try:
+                return await asyncio.wait_for(
+                    self._capture_once(packet['scope'], username=username, roles=roles, question=question), timeout=5)
+            except TimeoutError:
+                pass
+        return packet
+
+    async def _capture_once(self,scope,*,username,roles,question):
         now=self.clock()
         if question and not scope.get('instrument') and not scope.get('objectType'):
             symbol=mentioned_index(question)
@@ -210,7 +225,7 @@ class NativeContextClient:
                 timeframe=None
             requests=[('market.price', PRICE_PATH, {'symbol':symbol})]
             chart_chat = question and scope.get('domain') in {'chart', 'trading'}
-            plan_chart = chart_chat and PLAN_REQUEST.search(question) and conditional_chart(symbol.strip().upper(), timeframe)
+            plan_chart = conditional_chart_request(dict(scope, instrument=symbol, timeframe=timeframe), question)
             if chart_chat and timeframe:
                 live_params = dict(symbol=symbol, timeframe=timeframe, force_refresh='false')
                 if conditional_chart(symbol.strip().upper(), timeframe):
@@ -273,7 +288,7 @@ class NativeContextClient:
 
                 # Anchor concurrent requests to the same last closed slot. The
                 # native endpoint shares in-flight reads for identical ranges.
-                end = cutoff.replace(minute=cutoff.minute // 5 * 5, second=0, microsecond=0)
+                end = closed_bar_boundary(cutoff)
                 start = end - CHART_LOOKBACK * BAR
                 try:
                     verified = await asyncio.wait_for(read(VERIFIED_BAR_PATH, dict(

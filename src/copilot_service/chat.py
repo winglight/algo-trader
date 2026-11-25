@@ -6,7 +6,8 @@ from ati_shared_sdk.common.copilot.facts import numeric
 from ati_shared_sdk.common.copilot.trade_plans import CONDITIONAL_TRIGGERS, MINIMUM_RECOMMENDATION_REWARD_RISK
 
 from .chart_live import append_live_observations
-from .conditional_advice import PLAN_REQUEST, POLICY, conditional_market, near_term, stamp
+from .conditional_advice import (CLOSED_BARS_UNAVAILABLE, FRESH_TRADE_UNAVAILABLE, PLAN_REQUEST, POLICY,
+                                 conditional_market, near_term, stamp)
 from .conditional_candidates import nearby_candidates
 from .facts import resolve_facts
 from .generation import canonical
@@ -47,6 +48,10 @@ def _observation_only_hold(user, context, reason, *, diagnostics=None,
                                              'Conditional trade advice currently requires a five-minute futures chart.'),
         'COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE': ('未能同时核验同一标的的近期连续完结K线和最新实际成交价。先等所需数据齐备，再评估方向。',
                                                       'A recent continuous series of completed bars and a fresh traded price could not both be verified for the same instrument. Reassess when both are available.'),
+        CLOSED_BARS_UNAVAILABLE: ('未能核验截至最新收盘时点的连续完结五分钟 K 线。',
+                                  'Consecutive completed five-minute bars through the latest close could not be verified.'),
+        FRESH_TRADE_UNAVAILABLE: ('未能核验同一标的的最新实际成交价。',
+                                  'A fresh actual trade price for the instrument could not be verified.'),
         'COPILOT_ADVICE_SNAPSHOT_EXPIRED': ('回答生成期间，行情快照已超过条件计划的有效时限。请基于最新行情重新分析。',
                                            'The chart snapshot expired while the reply was generated. Reassess using current market data.'),
         'COPILOT_ADVICE_MARKET_CHANGED': ('用最新行情复核后，未能确认原先审阅的条件计划仍符合当前结构。',
@@ -66,7 +71,7 @@ def _observation_only_hold(user, context, reason, *, diagnostics=None,
     }
     observed, facts = closed_bar_explanation(context, cn)
     reason_text = explanations.get(reason, ('', ''))[not cn]
-    if (reason == 'COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE'
+    if (reason == CLOSED_BARS_UNAVAILABLE
             and 'MARKET_RECENT_CLOSED_BARS_UNAVAILABLE' in (context or {}).get('missingInputs', [])):
         reason_text = ('行情缓存和券商历史数据未能提供近期连续完结的 5 分钟 K 线。' if cn else
                        'Neither the market cache nor the broker history supplied the recent consecutive closed five-minute bars.')
@@ -383,7 +388,8 @@ async def answer_chat(complete, *, request_id, user, messages, constraints, cont
         validated = _recheck_expired_reply(result, user, context, refreshed, datetime.now(timezone.utc), minimum_reward_risk)
         context = refreshed
     elif plan_requested and validated.get('adviceReason') in {
-            'COPILOT_ADVICE_NO_TRADE', 'COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE'}:
+            'COPILOT_ADVICE_NO_TRADE', 'COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE',
+            CLOSED_BARS_UNAVAILABLE, FRESH_TRADE_UNAVAILABLE}:
         reason = market_reason
         if expired:
             reason = 'COPILOT_ADVICE_SNAPSHOT_EXPIRED'

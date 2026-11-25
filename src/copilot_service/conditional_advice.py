@@ -19,6 +19,8 @@ HISTORICAL_BAR_PATH = '/market/historical'
 VERIFIED_BAR_PATH = '/market/historical/verified'
 COMPLETED_BAR_PATHS = {HISTORICAL_BAR_PATH, VERIFIED_BAR_PATH}
 PLAN_REQUEST = re.compile(r'(交易|条件|入场|突破|跌破)\s*(计划|方案)|\b(trade|trading|entry|conditional|breakout)\s+plans?\b', re.I)
+CLOSED_BARS_UNAVAILABLE = 'COPILOT_ADVICE_CLOSED_BARS_UNAVAILABLE'
+FRESH_TRADE_UNAVAILABLE = 'COPILOT_ADVICE_FRESH_TRADE_UNAVAILABLE'
 
 
 def stamp(value):
@@ -40,6 +42,15 @@ class ConditionalMarket:
 
 def conditional_chart(symbol, timeframe):
     return timeframe == '5m' and infer_security_type(symbol, None, {}) == 'FUT'
+
+
+def conditional_chart_request(scope, question):
+    return (bool(question) and scope.get('domain') in {'chart', 'trading'} and PLAN_REQUEST.search(question) is not None
+            and conditional_chart(str(scope.get('instrument') or '').strip().upper(), scope.get('timeframe')))
+
+
+def closed_bar_boundary(at):
+    return at.replace(minute=at.minute // 5 * 5, second=0, microsecond=0)
 
 
 def recent_closed_sequence(bars, at):
@@ -92,15 +103,20 @@ def conditional_market(context, now=None):
                    and part["source"] == "market-data" and part["nativePath"] in COMPLETED_BAR_PATHS]
         quotes = [part for part in context["parts"] if part["kind"] == "market.price"
                   and part["source"] == "market-data" and part["nativePath"] == "/market/price/latest"]
-        if len(primary) != 1 or len(quotes) != 1:
-            return None, "COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE"
-        bars, quote = primary[0]["data"], quotes[0]["data"]
         captured = stamp(context["capturedAt"])
         at = now or captured
+        if len(primary) != 1 or primary[0]['data'].get('symbol') != symbol:
+            return None, CLOSED_BARS_UNAVAILABLE
+        try:
+            window_end, previous_end, previous_close, ranges = recent_closed_sequence(primary[0]['data'], at)
+        except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
+            return None, CLOSED_BARS_UNAVAILABLE
+        if len(quotes) != 1:
+            return None, FRESH_TRADE_UNAVAILABLE
+        quote = quotes[0]['data']
         current = fresh_trade(quote, symbol, at)
-        if bars.get('symbol') != symbol or current is None or fresh_trade(quote, symbol, captured) is None:
-            return None, "COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE"
-        window_end, previous_end, previous_close, ranges = recent_closed_sequence(bars, at)
+        if current is None or fresh_trade(quote, symbol, captured) is None:
+            return None, FRESH_TRADE_UNAVAILABLE
 
         earliest = previous_end if previous_end == at else previous_end + BAR
         deadline = earliest + HORIZON * BAR + CLOSE_GRACE

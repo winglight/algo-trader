@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager, suppress
 from decimal import Decimal
 from uuid import uuid4
 from ati_shared_sdk.common.copilot.trade_plans import MINIMUM_RECOMMENDATION_REWARD_RISK
-from .conditional_advice import PLAN_REQUEST, conditional_chart
+from .conditional_advice import conditional_chart_request
 from .generation import GenerationRequest, StrategyGenerator, canonical
 from .repository import CopilotError
 
@@ -153,11 +153,7 @@ class CopilotService:
                 scope.update(instrument=analysis['instrument'],timeframe=analysis['timeframe'])
             context=await self.context.capture(scope,username=payload['_principal'],roles=payload.get('_principalRoles',[]),
                                                **({'question':payload['text']} if payload['feature']=='chat' else {}))
-            captured_scope = context['scope']
-            refreshable_chart = (payload['feature'] == 'chat' and captured_scope.get('domain') in {'chart', 'trading'}
-                                 and PLAN_REQUEST.search(payload['text']) is not None
-                                 and conditional_chart(str(captured_scope.get('instrument') or '').strip().upper(),
-                                                       captured_scope.get('timeframe')))
+            refreshable_chart = payload['feature'] == 'chat' and conditional_chart_request(context['scope'], payload['text'])
             if not refreshable_chart:
                 await self.repository.save_context(turn['id'],worker,context)
         if payload['feature']=='strategy.adopt':
