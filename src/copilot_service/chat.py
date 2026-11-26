@@ -4,14 +4,14 @@ import re
 
 from ati_shared_sdk.common.copilot.facts import numeric
 from ati_shared_sdk.common.copilot.trade_plans import (
-    CONDITIONAL_TRIGGERS, MINIMUM_RECOMMENDATION_REWARD_RISK, conditional_entry_boundary,
+    CONDITIONAL_TRIGGERS, MINIMUM_RECOMMENDATION_REWARD_RISK,
 )
 from ati_shared_sdk.common.pricing_defaults import resolve_min_price_increment
 
 from .chart_live import append_live_observations
-from .conditional_advice import (CLOSED_BARS_UNAVAILABLE, FRESH_TRADE_UNAVAILABLE, HORIZON,
+from .conditional_advice import (CLOSED_BARS_UNAVAILABLE, ENTRY_ROOM_TICKS, FRESH_TRADE_UNAVAILABLE, HORIZON,
                                  LOOKBACK as RANGE_LOOKBACK, PLAN_REQUEST, POLICY, QUOTE_AGE,
-                                 conditional_market, near_term, stamp)
+                                 conditional_entry_window, conditional_market, minimum_entry_room, near_term, stamp)
 from .conditional_candidates import nearby_candidates
 from .facts import resolve_facts
 from .generation import canonical
@@ -247,13 +247,14 @@ def validate_answer(result, context, *, user='', now=None, minimum_reward_risk=M
                                           minimum_reward_risk=minimum_reward_risk)
         plan = plans[0]
         tick = resolve_min_price_increment(plan['symbol'], 'FUT')
-        boundary = conditional_entry_boundary(plan['side'], plan['entryPrice'], plan['stopLossPrice'],
-                                              plan['takeProfitPrices'], tick, minimum_reward_risk)
-        if boundary is None:
+        window = conditional_entry_window(plan['side'], plan['entryPrice'], plan['stopLossPrice'],
+                                          plan['takeProfitPrices'], tick, minimum_reward_risk)
+        if not window.qualifies:
             return _observation_only_hold(user, context, 'COPILOT_ADVICE_NO_ENTRY_ROOM',
-                                          diagnostics=dict(side=plan['side'], level=numeric(plan['entryPrice']), tick=tick),
+                                          diagnostics=dict(side=plan['side'], level=numeric(plan['entryPrice']),
+                                                           available=window.available, required=window.required),
                                           minimum_reward_risk=minimum_reward_risk)
-        plan['entryPriceBoundary'] = format(boundary.normalize(), 'f')
+        plan['entryPriceBoundary'] = format(window.boundary.normalize(), 'f')
         plan['adviceValidUntil'] = deadline
         cn = any('\u4e00' <= char <= '\u9fff' for char in user)
         direction = ('上方' if plan['side'] == 'buy' else '下方') if cn else ('above' if plan['side'] == 'buy' else 'below')
@@ -268,9 +269,11 @@ def validate_answer(result, context, *, user='', now=None, minimum_reward_risk=M
             )
         limit_label = ('最高买价' if plan['side'] == 'buy' else '最低卖价') if cn else (
             'Maximum buy price' if plan['side'] == 'buy' else 'Minimum sell price')
-        result['answer'] += (f'\n\n**{limit_label} {plan["entryPriceBoundary"]}**，按该价的毛收益风险比至少为 '
-                             f'{minimum_reward_risk:f}:1。' if cn else
-                             f'\n\n**{limit_label} {plan["entryPriceBoundary"]}**. Gross reward/risk at that limit is at least '
+        room_unit = 'point' if window.available == 1 else 'points'
+        result['answer'] += (f'\n\n**{limit_label} {plan["entryPriceBoundary"]}**，从触发位到入场限价有 '
+                             f'{window.available.normalize():f} 点。按该限价计算，毛收益风险比至少为 {minimum_reward_risk:f}:1。' if cn else
+                             f'\n\n**{limit_label} {plan["entryPriceBoundary"]}**. The entry limit is {window.available.normalize():f} {room_unit} '
+                             f'beyond the trigger. Gross reward/risk at that limit is at least '
                              f'{minimum_reward_risk:f}:1.')
     return dict(answer=result['answer'], facts=result.get('facts', []), evidenceRefs=refs,
                 tradePlans=plans, contingencyPlans=[], recommendation=recommendation, advicePolicy=POLICY,
@@ -303,6 +306,11 @@ def _screened_hold(user, context, market, candidates, rejections, minimum_reward
         f'**Screening thresholds** Distance from the latest trade must be at most {market.budget:.2f} points '
         f'({HORIZON} × the median true range of the last {RANGE_LOOKBACK} completed bars), and gross reward/risk must be at least '
         f'{minimum_reward_risk:f}:1. A breakout requires a completed five-minute bar to close strictly beyond the level.')
+    room = minimum_entry_room(resolve_min_price_increment(context['scope']['instrument'], 'FUT'))
+    if room is not None:
+        thresholds += (f' 入场限价须至少留出 {room.normalize():f} 点（{ENTRY_ROOM_TICKS} 跳）。'
+                       if chinese else f' The entry limit must leave at least {room.normalize():f} points of room '
+                       f'({ENTRY_ROOM_TICKS} ticks).')
     screen = '\n'.join(notes) + '\n\n' + thresholds
     return _observation_only_hold(user, context, reason, screen=screen,
                                   minimum_reward_risk=minimum_reward_risk)

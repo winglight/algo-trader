@@ -1,11 +1,11 @@
 """Suggest evidence-backed breakout setups while the trigger is still pending."""
 
 from ati_shared_sdk.common.copilot.facts import numeric
-from ati_shared_sdk.common.copilot.trade_plans import MINIMUM_RECOMMENDATION_REWARD_RISK, conditional_entry_boundary
+from ati_shared_sdk.common.copilot.trade_plans import MINIMUM_RECOMMENDATION_REWARD_RISK
 from ati_shared_sdk.common.pricing_defaults import resolve_min_price_increment
 
 from .chart_live import current_chart_bar
-from .conditional_advice import stamp
+from .conditional_advice import conditional_entry_window, stamp
 from .hold_rationale import LOOKBACK, closed_bars, swing_points
 
 
@@ -98,8 +98,9 @@ def nearby_candidates(context, market, *, rejected=None, minimum_reward_risk=MIN
                 if previous is None or reward * previous['risk'] > previous['reward'] * risk:
                     failures['COPILOT_OUTPUT_PLAN_QUALITY'] = dict(level=level, risk=risk, reward=reward)
                 continue
-            if conditional_entry_boundary(side, level, stop_level, [target_level], tick, minimum_reward_risk) is None:
-                failures.setdefault('COPILOT_ADVICE_NO_ENTRY_ROOM', dict(level=level, tick=tick))
+            window = conditional_entry_window(side, level, stop_level, [target_level], tick, minimum_reward_risk)
+            if not window.qualifies:
+                failures.setdefault('COPILOT_ADVICE_NO_ENTRY_ROOM', dict(level=level, available=window.available, required=window.required))
                 continue
             fields = (('entry', entry, trigger_field), ('stop', stop, stop_field), ('target', target, trigger_field))
             facts = [dict(id=side + '_' + key, label=key, operation='value', sources=[
@@ -107,6 +108,8 @@ def nearby_candidates(context, market, *, rejected=None, minimum_reward_risk=MIN
                      for key, bar, field in fields]
             candidates.append(dict(proposal=dict(id=side + '_breakout', side=side, trigger='close_break',
                                                  entryFact=facts[0]['id'], stopFact=facts[1]['id'], targetFacts=[facts[2]['id']]),
-                                   facts=facts, distanceFromTrade=str(distance)))
+                                   facts=facts, distanceFromTrade=str(distance),
+                                   entryPriceBoundary=format(window.boundary.normalize(), 'f'),
+                                   entryRoomPoints=format(window.available.normalize(), 'f')))
             break
     return candidates

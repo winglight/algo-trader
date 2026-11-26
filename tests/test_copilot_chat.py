@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from src.copilot_service.chat import answer_chat, response_schema
-from src.copilot_service.conditional_advice import conditional_market
+from src.copilot_service.chat import answer_chat, response_schema, validate_answer
+from src.copilot_service.conditional_advice import conditional_entry_window, conditional_market
 from src.copilot_service.conditional_candidates import nearby_candidates
 from src.copilot_service.context import NativeContextClient
 from src.copilot_service.repository import CopilotError
@@ -158,6 +158,7 @@ def test_qualified_plan_is_reviewed_before_breakout_after_a_generic_hold(monkeyp
     assert plan['entryPriceBoundary'] == '117'
     assert plan['adviceValidUntil'] > now.timestamp()
     assert 'Review the plan now' in result['answer'] and 'Volume so far 417.00' in result['answer']
+    assert '1 point beyond the trigger' in result['answer']
 
 
 def test_conditional_entry_needs_tick_room_beyond_trigger_at_the_reward_risk_floor():
@@ -168,6 +169,34 @@ def test_conditional_entry_needs_tick_room_beyond_trigger_at_the_reward_risk_flo
     assert conditional_entry_boundary('sell', '26369.25', '26416.5', ['26321.5'],
                                       '.25', Decimal('1.5')) is None
     assert conditional_entry_boundary('buy', '100', '98', ['103'], '.25', Decimal('1.5')) is None
+
+
+@pytest.mark.parametrize('side,stop,target,narrow_target,farther_target,limit', [
+    ('buy', '98', '105.5', '105.25', '106', '101'),
+    ('sell', '102', '94.5', '94.75', '94', '99'),
+])
+def test_entry_window_uses_nearest_target_and_accepts_exactly_four_ticks(side, stop, target, narrow_target, farther_target, limit):
+    threshold = Decimal('1.5')
+    window = conditional_entry_window(side, '100', stop, [target, farther_target], '.25', threshold)
+    assert window.qualifies and window.boundary == Decimal(limit) and window.available == window.required == Decimal('1')
+    narrow = conditional_entry_window(side, '100', stop, [narrow_target, farther_target], '.25', threshold)
+    assert not narrow.qualifies and narrow.available == Decimal('.75')
+
+
+def test_model_proposal_cannot_bypass_minimum_entry_room():
+    now, context = pending_breakout_snapshot()
+    ratio = Decimal('1.5')
+    candidate, = nearby_candidates(context, conditional_market(context)[0], minimum_reward_risk=ratio)
+    context['parts'][0]['data']['items'][1]['high'] = 125
+    rejected = {}
+    assert not nearby_candidates(context, conditional_market(context)[0], rejected=rejected, minimum_reward_risk=ratio)
+    assert rejected['buy']['COPILOT_ADVICE_NO_ENTRY_ROOM']['available'] == Decimal('.25')
+    proposed = dict(answer='Await the close.', recommendation='CONDITIONAL',
+                    facts=candidate['facts'], tradePlans=[candidate['proposal']])
+    result = validate_answer(proposed, context, user='Give a nearby conditional trade plan.', now=now, minimum_reward_risk=ratio)
+    assert result['adviceReason'] == 'COPILOT_ADVICE_NO_ENTRY_ROOM'
+    assert result['tradePlans'] == []
+    assert 'at most 0.25 points' in result['answer']
 
 
 def test_shortlist_uses_actual_trade_distance_and_the_forming_bar_range():
@@ -377,7 +406,7 @@ def test_plan_capture_recovers_once_when_history_cutoff_crosses_a_five_minute_cl
 def test_latest_closed_edge_can_be_monitored_without_an_extra_bar(monkeypatch, forming_available):
     now, context = pending_breakout_snapshot()
     monkeypatch.setattr('src.copilot_service.chat.datetime', SimpleNamespace(now=lambda _: now))
-    context['parts'][0]['data']['items'][1]['high'] = 131
+    context['parts'][0]['data']['items'][1]['high'] = 133
     context['parts'][0]['data']['items'][-1].update(high=117, close=116.25)
     context['parts'][1]['data']['price'] = 116.5
     if forming_available:
@@ -396,13 +425,17 @@ def test_latest_closed_edge_can_be_monitored_without_an_extra_bar(monkeypatch, f
                                      messages=[], constraints={}, context=context))
     assert result['recommendation'] == 'CONDITIONAL'
     plan, = result['tradePlans']
-    assert (plan['entryPrice'], plan['stopLossPrice'], plan['takeProfitPrices']) == ('117', '110.5', ['131'])
-    assert plan['entryPriceBoundary'] == '117.25'
+    assert (plan['entryPrice'], plan['stopLossPrice'], plan['takeProfitPrices']) == ('117', '110.5', ['133'])
+    assert plan['entryPriceBoundary'] == '118'
     assert result['executionAuthority'] is False
 
 
-@pytest.mark.parametrize('minimum_reward_risk, recommendation', [('2', 'HOLD'), ('1.4', 'CONDITIONAL')])
-def test_mnq_pullback_uses_saved_reward_risk_for_shortlist_and_validation(monkeypatch, minimum_reward_risk, recommendation):
+@pytest.mark.parametrize('minimum_reward_risk, recommendation, reason', [
+    ('2', 'HOLD', 'COPILOT_OUTPUT_PLAN_QUALITY'),
+    ('1.4', 'HOLD', 'COPILOT_ADVICE_NO_ENTRY_ROOM'),
+    ('1.39', 'CONDITIONAL', None),
+])
+def test_mnq_pullback_uses_saved_reward_risk_for_shortlist_and_validation(monkeypatch, minimum_reward_risk, recommendation, reason):
     _, context = pending_breakout_snapshot()
     now = datetime(2026, 11, 24, 1, 27, 20, tzinfo=timezone.utc)
     monkeypatch.setattr('src.copilot_service.chat.datetime', SimpleNamespace(now=lambda _: now))
@@ -445,10 +478,13 @@ def test_mnq_pullback_uses_saved_reward_risk_for_shortlist_and_validation(monkey
         assert plan['side'] == 'sell'
         assert result['executionAuthority'] is False
         return
-    assert result['adviceReason'] == 'COPILOT_OUTPUT_PLAN_QUALITY'
+    assert result['adviceReason'] == reason
     assert result['tradePlans'] == []
-    assert '134.00 points of potential reward for 94.50 points of structural risk' in result['answer']
-    assert '1.42:1' in result['answer']
+    if reason == 'COPILOT_OUTPUT_PLAN_QUALITY':
+        assert '134.00 points of potential reward for 94.50 points of structural risk' in result['answer']
+        assert '1.42:1' in result['answer']
+    else:
+        assert 'at most 0.5 points' in result['answer']
     assert 'The forming bar is unavailable.' in result['answer']
 
 

@@ -131,6 +131,7 @@ class ConditionalApiTests(IsolatedAsyncioTestCase):
         preview = (await self.client.get(PATH)).json()
         self.assertTrue(preview["canArm"])
         self.assertEqual(preview["conditionalPlan"]["entryPriceBoundary"], "25802.75")
+        self.assertEqual(preview["conditionalPlan"]["entryRoomPoints"], "2.75")
         self.assertEqual(preview["conditionalPlan"]["minimumGrossRewardRisk"], "1.5")
         invalid = await self.client.post(PATH + "/preview", json={"quantity": 1, "entryPrice": 25802.50})
         self.assertEqual(invalid.status_code, 422)

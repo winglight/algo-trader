@@ -7,12 +7,14 @@ from statistics import median
 
 from ati_shared_sdk.common.broker.contract_builder import infer_security_type
 from ati_shared_sdk.common.copilot.facts import numeric
+from ati_shared_sdk.common.copilot.trade_plans import conditional_entry_boundary
 from ati_shared_sdk.common.workflow_timeframes import require_fixed_bar_timeframe_seconds
 
 POLICY = "near_term_confirmed_bars.v1"
 BAR = timedelta(minutes=5)
 LOOKBACK = 6
 HORIZON = 2
+ENTRY_ROOM_TICKS = 4
 QUOTE_AGE = timedelta(seconds=30)
 CLOSE_GRACE = timedelta(seconds=60)
 HISTORICAL_BAR_PATH = '/market/historical'
@@ -38,6 +40,27 @@ class ConditionalMarket:
     budget: Decimal
     cutoff: datetime
     deadline: datetime
+
+
+@dataclass(frozen=True)
+class ConditionalEntryWindow:
+    boundary: Decimal | None
+    available: Decimal
+    required: Decimal | None
+
+    @property
+    def qualifies(self):
+        return self.boundary is not None and self.required is not None and self.available >= self.required
+
+
+def minimum_entry_room(tick):
+    return ENTRY_ROOM_TICKS * numeric(str(tick)) if tick is not None else None
+
+
+def conditional_entry_window(side, trigger, stop, targets, tick, minimum):
+    boundary = conditional_entry_boundary(side, trigger, stop, targets, tick, minimum)
+    available = abs(boundary - numeric(str(trigger))) if boundary is not None else Decimal(0)
+    return ConditionalEntryWindow(boundary, available, minimum_entry_room(tick))
 
 
 def conditional_chart(symbol, timeframe):

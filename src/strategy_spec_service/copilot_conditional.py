@@ -217,7 +217,11 @@ async def make_plan(service, evidence, now, *, target_index=0, protected=None, c
         **({"minimumGrossRewardRisk": format(minimum, "f")} if minimum is not None else {}),
     }
     try:
-        plan["entryPriceBoundary"] = format(entry_cap(plan).normalize(), "f")
+        cap = entry_cap(plan)
+        plan["entryPriceBoundary"] = format(cap.normalize(), "f")
+        room = (cap - Decimal(str(plan["breakoutPrice"]))) * (1 if plan["side"] == "buy" else -1)
+        if minimum is not None and room > 0:
+            plan["entryRoomPoints"] = format(room.normalize(), "f")
     except (ValueError, ArithmeticError) as error:
         raise reject("COPILOT_CONDITIONAL_PRICE_BOUNDARY_UNAVAILABLE", 422) from error
     return plan
