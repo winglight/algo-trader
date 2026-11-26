@@ -3081,10 +3081,13 @@ class MarketDataService:
             fallback=8.0, minimum=2.0, maximum=8.0,
         )
         try:
-            await asyncio.wait_for(
-                self._prepare_adapter_qualified_contract(config),
-                timeout=qualification_timeout,
-            )
+            async with asyncio.timeout(qualification_timeout):
+                try:
+                    await self._prepare_adapter_qualified_contract(config, recover=False)
+                except ContractQualificationServiceUnavailableError:
+                    LOGGER.info("Retrying subscription contract qualification for %s", config.subscription_id)
+                    await asyncio.sleep(0.2)
+                    await self._prepare_adapter_qualified_contract(config)
         except asyncio.TimeoutError as exc:
             LOGGER.warning(
                 "market.contract.qualification.timeout",
@@ -5532,6 +5535,8 @@ class MarketDataService:
     async def _prepare_adapter_qualified_contract(
         self,
         config: MarketDataSubscription,
+        *,
+        recover: bool = True,
     ) -> None:
         """Replace provisional contract fields with the adapter-qualified identity."""
 
@@ -5540,7 +5545,13 @@ class MarketDataService:
             return
         try:
             client = await self._ensure_ib_client()
-        except Exception:
+        except Exception as exc:
+            if _is_contract_qualification_service_unavailable(exc) or (
+                exc.__cause__ is not None and _is_contract_qualification_service_unavailable(exc.__cause__)
+            ):
+                raise ContractQualificationServiceUnavailableError(
+                    f"Broker connection unavailable during contract qualification for {symbol}"
+                ) from exc
             return
         epoch = self._contract_qualification_epoch
         qualifier = getattr(client, "qualify_contract", None)
@@ -5563,7 +5574,8 @@ class MarketDataService:
             raise
         except Exception as exc:
             if _is_contract_qualification_service_unavailable(exc):
-                self._schedule_qualification_recovery(config, exc)
+                if recover:
+                    self._schedule_qualification_recovery(config, exc)
                 raise ContractQualificationServiceUnavailableError(
                     f"Adapter contract qualification unavailable for {symbol}: {exc}"
                 ) from exc

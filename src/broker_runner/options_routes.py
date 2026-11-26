@@ -41,6 +41,12 @@ def _log_native_read_failure(method, exc):
 
 
 def _native_contract_failure(parsed, method, exc):
+    if method == 'option_calendar':
+        reason = exc.details.get('calendar_reason')
+        if reason == 'OPTION_CALENDAR_DATE_UNAVAILABLE':
+            return OptionDomainError(reason, 'The broker supplied no option calendar coverage for the requested date.', status=422)
+        if reason == 'OPTION_CALENDAR_DATE_AMBIGUOUS':
+            return OptionDomainError(reason, 'The broker supplied multiple option calendar entries for the requested date.', status=422)
     codes = exc.details.get('broker_error_codes')
     if (method == 'preview_option_order' and type(parsed) is OptionExecutionRequest
             and parsed.legs and all(leg.position_effect == 'CLOSE' for leg in parsed.legs)

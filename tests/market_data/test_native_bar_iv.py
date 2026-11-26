@@ -27,7 +27,7 @@ def valuation(leg):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('kind',['valid','empty','zero-volume','other-contract','unfinished',
-    'rolled-calendar','rolled-overnight','paged-rolled-calendar','calendar-outage','other-calendar-error','cursor-loop'])
+    'rolled-calendar','rolled-overnight','paged-rolled-calendar','calendar-outage','ambiguous-date','other-calendar-error','cursor-loop'])
 async def test_historical_iv_requires_completed_scoped_trade_and_paired_stock(kind):
     leg=SPEC.legs[0];query=OptionModelInputQuery(context=SPEC.execution_target.model_copy(update={'broker':'IBKR'}),legs=[leg],bindings=[SPEC.bindings[0].model_copy(update={'broker':'IBKR'})],purpose='RESEARCH',max_age_ms=5000,max_leg_skew_ms=2000,groups=1,risk_budget_cash='1000')
     overnight=kind=='rolled-overnight'
@@ -56,11 +56,14 @@ async def test_historical_iv_requires_completed_scoped_trade_and_paired_stock(ki
     if kind in {'rolled-calendar','rolled-overnight','paged-rolled-calendar','cursor-loop'}:
         service.calendar.side_effect=OptionDomainError('BROKER_OPTIONS_CONTRACT_INVALID',
             'Requested date is absent or ambiguous in IB liquidHours',status=502)
+    if kind == 'rolled-calendar':
+        service.calendar.side_effect = OptionDomainError('OPTION_CALENDAR_DATE_UNAVAILABLE', 'No dates supplied', status=422)
     if kind in {'paged-rolled-calendar','cursor-loop'}:
         first=replace(page,bars=(),next_cursor='synthetic-page',complete=False)
         service.native_read.side_effect=[first,page if kind=='paged-rolled-calendar' else first]
-    if kind in {'calendar-outage','other-calendar-error'}:
-        code='BROKER_CONNECTION_UNAVAILABLE' if kind=='calendar-outage' else 'BROKER_OPTIONS_CONTRACT_INVALID'
+    if kind in {'calendar-outage','other-calendar-error','ambiguous-date'}:
+        code={'calendar-outage': 'BROKER_CONNECTION_UNAVAILABLE', 'other-calendar-error': 'BROKER_OPTIONS_CONTRACT_INVALID',
+              'ambiguous-date': 'OPTION_CALENDAR_DATE_AMBIGUOUS'}[kind]
         service.calendar.side_effect=OptionDomainError(code,'Synthetic unrelated failure',status=503)
         with pytest.raises(OptionDomainError,match='Synthetic unrelated failure'):
             await trade_bar_calibration(service,query,leg,request)

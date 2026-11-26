@@ -1,4 +1,4 @@
-"""A failed adapter discovery must not become another native qualification."""
+"""Adapter unavailability must not fall back to a generic contract."""
 import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -41,7 +41,8 @@ async def test_adapter_unavailable_is_not_silently_retried_as_generic_contract(m
                 await service._fetch_latest_price_snapshot(config=config, is_active=False, symbol='MNQ',
                     sec_type='FUT', exchange='CME', currency='USD', local_symbol=None)
     assert caught.value.__cause__ is failure
-    client.qualify_contract.assert_awaited_once()
+    assert client.qualify_contract.await_count == (2 if operation == 'subscription' else 1)
+    assert all(call.args == client.qualify_contract.await_args.args for call in client.qualify_contract.await_args_list)
     client.get_historical_data.assert_not_awaited()
     assert scheduled == [failure]
     assert not service._contract_qualification_tasks and not service._contract_qualification_waiters
@@ -72,4 +73,23 @@ async def test_native_routes_preserve_qualification_503_without_another_request(
                 response = await http.get('/market/price/latest?symbol=MNQ&snapshot=true&force_refresh=true')
     assert response.status_code == 503
     assert 'IB contract qualification timed out during qualify_contract' in response.json()['detail']
-    client.qualify_contract.assert_awaited_once()
+    assert client.qualify_contract.await_count == (2 if operation == 'subscription' else 1)
+
+
+@pytest.mark.asyncio
+async def test_mnq_bar_start_recovers_once_after_temporary_qualification_failure(monkeypatch):
+    client = SimpleNamespace(qualify_contract=AsyncMock(side_effect=[BrokerConnectionError('Connection warming up'),
+        {'symbol': 'MNQ', 'secType': 'FUT', 'exchange': 'CME', 'conId': 123, 'localSymbol': 'MNQZ6'}]))
+    service = MarketDataService(MarketDataServiceSettings())
+    service._ib_client = client
+    service._broker_manifest_cache = {'adapter_id': 'ibkr_paper'}
+    recovery = AsyncMock()
+    monkeypatch.setattr(service, '_schedule_qualification_recovery', recovery)
+    config = MarketDataSubscription(symbol='MNQ', enable_bars=False, enable_ticker=False,
+        enable_latest_price=False, enable_dom=False, bar_timeframe='bar_5m')
+
+    await service.upsert_subscription(config, owner_id='test-owner')
+
+    assert config.contract.conId == 123
+    assert client.qualify_contract.await_count == 2
+    recovery.assert_not_called()

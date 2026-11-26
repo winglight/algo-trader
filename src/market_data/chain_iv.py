@@ -82,7 +82,9 @@ async def trade_bar_calibration(service, query, leg, request):
             # Research may instead locate actual completed trades in a bounded
             # native history window. No past session hours are inferred, and
             # the current valuation/entry calendar remains independently checked.
-            if target.broker=='IBKR' and error.code=='BROKER_OPTIONS_CONTRACT_INVALID' and error.message=='Requested date is absent or ambiguous in IB liquidHours':
+            legacy_calendar_error = (error.code == 'BROKER_OPTIONS_CONTRACT_INVALID'
+                and error.message == 'Requested date is absent or ambiguous in IB liquidHours')
+            if target.broker == 'IBKR' and (error.code == 'OPTION_CALENDAR_DATE_UNAVAILABLE' or legacy_calendar_error):
                 end=now.replace(second=0,microsecond=0)
                 lookback=timedelta(hours=36)
                 break

@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from ati_shared_sdk.common.options.errors import OptionDomainError
 from src.orders.options_collector import OptionJournalCollector
 
 
@@ -95,3 +96,34 @@ async def test_subscription_error_restores_the_worker_and_successful_idle_does_n
     finally:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure,level,code', [
+    (OptionDomainError('OPTION_CONTEXT_REQUIRED', 'private account'), 'INFO', None),
+    (OptionDomainError('EXECUTION_TARGET_CHANGED', 'private account'), 'INFO', None),
+    (OptionDomainError('ACCOUNT_FEE_CONFLICT', 'private account'), 'ERROR', 'ACCOUNT_FEE_CONFLICT'),
+    (TimeoutError('private transport detail'), 'ERROR', None),
+])
+async def test_catch_up_retains_redacted_fee_error_type(monkeypatch, caplog, failure, level, code):
+    from types import SimpleNamespace
+    from src.orders import options_external_close
+
+    collector = OptionJournalCollector(None, None, None)
+    receipt = {'observed_runner_head': 0, 'consumed_sequence': 0}
+    collector.collect = AsyncMock(return_value=receipt)
+    collector._replay_retained = AsyncMock()
+    collector.account_fees = SimpleNamespace(collect=AsyncMock(side_effect=failure))
+    monkeypatch.setattr(options_external_close, 'apply_pending_external_closes', AsyncMock())
+
+    with caplog.at_level('INFO', logger='src.orders.options_collector'):
+        assert await collector.catch_up(object()) == receipt
+
+    record, = caplog.records
+    assert record.levelname == level
+    assert 'private' not in record.getMessage() and not record.exc_info
+    if level == 'ERROR':
+        assert record.event == 'order.option_account_fee.collection_failed'
+        assert record.exception_type == type(failure).__name__
+        assert record.error_code == code
+        assert record.trigger == 'journal_catch_up'
