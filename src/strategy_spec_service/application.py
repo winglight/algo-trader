@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 from typing import Callable, Mapping
 
@@ -508,6 +509,7 @@ def create_app(
         )
         broker_capability_client = BrokerRunnerClient(
             broker_config_resolver,
+            redis_manager=redis_manager,
             timeout=5.0,
         )
 
@@ -706,9 +708,15 @@ def create_app(
                 name="strategy-spec-market-data-subscription-sync",
             )
         conditional_tasks = []
+        live_entry = None
         if redis_manager is not None and repository is not None:
-            from .copilot_conditional import listen_confirmed_bars, sweep_conditional_expiry
+            from .copilot_conditional import abandon_live_entry, consume_live_trade, listen_confirmed_bars, sweep_conditional_expiry, _now
+            from .copilot_live_entry import LiveEntryMonitor
 
+            conditional_service = app.state.strategy_spec_service
+            live_entry = LiveEntryMonitor(broker_capability_client, _now,
+                partial(consume_live_trade, conditional_service), partial(abandon_live_entry, conditional_service))
+            conditional_service.copilot_live_entry = live_entry
             ready = asyncio.Event()
             app.state.copilot_conditional_listener_ready = ready
             conditional_tasks = [
@@ -724,6 +732,8 @@ def create_app(
                 task.cancel()
             if conditional_tasks:
                 await asyncio.gather(*conditional_tasks, return_exceptions=True)
+            if live_entry is not None:
+                await live_entry.close()
 
         screener_execution = getattr(app.state,'screener_execution',None)
         if screener_execution is not None:

@@ -6,8 +6,9 @@ from decimal import Decimal
 UTC = timezone.utc
 BAR = timedelta(minutes=5)
 MAX_FINAL_EVENT_AGE = timedelta(seconds=60)
+MAX_LIVE_TRADE_AGE = timedelta(seconds=5)
 MAX_RETEST_BARS = 3
-ACTIVE = frozenset({"waiting_breakout", "waiting_retest"})
+ACTIVE = frozenset({"waiting_breakout", "waiting_retest", "waiting_entry"})
 
 
 def from_iso(value):
@@ -59,6 +60,20 @@ class FinalBar:
         return cls(symbol, identity, local_symbol, subscription_id, start, end, low, high, close)
 
 
+@dataclass(frozen=True)
+class LiveTrade:
+    time: datetime
+    price: Decimal
+
+    @classmethod
+    def from_native(cls, payload):
+        if (not isinstance(payload, dict) or payload.get("past_limit") not in (False, None)
+                or payload.get("unreported") not in (False, None)):
+            raise ValueError("reported native trade required")
+        amount(payload["size"])
+        return cls(from_iso(payload["time"]), amount(payload["price"]))
+
+
 def first_target(plan):
     protection = plan.get("protection") or {}
     if protection.get("firstTakeProfitQuantity"):
@@ -99,6 +114,27 @@ def release_price(plan, bar, now):
     except (ValueError, ArithmeticError):
         return "COPILOT_CONDITIONAL_PRICE_BOUNDARY_UNAVAILABLE", None
     if (plan["side"] == "buy" and bar.close > cap) or (plan["side"] == "sell" and bar.close < cap):
+        return "COPILOT_CONDITIONAL_PRICE_OUTSIDE_BOUNDARY", None
+    return None, cap
+
+
+def live_release_price(receipt, trade, now):
+    if (not timedelta(0) <= now - trade.time <= MAX_LIVE_TRADE_AGE
+            or trade.time <= from_iso(receipt["liveEntrySince"])):
+        return "COPILOT_CONDITIONAL_TRADE_STALE", None
+    plan = receipt["conditionalPlan"]
+    try:
+        cap = entry_cap(plan)
+        trigger, stop, target = (amount(value) for value in
+                                 (plan["breakoutPrice"], plan["stopLossPrice"], first_target(plan)))
+    except (ValueError, ArithmeticError):
+        return "COPILOT_CONDITIONAL_PRICE_BOUNDARY_UNAVAILABLE", None
+    price = trade.price
+    long = plan["side"] == "buy"
+    exit_touched = (price <= stop or price >= target) if long else (price >= stop or price <= target)
+    if exit_touched:
+        return "COPILOT_CONDITIONAL_EXIT_LEVEL_ALREADY_TOUCHED", None
+    if not (trigger < price <= cap if long else cap <= price < trigger):
         return "COPILOT_CONDITIONAL_PRICE_OUTSIDE_BOUNDARY", None
     return None, cap
 
@@ -149,6 +185,8 @@ def step(receipt, bar, now):
     exit_touched = (bar.low <= stop or bar.high >= target) if long else (bar.high >= stop or bar.low <= target)
     if exit_touched:
         return {**advanced, "status": "invalidated", "reason": "COPILOT_CONDITIONAL_EXIT_LEVEL_ALREADY_TOUCHED"}
+    if receipt["status"] == "waiting_entry":
+        return advanced
     beyond = bar.close > threshold if long else bar.close < threshold
     if receipt["status"] == "waiting_breakout":
         if beyond:

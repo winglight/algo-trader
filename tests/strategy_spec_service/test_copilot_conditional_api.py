@@ -12,6 +12,7 @@ from fastapi import FastAPI, HTTPException
 
 from src.strategy_spec_service import copilot_conditional as api
 from src.strategy_spec_service import copilot_plans as legacy
+from src.strategy_spec_service.copilot_conditional_state import LiveTrade
 
 NOW = api.datetime(2026, 11, 23, 14, 31, tzinfo=api.UTC)
 PATH = "/spec/copilot/plans/" + "1" * 32 + "/long/conditional"
@@ -221,6 +222,49 @@ class ConditionalApiTests(IsolatedAsyncioTestCase):
             "monitoringMinutes":30, "previewBinding":preview["previewBinding"]})
         self.assertEqual(response.json()["detail"]["code"], "COPILOT_CONDITIONAL_ADVICE_EXPIRED")
         self.orders.submit_order_intent.assert_not_awaited()
+
+    async def test_confirmed_breakout_waits_for_live_trade_and_releases_the_reviewed_limit_once(self):
+        updates = []
+        self.service.copilot_live_entry = SimpleNamespace(update=updates.append)
+        self.evidence.update(trigger="close_break")
+        preview = await self.review()
+        self.assertEqual(preview["conditionalPlan"]["priceEvidence"], "live_trade_after_close")
+        response = await self.client.post(PATH, json={"quantity":1, "entryPrice":25895.0,
+            "monitoringMinutes":30, "previewBinding":preview["previewBinding"]})
+        self.assertEqual(response.status_code, 200, response.text)
+        operation = response.json()["operationId"]
+        identity = ("MNQ", 42, "MNQZ6")
+        self.now = NOW.replace(minute=40, second=2)
+        await api.consume_confirmed_bar(self.service, confirmed(40, close=25896))
+        waiting = (await self.client.get(PATH)).json()
+        self.assertEqual(waiting["status"], "waiting_entry")
+        self.assertTrue(waiting["setupConfirmed"])
+        self.assertEqual(waiting["expiresAt"], waiting["lastEligibleCloseAt"]+60)
+        self.assertEqual(updates[-1]["status"], "waiting_entry")
+        self.risk.evaluate_order.assert_not_awaited()
+
+        self.now += timedelta(seconds=2)
+        for event_identity, price, offset in ((identity, 25894, -4), (identity, 25896, 0),
+                                               (("MNQ", 77, "MNQH7"), 25894, 0), (identity, 25886.75, 0)):
+            trade = LiveTrade.from_native({"time":(self.now+timedelta(seconds=offset)).isoformat(), "price":price, "size":1})
+            await api.consume_live_trade(self.service, operation, event_identity, trade)
+        self.risk.evaluate_order.assert_not_awaited()
+        self.assertEqual((await self.client.get(PATH)).json()["status"], "waiting_entry")
+
+        self.risk.evaluate_order.return_value = SimpleNamespace(permitted=True)
+        owner = "copilot-plan:" + operation
+        self.orders.submit_order_intent.return_value = SimpleNamespace(order=dict(id=101, status="Submitted",
+            command_id=owner, metrics_owner_id=owner, symbol="MNQ", side="buy", order_type="LMT",
+            position_effect="OPEN", quantity=1, contract_fingerprint="conid:42", adapter_order_id="native-order"))
+        eligible = LiveTrade.from_native({"time":self.now.isoformat(), "price":25894.75, "size":1})
+        await api.consume_live_trade(self.service, operation, identity, eligible)
+        await api.consume_live_trade(self.service, operation, identity, eligible)
+        result = (await self.client.get(PATH)).json()
+        self.assertEqual(result["status"], "submitted", result)
+        self.assertEqual(result["observedTradePrice"], "25894.75")
+        self.assertEqual(result["releasePriceSource"], "realtime_trade")
+        self.orders.submit_order_intent.assert_awaited_once()
+        self.assertEqual(self.orders.submit_order_intent.await_args.args[0]["limitPrice"], 25895.0)
 
     async def test_sunday_evening_arms_and_routes_only_after_the_confirmed_bar(self):
         armed_at = api.datetime(2026, 11, 22, 23, 31, tzinfo=api.UTC)

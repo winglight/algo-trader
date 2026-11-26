@@ -4,29 +4,38 @@ from types import SimpleNamespace
 
 from ati_shared_sdk.common.copilot.contracts import canonical
 
-from .copilot_conditional_state import amount, release_price
+from .copilot_conditional_state import LiveTrade, amount, live_release_price, release_price
 from .copilot_direct import evaluate, order_snapshot, prepare_native_intent, submit_native_intent
 from .copilot_order_protection import build, restore
 
 
-async def attempt(service, confirmed, bar, clock, persist, rollout_enabled):
+async def attempt(service, confirmed, observation, clock, persist, rollout_enabled):
     """Called under the existing same-operation lock, with no broker lookup."""
     repo = service.repository
     plan = confirmed["conditionalPlan"]
+    live = isinstance(observation, LiveTrade)
+    price = observation.price if live else observation.close
+
+    def recheck():
+        if live:
+            return live_release_price(confirmed, observation, clock())
+        return release_price(plan, observation, clock())
 
     async def invalidated(reason, *, status="invalidated"):
         result = {**confirmed, "status":status, "reason":reason}
         await persist(repo, result)
         return result
 
-    if not (confirmed.get("setupConfirmed") is True and confirmed.get("dispatchMode") == "standard"
-            and confirmed["lastBarEnd"] == bar.end.isoformat()):
+    entry_verified = (confirmed["status"] == "waiting_entry" and plan.get("priceEvidence") == "live_trade_after_close"
+                      if live else confirmed["lastBarEnd"] == observation.end.isoformat()
+                      and plan.get("priceEvidence") != "live_trade_after_close")
+    if not (confirmed.get("setupConfirmed") is True and confirmed.get("dispatchMode") == "standard" and entry_verified):
         return await invalidated("COPILOT_CONDITIONAL_RELEASE_UNAVAILABLE")
     if not rollout_enabled(service):
         return await invalidated("COPILOT_CONDITIONAL_ROLLOUT_DISABLED")
     if confirmed["expiresAt"] <= clock().timestamp():
         return await invalidated("COPILOT_CONDITIONAL_EXPIRED", status="expired")
-    reason, limit = release_price(plan, bar, clock())
+    reason, limit = recheck()
     if reason:
         return await invalidated(reason)
 
@@ -50,7 +59,7 @@ async def attempt(service, confirmed, bar, clock, persist, rollout_enabled):
                     "local_symbol":plan["contract"]["localSymbol"]}
         prepared = prepare_native_intent(
             credited, SimpleNamespace(quantity=plan["quantity"], target_index=target_index), owner, protection,
-            operation, provenance, price=float(bar.close), entry=float(limit), kind="limit", contract=contract,
+            operation, provenance, price=float(price), entry=float(limit), kind="limit", contract=contract,
         )
         if prepared["intent"]["intentId"] != command:
             return await invalidated("COPILOT_CONDITIONAL_IDENTITY_CHANGED")
@@ -65,14 +74,16 @@ async def attempt(service, confirmed, bar, clock, persist, rollout_enabled):
         return await invalidated("COPILOT_CONDITIONAL_ROLLOUT_DISABLED")
     if confirmed["expiresAt"] <= clock().timestamp():
         return await invalidated("COPILOT_CONDITIONAL_EXPIRED", status="expired")
-    if (reason := release_price(plan, bar, clock())[0]) is not None:
+    if (reason := recheck()[0]) is not None:
         return await invalidated(reason)
 
     # Existing Risk reads 'pending' and 'started' owners. Store the exact
     # protection first, before the ordinary Orders intent can be delivered.
+    evidence = ({"observedTradePrice":str(price), "releasePriceSource":"realtime_trade"} if live else
+                {"observedClosePrice":str(price), "releasePriceSource":"finalized_trade_bar_close"})
     pending = {**confirmed, "status":"outcome_unknown", "reason":"COPILOT_CONDITIONAL_OUTCOME_UNKNOWN",
                "orderProtection":value, "_preparedNative":prepared, "brokerSubmitted":False,
-               "observedClosePrice":str(bar.close), "releasePriceSource":"finalized_trade_bar_close"}
+               **evidence}
     payload = canonical(pending)
     await repo.execute("""UPDATE strategy_copilot_plan_executions SET state='pending',receipt_json=?
         WHERE operation_id=? AND state='conditional'""", (payload, operation))
@@ -85,7 +96,7 @@ async def attempt(service, confirmed, bar, clock, persist, rollout_enabled):
         reason = ("COPILOT_CONDITIONAL_ROLLOUT_DISABLED" if not rollout_enabled(service) else
                   "COPILOT_CONDITIONAL_EXPIRED" if confirmed["expiresAt"] <= clock().timestamp() else
                   "COPILOT_CONDITIONAL_RISK_UNAVAILABLE_OR_DENIED" if not timedelta(0) <= clock() - risk_at <= timedelta(seconds=5)
-                  else release_price(plan, bar, clock())[0])
+                  else recheck()[0])
         if reason is not None:
             # A known pre-send refusal is not an unknown broker outcome. No
             # native call occurred and no protection owner may be advertised.

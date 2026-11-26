@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from time import time
 from typing import Any, Awaitable, Callable, Literal, Mapping
+from uuid import uuid4
 
 from algo_trader_broker_sdk.submission_gate import FUTURE_PRE_SEND_SECONDS, FUTURE_SEND_DEADLINE_PARAM
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -2191,6 +2192,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         tick_type = str(payload.get("tick_type") or "BidAsk")
         number_of_ticks = int(payload.get("number_of_ticks") or 0)
         ignore_size = bool(payload.get("ignore_size", False))
+        live_last = tick_type == "Last" and number_of_ticks == 0
 
         async def stream_factory() -> Any:
             return await _active_adapter().stream_tick_by_tick_data(
@@ -2205,7 +2207,10 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             "tick_by_tick",
             stream,
             req_id=getattr(stream, "req_id", None),
-            retry_factory=stream_factory,
+            retry_factory=None if live_last else stream_factory,
+            owner_id=f"native-last:{uuid4().hex}" if live_last else None,
+            heartbeat_timeout_seconds=90.0 if live_last else None,
+            require_owner_activation=live_last,
         )
         return dataclass_to_payload(handle)
 
