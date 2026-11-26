@@ -61,7 +61,14 @@ def _get_market_client(request: Request) -> MarketDataServiceClient:
     return client
 
 
-def _handle_response_error(exc: MarketDataServiceResponseError) -> HTTPException:
+def _handle_response_error(
+    exc: MarketDataServiceResponseError, *, unavailable_detail: str | None = None,
+) -> HTTPException:
+    if unavailable_detail is not None and exc.status_code >= 500:
+        return HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY if exc.status_code == 500 else exc.status_code,
+            detail=unavailable_detail,
+        )
     return HTTPException(
         status_code=exc.status_code,
         detail=exc.detail or "Market data service returned an error",
@@ -99,7 +106,7 @@ async def chart_news(
             symbol=symbol, limit=limit, include_context=include_context
         )
     except MarketDataServiceResponseError as exc:
-        raise _handle_response_error(exc) from exc
+        raise _handle_response_error(exc, unavailable_detail="Market news is temporarily unavailable") from exc
     except MarketDataServiceUnavailable as exc:
         raise HTTPException(status_code=503, detail="Market news is temporarily unavailable") from exc
 
@@ -1286,10 +1293,10 @@ async def get_latest_ticker(
     except MarketDataServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
+            detail="Latest ticker is temporarily unavailable",
         ) from exc
     except MarketDataServiceResponseError as exc:
-        raise _handle_response_error(exc) from exc
+        raise _handle_response_error(exc, unavailable_detail="Latest ticker is temporarily unavailable") from exc
 
 
 @router.get(

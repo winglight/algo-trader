@@ -3798,7 +3798,11 @@ class MarketDataServiceClient:
             sec_type = normalized.get("sec_type")
             if isinstance(sec_type, str):
                 cache["sec_type"] = sec_type
-        return MarketLatestTickerResponse.model_validate(normalized)
+        try:
+            return MarketLatestTickerResponse.model_validate(normalized)
+        except ValidationError as exc:
+            LOGGER.warning("Market data returned an invalid ticker snapshot (%s errors)", exc.error_count())
+            raise MarketDataServiceResponseError(502, "Market data returned an invalid ticker snapshot") from exc
 
     async def fetch_latest_price(
         self,
@@ -4637,13 +4641,13 @@ class MarketDataServiceClient:
             data = response.json()
         except ValueError as exc:
             raise MarketDataServiceResponseError(
-                response.status_code,
+                502,
                 "Market data service returned invalid JSON",
             ) from exc
 
         if expect_mapping and not isinstance(data, Mapping):
             raise MarketDataServiceResponseError(
-                response.status_code,
+                502,
                 "Market data service returned an unexpected payload",
             )
 

@@ -8,7 +8,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from ati_shared_sdk.common.strategy_orders_api import AsyncOrdersClient
+from ati_shared_sdk.common.strategy_orders_api import AsyncOrdersClient, OrdersClientResponseError
 from src.orders.models import OrderRecord, OrderSide, OrderStatus, OrderType
 from src.orders.config import OrdersServiceSettings
 from src.orders.routes.orders import router, _record_payload, OrderSubmissionPayload
@@ -21,7 +21,7 @@ from src.risk_service.service import RiskService
 from src.risk_service.spec_runtime import SpecEEStateStore, SpecRiskRuntimeRegistry
 from src.risk_service.state import RiskStateStore
 from src.risk_service.subscribers import RiskDataMonitor
-from src.risk_service.strategy_positions import contexts, invalidate, scope
+from src.risk_service.strategy_positions import RecentOwnershipFailure, contexts, invalidate, scope
 from tests.orders.performance_fixtures import FactsRepository, execution
 from tests.risk_service.test_multi_deployment_position_owner import runtime, OPENED
 
@@ -114,6 +114,30 @@ async def test_native_projection_http_preserves_each_strategy_cost_quantity_and_
         owned = await contexts(service, context, refresh=True)
         assert {row.position_owner_id: row.quantity for row in owned} == {
             "spec-deployment:6": .6, "spec-deployment:44": 2}
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_missing_flat_boundary_is_throttled_and_rechecked_after_a_fill():
+    service, context, repo, client, *_ = await setup()
+    original_read = client.strategy_positions
+    client.strategy_positions = AsyncMock(side_effect=[
+        OrdersClientResponseError(503, "strategy_position_flat_boundary_unavailable"),
+        OrdersClientResponseError(503, "strategy_position_flat_boundary_unavailable"),
+    ])
+    try:
+        with pytest.raises(OrdersClientResponseError):
+            await contexts(service, context)
+        with pytest.raises(RecentOwnershipFailure):
+            await contexts(service, context)
+        assert client.strategy_positions.await_count == 1
+        with pytest.raises(OrdersClientResponseError):
+            await contexts(service, context, refresh=True)
+        assert client.strategy_positions.await_count == 2
+        invalidate(service, context.symbol)
+        client.strategy_positions = original_read
+        assert len(await contexts(service, context)) == 2
     finally:
         await client.aclose()
 

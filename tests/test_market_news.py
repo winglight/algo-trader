@@ -80,6 +80,27 @@ def test_news_gateway_distinguishes_empty_unsupported_and_unavailable(news_gatew
         assert client.get("/market/news/historical?symbol=MNQ").status_code == 501
 
 
+@pytest.mark.parametrize(("path", "message"), [
+    ("/market/ticker/latest?symbol=MNQ&include_session=true", "Latest ticker is temporarily unavailable"),
+    ("/market/news?symbol=MNQ&include_context=true", "Market news is temporarily unavailable"),
+])
+@pytest.mark.parametrize(("upstream_status", "expected"), [(200, 502), (500, 502), (503, 503)])
+def test_chart_reads_treat_invalid_or_unavailable_upstream_as_gateway_errors(
+    news_gateway, path, message, upstream_status, expected,
+):
+    gateway, _ = news_gateway
+    gateway.state.auth_optional = True
+    gateway.state.market_data_client = MarketDataServiceClient(
+        "http://market-data",
+        transport=httpx.MockTransport(lambda _: httpx.Response(upstream_status, text="private upstream detail")),
+        retry_attempts=0,
+    )
+    with TestClient(gateway) as client:
+        response = client.get(path)
+        assert response.status_code == expected
+        assert response.json() == {"detail": message}
+
+
 @pytest.fixture
 def financialjuice_feed(monkeypatch):
     requests = []

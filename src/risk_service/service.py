@@ -8030,10 +8030,12 @@ class RiskService:
         extended_hours_only = session == "ETH"
         if extended_hours_only and not self._has_extended_hours_exit(context.symbol):
             return ()
-        from .strategy_positions import contexts, projection_supported
+        from .strategy_positions import RecentOwnershipFailure, contexts, projection_supported
         if context.position_owner_id is None and projection_supported(self):
             try:
                 owned = await contexts(self, context)
+            except RecentOwnershipFailure:
+                return ()
             except Exception as exc:
                 self._append_exit_log(symbol=context.symbol, event="exit.ownership.unavailable", level="ERROR",
                                       details={"reason": str(exc)})

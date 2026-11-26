@@ -107,6 +107,45 @@ def test_interrupted_copilot_stream_ends_cleanly_and_preserves_the_reconnect_cur
     assert opened == closed == [7, 8]
 
 
+@pytest.mark.parametrize("initial", ["connect", "http_503"])
+def test_event_stream_refreshes_stale_endpoint_once_with_original_cursor(monkeypatch, initial):
+    app = fixture_app(monkeypatch)
+    resolver = AsyncMock(side_effect=[
+        SimpleNamespace(base_url="http://stale-copilot.invalid"),
+        SimpleNamespace(base_url="http://current-copilot.invalid"),
+    ])
+    app.state.copilot_service_resolver = SimpleNamespace(resolve=resolver)
+    user = scope_for(app, "GET", "/")["state"]["user"]
+    app.dependency_overrides[get_current_user] = lambda: user
+
+    @app.middleware("http")
+    async def authenticate(request, call_next):
+        request.state.user = user
+        return await call_next(request)
+
+    class Events(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"id: 8\ndata: {}\n\n"
+
+    opened = []
+
+    def native(request):
+        opened.append(request.url.host)
+        assert request.headers["last-event-id"] == "7"
+        if request.url.host == "stale-copilot.invalid":
+            if initial == "connect":
+                raise httpx.ConnectError("offline stale peer")
+            return httpx.Response(503)
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Events())
+
+    app.state.copilot_transport = httpx.MockTransport(native)
+    with TestClient(app) as client:
+        response = client.get("/copilot/sessions/fixture/events", headers={"Last-Event-ID": "7"})
+    assert response.text == "id: 8\ndata: {}\n\n"
+    assert opened == ["stale-copilot.invalid", "current-copilot.invalid"]
+    assert [call.kwargs for call in resolver.await_args_list] == [{}, {"force": True}]
+
+
 @pytest.mark.parametrize("failure", [asyncio.CancelledError, RuntimeError])
 def test_interrupted_outbound_send_closes_client_without_replaying(monkeypatch, failure):
     app = fixture_app(monkeypatch)

@@ -9,6 +9,14 @@ from typing import Any
 
 from ati_shared_sdk.common.risk.engine import PositionRiskContext
 from ati_shared_sdk.common.orders import OrderSide
+from ati_shared_sdk.common.strategy_orders_api import OrdersClientResponseError
+
+
+class RecentOwnershipFailure(OrdersClientResponseError):
+    """Reuse a recent negative observation without treating the account as flat."""
+
+
+_MISSING_BOUNDARY = "strategy_position_flat_boundary_unavailable"
 
 
 def projection_supported(service: Any) -> bool:
@@ -83,9 +91,16 @@ async def contexts(service: Any, context: PositionRiskContext, *, refresh: bool 
     cached = cache.get(key)
     if not refresh and cached and cached[0] == signature and (now - cached[1]).total_seconds() < 5:
         rows = cached[2]
+        if rows is None:
+            raise RecentOwnershipFailure(503, _MISSING_BOUNDARY)
         identity = cached[3] if len(cached) > 3 else None
     else:
-        payload = await service._orders_client.strategy_positions(context.symbol)
+        try:
+            payload = await service._orders_client.strategy_positions(context.symbol)
+        except OrdersClientResponseError as exc:
+            if exc.status_code == 503 and exc.detail == _MISSING_BOUNDARY:
+                cache[key] = (signature, now, None, None)
+            raise
         if (not isinstance(payload, Mapping) or payload.get("schemaVersion") != "strategy-positions.v1"
                 or not isinstance(payload.get("positions"), list)):
             raise ValueError("strategy_position_projection_unavailable")

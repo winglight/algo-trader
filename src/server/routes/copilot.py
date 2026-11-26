@@ -1,6 +1,7 @@
 """Optional Copilot proxy on the existing authenticated backend origin."""
 import logging
 import os
+from asyncio import timeout
 from datetime import datetime,timezone
 from time import perf_counter
 from urllib.parse import quote
@@ -14,6 +15,7 @@ from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 
 router=APIRouter(tags=['copilot'])
 LOGGER = logging.getLogger(__name__)
+_STREAM_RECOVERY_STATUSES = {502, 503, 504}
 
 
 def enabled():
@@ -42,9 +44,11 @@ async def proxy(path:str,request:Request,user=Depends(get_current_user)):
         request.app.state.copilot_service_resolver=resolver
     try:
         base=(await resolver.resolve()).base_url
-    except (ServiceDiscoveryError, httpx.TransportError):
+    except (ServiceDiscoveryError, httpx.TransportError) as exc:
+        LOGGER.warning("Copilot discovery unavailable (%s)", type(exc).__name__)
         raise HTTPException(503,detail={'code':'COPILOT_UNAVAILABLE'}) from None
     if not base:
+        LOGGER.warning("Copilot discovery returned no endpoint")
         raise HTTPException(503,detail={'code':'COPILOT_UNAVAILABLE'})
     discovered = perf_counter()
     remaining=int((user.expires_at-datetime.now(timezone.utc)).total_seconds())
@@ -71,22 +75,49 @@ async def proxy(path:str,request:Request,user=Depends(get_current_user)):
         return Response(status_code=499,headers={'Cache-Control':'no-store'})
     # The native event stream sends a heartbeat every 15 seconds. Bound the
     # header wait and a stalled heartbeat so the browser can reconnect.
-    client=httpx.AsyncClient(base_url=base,timeout=httpx.Timeout(30,read=30 if streaming else None),trust_env=False,
-                             transport=getattr(request.app.state,'copilot_transport',None))
+    async def open_upstream(base_url):
+        client = httpx.AsyncClient(
+            base_url=base_url, timeout=httpx.Timeout(30, read=30 if streaming else None),
+            trust_env=False, transport=getattr(request.app.state, 'copilot_transport', None),
+        )
+        try:
+            outbound = client.build_request(
+                request.method, '/copilot/'+quote(path, safe='/'), params=request.query_params,
+                content=bytes(content), headers=headers,
+            )
+            return client, await client.send(outbound, stream=True)
+        except BaseException:
+            await client.aclose()
+            raise
+
+    async def reopen_stream():
+        async with timeout(3):
+            fresh = (await resolver.resolve(force=True)).base_url
+            if not fresh:
+                raise ServiceDiscoveryError("No Copilot endpoint after refresh")
+            return await open_upstream(fresh)
+
+    sending = perf_counter()
     try:
-        outbound=client.build_request(request.method,'/copilot/'+quote(path,safe='/'),params=request.query_params,
-                                      content=bytes(content),headers=headers)
-        sending = perf_counter()
-        response=await client.send(outbound,stream=True)
+        try:
+            client, response = await open_upstream(base)
+        except (httpx.ConnectError, httpx.RemoteProtocolError) as exc:
+            if not streaming:
+                raise
+            LOGGER.warning("Retrying Copilot event stream after upstream %s", type(exc).__name__)
+            client, response = await reopen_stream()
+        else:
+            if streaming and response.status_code in _STREAM_RECOVERY_STATUSES:
+                LOGGER.warning("Retrying Copilot event stream after upstream HTTP %s", response.status_code)
+                try:
+                    await response.aclose()
+                finally:
+                    await client.aclose()
+                client, response = await reopen_stream()
         received_headers = perf_counter()
-    except httpx.HTTPError:
-        await client.aclose()
+    except (ServiceDiscoveryError, httpx.HTTPError, TimeoutError) as exc:
+        LOGGER.warning("Copilot upstream request unavailable before headers (%s)", type(exc).__name__)
         raise HTTPException(503,detail={'code':'COPILOT_UNAVAILABLE'}) from None
-    except BaseException:
-        # Until send returns, no response/stream owns this client. Release it
-        # on cancellation or other failures, preserving the original outcome.
-        await client.aclose()
-        raise
     if response.status_code==200 and 'text/event-stream' in response.headers.get('content-type',''):
         async def stream():
             try:
