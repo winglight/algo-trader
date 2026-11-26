@@ -6,26 +6,41 @@
 
 ATI Local Runtime 是 **ATI交易系统** 的本地执行部分，提供策略包运行、账户、订单、行情、风控、退出规则、绩效报告和浏览器控制台。它通过 Shared SDK 与研究工具共用策略执行语义。
 
-**源码状态：** P1 已实现本地独立使用、自建策略包导入及可选 Studio 连接。这些改动需通过新镜像交付；旧镜像仍可能要求绑定及会员。仓库公开、许可及全新机器安装验收仍在准备中。
+## 观看产品介绍
 
-## 本地独立使用（P1 源码）
+[![ATI Trader — 让你的交易想法开始运行（中文版）](https://i.ytimg.com/vi/dBAAlXdt4Ms/maxresdefault.jpg)](https://youtu.be/dBAAlXdt4Ms)
 
-本地登录、用户权限和交易控制继续生效。Studio 过期、断连或解绑不会禁用本地服务。控制台提示可选的 **14 天 Studio 免费会员试用**：符合条件的账号限一次，已有会员／试用保留原期限。不赠送 credits；平台 AI 与云端计算另计，本地回放不消耗 ATI credits。
+**[观看中文版](https://youtu.be/dBAAlXdt4Ms) · [Watch in English](https://youtu.be/tzxKr1-PdRw)**
 
-在 SPEC Runtime 选择“用户自建策略”，即可导入自行编写或由自有 Agent 生成的规则／Agent 策略包。仍校验结构、内容哈希及执行能力，标记 `LOCAL_USER`；导入不会部署或启动交易。签名发布包继续验证签名。独立 ML 包导入不属于此初始路径，Designer／Canvas 保留在 Studio。
+借助 AI 和 Agent，把交易想法变成自己的策略，并通过灵活的风控设置管理执行。
+
+**版本兼容：** 本文介绍当前源码具备的能力。实际安装功能取决于运行镜像与组件版本，请结合[安装器指南](https://github.com/winglight/algo-trader-ib)及所用版本的发行清单配置。
+
+## 本地独立使用
+
+使用自己的本地账户即可运行交易系统，无需 Studio 会员。Studio 过期、断连或解绑不会禁用本地服务；需要研究和云端服务时再按需连接 Studio。本地登录、用户权限和交易控制继续生效。
+
+控制台提供可选的 **14 天 Studio 免费会员试用**：符合条件的账号限一次，已有会员／试用保留原期限。不赠送 credits；平台 AI 与云端计算另计，本地回放不消耗 ATI credits。
+
+在 SPEC Runtime 选择“用户自建策略”，即可导入自行编写或由自有 Agent 生成的规则／Agent 策略包。仍校验结构、内容哈希及执行能力，标记 `LOCAL_USER`；导入不会部署或启动交易。签名发布包继续验证签名。独立 ML 包导入不属于此规则／Agent 策略包导入路径，Designer／Canvas 保留在 Studio。
 
 历史回测与模拟共用原生回放核心。在安装器仓库使用 `bash scripts/run_local_backtest.sh ...` 或 `bash scripts/run_local_simulation.sh ...`，参数见[离线回放合同](https://github.com/winglight/algo-trader-ib/blob/main/docs/local-user-replay.md)。此处模拟指历史 K 线回放，仍受单资产／单周期等支持范围限制，不代表实时 Paper 交易或 Studio 认证研究结论。
 
 
-## 统一 AI / MCP（P2 源码）
+## AI 与 Agent 接入
 
-点击顶栏 **PnL** 左侧的 **AI**，可配置本地 AI 服务商、查看 MCP 服务地址和管理客户端授权。MCP 入口为 `/automation/mcp`，使用本地账户 OAuth / PKCE。研究授权不能启动交易、切换执行连接或调用期权交易权限；客户端可随时撤销，已有授权不会自动扩大。stdio 已移除自动读取管理员密码的行为，需显式授权的私有凭据文件。普通策略导入、启停、回放保留幂等回执，不自动重放未知结果。
+使用自己配置的 AI 服务商或 Agent。点击顶栏 **PnL** 左侧的 **AI**，即可配置本地 AI 服务商、查看 MCP 服务地址和管理客户端授权；连接兼容客户端后，使用当前账户获准访问的本地工具。
 
-配置与授权见[本地 AI / MCP 指南](https://github.com/winglight/algo-trader-ib/blob/main/docs/local-ai-mcp.md)。MCP 回放复用有界原生规则回测／模拟，仅输出 `LOCAL_USER` 结果；完整 ML 研究继续使用现有研究执行器。P2 仍需后续已审查镜像交付，本文不声明新版本已发布。
+MCP 入口为 `/automation/mcp`，使用本地账户 OAuth / PKCE。研究授权与交易、切换执行连接和期权权限分开；客户端授权可随时撤销，已有授权不会自动扩大。stdio 使用显式授权的私有凭据文件。普通策略导入、启停、回放保留幂等回执，不自动重放未知结果。
+
+配置与授权见[本地 AI / MCP 指南](https://github.com/winglight/algo-trader-ib/blob/main/docs/local-ai-mcp.md)。MCP 回放复用有界原生规则回测／模拟，仅输出 `LOCAL_USER` 结果；完整 ML 研究继续使用现有研究执行器。
 
 
 ## 目录
 
+- [观看产品介绍](#观看产品介绍)
+- [本地独立使用](#本地独立使用)
+- [AI 与 Agent 接入](#ai-与-agent-接入)
 - [关联仓库与产品](#关联仓库与产品)
 - [架构](#架构)
 - [功能与当前范围](#功能与当前范围)
@@ -312,17 +327,18 @@ Bake 从固定的 Python 基础镜像构建交易端镜像，结果保存在本�
 
 ## 视频教程
 
-下列中英文视频已列在[官网资源库](https://ati.broyustudio.com/resources)：
+以下产品介绍与教程提供中英文版本，更多视频请查看[官网资源库](https://ati.broyustudio.com/resources)。
 
 | 教程 | 中文 | English |
 | --- | --- | --- |
+| **ATI Trader：让你的交易想法开始运行** | [观看](https://youtu.be/dBAAlXdt4Ms) | [Watch](https://youtu.be/tzxKr1-PdRw) |
 | 第一次使用 Studio | [观看](https://www.youtube.com/watch?v=cq6NVFWaqf8) | [Watch](https://www.youtube.com/watch?v=D6GvucbvlsE) |
 | MCP：从灵感到研究证据 | [观看](https://www.youtube.com/watch?v=Ymm1XCHkg1g) | [Watch](https://www.youtube.com/watch?v=BN75Ad_sccQ) |
 | Runtime 自选与多周期图表 | [观看](https://www.youtube.com/watch?v=4BDUtnEewzg) | [Watch](https://www.youtube.com/watch?v=xwGZccxJASE) |
 | Runtime 盈亏与成交明细 | [观看](https://www.youtube.com/watch?v=YlqJIfteSYA) | [Watch](https://www.youtube.com/watch?v=5kuDIe7isKU) |
 | 优化前理解 Audit 的 STOP | [观看](https://www.youtube.com/watch?v=m0PF7yp6ho8) | [Watch](https://www.youtube.com/watch?v=M7wuG5fHNFI) |
 
-**安装 YouTube 教程待录制。** 中英文安装及升级视频发布前，请使用上方文字安装说明。
+**安装与升级：** 环境准备、券商配置及版本更新请参阅[安装器指南](https://github.com/winglight/algo-trader-ib)。
 
 ## 源码范围与商业授权
 
@@ -344,13 +360,13 @@ ATI 自有代码已确认的发布政策：
 
 ## 后续开发计划
 
-以下为开发方向，不代表已经交付，也不承诺固定日期：
+已勾选项目对应当前源码能力；未勾选项目为开发方向，不承诺固定日期。实际安装功能以所选版本为准：
 
 - [ ] 完成公开组件分离、正式许可证和干净环境源码安装验收。
-- [x] 移除本地商业会员门禁，保留本地安全认证与可选 Studio 连接（P1 源码完成，镜像待发布）。
+- [x] 支持本地独立使用，保留本地登录与权限控制，并可按需连接 Studio。
 - [ ] 补齐基础自建策略生成、校验、打包与导入，不提供本地 Designer / Canvas。
 - [ ] 扩展独立回测／历史模拟和 ML 推理兼容范围。
-- [ ] 统一 AI / MCP 入口、权限及持久任务恢复。
+- [x] 统一本地 AI 配置与 MCP 入口、客户端授权及持久任务恢复。
 - [ ] 在 Studio 产品化持续复验和研究—运行反馈；先验证团队需求，再扩展协作。
 - [ ] 录制中英文安装、升级教程。
 

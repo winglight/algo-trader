@@ -8,26 +8,41 @@ Product names: **ATI Trading System** (English) / **ATI交易系统** (Chinese).
 
 ATI Local Runtime is the execution component of **ATI Trading System**: strategy packages, accounts, orders, market data, risk controls, exit rules, performance reports, and a browser console. It shares execution semantics with ATI's research tools through the Shared SDK.
 
-**Source status:** P1 implements independent local use, explicit user-created package import, and optional Studio pairing. These changes require a new reviewed runtime image; older installers/images may still enforce membership. Source publication, licensing and clean-machine release acceptance remain in preparation.
+## Watch the introduction
 
-## Independent local use (P1 source)
+[![ATI Trader — Put your trading ideas to work (English)](https://i.ytimg.com/vi/tzxKr1-PdRw/maxresdefault.jpg)](https://youtu.be/tzxKr1-PdRw)
 
-Local login, user permissions and trading controls remain required. Studio expiry, disconnection or unbinding does not disable local services. The console offers an optional **14-day free Studio membership trial**, once for an eligible account; existing membership/trial dates are preserved. No credits are included. Platform AI and cloud compute remain separately metered; local replay does not consume ATI credits.
+**[Watch in English](https://youtu.be/tzxKr1-PdRw) · [观看中文版](https://youtu.be/dBAAlXdt4Ms)**
 
-In SPEC Runtime, choose **User-created strategy** to import a locally authored rule or Agent package. Structural, content-hash and execution-capability checks remain enforced; the package is marked `LOCAL_USER`, and import never deploys or starts trading. Signed releases retain signature verification. Independent ML import is outside this initial path. Designer / Canvas remains in Studio.
+Turn your trading ideas into strategies with AI and agents, then manage execution with flexible risk controls.
+
+**Version compatibility:** This README describes the current source. Installed features depend on the runtime image and component versions; use the [installer guide](https://github.com/winglight/algo-trader-ib) and the release manifest for the version you run.
+
+## Independent local use
+
+Run locally with your own account, without requiring a Studio membership. Local services remain available if Studio expires, disconnects, or is unbound. Connect Studio when you need its research and cloud services; local login, user permissions, and trading controls remain in effect.
+
+The console offers an optional **14-day free Studio membership trial**, once for an eligible account; existing membership/trial dates are preserved. No credits are included. Platform AI and cloud compute remain separately metered; local replay does not consume ATI credits.
+
+In SPEC Runtime, choose **User-created strategy** to import a locally authored rule or Agent package. Structural, content-hash and execution-capability checks remain enforced; the package is marked `LOCAL_USER`, and import never deploys or starts trading. Signed releases retain signature verification. Independent ML import is outside this rule / Agent package import path. Designer / Canvas remains in Studio.
 
 Historical backtest and simulation use the same shared replay kernel. In the installer repository, use `bash scripts/run_local_backtest.sh ...` or `bash scripts/run_local_simulation.sh ...` with the [explicit offline replay contract](https://github.com/winglight/algo-trader-ib/blob/main/docs/local-user-replay.md). Simulation here means historical bar replay, with the same supported single-asset/timeframe limitations; it is not live paper trading or a Studio-certified research result.
 
 
-## Unified AI / MCP (P2 source)
+## AI and Agent integration
 
-Open **AI** beside **PnL** in the top bar to configure the local AI provider, find the MCP address, and manage client authorizations. The `/automation/mcp` endpoint uses local-account OAuth / PKCE. Research consent cannot start trading, change execution connections or invoke Options trading permissions. Grants can be revoked and never expand automatically. stdio now requires an explicitly authorized private credential file and never reads administrator passwords. Native strategy import, start/stop and replay retain idempotent receipts; unknown outcomes are not automatically replayed.
+Bring your own AI provider or Agent. Open **AI** beside **PnL** in the top bar to configure the local AI provider, find the MCP address, and manage client authorizations. Connect a compatible client to work with the local tools available to your account.
 
-See the [local AI / MCP guide](https://github.com/winglight/algo-trader-ib/blob/main/docs/local-ai-mcp.md) for setup. Bounded native rule backtests/simulations produce `LOCAL_USER` evidence; full ML research keeps its existing research executor. P2 still needs delivery through a reviewed image; this is not an announcement of a new published version.
+The `/automation/mcp` endpoint uses local-account OAuth / PKCE. Research authorization does not grant trading, connection-switching, or Options permissions. Grants can be revoked and do not expand automatically. For stdio, use an explicitly authorized private credential file. Native strategy import, start/stop, and replay retain idempotent receipts; unknown outcomes are not automatically replayed.
+
+See the [local AI / MCP guide](https://github.com/winglight/algo-trader-ib/blob/main/docs/local-ai-mcp.md) for setup. Bounded native rule backtests/simulations produce `LOCAL_USER` evidence; full ML research keeps its existing research executor.
 
 
 ## Contents
 
+- [Watch the introduction](#watch-the-introduction)
+- [Independent local use](#independent-local-use)
+- [AI and Agent integration](#ai-and-agent-integration)
 - [The ATI ecosystem](#the-ati-ecosystem)
 - [Architecture](#architecture)
 - [Capabilities and current scope](#capabilities-and-current-scope)
@@ -316,17 +331,18 @@ manifest for public checkout and platform verification.
 
 ## Watch and learn
 
-These bilingual videos are listed in the [official resource library](https://ati.broyustudio.com/resources):
+Product introductions and tutorials are available in English and Chinese. See the [official resource library](https://ati.broyustudio.com/resources) for more videos.
 
 | Tutorial | English | 简体中文 |
 | --- | --- | --- |
+| **ATI Trader: put your trading ideas to work** | [Watch](https://youtu.be/tzxKr1-PdRw) | [观看](https://youtu.be/dBAAlXdt4Ms) |
 | First Studio session | [Watch](https://www.youtube.com/watch?v=D6GvucbvlsE) | [观看](https://www.youtube.com/watch?v=cq6NVFWaqf8) |
 | MCP: ideas to research evidence | [Watch](https://www.youtube.com/watch?v=BN75Ad_sccQ) | [观看](https://www.youtube.com/watch?v=Ymm1XCHkg1g) |
 | Runtime watchlists and multi-timeframe charts | [Watch](https://www.youtube.com/watch?v=xwGZccxJASE) | [观看](https://www.youtube.com/watch?v=4BDUtnEewzg) |
 | Runtime PnL and trade details | [Watch](https://www.youtube.com/watch?v=5kuDIe7isKU) | [观看](https://www.youtube.com/watch?v=YlqJIfteSYA) |
 | Understand an Audit STOP before optimizing | [Watch](https://www.youtube.com/watch?v=M7wuG5fHNFI) | [观看](https://www.youtube.com/watch?v=m0PF7yp6ho8) |
 
-**Installation YouTube tutorials: planned, not yet recorded.** Use the written installation guide above until the English and Chinese recordings are published.
+**Installation and upgrades:** Follow the [installer guide](https://github.com/winglight/algo-trader-ib) for setup, broker configuration, and updates.
 
 ## Source scope and commercial authorization
 
@@ -348,13 +364,13 @@ For licensing and deployment-service inquiries, use [official support](https://a
 
 ## Roadmap
 
-The following are development directions, not shipped features or delivery-date commitments:
+Completed items reflect the current source. Open items are development directions, not delivery-date commitments; installed capabilities depend on the selected version.
 
 - [ ] Finish public-component separation, definitive licensing and clean-source installation validation.
-- [x] Remove local membership gates while retaining local authentication and optional Studio connectivity (P1 source; image rollout pending).
+- [x] Support independent local use with local authentication, user permissions, and optional Studio connectivity.
 - [ ] Complete basic self-authored strategy generation, validation, packaging and import without a local Designer / Canvas.
 - [ ] Broaden independent replay / simulation coverage and ML inference compatibility.
-- [x] Unify local AI / MCP entrypoints, delegated scopes and durable command recovery (P2 source; image delivery pending).
+- [x] Unify local AI configuration and MCP access, client authorizations, and durable command recovery.
 - [ ] Productize recurring strategy revalidation and research-to-runtime feedback in Studio; validate team workflows before expanding them.
 - [ ] Record English and Chinese installation / upgrade videos.
 
