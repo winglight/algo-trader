@@ -38,6 +38,23 @@ def test_unsupported_code_cannot_bypass_validation_or_cause_unbounded_repairs():
     assert any('code generation' in issue['message'] for issue in result['attempts'][-1]['issues'])
 
 
+def test_model_reported_capability_gap_saves_a_blocked_draft_without_retrying():
+    calls = []
+    async def complete(**kwargs):
+        calls.append(kwargs)
+        return dict(workflow(), metadata=dict(candidateStatus='BLOCKED', validationIssues=[
+            dict(severity='error', path='outputContract', message='Pending breakout lifecycle unavailable.')
+        ]))
+
+    result = asyncio.run(StrategyGenerator(complete).generate(
+        GenerationRequest(goal='Generate a pending breakout strategy'), request_id='blocked'))
+    assert len(calls) == 1
+    assert result['state'] == 'invalid_candidate'
+    assert not result.get('adoptionEligible')
+    assert any(issue.get('code') == 'strategy_rules_unsupported' for issue in result['attempts'][0]['issues'])
+    assert result['workflow']['metadata']['validationIssues'][0]['message'] == 'Pending breakout lifecycle unavailable.'
+
+
 def test_generator_integrates_with_authenticated_core_inference():
     import httpx
     from src.copilot_service.core_ai import CoreAiClient
