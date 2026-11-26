@@ -17,6 +17,10 @@ class RecentOwnershipFailure(OrdersClientResponseError):
 
 
 _MISSING_BOUNDARY = "strategy_position_flat_boundary_unavailable"
+_TRANSIENT_OWNERSHIP_READ_ERRORS = {
+    "ACCOUNT_SCOPE_UNAVAILABLE": {"UPSTREAM_UNAVAILABLE", "PROVIDER_TIMEOUT"},
+    "STRATEGY_POSITIONS_BROKER_UNAVAILABLE": {"timeout", "unavailable"},
+}
 
 
 def projection_supported(service: Any) -> bool:
@@ -92,14 +96,21 @@ async def contexts(service: Any, context: PositionRiskContext, *, refresh: bool 
     if not refresh and cached and cached[0] == signature and (now - cached[1]).total_seconds() < 5:
         rows = cached[2]
         if rows is None:
-            raise RecentOwnershipFailure(503, _MISSING_BOUNDARY)
+            raise RecentOwnershipFailure(503, cached[3])
         identity = cached[3] if len(cached) > 3 else None
     else:
         try:
             payload = await service._orders_client.strategy_positions(context.symbol)
         except OrdersClientResponseError as exc:
-            if exc.status_code == 503 and exc.detail == _MISSING_BOUNDARY:
-                cache[key] = (signature, now, None, None)
+            detail = exc.detail
+            if exc.status_code == 503:
+                if detail == _MISSING_BOUNDARY:
+                    cache[key] = (signature, now, None, detail)
+                elif isinstance(detail, Mapping):
+                    code, reason = detail.get("code"), detail.get("reason")
+                    if (isinstance(code, str) and isinstance(reason, str)
+                            and reason in _TRANSIENT_OWNERSHIP_READ_ERRORS.get(code, ())):
+                        cache[key] = (signature, now, None, dict(detail))
             raise
         if (not isinstance(payload, Mapping) or payload.get("schemaVersion") != "strategy-positions.v1"
                 or not isinstance(payload.get("positions"), list)):

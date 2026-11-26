@@ -119,18 +119,25 @@ async def test_native_projection_http_preserves_each_strategy_cost_quantity_and_
 
 
 @pytest.mark.asyncio
-async def test_missing_flat_boundary_is_throttled_and_rechecked_after_a_fill():
+@pytest.mark.parametrize("detail", [
+    "strategy_position_flat_boundary_unavailable",
+    {"code": "ACCOUNT_SCOPE_UNAVAILABLE", "reason": "UPSTREAM_UNAVAILABLE"},
+    {"code": "ACCOUNT_SCOPE_UNAVAILABLE", "reason": "PROVIDER_TIMEOUT"},
+    {"code": "STRATEGY_POSITIONS_BROKER_UNAVAILABLE", "reason": "timeout"},
+])
+async def test_unavailable_ownership_is_throttled_and_rechecked_after_a_fill(detail):
     service, context, repo, client, *_ = await setup()
     original_read = client.strategy_positions
     client.strategy_positions = AsyncMock(side_effect=[
-        OrdersClientResponseError(503, "strategy_position_flat_boundary_unavailable"),
-        OrdersClientResponseError(503, "strategy_position_flat_boundary_unavailable"),
+        OrdersClientResponseError(503, detail),
+        OrdersClientResponseError(503, detail),
     ])
     try:
         with pytest.raises(OrdersClientResponseError):
             await contexts(service, context)
-        with pytest.raises(RecentOwnershipFailure):
+        with pytest.raises(RecentOwnershipFailure) as cached:
             await contexts(service, context)
+        assert cached.value.detail == detail
         assert client.strategy_positions.await_count == 1
         with pytest.raises(OrdersClientResponseError):
             await contexts(service, context, refresh=True)
