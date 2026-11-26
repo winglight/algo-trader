@@ -137,8 +137,7 @@ class ConditionalApiTests(IsolatedAsyncioTestCase):
         self.assertEqual(invalid.json()["detail"]["code"], "COPILOT_CONDITIONAL_ENTRY_REWARD_RISK_TOO_LOW")
         self.evidence["adviceValidUntil"] = (NOW + timedelta(minutes=4)).timestamp()
         expiring = (await self.client.get(PATH)).json()
-        self.assertFalse(expiring["canArm"])
-        self.assertEqual(expiring["reason"], "COPILOT_CONDITIONAL_EXPIRY_TOO_SOON")
+        self.assertTrue(expiring["canArm"])
         self.evidence["adviceValidUntil"] = (NOW + timedelta(minutes=40)).timestamp()
         preview = (await self.client.get(PATH)).json()
         response = await self.client.post(PATH, json={"quantity": 1, "expiresAt": self.body["expiresAt"],
@@ -181,6 +180,45 @@ class ConditionalApiTests(IsolatedAsyncioTestCase):
         self.publish.assert_awaited_once_with(api.STATUS_TOPIC, {
             "username":"owner_user", "operationId":armed["operationId"], "revision":2,
         })
+        self.orders.submit_order_intent.assert_not_awaited()
+
+    async def test_monitoring_window_starts_at_first_full_bar_and_includes_its_final_close(self):
+        self.evidence.update(trigger="close_break", adviceValidUntil=(NOW + timedelta(minutes=4)).timestamp())
+        preview = await self.review()
+        self.assertTrue(preview["canArm"])
+        self.assertEqual(preview["monitoringPolicy"], {"minMinutes":15, "maxMinutes":60, "stepMinutes":5, "defaultMinutes":30})
+        body = {"quantity":1, "entryPrice":25895.0, "previewBinding":preview["previewBinding"]}
+        for minutes in (14, 17, 65):
+            self.assertEqual((await self.client.post(PATH, json={**body, "monitoringMinutes":minutes})).status_code, 422)
+        body["monitoringMinutes"] = 15
+        response = await self.client.post(PATH, json=body)
+        self.assertEqual(response.status_code, 200, response.text)
+        receipt = response.json()
+        self.assertEqual(receipt["firstEligibleBarStart"], NOW.replace(minute=35).isoformat())
+        self.assertEqual(receipt["lastEligibleCloseAt"], NOW.replace(minute=50).timestamp())
+        self.assertEqual(receipt["expiresAt"], NOW.replace(minute=51).timestamp())
+        self.assertEqual((await self.client.post(PATH, json=body)).json(), receipt)
+        for minute in (40, 45):
+            self.now = NOW.replace(minute=minute, second=2)
+            await api.consume_confirmed_bar(self.service, confirmed(minute, close=25885.50))
+        self.risk.evaluate_order.assert_not_awaited()
+        self.now = NOW.replace(minute=50, second=25)
+        await api.expire_waiting_operations(self.service, self.now)
+        self.risk.evaluate_order.return_value = SimpleNamespace(permitted=False)
+        await api.consume_confirmed_bar(self.service, confirmed(50))
+        result = (await self.client.get(PATH)).json()
+        self.assertEqual(result["reason"], "COPILOT_CONDITIONAL_RISK_UNAVAILABLE_OR_DENIED")
+        self.risk.evaluate_order.assert_awaited_once()
+        self.orders.submit_order_intent.assert_not_awaited()
+
+    async def test_late_confirmation_cannot_arm_stale_advice(self):
+        self.evidence["adviceValidUntil"] = (NOW + timedelta(seconds=1)).timestamp()
+        preview = await self.review()
+        self.assertTrue(preview["canArm"])
+        self.now = NOW + timedelta(seconds=1)
+        response = await self.client.post(PATH, json={"quantity":1, "entryPrice":25895.0,
+            "monitoringMinutes":30, "previewBinding":preview["previewBinding"]})
+        self.assertEqual(response.json()["detail"]["code"], "COPILOT_CONDITIONAL_ADVICE_EXPIRED")
         self.orders.submit_order_intent.assert_not_awaited()
 
     async def test_sunday_evening_arms_and_routes_only_after_the_confirmed_bar(self):

@@ -5,12 +5,12 @@ import hmac
 import json
 import logging
 from contextlib import asynccontextmanager, suppress
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from math import ceil
 
 from fastapi import Depends, HTTPException, Query, Request
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, model_validator
 
 from ati_shared_sdk.common.copilot.contracts import canonical
 from ati_shared_sdk.common.copilot.trade_plans import conditional_entry_boundary, meets_reward_risk
@@ -20,7 +20,7 @@ from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 
 from src.copilot_conditional_events import CLOSE_CHANNEL, STATUS_TOPIC
 from .copilot_conditional_state import (
-    ACTIVE, BAR, MAX_RETEST_BARS, UTC,
+    ACTIVE, BAR, MAX_FINAL_EVENT_AGE, MAX_RETEST_BARS, UTC,
     FinalBar, cap_allows_trigger, entry_cap, expire, step, terminal,
 )
 from .copilot_plans import (
@@ -31,6 +31,7 @@ from .copilot_plans import (
 LOGGER = logging.getLogger(__name__)
 JOURNAL = "strategy_copilot_plan_executions"
 SCAN_PAGE_SIZE = 128
+MONITORING_POLICY = {"minMinutes": 15, "maxMinutes": 60, "stepMinutes": 5, "defaultMinutes": 30}
 
 
 class ConditionalProtection(ProtectionChoices):
@@ -40,8 +41,17 @@ class ConditionalProtection(ProtectionChoices):
 
 
 class ArmPlan(ConditionalProtection):
-    expires_at: float = Field(alias="expiresAt", gt=0)
+    monitoring_minutes: int | None = Field(default=None, alias="monitoringMinutes",
+        ge=MONITORING_POLICY["minMinutes"], le=MONITORING_POLICY["maxMinutes"],
+        multiple_of=MONITORING_POLICY["stepMinutes"])
+    expires_at: float | None = Field(default=None, alias="expiresAt", gt=0)
     preview_binding: str = Field(alias="previewBinding", pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def one_monitoring_window(self):
+        if (self.monitoring_minutes is None) == (self.expires_at is None):
+            raise ValueError("Provide one monitoring duration or a legacy expiry")
+        return self
 
 
 def reject(code, status=409):
@@ -242,12 +252,9 @@ def _now():
     return datetime.now(UTC)
 
 
-def first_eligible_bar(now, plan, expiry):
-    # An eligible candle must open at or after arming and close before expiry.
+def first_eligible_bar(now):
     interval = int(BAR.total_seconds())
-    start = datetime.fromtimestamp(ceil(now.timestamp() / interval) * interval, UTC)
-    required_bars = 2 if plan["trigger"] == "close_break_retest" else 1
-    return start if (start + required_bars * BAR).timestamp() < expiry else None
+    return datetime.fromtimestamp(ceil(now.timestamp() / interval) * interval, UTC)
 
 
 def listener_ready(request):
@@ -311,11 +318,11 @@ async def _preview(turn_id, plan_id, request, user, *, target_index, choices=Non
     plan = await make_plan(service, evidence, now, target_index=target_index, protected=protected, choices=choices)
     reason = ("COPILOT_CONDITIONAL_FINAL_BAR_SOURCE_UNAVAILABLE" if not listener_ready(request) else
               "COPILOT_CONDITIONAL_ENTRY_CAP_REQUIRES_REVIEW" if not cap_allows_trigger(plan) else
-              "COPILOT_CONDITIONAL_EXPIRY_TOO_SOON" if "minimumGrossRewardRisk" in plan and
-              first_eligible_bar(_now(), plan, plan["adviceValidUntil"]) is None else None)
+              "COPILOT_CONDITIONAL_ADVICE_EXPIRED" if _now().timestamp() >= plan["adviceValidUntil"] else None)
     return {"status": "not_started", "operationId": operation, "executionMode": "conditional",
             "dispatchMode": "standard", "brokerSubmitted": False, "barsWaited": 0,
             "revision": 0, "conditionalPlan": plan, "canArm": reason is None, "conditionalRolloutEnabled":True,
+            "monitoringPolicy": MONITORING_POLICY,
             "previewBinding": preview_binding(identity, turn_id, plan_id, evidence, provenance, plan),
             **({"reason": reason} if reason is not None else {})}
 
@@ -328,10 +335,7 @@ async def arm_conditional(
     service = request.app.state.strategy_spec_service
     repository = service.repository
     operation = operation_id(identity["owner"], turn_id, plan_id)
-    request_values = payload.model_dump(by_alias=True)
-    for key in ("entryPrice", "stopLossPrice", "takeProfitPrices", "firstTakeProfitQuantity"):
-        if request_values[key] is None:
-            request_values.pop(key)
+    request_values = payload.model_dump(by_alias=True, exclude_none=True)
     if request_values["eeMode"] == "fixed":
         request_values.pop("eeMode")
     request_json = canonical(request_values)
@@ -364,10 +368,19 @@ async def arm_conditional(
         if not listener_ready(request):
             raise reject("COPILOT_CONDITIONAL_FINAL_BAR_SOURCE_UNAVAILABLE", 503)
         armed = _now()
-        effective_expiry = min(payload.expires_at, plan["adviceValidUntil"])
-        next_start = first_eligible_bar(armed, plan, effective_expiry)
-        if next_start is None:
-            raise reject("COPILOT_CONDITIONAL_EXPIRY_TOO_SOON")
+        if armed.timestamp() >= plan["adviceValidUntil"]:
+            raise reject("COPILOT_CONDITIONAL_ADVICE_EXPIRED")
+        next_start = first_eligible_bar(armed)
+        window = {}
+        if payload.monitoring_minutes is not None:
+            last_close = next_start + timedelta(minutes=payload.monitoring_minutes)
+            window = {"lastEligibleCloseAt": last_close.timestamp()}
+            effective_expiry = (last_close + MAX_FINAL_EVENT_AGE).timestamp()
+        else:
+            effective_expiry = min(payload.expires_at, plan["adviceValidUntil"])
+            required_bars = 2 if plan["trigger"] == "close_break_retest" else 1
+            if (next_start + required_bars * BAR).timestamp() >= effective_expiry:
+                raise reject("COPILOT_CONDITIONAL_EXPIRY_TOO_SOON")
         plan["quantity"] = payload.quantity
         if not conditional_rollout_enabled(service):
             raise reject("COPILOT_CONDITIONAL_ROLLOUT_DISABLED", 503)
@@ -376,6 +389,7 @@ async def arm_conditional(
             "dispatchMode": "standard", "brokerSubmitted": False, "barsWaited": 0,
             "revision": 1, "conditionalPlan": plan, "armedAt": armed.timestamp(),
             "expiresAt": effective_expiry, "firstEligibleBarStart": next_start.isoformat(),
+            **window,
             "previewBinding": expected,
             "_username": user.username, "_provenance": provenance,
         }

@@ -127,7 +127,8 @@ def step(receipt, bar, now):
         return receipt
     if not timedelta(0) <= now - bar.end <= MAX_FINAL_EVENT_AGE:
         return receipt
-    if bar.start.timestamp() < receipt["armedAt"] or bar.end.timestamp() > receipt["expiresAt"]:
+    last_close = receipt.get("lastEligibleCloseAt", receipt["expiresAt"])
+    if bar.start.timestamp() < receipt["armedAt"] or bar.end.timestamp() > last_close:
         return receipt
     previous = from_iso(receipt["lastBarEnd"]) if receipt.get("lastBarEnd") else None
     if previous is not None and bar.end <= previous:
