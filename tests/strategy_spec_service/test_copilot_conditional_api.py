@@ -167,6 +167,22 @@ class ConditionalApiTests(IsolatedAsyncioTestCase):
         self.risk.assert_not_called()
         self.orders.assert_not_called()
 
+    async def test_expiry_pushes_without_another_finalized_bar(self):
+        armed = (await self.client.post(PATH, json=self.body)).json()
+        self.publish.reset_mock()
+        await api.expire_waiting_operations(self.service, NOW + timedelta(minutes=39))
+        self.publish.assert_not_called()
+        await api.expire_waiting_operations(self.service, NOW + timedelta(minutes=40))
+        await api.expire_waiting_operations(self.service, NOW + timedelta(minutes=41))
+        row = await api.read_row(self.repo, armed["operationId"])
+        stored = json.loads(row["receipt_json"])
+        self.assertEqual(stored["status"], "expired")
+        self.assertEqual(stored["revision"], 2)
+        self.publish.assert_awaited_once_with(api.STATUS_TOPIC, {
+            "username":"owner_user", "operationId":armed["operationId"], "revision":2,
+        })
+        self.orders.submit_order_intent.assert_not_awaited()
+
     async def test_sunday_evening_arms_and_routes_only_after_the_confirmed_bar(self):
         armed_at = api.datetime(2026, 11, 22, 23, 31, tzinfo=api.UTC)
         self.now = armed_at

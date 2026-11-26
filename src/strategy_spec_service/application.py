@@ -705,22 +705,25 @@ def create_app(
                 _synchronize_market_data_subscriptions(),
                 name="strategy-spec-market-data-subscription-sync",
             )
-        conditional_listener = None
+        conditional_tasks = []
         if redis_manager is not None and repository is not None:
-            from .copilot_conditional import listen_confirmed_bars
+            from .copilot_conditional import listen_confirmed_bars, sweep_conditional_expiry
 
             ready = asyncio.Event()
             app.state.copilot_conditional_listener_ready = ready
-            conditional_listener = asyncio.create_task(
-                listen_confirmed_bars(app.state.strategy_spec_service, redis_manager, ready),
-                name="copilot-conditional-confirmed-bars",
-            )
+            conditional_tasks = [
+                asyncio.create_task(listen_confirmed_bars(app.state.strategy_spec_service, redis_manager, ready),
+                                    name="copilot-conditional-confirmed-bars"),
+                asyncio.create_task(sweep_conditional_expiry(app.state.strategy_spec_service),
+                                    name="copilot-conditional-expiry"),
+            ]
         try:
             yield
         finally:
-            if conditional_listener is not None:
-                conditional_listener.cancel()
-                await asyncio.gather(conditional_listener, return_exceptions=True)
+            for task in conditional_tasks:
+                task.cancel()
+            if conditional_tasks:
+                await asyncio.gather(*conditional_tasks, return_exceptions=True)
 
         screener_execution = getattr(app.state,'screener_execution',None)
         if screener_execution is not None:

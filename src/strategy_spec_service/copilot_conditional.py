@@ -498,6 +498,46 @@ async def retain_processing_error(service, operation):
         LOGGER.warning("Copilot conditional error receipt unavailable (%s)", type(error).__name__)
 
 
+async def expire_waiting_operations(service, now):
+    """Publish expiry even when the market stops producing eligible closes."""
+    repository = service.repository
+    cursor = ""
+    while True:
+        rows = await repository.fetch_all(f"""SELECT operation_id FROM {JOURNAL}
+            WHERE state='conditional' AND operation_id > ? AND expires_at <= ?
+              AND JSON_UNQUOTE(JSON_EXTRACT(receipt_json,'$.status')) IN ('waiting_breakout','waiting_retest')
+            ORDER BY operation_id LIMIT {SCAN_PAGE_SIZE}""", (cursor, now.timestamp()))
+        for row in rows:
+            operation = row["operation_id"]
+            async with locked(repository, operation, require=False) as acquired:
+                if not acquired:
+                    continue
+                current = await read_row(repository, operation)
+                if current is None or current["state"] != "conditional":
+                    continue
+                receipt = _receipt(current)
+                result = expire(receipt, now)
+                if result is receipt:
+                    continue
+                await persist(repository, result)
+            await notify(service, result)
+        if len(rows) < SCAN_PAGE_SIZE:
+            return
+        cursor = rows[-1]["operation_id"]
+
+
+async def sweep_conditional_expiry(service):
+    await service.repository.execute(SCHEMA)
+    while True:
+        try:
+            await expire_waiting_operations(service, _now())
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            LOGGER.warning("Copilot conditional expiry check unavailable (%s)", type(error).__name__)
+        await asyncio.sleep(5)
+
+
 async def listen_confirmed_bars(service, redis_manager, ready):
     await service.repository.execute(SCHEMA)
     channel = PubSubChannel(redis_manager)
