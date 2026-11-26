@@ -97,6 +97,8 @@ async def owned_plan(repository, owner, turn_id, plan_id, *, enforce_disposition
         raise HTTPException(409,detail={'code':'COPILOT_PLAN_REVALIDATION_FAILED'}) from None
     if enforce_disposition and trigger in {'close_break', 'close_break_retest'}:
         plan['adviceValidUntil'] = raw['adviceValidUntil']
+        if 'entryPriceBoundary' in raw:
+            plan.update(entryPriceBoundary=raw['entryPriceBoundary'], minimumRewardRisk=format(minimum_reward_risk, 'f'))
     question = result.get('originQuestion') or inputs.get('text','')
     provenance = dict(sessionId=row['session_id'],turnId=turn_id,planId=plan_id,
         contextId=result.get('contextId'),contextHash=result['contextHash'],

@@ -155,8 +155,19 @@ def test_qualified_plan_is_reviewed_before_breakout_after_a_generic_hold(monkeyp
     assert result['recommendation'] == 'CONDITIONAL' and result['executionAuthority'] is False
     plan, = result['tradePlans']
     assert (plan['entryPrice'], plan['stopLossPrice'], plan['takeProfitPrices']) == ('116', '110.5', ['130'])
+    assert plan['entryPriceBoundary'] == '117'
     assert plan['adviceValidUntil'] > now.timestamp()
     assert 'Review the plan now' in result['answer'] and 'Volume so far 417.00' in result['answer']
+
+
+def test_conditional_entry_needs_tick_room_beyond_trigger_at_the_reward_risk_floor():
+    from ati_shared_sdk.common.copilot.trade_plans import conditional_entry_boundary
+
+    assert conditional_entry_boundary('sell', '25805.50', '25818.75', ['25778.5', '25765'],
+                                      '.25', Decimal('1.5')) == Decimal('25802.75')
+    assert conditional_entry_boundary('sell', '26369.25', '26416.5', ['26321.5'],
+                                      '.25', Decimal('1.5')) is None
+    assert conditional_entry_boundary('buy', '100', '98', ['103'], '.25', Decimal('1.5')) is None
 
 
 def test_shortlist_uses_actual_trade_distance_and_the_forming_bar_range():
@@ -366,6 +377,7 @@ def test_plan_capture_recovers_once_when_history_cutoff_crosses_a_five_minute_cl
 def test_latest_closed_edge_can_be_monitored_without_an_extra_bar(monkeypatch, forming_available):
     now, context = pending_breakout_snapshot()
     monkeypatch.setattr('src.copilot_service.chat.datetime', SimpleNamespace(now=lambda _: now))
+    context['parts'][0]['data']['items'][1]['high'] = 131
     context['parts'][0]['data']['items'][-1].update(high=117, close=116.25)
     context['parts'][1]['data']['price'] = 116.5
     if forming_available:
@@ -384,7 +396,8 @@ def test_latest_closed_edge_can_be_monitored_without_an_extra_bar(monkeypatch, f
                                      messages=[], constraints={}, context=context))
     assert result['recommendation'] == 'CONDITIONAL'
     plan, = result['tradePlans']
-    assert (plan['entryPrice'], plan['stopLossPrice'], plan['takeProfitPrices']) == ('117', '110.5', ['130'])
+    assert (plan['entryPrice'], plan['stopLossPrice'], plan['takeProfitPrices']) == ('117', '110.5', ['131'])
+    assert plan['entryPriceBoundary'] == '117.25'
     assert result['executionAuthority'] is False
 
 

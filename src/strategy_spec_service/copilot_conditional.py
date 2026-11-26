@@ -6,12 +6,14 @@ import json
 import logging
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime
+from decimal import Decimal
 from math import ceil
 
 from fastapi import Depends, HTTPException, Query, Request
 from pydantic import ConfigDict, Field
 
 from ati_shared_sdk.common.copilot.contracts import canonical
+from ati_shared_sdk.common.copilot.trade_plans import conditional_entry_boundary, meets_reward_risk
 from ati_shared_sdk.common.http_security import get_current_user
 from ati_shared_sdk.common.pricing_defaults import resolve_min_price_increment
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
@@ -174,6 +176,19 @@ async def make_plan(service, evidence, now, *, target_index=0, protected=None, c
     targets = configured["takeProfitPrices"]
     first_quantity = configured.get("partialCloseQuantity")
     target = targets[1 if first_quantity else target_index]
+    minimum = evidence.get("minimumRewardRisk")
+    boundary = configured["entryPrice"]
+    if minimum is not None:
+        minimum = Decimal(minimum)
+        expected_boundary = conditional_entry_boundary(evidence["side"], evidence["entryPrice"],
+            evidence["stopLossPrice"], evidence["takeProfitPrices"], tick, minimum)
+        if expected_boundary is None or expected_boundary != Decimal(str(evidence["entryPriceBoundary"])):
+            raise reject("COPILOT_CONDITIONAL_PRICE_BOUNDARY_UNAVAILABLE", 422)
+        if choices is None or choices.entry_price is None:
+            boundary = format(expected_boundary.normalize(), "f")
+        if not meets_reward_risk(evidence["side"], boundary, configured["stopLossPrice"],
+                                 targets if first_quantity else [target], minimum):
+            raise reject("COPILOT_CONDITIONAL_ENTRY_REWARD_RISK_TOO_LOW", 422)
     plan = {
         "schemaVersion": "ati.copilot.conditional-plan.v1",
         "symbol": evidence["symbol"], "timeframe": "5m", "side": evidence["side"],
@@ -181,14 +196,15 @@ async def make_plan(service, evidence, now, *, target_index=0, protected=None, c
         "stopLossPrice": configured["stopLossPrice"], "takeProfitPrice": target, "targetIndex": target_index,
         "takeProfitChoices": targets,
         **({"protection": {
-            "entryPrice": configured["entryPrice"], "stopLossPrice": configured["stopLossPrice"],
+            "entryPrice": boundary, "stopLossPrice": configured["stopLossPrice"],
             "takeProfitPrices": targets, "firstTakeProfitQuantity": first_quantity, "eeMode": choices.ee_mode,
             "entryLimitEdited": choices.entry_price is not None, "quantity": choices.quantity,
         }} if choices is not None else {}),
         "maxRetestBars": MAX_RETEST_BARS if evidence["trigger"] == "close_break_retest" else 0,
         "tickSize": str(tick), "contract": {"id": cid, "localSymbol": local},
-        "sourceSubscriptionId": stream, "entryPriceBoundary": configured["entryPrice"],
+        "sourceSubscriptionId": stream, "entryPriceBoundary": boundary,
         "priceEvidence": "finalized_trade_bar_close", "adviceValidUntil": deadline,
+        **({"minimumGrossRewardRisk": format(minimum, "f")} if minimum is not None else {}),
     }
     try:
         plan["entryPriceBoundary"] = format(entry_cap(plan).normalize(), "f")
@@ -224,6 +240,14 @@ async def _target(service, identity, turn_id, plan_id):
 
 def _now():
     return datetime.now(UTC)
+
+
+def first_eligible_bar(now, plan, expiry):
+    # An eligible candle must open at or after arming and close before expiry.
+    interval = int(BAR.total_seconds())
+    start = datetime.fromtimestamp(ceil(now.timestamp() / interval) * interval, UTC)
+    required_bars = 2 if plan["trigger"] == "close_break_retest" else 1
+    return start if (start + required_bars * BAR).timestamp() < expiry else None
 
 
 def listener_ready(request):
@@ -286,7 +310,9 @@ async def _preview(turn_id, plan_id, request, user, *, target_index, choices=Non
         protected, _ = apply_confirmed_choices(evidence, choices, provenance)
     plan = await make_plan(service, evidence, now, target_index=target_index, protected=protected, choices=choices)
     reason = ("COPILOT_CONDITIONAL_FINAL_BAR_SOURCE_UNAVAILABLE" if not listener_ready(request) else
-              "COPILOT_CONDITIONAL_ENTRY_CAP_REQUIRES_REVIEW" if not cap_allows_trigger(plan) else None)
+              "COPILOT_CONDITIONAL_ENTRY_CAP_REQUIRES_REVIEW" if not cap_allows_trigger(plan) else
+              "COPILOT_CONDITIONAL_EXPIRY_TOO_SOON" if "minimumGrossRewardRisk" in plan and
+              first_eligible_bar(_now(), plan, plan["adviceValidUntil"]) is None else None)
     return {"status": "not_started", "operationId": operation, "executionMode": "conditional",
             "dispatchMode": "standard", "brokerSubmitted": False, "barsWaited": 0,
             "revision": 0, "conditionalPlan": plan, "canArm": reason is None, "conditionalRolloutEnabled":True,
@@ -339,12 +365,8 @@ async def arm_conditional(
             raise reject("COPILOT_CONDITIONAL_FINAL_BAR_SOURCE_UNAVAILABLE", 503)
         armed = _now()
         effective_expiry = min(payload.expires_at, plan["adviceValidUntil"])
-        # Every triggering bar must be entirely after arming. A partial or prior
-        # bar cannot become the breakout retroactively.
-        interval = int(BAR.total_seconds())
-        next_start = datetime.fromtimestamp(ceil(armed.timestamp() / interval) * interval, UTC)
-        required_bars = 2 if plan["trigger"] == "close_break_retest" else 1
-        if (next_start + required_bars * BAR).timestamp() >= effective_expiry:
+        next_start = first_eligible_bar(armed, plan, effective_expiry)
+        if next_start is None:
             raise reject("COPILOT_CONDITIONAL_EXPIRY_TOO_SOON")
         plan["quantity"] = payload.quantity
         if not conditional_rollout_enabled(service):

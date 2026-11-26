@@ -1,7 +1,8 @@
 """Suggest evidence-backed breakout setups while the trigger is still pending."""
 
 from ati_shared_sdk.common.copilot.facts import numeric
-from ati_shared_sdk.common.copilot.trade_plans import MINIMUM_RECOMMENDATION_REWARD_RISK
+from ati_shared_sdk.common.copilot.trade_plans import MINIMUM_RECOMMENDATION_REWARD_RISK, conditional_entry_boundary
+from ati_shared_sdk.common.pricing_defaults import resolve_min_price_increment
 
 from .chart_live import current_chart_bar
 from .conditional_advice import stamp
@@ -21,6 +22,7 @@ def nearby_candidates(context, market, *, rejected=None, minimum_reward_risk=MIN
     latest = bars[-1]
     rejected = rejected if rejected is not None else {}
     rows = market.primary['data']['items']
+    tick = resolve_min_price_increment(scope['instrument'], 'FUT')
 
     candidates = []
     for side, levels, stops, trigger_field, stop_field, sign in (
@@ -95,6 +97,9 @@ def nearby_candidates(context, market, *, rejected=None, minimum_reward_risk=MIN
                 previous = failures.get('COPILOT_OUTPUT_PLAN_QUALITY')
                 if previous is None or reward * previous['risk'] > previous['reward'] * risk:
                     failures['COPILOT_OUTPUT_PLAN_QUALITY'] = dict(level=level, risk=risk, reward=reward)
+                continue
+            if conditional_entry_boundary(side, level, stop_level, [target_level], tick, minimum_reward_risk) is None:
+                failures.setdefault('COPILOT_ADVICE_NO_ENTRY_ROOM', dict(level=level, tick=tick))
                 continue
             fields = (('entry', entry, trigger_field), ('stop', stop, stop_field), ('target', target, trigger_field))
             facts = [dict(id=side + '_' + key, label=key, operation='value', sources=[

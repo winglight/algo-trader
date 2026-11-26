@@ -80,6 +80,13 @@ def describe_rejection(reason, side, values, chinese, minimum_reward_risk):
     """Describe a failed test using only prices and clocks resolved by the server."""
     buy = side == 'buy'
     level = values['level']
+    if reason == 'COPILOT_ADVICE_NO_ENTRY_ROOM':
+        if values['tick'] is None:
+            return ('合约的价格步长无法核验。' if chinese else 'The contract tick size could not be verified.')
+        return (f'候选水平 {level:.2f} 的突破侧没有符合 {values["tick"]:g} 点步长、且仍能达到 '
+                f'{minimum_reward_risk:f}:1 毛收益风险比的入场限价。' if chinese else
+                f'No entry limit beyond {level:.2f} fits the {values["tick"]:g}-point tick and the '
+                f'{minimum_reward_risk:f}:1 gross reward/risk minimum.')
     if reason == 'COPILOT_ADVICE_TRIGGER_TOO_FAR':
         price, distance, budget = (values[key] for key in ('price', 'distance', 'budget'))
         return (f'候选水平 {level:.2f} 距最新成交 {price:.2f} 有 {distance:.2f} 点，超过 {budget:.2f} 点上限。'

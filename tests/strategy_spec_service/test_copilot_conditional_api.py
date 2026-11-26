@@ -125,6 +125,29 @@ class ConditionalApiTests(IsolatedAsyncioTestCase):
         choices = {k:v for k,v in self.body.items() if k not in {"expiresAt", "previewBinding"}}
         return (await self.client.post(PATH + "/preview", json={**choices, **overrides})).json()
 
+    async def test_auto_prepared_sell_floor_requires_no_price_review_and_rechecks_edits(self):
+        self.evidence.update(side="sell", trigger="close_break", entryPrice="25805.50", stopLossPrice="25818.75",
+                             takeProfitPrices=["25778.50"], entryPriceBoundary="25802.75", minimumRewardRisk="1.5")
+        preview = (await self.client.get(PATH)).json()
+        self.assertTrue(preview["canArm"])
+        self.assertEqual(preview["conditionalPlan"]["entryPriceBoundary"], "25802.75")
+        self.assertEqual(preview["conditionalPlan"]["minimumGrossRewardRisk"], "1.5")
+        invalid = await self.client.post(PATH + "/preview", json={"quantity": 1, "entryPrice": 25802.50})
+        self.assertEqual(invalid.status_code, 422)
+        self.assertEqual(invalid.json()["detail"]["code"], "COPILOT_CONDITIONAL_ENTRY_REWARD_RISK_TOO_LOW")
+        self.evidence["adviceValidUntil"] = (NOW + timedelta(minutes=4)).timestamp()
+        expiring = (await self.client.get(PATH)).json()
+        self.assertFalse(expiring["canArm"])
+        self.assertEqual(expiring["reason"], "COPILOT_CONDITIONAL_EXPIRY_TOO_SOON")
+        self.evidence["adviceValidUntil"] = (NOW + timedelta(minutes=40)).timestamp()
+        preview = (await self.client.get(PATH)).json()
+        response = await self.client.post(PATH, json={"quantity": 1, "expiresAt": self.body["expiresAt"],
+                                                     "previewBinding": preview["previewBinding"]})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["status"], "waiting_breakout")
+        self.assertEqual(response.json()["conditionalPlan"]["entryPriceBoundary"], "25802.75")
+        self.orders.submit_order_intent.assert_not_awaited()
+
     def direct(self, *, turn="1"):
         return {"turnId": turn * 32, "planId": "long", "executionMode": "direct",
                 **{key: value for key, value in self.body.items() if key not in {"previewBinding", "entryPrice"}}}
@@ -599,8 +622,9 @@ class ConditionalApiTests(IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get(PATH.removesuffix("/conditional"))).json()["executionDisposition"],
                          "immediate")
         fill = {"id":101,"status":"Submitted"}
-        with patch.object(copilot_direct, "prepare", AsyncMock(return_value={
-                "executionMode":"direct","orderType":"limit","marketPrice":25887,"entryPrice":25886.75})) as prepare:
+        with patch.object(legacy, "time", SimpleNamespace(time=lambda: self.now.timestamp())), patch.object(
+                copilot_direct, "prepare", AsyncMock(return_value={
+                    "executionMode":"direct","orderType":"limit","marketPrice":25887,"entryPrice":25886.75})) as prepare:
             with patch.object(copilot_direct, "submit", AsyncMock(return_value=fill)) as submit:
                 response = await self.client.post("/spec/copilot/plans/execute", json=self.direct())
                 self.assertEqual(response.status_code, 200, response.text)
