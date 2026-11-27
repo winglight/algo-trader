@@ -12,7 +12,7 @@ from ati_shared_sdk.common.options.market_reads import market_scope
 from ati_shared_sdk.common.options.valuation import OptionValuationRequest,implied_volatility,value_option
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.canonical import digest
-from src.market_data.chain_iv import _closed_dividend_gap, trade_bar_calibration
+from src.market_data.chain_iv import _closed_dividend_gap, _prior_session_quote, trade_bar_calibration
 
 SPEC=OptionExecutionSpec.model_validate(json.loads((Path(__file__).parents[1]/'orders/fixtures/options-journal.json').read_text())['spec'])
 AT='2026-10-05T14:00:00Z';CLOSE='2026-10-05T13:59:00Z'
@@ -25,6 +25,18 @@ def test_dividend_history_can_bridge_thanksgiving_but_not_a_trading_open():
     assert _closed_dividend_gap(prior_close, utc_datetime('2026-11-27T05:00:00Z'))
     assert not _closed_dividend_gap(prior_close, utc_datetime('2026-11-28T05:00:00Z'))
     assert not _closed_dividend_gap(utc_datetime('2026-11-25T20:30:00Z'), utc_datetime('2026-11-27T05:00:00Z'))
+
+
+@pytest.mark.parametrize('quote_at,now,accepted', [
+    ('2026-11-25T21:14:59Z','2026-11-27T12:00:00Z',True),
+    ('2026-11-25T21:16:00Z','2026-11-27T12:00:00Z',False),
+    ('2026-11-24T21:14:59Z','2026-11-27T12:00:00Z',False),
+    ('2026-11-25T21:14:59Z','2026-11-27T14:30:00Z',False),
+    ('2026-11-27T18:14:59Z','2026-11-29T12:00:00Z',True),
+])
+def test_only_actual_previous_session_extends_the_research_iv_window(quote_at,now,accepted):
+    from ati_shared_sdk.common.options.canonical import utc_datetime
+    assert _prior_session_quote(utc_datetime(quote_at),utc_datetime(now)) == accepted
 
 
 def valuation(leg):

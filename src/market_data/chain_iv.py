@@ -22,10 +22,31 @@ def _closed_dividend_gap(quote_at, covered_from):
             and covered_from <= calendar.session_open(calendar.next_session(day)))
 
 
+def _prior_session_quote(quote_at, now):
+    """Allow the actual last session over a holiday, up to the next open."""
+    import exchange_calendars
+
+    if not timedelta(0) <= now-quote_at <= timedelta(days=7):
+        return False
+    calendar = exchange_calendars.get_calendar('XNYS')
+    day = now.astimezone(ZoneInfo('America/New_York')).date().isoformat()
+    if calendar.is_session(day):
+        if now >= calendar.session_open(day):
+            return False
+        session = calendar.previous_session(day)
+    else:
+        session = calendar.date_to_session(day, direction='previous')
+    # Eligible ETF options may trade for 15 minutes after the stock close.
+    return calendar.session_open(session) <= quote_at <= calendar.session_close(session) + timedelta(minutes=15)
+
+
 async def historical_calibration(service, target, request, quote):
     """Never substitute a current underlying price for a historical option quote."""
     at, now = utc_datetime(quote.as_of), utc_datetime(request.valuation_at)
-    require(timedelta(0) <= now-at <= timedelta(hours=36) and
+    within_window = timedelta(0) <= now-at <= timedelta(hours=36)
+    if not within_window and target.broker == 'IBKR' and getattr(quote,'reference_pricing_allowed',False):
+        within_window = (quote.quality == 'RESEARCH_ONLY' and _prior_session_quote(at, now))
+    require(within_window and
         utc_datetime(request.curve_as_of) <= at and
         all(utc_datetime(item.announced_at) <= at for item in request.dividends),
         'MODEL_IV_MISSING', 'No qualified historical inputs cover the original option quote.')
