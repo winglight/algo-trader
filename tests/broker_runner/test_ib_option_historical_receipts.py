@@ -1,19 +1,21 @@
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from algo_trader_broker_sdk import dataclass_to_payload
-from algo_trader_broker_sdk.options import BrokerOptionBinding, OptionExecutionRequest, OptionLegIntent
+from algo_trader_broker_sdk.options import BrokerOptionBinding, OptionExecutionRequest, OptionLegIntent, option_from_payload
 from ati_shared_sdk.common.options.account_evidence import account_key
-from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_string
+from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.models import ExecutionTarget
 from ati_shared_sdk.common.options.order_events import BrokerFactBatch, LegFeeFact, client_order_reference
 
 from algo_trader_broker_adapter_ibkr_paper.options_orders import acknowledgement
-from src.broker_adapters.options.ibkr import options_fee_revisions, submission_evidence
+from src.broker_adapters.options.ibkr import dispatch_recovery, options_fee_revisions, submission_evidence
+from src.broker_adapters.options.ibkr.extension import IBOptionHostExtension
 from src.broker_runner.options_normalization import scope_of
 from tests.orders.test_options_groups_mariadb import inputs
 
@@ -92,3 +94,42 @@ async def test_historical_generation_uses_exact_preparation_and_confirmed_parent
     record['receipt_hash'] = digest(record['receipt_payload'])
     with pytest.raises(OptionDomainError, match='did not confirm the retained native parent'):
         await submission_evidence.original_submission_target(sessions, current, raw)
+
+
+@pytest.mark.asyncio
+async def test_receipt_recovers_exact_filled_bag_from_retained_callbacks():
+    raw, _ = historical_submission()
+    event = strict_json_loads(raw['raw_payload'])
+    prepared = strict_json_loads(event['preparation'])
+    native = option_from_payload(OptionExecutionRequest, prepared['request'])
+    observation = event['observations'][0]
+    order = dict(observation['order'], whatIf=False, modelCode='')
+    prepared.update(client_id=order['clientId'], order_id=order['orderId'], native_account_ref=order['account'])
+    stamp = observation['observed_at']
+    parent = dict(kind='orderStatus', order=order, state={'status': 'Filled'}, observed_at=stamp,
+                  contract=dict(observation['contract'], currency='USD'))
+    fills = [dict(kind='execDetails', execution=dict(acctNumber=order['account'], permId=order['permId'],
+        clientId=order['clientId'], orderId=order['orderId'], orderRef=native.client_order_id, modelCode='',
+        side='BOT' if leg.side == 'BUY' else 'SLD', pendingPriceRevision=False, execId=f'0001.0000.{index:02x}.01',
+        shares=str(native.groups * leg.ratio), price='1', time=stamp), contract=dict(secType='OPT',
+            conId=int(leg.binding.broker_contract_id), localSymbol=leg.binding.local_symbol))
+        for index, leg in enumerate(native.legs, 1)]
+
+    def row(frame):
+        wire = canonical_bytes(dict(frame, native_account_ref=order['account']))
+        return dict(raw_payload=wire, raw_hash=sha256(wire).hexdigest(), observed_target=TARGET.model_dump(mode='json'))
+
+    rows = [row(parent), *(row(fill) for fill in fills)]
+
+    @asynccontextmanager
+    async def journal():
+        yield SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(mappings=lambda:
+              SimpleNamespace(all=lambda: rows))))
+
+    current = TARGET.model_copy(update={'expected_generation': TARGET.expected_generation + 1})
+    receipt = await IBOptionHostExtension().retained_dispatch_order(journal, current, native, prepared,
+                                                                  datetime.now(timezone.utc))
+    assert receipt.status == 'FILLED' and receipt.filled_groups == native.groups
+    assert receipt.parent_order_ref == str(order['permId'])
+    rows.pop()
+    assert await dispatch_recovery.retained_order(journal, TARGET, native, prepared, datetime.now(timezone.utc)) is None

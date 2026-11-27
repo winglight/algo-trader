@@ -6,6 +6,8 @@ from dataclasses import asdict, replace
 from datetime import timedelta
 from hashlib import sha256
 
+from algo_trader_broker_sdk import BrokerContractError
+from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import strict_json_loads, utc_datetime
 from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.models import ExecutionTarget
@@ -21,6 +23,56 @@ def matches_execution(row, native, prepared):
     execution = row['execution']
     return (execution.get('orderRef') == native.client_order_id or
         (execution.get('clientId'), execution.get('orderId')) == (prepared['client_id'], prepared['order_id']))
+
+
+async def retained_order(sessions, target, native, prepared, created):
+    """Recover a positive receipt from the exact Paper callback journal."""
+    from algo_trader_broker_adapter_ibkr_paper.options_reconciliation import order_state
+    from src.broker_runner.options_journal import _payload
+
+    async with sessions() as session:
+        rows = (await session.execute('''SELECT raw_payload, raw_hash, observed_target
+            FROM broker_option_raw_event
+            WHERE account_key=:key AND source='IB_OPTION_CALLBACK' AND normalized_hash IS NOT NULL
+              AND received_at>=:created AND :reference IN (
+                JSON_UNQUOTE(JSON_EXTRACT(raw_payload,'$.order.orderRef')),
+                JSON_UNQUOTE(JSON_EXTRACT(raw_payload,'$.execution.orderRef')))
+            ORDER BY received_at,receipt_id LIMIT 1001''',
+            {'key': account_key(target), 'created': created, 'reference': native.client_order_id})).mappings().all()
+    require(len(rows) <= 1000, 'NATIVE_ORDER_HISTORY_LIMIT', 'Receipt recovery exceeded its callback bound.')
+    parents, fills = [], []
+    account = prepared['native_account_ref']
+    for row in rows:
+        require(sha256(row['raw_payload']).hexdigest() == row['raw_hash'], 'RAW_AUTHORITY_CONFLICT',
+                'Retained receipt callback bytes changed.')
+        if ExecutionTarget.model_validate(_payload(row['observed_target'])) != target:
+            continue
+        frame = json.loads(row['raw_payload'])
+        require(frame.get('native_account_ref') == account, 'DISPATCH_EVIDENCE_INVALID',
+                'Retained receipt changed its original native account.')
+        if frame.get('kind') in {'openOrder', 'orderStatus'}:
+            original = frame['order']
+            if (original.get('clientId'), original.get('orderId')) == (prepared['client_id'], prepared['order_id']):
+                parents.append(frame)
+        elif frame.get('kind') == 'execDetails':
+            execution = frame['execution']
+            require((execution.get('clientId'), execution.get('orderId')) ==
+                    (prepared['client_id'], prepared['order_id']), 'DISPATCH_EVIDENCE_INVALID',
+                    'Retained fill changed the original native API order.')
+            fills.append(frame)
+
+    require(len({frame['order']['permId'] for frame in parents if frame['order']['permId'] > 0}) <= 1,
+            'NATIVE_ORDER_CONFLICT', 'Retained callbacks disagree about the original native parent.')
+    if not parents:
+        return None
+    latest = next((frame for frame in reversed(parents) if frame['state']['status'] == 'Filled'), parents[-1])
+    if latest['state']['status'] not in {'Submitted', 'PreSubmitted', 'Filled'}:
+        return None
+    try:
+        return order_state(native, dict(latest, received_at=latest['observed_at']), fills, account)
+    except BrokerContractError:
+        # The ordinary native recovery may have a later complete observation.
+        return None
 
 
 async def observe(adapter, scope, native, prepared, retain):

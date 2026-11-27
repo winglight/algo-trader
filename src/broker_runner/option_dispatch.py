@@ -288,13 +288,20 @@ class GuardedOptionDispatch:
         archive = OptionLifecycleArchive(self.repository.sessions)
         async def retain(raw):
             return await archive.retain(scope, raw)
-        observed = await state_extension(active).observe_dispatch(active, scope, native, prepared, retain)
-        require(observed is not None, 'OPTION_DISPATCH_UNKNOWN', 'The provider has no exact native recovery observation.')
+        extension = state_extension(active)
+        order = None
+        if current.environment == 'PAPER' and prepared is not None and saved.get('prepared_native_hash') == digest(prepared):
+            order = await extension.retained_dispatch_order(self.repository.sessions, current, native, prepared, saved['created_at'])
+        observed = None
+        if order is None:
+            observed = await extension.observe_dispatch(active, scope, native, prepared, retain)
+            order = observed['order'] if observed is not None else None
+        require(order is not None or observed is not None, 'OPTION_DISPATCH_UNKNOWN', 'The provider has no exact native recovery observation.')
         checked, after = await self.context.current_account(scope)
         require(checked is active and after == verified and await self.context.current_target() == current,
             'EXECUTION_TARGET_CHANGED', 'The native connection changed during receipt recovery.')
-        if observed['order'] is not None:
-            receipt = OptionDispatchReceipt(command_hash=command.payload_hash, native=dataclass_to_payload(observed['order']))
+        if order is not None:
+            receipt = OptionDispatchReceipt(command_hash=command.payload_hash, native=dataclass_to_payload(order))
             return await self.repository.recovered(command, receipt)
         # A matched broker order is positive evidence in either environment.
         # An empty read only supports the existing retired PAPER proof path.

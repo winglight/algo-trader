@@ -62,14 +62,14 @@ def _native_contract_failure(parsed, method, exc):
         broker_codes = [code for code in codes if type(code) is int] if isinstance(codes, list) else []
         LOGGER.warning('Native option what-if failed check=%s broker_codes=%s', check, broker_codes)
     if (method == 'preview_option_order' and type(parsed) is OptionExecutionRequest
-            and parsed.legs and all(leg.position_effect == 'CLOSE' for leg in parsed.legs)
             and exc.details.get('provider_id') == 'IBKR'
             and exc.details.get('operation') == 'OPTION_WHAT_IF'
-            and exc.details.get('position_effect') == 'CLOSE'
             and type(codes) is list and codes and all(type(code) is int and code == 201 for code in codes)):
-        return OptionDomainError('BROKER_CLOSE_WHAT_IF_REJECTED_201',
-            'IB rejected the hypothetical CLOSE what-if (phase=CLOSE_WHAT_IF, broker_code=201). '
-            'This is a preview rejection, not an actual OPEN or CLOSE order rejection.', status=502)
+        phase = exc.details.get('position_effect')
+        if phase in ('OPEN', 'CLOSE') and parsed.legs and all(leg.position_effect == phase for leg in parsed.legs):
+            return OptionDomainError(f'BROKER_{phase}_WHAT_IF_REJECTED_201',
+                f'IB rejected the hypothetical {phase} what-if (phase={phase}_WHAT_IF, broker_code=201). '
+                'This is a preview rejection, not an actual OPEN or CLOSE order rejection.', status=502)
     if method == 'preview_option_order':
         return OptionDomainError('BROKER_OPTIONS_CONTRACT_INVALID',
             'Native option what-if preview failed. Inspect the retained original broker evidence; '

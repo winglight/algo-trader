@@ -13,7 +13,8 @@ from tests.risk_service.test_paper_entry_provider import fixture
 async def native_close():
     request, provider, guardian, _ = fixture()
     await provider.policy(request)
-    return guardian.admission_activation.runner.preview_option_order.await_args_list[1].args[0]
+    opening = guardian.admission_activation.runner.preview_option_order.await_args.args[0]
+    return replace(opening, legs=tuple(replace(leg, position_effect='CLOSE') for leg in opening.legs))
 
 
 def failure(**changes):
@@ -60,3 +61,6 @@ async def test_open_or_non_preview_operations_cannot_be_labeled_close_fee_reject
     opening = replace(native,legs=tuple(replace(leg,position_effect='OPEN') for leg in native.legs))
     for request,method in ((opening,'preview_option_order'),(native,'submit_option_order')):
         assert _native_contract_failure(request,method,failure()).code == 'BROKER_OPTIONS_CONTRACT_INVALID'
+    result = _native_contract_failure(opening,'preview_option_order',failure(position_effect='OPEN'))
+    assert result.code == 'BROKER_OPEN_WHAT_IF_REJECTED_201'
+    assert 'phase=OPEN_WHAT_IF' in result.message and 'private-' not in result.message

@@ -11,6 +11,13 @@ class IBOptionHostExtension(OptionHostExtension):
         from .dispatch_recovery import observe
         return await observe(adapter, scope, native, prepared, retain)
 
+    async def retained_dispatch_order(self, sessions, target, native, prepared, created):
+        if target.environment != 'PAPER' or target.expected_generation < native.expected_generation:
+            return None
+        from .dispatch_recovery import retained_order
+        observed = target.model_copy(update={'expected_generation': native.expected_generation})
+        return await retained_order(sessions, observed, native, prepared, created)
+
     def verify_dispatch_absence(self, proof, command, native, prepared, created):
         from .dispatch_recovery import verify
         try:
