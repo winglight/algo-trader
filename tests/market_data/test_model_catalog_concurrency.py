@@ -74,6 +74,32 @@ def model_query(index):
 
 
 @pytest.mark.asyncio
+async def test_ibkr_chain_models_share_stock_read_and_preserve_clock():
+    at = utc_string(datetime.now(timezone.utc))
+    service = OptionMarketService(None)
+
+    async def stock(scope):
+        return UnderlyingSnapshot(context=scope.context, underlying=scope.underlying,
+            bid='599.99', ask='600.01', last='600', as_of=at, observed_at=at,
+            source='IBKR:native_stock_market', feed='IBKR_LIVE', price_quality='CURRENT',
+            quote_time_basis='PROVIDER_QUOTE', bid_size='10', ask_size='10')
+
+    async def snapshot(query):
+        return N(quotes=[N(contract_id=leg.contract.contract_id, as_of=at) for leg in query.legs])
+
+    service.underlying_snapshot = AsyncMock(side_effect=stock)
+    service.chain_model_snapshot = AsyncMock(side_effect=snapshot)
+    try:
+        results = await asyncio.gather(*(read_aligned_quotes(service, model_query(i), chain_display=True)
+                                         for i in range(5)))
+        assert service.underlying_snapshot.await_count == 1
+        assert service.chain_model_snapshot.await_count == 5
+        assert all(stock.as_of == at for _, stock in results)
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('failed_group', [None, 3])
 async def test_ten_distinct_model_quote_reads_keep_source_clocks_and_isolate_failure(monkeypatch, failed_group):
     release, queued = asyncio.Event(), asyncio.Event()

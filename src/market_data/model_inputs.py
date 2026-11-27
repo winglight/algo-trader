@@ -70,8 +70,18 @@ async def read_aligned_quotes(service, query, *, chain_display=False):
         except OptionDomainError as exc:
             return await reference_read(exc)
 
-    option_read = service.chain_model_snapshot if chain_display and query.context.broker == 'IBKR' else service.snapshot
-    tasks = [asyncio.create_task(option_read(query.market_query())), asyncio.create_task(stock_read())]
+    ibkr_display = chain_display and query.context.broker == 'IBKR'
+
+    async def stock_observation():
+        if not ibkr_display:
+            return await stock_read()
+        # Strike models opened together can share an exact stock observation.
+        # Scope includes the account and generation, and the source clock is unchanged.
+        return await service.read_cache.read(('chain-model-stock', digest(scope.model_dump(mode='json'))),
+            stock_read, ttl=1, valid=lambda _: True)
+
+    option_read = service.chain_model_snapshot if ibkr_display else service.snapshot
+    tasks = [asyncio.create_task(option_read(query.market_query())), asyncio.create_task(stock_observation())]
     try:
         market, native = await asyncio.gather(*tasks)
     except BaseException:
@@ -83,7 +93,7 @@ async def read_aligned_quotes(service, query, *, chain_display=False):
             'Entry and protection require a current snapshot, not a retained research reference.')
         require(native.query.context == scope.context and native.query.underlying == scope.underlying,
             'UNDERLYING_REFERENCE_SCOPE_MISMATCH', 'Reference changed the research request.')
-    if not isinstance(native, UnderlyingResearchReference):
+    else:
         try:
             native = sourced_snapshot(native)
         except OptionDomainError as exc:

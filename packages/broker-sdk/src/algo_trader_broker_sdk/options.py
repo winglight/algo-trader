@@ -345,6 +345,7 @@ class SnapshotRequest(OptionScope):
     purpose: Literal["RESEARCH", "ENTRY", "PROTECTION"]
     max_age_ms: int
     max_leg_skew_ms: int
+    prefer_closed_reference: bool | None = field(default=None, kw_only=True, metadata={"omit_if_none": True})
 
     def __post_init__(self):
         OptionScope.__post_init__(self)
@@ -352,6 +353,8 @@ class SnapshotRequest(OptionScope):
         check(bool(self.feed.strip()), "Explicit feed is required")
         positive(self.max_age_ms, "max_age_ms")
         check(self.max_leg_skew_ms >= 0, "Leg skew cannot be negative")
+        check(not self.prefer_closed_reference or self.purpose == "RESEARCH",
+              "Closed-reference prioritization is for research snapshots only")
         check(len({binding.canonical_id for binding in self.bindings}) == len(self.bindings), "Duplicate snapshot identity")
         for binding in self.bindings:
             check(binding.account_scope == self.account and binding.environment == self.environment, "Snapshot binding scope differs")
