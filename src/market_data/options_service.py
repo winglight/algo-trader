@@ -4,7 +4,7 @@ from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 import asyncio
 
-from algo_trader_broker_sdk.options import OptionContract, OptionContractKey, OptionScope, QualificationRequest, SnapshotRequest
+from algo_trader_broker_sdk.options import OptionContract, OptionContractKey, OptionMarketSnapshot, OptionScope, QualificationRequest, SnapshotRequest
 from algo_trader_broker_sdk import dataclass_to_payload
 from algo_trader_broker_sdk.options_calendar import OptionCalendarQuery
 from ati_shared_sdk.common.options.account_evidence import account_key
@@ -25,6 +25,7 @@ class OptionMarketService:
         self.runner = runner
         self.model_source = model_source
         self.read_cache = OptionReadCache()
+        self.chain_observations = OptionReadCache(limit=4096)
         self.snapshot_slots = asyncio.Semaphore(8)
         self.qualifications = NativeReadCohorts(self._qualify_cohort,
             lambda request: (c.canonical_id for c in request.contracts))
@@ -35,6 +36,7 @@ class OptionMarketService:
         await self.qualifications.aclose()
         await self.research_quotes.aclose()
         await self.read_cache.aclose()
+        await self.chain_observations.aclose()
 
     @staticmethod
     def _qualification_current(value):
@@ -96,6 +98,30 @@ class OptionMarketService:
         require(self.model_source is not None,'MODEL_SOURCE_UNCONFIGURED','Market model references are not configured.')
         return await self.model_source.read(self,query,chain_display=True)
 
+    @staticmethod
+    def _chain_observation_key(scope, feed, binding):
+        return (scope, feed, binding.canonical_id, binding.broker_contract_id, binding.metadata_version)
+
+    async def chain_model_snapshot(self, query):
+        from ati_shared_sdk.common.options.market_reads import select_option_feed
+
+        require(query.purpose == 'RESEARCH', 'MARKET_REQUEST_INVALID', 'Retained chain quotes are research-only.')
+        if query.context.broker != 'IBKR':
+            return await self.snapshot(query)
+        guard, capabilities, bindings = await self._qualified(query)
+        feed = select_option_feed(capabilities, query.feed)
+        records = [self.chain_observations.cached(self._chain_observation_key(guard, feed, binding), valid=lambda _: True)
+                   for binding in bindings]
+        if not all(records) or capabilities.quotes.status in {'UNSUPPORTED','UNKNOWN','DENIED','TEMPORARILY_UNAVAILABLE'}:
+            return await self.snapshot(query)
+        await self.runner.guard_option_context(guard)
+        quotes = tuple(record[0] for record in records)
+        clocks = [utc_datetime(quote.quote_at) for quote in quotes]
+        native = OptionMarketSnapshot('chain-' + digest([[record[0].canonical_id, record[1]] for record in records]), quotes, (), True,
+            int((max(clocks) - min(clocks)).total_seconds() * 1000),
+            max((record[2] for record in records), key=utc_datetime))
+        return self._snapshot_evidence(query, capabilities, native, None, feed)
+
     async def underlying_snapshot(self, query):
         from ati_shared_sdk.common.options.market_reads import market_scope
         await self.runner.guard_option_context(market_scope(query.context))
@@ -140,6 +166,15 @@ class OptionMarketService:
         else:
             result = await self._native_cached(method, request)
         await self.runner.guard_option_context(scope)
+        if method == 'option_snapshot' and request.purpose == 'RESEARCH' and request.feed == 'IBKR_LIVE':
+            # Only the chain display model may reuse these exact native observations.
+            bindings = {binding.canonical_id: binding for binding in request.bindings}
+            for quote in result.quotes:
+                require(quote.canonical_id in bindings, 'CONTRACT_SCOPE_MISMATCH', 'Native quote is outside the chain read.')
+                key = self._chain_observation_key(scope, request.feed, bindings[quote.canonical_id])
+                self.chain_observations.remember(key, (quote, result.snapshot_id, result.observed_at),
+                    ttl=30, valid=lambda record: record[0].iv_decimal is not None
+                    or (record[0].bid is not None and record[0].ask is not None))
         return result
 
     async def _qualify_cohort(self, requests):

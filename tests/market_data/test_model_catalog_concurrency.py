@@ -1,7 +1,7 @@
 """Model preparation shares the native quote coordination, with independent failures."""
 import asyncio
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 from types import SimpleNamespace as N
@@ -17,6 +17,44 @@ from ati_shared_sdk.common.options.models import OptionExecutionSpec
 from ati_shared_sdk.common.options.underlying_market import UnderlyingSnapshot
 from src.market_data.model_inputs import read_aligned_quotes
 from src.market_data.options_service import OptionMarketService
+
+
+@pytest.mark.asyncio
+async def test_chain_model_reuses_only_the_same_native_observation_and_keeps_source_time(monkeypatch):
+    from algo_trader_broker_sdk import dataclass_to_payload
+    from algo_trader_broker_sdk.options import BrokerOptionBinding, OptionMarketSnapshot, OptionQuote, SnapshotRequest
+    from ati_shared_sdk.common.options.market_reads import market_scope
+
+    original = model_query(0).market_query()
+    query = original.model_copy(update={'legs': original.legs[:1], 'bindings': original.bindings[:1]})
+    guard = market_scope(query.context)
+    now = datetime.now(timezone.utc)
+    receipt, observed = utc_string(now), utc_string(now - timedelta(hours=20))
+    binding = BrokerOptionBinding('ibkr-paper','1','paper',guard.account,query.legs[0].contract.contract_id,
+        '123','NATIVE','SMART',receipt,'metadata')
+    quote = OptionQuote(binding.canonical_id,'1','1.1',1,1,observed,receipt,'IBKR','IBKR_LIVE','RESEARCH_ONLY',
+        guard.account,None,None,None,None,None,None,None,None,None,reference_pricing_allowed=True)
+    raw = OptionMarketSnapshot('native-snapshot',(quote,),(),True,0,receipt)
+    service = OptionMarketService(N(guard_option_context=AsyncMock()))
+    service._native_cached = AsyncMock(return_value=raw)
+    service.snapshot = AsyncMock(return_value='native fallback')
+    cap = N(quotes=N(status='IMPLEMENTED'))
+    service._qualified = AsyncMock(return_value=(guard,cap,(binding,)))
+    service._snapshot_evidence = lambda query, cap, native, recovery, feed: native
+    monkeypatch.setattr('ati_shared_sdk.common.options.market_reads.select_option_feed',lambda *args:'IBKR_LIVE')
+
+    request = SnapshotRequest(**dataclass_to_payload(guard), bindings=(binding,), feed='IBKR_LIVE',
+        purpose='RESEARCH', max_age_ms=30000, max_leg_skew_ms=2000)
+    await service.native_read(request,'option_snapshot')
+    result = await service.chain_model_snapshot(query)
+    assert result.quotes == (quote,) and result.observed_at == receipt and result.quotes[0].quote_at == observed
+    service.snapshot.assert_not_awaited()
+    with pytest.raises(OptionDomainError,match='research-only'):
+        await service.chain_model_snapshot(query.model_copy(update={'purpose':'ENTRY'}))
+
+    from dataclasses import replace
+    service._qualified.return_value = (guard,cap,(replace(binding,metadata_version='changed'),))
+    assert await service.chain_model_snapshot(query) == 'native fallback'
 
 
 def model_query(index):

@@ -26,7 +26,7 @@ class ReferenceFile(EvidenceModel):
     documents: list[OptionReferenceInput] = Field(min_length=3, max_length=6)
 
 
-async def read_aligned_quotes(service, query):
+async def read_aligned_quotes(service, query, *, chain_display=False):
     scope = UnderlyingScope(context=query.context, underlying=query.legs[0].contract.underlying)
 
     def sourced_snapshot(value):
@@ -70,7 +70,8 @@ async def read_aligned_quotes(service, query):
         except OptionDomainError as exc:
             return await reference_read(exc)
 
-    tasks = [asyncio.create_task(service.snapshot(query.market_query())), asyncio.create_task(stock_read())]
+    option_read = service.chain_model_snapshot if chain_display and query.context.broker == 'IBKR' else service.snapshot
+    tasks = [asyncio.create_task(option_read(query.market_query())), asyncio.create_task(stock_read())]
     try:
         market, native = await asyncio.gather(*tasks)
     except BaseException:
@@ -148,7 +149,7 @@ class ModelReferenceSource:
         # option/underlying quotes; a cold cache must not age those quotes.
         records, pins, provenance = await self.acquire(service, query)
         target, underlying = query.context, query.legs[0].contract.underlying
-        market, native = await read_aligned_quotes(service, query)
+        market, native = await read_aligned_quotes(service, query, chain_display=chain_display)
         reference = native if isinstance(native, UnderlyingResearchReference) else None
         if reference is not None:
             native = reference.observation

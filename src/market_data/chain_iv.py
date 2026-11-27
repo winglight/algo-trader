@@ -9,6 +9,19 @@ from ati_shared_sdk.common.options.underlying_market import UnderlyingHistoryQue
 from ati_shared_sdk.common.options.valuation import OptionValuationRequest
 
 
+def _closed_dividend_gap(quote_at, covered_from):
+    import exchange_calendars
+
+    ny = ZoneInfo('America/New_York')
+    prior, coverage = (stamp.astimezone(ny) for stamp in (quote_at, covered_from))
+    if coverage.time() != time(0):
+        return False
+    calendar = exchange_calendars.get_calendar('XNYS')
+    day = prior.date().isoformat()
+    return (calendar.is_session(day) and quote_at >= calendar.session_close(day)
+            and covered_from <= calendar.session_open(calendar.next_session(day)))
+
+
 async def historical_calibration(service, target, request, quote):
     """Never substitute a current underlying price for a historical option quote."""
     at, now = utc_datetime(quote.as_of), utc_datetime(request.valuation_at)
@@ -19,12 +32,8 @@ async def historical_calibration(service, target, request, quote):
     covered_from = utc_datetime(request.dividend_coverage_from)
     if covered_from > at:
         # The native US dividend reference applies ex dates at 09:30 ET.
-        # Only bridge the overnight interval after the prior close and before
-        # the next ex-date boundary. Do not extrapolate across a trading day.
-        ny = ZoneInfo('America/New_York')
-        prior, present, coverage = (stamp.astimezone(ny) for stamp in (at,now,covered_from))
-        require(present.date()-prior.date()==timedelta(days=1) and prior.time()>=time(16)
-            and present.time()<time(9,30) and coverage.date()==present.date() and coverage.time()==time(0),
+        # The gap can span a holiday, but it cannot contain an ex-date opening.
+        require(_closed_dividend_gap(at, covered_from),
             'MODEL_IV_MISSING', 'Dividend references do not cover the historical calibration window.')
     end = at.replace(second=0,microsecond=0)
     query = UnderlyingHistoryQuery(context=target,underlying=request.contract.underlying,
