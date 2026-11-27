@@ -13,17 +13,19 @@ from tests.orders.test_options_journal_push import Signals, until
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('status',['PENDING','SENDING','SUBMISSION_UNKNOWN','CANCEL_PENDING','CANCELED'])
+@pytest.mark.parametrize('status',['PENDING','SENDING','SUBMISSION_UNKNOWN','CANCEL_PENDING','CANCELED',
+                                  'PARTIALLY_FILLED','FILLED'])
 async def test_expired_queue_never_collects_new_funds_but_unknown_native_attempts_still_recover(status):
     command=N(expires_at=utc_string(datetime.now(timezone.utc)-timedelta(seconds=1)),order_group=N(
         order_group_id='group',action='OPEN',reservation_id=None,execution_target=N(
-            account_id='account',broker='ALPACA',environment='PAPER')))
+            account_id='account',broker='IBKR',environment='PAPER')))
     receipt=object()
     service=OptionGroupService(N(sessions=None,details=AsyncMock(return_value={
         'order_group':{'status':status},'admission_phase':'PENDING'})),guard=N(guard=AsyncMock()),
         runner=N(submit_option_group=AsyncMock(return_value=receipt)),
         risk=N(entry_reservation=AsyncMock(),claim_entry=AsyncMock()))
     service.dispatches=N(begin=AsyncMock(),finish=AsyncMock())
+    service.copilot=N(changed=AsyncMock())
     if status=='PENDING':
         with pytest.raises(OptionDomainError,match='QUOTE_EXPIRED'):
             await service.dispatch(command)
@@ -37,6 +39,8 @@ async def test_expired_queue_never_collects_new_funds_but_unknown_native_attempt
     service.risk.entry_reservation.assert_not_awaited()
     service.risk.claim_entry.assert_not_awaited()
     service.dispatches.begin.assert_not_awaited()
+    if status in {'PARTIALLY_FILLED','FILLED'}:
+        service.copilot.changed.assert_not_awaited()
 
 
 @pytest.mark.asyncio

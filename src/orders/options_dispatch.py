@@ -39,7 +39,10 @@ class OptionGroupDispatchRepository:
         async with self.sessions() as session:
             pending = await rows(session, """SELECT request,created_at,group_id FROM option_order_group WHERE
                 (status IN ('PENDING','SENDING','SUBMISSION_UNKNOWN','CANCEL_PENDING') OR (
-                    status='CANCELED' AND created_at>=UTC_TIMESTAMP(6)-INTERVAL 1 DAY AND EXISTS (
+                    (status='CANCELED' OR (status IN ('PARTIALLY_FILLED','FILLED')
+                        AND JSON_UNQUOTE(JSON_EXTRACT(request,'$.order_group.execution_target.broker'))='IBKR'
+                        AND JSON_UNQUOTE(JSON_EXTRACT(request,'$.order_group.execution_target.environment'))='PAPER'))
+                    AND created_at>=UTC_TIMESTAMP(6)-INTERVAL 1 DAY AND EXISTS (
                         SELECT 1 FROM broker_option_dispatch d
                         WHERE d.account_key=option_order_group.account_key AND d.group_id=option_order_group.group_id
                         AND d.phase IN ('UNKNOWN','ACKNOWLEDGED') AND d.prepared_native_payload IS NOT NULL)))

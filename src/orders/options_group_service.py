@@ -189,7 +189,9 @@ class OptionGroupService:
         group = command.order_group
         state = await self.repository.details(group.execution_target, group.order_group_id)
         status = state["order_group"]["status"]
-        recover = status in {"SENDING", "SUBMISSION_UNKNOWN", "CANCEL_PENDING", "CANCELED"}
+        filled_paper = status in {'PARTIALLY_FILLED', 'FILLED'} and (
+            group.execution_target.broker, group.execution_target.environment) == ('IBKR', 'PAPER')
+        recover = filled_paper or status in {"SENDING", "SUBMISSION_UNKNOWN", "CANCEL_PENDING", "CANCELED"}
         # Retained-receipt recovery cannot send. It must remain available when
         # the original connection generation has retired. A NOT_FOUND result
         # can expire an attempt only through the existing atomic no-send proof.
@@ -229,7 +231,7 @@ class OptionGroupService:
                 int((utc_datetime(command.expires_at)-datetime.now(timezone.utc)).total_seconds()*1000),recover)
             receipt = await self.runner.submit_option_group(command, recover=recover)
             await self.dispatches.finish(command, receipt)
-            if self.copilot is not None:
+            if self.copilot is not None and not filled_paper:
                 try:await self.copilot.changed(group.execution_target,group_id=group.order_group_id,event='SUBMITTED')
                 except Exception:LOGGER.exception('copilot.options.post_assessment.unavailable')
             return receipt
