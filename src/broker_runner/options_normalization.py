@@ -102,7 +102,10 @@ class RunnerOptionNormalizer:
                 return handled
             observed = ExecutionTarget.model_validate(_payload(raw["observed_target"]))
             require(account_key(observed) == account_key(target), "EXECUTION_TARGET_CHANGED", "Raw evidence changed stable account.")
-            event = OptionRawEvent(scope_of(observed), raw["source"], raw["raw_payload"], raw["native_event_id"])
+            decoding_target = await extension.normalization_target(self.sessions, observed, raw)
+            require(account_key(decoding_target) == account_key(observed), "EXECUTION_TARGET_CHANGED",
+                    "Historical decoding changed stable account.")
+            event = OptionRawEvent(scope_of(decoding_target), raw["source"], raw["raw_payload"], raw["native_event_id"])
             from .options_identity import identity_notice
             pending_identity = identity_notice(adapter, observed, event)
             if pending_identity is not None:

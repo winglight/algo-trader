@@ -29,6 +29,15 @@ CONTEXT_READERS = READERS | frozenset({"options"})
 LOGGER = logging.getLogger(__name__)
 NATIVE_READ_RESOURCE_KINDS = frozenset({"ACCOUNT", "ACCOUNT_ACTIVITIES", "POSITIONS", "ORDERS",
     "OPTION_CONTRACTS", "ORDER_DETAIL", "OPTION_CONTRACT_DETAIL", "OTHER"})
+WHAT_IF_CHECKS = (
+    'IB preview requires current exact contract bindings',
+    'IB preview connection or request expired',
+    'IB preview did not return one unambiguous what-if response',
+    'IB what-if response rejected the exact order',
+    'IB what-if response changed its account or order',
+    'IB preview changed the qualified option',
+    'IB preview changed the exact combo vector',
+)
 
 
 def _log_native_read_failure(method, exc):
@@ -48,6 +57,10 @@ def _native_contract_failure(parsed, method, exc):
         if reason == 'OPTION_CALENDAR_DATE_AMBIGUOUS':
             return OptionDomainError(reason, 'The broker supplied multiple option calendar entries for the requested date.', status=422)
     codes = exc.details.get('broker_error_codes')
+    if method == 'preview_option_order':
+        check = next((name for name in WHAT_IF_CHECKS if str(exc).startswith(name)), 'OTHER')
+        broker_codes = [code for code in codes if type(code) is int] if isinstance(codes, list) else []
+        LOGGER.warning('Native option what-if failed check=%s broker_codes=%s', check, broker_codes)
     if (method == 'preview_option_order' and type(parsed) is OptionExecutionRequest
             and parsed.legs and all(leg.position_effect == 'CLOSE' for leg in parsed.legs)
             and exc.details.get('provider_id') == 'IBKR'

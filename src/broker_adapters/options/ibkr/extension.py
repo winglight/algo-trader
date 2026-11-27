@@ -38,6 +38,12 @@ class IBOptionHostExtension(OptionHostExtension):
             return await FlexTradeFees(sessions).process(target,raw['receipt_id'])
         return None
 
+    async def normalization_target(self, sessions, observed, raw):
+        if observed.environment == 'PAPER' and raw['source'] == 'IB_OPTION_SUBMISSION':
+            from .submission_evidence import original_submission_target
+            return await original_submission_target(sessions, observed, raw)
+        return observed
+
     async def financial_facts(self, session, target, facts):
         from .options_flex_trades import check_native_cancellation
         from .options_fee_revisions import callback_fees

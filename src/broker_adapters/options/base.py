@@ -26,6 +26,9 @@ class OptionHostExtension:
     async def process_source(self, sessions, target, raw):
         return None
 
+    async def normalization_target(self, sessions, observed, raw):
+        return observed
+
     async def financial_facts(self, session, target, facts):
         return facts
 

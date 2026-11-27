@@ -52,14 +52,31 @@ async def legacy(session, target, execution):
     return winner
 
 
+def same_parent_only_callback(previous, incoming):
+    """IB may redeliver a single-option fee after losing the parent frame."""
+    original, repeated = previous.correlation, incoming.correlation
+    parent, sep, contract = (repeated.broker_order_id or '').partition(':')
+    if (not sep or not parent.isdecimal() or not contract.isdecimal()
+            or parent != original.broker_order_id
+            or original.broker_order_session_key != 'IBKR_PERM_ID'
+            or repeated.broker_order_session_key != original.broker_order_session_key
+            or not original.client_order_ref or repeated.client_order_ref != original.client_order_ref):
+        return False
+    return incoming.model_copy(update={'correlation': original, 'revision': previous.revision}) == previous
+
+
 async def sequence(session, target, fact, *, source, source_id, native_revision, generated=None):
     params = dict(key=account_key(target), execution=fact.broker_execution_id, observation=digest([source, source_id]))
     input_hash = digest(fact.model_dump(mode="json"))
     existing = await _row(session, """SELECT * FROM broker_option_fee_revision
         WHERE account_key=:key AND execution_family=:execution AND observation_hash=:observation""", params)
     if existing:
-        require(existing["input_hash"] == input_hash, "IB_FEE_REVISION_CONFLICT", "The same fee observation changed contents.")
-        return checked(existing)
+        previous = checked(existing)
+        require(existing["input_hash"] == input_hash or (
+                source == existing['source'] == 'IB_CALLBACK' and existing['native_revision'] == native_revision
+                and same_parent_only_callback(previous, fact)),
+                "IB_FEE_REVISION_CONFLICT", "The same fee observation changed contents.")
+        return previous
     latest = await current(session, target, fact.broker_execution_id) or await legacy(session, target, fact.broker_execution_id)
     previous = checked(latest) if latest else None
     output = fact
@@ -99,10 +116,16 @@ async def sequence(session, target, fact, *, source, source_id, native_revision,
 async def callback_fees(session, target, facts):
     if target.broker != "IBKR":
         return facts
-    mapped = []
+    mapped, redundant_links = [], []
     for fact in facts.facts:
         if fact.kind == "FEE":
-            fact = await sequence(session, target, fact, source="IB_CALLBACK",
+            original = fact
+            fact = await sequence(session, target, original, source="IB_CALLBACK",
                 source_id=fact.broker_execution_id + ":" + str(fact.revision), native_revision=fact.revision)
+            if same_parent_only_callback(fact, original):
+                redundant_links.append((original.correlation, original.contract_id))
         mapped.append(fact)
+    if redundant_links and all(fact.kind in {'LINK','LEG_LINK','FEE'} for fact in facts.facts):
+        mapped = [fact for fact in mapped if fact.kind != 'LEG_LINK'
+                  or (fact.correlation, fact.contract_id) not in redundant_links]
     return BrokerFactBatch(kind="BATCH", facts=mapped)
