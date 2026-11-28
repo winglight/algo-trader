@@ -56,6 +56,8 @@ def _native_contract_failure(parsed, method, exc):
             return OptionDomainError(reason, 'The broker supplied no option calendar coverage for the requested date.', status=422)
         if reason == 'OPTION_CALENDAR_DATE_AMBIGUOUS':
             return OptionDomainError(reason, 'The broker supplied multiple option calendar entries for the requested date.', status=422)
+        if reason == 'OPTION_CALENDAR_TIMEZONE_UNAVAILABLE':
+            return OptionDomainError(reason, 'The broker supplied no supported explicit timezone for this option calendar.', status=422)
     codes = exc.details.get('broker_error_codes')
     if method == 'preview_option_order':
         check = next((name for name in WHAT_IF_CHECKS if str(exc).startswith(name)), 'OTHER')
