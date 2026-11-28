@@ -358,7 +358,9 @@ ATI's confirmed release policy for its own code is:
 | Institutional production research or proprietary trading | Separate commercial authorization required |
 | Hosted services for others, white-label products, commercial redistribution or embedding | Separate service-provider / OEM authorization required |
 
-This is **source-available with commercial-use restrictions**, not an OSI open-source license allowing unrestricted commercial use. The definitive root license text is still pending publication; this README states the intended policy and does not replace that license or grant additional rights. Third-party components and previously licensed versions keep their applicable terms. User-authored strategies and user data are not transferred to ATI by this policy.
+This is **source-available with commercial-use restrictions**, not an OSI open-source license allowing unrestricted commercial use. The governing terms for ATI-owned code offered in this version are [ATI Source Available License 1.0](LICENSE), with a [Chinese translation](LICENSE.zh-CN.md). This README summarizes those terms; the license text controls. Third-party components and previously licensed versions keep their applicable terms. User-authored strategies and user data are not transferred to ATI by this policy.
+
+The separately licensed broker SDK and adapter submodule retain their applicable Apache-2.0 terms; see [licensing exceptions](LICENSE-EXCEPTIONS.md). New Docker builds include the license files in `/usr/share/licenses/ati`; publishing this license does not certify a new image release or a successful installation.
 
 For licensing and deployment-service inquiries, use [official support](https://ati.broyustudio.com/support). A Studio subscription does not automatically grant a Trader OEM license, and a Trader license does not automatically include Studio or credits.
 
@@ -366,7 +368,8 @@ For licensing and deployment-service inquiries, use [official support](https://a
 
 Completed items reflect the current source. Open items are development directions, not delivery-date commitments; installed capabilities depend on the selected version.
 
-- [ ] Finish public-component separation, definitive licensing and clean-source installation validation.
+- [x] Publish ATI Source Available License 1.0 and its Chinese translation for the covered code.
+- [ ] Finish public-component separation and clean-source installation validation.
 - [x] Support independent local use with local authentication, user permissions, and optional Studio connectivity.
 - [ ] Complete basic self-authored strategy generation, validation, packaging and import without a local Designer / Canvas.
 - [ ] Broaden independent replay / simulation coverage and ML inference compatibility.

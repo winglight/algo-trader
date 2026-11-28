@@ -12,7 +12,8 @@ ATI交易系统的交易端可通过 Docker 在自己的电脑上运行，使用
 
 - 个人自用免费，包括个人学习、修改、研究，以及使用本人资金与账户交易。
 - 机构生产研究或自营交易、为第三方托管、白标、商业再分发及商业嵌入需要另行授权。请通过官方支持页联系授权团队。 [商业授权与支持](https://ati.broyustudio.com/support)
-- 各组件的使用和再分发以随该版本提供的许可证为准。第三方组件继续适用各自许可证。
+- 本版本明确采用本许可的 ATI 自有代码适用 [ATI Source Available License 1.0](../LICENSE)，可阅读[中文全文](../LICENSE.zh-CN.md)。这是附商业用途限制的源码开放许可，并非 OSI 开源许可。
+- 各组件的使用和再分发以随该版本提供的许可证为准。第三方组件、broker SDK 和适配器原有的单独许可继续适用，见[许可例外](../LICENSE-EXCEPTIONS.md)。
 
 ## 安装和反馈
 
@@ -32,7 +33,8 @@ The release manifest identifies the source made available for each version, cove
 
 - Personal use is free. This includes learning, modification, research, and trading with your own funds and accounts.
 - Institutional production research or proprietary trading, hosting for third parties, white labeling, commercial redistribution, and commercial embedding require separate authorization. Contact the licensing team through official support. [Commercial licensing and support](https://ati.broyustudio.com/support)
-- Use and redistribution of each component are governed by the license shipped with that version. Third-party components retain their respective licenses.
+- ATI-owned code expressly offered under this license in this version is governed by [ATI Source Available License 1.0](../LICENSE), with a [Chinese translation](../LICENSE.zh-CN.md). This is a source-available license with commercial-use restrictions, not an OSI open-source license.
+- Use and redistribution of each component are governed by the license shipped with that version. Third-party components and the separately licensed broker SDK and adapters retain their respective terms; see [licensing exceptions](../LICENSE-EXCEPTIONS.md).
 
 ## Installation and feedback
 

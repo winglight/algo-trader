@@ -9,3 +9,9 @@ Post reproducible runtime defects in Issues and general questions in the project
 ## 贡献说明
 
 按[源码构建说明](README.zh-CN.md#从源码构建-docker-镜像)在 Sim 环境验证。提交 PR 时写明受影响的服务、复现步骤和验证结果。公开问题中请移除凭据、账户标识和私人交易数据。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
+
+## License scope / 许可范围
+
+Read [ATI Source Available License 1.0](LICENSE) and the [licensing exceptions](LICENSE-EXCEPTIONS.md) before contributing. Preserve separately licensed material and its notices. Contributors retain their copyright; any additional commercial-relicensing permission requires a separate express agreement.
+
+贡献前请阅读[正式许可证](LICENSE)及[许可例外](LICENSE-EXCEPTIONS.md)，保留单独许可材料及其声明。贡献者保留版权；额外的商业再许可权限须另行明确约定。
