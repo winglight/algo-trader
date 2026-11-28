@@ -102,6 +102,20 @@ class OptionMarketService:
     def _chain_observation_key(scope, feed, binding):
         return (scope, feed, binding.canonical_id, binding.broker_contract_id, binding.metadata_version)
 
+    def _remember_chain_observations(self, scope, request, snapshot):
+        if request.purpose != 'RESEARCH' or request.feed != 'IBKR_LIVE':
+            return
+        bindings = {binding.canonical_id: binding for binding in request.bindings}
+        for quote in snapshot.quotes:
+            require(quote.canonical_id in bindings, 'CONTRACT_SCOPE_MISMATCH', 'Native quote is outside the chain read.')
+            key = self._chain_observation_key(scope, request.feed, bindings[quote.canonical_id])
+            existing = self.chain_observations.cached(key, valid=lambda _: True)
+            if existing and existing[0].iv_decimal is not None and quote.iv_decimal is None:
+                continue
+            self.chain_observations.remember(key, (quote, snapshot.snapshot_id, snapshot.observed_at),
+                ttl=30, valid=lambda record: record[0].iv_decimal is not None
+                or (record[0].bid is not None and record[0].ask is not None))
+
     async def chain_model_snapshot(self, query):
         from ati_shared_sdk.common.options.market_reads import select_option_feed
 
@@ -166,15 +180,8 @@ class OptionMarketService:
         else:
             result = await self._native_cached(method, request)
         await self.runner.guard_option_context(scope)
-        if method == 'option_snapshot' and request.purpose == 'RESEARCH' and request.feed == 'IBKR_LIVE':
-            # Only the chain display model may reuse these exact native observations.
-            bindings = {binding.canonical_id: binding for binding in request.bindings}
-            for quote in result.quotes:
-                require(quote.canonical_id in bindings, 'CONTRACT_SCOPE_MISMATCH', 'Native quote is outside the chain read.')
-                key = self._chain_observation_key(scope, request.feed, bindings[quote.canonical_id])
-                self.chain_observations.remember(key, (quote, result.snapshot_id, result.observed_at),
-                    ttl=30, valid=lambda record: record[0].iv_decimal is not None
-                    or (record[0].bid is not None and record[0].ask is not None))
+        if method == 'option_snapshot':
+            self._remember_chain_observations(scope, request, result)
         return result
 
     async def _qualify_cohort(self, requests):
@@ -262,25 +269,28 @@ class OptionMarketService:
                     bindings.update({binding.canonical_id:binding for binding in current})
                 except OptionDomainError as error:
                     replies[index] = error
-            if bindings:
-                recovery = await self.runner.option_recovery_context(guard)
-                # No completed research quote is retained as execution input.
-                native = await self.runner.option_snapshot(SnapshotRequest(**scope,
-                    bindings=tuple(bindings[key] for key in sorted(bindings)),feed=feed,purpose='RESEARCH',
-                    max_age_ms=first.max_age_ms,max_leg_skew_ms=first.max_leg_skew_ms))
-                await self.runner.guard_option_context(guard)
-                for index, wanted in selected.items():
-                    quotes = tuple(q for q in native.quotes if q.canonical_id in wanted)
-                    present = {q.canonical_id for q in quotes}
-                    missing = tuple(sorted(wanted-present))
-                    clocks = [utc_datetime(q.quote_at) for q in quotes]
-                    part = replace(native,quotes=quotes,missing_contract_ids=missing,complete=not missing,
-                        max_leg_skew_ms=int((max(clocks)-min(clocks)).total_seconds()*1000) if clocks else 0)
-                    try:
-                        replies[index] = self._snapshot_evidence(queries[index],capabilities,part,recovery,feed)
-                    except OptionDomainError as error:
-                        replies[index] = error
-            return [replies[index] for index in range(len(queries))]
+        if bindings:
+            recovery = await self.runner.option_recovery_context(guard)
+            # Capture only the exact bindings under the qualification lock.
+            # Native BBO is independent of catalog mutations and account reads.
+            request = SnapshotRequest(**scope, bindings=tuple(bindings[key] for key in sorted(bindings)),
+                feed=feed,purpose='RESEARCH',max_age_ms=first.max_age_ms,max_leg_skew_ms=first.max_leg_skew_ms)
+            async with self.snapshot_slots:
+                native = await self.runner.option_snapshot(request)
+            await self.runner.guard_option_context(guard)
+            self._remember_chain_observations(guard, request, native)
+            for index, wanted in selected.items():
+                quotes = tuple(q for q in native.quotes if q.canonical_id in wanted)
+                present = {q.canonical_id for q in quotes}
+                missing = tuple(sorted(wanted-present))
+                clocks = [utc_datetime(q.quote_at) for q in quotes]
+                part = replace(native,quotes=quotes,missing_contract_ids=missing,complete=not missing,
+                    max_leg_skew_ms=int((max(clocks)-min(clocks)).total_seconds()*1000) if clocks else 0)
+                try:
+                    replies[index] = self._snapshot_evidence(queries[index],capabilities,part,recovery,feed)
+                except OptionDomainError as error:
+                    replies[index] = error
+        return [replies[index] for index in range(len(queries))]
 
     async def bar_stream_capability(self, request):
         from algo_trader_broker_sdk.options import option_from_payload
