@@ -72,11 +72,16 @@ class UnderlyingReferenceStore:
         return UnderlyingResearchReference.from_observation(query, quote, value['source_kind'],
             utc_string(datetime.now(timezone.utc)))
 
-    async def read(self, query, load):
-        """Cache-first native fallback; canceled callers do not cancel others."""
+    async def read(self, query, load, *, minimum_source_at=None):
+        """Reuse a recent observation or share one bounded native history refresh."""
         require(not self.closed, 'UNDERLYING_REFERENCE_UNAVAILABLE', 'Research source is shutting down.')
+
+        def recent(value):
+            return value is not None and (minimum_source_at is None or
+                utc_datetime(value.observation.as_of) >= minimum_source_at)
+
         previous = await self.latest(query)
-        if previous is not None:
+        if recent(previous):
             return previous
         key = digest(query.model_dump(mode='json'))
         require(monotonic() >= self.unavailable.get(key, 0), 'UNDERLYING_QUOTE_MISSING',
@@ -90,11 +95,16 @@ class UnderlyingReferenceStore:
                         async with self.slots:
                             # A prior queued read may already have retained it.
                             saved = await self.latest(query)
-                            if saved is not None:
+                            if recent(saved):
                                 return saved
                             quote = await load()
-                            require(quote is not None and await self.retain(quote, 'HISTORICAL_BID_ASK'),
+                            require(quote is not None,
                                 'UNDERLYING_QUOTE_MISSING', 'No genuine native historical BID_ASK observation is available.')
+                            if minimum_source_at is not None:
+                                require(utc_datetime(quote.as_of) >= minimum_source_at,
+                                    'UNDERLYING_REFERENCE_STALE','Native historical BID_ASK did not cover the latest stock session.')
+                            require(await self.retain(quote, 'HISTORICAL_BID_ASK'),
+                                'UNDERLYING_QUOTE_MISSING','The native historical stock BBO is incomplete.')
                             return await self.latest(query)
                 except (TimeoutError, OptionDomainError):
                     self.unavailable[key] = monotonic() + 60
@@ -110,7 +120,9 @@ class UnderlyingReferenceStore:
                 if not result.cancelled():result.exception()
             task.add_done_callback(done)
         try:
-            return await asyncio.shield(task)
+            value = await asyncio.shield(task)
+            require(recent(value),'UNDERLYING_REFERENCE_STALE','Native historical BID_ASK did not cover the latest stock session.')
+            return value
         except TimeoutError as exc:
             raise OptionDomainError('UNDERLYING_QUOTE_MISSING', 'Native historical stock BID_ASK exceeded its bounded read budget.', status=502) from exc
 

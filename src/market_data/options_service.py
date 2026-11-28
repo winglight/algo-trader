@@ -181,7 +181,7 @@ class OptionMarketService:
 
         async def load():
             fallback_codes = {'UNDERLYING_QUOTE_MISSING','UNDERLYING_DATA_INVALID',
-                              'UNDERLYING_REFERENCE_UNAVAILABLE','UNDERLYING_REFERENCE_BUSY'}
+                              'UNDERLYING_REFERENCE_UNAVAILABLE','UNDERLYING_REFERENCE_BUSY','UNDERLYING_REFERENCE_STALE'}
             live = asyncio.create_task(native())
             tasks = [live]
             try:

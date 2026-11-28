@@ -129,6 +129,41 @@ async def test_bounded_history_deadline_cleans_native_owner_then_throttles_only_
     assert (await store.read(query(),AsyncMock(side_effect=AssertionError('No new historical request')))).observation==quote()
 
 
+@pytest.mark.asyncio
+async def test_old_paired_book_refreshes_from_real_ticks_and_keeps_original_time():
+    db=SourceDatabase();store=UnderlyingReferenceStore(db.session)
+    await store.retain(quote())
+    minimum = datetime.fromisoformat('2026-11-16T20:45:00+00:00')
+    recent = quote(as_of='2026-11-16T20:59:00Z',observed_at='2026-11-16T21:02:00Z',
+        feed='IBKR_HISTORICAL_BID_ASK',price_quality='FROZEN',quote_time_basis='PROVIDER_QUOTE')
+    load = AsyncMock(return_value=recent)
+    refreshed = await store.read(query(),load,minimum_source_at=minimum)
+    assert refreshed.observation == recent and refreshed.source_kind == 'HISTORICAL_BID_ASK'
+    assert (await store.read(query(),load,minimum_source_at=minimum)).observation == recent
+    load.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_history_returning_only_an_older_session_remains_ineligible():
+    db=SourceDatabase();store=UnderlyingReferenceStore(db.session)
+    await store.retain(quote())
+    load = AsyncMock(return_value=quote(feed='IBKR_HISTORICAL_BID_ASK',price_quality='FROZEN',
+        quote_time_basis='PROVIDER_QUOTE'))
+    with pytest.raises(OptionDomainError,match='UNDERLYING_REFERENCE_STALE'):
+        await store.read(query(),load,minimum_source_at=datetime.fromisoformat('2026-11-16T20:45:00+00:00'))
+    assert len(db.rows) == 1
+
+
+@pytest.mark.parametrize('now,expected',[
+    ('2026-11-27T16:00:00+00:00','2026-11-27T15:45:00+00:00'),
+    ('2026-11-28T01:00:00+00:00','2026-11-27T17:45:00+00:00'),
+    ('2026-11-30T13:00:00+00:00','2026-11-27T17:45:00+00:00'),
+])
+def test_research_reference_follows_the_actual_latest_stock_session(now,expected):
+    from src.broker_runner.option_underlying_routes import stock_reference_floor
+    assert stock_reference_floor(datetime.fromisoformat(now)) == datetime.fromisoformat(expected)
+
+
 def test_runner_schema_matches_committed_install_schema():
     from pathlib import Path
     from src.broker_runner.underlying_reference_store import SCHEMA

@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import math
 import logging
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Request
 from pydantic import ValidationError
@@ -49,6 +50,16 @@ def contract(symbol):
 async def checked(runtime, query, active, nonce):
     current, _ = await runtime.guard(market_scope(query.context))
     require(current is active and runtime._nonce == nonce, 'EXECUTION_TARGET_CHANGED', 'Underlying chart connection changed.')
+
+def stock_reference_floor(now):
+    import exchange_calendars
+
+    calendar = exchange_calendars.get_calendar('XNYS')
+    day = now.astimezone(ZoneInfo('America/New_York')).date().isoformat()
+    session = calendar.date_to_session(day,direction='previous')
+    if now < calendar.session_open(session):
+        session = calendar.previous_session(session)
+    return min(now, calendar.session_close(session).to_pydatetime()) - timedelta(minutes=15)
 
 
 @router.post('/snapshot')
@@ -131,7 +142,8 @@ async def research_reference(request: Request):
                 continue
         return max(valid, key=lambda item: utc_datetime(item.as_of)) if valid else None
 
-    result = await store.read(query, native_history)
+    floor = await asyncio.to_thread(stock_reference_floor, datetime.now(timezone.utc)) if query.context.broker == 'IBKR' else None
+    result = await store.read(query, native_history, minimum_source_at=floor)
     await checked(runtime, query, active, nonce)
     return result.model_dump(mode='json')
 
