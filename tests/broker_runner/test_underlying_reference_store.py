@@ -164,6 +164,21 @@ def test_research_reference_follows_the_actual_latest_stock_session(now,expected
     assert stock_reference_floor(datetime.fromisoformat(now)) == datetime.fromisoformat(expected)
 
 
+def test_historical_book_uses_newest_real_pair_including_timezone_aware_wire_rows():
+    from dataclasses import replace
+    from algo_trader_broker_sdk import HistoricalTickBidAsk, dataclass_to_payload
+    from src.broker_runner.option_underlying_routes import latest_historical_stock_book
+
+    observed = datetime.fromisoformat('2026-11-28T01:00:00+00:00')
+    original = HistoricalTickBidAsk(datetime.fromisoformat('2026-11-27T21:59:56+00:00'),650.50,650.80,80,40)
+    native_wire = replace(original,time=datetime.fromisoformat('2026-11-27T21:59:57+00:00'),bid_price=650.62)
+    incomplete = replace(original,time=datetime.fromisoformat('2026-11-27T21:59:58+00:00'),ask_size=0)
+    naive = replace(original,time=datetime.fromisoformat('2026-11-27T21:59:59'))
+    latest = latest_historical_stock_book(query(),[incomplete,dataclass_to_payload(native_wire),naive,original],observed)
+    assert (latest.as_of,latest.bid,latest.ask,latest.bid_size,latest.ask_size) == (
+        '2026-11-27T21:59:57Z','650.62','650.8','80','40')
+
+
 def test_runner_schema_matches_committed_install_schema():
     from pathlib import Path
     from src.broker_runner.underlying_reference_store import SCHEMA

@@ -8,14 +8,14 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Request
 from pydantic import ValidationError
-from algo_trader_broker_sdk import BrokerContractError, BrokerError, HistoricalTickBidAsk
+from algo_trader_broker_sdk import BrokerContractError, BrokerError, dataclass_to_payload
 from ati_shared_sdk.common.options.canonical import strict_json_loads, utc_datetime, utc_string, decimal_string
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.market_reads import market_scope
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.underlying_market import (UnderlyingHistoryQuery, UnderlyingHistoryPage,
     UnderlyingSubscription, UnderlyingLease, UnderlyingControl, UnderlyingQuote, UnderlyingScope, UnderlyingSnapshot)
-from ati_shared_sdk.common.options.underlying_reference import UnderlyingResearchQuery
+from ati_shared_sdk.common.options.underlying_reference import UnderlyingResearchQuery, complete_reference
 
 from .options_routes import _authorize
 from .options_stream_routes import _manager
@@ -60,6 +60,32 @@ def stock_reference_floor(now):
     if now < calendar.session_open(session):
         session = calendar.previous_session(session)
     return min(now, calendar.session_close(session).to_pydatetime()) - timedelta(minutes=15)
+
+def latest_historical_stock_book(query, rows, now):
+    best = None
+    for row in rows:
+        # Adapters can supply these observations as native objects or their
+        # wire representation. Require the actual BID_ASK fields and clock.
+        at = row.get('time') if isinstance(row,dict) else getattr(row,'time',None)
+        data = dataclass_to_payload(row)
+        if not isinstance(data,dict) or not {'time','bid_price','ask_price','bid_size','ask_size'} <= data.keys():
+            continue
+        try:
+            if isinstance(at,str):
+                at = datetime.fromisoformat(at.replace('Z','+00:00'))
+            if (not isinstance(at,datetime) or at.tzinfo is None or at.utcoffset() is None or at > now
+                    or best is not None and at <= utc_datetime(best.as_of)):
+                continue
+            quote = UnderlyingSnapshot(context=query.context,underlying=query.underlying,
+                bid=price(data['bid_price']),ask=price(data['ask_price']),last=None,
+                bid_size=price(data['bid_size']),ask_size=price(data['ask_size']),as_of=utc_string(at),
+                observed_at=utc_string(now),feed='IBKR_HISTORICAL_BID_ASK',
+                price_quality='FROZEN',quote_time_basis='PROVIDER_QUOTE',source='IBKR:native_stock_market')
+            if complete_reference(quote):
+                best = quote
+        except (ValueError, OptionDomainError):
+            continue
+    return best
 
 
 @router.post('/snapshot')
@@ -124,23 +150,7 @@ async def research_reference(request: Request):
         except BrokerError as exc:
             raise OptionDomainError('UNDERLYING_QUOTE_MISSING', 'Native historical stock BID_ASK is unavailable.', status=502) from exc
         await checked(runtime, query, active, nonce)
-        valid = []
-        for row in rows:
-            if (not isinstance(row, HistoricalTickBidAsk) or not isinstance(row.time, datetime)
-                    or row.time.tzinfo is None or row.time.utcoffset() is None or row.time > now):
-                continue
-            try:
-                quote = UnderlyingSnapshot(context=query.context, underlying=query.underlying,
-                    bid=price(row.bid_price), ask=price(row.ask_price), last=None,
-                    bid_size=price(row.bid_size), ask_size=price(row.ask_size), as_of=utc_string(row.time),
-                    observed_at=utc_string(datetime.now(timezone.utc)), feed='IBKR_HISTORICAL_BID_ASK',
-                    price_quality='FROZEN', quote_time_basis='PROVIDER_QUOTE',
-                    source='IBKR:native_stock_market')
-                from ati_shared_sdk.common.options.underlying_reference import complete_reference
-                if complete_reference(quote):valid.append(quote)
-            except (ValueError, OptionDomainError):
-                continue
-        return max(valid, key=lambda item: utc_datetime(item.as_of)) if valid else None
+        return latest_historical_stock_book(query, rows, now)
 
     floor = await asyncio.to_thread(stock_reference_floor, datetime.now(timezone.utc)) if query.context.broker == 'IBKR' else None
     result = await store.read(query, native_history, minimum_source_at=floor)
