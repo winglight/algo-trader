@@ -2,6 +2,10 @@
 # broker, strategy, order execution or other installed runtime components.
 ARG API_RUNTIME_IMAGE=docker-backend:latest
 FROM ${API_RUNTIME_IMAGE}
+
+# ATI project code; bundled components retain their own licenses.
+LABEL org.opencontainers.image.licenses="LicenseRef-ATI-Source-Available-1.0"
+COPY LICENSE LICENSE.zh-CN.md LICENSE-EXCEPTIONS.md /usr/share/licenses/ati/
 COPY src/server/orders_stream.py /app/src/server/orders_stream.py
 COPY src/server/spec_views.py /app/src/server/spec_views.py
 COPY src/server/routes/strategy_spec.py /app/src/server/routes/strategy_spec.py

@@ -1,6 +1,10 @@
 ARG BASE_IMAGE=ghcr.io/winglight/algo-trader/algo-trader-base:latest
 FROM ${BASE_IMAGE}
 
+# ATI project code; bundled components retain their own licenses.
+LABEL org.opencontainers.image.licenses="LicenseRef-ATI-Source-Available-1.0"
+COPY LICENSE LICENSE.zh-CN.md LICENSE-EXCEPTIONS.md /usr/share/licenses/ati/
+
 # Dependency-only image. Application and shared-SDK source remain read-only
 # bind mounts in docker-compose.yml, so source edits never require a rebuild.
 ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/

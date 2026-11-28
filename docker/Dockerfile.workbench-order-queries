@@ -1,5 +1,9 @@
 ARG ORDERS_RUNTIME_IMAGE=docker-orders-service:latest
 FROM ${ORDERS_RUNTIME_IMAGE}
+
+# ATI project code; bundled components retain their own licenses.
+LABEL org.opencontainers.image.licenses="LicenseRef-ATI-Source-Available-1.0"
+COPY LICENSE LICENSE.zh-CN.md LICENSE-EXCEPTIONS.md /usr/share/licenses/ati/
 # Only the optional workspace list query changes; execution and ledger code stay native.
 COPY src/orders/routes/orders.py /tmp/workbench-order-query.py
 COPY docker/overlay_order_list_query.py /tmp/overlay_order_list_query.py

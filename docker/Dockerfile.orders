@@ -1,6 +1,10 @@
 ARG BASE_IMAGE=ghcr.io/winglight/algo-trader/algo-trader-base:latest
 FROM ${BASE_IMAGE}
 
+# ATI project code; bundled components retain their own licenses.
+LABEL org.opencontainers.image.licenses="LicenseRef-ATI-Source-Available-1.0"
+COPY LICENSE LICENSE.zh-CN.md LICENSE-EXCEPTIONS.md /usr/share/licenses/ati/
+
 # Set working directory
 WORKDIR /app
 

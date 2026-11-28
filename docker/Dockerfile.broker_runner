@@ -105,3 +105,7 @@ RUN python -c "from src.broker_runner.application import create_app; from src.br
 CMD ["./scripts/run/backend.sh", "broker_runner"]
 
 FROM broker-runner-base AS runtime
+
+# ATI project code; bundled components retain their own licenses.
+LABEL org.opencontainers.image.licenses="LicenseRef-ATI-Source-Available-1.0"
+COPY LICENSE LICENSE.zh-CN.md LICENSE-EXCEPTIONS.md /usr/share/licenses/ati/

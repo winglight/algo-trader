@@ -1,5 +1,9 @@
 ARG MARKET_RUNTIME_IMAGE=docker-market-data-service:latest
 FROM ${MARKET_RUNTIME_IMAGE}
+
+# ATI project code; bundled components retain their own licenses.
+LABEL org.opencontainers.image.licenses="LicenseRef-ATI-Source-Available-1.0"
+COPY LICENSE LICENSE.zh-CN.md LICENSE-EXCEPTIONS.md /usr/share/licenses/ati/
 # Preserve all installed market streams; fix only the HTTP latest-price read boundary.
 COPY src/market_data/routes/subscription.py /tmp/workbench-market-query.py
 COPY docker/overlay_order_list_query.py /tmp/overlay_read_query.py
