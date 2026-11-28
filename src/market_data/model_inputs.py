@@ -75,10 +75,8 @@ async def read_aligned_quotes(service, query, *, chain_display=False):
     async def stock_observation():
         if not ibkr_display:
             return await stock_read()
-        # Strike models opened together can share an exact stock observation.
-        # Scope includes the account and generation, and the source clock is unchanged.
-        return await service.read_cache.read(('chain-model-stock', digest(scope.model_dump(mode='json'))),
-            stock_read, ttl=1, valid=lambda _: True)
+        return await service.paired_research_underlying(
+            UnderlyingResearchQuery(context=scope.context, underlying=scope.underlying))
 
     option_read = service.chain_model_snapshot if ibkr_display else service.snapshot
     tasks = [asyncio.create_task(option_read(query.market_query())), asyncio.create_task(stock_observation())]
@@ -155,11 +153,22 @@ class ModelReferenceSource:
         return records, pins
 
     async def read(self, service, query: OptionModelInputQuery, *, chain_display=False):
-        # Low frequency source acquisition must finish before collecting fresh
-        # option/underlying quotes; a cold cache must not age those quotes.
-        records, pins, provenance = await self.acquire(service, query)
+        # Research retains the actual observation clocks. Entry and protection
+        # still collect quotes after the slower reference acquisition.
+        if chain_display and query.purpose == 'RESEARCH':
+            tasks = [asyncio.create_task(self.acquire(service, query)),
+                     asyncio.create_task(read_aligned_quotes(service, query, chain_display=True))]
+            try:
+                (records, pins, provenance), (market, native) = await asyncio.gather(*tasks)
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+        else:
+            records, pins, provenance = await self.acquire(service, query)
+            market, native = await read_aligned_quotes(service, query, chain_display=chain_display)
         target, underlying = query.context, query.legs[0].contract.underlying
-        market, native = await read_aligned_quotes(service, query, chain_display=chain_display)
         reference = native if isinstance(native, UnderlyingResearchReference) else None
         if reference is not None:
             native = reference.observation

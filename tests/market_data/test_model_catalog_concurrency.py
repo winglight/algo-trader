@@ -54,7 +54,9 @@ async def test_chain_model_reuses_only_the_same_native_observation_and_keeps_sou
 
     from dataclasses import replace
     service._qualified.return_value = (guard,cap,(replace(binding,metadata_version='changed'),))
-    assert await service.chain_model_snapshot(query) == 'native fallback'
+    result = await service.chain_model_snapshot(query)
+    assert result.quotes == (quote,)
+    assert service._native_cached.await_args.args[1].prefer_closed_reference
 
 
 def model_query(index):
@@ -76,7 +78,7 @@ def model_query(index):
 @pytest.mark.asyncio
 async def test_ibkr_chain_models_share_stock_read_and_preserve_clock():
     at = utc_string(datetime.now(timezone.utc))
-    service = OptionMarketService(None)
+    service = OptionMarketService(N(guard_option_context=AsyncMock()))
 
     async def stock(scope):
         return UnderlyingSnapshot(context=scope.context, underlying=scope.underlying,

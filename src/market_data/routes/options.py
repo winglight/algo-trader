@@ -14,6 +14,7 @@ from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.market import OptionMarketQuery
 from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarQuery
 from ati_shared_sdk.common.options.underlying_market import UnderlyingHistoryQuery, UnderlyingSubscription, UnderlyingControl, UnderlyingScope
+from ati_shared_sdk.common.options.underlying_reference import UnderlyingResearchQuery
 
 router = APIRouter(prefix="/internal/options/v1", tags=["option-market"])
 
@@ -81,6 +82,10 @@ async def history(request: Request):
 @router.post("/underlying/snapshot")
 async def underlying_snapshot(request: Request):
     return await _read(request, UnderlyingScope, "underlying_snapshot")
+
+@router.post("/underlying/paired-research")
+async def paired_research_underlying(request: Request):
+    return await _read(request, UnderlyingResearchQuery, "paired_research_underlying")
 
 
 @router.post("/underlying/history")

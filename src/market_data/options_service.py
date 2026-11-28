@@ -126,14 +126,29 @@ class OptionMarketService:
         feed = select_option_feed(capabilities, query.feed)
         records = [self.chain_observations.cached(self._chain_observation_key(guard, feed, binding), valid=lambda _: True)
                    for binding in bindings]
-        if not all(records) or capabilities.quotes.status in {'UNSUPPORTED','UNKNOWN','DENIED','TEMPORARILY_UNAVAILABLE'}:
+        if capabilities.quotes.status in {'UNSUPPORTED','UNKNOWN','DENIED','TEMPORARILY_UNAVAILABLE'}:
             return await self.snapshot(query)
+        sampled_at = None
+        if not all(records):
+            # This route only prepares research models. Use the bounded display
+            # read so a closed option book does not wait for a live quote before
+            # returning native IV or an actual retained bid/ask.
+            missing = tuple(binding for binding, record in zip(bindings, records, strict=True) if record is None)
+            request = SnapshotRequest(**dataclass_to_payload(guard),bindings=missing,feed=feed,
+                purpose='RESEARCH',max_age_ms=query.max_age_ms,max_leg_skew_ms=query.max_leg_skew_ms,
+                prefer_closed_reference=True)
+            native = await self.native_read(request,'option_snapshot')
+            sampled_at = native.observed_at
+            captured = {quote.canonical_id:(quote,native.snapshot_id,sampled_at) for quote in native.quotes}
+            records = [record or captured.get(binding.canonical_id) for binding, record in zip(bindings,records,strict=True)]
         await self.runner.guard_option_context(guard)
-        quotes = tuple(record[0] for record in records)
+        missing_ids = tuple(binding.canonical_id for binding,record in zip(bindings,records,strict=True) if record is None)
+        observed = [record for record in records if record is not None]
+        quotes = tuple(record[0] for record in observed)
         clocks = [utc_datetime(quote.quote_at) for quote in quotes]
-        native = OptionMarketSnapshot('chain-' + digest([[record[0].canonical_id, record[1]] for record in records]), quotes, (), True,
-            int((max(clocks) - min(clocks)).total_seconds() * 1000),
-            max((record[2] for record in records), key=utc_datetime))
+        native = OptionMarketSnapshot('chain-' + digest([[record[0].canonical_id, record[1]] for record in observed]),
+            quotes, missing_ids, not missing_ids, int((max(clocks)-min(clocks)).total_seconds()*1000) if clocks else 0,
+            max([record[2] for record in observed] + ([sampled_at] if sampled_at else []),key=utc_datetime))
         return self._snapshot_evidence(query, capabilities, native, None, feed)
 
     async def underlying_snapshot(self, query):
@@ -142,6 +157,70 @@ class OptionMarketService:
         result = await self.runner.underlying_snapshot(query)
         await self.runner.guard_option_context(market_scope(query.context))
         return result.model_dump(mode="json")
+
+    async def paired_research_underlying(self, query):
+        from ati_shared_sdk.common.options.market_reads import market_scope
+        from ati_shared_sdk.common.options.underlying_market import UnderlyingScope, UnderlyingSnapshot
+        from ati_shared_sdk.common.options.underlying_reference import UnderlyingResearchReference, complete_reference
+
+        scope = market_scope(query.context)
+        await self.runner.guard_option_context(scope)
+
+        async def native():
+            value = UnderlyingSnapshot.model_validate(await self.underlying_snapshot(
+                UnderlyingScope(context=query.context, underlying=query.underlying)))
+            require(value.context == query.context and value.underlying == query.underlying,
+                'UNDERLYING_REFERENCE_SCOPE_MISMATCH', 'Native underlying quote changed scope.')
+            require(complete_reference(value), 'UNDERLYING_QUOTE_MISSING', 'Native underlying quote has no paired book.')
+            return value
+
+        async def retained():
+            reference = UnderlyingResearchReference.model_validate(await self.underlying_research_reference(query))
+            require(reference.query == query,'UNDERLYING_REFERENCE_SCOPE_MISMATCH','Retained underlying quote changed scope.')
+            return reference
+
+        async def load():
+            fallback_codes = {'UNDERLYING_QUOTE_MISSING','UNDERLYING_DATA_INVALID',
+                              'UNDERLYING_REFERENCE_UNAVAILABLE','UNDERLYING_REFERENCE_BUSY'}
+            live = asyncio.create_task(native())
+            tasks = [live]
+            try:
+                # A valid live book normally wins before the retained read is
+                # needed. A last-only snapshot can take the full IB timeout.
+                try:
+                    async with asyncio.timeout(.75):
+                        return await asyncio.shield(live)
+                except TimeoutError:
+                    pass
+                except OptionDomainError as error:
+                    if error.code not in fallback_codes:
+                        raise
+                    return await retained()
+                tasks.append(asyncio.create_task(retained()))
+                pending = set(tasks)
+                failures = {}
+                while pending:
+                    done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                    for task in tasks:
+                        if task not in done:
+                            continue
+                        try:
+                            return task.result()
+                        except OptionDomainError as error:
+                            if error.code not in fallback_codes:
+                                raise
+                            failures[task] = error
+                raise failures[tasks[-1]]
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+        result = await self.read_cache.read(('paired-research-underlying',digest(query.model_dump(mode='json'))),
+            load, ttl=4, valid=lambda _:True)
+        await self.runner.guard_option_context(scope)
+        return result
 
     async def underlying_research_reference(self, query):
         from ati_shared_sdk.common.options.market_reads import market_scope

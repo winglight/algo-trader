@@ -1,4 +1,5 @@
 """Only research may fall back; current complete observations take priority."""
+import asyncio
 from types import SimpleNamespace as N
 from unittest.mock import AsyncMock
 
@@ -8,6 +9,7 @@ from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.underlying_reference import UnderlyingResearchReference
 from tests.broker_runner.test_underlying_reference_store import quote,query
 from src.market_data.model_inputs import read_aligned_quotes
+from src.market_data.options_service import OptionMarketService
 
 
 def setup(purpose='RESEARCH'):
@@ -58,3 +60,27 @@ async def test_unexpected_wrapper_on_snapshot_transport_is_explicitly_rejected(p
     service.underlying_snapshot=AsyncMock(return_value=reference)
     with pytest.raises(OptionDomainError,match='UNDERLYING_REFERENCE_RESEARCH_ONLY'):
         await read_aligned_quotes(service,request)
+
+
+@pytest.mark.asyncio
+async def test_paired_research_shares_retained_book_while_ibkr_last_only_read_is_pending():
+    _, _, reference = setup()
+    service = OptionMarketService(N(guard_option_context=AsyncMock()))
+    stopped = asyncio.Event()
+
+    async def last_only(_):
+        try:
+            await asyncio.Future()
+        finally:
+            stopped.set()
+
+    service.underlying_snapshot = AsyncMock(side_effect=last_only)
+    service.underlying_research_reference = AsyncMock(return_value=reference)
+    try:
+        async with asyncio.timeout(2):
+            values = await asyncio.gather(*(service.paired_research_underlying(query()) for _ in range(4)))
+        assert values == [reference] * 4 and stopped.is_set()
+        service.underlying_snapshot.assert_awaited_once()
+        service.underlying_research_reference.assert_awaited_once()
+    finally:
+        await service.aclose()
