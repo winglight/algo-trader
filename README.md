@@ -158,7 +158,7 @@ The default console address is `http://localhost:5173`. Routes below follow the 
 | Dashboard `/` | Daily monitoring: account / positions, orders, watchlists and charts, market monitor, SPEC strategies, Screeners, and exit-engine overview; cards open order entry, details, performance, and configuration dialogs |
 | PnL Calendar `/pnl-calendar` | Daily PnL, statistics, and charts; strategy / symbol filters, daily trades and logs, and a sharing view; distinguishes no matching trades from unavailable data |
 | Reports `/reports` | Three tabs: **Account** aggregates actual performance and strategy attribution by day / week / month / year; **Combinations** examines historical Screener × strategy-version behavior; **Optimization** manages assessments, research plans, and decisions using frozen fill / configuration evidence |
-| SPEC Runtime `/spec-runtime` | Local packages, versions, Cloud workflow import, deployments, runtime diagnostics, and performance; create / import / edit through dialogs, with explicit deployment start / stop actions |
+| SPEC Runtime `/strategies` | Local packages, versions, Cloud workflow import, deployments, runtime diagnostics, and performance; create / import / edit through dialogs, with explicit deployment start / stop actions |
 | Orders `/orders` | Browse orders and execution status, inspect order / fill details, and perform operations allowed by the current order state |
 | Risk Rules `/risk-rules` | Inspect and manage risk rules, conditions, thresholds, and scope through detail / edit dialogs |
 | Exit Engine `/exit-engine` | Exit rules, strategy bindings, runtime status, and supported stop-loss / take-profit behavior |
@@ -343,6 +343,8 @@ Product introductions and tutorials are available in English and Chinese. See th
 | Understand an Audit STOP before optimizing | [Watch](https://www.youtube.com/watch?v=M7wuG5fHNFI) | [观看](https://www.youtube.com/watch?v=m0PF7yp6ho8) |
 
 **Installation and upgrades:** Follow the [installer guide](https://github.com/winglight/algo-trader-ib) for setup, broker configuration, and updates.
+
+Recording scripts for the upcoming tutorials: [Docker installation and first login](docs/tutorials/trader-install-first-login-recording.md) · [Using ATI Trading System](docs/tutorials/trader-workflow-recording.md). Each script includes shots, Chinese narration, and chapter timing; the videos are still to be recorded.
 
 ## Source scope and commercial authorization
 

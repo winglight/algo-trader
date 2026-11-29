@@ -156,7 +156,7 @@ Broker Runner 负责实际连接和执行路由。研究、策略导入和 Agent
 | 主页面 `/` | 日常交易监控：账户与持仓、订单、自选及行情图表、市场监控、SPEC 策略、Screener 和退出引擎概览；从卡片打开下单、详情、绩效或配置弹窗 |
 | PnL Calendar `/pnl-calendar` | 按日期查看盈亏日历、统计和曲线；按策略、标的等条件筛选，展开当天交易及日志，生成分享视图；无匹配成交与数据不可用分别显示 |
 | Reports `/reports` | 三个标签：**账户报告**按日／周／月／年汇总实际绩效与策略归因；**组合报告**研究 Screener × 策略版本的历史配合；**策略优化**基于冻结成交与配置证据管理评估、研究计划和后续决策 |
-| SPEC Runtime `/spec-runtime` | 管理本地策略包、版本、云端 workflow 导入及部署，查看运行状态、诊断和绩效；通过弹窗创建、导入和修改，部署启停是明确操作 |
+| SPEC Runtime `/strategies` | 管理本地策略包、版本、云端 workflow 导入及部署，查看运行状态、诊断和绩效；通过弹窗创建、导入和修改，部署启停是明确操作 |
 | Orders `/orders` | 检索订单及执行状态，查看订单详情和成交信息，执行当前状态允许的订单操作 |
 | Risk Rules `/risk-rules` | 查看和管理风险规则，通过规则详情／编辑弹窗检查条件、阈值及适用范围 |
 | Exit Engine `/exit-engine` | 查看退出规则、策略绑定和退出运行状态，配置支持的止损、止盈等退出行为 |
@@ -339,6 +339,8 @@ Bake 从固定的 Python 基础镜像构建交易端镜像，结果保存在本�
 | 优化前理解 Audit 的 STOP | [观看](https://www.youtube.com/watch?v=m0PF7yp6ho8) | [Watch](https://www.youtube.com/watch?v=M7wuG5fHNFI) |
 
 **安装与升级：** 环境准备、券商配置及版本更新请参阅[安装器指南](https://github.com/winglight/algo-trader-ib)。
+
+两支待录制教程的完整脚本已提供：[Docker 安装与首次登录](docs/tutorials/trader-install-first-login-recording.md) · [ATI交易系统使用教程](docs/tutorials/trader-workflow-recording.md)。脚本包含逐段画面、旁白和章节时间；录制稿不代表视频已经上线。
 
 ## 源码范围与商业授权
 
