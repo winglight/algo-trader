@@ -16,7 +16,9 @@ from ati_shared_sdk.common.ee_engine import trailing_reference_price
 from ati_shared_sdk.common.orders import OrderSide, OrderSource, OrderType
 from ati_shared_sdk.common.pricing_defaults import normalize_stop_order_price
 from ati_shared_sdk.common.risk.engine import PositionRiskContext
-from ati_shared_sdk.common.strategy_orders_api import OrderSubmissionRequest, OrdersClientResponseError
+from ati_shared_sdk.common.strategy_orders_api import (
+    OrderSubmissionRequest, OrdersClientResponseError, OrdersClientUnavailable,
+)
 
 from .global_state import GlobalRiskCache
 from .copilot_trail_mode import (
@@ -416,13 +418,14 @@ class PositionProtection:
             return
         try:
             await self._prepare_initial_stops(context)
-        except OrdersClientResponseError as exc:
-            if exc.status_code != 503:
+        except (OrdersClientResponseError, OrdersClientUnavailable) as exc:
+            if isinstance(exc, OrdersClientResponseError) and exc.status_code != 503:
                 raise
             self._initial_stop_retry_at[key] = time.monotonic() + INITIAL_STOP_RETRY_SECONDS
+            detail = exc.detail if isinstance(exc, OrdersClientResponseError) else str(exc)
             LOGGER.warning(
                 "Initial stop awaits Orders evidence | symbol=%s contract_id=%s retry_in=%ss detail=%s",
-                context.symbol, context.contract_id, INITIAL_STOP_RETRY_SECONDS, exc.detail,
+                context.symbol, context.contract_id, INITIAL_STOP_RETRY_SECONDS, detail,
             )
 
     async def _prepare_initial_stops(self, base):
