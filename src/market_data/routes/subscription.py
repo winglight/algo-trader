@@ -1006,7 +1006,7 @@ async def start_subscription(
                     },
                 )
                 raise HTTPException(
-                    status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+                    status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc), headers={"Retry-After": "5"}
                 ) from exc
             except ContractQualificationError as exc:
                 LOGGER.warning(

@@ -2823,6 +2823,7 @@ class MarketDataServiceResponseError(MarketDataServiceError):
     params: Mapping[str, Any] | None = None
     json: Mapping[str, Any] | None = None
     context: Mapping[str, Any] | None = None
+    retry_after: str | None = None
 
     def __str__(self) -> str:  # pragma: no cover - trivial formatting helper
         message = self.detail or "Market data service returned an error"
@@ -4627,6 +4628,9 @@ class MarketDataServiceClient:
                 sec_type_hint = hints.get("sec_type")
                 if isinstance(sec_type_hint, str):
                     context["sec_type"] = sec_type_hint
+            retry_after = response.headers.get("Retry-After", "")
+            retry_after = (retry_after if response.status_code == 503 and retry_after.isascii()
+                           and retry_after.isdecimal() and len(retry_after) <= 4 else None)
             raise MarketDataServiceResponseError(
                 response.status_code,
                 detail,
@@ -4635,6 +4639,7 @@ class MarketDataServiceClient:
                 params=cleaned_params,
                 json=cleaned_json,
                 context=context,
+                retry_after=retry_after,
             )
 
         try:

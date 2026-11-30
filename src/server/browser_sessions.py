@@ -45,6 +45,18 @@ def refresh_failure_reason(value: Any) -> str:
 class SessionUnavailable(Exception):
     """The durable session store could not be consulted; fail closed but retryably."""
 
+    @property
+    def storage_reason(self) -> str:
+        cause = self.__cause__
+        code = getattr(cause, "sqlite_errorcode", None)
+        if type(code) is int and (code & 0xff) in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+            return "sqlite_busy"
+        if isinstance(cause, sqlite3.Error):
+            return "sqlite_failure"
+        if isinstance(cause, OSError):
+            return "storage_io_failure"
+        return "store_unavailable"
+
 
 class RefreshInvalid(InvalidTokenError):
     def __init__(self, message: str = "Invalid refresh", *, reason: str = "refresh_invalid"):
@@ -168,6 +180,7 @@ class BrowserSessionStore:
                     revoked INTEGER NOT NULL DEFAULT 0,
                     access_issued INTEGER NOT NULL, access_expires INTEGER NOT NULL
                 );
+                CREATE INDEX IF NOT EXISTS browser_session_absolute_expiry ON browser_session(absolute_expires);
             """)
 
     @contextmanager
@@ -222,11 +235,17 @@ class BrowserSessionStore:
         with self._transaction(immediate=False) as db:
             row = db.execute("SELECT * FROM browser_session WHERE sid=?", (sid,)).fetchone()
             active = self._active(row, settings, int(time.time()))
-            if row is not None and not active:
-                db.execute("UPDATE browser_session SET revoked=1 WHERE sid=?", (sid,))
-        if not active:
-            raise RefreshInvalid("Session expired or revoked")
-        return self._session(row)
+        if active:
+            return self._session(row)
+        if row is not None and not row["revoked"]:
+            # Recheck under a write transaction. A deferred read transaction
+            # cannot reliably upgrade while another worker rotates a session.
+            with self._transaction() as db:
+                current = db.execute("SELECT * FROM browser_session WHERE sid=?", (sid,)).fetchone()
+                if self._active(current, settings, int(time.time())):
+                    return self._session(current)
+                db.execute("UPDATE browser_session SET revoked=1 WHERE sid=? AND revoked=0", (sid,))
+        raise RefreshInvalid("Session expired or revoked")
 
     def _authenticate_cookie(self, db, token: str, settings: Any) -> Session:
         """Non-rotating consent authentication, with no previous-cookie grace.

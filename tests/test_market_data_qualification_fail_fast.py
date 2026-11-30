@@ -93,3 +93,42 @@ async def test_mnq_bar_start_recovers_once_after_temporary_qualification_failure
     assert config.contract.conId == 123
     assert client.qualify_contract.await_count == 2
     recovery.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_disconnected_runner_owns_recovery_without_duplicate_qualification(monkeypatch):
+    failure = BrokerConnectionError("Broker disconnected", details={"recovery_managed_by_runner": True})
+    client = SimpleNamespace(qualify_contract=AsyncMock(side_effect=failure))
+    service = MarketDataService(MarketDataServiceSettings())
+    service._ib_client = client
+    recovery = AsyncMock()
+    monkeypatch.setattr(service, '_schedule_qualification_recovery', recovery)
+    config = MarketDataSubscription(symbol='MNQ', enable_bars=True, bar_timeframe='bar_5m')
+
+    with pytest.raises(ContractQualificationServiceUnavailableError):
+        await service.upsert_subscription(config, owner_id='test-owner')
+
+    client.qualify_contract.assert_awaited_once()
+    recovery.assert_not_called()
+    assert not service._subscriptions and config.contract is None
+
+
+@pytest.mark.asyncio
+async def test_trader_proxy_preserves_retry_advice_without_retrying_subscription_start():
+    from src.server.market_data import MarketDataServiceClient, MarketDataServiceResponseError
+    from src.server.routes.market import _handle_response_error
+
+    requests = []
+    def unavailable(request):
+        requests.append(request)
+        return httpx.Response(503, json={'detail': 'Broker disconnected'}, headers={'Retry-After': '5'})
+
+    client = MarketDataServiceClient('http://market', transport=httpx.MockTransport(unavailable))
+    try:
+        with pytest.raises(MarketDataServiceResponseError) as exc:
+            await client.start_subscription({'symbol': 'QQQ', 'owner_id': 'test-owner'})
+        response = _handle_response_error(exc.value)
+        assert response.status_code == 503 and response.headers == {'Retry-After': '5'}
+        assert len(requests) == 1
+    finally:
+        await client.aclose()

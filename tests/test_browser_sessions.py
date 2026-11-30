@@ -741,3 +741,30 @@ def test_browser_session_through_tls_terminating_proxy(app, strip_api_prefix):
         assert "Path=/api/auth" in logged_out.headers["set-cookie"]
         assert client.post("/api/auth/refresh", headers=HEADERS).status_code == 401
         assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+
+
+def test_inactive_session_rechecks_under_write_lock_without_sqlite_upgrade(settings, monkeypatch):
+    from threading import Event
+
+    store = sessions.BrowserSessionStore(settings.browser_session_db_path)
+    initial = store.create(settings)
+    with sqlite3.connect(store.path) as db:
+        db.execute("UPDATE browser_session SET idle_expires=0 WHERE sid=?", (initial.sid,))
+    reading_inactive = Event()
+    active = store._active
+
+    def observe(*args):
+        result = active(*args)
+        if not result:
+            reading_inactive.set()
+        return result
+
+    monkeypatch.setattr(store, '_active', observe)
+    with sqlite3.connect(store.path) as writer, ThreadPoolExecutor(max_workers=1) as pool:
+        writer.execute("BEGIN IMMEDIATE")
+        result = pool.submit(store.validate, initial.sid, settings)
+        assert reading_inactive.wait(2)
+        writer.commit()
+        with pytest.raises(sessions.RefreshInvalid):
+            result.result(3)
+        assert writer.execute("SELECT revoked FROM browser_session WHERE sid=?", (initial.sid,)).fetchone() == (1,)

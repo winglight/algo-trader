@@ -3084,7 +3084,10 @@ class MarketDataService:
             async with asyncio.timeout(qualification_timeout):
                 try:
                     await self._prepare_adapter_qualified_contract(config, recover=False)
-                except ContractQualificationServiceUnavailableError:
+                except ContractQualificationServiceUnavailableError as error:
+                    cause = error.__cause__
+                    if isinstance(cause, BrokerConnectionError) and cause.details.get("recovery_managed_by_runner") is True:
+                        raise
                     LOGGER.info("Retrying subscription contract qualification for %s", config.subscription_id)
                     await asyncio.sleep(0.2)
                     await self._prepare_adapter_qualified_contract(config)
@@ -5574,7 +5577,10 @@ class MarketDataService:
             raise
         except Exception as exc:
             if _is_contract_qualification_service_unavailable(exc):
-                if recover:
+                runner_recovering = (
+                    isinstance(exc, BrokerConnectionError) and exc.details.get("recovery_managed_by_runner") is True
+                )
+                if recover and not runner_recovering:
                     self._schedule_qualification_recovery(config, exc)
                 raise ContractQualificationServiceUnavailableError(
                     f"Adapter contract qualification unavailable for {symbol}: {exc}"

@@ -566,3 +566,26 @@ async def test_future_submission_deadline_only_stops_work_before_send(monkeypatc
             "expired": "runner_checks", "writer_wait": "writer_admission", "prepare": "native_preparation",
         }[phase]
         assert calls == {"expired": [], "writer_wait": ["admission"], "prepare": ["admission", "preparation"]}[phase]
+
+
+def test_qualification_resumes_only_after_runner_reconnects(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from src.broker_runner.settings import BrokerRunnerSettings
+
+    adapter = create_adapter({})
+    state = SimpleNamespace(connected=False)
+    native_qualify = AsyncMock(return_value={'symbol': 'QQQ', 'conId': 123})
+    monkeypatch.setattr(adapter, 'connection_state_snapshot', lambda: state)
+    monkeypatch.setattr(adapter, 'qualify_contract', native_qualify)
+    monkeypatch.setattr('src.broker_runner.application.load_adapter', lambda *_args, **_kwargs: adapter)
+    settings = BrokerRunnerSettings(profile_registry_enabled=False, service_registry_enabled=False, redis_url=None)
+    with TestClient(create_app(settings)) as client:
+        response = client.post('/broker/contracts/qualify', json={'symbol': 'QQQ'})
+        assert response.status_code == 503
+        assert response.json()['details']['recovery_managed_by_runner'] is True
+        native_qualify.assert_not_awaited()
+        state.connected = True
+        response = client.post('/broker/contracts/qualify', json={'symbol': 'QQQ'})
+        assert response.status_code == 200 and response.json()['conId'] == 123
+        native_qualify.assert_awaited_once()

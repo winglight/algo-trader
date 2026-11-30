@@ -28,10 +28,11 @@ compat_public_router = APIRouter(prefix="/api", tags=["auth"], include_in_schema
 LOGGER = logging.getLogger(__name__)
 
 
-def _log_refresh_rejection(reason: str, status_code: int) -> None:
+def _log_refresh_rejection(reason: str, status_code: int, *, storage_reason: str | None = None) -> None:
     LOGGER.warning("browser_session.refresh_rejected", extra={
         "event": "browser_session.refresh_rejected",
         "reason": refresh_failure_reason(reason), "status_code": status_code,
+        **({"storage_reason": storage_reason} if storage_reason else {}),
     })
 
 
@@ -191,7 +192,7 @@ async def refresh(request: Request, response: Response) -> TokenResponse:
         # Never delete/set a cookie on failed refresh: a newer concurrent login wins.
         raise HTTPException(401, detail={"code": "refresh_invalid"}, headers=AUTH_CACHE_HEADERS) from exc
     except SessionUnavailable as exc:
-        _log_refresh_rejection("store_unavailable", 503)
+        _log_refresh_rejection("store_unavailable", 503, storage_reason=exc.storage_reason)
         raise HTTPException(503, detail={"code": "auth_unavailable"}, headers=AUTH_CACHE_HEADERS) from exc
     set_refresh_cookie(response, request, session)
     return TokenResponse(access_token=access, expires_in=seconds)

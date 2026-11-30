@@ -1999,7 +1999,13 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
 
     @app.post("/broker/contracts/qualify")
     async def qualify_contract(payload: Mapping[str, Any]) -> dict[str, Any]:
-        return await _active_adapter().qualify_contract(payload)
+        adapter = _active_adapter()
+        if not adapter.connection_state_snapshot().connected:
+            # Runner owns native reconnection. A request arriving during an
+            # outage should not compete with recovery or consume its deadline.
+            raise BrokerConnectionError("Broker is disconnected; contract qualification is temporarily unavailable",
+                details={"recovery_managed_by_runner": True})
+        return await adapter.qualify_contract(payload)
 
     @app.post("/broker/contracts/details")
     async def contract_details(payload: Mapping[str, Any]) -> list[dict[str, Any]]:

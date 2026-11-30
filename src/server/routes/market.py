@@ -72,6 +72,7 @@ def _handle_response_error(
     return HTTPException(
         status_code=exc.status_code,
         detail=exc.detail or "Market data service returned an error",
+        headers={"Retry-After": exc.retry_after} if exc.retry_after else None,
     )
 
 
