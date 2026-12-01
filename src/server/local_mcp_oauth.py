@@ -11,12 +11,14 @@ import logging
 from pathlib import Path
 import re
 import secrets
+from time import monotonic
 from uuid import uuid4
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import ClientDisconnect
 
 from ati_shared_sdk.common.http_security import AuthenticatedUser, parse_authorization_header
 from ati_shared_sdk.common.oauth_security import CHALLENGE, configured_origin, valid_redirect_uri
@@ -50,6 +52,7 @@ SECURITY_HEADERS = {
 }
 router = APIRouter(tags=["local-mcp-oauth"])
 LOGGER = logging.getLogger(__name__)
+AUTOMATION_AUTH_TIMEOUT = 10
 _MCP_DIAGNOSTIC_METHODS = frozenset({
     "initialize", "notifications/initialized", "ping", "tools/list", "tools/call",
     "resources/list", "resources/read", "resources/templates/list", "prompts/list",
@@ -60,6 +63,7 @@ _MCP_DIAGNOSTIC_REASONS = frozenset({
     "local_mcp_binding_required", "eula_acceptance_required",
     "cloud_subscription_upgrade_required", "authorization_unavailable", "login_required",
     "local_mcp_oauth_unconfigured", "request_too_large", "downstream_unauthorized",
+    "authorization_timeout", "internal_error", "tool_timeout", "tool_error",
 })
 
 
@@ -776,6 +780,14 @@ async def authenticate(request, token):
                 else "unknown" if isinstance(method, str) else "invalid"
             )
             needed = automation_scopes(payload) if request.url.path == AUTOMATION_PATH else required_scopes(payload)
+            if request.url.path == AUTOMATION_PATH and method == 'tools/call':
+                from .local_automation import TOOL_SCOPES
+                from ati_shared_sdk.common.options.oauth_scopes import TOOL_SCOPES as option_tools
+
+                params = payload.get('params')
+                name = params.get('name') if isinstance(params, dict) else None
+                if isinstance(name, str) and (name in TOOL_SCOPES or name in option_tools):
+                    request.state.local_mcp_diagnostic_tool = name
             unsupported_discovery = (
                 isinstance(payload, dict) and payload.get("jsonrpc") == "2.0"
                 and method == "server/discover" and type(payload.get("id")) in (str, int)
@@ -793,11 +805,8 @@ async def authenticate(request, token):
         needed = frozenset({"local-runtime:connect" if request.url.path == AUTOMATION_PATH else "local-options:connect"})
     if needed is None or not needed.issubset(grant["scopes"]):
         if request.url.path == AUTOMATION_PATH:
-            from .local_automation import TOOL_SCOPES
-            from ati_shared_sdk.common.options.oauth_scopes import TOOL_SCOPES as option_tools
             from .local_automation_state import audit
-            name = payload.get("params", {}).get("name") if isinstance(payload, dict) and isinstance(payload.get("params"), dict) else None
-            safe_name = name if isinstance(name, str) and (name in TOOL_SCOPES or name in option_tools) else "unrecognized_request"
+            safe_name = getattr(request.state, 'local_mcp_diagnostic_tool', 'unrecognized_request')
             await asyncio.to_thread(audit, request.app, grant["username"], safe_name, "insufficient_scope", getattr(request.state, "local_mcp_request_id", uuid4().hex))
         return challenge(
             request, needed or {"local-runtime:connect" if request.url.path == AUTOMATION_PATH else "local-options:connect"}, status=403, code="insufficient_scope",
@@ -812,6 +821,7 @@ async def authenticate(request, token):
         operation=operations().get(name)
         if operation and operation['module']=='copilot' and not permitted_operation(operation,await product_rights(request)):
             return challenge(request,needed,status=403,code='insufficient_scope',diagnostic_reason='optional_product_unavailable')
+    request.state.local_mcp_diagnostic_phase = 'native_admission'
     await native_admission(request, needed, grant["username"])
     if unsupported_discovery:
         request.state.local_mcp_diagnostic_reason = "protocol_not_supported"
@@ -839,11 +849,25 @@ class LocalMCPAuthMiddleware(BaseHTTPMiddleware):
         # headers. The outer layer observes refusals before inner audit runs.
         request_id = uuid4().hex
         request.state.local_mcp_request_id = request_id
+        request.state.local_mcp_diagnostic_phase = 'admission'
+        started = monotonic()
         bearer = parse_authorization_header(request.headers.get("authorization"))
         auth_class = "local_oauth" if bearer and bearer.startswith("lmcp_") else "other" if bearer else "none"
         status = 500
         try:
-            response = await self._dispatch(request, call_next)
+            try:
+                response = await self._dispatch(request, call_next)
+            except ClientDisconnect:
+                if request.url.path != AUTOMATION_PATH:
+                    raise
+                response = Response(status_code=499)
+            except Exception as error:
+                if request.url.path != AUTOMATION_PATH:
+                    raise
+                request.state.local_mcp_diagnostic_reason = 'internal_error'
+                request.state.local_mcp_diagnostic_exception = type(error).__name__
+                response = JSONResponse({'detail': {'code': 'MCP_INTERNAL_ERROR', 'requestId': request_id}},
+                                        status_code=500, headers=SECURITY_HEADERS)
             status = response.status_code
             response.headers["X-ATI-MCP-Request-Id"] = request_id
             return response
@@ -858,8 +882,12 @@ class LocalMCPAuthMiddleware(BaseHTTPMiddleware):
             # Do not log arbitrary RPC names, ids, arguments, headers, query,
             # identity, credentials, grants or response bodies.
             LOGGER.info(
-                "local_mcp.request path=%s http_method=%s rpc_method=%s http_status=%s reason=%s auth_class=%s request_id=%s",
+                "local_mcp.request path=%s http_method=%s rpc_method=%s http_status=%s reason=%s auth_class=%s request_id=%s "
+                "phase=%s tool=%s elapsed_ms=%d exception_type=%s tool_status=%s audit_status=%s",
                 request.url.path, http_method, method, status, reason, auth_class, request_id,
+                request.state.local_mcp_diagnostic_phase, getattr(request.state, 'local_mcp_diagnostic_tool', '-'),
+                (monotonic() - started) * 1000, getattr(request.state, 'local_mcp_diagnostic_exception', '-'),
+                getattr(request.state, 'local_mcp_tool_status', '-'), getattr(request.state, 'local_mcp_audit_status', '-'),
             )
 
     async def _dispatch(self, request, call_next):
@@ -884,7 +912,21 @@ class LocalMCPAuthMiddleware(BaseHTTPMiddleware):
             if request.method != "OPTIONS" and token and token.startswith("lmcp_"):
                 if path not in {MCP_PATH, AUTOMATION_PATH}:
                     return fail("invalid_token", status=401)
-                denied = await authenticate(request, token)
+                if path == AUTOMATION_PATH and request.method == 'POST':
+                    deadline = asyncio.timeout(AUTOMATION_AUTH_TIMEOUT)
+                    try:
+                        async with deadline:
+                            denied = await authenticate(request, token)
+                    except TimeoutError:
+                        if not deadline.expired():
+                            raise
+                        request.state.local_mcp_diagnostic_reason = 'authorization_timeout'
+                        request.state.local_mcp_diagnostic_exception = 'TimeoutError'
+                        return JSONResponse({'detail': {'code': 'MCP_AUTHORIZATION_TIMEOUT',
+                                                       'requestId': request.state.local_mcp_request_id}},
+                                            status_code=504, headers=SECURITY_HEADERS)
+                else:
+                    denied = await authenticate(request, token)
                 if denied is not None:
                     return denied
             elif (
@@ -894,6 +936,7 @@ class LocalMCPAuthMiddleware(BaseHTTPMiddleware):
                 and not request.cookies.get("access_token")
             ):
                 return challenge(request)
+            request.state.local_mcp_diagnostic_phase = 'dispatch'
             response = await call_next(request)
             if path in {MCP_PATH, AUTOMATION_PATH} and response.status_code == 401:
                 return challenge(request, diagnostic_reason="downstream_unauthorized")

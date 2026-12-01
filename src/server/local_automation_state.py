@@ -81,7 +81,7 @@ def finish(app, owner, identity, status, result):
     transaction(
         app,
         lambda db: db.execute(
-            "UPDATE local_automation_commands SET status=?, result=? WHERE id=? AND owner=?",
+            "UPDATE local_automation_commands SET status=?, result=? WHERE id=? AND owner=? AND status='running'",
             (status, json.dumps(result, allow_nan=False), identity, owner),
         ),
     )

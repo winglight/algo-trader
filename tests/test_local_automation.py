@@ -1,6 +1,8 @@
 """Real OAuth admission and Gateway dispatch; isolated native business fixtures."""
 
+import asyncio
 import json
+import logging
 import re
 from dataclasses import replace
 from urllib.parse import parse_qs, urlsplit
@@ -86,6 +88,9 @@ def hub(app):
     @app.post("/spec/deployments/{identity}/start")
     async def start(identity: int, request: Request, user=Depends(get_current_user)):
         app.state.native.append(("start", identity, user.roles))
+        if identity == 99:
+            app.state.forwarded_request_id = request.headers['x-request-id']
+            await asyncio.sleep(60)
         if identity == 2:
             raise HTTPException(409, "native_risk_refusal")
         return {"deploymentId": identity, "accepted": True}
@@ -117,6 +122,71 @@ def result(response):
     body = response.json()["result"]
     assert not body.get("isError"), body
     return json.loads(body["content"][0]["text"])
+
+
+def test_timed_out_native_command_is_correlated_and_not_repeated(client, hub, caplog, monkeypatch):
+    from src.server import local_automation
+
+    _, tokens = delegated(client, (*DEFAULT_RUNTIME_SCOPES, 'local-runtime:execute'))
+    monkeypatch.setattr(local_automation, 'AUTOMATION_TOOL_TIMEOUT', 0.2)
+    args = {'deploymentId': 99, 'idempotencyKey': 'timeout-fixture-key'}
+    with caplog.at_level(logging.INFO, logger='src.server.local_mcp_oauth'):
+        response = rpc(client, tokens, 'local_runtime_start', args)
+    request_id = response.headers['x-ati-mcp-request-id']
+    assert hub.state.forwarded_request_id == request_id
+    payload = response.json()['result']
+    assert payload['isError'] is True
+    assert payload['_meta'] == {'ati/errorCode': 'MCP_TOOL_TIMEOUT', 'ati/requestId': request_id}
+    assert f'request_id={request_id}' in caplog.text
+    assert 'phase=dispatch tool=local_runtime_start' in caplog.text
+    assert 'exception_type=TimeoutError tool_status=outcome_unknown' in caplog.text
+    assert args['idempotencyKey'] not in caplog.text
+    replay = rpc(client, tokens, 'local_runtime_start', args).json()['result']
+    assert replay['isError'] is True
+    command = json.loads(replay['content'][0]['text'])
+    assert command['status'] == 'outcome_unknown'
+    assert result(rpc(client, tokens, 'local_runtime_command', {'id': command['id']})) == command
+    assert len(hub.state.native) == 1
+
+
+@pytest.mark.parametrize('timeout', [False, True])
+def test_admission_failure_is_correlated_before_dispatch(client, hub, caplog, monkeypatch, timeout):
+    from src.server import local_mcp_oauth
+
+    _, tokens = delegated(client)
+    marker = 'private_admission_exception_marker'
+
+    async def admission(*args):
+        if timeout:
+            await asyncio.sleep(60)
+        raise RuntimeError(marker)
+
+    monkeypatch.setattr(local_mcp_oauth, 'native_admission', admission)
+    monkeypatch.setattr(local_mcp_oauth, 'AUTOMATION_AUTH_TIMEOUT', 0.2)
+    with caplog.at_level(logging.INFO, logger='src.server.local_mcp_oauth'):
+        response = rpc(client, tokens, 'local_runtime_status')
+    request_id = response.headers['x-ati-mcp-request-id']
+    code = 'MCP_AUTHORIZATION_TIMEOUT' if timeout else 'MCP_INTERNAL_ERROR'
+    assert response.status_code == (504 if timeout else 500)
+    assert response.json() == {'detail': {'code': code, 'requestId': request_id}}
+    assert f'request_id={request_id}' in caplog.text
+    assert 'phase=native_admission tool=local_runtime_status' in caplog.text
+    assert f'exception_type={"TimeoutError" if timeout else "RuntimeError"}' in caplog.text
+    assert marker not in caplog.text
+    assert not hub.state.native
+
+
+def test_audit_failure_preserves_confirmed_native_result(client, hub, caplog, monkeypatch):
+    _, tokens = delegated(client)
+
+    def unavailable(*args):
+        raise RuntimeError('private_audit_exception_marker')
+
+    monkeypatch.setattr(receipts, 'audit', unavailable)
+    with caplog.at_level(logging.INFO, logger='src.server.local_mcp_oauth'):
+        assert result(rpc(client, tokens, 'local_runtime_status')) == {'services': []}
+    assert 'tool_status=completed audit_status=RuntimeError' in caplog.text
+    assert 'private_audit_exception_marker' not in caplog.text
 
 
 def test_unified_resource_discovery_and_no_admin_password_bypass(client, hub):
@@ -179,7 +249,9 @@ def test_fixed_native_execution_risk_refusal_and_durable_idempotency(client, hub
     assert conflict["isError"] and len(hub.state.native) == 1
     args = {"deploymentId": 2, "idempotencyKey": "risk-refused-0001"}
     assert rpc(client, tokens, "local_runtime_start", args).json()["result"]["isError"]
-    second = result(rpc(client, tokens, "local_runtime_start", args))
+    repeated = rpc(client, tokens, "local_runtime_start", args).json()["result"]
+    assert repeated["isError"]
+    second = json.loads(repeated["content"][0]["text"])
     assert second["status"] == "outcome_unknown"
     assert len(hub.state.native) == 2
     assert result(rpc(client, tokens, "local_runtime_command", {"id": first["id"]})) == first

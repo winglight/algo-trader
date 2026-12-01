@@ -14,6 +14,7 @@ from fastapi.responses import StreamingResponse,JSONResponse,Response
 from ati_shared_sdk.common.http_security import create_access_token, get_current_user
 from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 from src.server.license import get_license_manager, require_runtime_entitlement
+from src.server.local_mcp_policy import AUTOMATION_PATH
 from .cloud_gateway import cloud_context_headers_from_request, cloud_gateway_url_from_request
 
 LOGGER = logging.getLogger(__name__)
@@ -117,6 +118,8 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
     if "authorization" not in headers and request.cookies.get("access_token"):
         headers["authorization"] = "Bearer " + request.cookies["access_token"]
     delegated = getattr(request.state, 'local_mcp_oauth', None)
+    if delegated is not None and request.url.path == AUTOMATION_PATH:
+        headers['x-request-id'] = request.state.local_mcp_request_id
     browser_claims = getattr(request.state, "browser_access_claims", None)
     if delegated is not None:
         if path != 'mcp':

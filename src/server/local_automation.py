@@ -25,6 +25,8 @@ from .local_mcp_policy import AUTOMATION_PATH, ALL_SCOPES, DEFAULT_RUNTIME_SCOPE
 
 router = APIRouter(tags=["local-automation"])
 ACTIVE_TASKS = set()
+AUTOMATION_TOOL_TIMEOUT = 30
+AUTOMATION_AUDIT_TIMEOUT = 2
 ID = {"type": "integer", "minimum": 1}
 KEY = {"type": "string", "minLength": 8, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$"}
 
@@ -220,7 +222,7 @@ async def native_client(request):
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=request.app),
         base_url=str(request.base_url),
-        headers={"Authorization": "Bearer " + token},
+        headers={"Authorization": "Bearer " + token, "X-Request-ID": request.state.local_mcp_request_id},
         timeout=125,
         trust_env=False,
     )
@@ -404,15 +406,27 @@ async def dispatch(request, name, args):
     except BaseException:
         # Never retry a dispatch whose native outcome may already have committed.
         if identity:
-            await asyncio.to_thread(
-                receipts.finish,
-                request.app,
-                owner,
-                identity,
-                "outcome_unknown",
-                {"code": "read_native_state_before_new_command"},
+            await bounded_bookkeeping(
+                request, receipts.finish, request.app, owner, identity, 'outcome_unknown',
+                {'code': 'read_native_state_before_new_command'},
             )
         raise
+
+
+async def bounded_bookkeeping(request, operation, *args):
+    try:
+        async with asyncio.timeout(AUTOMATION_AUDIT_TIMEOUT):
+            await asyncio.to_thread(operation, *args)
+    except Exception as error:
+        request.state.local_mcp_audit_status = type(error).__name__
+
+
+def tool_error(message, code, request):
+    return {
+        'content': [{'type': 'text', 'text': message}],
+        'isError': True,
+        '_meta': {'ati/errorCode': code, 'ati/requestId': request.state.local_mcp_request_id},
+    }
 
 
 @router.get(AUTOMATION_PATH)
@@ -451,79 +465,61 @@ async def mcp(request: Request):
             "serverInfo": {"name": "ati-local-automation", "version": request.app.state.settings.version},
         }
     elif method == "tools/list":
-        # Option schemas come from the running owner, never a stale Gateway copy.
-        from .operation_registry import consented,operations,product_rights,permitted_operation
-        rights=await product_rights(request);contracts=operations()
-        tools = [item for item in catalog(grant["scopes"]) if item["name"] in BY_NAME and consented(grant,item["name"]) and permitted_operation(contracts[item["name"]],rights)]
-        result = {"tools": tools}
-        if "local-options:connect" in grant["scopes"]:
-            try:
-                from .routes.options import proxy_options
-
-                response = await proxy_options("mcp", request, request.state.user)
-                from .mcp_catalog import read_options_catalog
-
-                native = await read_options_catalog(response)
-                permitted = {item["name"] for item in catalog(grant["scopes"])}
-                tools.extend(
-                    item
-                    for item in native
-                    if item.get("name") in permitted and item.get("name") not in BY_NAME and consented(grant,item.get("name"))
-                )
-            except Exception:
-                result["_meta"] = {"ati/optionsCatalogUnavailable": True}
+        try:
+            async with asyncio.timeout(AUTOMATION_TOOL_TIMEOUT):
+                result = await list_tools(request, grant)
+        except Exception as error:
+            timed_out = isinstance(error, (TimeoutError, httpx.TimeoutException))
+            request.state.local_mcp_diagnostic_reason = 'tool_timeout' if timed_out else 'internal_error'
+            request.state.local_mcp_diagnostic_exception = type(error).__name__
+            return JSONResponse({'jsonrpc': '2.0', 'id': identity, 'error': {
+                'code': -32000, 'message': 'Tool discovery timed out.' if timed_out else 'Tool discovery failed.',
+                'data': {'requestId': request.state.local_mcp_request_id,
+                         'code': 'MCP_DISCOVERY_TIMEOUT' if timed_out else 'MCP_DISCOVERY_UNAVAILABLE'},
+            }}, status_code=504 if timed_out else 500, headers={'Cache-Control': 'no-store'})
 
     elif method == "tools/call":
         name = params["name"]
         status = "completed"
         try:
-            result = await dispatch(request, name, params.get("arguments", {}))
+            async with asyncio.timeout(AUTOMATION_TOOL_TIMEOUT):
+                result = await dispatch(request, name, params.get("arguments", {}))
             if isinstance(result, Response):
                 status = "forwarded" if result.status_code < 400 else "native_refused"
                 return result
+            if (isinstance(result, dict) and set(result) == {'id', 'status', 'result'}
+                    and result['status'] in ('running', 'outcome_unknown', 'failed', 'rejected')):
+                status = result['status']
             result = {
-                "content": [
-                    {
-                        "type": "text",
-                        "text": json.dumps(result, ensure_ascii=False, allow_nan=False),
-                    }
-                ],
-                "isError": False,
+                'content': [{'type': 'text', 'text': json.dumps(result, ensure_ascii=False, allow_nan=False)}],
+                'isError': name != 'local_runtime_command' and status == 'outcome_unknown',
             }
         except business.NativeRefused as error:
             status='native_refused'
             result={'content':[{'type':'text','text':json.dumps(error.public())}],'isError':True}
         except (ValueError, jsonschema.ValidationError):
-            status = "invalid_arguments"
-            result = {
-                "content": [
-                    {
-                        "type": "text",
-                        "text": "Invalid arguments or conflicting command key; read the durable receipt and native state.",
-                    }
-                ],
-                "isError": True,
-            }
-        except Exception:
-            status = "outcome_unknown"
-            result = {
-                "content": [
-                    {
-                        "type": "text",
-                        "text": "Native operation unavailable; inspect native state before retrying. No automatic retry was made.",
-                    }
-                ],
-                "isError": True,
-            }
+            status = 'invalid_arguments'
+            result = tool_error('Invalid arguments or conflicting command key. Read the durable receipt and native state.',
+                                'MCP_INVALID_ARGUMENTS', request)
+        except (TimeoutError, httpx.TimeoutException) as error:
+            status = 'outcome_unknown'
+            request.state.local_mcp_diagnostic_reason = 'tool_timeout'
+            request.state.local_mcp_diagnostic_exception = type(error).__name__
+            result = tool_error('Native operation timed out. Inspect the durable receipt and native state before retrying.',
+                                'MCP_TOOL_TIMEOUT', request)
+        except asyncio.CancelledError:
+            status = 'outcome_unknown'
+            raise
+        except Exception as error:
+            status = 'outcome_unknown'
+            request.state.local_mcp_diagnostic_reason = 'tool_error'
+            request.state.local_mcp_diagnostic_exception = type(error).__name__
+            result = tool_error('Native operation unavailable. Inspect the durable receipt and native state before retrying.',
+                                'MCP_TOOL_OUTCOME_UNKNOWN', request)
         finally:
-            await asyncio.to_thread(
-                receipts.audit,
-                request.app,
-                request.state.user.username,
-                name,
-                status,
-                getattr(request.state, "local_mcp_request_id", uuid4().hex),
-            )
+            request.state.local_mcp_tool_status = status
+            await bounded_bookkeeping(request, receipts.audit, request.app, request.state.user.username, name, status,
+                                      request.state.local_mcp_request_id)
     elif method == "ping":
         result = {}
     else:
@@ -537,6 +533,31 @@ async def mcp(request: Request):
     return JSONResponse(
         {"jsonrpc": "2.0", "id": identity, "result": result}, headers={"Cache-Control": "no-store"}
     )
+
+
+async def list_tools(request, grant):
+    # Option schemas come from the running owner, never a stale Gateway copy.
+    from .operation_registry import consented,operations,product_rights,permitted_operation
+    rights=await product_rights(request);contracts=operations()
+    tools = [item for item in catalog(grant["scopes"]) if item["name"] in BY_NAME and consented(grant,item["name"]) and permitted_operation(contracts[item["name"]],rights)]
+    result = {"tools": tools}
+    if "local-options:connect" in grant["scopes"]:
+        try:
+            from .routes.options import proxy_options
+
+            response = await proxy_options("mcp", request, request.state.user)
+            from .mcp_catalog import read_options_catalog
+
+            native = await read_options_catalog(response)
+            permitted = {item["name"] for item in catalog(grant["scopes"])}
+            tools.extend(
+                item
+                for item in native
+                if item.get("name") in permitted and item.get("name") not in BY_NAME and consented(grant,item.get("name"))
+            )
+        except Exception:
+            result["_meta"] = {"ati/optionsCatalogUnavailable": True}
+    return result
 
 
 async def management_subject(request):
