@@ -59,7 +59,7 @@ def stress_rows(spec,evidence,next_at,current):
 
 async def review(guardian,details):
     spec=details.spec;s=spec.entry_policy.schedule;target=details.session.execution_target
-    require(s is not None and spec.exit_policy.overnight=='REVIEW_DAILY','OVERNIGHT_NOT_ENABLED','This plan requires an explicit daily carry policy.')
+    require(s is not None and (details.exit_policy_override or spec.exit_policy).overnight=='REVIEW_DAILY','OVERNIGHT_NOT_ENABLED','This plan requires an explicit daily carry policy.')
     require(details.session.status=='ARMED' and not details.active_close_intent_id and not details.recovery,
         'OVERNIGHT_HOLDING_INVALID','Only an open reconciled holding can request carry.')
     require({v.leg_id:v.signed_contracts for v in details.session.actual_legs}=={v.leg_id:v.ratio*spec.groups for v in spec.legs},

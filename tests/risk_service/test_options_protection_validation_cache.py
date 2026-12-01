@@ -82,3 +82,94 @@ def test_validation_cache_has_a_fixed_bound():
     for i in range(40):
         repository._remember(str(i), row['payload_hash'], row['payload'], original)
     assert len(repository._validated) == 32
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_existing_open_holding_revises_deadline_without_rewriting_its_opening(monkeypatch):
+    from pathlib import Path
+
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from ati_shared_sdk.common.options.canonical import utc_datetime
+    from ati_shared_sdk.common.options.protection import ProtectionHoldingRevision, ProtectionOrdersEvidence, evaluate_protection
+    from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
+    from src.risk_service.routes.options_protection import router
+    from tests.risk_service.test_exposure_repository_mariadb import database
+
+    async with database() as (exposure, scope, clock, sessions):
+        root = Path(__file__).resolve().parents[2]
+        sql = (root / 'data/algo_trader.sql').read_text()
+        block = sql.split('-- ATI_OPTIONS_V9_PROTECTION_BEGIN')[1].split('-- ATI_OPTIONS_V9_PROTECTION_END')[0]
+        async with sessions() as session:
+            for statement in '\n'.join(line for line in block.splitlines() if not line.lstrip().startswith('--')).split(';'):
+                if statement.strip():
+                    await session.execute(statement)
+        target = ExecutionTarget(**scope.model_dump(),profile_id='fixture',expected_generation=1)
+        spec, command = inputs(target)
+        group = command.order_group.model_copy(update={'status':'FILLED'})
+        state = dict(protection_session_id=group.protection_session_id,round_id=group.round_id,
+            plan_hash=group.plan_hash,execution_target=target.model_dump(mode='json'),status='ARMED',
+            actual_legs=[dict(leg_id=leg.leg_id,signed_contracts=leg.ratio*group.groups) for leg in spec.legs],
+            effective_stop_value=spec.exit_policy.initial_stop_value, highwater_value='2',guardian_owner='fixture',
+            guardian_epoch=1,lease_expires_at=None,active_close_group_id=None,orders_checkpoint='orders',
+            account_checkpoint='account',resource_version=1)
+        owned = [dict(lot_id='lot-'+leg.leg_id,basket_id=group.basket_id,round_id=group.round_id,
+            contract_id=leg.contract.contract_id,signed_remaining_contracts=leg.ratio*group.groups,source_ref='native-fixture')
+            for leg in spec.legs]
+        envelope = dict(query=dict(context=target.model_dump(mode='json'),protection_session_id=group.protection_session_id,
+            basket_id=group.basket_id,round_id=group.round_id,plan_hash=group.plan_hash),
+            ownership=dict(execution_target=target.model_dump(mode='json'),checkpoint='orders',as_of=utc_string(clock[0]),
+            complete=True,lots=owned,allocated_lifecycle_refs=[],owned_order_refs=[],unresolved_order_refs=[]),
+            financial_sequence=1,raw_sequence=1,groups=[dict(order_group=group.model_dump(mode='json'),
+            resource_version=2,active_close=False,progress_reasons=[])],
+            lots=[dict(lot_id=lot['lot_id'],leg_id=leg.leg_id,contract_id=lot['contract_id'],
+            signed_remaining_contracts=lot['signed_remaining_contracts'],reserved_close_contracts=0)
+            for leg,lot in zip(spec.legs,owned)])
+        evidence=ProtectionOrdersEvidence.model_validate({**envelope,'checkpoint':digest(envelope)})
+        details=ProtectionDetails(session=ProtectionSession.model_validate(state), spec=spec, reservation_id=None,
+            health_reasons=[],active_close_intent_id=None,close_reason=None,requested_groups=None,orders_evidence=evidence)
+        repository=OptionProtectionRepository(exposure)
+        monkeypatch.setattr(repository,'_now',AsyncMock(side_effect=lambda _:clock[0]))
+        native_due=min(leg.contract.expiry for leg in spec.legs)+'T19:30:00Z'
+        async def calendar(query):
+            return N(query=query,due_at=native_due,reason_codes=[],expires_at=utc_string(clock[0]+timedelta(seconds=10)),
+                calendar=dict(observed_at=utc_string(clock[0]),sessions=[{'session_open_at':query.trade_date+'T13:30:00Z'}]))
+        read=AsyncMock(side_effect=calendar)
+        try:
+            async with sessions() as session:
+                await repository._save(session,details,'TEST_OPENING',create=True)
+            request=ProtectionHoldingRevision(context=target,command_id='switch-holding',expected_version=1,
+                mode='MULTI_DAY',expected_due_at=spec.exit_policy.due_at)
+            app = FastAPI()
+            app.include_router(router)
+            token = 'synthetic-options-credential-only-for-acceptance'
+            app.state.options_service_auth = OptionServiceAuth({'options': token})
+            app.state.option_protection_repository = repository
+            app.state.option_guardian = N(market=N(calendar=read))
+            route = f'/internal/options/v1/protection-sessions/{group.protection_session_id}/holding-revision'
+            async with AsyncClient(transport=ASGITransport(app=app),base_url='http://risk-test',
+                    headers={'Authorization':f'Bearer {token}'}) as client:
+                payload = request.model_dump(mode='json')
+                response = await client.post(route,json=payload)
+                assert response.status_code == 200, response.text
+                revised = ProtectionDetails.model_validate(response.json())
+                replay = await client.post(route,json=payload)
+                assert replay.status_code == 200 and replay.json() == response.json()
+            assert revised.spec==details.spec and revised.session.plan_hash==details.session.plan_hash
+            assert revised.session.actual_legs==details.session.actual_legs
+            assert revised.session.highwater_value==details.session.highwater_value
+            assert revised.effective_due_at==native_due and revised.exit_policy_override.overnight=='HOLD_TO_DEADLINE'
+            assert utc_datetime(revised.effective_due_at)>utc_datetime(details.spec.exit_policy.due_at)
+            old_due=utc_datetime(details.spec.exit_policy.due_at)
+            assert evaluate_protection(details,None,now=old_due)[0].reason=='DUE_AT'
+            assert evaluate_protection(revised,None,now=old_due)[0].reason!='DUE_AT'
+            assert evaluate_protection(revised,None,now=utc_datetime(native_due))[0].reason=='DUE_AT'
+            read.assert_awaited_once()
+            with pytest.raises(OptionDomainError,match='VERSION_CONFLICT'):
+                await repository.revise_holding(group.protection_session_id,request.model_copy(update={'command_id':'stale'}),read)
+            assert await repository.get(group.protection_session_id,target)==revised
+        finally:
+            async with sessions() as session:
+                await session.execute('DELETE FROM option_protection_session WHERE account_key=:key',dict(key=scope.key))
+                await session.execute('DELETE FROM option_protection_command WHERE account_key=:key',dict(key=scope.key))

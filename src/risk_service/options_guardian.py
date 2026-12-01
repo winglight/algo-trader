@@ -151,7 +151,7 @@ class OptionGuardian:
                 orders = await self._orders().protection_snapshot(query)
         from .options_protection import ACCOUNT_UNOBSERVED
         account = ACCOUNT_UNOBSERVED if account_update is ACCOUNT_UNOBSERVED else None
-        if (details.active_close_intent_id is not None or details.spec.exit_policy.overnight != 'REVIEW_DAILY'):
+        if (details.active_close_intent_id is not None or (details.exit_policy_override or details.spec.exit_policy).overnight != 'REVIEW_DAILY'):
             account = None
         elif account_update is ACCOUNT_READ and self.account is not None:
             try:

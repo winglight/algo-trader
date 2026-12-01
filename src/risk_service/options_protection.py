@@ -1,7 +1,7 @@
 """Financial protection and owned-position exit state."""
 
 from contextlib import asynccontextmanager
-from asyncio import to_thread
+from asyncio import timeout, to_thread
 from collections import OrderedDict
 from hashlib import sha256
 from copy import copy
@@ -166,12 +166,12 @@ class OptionProtectionRepository:
         if kind not in {'GUARDIAN_LEASE_OBSERVED', 'PROTECTION_INPUTS_OBSERVED',
                         'PROTECTION_INPUTS_UNAVAILABLE', 'PROTECTION_EVALUATED', 'OVERNIGHT_REVIEWED'}:
             notify_committed(session, 'risk.options.progress', params['key'])
-        if kind in {'TIGHTEN', 'REQUEST_CLOSE', 'TRAIL_MODE_CHANGED', 'OVERNIGHT_APPROVED',
+        if kind in {'TIGHTEN', 'REQUEST_CLOSE', 'TRAIL_MODE_CHANGED', 'OVERNIGHT_APPROVED', 'HOLDING_REVISED',
                     'LATE_EXPOSURE_RESTORED', 'RESIDUAL_EXIT_REQUESTED','PARTIAL_CLOSE_COMPLETED'}:
             notify_committed(session, 'risk.options.command', params['key'])
         if kind in {'CLOSE_PERMIT_ISSUED', 'CLOSE_REPLACEMENT_AUTHORIZED'}:
             notify_committed(session, 'risk.options.authority', params['key'])
-        if kind in {'PROTECTION_CLOSED', 'OVERNIGHT_APPROVED', 'OVERNIGHT_REVOKED',
+        if kind in {'PROTECTION_CLOSED', 'OVERNIGHT_APPROVED', 'OVERNIGHT_REVOKED', 'HOLDING_REVISED',
                     'CLOSE_PERMIT_ISSUED', 'CLOSE_REPLACEMENT_AUTHORIZED'}:
             notify_committed(session, 'risk.options.schedule', params['key'])
         return details
@@ -411,6 +411,65 @@ class OptionProtectionRepository:
             return (await self._save(session, details, operation)).model_dump(mode="json")
         result = await self._command(request.context, request.command_id, operation,
                                      {"session_id": identity, "request": request.model_dump(mode="json")}, apply)
+        return ProtectionDetails.model_validate(result)
+
+    async def revise_holding(self, identity, request, read_calendar):
+        from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarQuery
+        from ati_shared_sdk.common.options.models import OptionExitPolicy
+        from ati_shared_sdk.common.options.schedule import ny_date
+
+        async def apply(session):
+            details = await self._read(session, identity, request.context)
+            state, spec = details.session, details.spec
+            policy = details.exit_policy_override or spec.exit_policy
+            previous = details.effective_due_at or policy.due_at
+            require(request.expected_version <= state.resource_version and request.expected_due_at == previous,
+                'VERSION_CONFLICT','同一持仓的退出计划已更新。')
+            evidence = details.orders_evidence
+            terminal = {'FILLED','CANCELED','REJECTED','EXPIRED'}
+            require(state.status == 'ARMED' and any(leg.signed_contracts for leg in state.actual_legs)
+                and not details.close_reason and not details.active_close_intent_id and not state.active_close_group_id
+                and not details.recovery and not details.residual_exit and evidence is not None
+                and evidence.ownership.complete and not evidence.ownership.unresolved_order_refs
+                and bool(evidence.groups) and all(item.order_group.status in terminal and not item.progress_reasons
+                    for item in evidence.groups),
+                'HOLDING_REVISION_UNAVAILABLE','须有已核实且没有活动订单或退出请求的持仓。')
+            now = await self._now(session)
+            require(now < utc_datetime(previous),'HOLDING_REVISION_UNAVAILABLE','原退出截止已到达。')
+            expiry = min(leg.contract.expiry for leg in spec.legs)
+            chosen = utc_datetime(request.due_at) if request.due_at else None
+            today = ny_date(now)
+            day = ny_date(chosen) if chosen else expiry if request.mode == 'MULTI_DAY' else today
+            require(today <= day <= expiry and (day > today) == (request.mode == 'MULTI_DAY'),
+                'HOLDING_WINDOW_INVALID','持有方式须匹配计划退出日与最早合约到期日。')
+            schedule = spec.entry_policy.schedule
+            buffers = {} if schedule is None else dict(close_buffer_seconds=schedule.close_buffer_minutes*60,
+                broker_buffer_seconds=schedule.close_buffer_minutes*60)
+            query = OptionMarketCalendarQuery(context=state.execution_target,legs=spec.legs,bindings=spec.bindings,
+                trade_date=day,**buffers)
+            try:
+                async with timeout(4):
+                    calendar = await read_calendar(query)
+            except TimeoutError as error:
+                raise OptionDomainError('HOLDING_CALENDAR_UNAVAILABLE','原生退出日历暂不可用。') from error
+            now = await self._now(session)
+            require(calendar.query == query and not calendar.reason_codes and calendar.due_at
+                and utc_datetime(calendar.calendar['observed_at']) <= now < utc_datetime(calendar.expires_at),
+                'HOLDING_CALENDAR_UNAVAILABLE','需要当前且合约范围一致的原生退出日历。')
+            native_due = utc_datetime(calendar.due_at)
+            due = chosen if chosen is not None else native_due
+            require(now < utc_datetime(previous) and now < due <= native_due
+                and all(utc_datetime(item['session_open_at']) < due for item in calendar.calendar['sessions']),
+                'HOLDING_WINDOW_INVALID','计划退出时间必须在原生可执行时段内，而且原退出尚未触发。')
+            overnight = 'HOLD_TO_DEADLINE' if day > today else 'DENY'
+            revised = OptionExitPolicy.model_validate({**policy.model_dump(mode='json'),
+                'due_at':utc_string(due),'overnight':overnight})
+            saved = await self._save(session,self._change(details,exit_policy_override=revised,
+                effective_due_at=revised.due_at,overnight_review=None,overnight_approval=None),'HOLDING_REVISED')
+            return saved.model_dump(mode='json')
+
+        body = dict(session_id=identity,request=request.model_dump(mode='json'))
+        result = await self._command(request.context,request.command_id,'HOLDING_REVISED',body,apply)
         return ProtectionDetails.model_validate(result)
 
     async def retain_overnight_review(self, observed, report):

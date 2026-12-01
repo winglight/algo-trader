@@ -21,7 +21,7 @@ from ati_shared_sdk.common.options.economics import execution_legs
 from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarQuery
 from ati_shared_sdk.common.options.market_reads import market_scope
 from ati_shared_sdk.common.options.native_open_evidence import build_native_open_policy, NATIVE_OPEN_METHOD
-from ati_shared_sdk.common.options.schedule import entry_day
+from ati_shared_sdk.common.options.schedule import entry_day, matches_holding_window, ny_date
 from ati_shared_sdk.common.options.semantics import structure_family, execution_status_available
 
 
@@ -119,7 +119,7 @@ class PaperNativeEntryPolicies:
                 and utc_datetime(calendar.calendar['observed_at']) <= now < utc_datetime(calendar.expires_at)
                 and now < utc_datetime(calendar.entry_deadline)
                 and (spec.entry_policy.schedule is not None
-                     or utc_datetime(spec.exit_policy.due_at) <= utc_datetime(calendar.due_at))
+                     or matches_holding_window(spec, calendar))
                 and all((review or utc_datetime(row['session_open_at']) <= now)
                         and now < utc_datetime(row['broker_entry_cutoff_at']) for row in calendar.calendar['sessions']),
             'NATIVE_REVIEW_CALENDAR_INVALID' if review else 'NATIVE_ENTRY_CALENDAR_INVALID',
@@ -141,6 +141,18 @@ class PaperNativeEntryPolicies:
             context=target, legs=spec.legs, bindings=spec.bindings,
             trade_date=entry_day(spec, self.clock(), review=request.assessment_phase == 'PLAN_REVIEW')))
         self._validate_native_entry_calendar(request, calendar, review=native_review)
+        if spec.exit_policy.overnight == 'HOLD_TO_DEADLINE':
+            due = utc_datetime(spec.exit_policy.due_at)
+            due_day = ny_date(due)
+            holding_calendar = await market.calendar(OptionMarketCalendarQuery(context=target, legs=spec.legs,
+                bindings=spec.bindings, trade_date=due_day))
+            require(holding_calendar.query.context == target and holding_calendar.query.legs == spec.legs
+                and holding_calendar.query.bindings == spec.bindings and holding_calendar.query.trade_date == due_day
+                and not holding_calendar.reason_codes and holding_calendar.due_at is not None
+                and self.clock() < utc_datetime(holding_calendar.expires_at)
+                and due <= utc_datetime(holding_calendar.due_at)
+                and all(utc_datetime(session['session_open_at']) < due for session in holding_calendar.calendar['sessions']),
+                'HOLDING_CALENDAR_UNAVAILABLE', 'The planned exit needs a verified native closing session.')
         contracts = tuple(OptionContract(leg.contract.contract_id,
             OptionContractKey(**leg.contract.model_dump(exclude={'contract_id'})), None, None, None, 'UNKNOWN') for leg in spec.legs)
         qualified = await market.resolve(target, QualificationRequest(**scope, contracts=contracts))

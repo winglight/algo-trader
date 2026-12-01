@@ -383,7 +383,7 @@ class GuardianRuntime:
                 state = details.session
                 identity = state.protection_session_id
                 found.add(identity)
-                if details.active_close_intent_id is None and details.spec.exit_policy.overnight == 'REVIEW_DAILY':
+                if details.active_close_intent_id is None and (details.exit_policy_override or details.spec.exit_policy).overnight == 'REVIEW_DAILY':
                     targets[account_key(state.execution_target)] = state.execution_target
                 await self.track(details)
                 if renew_fences:

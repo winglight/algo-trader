@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import ExecutionTarget
-from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionTighten
+from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionHoldingRevision, ProtectionTighten
 from ati_shared_sdk.common.options.trail_mode import ProtectionTrailToggle
 
 from .exposure import body, limit_context
@@ -89,6 +89,13 @@ async def tighten(request: Request, session_id: str = Depends(identity)):
 @router.post("/{session_id}/trail-mode")
 async def set_trail(request: Request, session_id: str = Depends(identity)):
     return await repository(request).set_trail(session_id, await body(request, ProtectionTrailToggle))
+
+
+@router.post('/{session_id}/holding-revision')
+async def revise_holding(request: Request, session_id: str = Depends(identity)):
+    guardian = getattr(request.app.state,'option_guardian',None)
+    require(guardian is not None and guardian.market is not None,'PROTECTION_UNAVAILABLE','Guardian calendar is unavailable.')
+    return await repository(request).revise_holding(session_id,await body(request,ProtectionHoldingRevision),guardian.market.calendar)
 
 
 @router.post("/{session_id}/close-requests", status_code=202)

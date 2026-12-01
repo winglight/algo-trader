@@ -113,10 +113,17 @@ def rehash(value):
     return OptionOrderGroupCommand.model_validate(value)
 
 
-async def prepare(repo, sessions, spec, command, *, adapter_id="alpaca_paper"):
+def confirmed_open(command):
+    value = command.model_dump(mode="json")
+    value["order_group"]["reservation_id"] = None
+    return rehash(value)
+
+
+async def prepare(repo, sessions, spec, command, *, adapter_id="alpaca_paper", confirmed=False):
     await OptionWriterLeaseRepository(sessions).claim(command.order_group.protection_session_id,
         WriterLeaseClaim(context=spec.execution_target, guardian_instance_id="guardian", command_id="lease-" + command.order_group.command_id))
-    return await repo.accept(command, spec, adapter_id=adapter_id, issuer="options", guardian_instance_id="guardian")
+    return await repo.accept(command, spec, adapter_id=adapter_id, issuer="options", guardian_instance_id="guardian",
+        confirmed_open=confirmed)
 
 
 def execution(command, leg_index=0, *, fill_id=None, native=None, revision=1, quantity=2, bust=False):
@@ -190,6 +197,7 @@ def test_committed_intake_wakes_background_dispatch_once_without_timer_or_manual
     async def scenario():
         async with database() as (_, _, sessions, target):
             spec, command = inputs(target)
+            command = confirmed_open(command)
             class Signals:
                 def __init__(self):
                     self.queue = asyncio.Queue()
@@ -213,13 +221,12 @@ def test_committed_intake_wakes_background_dispatch_once_without_timer_or_manual
             try:
                 await asyncio.wait_for(signals.waiting.wait(), 2)
                 assert not dispatched
-                await OptionWriterLeaseRepository(sessions).claim(command.order_group.protection_session_id,
-                    WriterLeaseClaim(context=target, guardian_instance_id='guardian', command_id='lease'))
-                await repository.accept(command, spec, adapter_id='alpaca_paper', issuer='options', guardian_instance_id='guardian')
+                await prepare(repository, sessions, spec, command, confirmed=True)
                 await asyncio.wait_for(observed.wait(), 2)
                 assert dispatched == [command]
                 # Exact command replay has no new transaction effect or hint.
-                await repository.accept(command, spec, adapter_id='alpaca_paper', issuer='options', guardian_instance_id='guardian')
+                await repository.accept(command, spec, adapter_id='alpaca_paper', issuer='options', guardian_instance_id='guardian',
+                    confirmed_open=True)
                 for _ in range(30):
                     await asyncio.sleep(0)
                 assert dispatched == [command]
@@ -234,7 +241,7 @@ def test_dispatch_recovery_pages_past_failed_queue_head_in_original_queue_order(
         async with database() as (repository, _, sessions, target):
             for index in range(101):
                 spec, command = inputs(target, suffix=f'{index:03}')
-                await prepare(repository, sessions, spec, command)
+                await prepare(repository, sessions, spec, confirmed_open(command), confirmed=True)
             async with sessions() as session:
                 expected = await rows(session, '''SELECT group_id FROM option_order_group
                     WHERE account_key=:key ORDER BY created_at,group_id''', {'key': account_key(target)})
@@ -305,7 +312,7 @@ def test_close_locks_exact_owned_quantities_and_second_group_cannot_take_over_sl
             await OptionWriterLeaseRepository(sessions).claim(opening.order_group.protection_session_id,
                 WriterLeaseClaim(context=target, guardian_instance_id="replacement", command_id="takeover", expected_epoch=1))
             other, proof = closing(opening, target, suffix="second-close", epoch=2)
-            with pytest.raises(OptionDomainError, match="ACTIVE_CLOSE_EXISTS"):
+            with pytest.raises(OptionDomainError, match="ORDER_RECONCILIATION_REQUIRED"):
                 await close(repo, spec, other, proof, owner="replacement")
             assert (await repo.details(target, command.order_group.order_group_id))["active_close_key"] == opening.order_group.protection_session_id
     asyncio.run(scenario())
@@ -446,7 +453,7 @@ def test_concurrent_close_commands_have_one_slot_one_reservation_and_one_saga_ev
             commands = [closing(opening, target, suffix="close-" + str(index)) for index in range(6)]
             results = await asyncio.gather(*(close(repo, spec, command, proof) for command, proof in commands), return_exceptions=True)
             assert sum(not isinstance(value, Exception) for value in results) == 1
-            assert all(value.code == "ACTIVE_CLOSE_EXISTS" for value in results if isinstance(value, Exception))
+            assert all(value.code == "ORDER_RECONCILIATION_REQUIRED" for value in results if isinstance(value, Exception))
             assert [lot["reserved_close_contracts"] for lot in await lots(sessions, target)] == [2, 2]
             async with sessions() as session:
                 assert (await row(session, "SELECT COUNT(*) AS n FROM option_order_outbox WHERE account_key=:key AND event_kind='VERIFY_CLOSE_PERMIT'", {"key": account_key(target)}))["n"] == 1
@@ -470,11 +477,18 @@ def test_session_cannot_be_reused_for_a_second_round_and_old_receipt_does_not_ex
 
 
 def test_corrupted_lot_projection_cannot_authorize_more_close_than_financial_facts():
+    from src.orders.options_inbox import OptionEventInbox
+    from tests.orders.test_options_inbox_mariadb import apply, status
+
     async def scenario():
         async with database() as (repo, fills, sessions, target):
             spec, opening = inputs(target)
             await prepare(repo, sessions, spec, opening)
             for index in range(2): await record(repo, fills, target, opening, index, quantity=1)
+            fact = await apply(OptionEventInbox(sessions), target, status(target, opening, "CANCELED"))
+            assert fact["processing_state"] == "APPLIED"
+            details = await repo.details(target, opening.order_group.order_group_id)
+            assert details["order_group"]["status"] == "CANCELED"
             async with sessions() as session:
                 await session.execute("UPDATE option_owned_lot SET open_contracts=200 WHERE account_key=:key", {"key": account_key(target)})
             command, proof = closing(opening, target)
