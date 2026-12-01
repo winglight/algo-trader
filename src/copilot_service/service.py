@@ -71,8 +71,13 @@ class CopilotService:
                     for queue in tuple(self.listeners.get(row['session_id'],())):
                         if queue.empty():
                             queue.put_nowait(True)
-                    self.cursor = row['event_id']
                 if rows:
+                    if self.notifications is not None:
+                        changed_runs = {(row['turn_id'], row['automation_principal'])
+                                        for row in rows if row.get('automation_principal')}
+                        for turn_id, principal in changed_runs:
+                            await self.notifications.automation_run(turn_id, principal)
+                    self.cursor = rows[-1]['event_id']
                     continue
             except Exception:
                 self.healthy = False

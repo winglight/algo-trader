@@ -23,6 +23,7 @@ from .copilot_conditional_state import MAX_LIVE_TRADE_AGE, entry_cap
 from .copilot_plans import SCHEMA, operation_id, owned_plan
 
 LOGGER = logging.getLogger(__name__)
+TASK_STATUS_FIELDS = ("status", "nextAt", "decision", "planState")
 
 
 def crossed(watch, previous, current):
@@ -84,7 +85,8 @@ class Automation:
         return qualified
 
     async def tasks(self, owner):
-        return await self.repo.fetch_all("SELECT * FROM copilot_trading_tasks WHERE owner=? ORDER BY id", (owner,))
+        return await self.repo.fetch_all(
+            "SELECT * FROM copilot_trading_tasks WHERE owner=? AND deleted_at IS NULL ORDER BY id", (owner,))
 
     async def save(self, owner, principal, task_id, payload, expected_account):
         current = await self.account()
@@ -98,7 +100,7 @@ class Automation:
             config_json = canonical(config.model_dump())
             existing = await self.row(task_id)
             if existing:
-                if (existing["owner"] != owner or existing["revision"] != 1
+                if (existing["owner"] != owner or existing["deleted_at"] is not None or existing["revision"] != 1
                         or existing["binding_json"] != canonical(current) or existing["config_json"] != config_json):
                     raise reject("COPILOT_TASK_REVISION_CHANGED")
                 return public_task(existing)
@@ -108,7 +110,7 @@ class Automation:
         else:
             saved = await self.repo.execute("""UPDATE copilot_trading_tasks
                 SET config_json=?,enabled=0,revision=revision+1
-                WHERE id=? AND owner=? AND revision=? AND binding_json=?""",
+                WHERE id=? AND owner=? AND revision=? AND binding_json=? AND deleted_at IS NULL""",
                 (canonical(config.model_dump()), task_id, owner, payload.revision, canonical(current)))
             if saved.rowcount != 1:
                 raise reject("COPILOT_TASK_REVISION_CHANGED")
@@ -124,31 +126,53 @@ class Automation:
                 raise reject("COPILOT_ACCOUNT_CHANGED")
             await self.instrument(TaskConfig.model_validate_json(row["config_json"]))
         saved = await self.repo.execute("""UPDATE copilot_trading_tasks SET enabled=?,revision=revision+1
-            WHERE id=? AND owner=? AND revision=?""", (payload.enabled, row["id"], row["owner"], payload.revision))
+            WHERE id=? AND owner=? AND revision=? AND deleted_at IS NULL""",
+            (payload.enabled, row["id"], row["owner"], payload.revision))
         if saved.rowcount != 1:
             raise reject("COPILOT_TASK_REVISION_CHANGED")
         await self.push(row["principal"], row["id"])
         return public_task(await self.row(row["id"]))
 
-    async def push(self, principal, identity):
+    async def delete(self, owner, task_id, revision):
+        async with locked(self.repo, "task:" + task_id):
+            row = await self.row(task_id)
+            if row is None or row["owner"] != owner:
+                raise reject("COPILOT_TASK_NOT_FOUND", 404)
+            if row["deleted_at"] is None:
+                saved = await self.repo.execute("""UPDATE copilot_trading_tasks
+                    SET deleted_at=?,enabled=0,revision=revision+1
+                    WHERE id=? AND owner=? AND revision=? AND deleted_at IS NULL""",
+                    (datetime.now(UTC).timestamp(), task_id, owner, revision))
+                if saved.rowcount != 1:
+                    raise reject("COPILOT_TASK_REVISION_CHANGED")
+        await self.push(row["principal"], task_id)
+
+    async def push(self, principal, identity, **change):
         publisher = self.trader._event_publisher
         if publisher is not None:
             with suppress(Exception):
                 from src.copilot_conditional_events import STATUS_TOPIC
-                await publisher.publish(STATUS_TOPIC, {"username": principal, "operationId": identity, "automation": True})
+                await publisher.publish(STATUS_TOPIC, {
+                    "username": principal, "operationId": identity, "automation": True,
+                    **(change or {"taskChanged": True}),
+                })
 
     async def update(self, row, runtime):
         text = canonical(runtime)
         if text == row["runtime_json"]:
             return
+        previous = json.loads(row["runtime_json"])
         result = await self.repo.execute("""UPDATE copilot_trading_tasks SET runtime_json=?
             WHERE id=? AND revision=? AND runtime_json=?""", (text, row["id"], row["revision"], row["runtime_json"]))
         if result.rowcount:
             row["runtime_json"] = text
-            await self.push(row["principal"], row["id"])
+            if any(previous.get(key) != runtime.get(key) for key in TASK_STATUS_FIELDS):
+                await self.push(row["principal"], row["id"], revision=row["revision"],
+                                runtime={key: runtime.get(key) for key in TASK_STATUS_FIELDS})
 
     async def run(self):
         await self.repo.execute(TASKS)
+        await self.repo.execute("ALTER TABLE copilot_trading_tasks ADD COLUMN IF NOT EXISTS deleted_at DOUBLE NULL")
         await self.repo.execute(SCHEMA)
         try:
             while True:

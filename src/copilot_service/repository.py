@@ -50,6 +50,23 @@ SCHEMA = (
  owner CHAR(64) PRIMARY KEY, minimum_reward_risk DECIMAL(6,2) NOT NULL, revision BIGINT NOT NULL)''',
 )
 RECOMMENDATION_SETTINGS = 'SELECT minimum_reward_risk,revision FROM copilot_recommendation_settings WHERE owner=?'
+AUTOMATION_RUNS = """FROM copilot_sessions s JOIN copilot_turns t ON t.session_id=s.id
+    WHERE s.owner=? AND JSON_EXTRACT(s.scope_json,'$.automationTask') IS NOT NULL
+    AND t.request_id LIKE 'auto:%' AND JSON_EXTRACT(t.input_json,'$._automation') IS NOT NULL"""
+AUTOMATION_RUN_FIELDS = 't.id,t.state,t.input_json,t.result_json,t.error_code,t.created_at,t.updated_at'
+
+
+def _automation_run(row):
+    origin = json.loads(row['input_json'])['_automation']
+    config = origin['configuration']
+    result = json.loads(row['result_json'] or '{}')
+    return dict(
+        id=row['id'], taskId=origin['taskId'], revision=origin['revision'], cause=origin['cause'],
+        name=config['name'], symbol=config['symbol'], timeframe=config['timeframe'],
+        environment=origin['environment'], state=row['state'], errorCode=row['error_code'],
+        createdAt=row['created_at'], updatedAt=row['updated_at'],
+        **{key: result[key] for key in ('answer', 'recommendation', 'tradePlans', 'watches') if key in result},
+    )
 
 
 def _recommendation_settings(value, revision):
@@ -116,7 +133,8 @@ class CopilotRepository(BaseRepository):
         rows = await self.fetch_all(f'''SELECT s.id,s.scope_json,s.event_seq,s.active_turn,s.updated_at,
             (SELECT t.input_json FROM copilot_turns t WHERE t.session_id=s.id
              ORDER BY t.created_at,t.id LIMIT 1) AS first_input
-            FROM copilot_sessions s WHERE s.owner=?{activity_filter} ORDER BY s.updated_at DESC,s.id DESC LIMIT ?''',
+            FROM copilot_sessions s WHERE s.owner=? AND JSON_EXTRACT(s.scope_json,'$.automationTask') IS NULL
+            {activity_filter} ORDER BY s.updated_at DESC,s.id DESC LIMIT ?''',
             (owner,limit))
         result=[]
         for row in rows:
@@ -124,6 +142,23 @@ class CopilotRepository(BaseRepository):
             result.append(dict(id=row['id'],scope=json.loads(row['scope_json']),cursor=row['event_seq'],
                 activeTurn=row['active_turn'],title=str(first.get('text','')).strip()[:100],updatedAt=row['updated_at']))
         return result
+
+    async def automation_runs(self, owner, *, before, limit):
+        query = f"SELECT {AUTOMATION_RUN_FIELDS} {AUTOMATION_RUNS}"
+        params = [owner]
+        if before:
+            cursor = await self.fetch_one(f"SELECT t.created_at {AUTOMATION_RUNS} AND t.id=?", (owner, before))
+            if cursor is None:
+                raise CopilotError('COPILOT_CURSOR_INVALID', 400)
+            query += " AND (t.created_at<? OR (t.created_at=? AND t.id<?))"
+            params.extend([cursor['created_at'], cursor['created_at'], before])
+        rows = await self.fetch_all(query + " ORDER BY t.created_at DESC,t.id DESC LIMIT ?", (*params, limit + 1))
+        return dict(items=[_automation_run(row) for row in rows[:limit]],
+                    nextCursor=rows[limit - 1]['id'] if len(rows) > limit else None)
+
+    async def automation_run(self, owner, run_id):
+        row = await self.fetch_one(f"SELECT {AUTOMATION_RUN_FIELDS} {AUTOMATION_RUNS} AND t.id=?", (owner, run_id))
+        return _automation_run(row) if row is not None else None
 
     async def _event(self, session, identity, turn, kind, payload):
         await session.execute('UPDATE copilot_sessions SET event_seq=event_seq+1,updated_at=? WHERE id=?', (time.time(),identity))
@@ -295,4 +330,10 @@ class CopilotRepository(BaseRepository):
         return int(row['head'] or 0)
 
     async def notifications(self, after):
-        return await self.fetch_all('SELECT event_id,session_id FROM copilot_events WHERE event_id>? ORDER BY event_id LIMIT 256',(after,))
+        return await self.fetch_all("""SELECT e.event_id,e.session_id,e.turn_id,
+            JSON_UNQUOTE(JSON_EXTRACT(t.input_json,'$._principal')) AS automation_principal
+            FROM copilot_events e LEFT JOIN copilot_turns t
+            ON t.id=e.turn_id AND t.request_id LIKE 'auto:%'
+            AND e.event_type IN ('turn.accepted','turn.started','turn.completed','turn.failed','turn.interrupted')
+            AND JSON_EXTRACT(t.input_json,'$._automation') IS NOT NULL
+            WHERE e.event_id>? ORDER BY e.event_id LIMIT 256""", (after,))

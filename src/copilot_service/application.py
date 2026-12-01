@@ -207,6 +207,8 @@ def create_app(service,*,jwt_secret,start_callbacks=(),close_callbacks=()):
 
     @app.post('/copilot/sessions/resolve')
     async def resolve(payload:ScopeRequest,user=Depends(get_current_user)):
+        if 'automationTask' in payload.scope:
+            raise CopilotError('COPILOT_NOT_FOUND',404)
         identity=await service.authority.authorize(user.username,products=products(payload.scope))
         if not identity['authorized']:
             key=hashlib.sha256(canonical(payload.scope).encode()).hexdigest()
@@ -228,7 +230,10 @@ def create_app(service,*,jwt_secret,start_callbacks=(),close_callbacks=()):
     async def send(identity:str,payload:TurnRequest,user=Depends(get_current_user)):
         owner=await service.authority.authorize(user.username,write=True)
         parent=await service.repository.session(owner['owner'],identity)
-        required=products(json.loads(parent['scope_json']))
+        scope=json.loads(parent['scope_json'])
+        if 'automationTask' in scope:
+            raise CopilotError('COPILOT_NOT_FOUND',404)
+        required=products(scope)
         owner=await service.authority.authorize(user.username,write=True,products=required)
         body=payload.model_dump(exclude={'request_id'},exclude_none=True)
         body.update(_products=required,_principal=user.username,_principalRoles=list(user.roles),_authorizationRevision=owner['revision'],_productBinding=owner['binding'])

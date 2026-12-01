@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 TASKS = """CREATE TABLE IF NOT EXISTS copilot_trading_tasks (
     id CHAR(32) PRIMARY KEY, owner CHAR(64) NOT NULL, principal VARCHAR(255) NOT NULL,
     revision BIGINT NOT NULL, enabled BOOLEAN NOT NULL, config_json LONGTEXT NOT NULL,
-    binding_json LONGTEXT NOT NULL, runtime_json LONGTEXT NOT NULL,
+    binding_json LONGTEXT NOT NULL, runtime_json LONGTEXT NOT NULL, deleted_at DOUBLE NULL,
     INDEX copilot_task_owner(owner), INDEX copilot_task_enabled(enabled)
 )"""
 

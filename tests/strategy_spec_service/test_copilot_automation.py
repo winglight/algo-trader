@@ -140,9 +140,17 @@ def test_performance_projects_matched_exits_to_the_original_plan_after_config_ed
 
 def test_task_save_enable_update_and_readback_through_http(monkeypatch):
     import sqlite3
+    from contextlib import asynccontextmanager
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from src.strategy_spec_service import copilot_automation_api as api
+    from src.strategy_spec_service import copilot_automation
+
+    @asynccontextmanager
+    async def fixture_lock(*args):
+        yield True
+
+    monkeypatch.setattr(copilot_automation, "locked", fixture_lock)
 
     class SettingsRepository:
         session_factory = None
@@ -152,7 +160,7 @@ def test_task_save_enable_update_and_readback_through_http(monkeypatch):
             self.db.row_factory = sqlite3.Row
             self.db.execute("""CREATE TABLE copilot_trading_tasks (
                 id TEXT PRIMARY KEY, owner TEXT, principal TEXT, revision INTEGER, enabled INTEGER,
-                config_json TEXT, binding_json TEXT, runtime_json TEXT)""")
+                config_json TEXT, binding_json TEXT, runtime_json TEXT, deleted_at DOUBLE)""")
 
         async def execute(self, sql, args):
             return self.db.execute(sql, args)
@@ -165,7 +173,8 @@ def test_task_save_enable_update_and_readback_through_http(monkeypatch):
             return [dict(row) for row in self.db.execute(sql, args).fetchall()]
 
     repo = SettingsRepository()
-    engine = Automation(SimpleNamespace(repository=repo, _event_publisher=None), None, asyncio.Event(),
+    publish = AsyncMock()
+    engine = Automation(SimpleNamespace(repository=repo, _event_publisher=SimpleNamespace(publish=publish)), None, asyncio.Event(),
                         authority=SimpleNamespace())
     engine.account = AsyncMock(return_value=dict(accountId="paper", profileId="profile", environment="PAPER",
                                                  adapterId="ibkr_paper", nativeAccount="fixture"))
@@ -191,6 +200,14 @@ def test_task_save_enable_update_and_readback_through_http(monkeypatch):
         assert update.status_code == 200 and update.json()["revision"] == 3, update.text
         readback = client.get(url).json()["items"][0]
         assert readback["config"]["interval"] == 30 and not readback["enabled"]
+        assert client.delete(location, params={"revision": 2}).status_code == 409
+        assert client.delete(location, params={"revision": 3}).status_code == 204
+        assert client.get(url).json()["items"] == []
+        assert client.post(location + "/toggle", json=dict(revision=4, enabled=True)).status_code == 404
+        assert client.delete(location, params={"revision": 3}).status_code == 204
+        assert publish.await_args.args[1] == {
+            "username": "fixture", "operationId": item["id"], "automation": True, "taskChanged": True,
+        }
 
 
 def test_task_configuration_serializes_revisions_in_mariadb():
@@ -218,11 +235,23 @@ def test_task_configuration_serializes_revisions_in_mariadb():
             conflicts = [result for result in results if isinstance(result, HTTPException)]
             assert len(conflicts) == 1 and conflicts[0].status_code == 409
             assert (await runtime.row(task["id"]))["revision"] == 2
+            runtime.push = AsyncMock()
+            row = await runtime.row(task["id"])
+            await runtime.update(row, {"revision": 2, "status": "waiting_session", "nextAt": 5, "qualifyAt": 10})
+            runtime.push.assert_awaited_once_with("fixture", task["id"], revision=2,
+                runtime={"status": "waiting_session", "nextAt": 5, "decision": None, "planState": None})
+            await runtime.update(row, {"revision": 2, "status": "waiting_session", "nextAt": 5, "qualifyAt": 20})
+            assert runtime.push.await_count == 1
+            await runtime.delete("owner", task["id"], 2)
+            removed = await runtime.row(task["id"])
+            assert not removed["enabled"] and removed["revision"] == 3 and removed["deleted_at"]
+            assert await runtime.tasks("owner") == []
 
     asyncio.run(run())
 
 
 def test_scheduled_analysis_and_immediate_plan_use_native_handoff_with_mariadb():
+    from src.copilot_notifications import CopilotNotifications
     from src.copilot_service.service import CopilotService
     from src.strategy_spec_service.copilot_automation_contract import TASKS, TaskToggle, TaskWrite
     from src.strategy_spec_service.copilot_conditional import consume_live_trade
@@ -293,6 +322,33 @@ def test_scheduled_analysis_and_immediate_plan_use_native_handoff_with_mariadb()
             turn = await runtime.turns.claim("fixture-worker")
             await worker._execute(turn, "fixture-worker")
             inference.assert_awaited_once()
+            assert await runtime.turns.recent_sessions("owner") == []
+            runs = await runtime.turns.automation_runs("owner", before=None, limit=1)
+            assert len(runs["items"]) == 1 and runs["nextCursor"] is None
+            run_record = runs["items"][0]
+            assert run_record["taskId"] == task_id and run_record["state"] == "completed"
+            assert run_record["recommendation"] == "IMMEDIATE" and run_record["tradePlans"][0]["id"] == "ready"
+            assert await runtime.turns.automation_run("other", turn["id"]) is None
+            assert await runtime.turns.automation_run("owner", turn["id"]) == run_record
+            assert await runtime.turns.automation_runs("owner", before=turn["id"], limit=1) == {
+                "items": [], "nextCursor": None,
+            }
+            publisher = SimpleNamespace(publish=AsyncMock())
+            worker.notifications = CopilotNotifications(publisher)
+            worker.cursor = 0
+            head = await runtime.turns.event_head()
+            dispatch = asyncio.create_task(worker._dispatch())
+            try:
+                async with asyncio.timeout(2):
+                    while worker.cursor < head:
+                        await asyncio.sleep(0)
+                publisher.publish.assert_awaited_once()
+                assert publisher.publish.await_args.args[1] == {
+                    "username": "fixture", "automation": True, "runId": turn["id"],
+                }
+            finally:
+                worker.stopped.set()
+                await dispatch
             await runtime.advance(await runtime.row(task_id))
             entry = await repo.fetch_one("SELECT * FROM strategy_copilot_plan_executions")
             assert entry is not None, (await runtime.row(task_id))["runtime_json"]

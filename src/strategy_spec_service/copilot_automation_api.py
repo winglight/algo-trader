@@ -3,7 +3,7 @@ from datetime import UTC, date, datetime, time, timedelta
 import json
 import hashlib
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Path, Query, Request, Response
 
 from ati_shared_sdk.common.accounting.performance import MARKET_TZ
 from ati_shared_sdk.common.http_security import get_current_user
@@ -47,9 +47,33 @@ async def toggle(task_id: str, payload: TaskToggle, request: Request, user=Depen
     identity = await authority(request, user, write=payload.enabled)
     instance = backend(request)
     row = await instance.row(task_id)
-    if row is None or row["owner"] != identity["owner"]:
+    if row is None or row["owner"] != identity["owner"] or row["deleted_at"] is not None:
         raise reject("COPILOT_TASK_NOT_FOUND", 404)
     return await instance.toggle(row, payload)
+
+
+@router.delete("/tasks/{task_id}", status_code=204)
+async def delete(request: Request, task_id: str = Path(pattern=r"^[0-9a-f]{32}$"),
+                 revision: int = Query(ge=1), user=Depends(get_current_user)):
+    identity = await authority(request, user, write=False)
+    await backend(request).delete(identity["owner"], task_id, revision)
+    return Response(status_code=204)
+
+
+@router.get("/runs")
+async def runs(request: Request, before: str | None = Query(None, pattern=r"^[0-9a-f]{32}$"),
+               limit: int = Query(20, ge=1, le=50), user=Depends(get_current_user)):
+    identity = await authority(request, user, write=False)
+    return await backend(request).turns.automation_runs(identity["owner"], before=before, limit=limit)
+
+
+@router.get("/runs/{run_id}")
+async def run(request: Request, run_id: str = Path(pattern=r"^[0-9a-f]{32}$"), user=Depends(get_current_user)):
+    identity = await authority(request, user, write=False)
+    item = await backend(request).turns.automation_run(identity["owner"], run_id)
+    if item is None:
+        raise reject("COPILOT_RUN_NOT_FOUND", 404)
+    return item
 
 
 @router.get("/performance")
