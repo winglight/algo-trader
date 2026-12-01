@@ -537,9 +537,15 @@ async def mcp(request: Request):
 
 async def list_tools(request, grant):
     # Option schemas come from the running owner, never a stale Gateway copy.
-    from .operation_registry import consented,operations,product_rights,permitted_operation
-    rights=await product_rights(request);contracts=operations()
-    tools = [item for item in catalog(grant["scopes"]) if item["name"] in BY_NAME and consented(grant,item["name"]) and permitted_operation(contracts[item["name"]],rights)]
+    from .operation_registry import operations, product_rights, permitted_operation
+
+    rights = await product_rights(request)
+    contracts = operations()
+    approved = set(grant.get("consentedOperationIds", ()))
+    scoped = catalog(grant["scopes"])
+    permitted = {item["name"] for item in scoped if contracts[item["name"]]["id"] in approved}
+    tools = [item for item in scoped if item["name"] in BY_NAME and item["name"] in permitted
+             and permitted_operation(contracts[item["name"]], rights)]
     result = {"tools": tools}
     if "local-options:connect" in grant["scopes"]:
         try:
@@ -549,11 +555,10 @@ async def list_tools(request, grant):
             from .mcp_catalog import read_options_catalog
 
             native = await read_options_catalog(response)
-            permitted = {item["name"] for item in catalog(grant["scopes"])}
             tools.extend(
                 item
                 for item in native
-                if item.get("name") in permitted and item.get("name") not in BY_NAME and consented(grant,item.get("name"))
+                if item.get("name") in permitted and item.get("name") not in BY_NAME
             )
         except Exception:
             result["_meta"] = {"ati/optionsCatalogUnavailable": True}

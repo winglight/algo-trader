@@ -6,11 +6,13 @@ primitive. There is no positive authorization cache and no network I/O here.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from copy import deepcopy
 import hashlib
 import hmac
 import json
 import secrets
+from threading import Lock
 import time
 from uuid import uuid4
 
@@ -41,6 +43,8 @@ def hashed(value: str) -> str:
 class LocalMCPStore:
     def __init__(self, sessions):
         self.sessions = sessions
+        self._verification_inputs = OrderedDict()
+        self._verification_lock = Lock()
         with sessions._transaction() as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS local_mcp_oauth (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)"
@@ -50,22 +54,31 @@ class LocalMCPStore:
                 (json.dumps(dict(clients=[], consents=[], codes=[], tokens=[], rate=[])),),
             )
 
+            # Older workers may still write the document. Let SQLite change the
+            # revision atomically with every replacement, including theirs.
+            db.execute("CREATE TABLE IF NOT EXISTS local_mcp_revision (id INTEGER PRIMARY KEY, value BLOB NOT NULL)")
+            db.execute("INSERT OR IGNORE INTO local_mcp_revision VALUES (1, randomblob(16))")
+            for event in ("INSERT", "UPDATE", "DELETE"):
+                db.execute(f"""CREATE TRIGGER IF NOT EXISTS local_mcp_revision_{event}
+                            AFTER {event} ON local_mcp_oauth BEGIN
+                            UPDATE local_mcp_revision SET value=randomblob(16) WHERE id=1; END""")
+
+    @staticmethod
+    def _decode_state(row):
+        try:
+            state = json.loads(row["payload"])
+            if (not isinstance(state, dict)
+                    or set(state) != {"clients", "consents", "codes", "tokens", "rate"}
+                    or any(not isinstance(v, list) or any(not isinstance(x, dict) for x in v)
+                           for v in state.values())):
+                raise ValueError()
+        except (TypeError, ValueError, KeyError):
+            raise SessionUnavailable() from None
+        return state
+
     def transaction(self, operation, *, write=True):
         with self.sessions._transaction(immediate=write) as db:
-            row = db.execute("SELECT payload FROM local_mcp_oauth WHERE id=1").fetchone()
-            try:
-                state = json.loads(row["payload"])
-                if (
-                    not isinstance(state, dict)
-                    or set(state) != {"clients", "consents", "codes", "tokens", "rate"}
-                    or any(
-                        not isinstance(v, list) or any(not isinstance(x, dict) for x in v)
-                        for v in state.values()
-                    )
-                ):
-                    raise ValueError()
-            except (TypeError, ValueError, KeyError):
-                raise SessionUnavailable() from None
+            state = self._decode_state(db.execute("SELECT payload FROM local_mcp_oauth WHERE id=1").fetchone())
             try:
                 result = operation(state, db)
             except (KeyError, TypeError, AttributeError):
@@ -371,42 +384,73 @@ class LocalMCPStore:
 
         return self.transaction(op)
 
-    def verify(self, token, binding, settings, issuer, resource):
-        def op(state, db):
-            record = next(
-                (x for x in state["tokens"] if hmac.compare_digest(x["accessHash"], hashed(token))),
-                None,
-            )
-            if record is not None and (
-                not self._subject(record, binding, settings, issuer)
-                or record["resource"] != resource
-            ):
-                # An observed identity/credential change permanently kills the
-                # grant; restoring old configuration must not resurrect it.
-                self._disable(state, record["familyId"])
-                return None
-            if (
-                record is None
-                or record["status"] != "active"
-                or record["expires"] <= time.time()
-                or not family_active(state["tokens"], record["familyId"])
-                or not self._subject(record, binding, settings, issuer)
-                or record["resource"] != resource
-                or not any(
-                    c["client_id"] == record["clientId"] and c["status"] == "active"
-                    for c in state["clients"]
-                )
-            ):
-                return None
-            if 'consentedOperationIds' not in record:
-                record['consentedOperationIds']=operations.legacy_ceiling(record['scopes'],record['resource'])
-                record['catalogPolicyRevision']='legacy-baseline-v1'
-            return {
-                k: deepcopy(record[k])
-                for k in ("username", "roles", "scopes", "issued", "expires", "familyId","consentedOperationIds","catalogPolicyRevision")
-            }
+    @staticmethod
+    def _verification_input(state, access_hash):
+        record = next((x for x in state["tokens"] if hmac.compare_digest(x["accessHash"], access_hash)), None)
+        if record is None:
+            return None, False, False
+        family_ok = family_active(state["tokens"], record["familyId"])
+        client_ok = any(c["client_id"] == record["clientId"] and c["status"] == "active" for c in state["clients"])
+        return record, family_ok, client_ok
 
-        return self.transaction(op)
+    def _read_verification_input(self, access_hash):
+        # Store only parsed inputs to the verifier. Every request reads the
+        # durable revision, then checks current time, credentials and binding.
+        with self.sessions._transaction(immediate=False) as db:
+            row = db.execute("SELECT value FROM local_mcp_revision WHERE id=1").fetchone()
+            if row is None:
+                raise SessionUnavailable()
+            key = (row["value"], access_hash)
+            with self._verification_lock:
+                if key in self._verification_inputs:
+                    self._verification_inputs.move_to_end(key)
+                    return self._verification_inputs[key]
+            payload = db.execute("SELECT payload FROM local_mcp_oauth WHERE id=1").fetchone()
+        # Parsing large grants needn't hold a shared SQLite lock. Both the bytes
+        # and revision above came from one committed snapshot.
+        try:
+            inputs = self._verification_input(self._decode_state(payload), access_hash)
+        except (KeyError, TypeError, AttributeError):
+            raise SessionUnavailable() from None
+        if inputs[0] is not None:
+            with self._verification_lock:
+                self._verification_inputs[key] = inputs
+                if len(self._verification_inputs) > 32:
+                    self._verification_inputs.popitem(last=False)
+        return inputs
+
+    def verify(self, token, binding, settings, issuer, resource):
+        access_hash = hashed(token)
+
+        def check(inputs, state=None):
+            record, family_ok, client_ok = inputs
+            if record is None:
+                return False, None
+            if not self._subject(record, binding, settings, issuer) or record["resource"] != resource:
+                if state is None:
+                    return True, None
+                self._disable(state, record["familyId"])
+                return False, None
+            if record["status"] != "active" or record["expires"] <= time.time() or not family_ok or not client_ok:
+                return False, None
+            if "consentedOperationIds" not in record:
+                if state is None:
+                    return True, None
+                record["consentedOperationIds"] = operations.legacy_ceiling(record["scopes"], record["resource"])
+                record["catalogPolicyRevision"] = "legacy-baseline-v1"
+            keys = ("username", "roles", "scopes", "issued", "expires", "familyId",
+                    "consentedOperationIds", "catalogPolicyRevision")
+            return False, {k: deepcopy(record[k]) for k in keys}
+
+        try:
+            needs_write, result = check(self._read_verification_input(access_hash))
+        except (KeyError, TypeError, AttributeError):
+            raise SessionUnavailable() from None
+        if needs_write:
+            # Re-read after acquiring the writer lock; a rotation or revocation
+            # may have committed since the read-only observation.
+            _, result = self.transaction(lambda state, db: check(self._verification_input(state, access_hash), state))
+        return result
 
     def revoke(self, token, client_id):
         def op(state, db):

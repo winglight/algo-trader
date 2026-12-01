@@ -813,13 +813,12 @@ async def authenticate(request, token):
             diagnostic_reason="unrecognized_request" if needed is None else "insufficient_scope",
         )
     if isinstance(payload,dict) and payload.get('method')=='tools/call':
-        from .operation_registry import consented
+        from .operation_registry import operations, product_rights, permitted_operation
         name=payload.get('params',{}).get('name')
-        if not consented(grant,name):
+        operation = operations().get(name) if isinstance(name, str) else None
+        if operation is None or operation['id'] not in grant.get('consentedOperationIds', ()):
             return challenge(request,needed,status=403,code='insufficient_scope',diagnostic_reason='operation_not_consented')
-        from .operation_registry import operations,product_rights,permitted_operation
-        operation=operations().get(name)
-        if operation and operation['module']=='copilot' and not permitted_operation(operation,await product_rights(request)):
+        if operation['module']=='copilot' and not permitted_operation(operation,await product_rights(request)):
             return challenge(request,needed,status=403,code='insufficient_scope',diagnostic_reason='optional_product_unavailable')
     request.state.local_mcp_diagnostic_phase = 'native_admission'
     await native_admission(request, needed, grant["username"])

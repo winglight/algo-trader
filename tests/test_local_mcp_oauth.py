@@ -1787,3 +1787,25 @@ def test_unbound_local_mcp_login_consent_and_revocation(client, app):
     assert rpc(client, tokens["access_token"]).status_code == 200
     client.post(OAUTH_PATH + "/revoke", data={"token": tokens["access_token"], "client_id": cid})
     assert rpc(client, tokens["access_token"]).status_code == 401
+
+
+def test_verify_reuses_parsed_inputs_and_observes_old_worker_revocation(client, app, monkeypatch):
+    from unittest.mock import Mock
+
+    _, tokens = access(client)
+    token = tokens['access_token']
+    store = app.state.local_mcp_store
+    read = Mock(wraps=store._decode_state)
+    monkeypatch.setattr(store, '_decode_state', read)
+    assert rpc(client, token).status_code == 200
+    assert read.call_count == 1
+    # A separate app worker can hold a RESERVED write lock. New MCP calls
+    # must still authorize against the previous committed version.
+    with store.sessions._transaction() as db:
+        assert rpc(client, token).status_code == 200
+        assert read.call_count == 1
+        state = json.loads(db.execute('SELECT payload FROM local_mcp_oauth WHERE id=1').fetchone()[0])
+        state['tokens'][0]['refreshStatus'] = 'revoked'
+        db.execute('UPDATE local_mcp_oauth SET payload=? WHERE id=1', (json.dumps(state),))
+    assert rpc(client, token).status_code == 401
+    assert read.call_count == 2
