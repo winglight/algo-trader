@@ -15,8 +15,10 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from ati_shared_sdk.common.market_data import ensure_utc_datetime, resolve_interval_spec
+from ati_shared_sdk.common.broker.contracts import infer_security_type
 from ati_shared_sdk.common.market_data.history_chunks import iter_chunk_ranges, iter_future_chunk_ranges
 from ati_shared_sdk.common.market_data.timeframes import coerce_supported_bar_timeframe
+from src.market_data.daily_sessions import native_daily_session
 from src.market_data.history_cache import HistoryCacheManager
 from src.market_data.query import MarketDataQueryService
 from ..test_market_data_history_cache import _FakeRedis, _FakeRedisManager
@@ -64,8 +66,11 @@ def service_with(client, symbol):
         return c.contract
     async def get_client():
         return client
+    async def active_adapter_id():
+        return "fixture-feed"
     service = N(symbol=symbol, settings=config.MarketDataServiceSettings(), _resolve_subscription=resolve,
                 _resolve_contract=contract, _ensure_ib_client=get_client,
+                _active_broker_adapter_id=active_adapter_id,
                 _historical_gate=None, _claim_live_request=gate,
                 _normalization_context=lambda c: None, _normalise_bar_values=lambda *a, **kw: None)
     service.fetch_direct_bars = MethodType(scope["fetch_direct_bars"], service)
@@ -294,7 +299,8 @@ def test_native_kline_http_reads_all_600_day_cache_without_tail_truncation(symbo
                  Request=Request, status=status, MarketDataQueryService=MarketDataQueryService,
                  MarketDataQueryError=MarketDataQueryError, _get_query_service=lambda: query,
                  _get_default_timeframe=lambda: "bar_1d", aggregate_records=aggregate_records,
-                 floor_timestamp=floor_timestamp, normalize_interval_token=normalize_interval_token)
+                 floor_timestamp=floor_timestamp, normalize_interval_token=normalize_interval_token,
+                 native_daily_session=native_daily_session, infer_security_type=infer_security_type)
     names = {"get_kline", "get_historical", "_coerce_query_timeframe", "_build_historical_response",
              "_build_kline_response", "_aggregate_fallback_records", "_record_in_window",
              "_merge_bar_records", "_decorate_bar_records"}

@@ -67,3 +67,10 @@ IBKR 文档说明 12 月 6 日 02:00 ET 后旧 `OVERNIGHT` 停用及挂单取消
 - 本地基线沿用 SDK `test_market_hours.py`、`test_local_download.py`、`test_multi_interval_coverage.py`、`test_observed_bar_sessions.py`，Trader 的 IB adapter calendar/scanner、chart、Broker Runner calendar route 及账户/风险回归，Options 的 history/chart/catch-up 和工作台浏览器测试，以及 Cloud 的 `test_historical_market_data.py`、`test_studio_market_data_references.py`、原生 backtest/simulation parity 和受影响的 ML coverage 测试。每类增加本计划中现有测试缺少的边界。
 - 11 月 30 日 Cloud 基线在当前 Cloud 和独立提取的 SDK `HEAD` 上为 47 通过、12 失败，失败集中在历史行情准备和精确 ETH 覆盖用例。部分测试替身缺少时间戳迭代或 storage selection，部分冻结引用使用旧读取契约。补齐新日历前先对照正式行情读取合同和测试夹具，建立可重复的通过基线。
 - 依赖顺序为 SDK 契约和证据、Trader/Broker Runner 与 Options、Cloud 发布和历史数据版本。按工作区约定处理分支，Cloud 在独立分支完成并经人工确认合并。发布顺序为只读行情、数据回测、扩展订单能力。遇到旧策略执行窗变化、订单读回丢字段、合法暂停被当缺口或旧回测不可复现，暂停对应能力发版并用版本/来源证据复核。
+
+### 12 月 1 日上线前实现
+
+- SDK 提供统一的美国股票 RTH 和 ETH 交易日窗口。历史窗口以美东 12 月 7 日交易日切换，支持旧 ETH、合并 23×5 和 Nasdaq 直连的分段盘。股票与 ETF 的精确 ETH 覆盖可用实际数据验证。Studio 普通回测仍按真实输入行执行，行情证据分别记录计划切换前后的 bar 数和实际观察到的夜盘 bar 数。
+- Trader 的股票延长行情监听与日 K 边界使用共享规则。Options 的标的图与期权腿历史各自取数，日期选择可读到上一晚股票 K 线。股票数据请求范围扩大只决定尝试读取的时段，券商/供应商实际返回的覆盖以实测为准。
+- 本地 IB 下载用 UTC 秒数分页。权限、限速和超时会报告失败，既有 Parquet 保留。最初的 12 个 Studio 基线失败已修复，重放覆盖上线前、上线后和跨切换窗口。跨切换的测试行情为受控样本，Gateway、`ib_async` 和真实数据源的上线后证据仍按本计划采集。
+- 扩展 ML 和分页模拟回归有 7 项既有失败，在变更前的 Cloud 和 SDK 上也能复现。它们涉及 Orchestrator 锁定版本和既有分页模拟行为。

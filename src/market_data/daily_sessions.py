@@ -8,12 +8,12 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from ati_shared_sdk.common.broker import HistoricalBar
-from ati_shared_sdk.common.market_hours import is_market_open, is_us_equity_trading_day
+from ati_shared_sdk.common.market_data.equity_calendar import equity_eth_profile, equity_matching_intervals
 
 from .futures_daily import cme_index_daily_session, is_cme_index_daily
 
 _EASTERN = ZoneInfo("America/New_York")
-_US_STOCK_EXCHANGES = {"", "SMART", "NASDAQ", "NYSE", "ARCA", "AMEX", "BATS", "IEX", "ISLAND"}
+_US_STOCK_EXCHANGES = {"", "SMART", "NASDAQ", "NYSE", "ARCA", "AMEX", "BATS", "IEX", "ISLAND", "EDGX", "MEMX", "24X"}
 DailySession = Callable[[datetime], tuple[datetime, datetime] | None]
 
 
@@ -31,22 +31,14 @@ def native_daily_session(
     if not use_rth and is_cme_index_daily(symbol, timeframe):
         return cme_index_daily_session
     if sec_type == "STK" and (exchange or "") in _US_STOCK_EXCHANGES and currency in (None, "", "USD"):
-        return partial(_us_equity_daily_session, use_rth=use_rth)
+        profile = "US_EQUITIES_RTH" if use_rth else equity_eth_profile(exchange)
+        return partial(_us_equity_daily_session, profile=profile)
     return None
 
 
-def _us_equity_daily_session(label: datetime, *, use_rth: bool) -> tuple[datetime, datetime] | None:
-    day = label.astimezone(_EASTERN).date()
-    if not is_us_equity_trading_day(day):
-        return None
-    regular_afternoon = datetime.combine(day, time(14), _EASTERN)
-    early_close = not is_market_open(regular_afternoon, sec_type="STK")
-    opened = time(9, 30) if use_rth else time(4)
-    closed = time(13 if early_close else 16) if use_rth else time(17 if early_close else 20)
-    return (
-        datetime.combine(day, opened, _EASTERN).astimezone(UTC),
-        datetime.combine(day, closed, _EASTERN).astimezone(UTC),
-    )
+def _us_equity_daily_session(label: datetime, *, profile: str) -> tuple[datetime, datetime] | None:
+    intervals = equity_matching_intervals(label.astimezone(_EASTERN).date(), profile)
+    return (intervals[0][0], intervals[-1][1]) if intervals else None
 
 
 def paxos_daily_session(stamp: datetime) -> tuple[datetime, datetime, datetime] | None:

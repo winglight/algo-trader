@@ -77,6 +77,7 @@ from ati_shared_sdk.common.market_data.aggregation import (
     resolve_interval_spec,
 )
 from ati_shared_sdk.common.market_hours import is_market_open, next_market_open
+from ati_shared_sdk.common.market_data.equity_calendar import EQUITY_LEGACY_ETH, equity_eth_profile
 from ati_shared_sdk.common.schemas import InstrumentRefV1
 from .persistence import ParquetPersistenceWorker
 from .perpetual import PerpetualMarketDataCache, PerpetualMarketDataError
@@ -8730,14 +8731,15 @@ class MarketDataService:
         extended_hours: bool = False,
     ) -> tuple[bool, float]:
         now = datetime.now(UTC)
+        equity_eth = equity_eth_profile(exchange) if sec_type == "STK" else EQUITY_LEGACY_ETH
         if is_market_open(
             now, symbol=symbol, exchange=exchange, sec_type=sec_type,
-            extended_hours=extended_hours,
+            extended_hours=extended_hours, equity_eth=equity_eth,
         ):
             return False, 0.0
         next_open = next_market_open(
             now, symbol=symbol, exchange=exchange, sec_type=sec_type,
-            extended_hours=extended_hours,
+            extended_hours=extended_hours, equity_eth=equity_eth,
         )
         pause_seconds = max(5.0, (next_open - now).total_seconds())
         return True, pause_seconds

@@ -8,9 +8,20 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from src.market_data import chart_session
+from src.market_data.daily_sessions import native_daily_session
 from src.market_data.routes import include_routes
 from src.server.market_data import MarketDataServiceClient
 from src.server.routes import market as gateway_routes
+
+
+def test_stock_daily_history_uses_shared_overnight_rule_from_first_trade_date():
+    extended = native_daily_session("QQQ", "1d", sec_type="STK", exchange="SMART", currency="USD", use_rth=False)
+    regular = native_daily_session("QQQ", "1d", sec_type="STK", exchange="SMART", currency="USD", use_rth=True)
+    legacy_label = datetime.fromisoformat("2026-12-04T05:00:00Z")
+    night_label = datetime.fromisoformat("2026-12-07T05:00:00Z")
+    assert extended(legacy_label) == (datetime.fromisoformat("2026-12-04T09:00:00Z"), datetime.fromisoformat("2026-12-05T01:00:00Z"))
+    assert extended(night_label) == (datetime.fromisoformat("2026-12-07T02:00:00Z"), datetime.fromisoformat("2026-12-08T01:00:00Z"))
+    assert regular(night_label) == (datetime.fromisoformat("2026-12-07T14:30:00Z"), datetime.fromisoformat("2026-12-07T21:00:00Z"))
 
 
 @pytest.mark.parametrize("native, expected_at, expected_open", [
