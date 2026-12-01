@@ -81,7 +81,7 @@ class BrokerAdapter(Protocol):
 class BrokerSessionCalendarExtension(Protocol):
     """Optional normalized native sessions; provider fields remain in adapters."""
     async def request_session_calendar(self, contract: Mapping[str, Any], *, symbol: str,
-        session: str, session_profile: str | None, timestamp: datetime) -> list[dict[str, str]]: ...
+        session: str, session_profile: str | None, timestamp: datetime) -> list[dict[str, Any]]: ...
 
 
 class BrokerAdapterV2Extension(Protocol):

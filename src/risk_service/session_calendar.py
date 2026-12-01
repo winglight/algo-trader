@@ -6,6 +6,7 @@ an observable diagnostic instead of promising a fill.
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 import time
 import json
@@ -20,10 +21,10 @@ class BrokerSessionCalendarError(ValueError):
 class BrokerSessionCalendar:
     def __init__(self, broker_client: Any) -> None:
         self.broker_client = broker_client
-        self._cache: dict[str, tuple[float, list[dict[str, str]]]] = {}
+        self._cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
         self._locks: dict[str, asyncio.Lock] = {}
 
-    async def __call__(self, record: Any, symbol: str, timestamp: datetime) -> list[dict[str, str]]:
+    async def __call__(self, record: Any, symbol: str, timestamp: datetime) -> list[dict[str, Any]]:
         metadata = record.get("metadata", {}) if isinstance(record, Mapping) else getattr(record, "metadata", {})
         sources = metadata.get("sessionCalendarSources") if isinstance(metadata, Mapping) else None
         matching = [row for row in sources or [] if isinstance(row, Mapping)
@@ -47,7 +48,7 @@ class BrokerSessionCalendar:
             cached = self._cache.get(cache_key)
             if cached and time.monotonic() - cached[0] < 30 and timestamp.tzinfo is not None:
                 if timestamp.astimezone(UTC) <= datetime.fromisoformat(cached[1][-1]["sessionClose"]):
-                    return [dict(row) for row in cached[1]]
+                    return deepcopy(cached[1])
             rows = await self._read_calendar(identity, source, symbol, timestamp)
             if cached:
                 floor = timestamp.astimezone(UTC) - timedelta(days=30)
@@ -58,7 +59,7 @@ class BrokerSessionCalendar:
                 merged.update({row["sessionOpen"]: row for row in rows})
                 rows = sorted(merged.values(), key=lambda row: row["sessionOpen"])
             self._cache[cache_key] = (time.monotonic(), rows)
-            return [dict(row) for row in rows]
+            return deepcopy(rows)
 
     def invalidate(self):
         self._cache.clear()

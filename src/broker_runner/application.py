@@ -2012,7 +2012,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         return await _active_adapter().request_contract_details(payload)
 
     @app.post('/broker/contracts/session-calendar')
-    async def session_calendar(payload: Mapping[str, Any]) -> list[dict[str, str]]:
+    async def session_calendar(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
         adapter = _active_adapter()
         native = getattr(adapter,'request_session_calendar',None)
         if not callable(native):
