@@ -171,3 +171,21 @@ def test_unified_gateway_trade_idea_scope_and_exact_operation_consent(client, ap
     assert 'local_options_submit_direct_order' not in catalog
     assert rpc(client, allowed, 'local_options_submit_direct_order', {}).status_code == 403
     actual_options.start.assert_not_awaited()
+
+
+def test_unified_discovery_builds_operation_contracts_once_per_owner(client, app, actual_options, monkeypatch):
+    from src.server import operation_registry
+    from src.server.local_automation import router
+    from tests.test_local_automation import delegated, rpc
+
+    app.include_router(router)
+    scopes = ('local-runtime:connect', 'local-runtime:read', 'local-options:connect', 'local-options:read')
+    _, tokens = delegated(client, scopes=scopes)
+    builds = Mock(wraps=operation_registry.operations)
+    monkeypatch.setattr(operation_registry, 'operations', builds)
+    response = rpc(client, tokens, method='tools/list')
+    assert response.status_code == 200
+    names = {item['name'] for item in response.json()['result']['tools']}
+    assert 'local_options_context' in names and 'local_runtime_status' in names
+    assert 'local_options_submit_direct_order' not in names
+    assert builds.call_count <= 2

@@ -223,7 +223,7 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
     except (TimeoutError, httpx.HTTPError) as exc:
         raise _options_transport_failure(exc, request.method, path) from None
     if delegated is not None and path=='mcp' and request.method=='POST' and (await request.json()).get('method')=='tools/list' and upstream.status_code==200:
-        from src.server.operation_registry import consented
+        from src.server.operation_registry import operations
         raw=bytearray()
         try:
             async for chunk in upstream.aiter_bytes():
@@ -232,7 +232,9 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
                     raise HTTPException(502,'Options catalog exceeds its bound')
             document=json.loads(raw)
             if isinstance(document.get('result',{}).get('tools'),list):
-                document['result']['tools']=[item for item in document['result']['tools'] if consented(delegated,item.get('name'))]
+                approved = set(delegated.get('consentedOperationIds', ()))
+                names = {name for name, contract in operations().items() if contract['id'] in approved}
+                document['result']['tools'] = [item for item in document['result']['tools'] if item.get('name') in names]
             return JSONResponse(document,headers={'Cache-Control':'no-store'})
         except httpx.TransportError as exc:
             raise _options_transport_failure(exc, request.method, path) from None
