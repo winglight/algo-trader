@@ -288,7 +288,7 @@ class LocalLlmService:
         started = time.perf_counter()
         config = await self._store.resolve(value) if value is not None else await self._store.get()
         try:
-            content, model = await self._chat(
+            content, model, _ = await self._chat(
                 config,
                 messages=[
                     {"role": "system", "content": "Reply with one JSON object only."},
@@ -339,7 +339,7 @@ class LocalLlmService:
                 ),
             },
         ]
-        content, _ = await self._chat(provider, messages=messages)
+        content, _, _ = await self._chat(provider, messages=messages)
         parsed = _parse_json_object(content)
         if not isinstance(parsed, Mapping):
             raise RuntimeError("Local LLM response did not contain a JSON object")
@@ -376,7 +376,7 @@ class LocalLlmService:
             )
         )
         try:
-            content, model = await self._chat(
+            content, model, usage = await self._chat(
                 provider,
                 messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
                 **({'expected_binding':_binding} if self.native_completion is not None and _binding is not None else {}),
@@ -392,7 +392,7 @@ class LocalLlmService:
                 log_id=None,
                 request_payload=None,
                 response_payload=None,
-                token_usage=None,
+                token_usage=usage,
             )
         except Exception as exc:  # noqa: BLE001 - normalize provider errors without retaining payloads
             from src.copilot_service.failures import failure_code
@@ -404,7 +404,7 @@ class LocalLlmService:
 
     async def _chat(
         self, config: LocalLlmProviderConfig, *, messages: list[dict[str, str]], expected_binding=None
-    ) -> tuple[str, str | None]:
+    ) -> tuple[str, str | None, Mapping[str, Any] | None]:
         if config.provider_type == "web_ai":
             raise RuntimeError("Web-to-AI is no longer supported. Select Local Agent, OpenAI, or OpenAI compatible and save the configuration.")
         if not config.enabled:
@@ -412,8 +412,8 @@ class LocalLlmService:
         if config.provider_type == "local_agent" and config.base_url == INSTALLED_AGENT:
             path=_agent_socket()
             if self.native_completion is not None and (config.agent_session_device_id or not path or not Path(path).is_socket()):
-                return await self.native_completion(config,messages,expected_binding),config.model
-            return await _chat_installed_agent(config, messages), config.model
+                return await self.native_completion(config,messages,expected_binding),config.model,None
+            return await _chat_installed_agent(config, messages), config.model, None
         if not config.base_url:
             raise RuntimeError("Local LLM provider URL is not configured")
         url = _chat_url(config.base_url, config.provider_type)
@@ -430,7 +430,8 @@ class LocalLlmService:
         content = _response_content(data)
         if not content:
             raise RuntimeError("Local LLM provider returned no content")
-        return content, str(data.get("model") or "").strip() or None
+        usage = data.get("usage")
+        return content, str(data.get("model") or "").strip() or None, usage if isinstance(usage, Mapping) else None
 
 
 async def _chat_installed_agent(config: LocalLlmProviderConfig, messages: list[dict[str, str]]) -> str:

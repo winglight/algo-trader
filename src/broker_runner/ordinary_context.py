@@ -121,7 +121,8 @@ class OrdinaryAccountAuthority:
             parameters.pop('managedStopAmendment', None)  # The guarded authorizer checks the original request.
         require(context is None or isinstance(context, dict)
                 and context.get('profileId') == target.profile_id
-                and context.get('accountId') == target.account_id,
+                and context.get('accountId') == target.account_id
+                and context.get('environment', target.environment) == target.environment,
                 'EXECUTION_TARGET_CHANGED', 'Execution settings differ from the selected account.')
         prepared.adapter_parameters = parameters
         if prepared.contract_id is not None:

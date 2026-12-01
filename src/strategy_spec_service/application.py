@@ -719,7 +719,12 @@ def create_app(
             conditional_service.copilot_live_entry = live_entry
             ready = asyncio.Event()
             app.state.copilot_conditional_listener_ready = ready
+            from .copilot_automation import Automation
+            automation = Automation(conditional_service, broker_capability_client, ready)
+            conditional_service.copilot_automation = automation
+            live_entry.on_observation = automation.observed_trade
             conditional_tasks = [
+                asyncio.create_task(automation.run(), name="copilot-automation"),
                 asyncio.create_task(listen_confirmed_bars(app.state.strategy_spec_service, redis_manager, ready),
                                     name="copilot-conditional-confirmed-bars"),
                 asyncio.create_task(sweep_conditional_expiry(app.state.strategy_spec_service),
@@ -863,6 +868,8 @@ def create_app(
     # Import registers the distinct conditional routes on the same owned router.
     from .copilot_conditional import router as copilot_plans_router
     app.include_router(copilot_plans_router)
+    from .copilot_automation_api import router as copilot_automation_router
+    app.include_router(copilot_automation_router)
     return app
 
 

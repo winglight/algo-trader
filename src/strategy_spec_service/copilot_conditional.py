@@ -444,6 +444,9 @@ async def consume_confirmed_bar(service, payload, *, listener_since=None):
         return
     if listener_since is not None and bar.end <= listener_since:
         return  # Fresh subscription does not consume a pre-restart close.
+    automation = getattr(service, "copilot_automation", None)
+    if automation is not None:
+        await automation.bar(bar)
     repository = service.repository
     # Keyset pagination, not an arbitrary first-N cap. Locks/cancellation can
     # remove rows from the active set while paging without skipping later IDs.

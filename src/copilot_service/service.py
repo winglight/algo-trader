@@ -1,6 +1,7 @@
 """Durable passive Copilot jobs and push delivery, independent of trading execution."""
 import asyncio
 import logging
+import time
 from contextlib import asynccontextmanager, suppress
 from decimal import Decimal
 from uuid import uuid4
@@ -111,7 +112,9 @@ class CopilotService:
                     logging.getLogger(__name__).warning(
                         'Copilot turn failed turn=%s request=%s code=%s exception=%s',
                         turn['id'], turn['request_id'], code, type(error).__name__)
-                    await self.repository.finish(turn['id'],worker,error=code)
+                    meter = turn.get('automaticInference')
+                    await self.repository.finish(turn['id'], worker, error=code,
+                                                 **({'result': {'inference': meter}} if meter else {}))
                 finally:
                     # Keep an unacknowledged in-flight claim for close() to mark
                     # unknown; DB lease recovery covers abrupt process death.
@@ -128,16 +131,30 @@ class CopilotService:
         identity = await self.authority.authorize(payload['_principal'],write=True,products=payload.get('_products',('copilot',)))
         if identity['revision'] != payload['_authorizationRevision']:
             raise CopilotError('COPILOT_AUTHORIZATION_CHANGED',403)
+        automatic = payload.get('_automation')
+        receipts = []
+        if automatic:
+            turn['automaticInference'] = receipts
+
         async def complete(**kwargs):
             current=await self.authority.authorize(payload['_principal'],write=True,products=payload.get('_products',('copilot',)))
             if current['revision']!=payload['_authorizationRevision']:
                 raise CopilotError('COPILOT_AUTHORIZATION_CHANGED',403)
+            if automatic and hasattr(self.ai, 'complete_with_receipt'):
+                if automatic['deadline'] <= time.time():
+                    raise CopilotError('COPILOT_AUTOMATION_EXPIRED', 409)
+                async with asyncio.timeout(min(20, automatic['deadline'] - time.time())):
+                    receipt = await self.ai.complete_with_receipt(**kwargs, expected_binding=payload['_productBinding'])
+                receipts.append({key: value for key, value in receipt.items() if key != 'output'})
+                return receipt['output']
             return await self.ai.complete(**kwargs,expected_binding=payload['_productBinding'])
         async def event(value):
             await self.repository.emit(turn['id'],worker,value['type'],value)
         if payload['feature'] == 'plan.prepare':
             # Existing archive prose is not authority to create a new plan.
             raise CopilotError('COPILOT_AUTHORED_DISPOSITION_UNAVAILABLE', 409)
+        if automatic and automatic['deadline'] <= time.time():
+            raise CopilotError('COPILOT_AUTOMATION_EXPIRED', 409)
         context=None
         refreshable_chart=False
         if self.context is not None and payload['feature']!='strategy.adopt':
@@ -153,7 +170,7 @@ class CopilotService:
                 scope.update(instrument=analysis['instrument'],timeframe=analysis['timeframe'])
             context=await self.context.capture(scope,username=payload['_principal'],roles=payload.get('_principalRoles',[]),
                                                **({'question':payload['text']} if payload['feature']=='chat' else {}))
-            refreshable_chart = payload['feature'] == 'chat' and conditional_chart_request(context['scope'], payload['text'])
+            refreshable_chart = not automatic and payload['feature'] == 'chat' and conditional_chart_request(context['scope'], payload['text'])
             if not refreshable_chart:
                 await self.repository.save_context(turn['id'],worker,context)
         if payload['feature']=='strategy.adopt':
@@ -163,6 +180,12 @@ class CopilotService:
         elif payload['feature'] == 'strategy.generate':
             result = await StrategyGenerator(complete).generate(GenerationRequest(goal=payload['text'],usage=payload.get('constraints',{}).get('strategyUsage','AUTO'),constraints=dict(userConstraints=payload.get('constraints',{}),evidenceSnapshot=context)),
                                                    request_id=turn['request_id'],on_event=event)
+        elif automatic:
+            if context is None:
+                raise CopilotError('COPILOT_CONTEXT_UNAVAILABLE', 503)
+            from .automatic_analysis import analyze
+            result = await analyze(turn, payload, context, complete)
+            result['inference'] = receipts
         else:
             history = await self.repository.history(identity['owner'],turn['session_id'],limit=10)
             prior=[]

@@ -1279,7 +1279,7 @@ async def get_order(order_id: int, request: Request) -> dict[str, Any]:
 
 @router.get("/orders/performance/v2/ledger")
 async def get_performance_ledger(
-    request: Request, matched_reporting: bool = False,
+    request: Request, matched_reporting: bool = False, include_account_scope: bool = False,
 ) -> dict[str, Any]:
     from src.orders.performance_service import PerformanceService, PerformanceScopeError
 
@@ -1292,7 +1292,14 @@ async def get_performance_ledger(
         raise HTTPException(
             503 if code == "ACCOUNT_SCOPE_UNAVAILABLE" else 409, detail=exc.detail if "reason" in exc.detail else code,
         ) from None
-    return ledger.to_read_model()
+    result = ledger.to_read_model()
+    if include_account_scope:
+        from hashlib import sha256
+        scope = getattr(ledger, "account_scope", {})
+        account = scope.get("accountId")
+        result["accountScope"] = dict(adapterId=scope.get("adapterId"),
+                                      fingerprint=sha256(account.encode()).hexdigest() if account else None)
+    return result
 
 
 @router.get("/orders/strategy-positions", summary="Read surviving strategy lots from native executions")

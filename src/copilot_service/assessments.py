@@ -93,6 +93,8 @@ class AssessmentService:
         if expiry is not None and expiry<=time.time():result.update(result='UNKNOWN',reasonCodes=['COPILOT_ASSESSMENT_EXPIRED'])
         result.update(subjectRef=subject['subject_id'],subjectVersion=subject['subject_version'],dataQuality='COMPLETE' if evidence and not evidence['missingInputs'] else 'UNKNOWN',
             evidenceVersion=evidence.get('evidenceVersion') if evidence else None,validUntil=expiry,executionAuthority=False)
+        if receipt:
+            result['inference'] = {key: receipt.get(key) for key in ('model', 'durationMs', 'usage')}
         changed = await self.repository.execute("UPDATE copilot_assessments SET state='COMPLETED',result=?,result_json=?,evidence_json=?,provider_version=?,provider_revision=?,expires_at=? WHERE id=? AND state='RUNNING'",
             (result['result'],canonical(result),canonical(evidence) if evidence else None,provider,receipt.get('providerRevision'),expiry,row['id']))
         if self.notifications is not None and changed.rowcount == 1 and subject['event_type'] in {'ORDER_INTENT', 'ORDER_EVENT'}:

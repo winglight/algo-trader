@@ -2975,6 +2975,21 @@ class OrderExecutionService:
             from algo_trader_broker_sdk.submission_gate import FUTURE_PRE_SEND_SECONDS, FUTURE_SEND_DEADLINE_PARAM
 
             adapter_parameters[FUTURE_SEND_DEADLINE_PARAM] = time.time() + FUTURE_PRE_SEND_SECONDS
+            binding = metadata.get("copilotExecutionBinding")
+            if binding is not None:
+                if submission.order_source != OrderSource.COPILOT or not isinstance(binding, dict):
+                    raise OrderExecutionError("COPILOT_TASK_AUTHORIZATION_CHANGED")
+                reference = (metadata.get("copilotContext") or {}).get("automation") or {}
+                row = await self._repository.fetch_one(
+                    "SELECT enabled, revision FROM copilot_trading_tasks WHERE id=?", (reference.get("taskId"),))
+                if not row or not row["enabled"] or row["revision"] != reference.get("revision"):
+                    raise OrderExecutionError("COPILOT_TASK_AUTHORIZATION_CHANGED")
+                adapter_parameters["executionContext"] = {
+                    **{key: binding[key] for key in ("profileId", "accountId", "environment")},
+                    "copilotTask": {key: reference[key] for key in ("taskId", "revision")},
+                }
+                adapter_parameters[FUTURE_SEND_DEADLINE_PARAM] = min(
+                    adapter_parameters[FUTURE_SEND_DEADLINE_PARAM], float(metadata["copilotExecutionDeadline"]))
             if managed_stop_amendment is not None:
                 adapter_parameters["managedStopAmendment"] = managed_stop_amendment
             if metadata.get("managed_broker_stop") is True and submission.outside_rth is True:
@@ -2995,7 +3010,7 @@ class OrderExecutionService:
                 trading_class=submission.trading_class,
                 contract_id=contract_id,
                 tif=tif,
-                account=submission.account if submission.reduce_only or adapter_order_id is not None else None,
+                account=submission.account if binding or submission.reduce_only or adapter_order_id is not None else None,
                 client_order_id=submission.client_order_id,
                 position_effect=position_effect,
                 adapter_order_id=adapter_order_id,

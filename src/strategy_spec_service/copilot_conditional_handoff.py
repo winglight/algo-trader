@@ -63,6 +63,17 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
         )
         if prepared["intent"]["intentId"] != command:
             return await invalidated("COPILOT_CONDITIONAL_IDENTITY_CHANGED")
+        if provenance.get("automation"):
+            automation = getattr(service, "copilot_automation", None)
+            if automation is None:
+                return await invalidated("COPILOT_TASK_UNAVAILABLE")
+            await automation.authorize_entry(provenance, plan)
+            prepared["intent"]["metadata"].update(
+                account=provenance["executionAccount"]["nativeAccount"],
+                copilotExecutionBinding=provenance["executionAccount"],
+                copilotExecutionDeadline=min(confirmed["expiresAt"], (observation.time + timedelta(seconds=5)).timestamp()
+                                             if live else (observation.end + timedelta(seconds=60)).timestamp()),
+            )
         decision = await evaluate(service, prepared, owner, protection)
         risk_at = clock()
         if decision.permitted is not True:
@@ -106,6 +117,15 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
                 WHERE operation_id=? AND state='pending' AND receipt_json=?""",
                 (canonical(stopped), operation, payload))
             return stopped
+        if provenance.get("automation"):
+            try:
+                await automation.authorize_entry(provenance, plan)
+            except Exception:
+                stopped = {**confirmed, "status": "invalidated", "reason": "COPILOT_TASK_AUTHORIZATION_CHANGED"}
+                await repo.execute("""UPDATE strategy_copilot_plan_executions SET state='conditional',receipt_json=?
+                    WHERE operation_id=? AND state='pending' AND receipt_json=?""",
+                    (canonical(stopped), operation, payload))
+                return stopped
         order = await submit_native_intent(service, prepared)
     except Exception:
         return pending  # Ordinary lookup-on-lost-response may reconcile; no resend from this worker.

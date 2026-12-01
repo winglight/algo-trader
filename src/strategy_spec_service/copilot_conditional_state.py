@@ -134,7 +134,11 @@ def live_release_price(receipt, trade, now):
     exit_touched = (price <= stop or price >= target) if long else (price >= stop or price <= target)
     if exit_touched:
         return "COPILOT_CONDITIONAL_EXIT_LEVEL_ALREADY_TOUCHED", None
-    if not (trigger < price <= cap if long else cap <= price < trigger):
+    if plan.get("trigger") == "immediate":
+        allowed = price <= cap if long else price >= cap
+    else:
+        allowed = trigger < price <= cap if long else cap <= price < trigger
+    if not allowed:
         return "COPILOT_CONDITIONAL_PRICE_OUTSIDE_BOUNDARY", None
     return None, cap
 

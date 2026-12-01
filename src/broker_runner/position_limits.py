@@ -59,7 +59,9 @@ async def verify_quantity(control, active, request, target):
     if (target.environment == 'PAPER' or live_ib_futures) and POSITION_QUANTITY_ASSET_TYPES.get(request.symbol) == sec_type:
         limit = (await load_quantity_limits(control.redis_manager, target)).get(request.symbol)
     covered = limit is not None
-    if not covered and not closing and not live_ib_futures:
+    context = request.adapter_parameters.get("executionContext") or {}
+    automated = context.get("copilotTask") is not None
+    if not covered and not closing and not live_ib_futures and not automated:
         return None
     scope=runtime.scope(target)
     selected,native=await runtime.guard(scope)
@@ -103,6 +105,8 @@ async def verify_quantity(control, active, request, target):
             continue
         require(contract.get('secType') not in {None,''}, 'POSITION_QUANTITY_UNAVAILABLE', 'Native working-order asset type is unavailable.')
         require(contract.get('secType') != sec_type, 'MAX_SYMBOL_POSITION', 'An existing native order still occupies this instrument slot.')
+    if automated:
+        require(held == 0, 'COPILOT_POSITION_EXISTS', 'An existing native position occupies this instrument.')
     if closing:
         side=getattr(request.side,'value',request.side)
         require(0 < quantity <= abs(signed) and ((side=='SELL' and signed>0) or (side=='BUY' and signed<0)),

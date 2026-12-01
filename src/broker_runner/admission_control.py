@@ -113,6 +113,17 @@ class RunnerAdmissionControl:
         quantity = amount(request.quantity)
         require(quantity > 0 and (type(request) is not FutureOrderRequest or quantity == quantity.to_integral_value()),
                 'INVALID_ORDER_QUANTITY', 'Native order quantity must be positive; futures require whole contracts.')
+        context = request.adapter_parameters.get("executionContext") or {}
+        if context.get("copilotTask") is not None:
+            reference = context["copilotTask"]
+            require(context.get("environment") == target.environment and context.get("profileId") == target.profile_id
+                    and context.get("accountId") == target.account_id,
+                    "EXECUTION_TARGET_CHANGED", "Copilot account binding changed.")
+            async with self.sessions() as session:
+                task = await _row(session, "SELECT enabled,revision FROM copilot_trading_tasks WHERE id=:task",
+                                  {"task": reference["taskId"]})
+            require(task is not None and task["enabled"] and task["revision"] == reference["revision"],
+                    "COPILOT_TASK_AUTHORIZATION_CHANGED", "The Copilot task revision is inactive.")
         request.account = target.native_account
         if request.adapter_order_id is not None:
             from .ordinary_reduction import verify_modification

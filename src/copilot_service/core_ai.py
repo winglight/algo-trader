@@ -53,4 +53,4 @@ class CoreAiClient:
                 'COPILOT_AI_UNAVAILABLE', 'COPILOT_AI_DISABLED', 'COPILOT_REQUEST_FAILED'}
             raise CopilotError(code if isinstance(code, str) and code in allowed else
                                'COPILOT_OUTPUT_INVALID' if result.get('ok') else 'COPILOT_REQUEST_FAILED', 502)
-        return dict(output=result['json'],providerVersion=result.get('providerVersion'),providerRevision=result.get('providerRevision'),model=result.get('model'))
+        return dict(output=result['json'],providerVersion=result.get('providerVersion'),providerRevision=result.get('providerRevision'),model=result.get('model'), usage=result.get('usage'), durationMs=result.get('duration_ms'))

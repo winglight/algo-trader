@@ -1,0 +1,298 @@
+"""Copilot task tests with a synthetic broker and point-in-time snapshots."""
+import asyncio
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from src.copilot_service.automatic_analysis import analyze
+from src.strategy_spec_service.copilot_automation import Automation, crossed
+from src.strategy_spec_service.copilot_automation_contract import TaskConfig, schedule, windows
+from src.strategy_spec_service.copilot_conditional_state import LiveTrade, live_release_price
+
+
+def config(**changes):
+    return TaskConfig(name="MNQ", symbol="MNQ", timeframe="5m", session="ETH",
+                      timezone="America/New_York", interval=15, mode="hybrid",
+                      prompt="Find a MNQ trade plan", **changes)
+
+
+def test_schedule_keeps_bar_period_and_market_window_independent():
+    settings = config(start="18:00", end="13:00")
+    session = SimpleNamespace(opened=datetime(2026, 11, 26, 23, tzinfo=UTC),
+                              closed=datetime(2026, 11, 27, 17, 30, tzinfo=UTC), matching_intervals=[])
+    start, end = next(windows(settings, SimpleNamespace(sessions=[session])))
+    assert start == session.opened and end == session.closed
+    assert schedule(settings, start, end, start, {}) == ("session_open", None)
+    watch = {"until": (start + timedelta(hours=1)).timestamp()}
+    state = {"lastStart": start.timestamp(), "watches": [watch]}
+    assert schedule(settings, start, end, start + timedelta(minutes=5), state) == (None, start + timedelta(minutes=15))
+    assert schedule(settings, start, end, start + timedelta(minutes=15), state)[0] == "review"
+    assert schedule(settings, start, end, end, state) == (None, None)
+
+
+def test_last_cross_does_not_confirm_a_bar_close_or_repeat():
+    live = {"source": "last", "direction": "above", "price": "100", "condition": "cross", "invalidation": None}
+    assert not crossed(live, None, Decimal("100.25"))
+    assert not crossed(live, Decimal("101"), Decimal("102"))
+    assert crossed(live, Decimal("99"), Decimal("100.25"))
+    runtime = Automation(SimpleNamespace(repository=SimpleNamespace(session_factory=None)), None, asyncio.Event(), authority=SimpleNamespace())
+    now = datetime.now(UTC)
+    contract = {"conId": 7, "localSymbol": "MNQZ6"}
+    state = dict(watchFrom=now.timestamp()-30, barSource="MNQ|bar_5m",
+                 watches=[dict(live, until=now.timestamp()+30)])
+    runtime.add_event(7, "last", now-timedelta(seconds=1), Decimal("99"), Decimal("100.25"), "MNQZ6")
+    runtime.add_event(7, "close", now-timedelta(seconds=1), Decimal("99"), Decimal("98"), "MNQZ6", "MNQ|bar_5m")
+    assert runtime.match(state, contract, now)["cause"] == "watch_hit"
+    state["watches"][0]["source"] = "close"
+    assert runtime.match(state, contract, now) is None
+
+
+def test_immediate_requires_fresh_last_inside_protection_and_entry_limit():
+    now = datetime.now(UTC)
+    receipt = dict(liveEntrySince=(now-timedelta(seconds=2)).isoformat(), conditionalPlan=dict(
+        trigger="immediate", side="buy", breakoutPrice="100", entryPriceBoundary="100",
+        tickSize="0.25", stopLossPrice="98", takeProfitPrice="104",
+    ))
+    assert live_release_price(receipt, LiveTrade(now, Decimal("99.75")), now) == (None, Decimal(100))
+    assert live_release_price(receipt, LiveTrade(now, Decimal("101")), now)[0] == "COPILOT_CONDITIONAL_PRICE_OUTSIDE_BOUNDARY"
+    assert live_release_price(receipt, LiveTrade(now-timedelta(seconds=9), Decimal("100")), now)[0] == "COPILOT_CONDITIONAL_TRADE_STALE"
+
+
+def test_one_compact_inference_returns_typed_watches():
+    now = datetime.now(UTC)
+    context = dict(scope={"instrument": "MNQ", "timeframe": "1m"}, capturedAt=now.isoformat(),
+                   parts=[{"id": "full-hash", "kind": "market.bars", "data": {"items": [{"close": i} for i in range(60)]}}])
+    complete = AsyncMock(return_value={"candidate": None, "reason": "Waiting",
+                                      "watches": [{"source": "last", "price": "100", "direction": "above", "minutes": 15}]})
+    result = asyncio.run(analyze({"request_id": "test"}, {"text": "Find setups", "_minimumRewardRisk": "2",
+                                                        "_automation": {}}, context, complete))
+    assert result["recommendation"] == "HOLD"
+    assert result["watches"][0]["condition"] == "cross"
+    complete.assert_awaited_once()
+    prompt = complete.await_args.kwargs["prompt"]
+    assert '"pointer":"/items/36"' in prompt
+    assert '"pointer":"/items/35"' not in prompt
+    assert "full-hash" not in prompt
+
+
+def test_performance_projects_matched_exits_to_the_original_plan_after_config_edit(monkeypatch):
+    from datetime import date
+    import hashlib
+    import json
+
+    from ati_shared_sdk.common.accounting.performance import PerformanceLedger
+    from src.strategy_spec_service import copilot_automation_api as api
+
+    operation = "a" * 64
+    owner = "copilot-plan:" + operation
+    now = datetime(2026, 11, 27, 15, tzinfo=UTC)
+    profile = dict(adapterId="ibkr_paper", nativeAccount="fixture", accountId="paper-id", environment="PAPER")
+    base = dict(adapter_id="ibkr_paper", account="fixture", contract_fingerprint="conid:1", symbol="MNQ",
+                sec_type="FUT", currency="USD", commission_currency="USD", price_multiplier=2)
+    ledger = PerformanceLedger([
+        dict(base, adapter_execution_id="open", order_id="1", side="BUY", position_effect="OPEN",
+             fill_time=(now-timedelta(days=1)).isoformat(), price=100, quantity=2, commission=0, metrics_owner_id=owner),
+        dict(base, adapter_execution_id="partial", order_id="2", side="SELL", position_effect="CLOSE",
+             fill_time=(now-timedelta(minutes=1)).isoformat(), price=102, quantity=1, commission=1,
+             metrics_owner_id="MANUAL", entry_order_links=[{"order_id": "1", "quantity": 1}]),
+        dict(base, adapter_execution_id="exit", order_id="3", side="SELL", position_effect="CLOSE",
+             fill_time=now.isoformat(), price=103, quantity=1, commission=1,
+             metrics_owner_id="MANUAL", entry_order_links=[{"order_id": "1", "quantity": 1}]),
+    ])
+    response = dict(ledger.to_read_model(), accountScope={
+        "adapterId": profile["adapterId"], "fingerprint": hashlib.sha256(b"fixture").hexdigest(),
+    })
+    origin = dict(taskId="original", revision=3, cause="watch_hit", configuration=config().model_dump())
+
+    async def select(sql, args):
+        if "LEFT JOIN copilot_turns" in sql:
+            return [dict(operation_id=operation, turn_id="t", plan_id="p",
+                         input_json=json.dumps({"_automation": origin}),
+                         receipt_json=json.dumps({"_provenance": {"automation": origin}}))]
+        return []
+
+    service = SimpleNamespace(account=AsyncMock(return_value=profile),
+        trader=SimpleNamespace(_orders_client=SimpleNamespace(_request=AsyncMock(return_value=response))),
+        repo=SimpleNamespace(fetch_all=select))
+    monkeypatch.setattr(api, "backend", lambda _: service)
+    monkeypatch.setattr(api, "authority", AsyncMock(return_value={"owner": "fixture-owner"}))
+
+    day = date(2026, 11, 27)
+    filtered = asyncio.run(api.performance(None, day, day, taskId="original", revision=3, user=None))
+    assert Decimal(filtered["metrics"]["netRealizedPnl"]) == 8
+    assert filtered["metrics"]["completedTradeCount"] == 1
+    assert len(filtered["fills"]) == 2
+    assert filtered["fills"][0]["attribution"]["execution"] == "automatic"
+    assert filtered["fills"][0]["attribution"]["revision"] == 3
+    empty = asyncio.run(api.performance(None, day, day, taskId="original", revision=4, user=None))
+    assert empty["fills"] == []
+
+
+def test_task_save_enable_update_and_readback_through_http(monkeypatch):
+    import sqlite3
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from src.strategy_spec_service import copilot_automation_api as api
+
+    class SettingsRepository:
+        session_factory = None
+
+        def __init__(self):
+            self.db = sqlite3.connect(":memory:", check_same_thread=False)
+            self.db.row_factory = sqlite3.Row
+            self.db.execute("""CREATE TABLE copilot_trading_tasks (
+                id TEXT PRIMARY KEY, owner TEXT, principal TEXT, revision INTEGER, enabled INTEGER,
+                config_json TEXT, binding_json TEXT, runtime_json TEXT)""")
+
+        async def execute(self, sql, args):
+            return self.db.execute(sql, args)
+
+        async def fetch_one(self, sql, args):
+            row = self.db.execute(sql, args).fetchone()
+            return dict(row) if row else None
+
+        async def fetch_all(self, sql, args):
+            return [dict(row) for row in self.db.execute(sql, args).fetchall()]
+
+    repo = SettingsRepository()
+    engine = Automation(SimpleNamespace(repository=repo, _event_publisher=None), None, asyncio.Event(),
+                        authority=SimpleNamespace())
+    engine.account = AsyncMock(return_value=dict(accountId="paper", profileId="profile", environment="PAPER",
+                                                 adapterId="ibkr_paper", nativeAccount="fixture"))
+    engine.instrument = AsyncMock(return_value=dict(conId=12, secType="FUT", localSymbol="MNQZ6"))
+    monkeypatch.setattr(api, "backend", lambda _: engine)
+    monkeypatch.setattr(api, "authority", AsyncMock(return_value=dict(owner="fixture-owner")))
+    app = FastAPI()
+    app.dependency_overrides[api.get_current_user] = lambda: SimpleNamespace(username="fixture")
+    app.include_router(api.router)
+    with TestClient(app) as client:
+        url = "/spec/copilot/automation/tasks"
+        draft = client.post(url, params={"accountId": "paper"}, json=dict(revision=0, config=config().model_dump()))
+        assert draft.status_code == 200 and not draft.json()["enabled"], draft.text
+        item = draft.json()
+        location = f"{url}/{item['id']}"
+        on = client.post(location + "/toggle", json=dict(revision=1, enabled=True))
+        assert on.status_code == 200 and on.json()["enabled"], on.text
+        conflict = client.put(location, params={"accountId": "paper"},
+                              json=dict(revision=1, config=config().model_dump()))
+        assert conflict.status_code == 409
+        update = client.put(location, params={"accountId": "paper"},
+                            json=dict(revision=2, config={**config().model_dump(), "interval": 30}))
+        assert update.status_code == 200 and update.json()["revision"] == 3, update.text
+        readback = client.get(url).json()["items"][0]
+        assert readback["config"]["interval"] == 30 and not readback["enabled"]
+
+
+def test_task_configuration_serializes_revisions_in_mariadb():
+    from fastapi import HTTPException
+    from tests.mariadb_fixture import isolated_database
+    from src.strategy_spec_service.copilot_automation_contract import TASKS, TaskToggle, TaskWrite
+    from src.strategy_spec_service.repository import StrategySpecRepository
+
+    async def run():
+        async with isolated_database() as db:
+            repo = StrategySpecRepository(db.session_factory())
+            await repo.execute(TASKS)
+            runtime = Automation(SimpleNamespace(repository=repo, _event_publisher=None), None, asyncio.Event(),
+                                 authority=SimpleNamespace())
+            runtime.account = AsyncMock(return_value=dict(accountId="paper", profileId="profile", environment="PAPER",
+                                                          adapterId="ibkr_paper", nativeAccount="fixture"))
+            runtime.instrument = AsyncMock()
+            task = await runtime.save("owner", "fixture", None, TaskWrite(revision=0, config=config()), "paper")
+            row = await runtime.row(task["id"])
+            results = await asyncio.gather(
+                runtime.toggle(row, TaskToggle(revision=1, enabled=True)),
+                runtime.toggle(row, TaskToggle(revision=1, enabled=True)),
+                return_exceptions=True,
+            )
+            conflicts = [result for result in results if isinstance(result, HTTPException)]
+            assert len(conflicts) == 1 and conflicts[0].status_code == 409
+            assert (await runtime.row(task["id"]))["revision"] == 2
+
+    asyncio.run(run())
+
+
+def test_scheduled_analysis_and_immediate_plan_use_native_handoff_with_mariadb():
+    from src.copilot_service.service import CopilotService
+    from src.strategy_spec_service.copilot_automation_contract import TASKS, TaskToggle, TaskWrite
+    from src.strategy_spec_service.copilot_conditional import consume_live_trade
+    from src.strategy_spec_service.copilot_plans import SCHEMA
+    from src.strategy_spec_service.repository import StrategySpecRepository
+    from tests.mariadb_fixture import isolated_database
+
+    async def run():
+        async with isolated_database() as db:
+            now = datetime.now(UTC)
+            repo = StrategySpecRepository(db.session_factory())
+            await repo.execute(TASKS)
+            await repo.execute(SCHEMA)
+            context = dict(schema="ati.copilot.context/1", contextHash="frozen",
+                capturedAt=now.isoformat(), scope=dict(domain="chart", instrument="MNQ", timeframe="5m"),
+                evidenceRefs=["trade", "history"], missingInputs=[], parts=[
+                    dict(id="trade", kind="market.price", source="market-data", nativePath="/market/price/latest",
+                         data=dict(price=100, symbol="MNQ", timestamp=now.isoformat(), sourceAgeSeconds=1,
+                                   price_source="last", contractId=42)),
+                    dict(id="history", kind="market.bars", source="market-data", nativePath="/market/history",
+                         data=dict(low="97.5", high="110", contractId=42)),
+                ])
+            facts = [dict(id=key, label=key, operation="value", sources=[dict(evidenceRef=ref, pointer=pointer)])
+                     for key, ref, pointer in (("entry", "0", "/price"), ("stop", "1", "/low"), ("target", "1", "/high"))]
+            inference = AsyncMock(return_value=dict(output=dict(
+                proposal=dict(id="ready", side="buy", trigger="immediate", entryFact="entry",
+                              stopFact="stop", targetFacts=["target"]), facts=facts, watches=[]),
+                usage={"total_tokens": 144}, model="fixture"))
+            authority = SimpleNamespace(authorize=AsyncMock(return_value=dict(owner="owner", revision="v1", binding={})))
+            contract = dict(symbol="MNQ", conId=42, secType="FUT", localSymbol="MNQZ6")
+            market = SimpleNamespace(start_subscription=AsyncMock(return_value=SimpleNamespace(subscription_id="MNQ|bar_5m")),
+                list_subscriptions=AsyncMock(return_value=[]))
+            orders = SimpleNamespace(submit_order_intent=AsyncMock())
+            trader = SimpleNamespace(repository=repo, _orders_client=orders,
+                _event_publisher=None, _ensure_market_data_client=AsyncMock(return_value=market),
+                _risk_client=SimpleNamespace(evaluate_order=AsyncMock(return_value=SimpleNamespace(permitted=True))))
+
+            async def submit(intent):
+                assert intent["metadata"]["copilotExecutionBinding"]["accountId"] == "paper"
+                operation = intent["intentId"].removeprefix("copilot-plan:")
+                durable = await repo.fetch_one("SELECT state FROM strategy_copilot_plan_executions WHERE operation_id=?", (operation,))
+                assert durable["state"] == "pending"
+                return SimpleNamespace(order=dict(id=1, command_id=intent["intentId"], metrics_owner_id=intent["intentId"],
+                    status="Submitted", order_type="LMT", side="BUY", symbol="MNQ", quantity=1,
+                    position_effect="OPEN", contract_fingerprint="conid:42", adapter_order_id="fixture"))
+            orders.submit_order_intent.side_effect = submit
+
+            ready = asyncio.Event()
+            ready.set()
+            runtime = Automation(trader, None, ready, authority=authority)
+            trader.copilot_automation = runtime
+            runtime.account = AsyncMock(return_value=dict(accountId="paper", profileId="profile", environment="PAPER",
+                                                          adapterId="ibkr_paper", nativeAccount="fixture"))
+            runtime.instrument = AsyncMock(return_value=contract)
+            runtime.calendar = AsyncMock(return_value=[
+                dict(symbol="MNQ", sessionOpen=(now-timedelta(minutes=10)).isoformat(),
+                     sessionClose=(now+timedelta(hours=1)).isoformat()),
+            ])
+            settings = TaskWrite(revision=0, config=config(autoExecute=True))
+            task = await runtime.save("owner", "fixture", None, settings, "paper")
+            task_id = task["id"]
+            await runtime.toggle(await runtime.row(task_id), TaskToggle(revision=1, enabled=True))
+            await runtime.turns.ensure_schema()
+
+            worker = CopilotService(runtime.turns, SimpleNamespace(complete_with_receipt=inference), authority,
+                                    context=SimpleNamespace(capture=AsyncMock(return_value=context)), concurrency=1)
+            await runtime.advance(await runtime.row(task_id))
+            turn = await runtime.turns.claim("fixture-worker")
+            await worker._execute(turn, "fixture-worker")
+            inference.assert_awaited_once()
+            await runtime.advance(await runtime.row(task_id))
+            entry = await repo.fetch_one("SELECT * FROM strategy_copilot_plan_executions")
+            assert entry is not None, (await runtime.row(task_id))["runtime_json"]
+            assert entry["state"] == "conditional"
+            operation = entry["operation_id"]
+            observed = LiveTrade(datetime.now(UTC), Decimal("99.75"))
+            await consume_live_trade(trader, operation, ("MNQ", 42, "MNQZ6"), observed)
+            await consume_live_trade(trader, operation, ("MNQ", 42, "MNQZ6"), observed)
+            orders.submit_order_intent.assert_awaited_once()
+            assert (await repo.fetch_one("SELECT state FROM strategy_copilot_plan_executions"))["state"] == "started"
+
+    asyncio.run(run())

@@ -1738,7 +1738,12 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         verify_execution_purpose(adapter, request.adapter_parameters.get('executionPurpose'))
         parameters = dict(request.adapter_parameters)
         parameters.pop("executionRequestTimeoutSeconds", None)
-        account = await _guard_execution_context(parameters.pop("executionContext", None), adapter)
+        context = parameters.pop("executionContext", None)
+        account = await _guard_execution_context(context, adapter)
+        if isinstance(context, Mapping) and context.get("copilotTask") is not None:
+            if asset != "FUT":
+                raise HTTPException(status_code=422, detail="Copilot automation requires native futures")
+            parameters["executionContext"] = context
         if account:
             if request.account and request.account != account:
                 raise HTTPException(status_code=409, detail="broker_execution_account_mismatch")
@@ -1932,6 +1937,8 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                             before_native_send=lambda: release_pre_send_budget("future_order_native_send"),
                         )
                     else:
+                        if request.adapter_parameters.get("executionContext") is not None:
+                            raise BrokerOrderError("Guarded account binding unavailable", code="future_order_account_guard_required")
                         # Other adapters own their submission boundary once handed the request.
                         parameters = _native_order_parameters(request, adapter)
                         release_pre_send_budget("future_order_adapter_handoff")

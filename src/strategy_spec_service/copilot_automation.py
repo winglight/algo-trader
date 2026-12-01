@@ -1,0 +1,524 @@
+"""Copilot-owned clocks and observation state. Orders remain native Copilot plans."""
+import asyncio
+from contextlib import suppress
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+import hashlib
+import json
+import logging
+from uuid import uuid4
+
+from ati_shared_sdk.common.copilot.authorization import ProductAuthority
+from ati_shared_sdk.common.copilot.contracts import canonical
+from ati_shared_sdk.common.session_risk import session_calendar
+from ati_shared_sdk.common.pricing_defaults import resolve_min_price_increment
+from src.copilot_service.repository import CopilotRepository
+from src.risk_service.session_calendar import BrokerSessionCalendar
+from .copilot_automation_contract import TASKS, TaskConfig, schedule, windows
+from .copilot_conditional import (
+    JOURNAL, MAX_FINAL_EVENT_AGE, first_eligible_bar, locked, make_plan, notify,
+    read_row, read_source, reject,
+)
+from .copilot_conditional_state import MAX_LIVE_TRADE_AGE, entry_cap
+from .copilot_plans import SCHEMA, operation_id, owned_plan
+
+LOGGER = logging.getLogger(__name__)
+
+
+def crossed(watch, previous, current):
+    price = Decimal(watch["price"])
+    above = watch["direction"] == "above"
+    inside = current >= price if above else current <= price
+    if watch["condition"] == "touch":
+        return inside
+    return inside and previous is not None and (previous < price if above else previous > price)
+
+
+class Automation:
+    def __init__(self, trader, broker, ready, *, authority=None):
+        self.trader, self.broker, self.ready = trader, broker, ready
+        self.repo = trader.repository
+        self.turns = CopilotRepository(self.repo.session_factory)
+        self.calendar = BrokerSessionCalendar(broker)
+        self.authority = authority
+        self.active = {}
+        self.events = {}
+        self.event_sequence = 0
+        self.cached_account = None
+
+    async def authorize(self, principal):
+        if self.authority is None:
+            self.authority = ProductAuthority()
+        return await self.authority.authorize(principal, write=True)
+
+    async def account(self, *, cached=False):
+        now = datetime.now(UTC).timestamp()
+        if cached and self.cached_account and self.cached_account[0] > now:
+            return self.cached_account[1]
+        summary, manifest = await asyncio.gather(self.broker.get_account_summary(), self.broker.get_manifest())
+
+        def one(values):
+            group = {str(value).strip() for value in values if value}
+            if len(group) != 1:
+                raise reject("COPILOT_ACCOUNT_UNAVAILABLE", 503)
+            return group.pop()
+
+        environment = str(manifest.get("environment", "")).upper()
+        if environment not in {"PAPER", "LIVE"}:
+            raise reject("COPILOT_ACCOUNT_UNAVAILABLE", 503)
+        binding = dict(environment=environment, nativeAccount=one(row.account for row in summary),
+                    profileId=one(row.value for row in summary if row.tag == "BrokerProfileId"),
+                    accountId=one(row.value for row in summary if row.tag == "BrokerAccountId"),
+                    adapterId=one(row.value for row in summary if row.tag == "BrokerAdapterId"))
+        if binding["adapterId"] != manifest.get("adapter_id"):
+            raise reject("COPILOT_ACCOUNT_CHANGED")
+        self.cached_account = now + 10, binding
+        return binding
+
+    async def instrument(self, config):
+        qualified = await self.broker.qualify_contract({"symbol": config.symbol})
+        if not qualified.get("conId") or not qualified.get("localSymbol") or qualified.get("symbol") != config.symbol:
+            raise reject("COPILOT_CONTRACT_UNAVAILABLE", 503)
+        if config.autoExecute and qualified.get("secType") != "FUT":
+            raise reject("COPILOT_AUTOMATION_CONTRACT_UNSUPPORTED", 422)
+        return qualified
+
+    async def tasks(self, owner):
+        return await self.repo.fetch_all("SELECT * FROM copilot_trading_tasks WHERE owner=? ORDER BY id", (owner,))
+
+    async def save(self, owner, principal, task_id, payload, expected_account):
+        current = await self.account()
+        if current["accountId"] != expected_account:
+            raise reject("COPILOT_ACCOUNT_CHANGED")
+        config = payload.config
+        if not task_id:
+            if payload.revision != 0:
+                raise reject("COPILOT_TASK_REVISION_CHANGED")
+            task_id = payload.requestId or uuid4().hex
+            config_json = canonical(config.model_dump())
+            existing = await self.row(task_id)
+            if existing:
+                if (existing["owner"] != owner or existing["revision"] != 1
+                        or existing["binding_json"] != canonical(current) or existing["config_json"] != config_json):
+                    raise reject("COPILOT_TASK_REVISION_CHANGED")
+                return public_task(existing)
+            await self.repo.execute("""INSERT INTO copilot_trading_tasks
+                (id,owner,principal,revision,enabled,config_json,binding_json,runtime_json)
+                VALUES (?,?,?,1,0,?,?,'{}')""", (task_id, owner, principal, config_json, canonical(current)))
+        else:
+            saved = await self.repo.execute("""UPDATE copilot_trading_tasks
+                SET config_json=?,enabled=0,revision=revision+1
+                WHERE id=? AND owner=? AND revision=? AND binding_json=?""",
+                (canonical(config.model_dump()), task_id, owner, payload.revision, canonical(current)))
+            if saved.rowcount != 1:
+                raise reject("COPILOT_TASK_REVISION_CHANGED")
+        await self.push(principal, task_id)
+        return public_task(await self.row(task_id))
+
+    async def row(self, identity):
+        return await self.repo.fetch_one("SELECT * FROM copilot_trading_tasks WHERE id=?", (identity,))
+
+    async def toggle(self, row, payload):
+        if payload.enabled:
+            if await self.account() != json.loads(row["binding_json"]):
+                raise reject("COPILOT_ACCOUNT_CHANGED")
+            await self.instrument(TaskConfig.model_validate_json(row["config_json"]))
+        saved = await self.repo.execute("""UPDATE copilot_trading_tasks SET enabled=?,revision=revision+1
+            WHERE id=? AND owner=? AND revision=?""", (payload.enabled, row["id"], row["owner"], payload.revision))
+        if saved.rowcount != 1:
+            raise reject("COPILOT_TASK_REVISION_CHANGED")
+        await self.push(row["principal"], row["id"])
+        return public_task(await self.row(row["id"]))
+
+    async def push(self, principal, identity):
+        publisher = self.trader._event_publisher
+        if publisher is not None:
+            with suppress(Exception):
+                from src.copilot_conditional_events import STATUS_TOPIC
+                await publisher.publish(STATUS_TOPIC, {"username": principal, "operationId": identity, "automation": True})
+
+    async def update(self, row, runtime):
+        text = canonical(runtime)
+        if text == row["runtime_json"]:
+            return
+        result = await self.repo.execute("""UPDATE copilot_trading_tasks SET runtime_json=?
+            WHERE id=? AND revision=? AND runtime_json=?""", (text, row["id"], row["revision"], row["runtime_json"]))
+        if result.rowcount:
+            row["runtime_json"] = text
+            await self.push(row["principal"], row["id"])
+
+    async def run(self):
+        await self.repo.execute(TASKS)
+        await self.repo.execute(SCHEMA)
+        try:
+            while True:
+                try:
+                    rows = await self.repo.fetch_all("""SELECT * FROM copilot_trading_tasks
+                        WHERE enabled=1 OR (runtime_json<>'{}' AND
+                            (COALESCE(JSON_UNQUOTE(JSON_EXTRACT(runtime_json,'$.status')),'')<>'paused'
+                             OR JSON_EXTRACT(runtime_json,'$.revision')<>revision))""")
+                    self.active = {key: task for key, task in self.active.items() if not task.done()}
+                    wanted = set()
+                    current_contracts = set()
+                    for row in rows:
+                        identity = row["id"]
+                        task = self.active.get(identity)
+                        if task is None or task.done():
+                            self.active[identity] = asyncio.create_task(self.process(row))
+                        runtime = json.loads(row["runtime_json"])
+                        if row["enabled"] and runtime.get("revision") == row["revision"] and runtime.get("contract"):
+                            contract = runtime["contract"]
+                            current_contracts.add(contract["conId"])
+                            needs_ticks = contract["secType"] == "FUT" or any(
+                                watch["source"] == "last" for watch in runtime.get("watches", []))
+                            if needs_ticks and runtime.get("windowEnd", 0) > datetime.now(UTC).timestamp():
+                                wanted.add((contract["symbol"], contract["conId"], contract["localSymbol"]))
+                    self.events = {key: value for key, value in self.events.items() if key[0] in current_contracts}
+                    self.trader.copilot_live_entry.track(wanted)
+                except Exception as exc:
+                    LOGGER.warning("Copilot automation scheduler unavailable (%s)", type(exc).__name__)
+                await asyncio.sleep(1)
+        finally:
+            pending = list(self.active.values())
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    def observed_trade(self, identity, previous, trade):
+        _, contract_id, local = identity
+        if previous is None:
+            self.events.pop((contract_id, "last"), None)
+        self.add_event(contract_id, "last", trade.time, previous.price if previous else None, trade.price, local)
+
+    def add_event(self, cid, kind, when, previous, price, local_symbol, subscription=None):
+        # Keep the full crossing order for a short freshness horizon. If the
+        # bounded window overruns, discard it and establish a new baseline.
+        key = cid, kind
+        events = self.events.setdefault(key, [])
+        if len(events) >= 2048:
+            events.clear()
+            previous = None
+        self.event_sequence += 1
+        events.append((when, previous, price, local_symbol, subscription, self.event_sequence))
+        cutoff = when - timedelta(seconds=6 if kind == "last" else 65)
+        while events and events[0][0] < cutoff:
+            events.pop(0)
+
+    async def bar(self, bar):
+        key = bar.contract_id, "close"
+        prior = self.events.get(key, [])
+        if prior and bar.end <= prior[-1][0]:
+            return
+        previous = prior[-1][2] if prior and bar.end - prior[-1][0] == timedelta(minutes=5) else None
+        self.add_event(bar.contract_id, "close", bar.end, previous, bar.close, bar.local_symbol, bar.subscription_id)
+
+    async def process(self, row):
+        try:
+            async with locked(self.repo, 'task:' + row["id"], require=False) as acquired:
+                if acquired:
+                    await self.advance(await self.row(row["id"]))
+        except Exception as exc:
+            from fastapi import HTTPException
+            detail = exc.detail if isinstance(exc, HTTPException) else None
+            code = detail.get("code") if isinstance(detail, dict) else "COPILOT_TASK_UNAVAILABLE"
+            runtime = json.loads(row["runtime_json"])
+            runtime["status"] = code
+            with suppress(Exception):
+                await self.update(row, runtime)
+            LOGGER.debug("Copilot task unavailable (%s)", type(exc).__name__)
+
+    async def advance(self, row):
+        now = datetime.now(UTC)
+        runtime = json.loads(row["runtime_json"])
+        if runtime.get("revision") != row["revision"] or not row["enabled"]:
+            if runtime.get("status") != "paused" or runtime.get("revision") != row["revision"]:
+                await self.cleanup(row, runtime, now)
+                runtime = dict(revision=row["revision"], status="paused")
+                await self.update(row, runtime)
+        if not row["enabled"]:
+            return
+        config = TaskConfig.model_validate_json(row["config_json"])
+        if await self.account(cached=True) != json.loads(row["binding_json"]):
+            raise reject("COPILOT_ACCOUNT_CHANGED")
+        identity = await self.authorize(row["principal"])
+        if identity["owner"] != row["owner"]:
+            raise reject("COPILOT_AUTHORIZATION_CHANGED", 403)
+        refresh_at = runtime.get("qualifyAt", 0)
+        if now.timestamp() >= refresh_at:
+            contract = await self.instrument(config)
+            if runtime.get("contract", {}).get("conId") != contract["conId"]:
+                await self.cleanup(row, runtime, now)
+                runtime = dict(revision=row["revision"])
+            runtime.update(contract=contract, qualifyAt=now.timestamp()+60)
+        contract = runtime["contract"]
+        rows = await self.calendar({"metadata": {"sessionCalendarSources": [
+            dict(symbol=config.symbol, session=config.session, contractIdentity=contract),
+        ]}}, config.symbol, now)
+        periods = list(windows(config, session_calendar(rows, symbol=config.symbol)))
+        opened = next(((a, b) for a, b in periods if a <= now < b), None)
+        if not opened:
+            await self.cleanup(row, runtime, now)
+            future = min((a.timestamp() for a, _ in periods if a > now), default=None)
+            await self.update(row, dict(revision=row["revision"], status="waiting_session", nextAt=future,
+                                        contract=contract, qualifyAt=runtime["qualifyAt"]))
+            return
+        start, end = opened
+        runtime["windowEnd"] = end.timestamp()
+        if runtime.get("operation"):
+            from .copilot_conditional import reconcile_standard_outcome
+            native = await reconcile_standard_outcome(self.trader, await read_row(self.repo, runtime["operation"]))
+            receipt = json.loads(native["receipt_json"]) if native and native.get("receipt_json") else {}
+            runtime["planState"] = receipt.get("status")
+        if runtime.get("turn"):
+            turn = await self.repo.fetch_one("SELECT * FROM copilot_turns WHERE id=?", (runtime["turn"],))
+            if turn and turn["state"] in {"queued", "running"}:
+                await self.update(row, runtime)
+                return
+            runtime["turn"] = None
+            if turn and turn["state"] == "completed":
+                result = json.loads(turn["result_json"])
+                provenance = json.loads(turn["input_json"])["_automation"]
+                if provenance["revision"] != row["revision"] or provenance["contractId"] != contract["conId"]:
+                    await self.update(row, runtime)
+                    return
+                runtime["decision"] = result.get("recommendation")
+                runtime["reason"] = result.get("answer", "")[:240]
+                runtime["watches"] = [watch for watch in result.get("watches", [])
+                                      if (watch["source"] != "close" or config.timeframe == "5m")
+                                      and provenance["deadline"] > now.timestamp()]
+                signatures = {canonical({key: value for key, value in watch.items() if key != "until"})
+                              for watch in runtime["watches"]}
+                runtime["latchedWatches"] = sorted(signatures.intersection(runtime.get("latchedWatches", [])))
+                runtime["watchFrom"] = now.timestamp()
+                if config.autoExecute and result.get("tradePlans") and provenance["deadline"] > now.timestamp():
+                    try:
+                        operation = await self.arm(row, identity, config, contract, turn, result, now, end, runtime)
+                    except Exception as exc:
+                        from fastapi import HTTPException
+                        detail = exc.detail if isinstance(exc, HTTPException) else {}
+                        runtime["reason"] = detail.get("code", "COPILOT_PLAN_NOT_ARMED") if isinstance(detail, dict) else "COPILOT_PLAN_NOT_ARMED"
+                        operation = None
+                    if operation:
+                        runtime["operations"] = [*runtime.get("operations", []), operation]
+                        runtime["operation"] = operation
+            elif turn:
+                runtime["reason"] = turn["error_code"]
+        cause, upcoming = schedule(config, start, end, now, runtime)
+        event = self.match(runtime, contract, now)
+        if config.mode == "scheduled":
+            event = None
+        elif event:
+            cause = event["cause"]
+        runtime.update(status="observing", nextAt=upcoming.timestamp() if upcoming else None)
+        if cause == "scheduled" and config.timeframe == "5m" and runtime.get("barSource"):
+            slot = start + timedelta(minutes=config.interval) * ((now - start) // timedelta(minutes=config.interval))
+            bar_ready = any(stamp >= slot and source == runtime["barSource"]
+                            for stamp, _, _, _, source, _ in self.events.get((contract["conId"], "close"), []))
+            if slot > start and slot.minute % 5 == 0 and not slot.second and not bar_ready and now - slot < timedelta(seconds=30):
+                runtime.update(status="waiting_bar", nextAt=(slot + timedelta(seconds=30)).timestamp())
+                await self.update(row, runtime)
+                return
+        if cause:
+            await self.launch(row, identity, config, runtime, now, end, start, cause, event)
+        await self.update(row, runtime)
+
+    def match(self, runtime, contract, now):
+        latched = set(runtime.get("latchedWatches", []))
+        watches = [watch for watch in runtime.get("watches", []) if watch["until"] > now.timestamp()]
+        events = [(wire, source) for source in {watch["source"] for watch in watches}
+                  for wire in self.events.get((contract["conId"], source), [])]
+        for (stamp, previous, price, local, stream, _), source in sorted(events, key=lambda row: row[0][-1]):
+            freshness = MAX_LIVE_TRADE_AGE if source == "last" else MAX_FINAL_EVENT_AGE
+            if (stamp.timestamp() <= runtime.get("watchFrom", 0) or local != contract["localSymbol"]
+                    or not timedelta(0) <= now - stamp <= freshness
+                    or source == "close" and stream != runtime.get("barSource")):
+                continue
+            for watch in watches:
+                if watch["source"] != source:
+                    continue
+                signature = canonical({key: value for key, value in watch.items() if key != "until"})
+                threshold = watch["invalidation"]
+                above = watch["direction"] == "above"
+                invalidated = threshold is not None and (price <= Decimal(threshold) if above else price >= Decimal(threshold))
+                at_trigger = price >= Decimal(watch["price"]) if above else price <= Decimal(watch["price"])
+                if not at_trigger and not invalidated:
+                    latched.discard(signature)
+                elif signature not in latched and (invalidated or crossed(watch, previous, price)):
+                    latched.add(signature)
+                    runtime["latchedWatches"] = sorted(latched)
+                    return dict(cause="watch_invalidated" if invalidated else "watch_hit", price=str(price),
+                                observedAt=stamp.isoformat(), condition=watch, contractId=contract["conId"])
+        runtime["latchedWatches"] = sorted(latched)
+        return None
+
+    async def launch(self, row, identity, config, runtime, now, end, start, cause, event):
+        try:
+            market = await self.trader._ensure_market_data_client()
+            if runtime.get("subscribedTo") != runtime["contract"]["conId"]:
+                from ati_shared_sdk.common.market_data.api import MarketDataSubscriptionStartRequest
+                contract = runtime["contract"]
+                subscription = await market.start_subscription(MarketDataSubscriptionStartRequest(
+                    owner_id="copilot-task:" + row["id"], source="copilot",
+                    symbol=config.symbol, sec_type=contract["secType"], exchange=contract.get("exchange"),
+                    currency=contract.get("currency"), local_symbol=contract["localSymbol"], contract=contract,
+                    enable_dom=False, enable_ticker=False,
+                    enable_bars=True, enable_latest_price=True, bar_timeframe=config.timeframe,
+                    bar_size=config.timeframe, bar_use_rth=False,
+                ))
+                runtime["subscribedTo"] = contract["conId"]
+                runtime["marketSubscription"] = subscription.subscription_id
+            if config.timeframe == "5m":
+                rows = await market.list_subscriptions(include_historical=False, symbols=[config.symbol],
+                                                       streams=["bars"], cache_ttl_seconds=0.0)
+                cid, local, stream = read_source(rows, config.symbol)
+                if (cid, local) == (runtime["contract"]["conId"], runtime["contract"]["localSymbol"]):
+                    runtime["barSource"] = stream
+        except Exception:
+            runtime.pop("barSource", None)
+        parent = await self.turns.resolve(identity["owner"], dict(domain="chart", instrument=config.symbol,
+                                          timeframe=config.timeframe, automationTask=row["id"]))
+        if parent["activeTurn"]:
+            runtime["turn"] = parent["activeTurn"]
+            return
+        if event:
+            trigger_key = canonical(event)
+        elif cause == "scheduled":
+            trigger_key = str(int((now - start).total_seconds()) // (config.interval * 60))
+        else:
+            trigger_key = str(runtime.get("lastStart", 0))
+        request_id = "auto:" + hashlib.sha256(canonical(
+            [row["id"], row["revision"], start.isoformat(), cause, trigger_key]).encode()).hexdigest()
+        scope = json.loads(row["binding_json"])
+        receipt = await self.turns.begin(identity["owner"], parent["id"], request_id, dict(
+            feature="chat", text=config.prompt, _principal=row["principal"], _principalRoles=["admin"],
+            _authorizationRevision=identity["revision"], _productBinding=identity["binding"],
+            _automation=dict(taskId=row["id"], revision=row["revision"], cause=cause, event=event,
+                             deadline=min(end.timestamp(), now.timestamp()+45), configuration=config.model_dump(),
+                             contractId=runtime["contract"]["conId"], accountId=scope["accountId"],
+                             environment=scope["environment"])))
+        runtime.update(turn=receipt["id"], lastStart=now.timestamp(), watches=[], status="analyzing")
+
+    async def arm(self, row, identity, config, contract, turn, result, now, end, runtime):
+        if runtime.get("planState") in {"waiting_entry", "waiting_breakout", "waiting_retest", "outcome_unknown"}:
+            return None
+        if not self.ready.is_set() or await self.account() != json.loads(row["binding_json"]):
+            raise reject("COPILOT_ACCOUNT_OR_DATA_UNAVAILABLE")
+        plan_id = result["tradePlans"][0]["id"]
+        operation = operation_id(identity["owner"], turn["id"], plan_id)
+        if await read_row(self.repo, operation):
+            return operation if operation not in runtime.get("operations", []) else None
+        evidence, provenance = await owned_plan(self.repo, identity["owner"], turn["id"], plan_id)
+        if evidence["symbol"] != config.symbol or evidence["timeframe"] != config.timeframe:
+            raise reject("COPILOT_PLAN_SCOPE_CHANGED")
+        snapshot = await self.turns.context(identity["owner"], turn["id"])
+        for part in snapshot.get("parts", []):
+            if part.get("kind") not in {"market.price", "market.bars", "market.current_bar"}:
+                continue
+            data = part.get("data") or {}
+            source_contract = data.get("contractId", data.get("contract_id"))
+            if source_contract is not None and str(source_contract) != str(contract["conId"]):
+                raise reject("COPILOT_CONTRACT_CHANGED")
+        immediate = evidence["trigger"] == "immediate"
+        if immediate:
+            plan = dict(symbol=config.symbol, timeframe=config.timeframe, side=evidence["side"],
+                        trigger="immediate", breakoutPrice=evidence["entryPrice"],
+                        entryPriceBoundary=evidence["entryPrice"], stopLossPrice=evidence["stopLossPrice"],
+                        takeProfitPrice=evidence["takeProfitPrices"][0], targetIndex=0,
+                        tickSize=str(resolve_min_price_increment(config.symbol, "FUT")),
+                        contract=dict(id=contract["conId"], localSymbol=contract["localSymbol"]))
+            entry_cap(plan)
+        else:
+            plan = await make_plan(self.trader, evidence, now)
+        if (plan["contract"]["id"], plan["contract"]["localSymbol"]) != (contract["conId"], contract["localSymbol"]):
+            raise reject("COPILOT_CONTRACT_CHANGED")
+        # Keep the same setup occupied over scheduled and event-driven analyses.
+        setup = [contract["conId"], plan["side"], str(Decimal(plan["breakoutPrice"]).normalize())]
+        if setup in runtime.get("setups", []):
+            return None
+        deadline = min(end.timestamp(), (first_eligible_bar(now) + timedelta(minutes=30)).timestamp())
+        if immediate:
+            deadline = min(deadline, now.timestamp() + 10)
+        last = result.get("automaticRelease") == "last"
+        if immediate or last:
+            plan["priceEvidence"] = "live_trade_after_close"
+        plan["quantity"] = config.quantity
+        provenance["automation"] = json.loads(turn["input_json"])["_automation"]
+        provenance["executionAccount"] = json.loads(row["binding_json"])
+        receipt = dict(status="waiting_entry" if last or immediate else "waiting_breakout", executionMode="conditional",
+            operationId=operation, dispatchMode="standard", brokerSubmitted=False, barsWaited=0, revision=1,
+            conditionalPlan=plan, armedAt=now.timestamp(), expiresAt=deadline,
+            firstEligibleBarStart=first_eligible_bar(now).isoformat(), setupConfirmed=last or immediate,
+            liveEntrySince=now.isoformat(), _username=row["principal"], _provenance=provenance,
+            _requireCross=last)
+        encoded = canonical(receipt)
+        live_row = await self.row(row["id"])
+        if not live_row["enabled"] or live_row["revision"] != row["revision"]:
+            return None
+        await self.repo.execute(f"""INSERT IGNORE INTO {JOURNAL}
+            (operation_id,owner,turn_id,plan_id,request_hash,request_json,armed_at,expires_at,state,receipt_json,created_at)
+            VALUES (?,?,?,?,?,?,?,?,'conditional',?,?)""",
+            (operation, identity["owner"], turn["id"], plan_id, operation, "{}", now.timestamp(), deadline, encoded, now.timestamp()))
+        runtime.setdefault("setups", []).append(setup)
+        await notify(self.trader, receipt)
+        return operation
+
+    async def authorize_entry(self, provenance, plan):
+        reference = provenance["automation"]
+        row = await self.row(reference["taskId"])
+        if not row or not row["enabled"] or row["revision"] != reference["revision"]:
+            raise reject("COPILOT_TASK_AUTHORIZATION_CHANGED")
+        identity = await self.authorize(row["principal"])
+        if identity["owner"] != row["owner"]:
+            raise reject("COPILOT_TASK_AUTHORIZATION_CHANGED")
+        scope = provenance["executionAccount"]
+        config = TaskConfig.model_validate_json(row["config_json"])
+        if not config.autoExecute or scope != json.loads(row["binding_json"]):
+            raise reject("COPILOT_TASK_AUTHORIZATION_CHANGED")
+        contract = json.loads(row["runtime_json"]).get("contract", {})
+        if not self.ready.is_set() or (contract.get("conId"), contract.get("localSymbol")) != (
+                plan["contract"]["id"], plan["contract"]["localSymbol"]):
+            raise reject("COPILOT_ACCOUNT_OR_CONTRACT_CHANGED")
+
+    async def cleanup(self, row, runtime, now):
+        operations = set(runtime.get("operations", []))
+        if runtime.get("turn"):
+            retained = await self.repo.fetch_all(f"""SELECT operation_id FROM {JOURNAL} WHERE turn_id=? AND
+                JSON_UNQUOTE(JSON_EXTRACT(receipt_json,'$._provenance.automation.taskId'))=?""",
+                (runtime["turn"], row["id"]))
+            operations.update(item["operation_id"] for item in retained)
+        for operation in operations:
+            async with locked(self.repo, operation, require=False) as acquired:
+                if not acquired:
+                    raise reject("COPILOT_TASK_CLEANUP_PENDING")
+                native = await read_row(self.repo, operation)
+                if not native:
+                    continue
+                receipt = json.loads(native["receipt_json"]) if native.get("receipt_json") else {}
+                if receipt.get("status") in {"waiting_entry", "waiting_breakout", "waiting_retest"}:
+                    from .copilot_conditional import persist
+                    receipt.update(status="cancelled", reason="COPILOT_TASK_WINDOW_CLOSED", revision=receipt["revision"]+1)
+                    await persist(self.repo, receipt)
+                    await notify(self.trader, receipt)
+                if receipt.get("status") in {"submitted", "outcome_unknown"}:
+                    if await self.account() != json.loads(row["binding_json"]):
+                        raise reject("COPILOT_TASK_CLEANUP_PENDING")
+                    orders = await self.trader._orders_client.list_orders({"command_id": f"copilot-plan:{operation}", "page_size": 2})
+                    if not orders.items and receipt["status"] == "outcome_unknown":
+                        raise reject("COPILOT_TASK_CLEANUP_PENDING")
+                    for order in orders.items:
+                        if order.status in {"PendingSubmit", "PreSubmitted", "Submitted", "PartiallyFilled"}:
+                            await self.trader._orders_client.cancel_order(order.id, reason="Copilot task window closed")
+        if runtime.get("marketSubscription"):
+            market = await self.trader._ensure_market_data_client()
+            if market is not None:
+                await market.stop_subscription(runtime["marketSubscription"], owner_id="copilot-task:" + row["id"],
+                                               source="copilot", symbol=runtime["contract"]["symbol"])
+
+
+def public_task(row):
+    binding = json.loads(row["binding_json"])
+    runtime = json.loads(row["runtime_json"])
+    return dict(id=row["id"], revision=row["revision"], enabled=bool(row["enabled"]),
+                config=json.loads(row["config_json"]), accountId=binding["accountId"],
+                environment=binding["environment"],
+                **{key: runtime.get(key) for key in ("status", "nextAt", "decision", "reason", "watches", "planState")})

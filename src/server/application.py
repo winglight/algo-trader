@@ -1189,7 +1189,7 @@ def create_app(
                     if isinstance(payload, Mapping) and isinstance(payload.get("username"), str):
                         await app.state.websocket_hub.broadcast_to_user(
                             COPILOT_CONDITIONAL_TOPIC,
-                            {key: payload.get(key) for key in ("operationId", "revision")},
+                            {key: payload.get(key) for key in ("operationId", "revision", "automation")},
                             username=payload["username"], require_authenticated=True,
                         )
                     return False

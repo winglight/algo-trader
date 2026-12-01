@@ -133,7 +133,7 @@ async def inference(request: Request):
     )
     return JSONResponse({
         "ok": result.ok, "text": result.text, "json": result.json_payload,
-        "error": result.error, "duration_ms": result.duration_ms,
+        "error": result.error, "duration_ms": result.duration_ms, "usage": getattr(result, "token_usage", None),
         "model": result.model, "log_id": None,
         "providerVersion": snapshot.config_digest if snapshot else None,
         "providerRevision": snapshot.revision if snapshot else None,
