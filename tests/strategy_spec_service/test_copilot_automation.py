@@ -1,11 +1,15 @@
 """Copilot task tests with a synthetic broker and point-in-time snapshots."""
 import asyncio
+import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
+
 from src.copilot_service.automatic_analysis import analyze
+from src.copilot_service.repository import CopilotError
 from src.strategy_spec_service.copilot_automation import Automation, crossed
 from src.strategy_spec_service.copilot_automation_contract import TaskConfig, schedule, windows
 from src.strategy_spec_service.copilot_conditional_state import LiveTrade, live_release_price
@@ -71,9 +75,48 @@ def test_one_compact_inference_returns_typed_watches():
     assert result["watches"][0]["condition"] == "cross"
     complete.assert_awaited_once()
     prompt = complete.await_args.kwargs["prompt"]
-    assert '"pointer":"/items/36"' in prompt
-    assert '"pointer":"/items/35"' not in prompt
+    assert '"factPrefix":"p0_i36"' in prompt
+    assert '"factPrefix":"p0_i35"' not in prompt
     assert "full-hash" not in prompt
+
+
+@pytest.mark.parametrize(("stage", "failure", "error_code"), [
+    ("context", TimeoutError(), "COPILOT_AUTOMATION_CONTEXT_TIMEOUT"),
+    ("inference", TimeoutError(), "COPILOT_AUTOMATION_INFERENCE_TIMEOUT"),
+    ("inference", CopilotError("COPILOT_REQUEST_FAILED", 502), "COPILOT_AUTOMATION_INFERENCE_FAILED"),
+])
+def test_automatic_worker_persists_failures_within_run_budget(monkeypatch, stage, failure, error_code):
+    from src.copilot_service.service import CopilotService
+
+    async def run():
+        ready_context = dict(parts=[dict(id="quote", kind="market.price", data=dict(price=100))])
+        capture = AsyncMock(return_value=ready_context, side_effect=failure if stage == "context" else None)
+        complete = AsyncMock(side_effect=failure)
+        repo = SimpleNamespace(session=AsyncMock(return_value={"scope_json": "{}"}),
+                               save_context=AsyncMock(), finish=AsyncMock(), claim=AsyncMock())
+        authority = SimpleNamespace(authorize=AsyncMock(return_value={"owner": "owner", "revision": "v1"}))
+        worker = CopilotService(repo, SimpleNamespace(complete=complete), authority,
+                                context=SimpleNamespace(capture=capture), concurrency=1)
+        repo.claim.return_value = dict(id="turn", session_id="session", request_id="request", input={
+            "feature": "chat", "text": "Find setups", "_principal": "fixture", "_authorizationRevision": "v1",
+            "_productBinding": {}, "_minimumRewardRisk": "2", "_automation": {"deadline": time.time() + 40},
+        })
+        repo.finish.side_effect = lambda *_args, **_kwargs: worker.stopped.set()
+        budgets = []
+        timeout = asyncio.timeout
+
+        def record_budget(seconds):
+            budgets.append(seconds)
+            return timeout(seconds)
+
+        monkeypatch.setattr(asyncio, "timeout", record_budget)
+        await worker._worker("worker")
+        capture.assert_awaited_once()
+        assert (len(budgets), complete.await_count) == ((1, 0) if stage == "context" else (2, 1))
+        assert all(20 < seconds <= 40 for seconds in budgets)
+        repo.finish.assert_awaited_once_with("turn", "worker", error=error_code)
+
+    asyncio.run(run())
 
 
 def test_performance_projects_matched_exits_to_the_original_plan_after_config_edit(monkeypatch):
@@ -272,13 +315,11 @@ def test_scheduled_analysis_and_immediate_plan_use_native_handoff_with_mariadb()
                          data=dict(price=100, symbol="MNQ", timestamp=now.isoformat(), sourceAgeSeconds=1,
                                    price_source="last", contractId=42)),
                     dict(id="history", kind="market.bars", source="market-data", nativePath="/market/history",
-                         data=dict(low="97.5", high="110", contractId=42)),
+                         data=dict(items=[dict(low="97.5", high="110")], contractId=42)),
                 ])
-            facts = [dict(id=key, label=key, operation="value", sources=[dict(evidenceRef=ref, pointer=pointer)])
-                     for key, ref, pointer in (("entry", "0", "/price"), ("stop", "1", "/low"), ("target", "1", "/high"))]
             inference = AsyncMock(return_value=dict(output=dict(
-                proposal=dict(id="ready", side="buy", trigger="immediate", entryFact="entry",
-                              stopFact="stop", targetFacts=["target"]), facts=facts, watches=[]),
+                proposal=dict(id="ready", side="buy", trigger="immediate", entryFact="p0_price",
+                              stopFact="p1_i0_low", targetFacts=["p1_i0_high"]), watches=[]),
                 usage={"total_tokens": 144}, model="fixture"))
             authority = SimpleNamespace(authorize=AsyncMock(return_value=dict(owner="owner", revision="v1", binding={})))
             contract = dict(symbol="MNQ", conId=42, secType="FUT", localSymbol="MNQZ6")

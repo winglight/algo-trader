@@ -28,7 +28,7 @@ async def tasks(request: Request, user=Depends(get_current_user)):
     instance = backend(request)
     try:
         scope = await instance.account(cached=True)
-        account = {key: scope[key] for key in ("accountId", "environment", "adapterId")}
+        account = {key: scope[key] for key in ("accountId", "environment", "adapterId", "profileId")}
     except Exception:
         account = None
     return dict(account=account, items=[public_task(row) for row in await instance.tasks(identity["owner"])])

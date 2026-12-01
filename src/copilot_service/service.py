@@ -113,7 +113,11 @@ class CopilotService:
                 except asyncio.CancelledError:
                     raise
                 except Exception as error:
-                    code = error.code if isinstance(error,CopilotError) else 'COPILOT_REQUEST_FAILED'
+                    if isinstance(error, CopilotError):
+                        code = error.code
+                    else:
+                        code = ('COPILOT_AUTOMATION_SERVICE_ERROR' if turn.get('input', {}).get('_automation')
+                                else 'COPILOT_REQUEST_FAILED')
                     logging.getLogger(__name__).warning(
                         'Copilot turn failed turn=%s request=%s code=%s exception=%s',
                         turn['id'], turn['request_id'], code, type(error).__name__)
@@ -141,25 +145,39 @@ class CopilotService:
         if automatic:
             turn['automaticInference'] = receipts
 
+        def automation_remaining():
+            remaining = automatic['deadline'] - time.time()
+            if remaining <= 0:
+                raise CopilotError('COPILOT_AUTOMATION_EXPIRED', 409)
+            return remaining
+
         async def complete(**kwargs):
             current=await self.authority.authorize(payload['_principal'],write=True,products=payload.get('_products',('copilot',)))
             if current['revision']!=payload['_authorizationRevision']:
                 raise CopilotError('COPILOT_AUTHORIZATION_CHANGED',403)
-            if automatic and hasattr(self.ai, 'complete_with_receipt'):
-                if automatic['deadline'] <= time.time():
-                    raise CopilotError('COPILOT_AUTOMATION_EXPIRED', 409)
-                async with asyncio.timeout(min(20, automatic['deadline'] - time.time())):
-                    receipt = await self.ai.complete_with_receipt(**kwargs, expected_binding=payload['_productBinding'])
-                receipts.append({key: value for key, value in receipt.items() if key != 'output'})
-                return receipt['output']
-            return await self.ai.complete(**kwargs,expected_binding=payload['_productBinding'])
+            kwargs['expected_binding'] = payload['_productBinding']
+            if not automatic:
+                return await self.ai.complete(**kwargs)
+            try:
+                async with asyncio.timeout(automation_remaining()):
+                    if not hasattr(self.ai, 'complete_with_receipt'):
+                        return await self.ai.complete(**kwargs)
+                    receipt = await self.ai.complete_with_receipt(**kwargs)
+            except TimeoutError:
+                raise CopilotError('COPILOT_AUTOMATION_INFERENCE_TIMEOUT', 504) from None
+            except CopilotError as error:
+                if error.code == 'COPILOT_REQUEST_FAILED':
+                    raise CopilotError('COPILOT_AUTOMATION_INFERENCE_FAILED', 502) from None
+                raise
+            receipts.append({key: value for key, value in receipt.items() if key != 'output'})
+            return receipt['output']
         async def event(value):
             await self.repository.emit(turn['id'],worker,value['type'],value)
         if payload['feature'] == 'plan.prepare':
             # Existing archive prose is not authority to create a new plan.
             raise CopilotError('COPILOT_AUTHORED_DISPOSITION_UNAVAILABLE', 409)
-        if automatic and automatic['deadline'] <= time.time():
-            raise CopilotError('COPILOT_AUTOMATION_EXPIRED', 409)
+        if automatic:
+            automation_remaining()
         context=None
         refreshable_chart=False
         if self.context is not None and payload['feature']!='strategy.adopt':
@@ -173,8 +191,14 @@ class CopilotService:
                     for key in ('deploymentId','objectType','objectId','subjectId','legsJson'):
                         scope.pop(key,None)
                 scope.update(instrument=analysis['instrument'],timeframe=analysis['timeframe'])
-            context=await self.context.capture(scope,username=payload['_principal'],roles=payload.get('_principalRoles',[]),
-                                               **({'question':payload['text']} if payload['feature']=='chat' else {}))
+            try:
+                async with asyncio.timeout(automation_remaining() if automatic else None):
+                    context=await self.context.capture(scope,username=payload['_principal'],roles=payload.get('_principalRoles',[]),
+                                                       **({'question':payload['text']} if payload['feature']=='chat' else {}))
+            except TimeoutError:
+                if not automatic:
+                    raise
+                raise CopilotError('COPILOT_AUTOMATION_CONTEXT_TIMEOUT', 504) from None
             refreshable_chart = not automatic and payload['feature'] == 'chat' and conditional_chart_request(context['scope'], payload['text'])
             if not refreshable_chart:
                 await self.repository.save_context(turn['id'],worker,context)
