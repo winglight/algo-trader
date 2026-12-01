@@ -406,11 +406,13 @@ class GuardianRuntime:
             await self.sync(keys, refresh=refresh, recover=recover, renew_fences=renew_fences, review_changed=review_changed,
                 account_changed=account_changed)
             self.ready.set()
+            return True
         except asyncio.CancelledError:
             raise
         except Exception:
             self.ready.clear()
-            LOGGER.exception('Guardian projection awaits another committed source event or explicit command')
+            LOGGER.exception('Guardian projection could not resume from committed state')
+            return False
 
     async def changes(self):
         failures = 0
@@ -418,7 +420,8 @@ class GuardianRuntime:
             try:
                 changes = await self.signals.open()
                 self.transport_ready = True
-                await self.sync_notified(refresh=True, recover=True, renew_fences=True, review_changed=True)
+                require(await self.sync_notified(refresh=True, recover=True, renew_fences=True, review_changed=True),
+                        'GUARDIAN_RECOVERY_PENDING', 'Retry loading retained protections before observing new changes.')
                 failures = 0
                 while True:
                     hints = await changes.wait()
@@ -430,13 +433,14 @@ class GuardianRuntime:
                     keys = {subject for topic, subject in hints if topic in relevant}
                     if reset or keys:
                         refresh = reset or any(topic in {'orders.options.facts', 'runner.options.context'} for topic, _ in hints)
-                        await self.sync_notified(None if reset or '*' in keys else keys, refresh=refresh,
+                        recovered = await self.sync_notified(None if reset or '*' in keys else keys, refresh=refresh,
                             recover=reset or any(topic in {'orders.options.facts', 'runner.options.financial'} for topic, _ in hints),
                             renew_fences=reset or any(topic in {'orders.options.emergency.progress', 'runner.options.context',
                                 'risk.options.command'} for topic, _ in hints),
                             review_changed=reset or any(topic in {'risk.options.command', 'risk.options.budget',
                                 'orders.options.facts', 'runner.options.financial', 'runner.options.context'} for topic, _ in hints),
                             account_changed=any(topic == 'options.account' for topic, _ in hints))
+                        require(recovered, 'GUARDIAN_RECOVERY_PENDING', 'Resume protection from committed state.')
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

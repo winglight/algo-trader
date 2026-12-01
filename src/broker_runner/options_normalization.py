@@ -1,6 +1,7 @@
 """Durable native interpretation using independently retained qualifications."""
 
 from hashlib import sha256
+import logging
 
 from algo_trader_broker_sdk import BrokerContractError, dataclass_to_payload
 from algo_trader_broker_sdk.options import OptionScope, QualificationBatch, QualificationRequest, QualificationResult, option_from_payload
@@ -14,6 +15,8 @@ from ati_shared_sdk.common.options.models import ExecutionTarget
 from pydantic import ValidationError
 
 from .options_journal import _payload, _row
+
+LOGGER = logging.getLogger(__name__)
 
 
 def scope_of(target):
@@ -149,6 +152,47 @@ class RunnerOptionNormalizer:
                 {"id": digest([account_key(target), adapter_id, content])})
             require(proof is not None and proof["payload_hash"] == content == digest(_payload(proof["payload"])),
                     "QUALIFICATION_CONFLICT", "Used qualification changed before normalization commit.")
+
+    async def replay_inactive_callbacks(self):
+        """Recover retained IB order identities without opening a broker connection."""
+        from .options_identity import identity_facts
+
+        async with self.sessions() as session:
+            clock = await _row(session, 'SELECT UTC_TIMESTAMP(6) AS now', {})
+        after_account, after_sequence = '', 0
+        while True:
+            async with self.sessions() as session:
+                records = (await session.execute("""SELECT a.account_key,a.source_sequence,r.receipt_id,r.source,
+                    r.observed_target,r.raw_payload,r.raw_hash,r.native_event_id
+                    FROM broker_option_normalization_attempt a
+                    JOIN broker_option_raw_event r ON r.receipt_id=a.receipt_id AND r.account_key=a.account_key
+                    JOIN broker_option_journal_account j ON j.account_key=a.account_key
+                    WHERE j.broker='IBKR' AND r.source='IB_OPTION_CALLBACK' AND r.normalized_hash IS NULL
+                    AND r.received_at<=:through AND (a.account_key>:account OR
+                        (a.account_key=:account AND a.source_sequence>:sequence))
+                    AND JSON_UNQUOTE(JSON_EXTRACT(IF(JSON_VALID(r.raw_payload),r.raw_payload,'{}'),'$.state.status'))='Inactive'
+                    ORDER BY a.account_key,a.source_sequence LIMIT 100""",
+                    {'through': clock['now'], 'account': after_account, 'sequence': after_sequence})).mappings().all()
+            if not records:
+                return
+            from algo_trader_broker_adapter_ibkr_paper.options_identity import inactive_identity
+
+            for raw in records:
+                try:
+                    target = ExecutionTarget.model_validate(_payload(raw['observed_target']))
+                    require(target.broker == 'IBKR' and account_key(target) == raw['account_key']
+                            and sha256(raw['raw_payload']).hexdigest() == raw['raw_hash'],
+                            'RAW_AUTHORITY_CONFLICT', 'Retained inactive callback changed scope or bytes.')
+                    event = OptionRawEvent(scope_of(target), raw['source'], raw['raw_payload'], raw['native_event_id'])
+                    notice = inactive_identity(event)
+                    if notice is not None:
+                        await self.journal.normalize(target, raw['receipt_id'], identity_facts(notice, target, event))
+                except (BrokerContractError, OptionDomainError, ValidationError) as exc:
+                    LOGGER.info('Retained inactive callback %s awaits valid identity evidence: %s',
+                                raw['receipt_id'], getattr(exc, 'code', type(exc).__name__))
+            if len(records) < 100:
+                return
+            after_account, after_sequence = records[-1]['account_key'], records[-1]['source_sequence']
 
     async def replay(self, adapter, target, *, limit=100, through=None, reset=False):
         require(type(limit) is int and 1 <= limit <= 100, "PAGE_INVALID", "Normalization replay must be bounded.")

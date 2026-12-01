@@ -20,9 +20,15 @@ def identity_notice(adapter, target, event):
     notice = decode(event) if callable(decode) else None
     if notice is None:
         return None
+    require(adapter.manifest().provider_id == target.broker,
+            'BROKER_EVIDENCE_SCOPE_MISMATCH', 'Native identity changed its provider.')
+    return identity_facts(notice, target, event)
+
+
+def identity_facts(notice, target, event):
     require(type(notice) is OptionNativeOrderIdentity, 'BROKER_OPTIONS_RESPONSE_INVALID', 'Invalid native identity notice.')
     notice = option_from_payload(OptionNativeOrderIdentity, dataclass_to_payload(notice))
-    require(notice.scope == event.scope and notice.provider_id == target.broker == adapter.manifest().provider_id,
+    require(notice.scope == event.scope and notice.provider_id == target.broker,
             'BROKER_EVIDENCE_SCOPE_MISMATCH', 'Native identity changed its provider or captured scope.')
     return BrokerFactBatch(kind='BATCH',facts=[dict(kind='LINK',leg_id=None,correlation=dict(
         client_order_ref=notice.client_order_ref,broker_order_id=notice.order_id,broker_order_session_key=notice.session_key))])

@@ -50,7 +50,7 @@ def runtime():
 @pytest.mark.asyncio
 async def test_reconnection_and_explicit_control_retry_expired_writer_and_refresh_account():
     actor = runtime()
-    actor.sync_notified = AsyncMock()
+    actor.sync_notified = AsyncMock(return_value=True)
     task = asyncio.create_task(actor.changes())
     try:
         await until(lambda: actor.sync_notified.await_count == 1)
@@ -93,9 +93,25 @@ async def test_idle_guardian_does_not_scan_and_ignores_its_own_state_output():
 
 
 @pytest.mark.asyncio
+async def test_guardian_recovers_after_startup_read_failure_without_a_new_trade_event():
+    actor = runtime()
+    actor.guardian.repository.active.side_effect = [ConnectionError('startup storage unavailable'), []]
+    task = asyncio.create_task(actor.changes())
+    try:
+        await asyncio.wait_for(actor.ready.wait(), 2)
+        assert actor.guardian.repository.active.await_count == 2
+        assert actor.guardian.recover_once.await_count == 2
+        assert actor.transport_ready
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await actor.close()
+
+
+@pytest.mark.asyncio
 async def test_actual_account_source_notification_is_kept_separate_from_quote_omission():
     actor = runtime()
-    actor.sync_notified = AsyncMock()
+    actor.sync_notified = AsyncMock(return_value=True)
     task = asyncio.create_task(actor.changes())
     try:
         await until(lambda: actor.sync_notified.await_count == 1)
@@ -130,19 +146,21 @@ async def test_independent_account_refresh_preserves_success_or_explicit_failure
 
 
 @pytest.mark.asyncio
-async def test_projection_failure_waits_for_actual_event_without_timer_retries():
+async def test_projection_failure_retries_with_backoff_and_resumes_event_driven_observation():
     actor = runtime()
     actor.guardian.repository.active.side_effect = ConnectionError('projection database unavailable')
     task = asyncio.create_task(actor.changes())
     try:
-        await until(lambda: actor.signals.reads == 1)
+        await until(lambda: actor.guardian.repository.active.await_count == 1)
         for _ in range(20):
             await asyncio.sleep(0)
         assert actor.guardian.repository.active.await_count == 1 and not actor.ready.is_set()
         actor.guardian.repository.active.side_effect = None
-        actor.signals.notify('runtime.resync')
-        await asyncio.wait_for(actor.ready.wait(), 1)
+        await asyncio.wait_for(actor.ready.wait(), 2)
+        await until(lambda: actor.signals.reads == 1)
         assert actor.guardian.repository.active.await_count == 2
+        actor.signals.notify('orders.options.state', 'current-account')
+        await until(lambda: actor.guardian.repository.active.await_count == 3)
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)

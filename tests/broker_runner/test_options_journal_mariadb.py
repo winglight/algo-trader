@@ -16,14 +16,16 @@ from ati_shared_sdk.common.options.canonical import canonical_bytes
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.models import ExecutionTarget
+from ati_shared_sdk.common.options.order_events import client_order_reference
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 from src.broker_runner.options_journal import RunnerOptionJournal
+from src.broker_runner.options_normalization import RunnerOptionNormalizer
 from src.broker_runner.options_routes import router as runner_router
 from src.orders.options_collector import OptionJournalCollector
 from src.orders.options_lease_service import RunnerOptionContextGuard
 from src.orders.options_store import row
 from src.orders.routes.options_events import router as orders_router
-from tests.broker_runner.test_options_context_mariadb import database as context_database, runtime
+from tests.broker_runner.test_options_context_mariadb import database as context_database, proof, runtime
 from tests.orders.test_options_groups_mariadb import ROOT, database as orders_database, inputs, lots, prepare
 from tests.orders.test_options_inbox_mariadb import execution
 
@@ -38,7 +40,7 @@ def target_of(connection):
 
 
 @asynccontextmanager
-async def database():
+async def database(*, retired_ib=False):
     async with context_database() as (repository, native_hash, sessions):
         source = (ROOT / "data/algo_trader.sql").read_text()
         sql = "\n".join(source.split(f"-- ATI_OPTIONS_V9_{name}_BEGIN", 1)[1].split(f"-- ATI_OPTIONS_V9_{name}_END", 1)[0]
@@ -48,7 +50,12 @@ async def database():
             for statement in sql.split(";"):
                 if statement.strip(): await session.execute(statement)
         context, request, *_ = runtime(repository, native_hash)
-        target = target_of(await context.establish(request))
+        if retired_ib:
+            original = proof(native_hash, broker='IBKR', environment='LIVE')
+            target = await repository.activate(original)
+            await repository.invalidate(original.connection_id)
+        else:
+            target = target_of(await context.establish(request))
         try:
             yield RunnerOptionJournal(sessions), target, sessions, context, request
         finally:
@@ -116,6 +123,36 @@ def test_concurrent_repeated_native_ids_are_all_retained_without_duplicate_norma
             await asyncio.gather(*(journal.normalize(target, receipts[0].raw.receipt_id, execution(target, command)) for _ in range(8)))
             page = await journal.page(query(target))
             assert page.head_sequence == 9 and len(page.events) == 9
+    asyncio.run(scenario())
+
+
+def test_retained_inactive_identity_replays_after_restart_into_orders_for_retired_scope():
+    async def scenario():
+        async with database(retired_ib=True) as (journal, target, sessions, _, _), orders_database(target) as (groups, _, orders_sessions, _):
+            spec, command = inputs(target)
+            await prepare(groups, orders_sessions, spec, command, adapter_id='ibkr_paper')
+            group_id = command.order_group.order_group_id
+            reference = client_order_reference(target, group_id)
+            original = dict(account='U12345', orderRef=reference, orderId=81, clientId=1, permId=987, whatIf=False)
+            raw_receipts = []
+            for kind in ('openOrder', 'orderStatus'):
+                raw_receipts.append(await journal.receive(target, source='IB_OPTION_CALLBACK', raw_payload=canonical_bytes(
+                    dict(kind=kind, native_account_ref='U12345', order=original, contract={'secType': 'OPT'},
+                         state=dict(status='Inactive', orderId=81, clientId=1, permId=987, filled=2)))))
+            restarted = RunnerOptionJournal(sessions)
+            normalizer = RunnerOptionNormalizer(restarted)
+            await normalizer.replay_inactive_callbacks()
+            await normalizer.replay_inactive_callbacks()
+            results = await restarted.page(query(target, after=2))
+            assert [event.receipt_id for event in results.events] == [item.raw.receipt_id for item in raw_receipts]
+            assert [fact.kind for event in results.events for fact in event.fact.facts] == ['LINK', 'LINK']
+            collector = OptionJournalCollector(orders_sessions, SimpleNamespace(option_journal_events=restarted.page), None)
+            await collector.catch_up(target)
+            async with orders_sessions() as session:
+                values = await row(session, """SELECT COUNT(*) AS n FROM option_order_raw_inbox
+                    WHERE account_key=:key AND processing_state='APPLIED'""", {'key': account_key(target)})
+                assert values['n'] == 2
+            assert not await lots(orders_sessions, target)
     asyncio.run(scenario())
 
 

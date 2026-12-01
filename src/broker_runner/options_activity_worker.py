@@ -206,6 +206,9 @@ class RunnerOptionActivityWorker:
             after = values[-1]['raw_hash']
 
     async def notified(self, **kwargs):
+        normalizer = getattr(self.runtime, 'normalizer', None)
+        if kwargs.get('restore_schedule') and normalizer is not None:
+            await normalizer.replay_inactive_callbacks()
         try:
             await self.run_once(drain=True, **kwargs)
         except asyncio.CancelledError:
