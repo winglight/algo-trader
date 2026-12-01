@@ -88,7 +88,9 @@ async def tighten(request: Request, session_id: str = Depends(identity)):
 
 @router.post("/{session_id}/trail-mode")
 async def set_trail(request: Request, session_id: str = Depends(identity)):
-    return await repository(request).set_trail(session_id, await body(request, ProtectionTrailToggle))
+    guardian = getattr(request.app.state, 'option_guardian', None)
+    return await repository(request).set_trail(session_id, await body(request, ProtectionTrailToggle),
+        read_market=guardian.protection_quote if guardian is not None else None)
 
 
 @router.post('/{session_id}/holding-revision')

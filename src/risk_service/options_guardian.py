@@ -180,19 +180,23 @@ class OptionGuardian:
             LOGGER.warning('Guardian underlying observation unavailable: %s', exc.code)
             return None
 
-    async def evaluate(self, details, *, observation_only=False):
+    async def protection_quote(self, details):
         state, spec = details.session, details.spec
-        market = None
         actual={leg.leg_id:leg.signed_contracts for leg in state.actual_legs} if getattr(details,'managed_leg_exits',False) else None
         legs=[leg.model_copy(update={'ratio':1 if leg.ratio>0 else -1}) for leg in spec.legs if actual.get(leg.leg_id)] if actual is not None else spec.legs
         bindings=[b for b in spec.bindings if b.leg_id in {l.leg_id for l in legs}]
         if self.market is not None and legs:
             try:
-                market = await self.market.snapshot(OptionMarketQuery(context=state.execution_target, legs=legs,
+                return await self.market.snapshot(OptionMarketQuery(context=state.execution_target, legs=legs,
                     bindings=bindings, purpose="PROTECTION", max_age_ms=spec.entry_policy.max_quote_age_ms,
                     max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms))
             except OptionDomainError as exc:
                 LOGGER.warning("Guardian market observation unavailable: %s", exc.code)
+        return None
+
+    async def evaluate(self, details, *, observation_only=False):
+        state = details.session
+        market = await self.protection_quote(details)
         current = await self.repository.evaluate(state.protection_session_id, state.execution_target,
             owner=self.instance_id, epoch=state.guardian_epoch, market=market, underlying=await self.underlying_input(details),
             observation_only=observation_only)

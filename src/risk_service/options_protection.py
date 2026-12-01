@@ -286,10 +286,12 @@ class OptionProtectionRepository:
             retained_payload_hash=source_hash,omitted_observation_fields=omitted),
             context={'closed_archive_financial_evidence':True})
 
-    async def set_trail(self, identity, request):
+    async def set_trail(self, identity, request, *, read_market=None):
         request = ProtectionTrailToggle.model_validate(request.model_dump(mode='json'))
+        quote_scope = fresh_market = None
 
         async def apply(session):
+            nonlocal quote_scope
             details = await self._read(session, identity, request.context)
             state = details.session
             policy = details.exit_policy_override or details.spec.exit_policy
@@ -308,8 +310,13 @@ class OptionProtectionRepository:
             if request.enabled == active:
                 return details.model_dump(mode='json')
             market = details.market_evidence
+            if fresh_market is not None and (market is None or
+                    utc_datetime(fresh_market.observed_at) >= utc_datetime(market.observed_at)):
+                market = fresh_market
             if request.enabled:
-                decision, value, _, _ = evaluate_protection(details, market, now=now)
+                decision, value, _, reasons = evaluate_protection(details, market, now=now)
+                if value is None and 'OWNERSHIP_REVIEW_REQUIRED' not in reasons:
+                    quote_scope = details
                 require(value is not None, 'TRAIL_QUOTE_UNAVAILABLE',
                         'Trail Stop needs current executable quotes for this order.')
                 require(decision.action == 'HOLD', 'TRAIL_LEVEL_CROSSED',
@@ -318,7 +325,17 @@ class OptionProtectionRepository:
             return (await self._save(session, self._change(details, **changes), 'TRAIL_MODE_CHANGED')).model_dump(mode='json')
 
         body = {'session_id': identity, 'request': request.model_dump(mode='json')}
-        result = await self._command(request.context, request.command_id, 'TRAIL_MODE_CHANGED', body, apply)
+        try:
+            result = await self._command(request.context, request.command_id, 'TRAIL_MODE_CHANGED', body, apply)
+        except OptionDomainError as exc:
+            if exc.code != 'TRAIL_QUOTE_UNAVAILABLE' or read_market is None or quote_scope is None:
+                raise
+            # Read outside the account lock. The same command rechecks the
+            # current revision, ownership and exit trigger under that lock.
+            fresh_market = await read_market(quote_scope)
+            if fresh_market is None:
+                raise
+            result = await self._command(request.context, request.command_id, 'TRAIL_MODE_CHANGED', body, apply)
         return ProtectionDetails.model_validate(result)
 
     async def change(self, identity, request):

@@ -132,3 +132,52 @@ async def test_freeze_does_not_need_market_and_cannot_overwrite_a_pending_close(
     with pytest.raises(OptionDomainError, match='TRAIL_HOLDING_UNAVAILABLE'):
         await repo.set_trail(identity, enable)
     assert repo.saved == ['TRAIL_MODE_CHANGED']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('during_refresh', ['current', 'exit', 'crossed', 'revision_changed', 'ownership_unknown'])
+async def test_enable_trail_refreshes_missing_quote_once_and_rechecks_protection(monkeypatch, during_refresh):
+    repo, spec = scenario()
+    now = utc_datetime(spec.entry_policy.valid_from)
+    repo._now = AsyncMock(return_value=now)
+    policy = spec.exit_policy.model_dump(mode='json')
+    policy['rule'] = dict(mode='any', underlying_direction=None, underlying_stop=None, keep_take_profit=True,
+        leg_prices=[dict(leg_id=leg.leg_id, entry='1', stop='0.6' if leg.ratio > 0 else '1.4',
+                         take_profit='1.6' if leg.ratio > 0 else '0.4') for leg in spec.legs])
+    repo.value = repo._change(repo.value, reservation_id=None, exit_policy_override=OptionExitPolicy.model_validate(policy),
+        session={'actual_legs': [dict(leg_id=leg.leg_id, signed_contracts=leg.ratio) for leg in spec.legs]})
+    before = repo.value
+    quote = SimpleNamespace(observed_at=utc_string(now), quotes=[
+        SimpleNamespace(contract_id=leg.contract.contract_id, bid='1.00', ask='1.02', as_of=utc_string(now))
+        for leg in spec.legs])
+
+    def evaluate(details, market, *, now):
+        if market is None:
+            reasons = ['OWNERSHIP_REVIEW_REQUIRED'] if during_refresh == 'ownership_unknown' else ['MARKET_DATA_UNAVAILABLE']
+            return SimpleNamespace(action='RECONCILE'), None, None, reasons
+        assert market is quote
+        return SimpleNamespace(action='CLOSE' if during_refresh == 'crossed' else 'HOLD'), '1', None, []
+
+    async def refresh(scope):
+        assert scope == before and repo.saved == []
+        if during_refresh == 'exit':
+            repo.value = repo._change(before, active_close_intent_id='triggered', session={'status':'EXIT_REQUESTED'})
+        if during_refresh == 'revision_changed':
+            repo.value = repo._change(before, trail_revision=1)
+        return quote
+
+    monkeypatch.setattr('src.risk_service.options_protection.evaluate_protection', evaluate)
+    read_market = AsyncMock(side_effect=refresh)
+    request = ProtectionTrailToggle(context=spec.execution_target, command_id='refresh-trail', expected_revision=0, enabled=True)
+    if during_refresh == 'current':
+        result = await repo.set_trail(before.session.protection_session_id, request, read_market=read_market)
+        assert result.trail_mode.enabled and result.trail_revision == 1
+        assert result.leg_stops == {spec.legs[0].leg_id: '0.6', spec.legs[1].leg_id: '1.4'}
+        assert repo.saved == ['TRAIL_MODE_CHANGED']
+    else:
+        code = {'exit':'TRAIL_HOLDING_UNAVAILABLE', 'crossed':'TRAIL_LEVEL_CROSSED',
+                'revision_changed':'TRAIL_REVISION_CHANGED', 'ownership_unknown':'TRAIL_QUOTE_UNAVAILABLE'}[during_refresh]
+        with pytest.raises(OptionDomainError, match=code):
+            await repo.set_trail(before.session.protection_session_id, request, read_market=read_market)
+        assert repo.saved == []
+    assert read_market.await_count == (0 if during_refresh == 'ownership_unknown' else 1)
