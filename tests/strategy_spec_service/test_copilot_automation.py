@@ -92,7 +92,7 @@ def test_performance_projects_matched_exits_to_the_original_plan_after_config_ed
                 sec_type="FUT", currency="USD", commission_currency="USD", price_multiplier=2)
     ledger = PerformanceLedger([
         dict(base, adapter_execution_id="open", order_id="1", side="BUY", position_effect="OPEN",
-             fill_time=(now-timedelta(days=1)).isoformat(), price=100, quantity=2, commission=0, metrics_owner_id=owner),
+             fill_time=(now-timedelta(days=1)).isoformat(), price=100, quantity=2, commission=2, metrics_owner_id=owner),
         dict(base, adapter_execution_id="partial", order_id="2", side="SELL", position_effect="CLOSE",
              fill_time=(now-timedelta(minutes=1)).isoformat(), price=102, quantity=1, commission=1,
              metrics_owner_id="MANUAL", entry_order_links=[{"order_id": "1", "quantity": 1}]),
@@ -127,6 +127,15 @@ def test_performance_projects_matched_exits_to_the_original_plan_after_config_ed
     assert filtered["fills"][0]["attribution"]["revision"] == 3
     empty = asyncio.run(api.performance(None, day, day, taskId="original", revision=4, user=None))
     assert empty["fills"] == []
+
+    service.trader._orders_client._request.return_value = dict(response, reportingPolicy="paper_matched_only")
+    matched = asyncio.run(api.performance(None, day, day, taskId="original", revision=3, user=None,
+                                          matchedReporting=True))
+    assert Decimal(matched["metrics"]["netRealizedPnl"]) == 6
+    assert matched["fills"] == filtered["fills"]
+    assert service.trader._orders_client._request.call_args.kwargs["params"] == {
+        "include_account_scope": "true", "matched_reporting": "true",
+    }
 
 
 def test_task_save_enable_update_and_readback_through_http(monkeypatch):

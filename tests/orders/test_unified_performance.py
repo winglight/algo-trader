@@ -9,7 +9,7 @@ from src.orders.performance_service import PerformanceService, PerformanceScopeE
 from src.orders.performance_calendar import calendar_snapshot
 from src.strategy_spec_service.service import StrategySpecService
 from src.strategy_spec_service.reports_api import account_report
-from tests.orders.performance_fixtures import FactsRepository, shared_close, performance_client
+from tests.orders.performance_fixtures import FactsRepository, execution, shared_close, performance_client
 from src.orders.daily_metrics_cache import BindingVersion, DailyMetricsCache, day_bounds
 from src.orders.performance_service import CurrentPerformanceAccountScope
 
@@ -64,6 +64,48 @@ async def test_four_surfaces_use_same_realized_pnl_ownership_and_revision():
     )
     # All deployment summaries in one response use one fill snapshot.
     assert all(m.ledger_revision == modal.items[0].ledger_revision for m in modal.items)
+
+
+@pytest.mark.asyncio
+async def test_account_report_combines_copilot_plans_with_accounting_scope():
+    first, second = "copilot-plan:first", "copilot-plan:second"
+    rows = [
+        *shared_close(),
+        execution("plan1-open", 10, "BUY", 1, 100, first, 1),
+        dict(
+            execution("plan1-close", 11, "SELL", 1, 110, "MANUAL", 1,
+                      entry_order_links=[{"order_id": 10, "quantity": 1}]),
+            fill_time="2026-10-01T15:00:00Z",
+        ),
+        execution("plan2-open", 12, "BUY", 1, 100, second, 1),
+        dict(
+            execution("plan2-close", 13, "SELL", 1, 95, second, 1,
+                      entry_order_links=[{"order_id": 12, "quantity": 1}]),
+            fill_time="2026-10-01T15:00:00Z",
+        ),
+    ]
+    facts = FactsRepository(rows)
+    client = performance_client(facts)
+    try:
+        request = SimpleNamespace(
+            app=SimpleNamespace(state=SimpleNamespace(strategy_spec_repository=facts, orders_client=client))
+        )
+        report = await account_report(request, grain="day", anchor_date=date(2026, 10, 1))
+        empty_period = await account_report(request, grain="day", anchor_date=date(2026, 10, 2))
+    finally:
+        await client.aclose()
+
+    assert [s["strategyId"] for s in report["strategies"]] == ["package:1", "package:2", "owner:copilot"]
+    copilot = report["strategies"][-1]
+    assert copilot["name"] == "Copilot"
+    assert copilot["packageId"] is None
+    assert copilot["versions"] == []
+    assert copilot["tradeCount"] == 2
+    assert copilot["winRate"] == 0.5
+    assert float(copilot["netRealizedPnl"]) == 1
+    assert float(report["metrics"]["netRealizedPnl"]) == 295
+    assert float(report["reconciliation"]["manualAndUnattributed"]) == 0
+    assert empty_period["strategies"] == []
 
 
 @pytest.mark.asyncio

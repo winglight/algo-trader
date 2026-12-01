@@ -55,7 +55,8 @@ async def toggle(task_id: str, payload: TaskToggle, request: Request, user=Depen
 @router.get("/performance")
 async def performance(request: Request, start: date, end: date, taskId: str | None = None,
                       revision: int | None = Query(None, ge=1), cause: str | None = None,
-                      execution: str | None = None, symbol: str | None = None, user=Depends(get_current_user)):
+                      execution: str | None = None, symbol: str | None = None, user=Depends(get_current_user),
+                      matchedReporting: bool = False):
     identity = await authority(request, user, write=False)
     instance = backend(request)
     if end < start or (end-start).days > 366 or end == date.max:
@@ -65,7 +66,9 @@ async def performance(request: Request, start: date, end: date, taskId: str | No
     right = datetime.combine(end + timedelta(days=1), time.min, MARKET_TZ)
     from ati_shared_sdk.common.accounting.performance import PerformanceLedger
     packet = await instance.trader._orders_client._request(
-        "GET", "/orders/performance/v2/ledger", params={"include_account_scope": "true"}, retry_attempts=0,
+        "GET", "/orders/performance/v2/ledger",
+        params={"include_account_scope": "true", **({"matched_reporting": "true"} if matchedReporting else {})},
+        retry_attempts=0,
     )
     native = packet.get("accountScope", {})
     if (native.get("adapterId") != account["adapterId"]
@@ -93,11 +96,13 @@ async def performance(request: Request, start: date, end: date, taskId: str | No
                               execution="automatic" if automatic else "manual")
     # None selects the complete account. A deliberate empty owner set must
     # remain empty when filters do not match any Copilot execution.
-    report = ledger.snapshot(start=left, end=right, owners=owners or {"copilot-no-matches"}, symbol=symbol)
+    filters = dict(start=left, end=right, owners=owners or {"copilot-no-matches"}, symbol=symbol)
+    report = ledger.snapshot(**filters)
+    fills = ledger.snapshot(reporting_policy="strict", **filters)["events"] if ledger.reporting_policy else report["events"]
     events = [
         dict(id=event["id"], at=event["at"].isoformat(), symbol=event["symbol"], orderId=event["orderId"],
              qty=str(event["qty"]), price=str(event["price"]), net=str(event["net"]) if event["net"] is not None else None,
-             attribution=details[event["owner"]]) for event in report["events"]
+             attribution=details[event["owner"]]) for event in fills
     ]
     activity = dict(submitted=0, filled=0, partial=0, rejected=0, cancelled=0)
     retained_orders = await instance.repo.fetch_all("""SELECT id,command_id,symbol,status,quantity,filled_quantity

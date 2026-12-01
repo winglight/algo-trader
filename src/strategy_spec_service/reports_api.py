@@ -285,22 +285,28 @@ async def account_report(
                 **scoped["metrics"],
             }
         )
-    # Strategy orders outside SPEC still participate in account reconciliation.
-    for owner in sorted(
-        {
-            e["owner"]
-            for e in snapshot["events"]
-            if e["packageId"] is None and e["owner"] not in {"MANUAL", "UNATTRIBUTED"}
-        }
-    ):
-        scoped = ledger.snapshot(start=start, end=end, owners={owner})
-        first = next(e for e in snapshot["events"] if e["owner"] == owner)
+    owner_names = {
+        e["owner"]: e["name"]
+        for e in reversed(snapshot["events"])
+        if e["packageId"] is None and e["owner"] not in {"MANUAL", "UNATTRIBUTED"}
+    }
+    # Keep Copilot visible when a PAPER interval contains only excluded fills.
+    for exclusion in snapshot.get("reportingScope", {}).get("exclusions", []):
+        owner = exclusion["owner"]
+        if owner == "copilot" or owner.startswith("copilot-plan:"):
+            owner_names.setdefault(owner, "Copilot")
+    owner_groups: dict[str, set[str]] = {}
+    for owner in owner_names:
+        group = "copilot" if owner.startswith("copilot-plan:") else owner
+        owner_groups.setdefault(group, set()).add(owner)
+    for owner, owners in sorted(owner_groups.items()):
+        scoped = ledger.snapshot(start=start, end=end, owners=owners)
         strategies.append(
             {
                 "strategyId": f"owner:{owner}",
                 "packageId": None,
-                "name": first["name"],
-                "versions": scoped["contributions"],
+                "name": "Copilot" if owner == "copilot" else owner_names[owner],
+                "versions": [] if owner == "copilot" else scoped["contributions"],
                 "quality": scoped["quality"],
                 **({"reportingScope": scoped["reportingScope"]} if "reportingScope" in scoped else {}),
                 **scoped["metrics"],
