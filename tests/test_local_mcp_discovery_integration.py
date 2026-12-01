@@ -137,3 +137,37 @@ def test_native_secret_mismatch_is_not_a_scope_bypass(client, app):
     assert response.json()["error"] == "invalid_token"
     service.read.assert_not_awaited()
     service.start.assert_not_awaited()
+
+
+def test_unified_gateway_trade_idea_scope_and_exact_operation_consent(client, app, actual_options):
+    from src.server.local_automation import router
+    from src.server.local_mcp_policy import AUTOMATION_PATH
+    from src.server.operation_registry import legacy_ceiling, operations
+    from tests.test_local_automation import delegated, rpc
+    from tests.test_local_mcp_oauth import ORIGIN
+
+    app.include_router(router)
+    tool = 'local_options_trade_idea'
+    connect = ('local-runtime:connect','local-options:connect')
+    prepare = (*connect,'local-options:prepare')
+    operation = operations()[tool]
+    assert operation['contract']['path'] == '/options-api/v1/research/trade-idea'
+    assert set(operation['scopes']) == {'local-options:connect','local-options:prepare'}
+    assert operation['id'] not in legacy_ceiling(prepare, ORIGIN+AUTOMATION_PATH)
+    body = dict(underlying='AAPL',expiry_from='2026-11-05',expiry_to='2026-11-06',
+                strategy_leg_counts=[1,2],intent='解释这条合成的交易想法')
+    arguments = dict(body=body, idempotency_key='unified-trade-idea-test')
+    _, read = delegated(client, scopes=(*connect,'local-options:read'))
+    visible = rpc(client, read, method='tools/list').json()['result']['tools']
+    assert tool not in {item['name'] for item in visible}
+    assert rpc(client, read, tool, arguments).status_code == 403
+
+    _, allowed = delegated(client, scopes=prepare)
+    catalog = {item['name']:item for item in rpc(client, allowed, method='tools/list').json()['result']['tools']}
+    assert catalog[tool]['annotations']['readOnlyHint'] is True
+    result = rpc(client, allowed, tool, arguments).json()['result']['structuredContent']
+    assert result['ok'] and result['data']['status'] == 'NO_PROFILE'
+    assert result['data']['execution_authority'] is False
+    assert 'local_options_submit_direct_order' not in catalog
+    assert rpc(client, allowed, 'local_options_submit_direct_order', {}).status_code == 403
+    actual_options.start.assert_not_awaited()
