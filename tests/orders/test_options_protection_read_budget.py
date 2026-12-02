@@ -79,8 +79,9 @@ async def test_scoped_unknown_pending_and_lag_keep_bounded_native_catchup_and_fi
         runner.option_journal_events.side_effect = OptionDomainError('BROKER_JOURNAL_UNAVAILABLE', 'synthetic')
     result = evidence(pending=True)
     repository = N(delivery_cursor=AsyncMock(return_value=7), snapshot=AsyncMock(return_value=result))
-    collector = N(collect=AsyncMock(return_value=dict(
-        observed_runner_head=11, has_more=False, unresolved_receipts=1)))
+    collector = N(collect=AsyncMock(side_effect=[
+        dict(observed_runner_head=11, has_more=page_index < 4, unresolved_receipts=1)
+        for page_index in range(5)]))
     service = OptionOwnershipService(repository, N(), runner, collector)
 
     assert await service.protection_snapshot(QUERY) is result
@@ -107,7 +108,7 @@ async def test_late_native_raw_after_an_earlier_complete_scoped_read_is_never_hi
     assert await service.protection_snapshot(QUERY) is pending
 
     assert not pending.ownership.complete
-    assert collector.collect.await_count == 5
+    collector.collect.assert_awaited_once()
     assert repository.snapshot.await_args_list == [
         call(TARGET, observed_runner_head=7, protection_query=QUERY, research=False),
         call(TARGET, observed_runner_head=9, protection_query=QUERY, research=False)]

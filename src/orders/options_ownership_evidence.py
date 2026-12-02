@@ -174,11 +174,12 @@ class OptionOwnershipRepository:
 
     async def snapshot(self, target, *, observed_runner_head, protection_query=None, research=False, include_group_history=False):
         try:
-            return await self._snapshot(target, observed_runner_head=observed_runner_head, protection_query=protection_query, research=research)
+            return await self._snapshot(target, observed_runner_head=observed_runner_head, protection_query=protection_query,
+                                        research=research, include_group_history=include_group_history)
         except ValidationError as exc:
             raise OptionDomainError("OWNERSHIP_AUTHORITY_CONFLICT", "Stored ownership evidence is malformed.", status=409) from exc
 
-    async def _snapshot(self, target, *, observed_runner_head, protection_query=None, research=False):
+    async def _snapshot(self, target, *, observed_runner_head, protection_query=None, research=False, include_group_history=False):
         target = ExecutionTarget.model_validate(target.model_dump(mode="json"))
         require(observed_runner_head is None or type(observed_runner_head) is int and 0 <= observed_runner_head <= 2**53 - 1,
                 "JOURNAL_CURSOR_INVALID", "A server-observed Runner head is required.")

@@ -192,6 +192,24 @@ async def test_dispatch_routing_reads_committed_group_while_financial_writer_hol
                 await repo.dispatch_state(command.model_copy(update={'payload_hash': '0' * 64}))
 
 
+@pytest.mark.asyncio
+async def test_research_snapshot_includes_original_group_clock_only_when_requested():
+    from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery
+    from src.orders.options_ownership_evidence import OptionOwnershipRepository
+
+    async with database() as (repo, _, sessions, target):
+        spec, opening = inputs(target)
+        await prepare(repo, sessions, spec, opening)
+        group = opening.order_group
+        query = ProtectionOrdersQuery(context=target, protection_session_id=group.protection_session_id,
+            basket_id=group.basket_id, round_id=group.round_id, plan_hash=group.plan_hash)
+        evidence = OptionOwnershipRepository(sessions)
+        for requested in (False, True):
+            result = await evidence.snapshot(target, observed_runner_head=0, protection_query=query,
+                                             research=True, include_group_history=requested)
+            assert [item.group_id for item in result.group_history] == ([group.order_group_id] if requested else [])
+
+
 def test_eight_duplicate_commands_create_one_pending_group_exact_leg_orders_and_saga_event():
     async def scenario():
         async with database() as (repo, fills, sessions, target):

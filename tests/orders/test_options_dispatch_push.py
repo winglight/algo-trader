@@ -21,7 +21,7 @@ async def test_expired_queue_never_collects_new_funds_but_unknown_native_attempt
             account_id='account',broker='IBKR',environment='PAPER')))
     receipt=object()
     service=OptionGroupService(N(sessions=None,dispatch_state=AsyncMock(return_value={
-        'status':status,'admission_phase':'PENDING'})),guard=N(guard=AsyncMock()),
+        'status':status,'admission_phase':'PENDING','receipt_missing':True})),guard=N(guard=AsyncMock()),
         runner=N(submit_option_group=AsyncMock(return_value=receipt)),
         risk=N(entry_reservation=AsyncMock(),claim_entry=AsyncMock()))
     service.dispatches=N(begin=AsyncMock(),finish=AsyncMock())

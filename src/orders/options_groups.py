@@ -241,6 +241,7 @@ class OptionOrderGroupRepository:
         group = command.order_group
         async with self.sessions() as session:
             state = await row(session, """SELECT g.status,g.admission_phase,g.resource_version,g.payload_hash,
+                    g.dispatch_receipt IS NULL AS receipt_missing,
                     w.owner AS writer_owner
                 FROM option_order_group g LEFT JOIN option_writer_lease w
                     ON w.session_id=g.session_id AND w.account_key=g.account_key

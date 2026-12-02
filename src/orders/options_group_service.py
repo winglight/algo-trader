@@ -191,9 +191,11 @@ class OptionGroupService:
         # command, writer, lot and expiry checks under the account lock.
         state = await self.repository.dispatch_state(command)
         status = state["status"]
-        filled_paper = status in {'PARTIALLY_FILLED', 'FILLED'} and (
+        filled_paper = status in {'PARTIALLY_FILLED', 'FILLED'} and state["receipt_missing"] and (
             group.execution_target.broker, group.execution_target.environment) == ('IBKR', 'PAPER')
         recover = filled_paper or status in {"SENDING", "SUBMISSION_UNKNOWN", "CANCEL_PENDING", "CANCELED"}
+        require(recover or (status == "PENDING" and state["admission_phase"] == "PENDING"),
+                "DISPATCH_NOT_PENDING", "A canceled or terminal group cannot claim funds or start sending.")
         # Retained-receipt recovery cannot send. It must remain available when
         # the original connection generation has retired. A NOT_FOUND result
         # can expire an attempt only through the existing atomic no-send proof.
@@ -206,8 +208,6 @@ class OptionGroupService:
             require(datetime.now(timezone.utc) < utc_datetime(command.expires_at),
                     'QUOTE_EXPIRED', 'The queued order command expired before dispatch.')
             await self.guard.guard(group.execution_target)
-        require(recover or (status == "PENDING" and state["admission_phase"] == "PENDING"),
-                "DISPATCH_NOT_PENDING", "A canceled or terminal group cannot claim funds or start sending.")
         if not recover:
             owner = None
             if group.action != "OPEN":
