@@ -22,6 +22,9 @@ from src.copilot_notifications import CopilotNotifications
 
 LOGGER = logging.getLogger(__name__)
 ACCOUNT_READ = object()
+EXIT_INPUT_EXPIRY = {'EXIT_BLOCKED_PRICE', 'ORDERS_EVIDENCE_STALE', 'QUOTE_EXPIRED'}
+
+
 class OptionGuardian:
     def __init__(self, repository, *, orders=None, account=None, market=None, instance_id=None, new_entry_enabled=True,
                  require_worker_readiness=False, signals=None, pubsub=None):
@@ -216,7 +219,7 @@ class OptionGuardian:
                 owner=self.instance_id, epoch=state.guardian_epoch, market=market, underlying=underlying,
                 observation_only=observation_only, armed_only=armed_only)
 
-    async def exit_inputs(self, details):
+    async def exit_inputs(self, details, *, reuse_observed_orders=True):
         state = details.session
         require(self.market is not None, 'EXIT_BLOCKED_PRICE', 'Closing needs executable native quotes.')
         query = ProtectionOrdersQuery(context=state.execution_target, protection_session_id=state.protection_session_id,
@@ -232,7 +235,7 @@ class OptionGuardian:
         # proof. Its clock and journal checks still apply at both handoffs.
         retained = getattr(details, 'orders_evidence', None)
         now = datetime.now(timezone.utc)
-        if (retained is not None and retained.query == query
+        if (reuse_observed_orders and retained is not None and retained.query == query
                 and 0 <= (now - utc_datetime(retained.ownership.as_of)).total_seconds() < 1
                 and not {'BROKER_JOURNAL_UNAVAILABLE','BROKER_JOURNAL_LAG'}.intersection(retained.ownership.quality_reasons)):
             orders = retained
@@ -270,7 +273,7 @@ class OptionGuardian:
             lease = await self._orders().renew_writer(state.protection_session_id, WriterLeaseRenew(
                 context=state.execution_target, guardian_instance_id=self.instance_id, guardian_epoch=state.guardian_epoch,
                 command_id='close-lease-' + str(uuid4())))
-            await self.repository.record_lease(lease)
+            return await self.repository.record_lease(lease)
 
     async def close(self, details):
         from ati_shared_sdk.common.options.account_evidence import account_key
@@ -294,7 +297,7 @@ class OptionGuardian:
                 # transaction. This is a declined *local preparation*. Its
                 # transaction rolled back, so reacquire both sources outside
                 # the lock and re-read any concurrently committed permit.
-                if attempt or inputs is None or exc.code not in {'EXIT_BLOCKED_PRICE','ORDERS_EVIDENCE_STALE','QUOTE_EXPIRED'}:
+                if attempt or inputs is None or exc.code not in EXIT_INPUT_EXPIRY:
                     raise
                 continue
             break
@@ -326,13 +329,39 @@ class OptionGuardian:
 
     async def _replace_close_current(self, details):
         state = details.session
+        predecessor = state.active_close_group_id
+        intent_id = details.active_close_intent_id
         query = ProtectionOrdersQuery(context=state.execution_target, protection_session_id=state.protection_session_id,
             basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)
-        receipt = await self._orders().reconcile_replacement(ProtectionReplacementRequest(query=query,
-            order_group_id=state.active_close_group_id, guardian_instance_id=self.instance_id, guardian_epoch=state.guardian_epoch))
-        inputs, market = await self.exit_inputs(details)
-        authority = await self.repository.authorize_replacement(receipt, owner=self.instance_id,
-            epoch=state.guardian_epoch, market=market, inputs=inputs)
+        # Reconciliation itself verifies this writer after collecting the Orders journal.
+        details = await self._renew_exit_writer(state) or details
+        receipt = None
+        for attempt in range(2):
+            require(details.session.guardian_owner == self.instance_id and details.session.guardian_epoch == state.guardian_epoch,
+                    'WRITER_FENCED', 'A replacement must retain the writer that observed its predecessor.')
+            require(details.active_close_intent_id == intent_id and details.session.active_close_group_id == predecessor,
+                    'REPLACEMENT_SCOPE_CONFLICT', 'The intent or the predecessor changed while preparing its replacement.')
+            retained = details.close_authorization
+            if retained is not None and retained.replaces_group_id == predecessor:
+                # Revalidate the committed authority without repricing an ambiguous command.
+                await self.repository.close_permit(intent_id, retained.permit.permit_id, state.execution_target)
+                authority = retained
+                break
+            if receipt is None:
+                receipt = await self._orders().reconcile_replacement(ProtectionReplacementRequest(query=query,
+                    order_group_id=predecessor, guardian_instance_id=self.instance_id, guardian_epoch=state.guardian_epoch))
+            try:
+                # Reconciliation can release allocations and increments the predecessor version.
+                # The current Orders proof must follow it, even when observe() ran moments ago.
+                inputs, market = await self.exit_inputs(details, reuse_observed_orders=False)
+                authority = await self.repository.authorize_replacement(receipt, owner=self.instance_id,
+                    epoch=state.guardian_epoch, market=market, inputs=inputs)
+                break
+            except OptionDomainError as exc:
+                if attempt or exc.code not in EXIT_INPUT_EXPIRY:
+                    raise
+                details = await self.repository.get(state.protection_session_id, state.execution_target)
+        # An uncertain transport outcome belongs to this exact command.
         return await self._orders().submit_group(authority.command)
 
     async def complete_partial_close(self,details,group_id):

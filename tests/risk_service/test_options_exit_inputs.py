@@ -104,8 +104,8 @@ async def test_slow_orders_refresh_cannot_expire_the_price_used_for_close(exit_s
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('matching', [False, True])
-async def test_reuse_only_fresh_scoped_native_orders_for_second_handoff(exit_scope, matching):
+@pytest.mark.parametrize('matching,allow_reuse', [(False, True), (True, True), (True, False)])
+async def test_reuse_only_fresh_scoped_native_orders_for_second_handoff(exit_scope, matching, allow_reuse):
     now = datetime.now(timezone.utc)
     query = N(context=exit_scope.session.execution_target, protection_session_id='session')
     observed = N(query=query if matching else N(protection_session_id='other'),
@@ -116,9 +116,9 @@ async def test_reuse_only_fresh_scoped_native_orders_for_second_handoff(exit_sco
     market = N(snapshot=AsyncMock(return_value=N(executable=True, expires_at=utc_string(now + timedelta(seconds=3)))))
     guardian = OptionGuardian(N(), orders=N(protection_snapshot=read), market=market, instance_id='guardian')
     with patch('src.risk_service.options_guardian.ProtectionOrdersQuery', return_value=query), patch('src.risk_service.options_guardian.OptionMarketQuery'):
-        (actual, _), _ = await guardian.exit_inputs(exit_scope)
-    assert actual is (observed if matching else replacement)
-    assert read.await_count == (0 if matching else 1)
+        (actual, _), _ = await guardian.exit_inputs(exit_scope, reuse_observed_orders=allow_reuse)
+    assert actual is (observed if matching and allow_reuse else replacement)
+    assert read.await_count == (0 if matching and allow_reuse else 1)
 
 
 @pytest.mark.asyncio
@@ -243,3 +243,88 @@ async def test_heartbeat_and_exit_renewal_persist_receipts_in_orders_sequence(ex
         release.set()
         await asyncio.gather(heartbeat, close_renewal)
     assert receipts == ['first','second']
+
+
+@pytest.fixture
+def canceled_close(exit_scope):
+    exit_scope.session.active_close_group_id = 'canceled'
+    exit_scope.active_close_intent_id = 'user-close'
+    exit_scope.close_authorization = N(replaces_group_id='older-group')
+    return exit_scope
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure', ['EXIT_BLOCKED_PRICE', 'ORDERS_EVIDENCE_STALE', 'QUOTE_EXPIRED'])
+async def test_canceled_close_renews_before_reconciliation_and_reacquires_after_lock_wait(canceled_close, failure):
+    scope, state = canceled_close, canceled_close.session
+    state.lease_expires_at = utc_string(datetime.now(timezone.utc) + timedelta(seconds=2))
+    renewed = N(**{**vars(scope), 'session': N(**{**vars(state),
+        'lease_expires_at': utc_string(datetime.now(timezone.utc) + timedelta(seconds=30))})})
+    receipt, lease, command = object(), object(), object()
+    repository = N(record_lease=AsyncMock(return_value=renewed), get=AsyncMock(return_value=renewed),
+        authorize_replacement=AsyncMock(side_effect=[OptionDomainError(failure, 'expired in Risk'), N(command=command)]))
+    async def reconcile(request):
+        repository.record_lease.assert_awaited_once_with(lease)
+        assert request.order_group_id == 'canceled' and request.guardian_epoch == 2
+        return receipt
+    orders = N(renew_writer=AsyncMock(return_value=lease), reconcile_replacement=AsyncMock(side_effect=reconcile),
+        submit_group=AsyncMock(return_value='accepted'))
+    guardian = OptionGuardian(repository, orders=orders, instance_id='guardian')
+    guardian.exit_inputs = AsyncMock(side_effect=[('first-orders', 'first-bbo'), ('new-orders', 'new-bbo')])
+    assert await guardian.replace_close(scope) == 'accepted'
+    assert all(call.args == (renewed,) and call.kwargs == {'reuse_observed_orders': False}
+               for call in guardian.exit_inputs.await_args_list)
+    assert [call.args for call in repository.authorize_replacement.await_args_list] == [(receipt,), (receipt,)]
+    assert repository.authorize_replacement.await_args.kwargs == dict(owner='guardian', epoch=2,
+        market='new-bbo', inputs='new-orders')
+    orders.reconcile_replacement.assert_awaited_once()
+    orders.submit_group.assert_awaited_once_with(command)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('outcome', ['committed', 'lease_moved', 'slot_moved', 'intent_moved', 'still_stale', 'lots_changed'])
+async def test_canceled_close_rechecks_authority_and_stays_within_original_scope(canceled_close, outcome):
+    before = canceled_close
+    committed = N(replaces_group_id='canceled', permit=N(permit_id='retained'), command=object())
+    state = N(**vars(before.session))
+    if outcome == 'lease_moved':
+        state.guardian_epoch += 1
+    if outcome == 'slot_moved':
+        state.active_close_group_id = 'other-group'
+    latest = N(**{**vars(before), 'session': state,
+        'active_close_intent_id': 'other-intent' if outcome == 'intent_moved' else before.active_close_intent_id,
+        'close_authorization': committed if outcome == 'committed' else before.close_authorization})
+    code = 'REPLACEMENT_EVIDENCE_CHANGED' if outcome == 'lots_changed' else 'EXIT_BLOCKED_PRICE'
+    repository = N(get=AsyncMock(return_value=latest), close_permit=AsyncMock(),
+        authorize_replacement=AsyncMock(side_effect=OptionDomainError(code, 'rejected')))
+    orders = N(reconcile_replacement=AsyncMock(return_value=object()), submit_group=AsyncMock(return_value='accepted'))
+    guardian = OptionGuardian(repository, orders=orders, instance_id='guardian')
+    guardian.exit_inputs = AsyncMock(return_value=(object(), object()))
+    if outcome == 'committed':
+        assert await guardian.replace_close(before) == 'accepted'
+        repository.close_permit.assert_awaited_once_with('user-close', 'retained', state.execution_target)
+        orders.submit_group.assert_awaited_once_with(committed.command)
+    else:
+        expected = {'lease_moved': 'WRITER_FENCED', 'slot_moved': 'REPLACEMENT_SCOPE_CONFLICT',
+                    'intent_moved': 'REPLACEMENT_SCOPE_CONFLICT'}.get(outcome, code)
+        with pytest.raises(OptionDomainError, match=expected):
+            await guardian.replace_close(before)
+        orders.submit_group.assert_not_awaited()
+    assert repository.get.await_count == (0 if outcome == 'lots_changed' else 1)
+    assert repository.authorize_replacement.await_count == (2 if outcome == 'still_stale' else 1)
+    orders.reconcile_replacement.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_replacement_does_not_retry_a_failed_send_even_if_the_error_names_quote_expiry(canceled_close):
+    command = object()
+    repository = N(get=AsyncMock(), authorize_replacement=AsyncMock(return_value=N(command=command)))
+    orders = N(reconcile_replacement=AsyncMock(return_value=object()),
+        submit_group=AsyncMock(side_effect=OptionDomainError('QUOTE_EXPIRED', 'send outcome uncertain')))
+    guardian = OptionGuardian(repository, orders=orders, instance_id='guardian')
+    guardian.exit_inputs = AsyncMock(return_value=(object(), object()))
+    with pytest.raises(OptionDomainError, match='QUOTE_EXPIRED'):
+        await guardian.replace_close(canceled_close)
+    repository.get.assert_not_awaited()
+    orders.reconcile_replacement.assert_awaited_once()
+    orders.submit_group.assert_awaited_once_with(command)
