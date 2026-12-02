@@ -1,8 +1,9 @@
 """Private protection controls; preparation and financial evidence are internal."""
 
 from typing import Literal
+from time import perf_counter
 
-from fastapi import APIRouter, Depends, Path, Query, Request
+from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from pydantic import ValidationError
 
 from ati_shared_sdk.common.options.account_evidence import account_key
@@ -67,10 +68,14 @@ async def closed_archive(request: Request, session_id: str = Depends(identity),
 
 
 @router.get('/{session_id}/close-authority')
-async def close_authority(request: Request, session_id: str = Depends(identity),
+async def close_authority(request: Request, response: Response, session_id: str = Depends(identity),
         target: ExecutionTarget = Depends(limit_context)):
     require(not await request.body(), 'PROTECTION_REQUEST_INVALID', 'Authority reads accept only the exact context query.')
-    return await repository(request).close_authority(session_id, target)
+    started = perf_counter()
+    result = await repository(request).close_authority(session_id, target, read_id=request.headers.get('X-Request-ID'))
+    # A slow HTTP caller can distinguish a fast handler even when Risk emits no slow log.
+    response.headers['Server-Timing'] = f'close_authority;dur={(perf_counter()-started)*1000:.1f}'
+    return result
 
 
 def close_authority_projection(details):

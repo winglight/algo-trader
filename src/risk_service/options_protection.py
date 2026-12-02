@@ -83,8 +83,10 @@ class OptionProtectionRepository:
     async def _now(self, session):
         return (await self.exposure._row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
 
-    async def _read(self, session, identity, target=None, *, closed_archive=False):
+    async def _read(self, session, identity, target=None, *, closed_archive=False, timing=None):
         row = await self.exposure._row(session, "SELECT * FROM option_protection_session WHERE session_id=:id", {"id": identity})
+        if timing is not None:
+            timing['payload_read_at'] = perf_counter()
         if row is None:
             raise OptionDomainError("PROTECTION_NOT_FOUND", "Protection session does not exist.", status=404)
         # Only identical retained bytes reuse structural validation. Every
@@ -249,34 +251,63 @@ class OptionProtectionRepository:
             notify_committed(session, 'risk.options.command', account_key(target))
             return result
 
-    async def get(self, identity, target):
+    async def get(self, identity, target, *, timing=None):
         async with self.sessions() as session:
-            return await self._read(session, identity, target)
+            return await self._read(session, identity, target, timing=timing)
 
-    async def close_authority(self, identity, target):
+    async def close_authority(self, identity, target, *, read_id=None):
         # Read the current database boundary on every call. A matching SHA of
         # the *actual stored bytes* can reuse their earlier complete validation;
         # it cannot turn a previous version or a changed payload into authority.
         # Avoid transferring/copying large historical proofs in the quote's
         # critical path. Unknown or noncanonical bytes take the full read below.
-        async with self.sessions() as session:
-            row = await self.exposure._row(session, """SELECT session_id,account_key,round_id,
-                resource_version,status,payload_hash,SHA2(payload,256) AS wire_hash
-                FROM option_protection_session WHERE session_id=:id""", {'id': identity})
-        if row is None:
-            raise OptionDomainError('PROTECTION_NOT_FOUND', 'Protection session does not exist.', status=404)
-        if row.get('wire_hash') == row['payload_hash']:
-            for (cached_id, hashed, _), details in self._validated.items():
-                if (cached_id, hashed) != (identity, row['payload_hash']):
-                    continue
-                state = details.session
-                require((row['account_key'], row['round_id'], row['resource_version'], row['status'], row['session_id']) ==
-                    (account_key(state.execution_target), state.round_id, state.resource_version, state.status, state.protection_session_id),
-                    'PROTECTION_STATE_CONFLICT', 'Stored protection identity changed.')
-                require(state.execution_target == target, 'EXECUTION_TARGET_CHANGED',
-                    'Protection belongs to another execution context.')
-                return close_authority_projection(details)
-        return close_authority_projection(await self.get(identity, target))
+        started = perf_counter()
+        metadata_done = fallback_started = projection_started = None
+        fallback = {}
+        cache = 'unchecked'
+        try:
+            async with self.sessions() as session:
+                row = await self.exposure._row(session, """SELECT session_id,account_key,round_id,
+                    resource_version,status,payload_hash,SHA2(payload,256) AS wire_hash
+                    FROM option_protection_session WHERE session_id=:id""", {'id': identity})
+            metadata_done = perf_counter()
+            if row is None:
+                raise OptionDomainError('PROTECTION_NOT_FOUND', 'Protection session does not exist.', status=404)
+            cache = 'hash_mismatch'
+            details = None
+            if row.get('wire_hash') == row['payload_hash']:
+                cache = 'miss'
+                for (cached_id, hashed, _), validated in self._validated.items():
+                    if (cached_id, hashed) != (identity, row['payload_hash']):
+                        continue
+                    cache = 'hit'
+                    state = validated.session
+                    require((row['account_key'], row['round_id'], row['resource_version'], row['status'], row['session_id']) ==
+                        (account_key(state.execution_target), state.round_id, state.resource_version, state.status, state.protection_session_id),
+                        'PROTECTION_STATE_CONFLICT', 'Stored protection identity changed.')
+                    require(state.execution_target == target, 'EXECUTION_TARGET_CHANGED',
+                        'Protection belongs to another execution context.')
+                    details = validated
+                    break
+            if details is None:
+                fallback_started = perf_counter()
+                details = await self.get(identity, target, timing=fallback)
+            projection_started = perf_counter()
+            return close_authority_projection(details)
+        finally:
+            end = perf_counter()
+            if end - started > .3:
+                # Only a generated trace ID and an opaque session fingerprint enter this log.
+                safe_id = read_id if isinstance(read_id, str) and len(read_id) == 32 and all(
+                    char in '0123456789abcdef' for char in read_id) else '-'
+                fetched = fallback.get('payload_read_at')
+                LOGGER.warning('Option close authority server timing read=%s session_ref=%s cache=%s '
+                    'total_ms=%d metadata_db_ms=%d fallback_db_ms=%d fallback_verify_ms=%d projection_ms=%d', safe_id,
+                    sha256(identity.encode()).hexdigest()[:16], cache, (end-started)*1000,
+                    ((metadata_done or end)-started)*1000,
+                    ((fetched or end)-fallback_started)*1000 if fallback_started is not None else 0,
+                    ((projection_started or end)-fetched)*1000 if fetched is not None else 0,
+                    (end-projection_started)*1000 if projection_started is not None else 0)
 
     async def closed_archive(self, identity, target):
         from ati_shared_sdk.common.options.protection import ClosedProtectionArchive

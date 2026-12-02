@@ -1,5 +1,6 @@
 """Small current authority reads retain exact commands and every writer fence."""
 from unittest.mock import AsyncMock
+import httpx
 import pytest
 from ati_shared_sdk.common.options.canonical import canonical_bytes
 from ati_shared_sdk.common.options.close_authorization import ProtectionCloseAuthorization
@@ -51,6 +52,43 @@ async def test_authority_client_validates_response_scope_without_changing_permit
         assert client._response.await_args.args[0].endswith('/close-authority')
     finally:
         await client.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('slow,refused', [(False,False),(True,False),(True,True)])
+async def test_authority_timing_uses_one_correlated_authenticated_get_without_payload_logs(monkeypatch, caplog, slow, refused):
+    from hashlib import sha256
+    from src.orders import options_risk_client
+    original, target = source()
+    identity = original.session.protection_session_id
+    requests = []
+    def respond(request):
+        requests.append(request)
+        if refused:
+            return httpx.Response(409, json={'error':{'code':'WRITER_FENCED','message':'Original refusal'}})
+        return httpx.Response(200, json=close_authority_projection(original).model_dump(mode='json'),
+            headers={'Server-Timing':'close_authority;dur=12.5'})
+    times = iter(100 + i * (.125 if slow else .01) for i in range(10))
+    monkeypatch.setattr(options_risk_client, 'perf_counter', lambda: next(times))
+    token = 'synthetic-private-token'
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond), base_url='http://synthetic') as http:
+        client = OptionRiskClient('http://synthetic', service_token=token, client=http)
+        if refused:
+            with pytest.raises(OptionDomainError, match='WRITER_FENCED'):
+                await client.close_authority(identity, target)
+        else:
+            assert (await client.close_authority(identity, target)).close_authorization == original.close_authorization
+    assert len(requests) == 1 and requests[0].headers['Authorization'] == 'Bearer '+token
+    messages = [r.getMessage() for r in caplog.records if 'close authority client timing' in r.getMessage()]
+    assert len(messages) == int(slow)
+    if slow:
+        msg = messages[0]
+        assert 'read='+requests[0].headers['X-Request-ID'] in msg
+        assert 'session_ref='+sha256(identity.encode()).hexdigest()[:16] in msg
+        assert 'transport_ms=125' in msg and 'decode_ms=125' in msg
+        assert ('model_ms=0' if refused else 'model_ms=125') in msg
+        assert ('server_handler_ms=-' if refused else 'server_handler_ms=12.5') in msg
+        assert token not in msg and target.account_id not in msg and 'session_ref='+identity+' ' not in msg
 
 
 @pytest.mark.asyncio
