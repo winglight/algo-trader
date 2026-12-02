@@ -42,12 +42,16 @@ async def group_event(session, state, kind, value):
         notify_committed(session, 'orders.options.facts', state['account_key'])
 
 
-async def ownership_projection(session, target, *, exclude_lifecycle_activity=None):
+async def ownership_projection(session, target, *, exclude_lifecycle_activity=None, updating_lots=False):
     """Read the financial authority under the caller's stable account lock."""
     started = perf_counter()
     key = account_key(target)
     account = await row(session, "SELECT * FROM option_order_account WHERE account_key=:key", {"key": key})
-    states = await rows(session, "SELECT * FROM option_order_group WHERE account_key=:key", {"key": key})
+    # Updating the lot projection uses the original command, group identity and
+    # outbox version. Copying every historical frozen spec and broker receipt
+    # here holds the account lock longer for the next executable close.
+    columns = "group_id,account_key,request,resource_version" if updating_lots else "*"
+    states = await rows(session, f"SELECT {columns} FROM option_order_group WHERE account_key=:key", {"key": key})
     commands = {state["group_id"]: retained_command(state["request"]) for state in states}
     groups = {identity: command.order_group for identity, command in commands.items()}
     commands_done = perf_counter()
@@ -125,7 +129,8 @@ async def project_ownership(session, target):
     Preserve genuine corrections even when they exceed the previous reservation.
     """
     key = account_key(target)
-    account, states, groups, projection, by_fill, allocation_rows = await ownership_projection(session, target)
+    account, states, groups, projection, by_fill, allocation_rows = await ownership_projection(
+        session, target, updating_lots=True)
     dirty = set()
     all_legs = await rows(session, """SELECT l.* FROM option_order_leg l
         JOIN option_order_group g ON g.group_id=l.group_id WHERE g.account_key=:key""", {'key':key})
