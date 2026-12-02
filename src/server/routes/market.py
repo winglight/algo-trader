@@ -68,6 +68,7 @@ def _handle_response_error(
         return HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY if exc.status_code == 500 else exc.status_code,
             detail=unavailable_detail,
+            headers={"Retry-After": exc.retry_after} if exc.retry_after else None,
         )
     return HTTPException(
         status_code=exc.status_code,
@@ -84,13 +85,16 @@ async def builtin_indicator_snapshot(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     del user
+    unavailable = "Market indicators are temporarily unavailable"
     try:
         return await _get_market_client(request).get_builtin_indicator_snapshot(
             symbol=symbol,
             timeframe=timeframe,
         )
     except MarketDataServiceResponseError as exc:
-        raise _handle_response_error(exc) from exc
+        raise _handle_response_error(exc, unavailable_detail=unavailable) from None
+    except MarketDataServiceUnavailable:
+        raise HTTPException(status_code=503, detail=unavailable) from None
 
 
 @router.get("/news", response_model=None)

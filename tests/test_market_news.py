@@ -83,6 +83,7 @@ def test_news_gateway_distinguishes_empty_unsupported_and_unavailable(news_gatew
 @pytest.mark.parametrize(("path", "message"), [
     ("/market/ticker/latest?symbol=MNQ&include_session=true", "Latest ticker is temporarily unavailable"),
     ("/market/news?symbol=MNQ&include_context=true", "Market news is temporarily unavailable"),
+    ("/market/indicators/snapshot?symbol=MNQ&timeframe=5m", "Market indicators are temporarily unavailable"),
 ])
 @pytest.mark.parametrize(("upstream_status", "expected"), [(200, 502), (500, 502), (503, 503)])
 def test_chart_reads_treat_invalid_or_unavailable_upstream_as_gateway_errors(
@@ -99,6 +100,22 @@ def test_chart_reads_treat_invalid_or_unavailable_upstream_as_gateway_errors(
         response = client.get(path)
         assert response.status_code == expected
         assert response.json() == {"detail": message}
+
+
+def test_indicator_snapshot_returns_controlled_error_when_market_data_times_out(news_gateway):
+    gateway, _ = news_gateway
+    gateway.state.auth_optional = True
+
+    def timeout(request):
+        raise httpx.ReadTimeout("private upstream detail", request=request)
+
+    gateway.state.market_data_client = MarketDataServiceClient(
+        "http://market-data", transport=httpx.MockTransport(timeout), retry_attempts=0,
+    )
+    with TestClient(gateway, raise_server_exceptions=False) as client:
+        response = client.get("/market/indicators/snapshot?symbol=MNQ&timeframe=5m")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Market indicators are temporarily unavailable"}
 
 
 @pytest.fixture
