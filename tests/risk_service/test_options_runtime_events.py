@@ -328,6 +328,33 @@ async def test_actual_source_event_recovers_after_dependency_outlasts_both_lease
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("new_version", [7, 8])
+async def test_delayed_observation_preserves_next_writer_renewal(new_version):
+    actor = runtime()
+    actor.watch = Mock()
+    actor.renew = AsyncMock()
+    now = datetime.now(timezone.utc)
+    state = N(protection_session_id="session", guardian_owner="guardian", guardian_epoch=5,
+              resource_version=7, status="ARMED", lease_expires_at=utc_string(now + timedelta(seconds=4)))
+    old = N(session=state, spec=N(exit_policy=N(due_at=utc_string(now + timedelta(minutes=5)))),
+            effective_due_at=None, overnight_approval=None, entry_authorization=None, close_authorization=None)
+    new = N(**{**vars(old), "session": N(**{**vars(state), "resource_version": new_version,
+            "lease_expires_at": utc_string(now + timedelta(seconds=15))})})
+    try:
+        await actor.track(old)
+        await until(lambda: actor.renew.await_count == 1)
+        await actor.track(new)
+        renewal = actor.timers["session", "lease_renewal"][1]
+        expiry = actor.timers["session", "lease_expiry"][1]
+        # A slower database observation had already read the previous lease.
+        await actor.track(old)
+        assert not renewal.cancelled() and not expiry.cancelled()
+        assert actor.details["session"] is new
+    finally:
+        await actor.close()
+
+
+@pytest.mark.asyncio
 async def test_deadline_is_scheduled_once_and_never_polls_quote_or_account():
     actor = runtime()
     actor.details['session'] = N(session=N(execution_target=object(), guardian_epoch=1))

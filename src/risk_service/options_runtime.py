@@ -168,7 +168,7 @@ class GuardianRuntime:
                     return
                 if current.active_close_intent_id is not None:
                     latest = self.details.get(identity)
-                    if latest is not None and latest.session.resource_version <= current.session.resource_version:
+                    if latest is not None and latest.session.resource_version < current.session.resource_version:
                         self.details[identity] = current
                     self.enqueue(identity, observe=True)
                     return
@@ -212,6 +212,18 @@ class GuardianRuntime:
     async def track(self, details):
         state = details.session
         identity = state.protection_session_id
+        previous = self.details.get(identity)
+        if previous is not None:
+            saved = previous.session
+            if state.resource_version < saved.resource_version:
+                return
+            # Renewing an unchanged writer extends its lease without changing
+            # resource_version. An older concurrent read must not cancel the
+            # next heartbeat by scheduling the deadline that already fired.
+            if (state.resource_version == saved.resource_version and saved.lease_expires_at is not None
+                    and (state.lease_expires_at is None or
+                         utc_datetime(state.lease_expires_at) < utc_datetime(saved.lease_expires_at))):
+                return
         if state.status == 'CLOSED':
             await self.drop(identity)
             return
