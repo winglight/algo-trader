@@ -210,6 +210,115 @@ async def test_research_snapshot_includes_original_group_clock_only_when_request
             assert [item.group_id for item in result.group_history] == ([group.order_group_id] if requested else [])
 
 
+@pytest.mark.asyncio
+async def test_research_read_view_allows_writer_renewal_fills_and_close_dispatch(monkeypatch):
+    from ati_shared_sdk.common.options.canonical import digest, utc_datetime
+    from ati_shared_sdk.common.options.orders_control import WriterLeaseRenew
+    from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery
+    from sqlalchemy.exc import DBAPIError
+    from src.orders.options_dispatch import OptionGroupDispatchRepository
+    from src.orders.options_ownership_evidence import OptionOwnershipRepository
+
+    async with database() as (repo, fills, sessions, target):
+        spec, opening = inputs(target)
+        await prepare(repo, sessions, spec, opening)
+        group = opening.order_group
+        query = ProtectionOrdersQuery(context=target, protection_session_id=group.protection_session_id,
+            basket_id=group.basket_id, round_id=group.round_id, plan_hash=group.plan_hash)
+        # Exercise a pooled connection with a weaker deployment default and
+        # ensure the reporting transaction doesn't change its next borrower.
+        engine = create_async_engine(DatabaseSettings(os.environ["ATI_OPTIONS_TEST_DB_URL"], pool_size=1, max_overflow=0))
+        readers = engine.session_factory()
+        try:
+            async with readers() as session:
+                await session.execute("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            research = OptionOwnershipRepository(readers)
+            view_open, resume = asyncio.Event(), asyncio.Event()
+            bounds = research._bounds
+
+            async def pause_after_read_view(session, key):
+                with pytest.raises(DBAPIError) as read_only:
+                    await session.execute("UPDATE option_order_account SET account_key=account_key WHERE 1=0")
+                assert read_only.value.orig.args[0] == 1792  # ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION
+                view_open.set()
+                await resume.wait()
+                await bounds(session, key)
+
+            monkeypatch.setattr(research, "_bounds", pause_after_read_view)
+            history = asyncio.create_task(research.snapshot(target, observed_runner_head=0,
+                protection_query=query, research=True, include_group_history=True))
+            try:
+                await asyncio.wait_for(view_open.wait(), 3)
+                lease = await asyncio.wait_for(OptionWriterLeaseRepository(sessions).renew(group.protection_session_id,
+                    WriterLeaseRenew(context=target, guardian_instance_id="guardian", command_id="renew-during-history",
+                                     guardian_epoch=1)), 2)
+                assert lease.resource_version == 2
+                for leg in (0, 1):
+                    await asyncio.wait_for(record(repo, fills, target, opening, leg_index=leg), 2)
+                closing_group, proof = closing(opening, target)
+                await asyncio.wait_for(close(repo, spec, closing_group, proof), 2)
+                dispatch = OptionGroupDispatchRepository(sessions)
+                assert await asyncio.wait_for(dispatch.begin(closing_group, "guardian"), 2)
+            finally:
+                resume.set()
+                previous = await history
+            current = await research.snapshot(target, observed_runner_head=0, protection_query=query, research=True)
+            assert previous.protection.financial_sequence < current.protection.financial_sequence
+            assert previous.fills == previous.protection.lots == previous.protection.ownership.lots == []
+            assert len(current.fills) == len(current.protection.lots) == len(current.protection.ownership.lots) == 2
+            assert len(previous.group_history) == 1
+            assert [(entry.order_group.action, entry.order_group.status) for entry in previous.protection.groups] == [("OPEN", "PENDING")]
+            sent = next(entry for entry in current.protection.groups if entry.order_group.action == "CLOSE")
+            assert sent.order_group.status == "SENDING" and sent.dispatch_attempted
+            for snapshot in (previous, current):
+                proof = snapshot.protection
+                ownership = proof.ownership.model_dump(mode="json", exclude={"checkpoint"})
+                ownership["quality_reasons"] = proof.ownership.quality_reasons
+                assert proof.ownership.checkpoint == digest(dict(evidence=ownership, financial_sequence=proof.financial_sequence,
+                    raw_sequence=proof.raw_sequence, consumed_sequence=0, runner_head=0))
+            async with readers() as session:
+                db = await row(session, "SELECT @@SESSION.tx_isolation AS iso, updated_at FROM option_order_account WHERE account_key=:key",
+                               {"key": account_key(target)})
+                assert db["iso"] == "READ-COMMITTED"
+                assert utc_datetime(previous.protection.ownership.as_of) < db["updated_at"].replace(tzinfo=timezone.utc)
+                assert utc_datetime(current.protection.ownership.as_of) >= db["updated_at"].replace(tzinfo=timezone.utc)
+                await session.execute("UPDATE option_order_account SET account_key=account_key WHERE account_key=:key",
+                                      {"key": account_key(target)})
+        finally:
+            await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_first_research_read_leaves_account_uninitialized_and_rejects_mismatched_identity():
+    from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery
+    from src.orders.options_ownership_evidence import OptionOwnershipRepository
+    from src.orders.options_store import lock_account
+
+    async with database() as (_, _, sessions, target):
+        _, opening = inputs(target)
+        group = opening.order_group
+        query = ProtectionOrdersQuery(context=target, protection_session_id=group.protection_session_id,
+            basket_id=group.basket_id, round_id=group.round_id, plan_hash=group.plan_hash)
+        repository = OptionOwnershipRepository(sessions)
+        kwargs = dict(observed_runner_head=0, protection_query=query, research=True, include_group_history=True)
+        first = await repository.snapshot(target, **kwargs)
+        assert first.protection.financial_sequence == first.protection.raw_sequence == 0
+        assert first.protection.ownership.complete and not first.protection.groups and not first.group_history
+        params = {"key": account_key(target)}
+        async with sessions() as session:
+            assert await row(session, "SELECT * FROM option_order_account WHERE account_key=:key", params) is None
+            await lock_account(session, target)
+            await session.execute("UPDATE option_order_account SET account_id='other-account' WHERE account_key=:key", params)
+        with pytest.raises(OptionDomainError, match="EXECUTION_TARGET_CHANGED"):
+            await repository.snapshot(target, **kwargs)
+        async with sessions() as session:
+            await session.execute("UPDATE option_order_account SET account_id=:id WHERE account_key=:key",
+                                  dict(params, id=target.account_id))
+        initialized = await repository.snapshot(target, **kwargs)
+        assert initialized.protection.financial_sequence == initialized.protection.raw_sequence == 0
+        assert initialized.protection.ownership.complete and not initialized.protection.groups
+
+
 def test_eight_duplicate_commands_create_one_pending_group_exact_leg_orders_and_saga_event():
     async def scenario():
         async with database() as (repo, fills, sessions, target):

@@ -26,6 +26,22 @@ MAX_EVIDENCE_ROWS = 10000
 LOGGER = logging.getLogger(__name__)
 
 
+async def _research_read_view(session, target):
+    # Set only this transaction's isolation. A pooled connection may have a
+    # different default. The first non-locking InnoDB read establishes its
+    # repeatable read view and records the originating database statement time.
+    await session.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+    await session.execute("START TRANSACTION READ ONLY")
+    account = await row(session, """SELECT UTC_TIMESTAMP(6) AS now, a.broker, a.environment, a.account_id
+        FROM (SELECT 1) anchor LEFT JOIN option_order_account a ON a.account_key=:key""",
+        {"key": account_key(target)})
+    if account["broker"] is not None:
+        require((account["broker"], account["environment"], account["account_id"]) ==
+                (target.broker, target.environment, target.account_id),
+                "EXECUTION_TARGET_CHANGED", "Stored financial account identity differs.")
+    return account["now"].replace(tzinfo=timezone.utc)
+
+
 async def pending_option_groups(session, target, groups, pending):
     pending_facts = [payload(item['normalized']) for item in pending if item['normalized'] is not None]
     if not pending_facts:
@@ -185,10 +201,19 @@ class OptionOwnershipRepository:
                 "JOURNAL_CURSOR_INVALID", "A server-observed Runner head is required.")
         key = account_key(target)
         async with self.sessions() as session:
-            await lock_account(session, target)
-            now = (await row(session, "SELECT UTC_TIMESTAMP(6) AS now", {}))["now"].replace(tzinfo=timezone.utc)
+            research_as_of = None
+            if research and protection_query is not None:
+                research_as_of = await _research_read_view(session, target)
+            else:
+                await lock_account(session, target)
             await self._bounds(session, key)
             account, states, groups, projection, facts, allocations = await ownership_projection(session, target)
+            if account is None and research_as_of is not None:
+                # The first mutation initializes the database defaults. An
+                # empty historical read need not create a financial account.
+                require(not states and not facts and not allocations, "OWNERSHIP_AUTHORITY_CONFLICT",
+                        "Financial records have no owning account.")
+                account = dict(account_sequence=0, raw_sequence=0, ownership_sequence=0, ownership_reasons=None)
             for state in states:
                 group = groups[state["group_id"]]
                 require(retained_command_hash(state["request"]) == state["payload_hash"] and
@@ -238,10 +263,10 @@ class OptionOwnershipRepository:
                 reasons.add("BROKER_JOURNAL_UNAVAILABLE")
             elif consumed < observed_runner_head:
                 reasons.add("BROKER_JOURNAL_LAG")
-            # Orders owns this snapshot and its account lock has excluded
-            # mutations throughout the read. Timestamp the completed current
-            # database observation, not the start of its evidence assembly.
-            now = (await row(session, 'SELECT UTC_TIMESTAMP(6) AS now', {}))['now'].replace(tzinfo=timezone.utc)
+            # Financial reads hold the account lock through assembly. Research
+            # readers can coexist with a later commit and must date their facts
+            # at the original read view.
+            now = research_as_of or (await row(session, 'SELECT UTC_TIMESTAMP(6) AS now', {}))['now'].replace(tzinfo=timezone.utc)
             wire = dict(execution_target=target.model_dump(mode="json"), as_of=utc_string(now), complete=not reasons,
                 lots=[lot.model_dump(mode="json") for lot in lots], allocated_lifecycle_refs=sorted(projection.allocated_lifecycle_refs),
                 unresolved_order_refs=sorted(unresolved), owned_order_refs=owned, quality_reasons=sorted(reasons))
