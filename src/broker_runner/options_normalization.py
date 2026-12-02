@@ -32,6 +32,7 @@ class RunnerOptionNormalizer:
         require(scope_of(target) == OptionScope(**{name: getattr(request, name) for name in OptionScope.__dataclass_fields__}),
                 "EXECUTION_TARGET_CHANGED", "Qualification request changed its verified target.")
         validate_read_response(request, result, adapter_id=adapter_id)
+        mapping_changed = False
         async with self.sessions() as session:
             await self.journal._lock(session, target)
             for item in result.results:
@@ -56,8 +57,11 @@ class RunnerOptionNormalizer:
                     {"id": identity, "key": account_key(target), "adapter": adapter_id, "native": binding.broker_contract_id,
                      "symbol": binding.local_symbol, "canonical": item.canonical_id, "payload": canonical_bytes(wire).decode(),
                      "hash": content, "target": canonical_bytes(target.model_dump(mode="json")).decode()})
-                if item.canonical_id not in {value['canonical_id'] for value in mapped} and self.journal.signals is not None:
-                    session.after_commit(lambda: self.journal.signals.notify('runner.options.interpret', account_key(target)))
+                if item.canonical_id not in {value['canonical_id'] for value in mapped}:
+                    mapping_changed = True
+            if mapping_changed and self.journal.signals is not None:
+                session.after_commit(lambda: self.journal.signals.notify('runner.options.interpret', account_key(target)))
+        return mapping_changed
 
     async def _resolve(self, target, adapter_id, native_id, symbol):
         require(type(native_id) is str and type(symbol) is str and len(native_id) <= 128 and len(symbol) <= 128,

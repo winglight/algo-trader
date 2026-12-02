@@ -28,6 +28,7 @@ class RunnerOptionActivityWorker:
         self.runtime, self.backfill, self.interpreter = runtime, backfill, interpreter
         self.dispatch_repository = dispatch_repository
         self._recovered_target = None
+        self.replay_scope = None
         self.signals = getattr(getattr(runtime, 'journal', None), 'signals', None)
         self.timers, self.fired = {}, set()
         self.calendar_versions = {}
@@ -63,8 +64,10 @@ class RunnerOptionActivityWorker:
     async def run_once(self, *, drain=False, acquire=True, keys=None, restore_schedule=False):
         target = await self.runtime.current_target()
         if target is None:
+            self.replay_scope = None
             return None
         if keys is not None and account_key(target) not in keys and '*' not in keys:
+            self.replay_scope = None
             return None
         scope = self.runtime.scope(target)
         adapter, verified = await self.runtime.current_account(scope)
@@ -115,6 +118,8 @@ class RunnerOptionActivityWorker:
             await self._replay(target, adapter, progress, drain=drain)
             raise
         await self._replay(target, adapter, progress, drain=drain)
+        if drain:
+            self.replay_scope = (account_key(target), target.profile_id, adapter.adapter_id)
         return progress
 
     async def _replay(self, target, adapter, progress, *, drain=False):
@@ -214,8 +219,10 @@ class RunnerOptionActivityWorker:
         except asyncio.CancelledError:
             raise
         except (OptionDomainError, BrokerCapabilityError, BrokerConnectionError) as exc:
+            self.replay_scope = None
             LOGGER.debug('Option activity awaits another native fact or connection: %s', exc)
         except Exception:
+            self.replay_scope = None
             LOGGER.exception('Option activity replay awaits another committed source event')
 
     async def run(self):
@@ -224,6 +231,7 @@ class RunnerOptionActivityWorker:
         try:
             await self.changes()
         finally:
+            self.replay_scope = None
             self.runtime.activity_calendar_sink = None
             for timer in self.timers.values():
                 timer.cancel()
@@ -246,11 +254,13 @@ class RunnerOptionActivityWorker:
                     keys = {subject for topic, subject in hints if topic in {'runner.options.native', 'runner.options.deadline', 'runner.options.interpret'}}
                     if reset or keys:
                         if reset:
+                            self.replay_scope = None
                             self._recovered_target = None
                         await self.notified(acquire=acquire, keys=None if reset or '*' in keys else keys, restore_schedule=reset)
             except asyncio.CancelledError:
                 raise
             except Exception:
+                self.replay_scope = None
                 LOGGER.exception('Option activity subscription awaits source recovery')
                 await asyncio.sleep(min(30, .5*2**min(failures,6)))
                 failures += 1

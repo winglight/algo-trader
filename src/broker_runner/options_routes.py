@@ -176,8 +176,14 @@ async def read_native(app, runtime, parsed, response_type, method):
         if isinstance(result, QualificationBatch) and normalizer is not None:
             target = ExecutionTarget(broker=verified.broker, environment=scope.environment.upper(), account_id=scope.account,
                 profile_id=scope.profile_id, expected_generation=scope.expected_generation)
-            await normalizer.save_qualifications(target, parsed, result, active.adapter_id)
-            await normalizer.replay(active, target)
+            changed = await normalizer.save_qualifications(target, parsed, result, active.adapter_id)
+            # A refreshed qualification clock cannot resolve a different raw
+            # execution. Only a worker that has drained this verified account
+            # and adapter can take responsibility for its native events.
+            worker = getattr(app.state, "option_activity_worker", None)
+            if changed or worker is None or worker.replay_scope != (
+                    scope.execution_target, target.profile_id, active.adapter_id):
+                await normalizer.replay(active, target)
             await runtime.guard(scope)
         return dataclass_to_payload(result)
     except BrokerCapabilityError as exc:

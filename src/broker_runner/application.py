@@ -935,9 +935,10 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             option_dispatch = GuardedOptionDispatch(OptionDispatchRepository(create_session_factory(database_engine)),
                 app.state.option_context, trading_gate=option_trading_gate)
             app.state.option_dispatch_service = option_dispatch
-            option_activity_task = asyncio.create_task(RunnerOptionActivityWorker(
+            app.state.option_activity_worker = RunnerOptionActivityWorker(
                 app.state.option_context, app.state.option_activity_backfill,
-                app.state.option_activity_interpreter, option_dispatch.repository).run(),
+                app.state.option_activity_interpreter, option_dispatch.repository)
+            option_activity_task = asyncio.create_task(app.state.option_activity_worker.run(),
                 name="broker-runner.option-activities")
             token = app.state.options_service_auth.outbound_token("broker-runner")
             if token:

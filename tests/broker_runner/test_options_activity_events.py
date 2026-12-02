@@ -4,10 +4,13 @@ from types import SimpleNamespace as N
 from unittest.mock import AsyncMock
 
 import pytest
+from algo_trader_broker_sdk.options_backfill import OptionRecoveryPolicy
 
+from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.models import ExecutionTarget
 from src.broker_runner.options_activity_worker import RunnerOptionActivityWorker
+from src.broker_runner.options_context import RunnerOptionContext
 from tests.options_change_fixture import MemoryChangeSignals
 from tests.orders.test_options_journal_push import until
 
@@ -18,6 +21,37 @@ def worker():
     actor = RunnerOptionActivityWorker(runtime, None, None, None)
     actor.run_once = AsyncMock()
     return actor
+
+
+@pytest.mark.asyncio
+async def test_qualification_replay_scope_requires_a_live_successful_worker():
+    target = ExecutionTarget(broker="IBKR", environment="PAPER", account_id="account",
+                             profile_id="profile", expected_generation=2)
+    adapter = N(adapter_id="ibkr_paper", bind_option_account=lambda _: None, reconcile_options=AsyncMock(),
+                manifest=lambda: N(provider_id="IBKR", environment="PAPER"),
+                option_recovery_policy=lambda: OptionRecoveryPolicy("CALLBACK_RECONCILIATION"))
+    signals = MemoryChangeSignals()
+    runtime = N(journal=N(signals=signals), current_target=AsyncMock(return_value=target),
+                scope=RunnerOptionContext.scope, current_account=AsyncMock(return_value=(adapter, object())),
+                guard=AsyncMock())
+    actor = RunnerOptionActivityWorker(runtime, None, None, N(native_request=AsyncMock()))
+    actor.restore_calendar = AsyncMock()
+    actor._replay = AsyncMock()
+    scope = (account_key(target), target.profile_id, adapter.adapter_id)
+    assert actor.replay_scope is None
+    task = asyncio.create_task(actor.run())
+    try:
+        await until(lambda: actor.replay_scope == scope)
+        actor._replay.side_effect = ConnectionError("journal unavailable")
+        signals.notify("runner.options.interpret", account_key(target))
+        await until(lambda: actor.replay_scope is None)
+        actor._replay.side_effect = None
+        signals.notify("runner.options.interpret", account_key(target))
+        await until(lambda: actor.replay_scope == scope)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert actor.replay_scope is None
 
 
 @pytest.mark.asyncio

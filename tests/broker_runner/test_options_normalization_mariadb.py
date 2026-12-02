@@ -3,6 +3,8 @@
 import asyncio
 from dataclasses import replace
 import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -54,6 +56,43 @@ def connect_codec(context, journal):
     context.active_adapter().decode_option_event = adapter.decode_option_event
     context.normalizer = RunnerOptionNormalizer(journal)
     return adapter, backend, context.normalizer
+
+
+@pytest.mark.asyncio
+async def test_repeated_qualification_keeps_evidence_without_replaying_unrelated_history():
+    async with database() as (journal, target, sessions, context, selection):
+        _, _, normalizer = connect_codec(context, journal)
+        await context.establish(selection)
+        request, original, _ = fixture(target, *inputs(target))
+        refreshed = replace(original, results=tuple(
+            replace(item, binding=replace(item.binding, qualified_at="2026-10-05T13:00:01Z"))
+            for item in original.results), observed_at="2026-10-05T13:00:01Z")
+        context.active_adapter().qualify_option_contracts = AsyncMock(side_effect=[
+            original, original, refreshed, refreshed, refreshed])
+        normalizer.replay = AsyncMock(wraps=normalizer.replay)
+        journal.signals = Mock()
+        async with runner_http(journal, context, role="market") as (client, _, app):
+            app.state.option_activity_worker = SimpleNamespace(replay_scope=(
+                account_key(target), target.profile_id, context.active_adapter().adapter_id))
+            assert await client.qualify_option_contracts(request) == original
+            normalizer.replay.assert_awaited_once()
+            journal.signals.notify.assert_any_call("runner.options.interpret", account_key(target))
+            journal.signals.notify.reset_mock()
+            assert await client.qualify_option_contracts(request) == original
+            assert await client.qualify_option_contracts(request) == refreshed
+            normalizer.replay.assert_awaited_once()
+            journal.signals.notify.assert_not_called()
+            async with sessions() as session:
+                retained = await row(session, "SELECT COUNT(*) n FROM broker_option_qualification "
+                                     "WHERE account_key=:key", {"key": account_key(target)})
+                assert retained["n"] == 2 * len(original.results)
+            app.state.option_activity_worker.replay_scope = (account_key(target), "another-profile",
+                                                            context.active_adapter().adapter_id)
+            assert await client.qualify_option_contracts(request) == refreshed
+            assert normalizer.replay.await_count == 2
+            del app.state.option_activity_worker
+            assert await client.qualify_option_contracts(request) == refreshed
+            assert normalizer.replay.await_count == 3
 
 
 def test_late_qualification_http_replay_normalizes_original_frame_and_posts_only_actual_legs():
