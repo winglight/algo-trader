@@ -147,18 +147,25 @@ async def test_worsened_financial_breach_waits_for_release_expiry(monkeypatch, r
         settings = json.loads(await manager.client.get('risk:broker_account:settings:logical'))
         settings.update(max_drawdown_ratio=1, daily_max_loss=5)
         await manager.client.set('risk:broker_account:settings:logical', json.dumps(settings))
-    await engine._update_drawdown_from_account_snapshot(snapshot('synthetic-live', 90))
+
+    async def update_risk(equity, daily_pnl):
+        observation = snapshot('synthetic-live', equity)
+        if risk_kind == 'daily_loss':
+            observation['metrics']['DailyPnL'] = daily_pnl
+        await engine._update_drawdown_from_account_snapshot(observation)
+
+    await update_risk(90, -6)
     assert await engine._cache.is_daily_halt()
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://gateway') as client:
             await release(client)
         before = len(notifications(engine))
-        for equity in (90, 91, 90):
-            await engine._update_drawdown_from_account_snapshot(snapshot('synthetic-live', equity))
+        for equity, daily_pnl in ((90, -6), (91, -5.5), (90, -6)):
+            await update_risk(equity, daily_pnl)
             assert not await engine._cache.is_daily_halt()
         assert len(notifications(engine)) == before
         assert await engine._cache.get_day_peak_equity() == 100
-        await engine._update_drawdown_from_account_snapshot(snapshot('synthetic-live', 89))
+        await update_risk(89, -7)
         assert not await engine._cache.is_daily_halt()
         await expire_release(engine)
         assert await engine._cache.is_daily_halt()

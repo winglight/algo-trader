@@ -258,6 +258,7 @@ class AccountSnapshot:
     fields: dict[str, dict[str, str | None]]
     metrics: dict[str, float]
     updated_at: datetime
+    daily_pnl_observed_at: datetime | None = None
 
     @classmethod
     def from_summary(cls, items: Sequence[AccountSummaryItem]) -> "AccountSnapshot":
@@ -282,12 +283,14 @@ class AccountSnapshot:
             if numeric is not None:
                 metrics[item.tag] = numeric
 
+        observed_at = _now()
         return cls(
             account=account,
             currency=currency,
             fields=fields,
             metrics=metrics,
-            updated_at=_now(),
+            updated_at=observed_at,
+            daily_pnl_observed_at=observed_at if "DailyPnL" in metrics else None,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -297,6 +300,8 @@ class AccountSnapshot:
             "updated_at": self.updated_at.isoformat(),
             "fields": self.fields,
             "metrics": self.metrics,
+            **({"daily_pnl_observed_at": self.daily_pnl_observed_at.isoformat()}
+               if self.daily_pnl_observed_at is not None else {}),
         }
 
 
@@ -1372,7 +1377,8 @@ class AccountDataService:
                     currency=incoming.currency or existing.currency,
                     fields=fields,
                     metrics=metrics,
-                    updated_at=_now(),
+                    updated_at=incoming.updated_at,
+                    daily_pnl_observed_at=incoming.daily_pnl_observed_at or existing.daily_pnl_observed_at,
                 )
             self._account_snapshots_by_id[account_id] = incoming
             self._account_update_pending_accounts.add(account_id)
@@ -1625,6 +1631,7 @@ class AccountDataService:
                 fields=dict(cached_account.fields),
                 metrics=dict(cached_account.metrics),
                 updated_at=_now(),
+                daily_pnl_observed_at=cached_account.daily_pnl_observed_at,
             )
         else:
             account_snapshot = AccountSnapshot(
@@ -1636,6 +1643,11 @@ class AccountDataService:
             )
         if pnl_metrics:
             account_snapshot.metrics.update(pnl_metrics)
+        if incoming_accounts and pnl_snapshot:
+            daily_pnl = pnl_snapshot.get("DailyPnL")
+            if daily_pnl is not None and math.isfinite(daily_pnl):
+                account_snapshot.metrics["DailyPnL"] = daily_pnl
+                account_snapshot.daily_pnl_observed_at = account_snapshot.updated_at
         if positions is not None:
             position_list = self._build_position_snapshots(
                 positions,

@@ -438,6 +438,7 @@ class GlobalRiskCache:
         equity: float,
         observed_at: datetime,
         broker_daily_pnl: float | None,
+        broker_pnl_observed_at: datetime | None = None,
     ) -> dict[str, Any]:
         scope = await self.active_scope()
         if not scope or await self.scope_identity() is None:
@@ -459,6 +460,15 @@ class GlobalRiskCache:
         peak = max(float(ledger.get("peak_equity", equity)), float(equity))
         low = min(float(ledger.get("low_equity", equity)), float(equity))
         equity_change = float(equity) - opening
+        previous_pnl_at = ledger.get("broker_pnl_observed_at")
+        pnl_at = (broker_pnl_observed_at or observed_at).astimezone(timezone.utc).isoformat()
+        # The dated ledger retains the newest broker sample across equity-only pushes.
+        if broker_daily_pnl is not None and (previous_pnl_at is None or pnl_at >= previous_pnl_at):
+            ledger["broker_daily_pnl"] = broker_daily_pnl
+            ledger["broker_pnl_observed_at"] = pnl_at
+            ledger.setdefault("broker_pnl_first_observed_at", pnl_at)
+        elif previous_pnl_at is None:
+            ledger["broker_daily_pnl"] = None
         ledger.update({
             "date": date_key,
             "scope": scope,
@@ -467,7 +477,6 @@ class GlobalRiskCache:
             "low_equity": low,
             "latest_equity": float(equity),
             "equity_change": equity_change,
-            "broker_daily_pnl": broker_daily_pnl,
             "first_observed_at": ledger.get("first_observed_at") or observed_at.isoformat(),
             "last_observed_at": observed_at.isoformat(),
             "sample_count": int(ledger.get("sample_count", 0)) + 1,
@@ -475,10 +484,10 @@ class GlobalRiskCache:
         await client.set(ledger_key, json.dumps(ledger, separators=(",", ":")))
         await client.expire(ledger_key, 400 * 24 * 60 * 60)
         await client.set(await self._key(_KEY_DAY_EQUITY_CHANGE), str(equity_change))
-        if broker_daily_pnl is None:
+        if ledger["broker_daily_pnl"] is None:
             await client.delete(await self._key(_KEY_DAY_BROKER_PNL))
         else:
-            await client.set(await self._key(_KEY_DAY_BROKER_PNL), str(float(broker_daily_pnl)))
+            await client.set(await self._key(_KEY_DAY_BROKER_PNL), str(float(ledger["broker_daily_pnl"])))
         return ledger
 
     async def get_day_equity_change(self) -> float | None:
@@ -490,12 +499,14 @@ class GlobalRiskCache:
             return None
 
     async def get_day_broker_pnl(self) -> float | None:
-        client = await self._client()
-        raw = await client.get(await self._key(_KEY_DAY_BROKER_PNL))
+        ledger = await self.load_daily_equity_ledger()
+        if not ledger or not ledger.get("broker_pnl_observed_at"):
+            return None
         try:
-            return float(raw) if raw is not None else None
+            value = float(ledger.get("broker_daily_pnl"))
         except (TypeError, ValueError):
             return None
+        return value if math.isfinite(value) else None
 
     async def clear_day_equity_metrics(self) -> None:
         client = await self._client()
@@ -1123,15 +1134,13 @@ class GlobalRiskRuntime:
         loss_streak_days = await self._cache.get_loss_streak_days()
         daily_pnl = await self._calculate_daily_pnl()
         daily_equity = await self._cache.load_daily_equity_ledger()
-        daily_pnl_details = await self._daily_pnl_details(daily_equity, daily_pnl=daily_pnl)
+        daily_pnl_details = self._daily_pnl_details(daily_equity, daily_pnl)
         daily_halt = await self._cache.is_daily_halt()
         halt_until = await self._cache.get_halt_until()
         daily_max_loss = settings.daily_max_loss if settings else None
         drawdown_triggered = drawdown_ratio >= settings.max_drawdown_ratio if settings else None
         loss_trades_triggered = loss_streak_trades >= settings.max_loss_streak_trades if settings else None
-        daily_loss_triggered = (
-            daily_max_loss is not None and daily_pnl < -abs(daily_max_loss)
-        ) if settings else None
+        daily_loss_triggered = self._daily_loss_triggered(daily_pnl, daily_max_loss) if settings else None
         loss_days_triggered = loss_streak_days >= settings.consecutive_loss_days_threshold if settings else None
         thresholds_payload = {
             "max_drawdown_ratio": settings.max_drawdown_ratio if settings else None,
@@ -1145,10 +1154,6 @@ class GlobalRiskRuntime:
             "daily_pnl": daily_pnl,
             "loss_streak_trades": loss_streak_trades,
             "loss_streak_days": loss_streak_days,
-            "opening_equity": daily_equity.get("opening_equity") if daily_equity else None,
-            "latest_equity": daily_equity.get("latest_equity") if daily_equity else None,
-            "equity_change": daily_equity.get("equity_change") if daily_equity else None,
-            "broker_daily_pnl": daily_equity.get("broker_daily_pnl") if daily_equity else None,
             "equity_sample_count": daily_equity.get("sample_count") if daily_equity else 0,
             **daily_pnl_details,
         }
@@ -1277,16 +1282,17 @@ class GlobalRiskRuntime:
         daily_pnl = self._metric_float(
             metrics,
             fields,
-            ("DailyPnL", "RealizedPnLToday", "PnLDay"),
+            ("DailyPnL", "PnLDay"),
         )
-        # RealizedPnL/UnrealizedPnL are commonly account-lifetime/current-position
-        # values (not New-York-session PnL).  Treating their sum as DailyPnL can
-        # manufacture a losing day.  The daily equity ledger remains the
-        # authoritative fallback when a broker has no explicit daily metric.
-
         observed_at = self._coerce_timestamp(payload.get("updated_at")) or datetime.now(timezone.utc)
-        day_key = observed_at.astimezone(self._tz).strftime("%Y-%m-%d")
+        day = observed_at.astimezone(self._tz).date()
+        day_key = day.isoformat()
+        pnl_at = self._coerce_timestamp(payload.get("daily_pnl_observed_at")) or observed_at
+        if (daily_pnl is not None and not math.isfinite(daily_pnl)) or pnl_at.astimezone(self._tz).date() != day:
+            daily_pnl = None
         previous_day = await self._cache.get_day_date()
+        if previous_day is not None and day_key < previous_day:
+            return
         if previous_day is not None and previous_day != day_key:
             await self._evaluate_loss_streak_days(previous_day)
             await self._reset_daily_halt()
@@ -1296,6 +1302,7 @@ class GlobalRiskRuntime:
             equity=equity,
             observed_at=observed_at,
             broker_daily_pnl=daily_pnl,
+            broker_pnl_observed_at=pnl_at,
         )
         initial = float(ledger["opening_equity"])
         peak = float(ledger["peak_equity"])
@@ -1689,7 +1696,7 @@ class GlobalRiskRuntime:
         triggers = {
             "drawdown": ratio >= settings.max_drawdown_ratio,
             "loss_trades": loss_trades >= settings.max_loss_streak_trades,
-            "daily_loss": settings.daily_max_loss is not None and daily_pnl < -abs(settings.daily_max_loss),
+            "daily_loss": self._daily_loss_triggered(daily_pnl, settings.daily_max_loss),
         }
         if self._cache.halt_release_window(release)["active"]:
             # This is the operator's explicit 24-hour release, scoped to the
@@ -1714,10 +1721,8 @@ class GlobalRiskRuntime:
                 sequence = await self._cache.get_trade_sequence()
                 if baseline is not None and loss_trades <= int(baseline) and sequence == release.get("trade_sequence"):
                     triggers["loss_trades"] = False
-            if same_day and policy.get("daily_max_loss") == settings.daily_max_loss:
-                baseline = release.get("equity_change")
-                if baseline is None:
-                    baseline = release.get("broker_pnl")
+            if same_day and daily_pnl is not None and policy.get("daily_max_loss") == settings.daily_max_loss:
+                baseline = release.get("broker_pnl")
                 if baseline is not None and daily_pnl >= float(baseline):
                     triggers["daily_loss"] = False
         should_halt = any(triggers.values())
@@ -1748,37 +1753,28 @@ class GlobalRiskRuntime:
         elif was_halted and not should_halt:
             await self.publish_halt_status()
 
-    async def _calculate_daily_pnl(self) -> float:
-        equity_change = await self._cache.get_day_equity_change()
-        if equity_change is not None:
-            return equity_change
-        broker_daily_pnl = await self._cache.get_day_broker_pnl()
-        return broker_daily_pnl if broker_daily_pnl is not None else 0.0
+    async def _calculate_daily_pnl(self) -> float | None:
+        return await self._cache.get_day_broker_pnl()
 
-    async def _daily_pnl_details(self, ledger=None, *, daily_pnl=None) -> dict[str, Any]:
-        """Explain the existing loss metric without changing its admission semantics."""
-        equity_change = await self._cache.get_day_equity_change()
-        broker_daily_pnl = await self._cache.get_day_broker_pnl()
-        if ledger is None:
-            ledger = await self._cache.load_daily_equity_ledger()
+    @staticmethod
+    def _daily_loss_triggered(pnl: float | None, limit: float | None) -> bool | None:
+        if limit is None:
+            return False
+        return None if pnl is None else pnl <= -abs(limit)
+
+    def _daily_pnl_details(self, ledger: Mapping[str, Any] | None, daily_pnl: float | None) -> dict[str, Any]:
         ledger = ledger or {}
-        metric = equity_change if equity_change is not None else broker_daily_pnl
-        matches_metric = daily_pnl is None or metric == daily_pnl
-        ledger_metric = ledger.get("equity_change" if equity_change is not None else "broker_daily_pnl")
-        matches_ledger = matches_metric and metric is not None and ledger_metric == metric
-        source_ledger = ledger if matches_ledger else {}
+        source_ledger = ledger if daily_pnl is not None and ledger.get("broker_daily_pnl") == daily_pnl else {}
         return {
-            "daily_pnl_basis": "UNAVAILABLE" if not matches_metric else
-                "EQUITY_CHANGE" if equity_change is not None else
-                "BROKER_DAILY_PNL" if broker_daily_pnl is not None else "UNAVAILABLE",
-            "equity_change": equity_change if matches_metric else None,
-            "broker_daily_pnl": broker_daily_pnl if matches_metric else None,
-            "opening_equity": source_ledger.get("opening_equity"),
-            "latest_equity": source_ledger.get("latest_equity"),
+            "daily_pnl_basis": "BROKER_DAILY_PNL" if daily_pnl is not None else "UNAVAILABLE",
+            "equity_change": ledger.get("equity_change"),
+            "broker_daily_pnl": daily_pnl,
+            "opening_equity": ledger.get("opening_equity"),
+            "latest_equity": ledger.get("latest_equity"),
             "daily_pnl_date": source_ledger.get("date"),
             "daily_pnl_timezone": str(self._tz),
-            "daily_pnl_first_observed_at": source_ledger.get("first_observed_at"),
-            "daily_pnl_last_observed_at": source_ledger.get("last_observed_at"),
+            "daily_pnl_first_observed_at": source_ledger.get("broker_pnl_first_observed_at"),
+            "daily_pnl_last_observed_at": source_ledger.get("broker_pnl_observed_at"),
         }
 
     async def _evaluate_loss_streak_trades(self) -> None:
@@ -1869,7 +1865,7 @@ class GlobalRiskRuntime:
 
             day_pnl = await self._calculate_daily_pnl()
             days = await self._cache.get_loss_streak_days()
-            if day_pnl < 0:
+            if day_pnl is not None and day_pnl < 0:
                 days += 1
             else:
                 days = 0
@@ -1910,7 +1906,8 @@ class GlobalRiskRuntime:
         loss_streak_trades = await self._cache.get_loss_streak_trades()
         loss_streak_days = await self._cache.get_loss_streak_days()
         daily_pnl = await self._calculate_daily_pnl()
-        daily_pnl_details = await self._daily_pnl_details(daily_pnl=daily_pnl)
+        daily_equity = await self._cache.load_daily_equity_ledger()
+        daily_pnl_details = self._daily_pnl_details(daily_equity, daily_pnl)
         thresholds_payload = {
             "max_drawdown_ratio": settings.max_drawdown_ratio,
             "max_loss_streak_trades": settings.max_loss_streak_trades,
@@ -1928,10 +1925,7 @@ class GlobalRiskRuntime:
         triggers_payload = {
             "drawdown": drawdown_ratio >= settings.max_drawdown_ratio,
             "loss_streak_trades": loss_streak_trades >= settings.max_loss_streak_trades,
-            "daily_max_loss": (
-                settings.daily_max_loss is not None
-                and daily_pnl < -abs(settings.daily_max_loss)
-            ),
+            "daily_max_loss": self._daily_loss_triggered(daily_pnl, settings.daily_max_loss),
             "loss_streak_days": loss_streak_days >= settings.consecutive_loss_days_threshold,
         }
         active_reasons = self._build_halt_reasons(

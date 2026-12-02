@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 
 from src.account.config import AccountServiceSettings
 from src.account.service import (
@@ -296,6 +297,31 @@ def test_refresh_does_not_let_slow_pnl_block_account_updates() -> None:
         assert positions[0].symbol == "MES"
         assert client.seen_timeout is not None
         assert client.seen_timeout < settings.snapshot_timeout
+
+    asyncio.run(_run())
+
+
+def test_account_daily_pnl_keeps_its_source_time_across_equity_pushes() -> None:
+    async def _run() -> None:
+        service = AccountDataService(AccountServiceSettings(), ib_client_factory=None)
+        client = _SlowPnlClient()
+        client.get_account_pnl = AsyncMock(return_value={'DailyPnL': -17.38, 'UnrealizedPnL': 213.37})
+        service._ib_client = client
+        account, _ = await service.refresh()
+        first = account.to_dict()
+        assert first['metrics']['DailyPnL'] == -17.38
+        assert first['daily_pnl_observed_at'] == first['updated_at']
+        try:
+            await service._handle_ib_account_update([AccountSummaryItem('DU123456', 'DailyPnL', '0', 'USD')])
+            pnl_update, _ = await service._cache.get()
+            assert pnl_update.metrics['DailyPnL'] == 0
+            assert pnl_update.daily_pnl_observed_at == pnl_update.updated_at
+            await service._handle_ib_account_update([AccountSummaryItem('DU123456', 'NetLiquidation', '99000', 'USD')])
+            equity_update, _ = await service._cache.get()
+            assert equity_update.metrics['DailyPnL'] == 0
+            assert equity_update.daily_pnl_observed_at == pnl_update.daily_pnl_observed_at
+        finally:
+            await service.shutdown()
 
     asyncio.run(_run())
 

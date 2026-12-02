@@ -1,4 +1,4 @@
-"""The loss guard explains its equity basis independently of broker realized PnL."""
+"""Daily loss uses the broker's daily PnL, with separate equity evidence."""
 
 import json
 from unittest.mock import AsyncMock
@@ -9,52 +9,85 @@ from tests.risk_service.test_account_identity_scope import runtime, snapshot
 
 
 @pytest.mark.asyncio
-async def test_equity_loss_trigger_retains_its_original_basis_after_current_pnl_changes():
+async def test_vps_equity_move_clears_previous_false_halt_and_preserves_its_snapshot():
     actor = runtime()
     settings_key = 'risk:broker_account:settings:logical'
     settings = json.loads(actor._cache._manager.client.values[settings_key])
-    settings['daily_max_loss'] = 180
+    settings['daily_max_loss'] = 280
     actor._cache._manager.client.values[settings_key] = json.dumps(settings)
     actor._publish_global_halt_notification = AsyncMock()
-    first = snapshot('paper', 96133.79)
-    first['metrics']['RealizedPnL'] = 0
+    first = snapshot('paper', 99138.62)
+    first['metrics'] = {'NetLiquidation': 99138.62, 'RealizedPnL': 0, 'UnrealizedPnL': 213.37}
     await actor._update_drawdown_from_account_snapshot(first)
-    last = snapshot('paper', 95928.68)
-    last['metrics']['RealizedPnL'] = 0
+    historical = {'scope': 'daily', 'metrics': {'daily_pnl': -338, 'daily_pnl_basis': 'EQUITY_CHANGE'}}
+    await actor._cache.set_daily_halt(True)
+    await actor._cache.save_halt_snapshot(historical)
+    last = snapshot('paper', 98800.62)
+    last['metrics'].pop('DailyPnL')
     last['updated_at'] = '2026-10-19T13:00:00+00:00'
     await actor._update_drawdown_from_account_snapshot(last)
+    missing = await actor.describe_halt_status(_preserve_bound_scope=True)
+    assert missing['daily_halt'] is False
+    assert missing['metrics']['daily_pnl'] is None
+    assert missing['triggers']['daily_max_loss'] is None
+
+    last['metrics']['DailyPnL'] = -17.38
+    await actor._update_drawdown_from_account_snapshot(last)
+    result = await actor.describe_halt_status(_preserve_bound_scope=True)
+    assert result['daily_halt'] is False
+    assert result['metrics']['daily_pnl'] == -17.38
+    assert result['metrics']['equity_change'] == -338
+    assert result['metrics']['daily_pnl_basis'] == 'BROKER_DAILY_PNL'
+    assert await actor._cache.load_halt_snapshot() == historical
+    actor._publish_global_halt_notification.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_broker_daily_loss_at_limit_triggers_with_its_own_observation_time():
+    actor = runtime()
+    settings_key = 'risk:broker_account:settings:logical'
+    settings = json.loads(actor._cache._manager.client.values[settings_key])
+    settings['daily_max_loss'] = 280
+    actor._cache._manager.client.values[settings_key] = json.dumps(settings)
+    actor._publish_global_halt_notification = AsyncMock()
+    observation = snapshot('paper', 99138.62)
+    observation['metrics']['DailyPnL'] = -280
+    observation['daily_pnl_observed_at'] = '2026-10-19T11:59:50+00:00'
+    await actor._update_drawdown_from_account_snapshot(observation)
     result = await actor.describe_halt_status(_preserve_bound_scope=True)
     assert result['daily_halt'] is True
-    assert result['metrics']['daily_pnl'] == pytest.approx(-205.11)
-    assert result['metrics']['daily_pnl_basis'] == 'EQUITY_CHANGE'
-    assert result['metrics']['broker_daily_pnl'] == 0
     trigger = result['trigger_snapshot']['metrics']
-    assert trigger['opening_equity'] == 96133.79
-    assert trigger['latest_equity'] == 95928.68
+    assert trigger['daily_pnl'] == -280
+    assert trigger['equity_change'] == 0
     assert trigger['daily_pnl_date'] == '2026-10-19'
     assert trigger['daily_pnl_timezone'] == 'America/New_York'
-    assert trigger['daily_pnl_first_observed_at'] == first['updated_at']
-    assert trigger['daily_pnl_last_observed_at'] == last['updated_at']
-    assert trigger['daily_pnl_basis'] == 'EQUITY_CHANGE'
-    # Subsequent observations can change the live metric, never the captured
-    # evidence explaining a previously issued halt notification.
-    await actor._cache.record_daily_equity(date_key='2026-10-19', equity=96133.79,
-        observed_at=actor._coerce_timestamp('2026-10-19T14:00:00Z'), broker_daily_pnl=0)
+    assert trigger['daily_pnl_last_observed_at'] == observation['daily_pnl_observed_at']
+    assert trigger['daily_pnl_basis'] == 'BROKER_DAILY_PNL'
+
+    equity_only = snapshot('paper', 99125)
+    equity_only['updated_at'] = '2026-10-19T13:00:00+00:00'
+    equity_only['metrics'].pop('DailyPnL')
+    await actor._update_drawdown_from_account_snapshot(equity_only)
     current = await actor.describe_halt_status(_preserve_bound_scope=True)
-    assert current['metrics']['daily_pnl'] == 0
+    assert current['metrics']['daily_pnl'] == -280
     assert current['trigger_snapshot']['metrics'] == trigger
 
 
 @pytest.mark.asyncio
-async def test_metadata_distinguishes_missing_pnl_from_zero_and_preserves_broker_fallback():
+async def test_prior_day_pnl_and_realized_only_value_do_not_replace_unknown_daily_pnl():
     actor = runtime()
-    await actor._cache.bind_scope(adapter_id='ibkr_paper', account='paper', broker_account_id='logical')
-    assert (await actor._daily_pnl_details())['daily_pnl_basis'] == 'UNAVAILABLE'
-    assert await actor._calculate_daily_pnl() == 0
-    actor._cache.get_day_broker_pnl = AsyncMock(return_value=0)
-    assert (await actor._daily_pnl_details())['daily_pnl_basis'] == 'BROKER_DAILY_PNL'
-    assert await actor._calculate_daily_pnl() == 0
-    actor._cache.get_day_equity_change = AsyncMock(return_value=-209.72)
-    details = await actor._daily_pnl_details(daily_pnl=-205.11)
-    assert details['daily_pnl_basis'] == 'UNAVAILABLE'
-    assert details['opening_equity'] is None and details['equity_change'] is None
+    old = snapshot('paper', 99138.62)
+    old['metrics']['DailyPnL'] = 0
+    await actor._update_drawdown_from_account_snapshot(old)
+    assert (await actor.describe_halt_status(_preserve_bound_scope=True))['metrics']['daily_pnl'] == 0
+    next_day = snapshot('paper', 98800.62)
+    next_day['updated_at'] = '2026-10-20T12:00:00+00:00'
+    next_day['daily_pnl_observed_at'] = old['updated_at']
+    await actor._update_drawdown_from_account_snapshot(next_day)
+    next_day['metrics'] = {'NetLiquidation': 98800.62, 'RealizedPnLToday': -300}
+    next_day.pop('daily_pnl_observed_at')
+    await actor._update_drawdown_from_account_snapshot(next_day)
+    result = await actor.describe_halt_status(_preserve_bound_scope=True)
+    assert result['metrics']['daily_pnl'] is None
+    assert result['metrics']['daily_pnl_basis'] == 'UNAVAILABLE'
+    assert result['daily_halt'] is False

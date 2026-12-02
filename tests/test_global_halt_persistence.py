@@ -467,6 +467,7 @@ class _SpyCache:
         equity: float,
         observed_at: datetime,
         broker_daily_pnl: float | None,
+        broker_pnl_observed_at: datetime | None = None,
     ) -> dict[str, Any]:
         opening = self.initial_equity if self.initial_equity is not None else equity
         peak = max(self.peak_equity if self.peak_equity is not None else equity, equity)
@@ -811,7 +812,7 @@ async def test_loss_streak_day_is_counted_once_when_both_boundary_paths_run() ->
     )
     spy_cache = _SpyCache()
     spy_cache.day_date = "2026-09-23"
-    spy_cache.equity_change = -25.0
+    spy_cache.broker_daily_pnl = -25.0
     runtime._cache = spy_cache  # type: ignore[assignment]
 
     await runtime._evaluate_loss_streak_days("2026-09-23")
