@@ -38,6 +38,7 @@ class OptionGuardian:
         self._exit_locks = {}
         self._exit_input_locks = {}
         self._writer_locks = WeakValueDictionary()
+        self._price_locks = WeakValueDictionary()
 
     def require_new_entry(self):
         if not self.new_entry_enabled:
@@ -204,13 +205,16 @@ class OptionGuardian:
                 LOGGER.warning("Guardian market observation unavailable: %s", exc.code)
         return None
 
-    async def evaluate(self, details, *, observation_only=False):
+    async def evaluate(self, details, *, observation_only=False, armed_only=False):
         state = details.session
-        market = await self.protection_quote(details)
-        current = await self.repository.evaluate(state.protection_session_id, state.execution_target,
-            owner=self.instance_id, epoch=state.guardian_epoch, market=market, underlying=await self.underlying_input(details),
-            observation_only=observation_only)
-        return current
+        # Financial observations and dedicated price events may both wake a
+        # session. Capture each price *after* its slot opens, so a preceding
+        # evaluation cannot commit a newer trail before an older snapshot.
+        async with self._price_locks.setdefault(state.protection_session_id, asyncio.Lock()):
+            market, underlying = await asyncio.gather(self.protection_quote(details), self.underlying_input(details))
+            return await self.repository.evaluate(state.protection_session_id, state.execution_target,
+                owner=self.instance_id, epoch=state.guardian_epoch, market=market, underlying=underlying,
+                observation_only=observation_only, armed_only=armed_only)
 
     async def exit_inputs(self, details):
         state = details.session

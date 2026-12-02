@@ -128,6 +128,107 @@ async def test_actual_account_source_notification_is_kept_separate_from_quote_om
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('age_ms,triggered', [(470, True), (3470, False)])
+async def test_armed_price_trigger_does_not_wait_for_orders_or_use_expired_book(age_ms, triggered):
+    from ati_shared_sdk.common.options.protection import evaluate_protection
+    from tests.risk_service.test_options_trigger_authority import scenario
+    at, details, market = scenario()
+    details.active_close_intent_id = None
+    details.exit_policy_override = details.spec.exit_policy.model_copy(update={
+        'initial_stop_value':'-10','take_profit_value':'0.5','rule':None,'trailing_enabled':False,
+    })
+    details.session.status = 'ARMED'
+    details.session.guardian_owner, details.session.guardian_epoch = 'guardian', 1
+    details.session.lease_expires_at = utc_string(at + timedelta(seconds=30))
+    details.session.resource_version = 1
+    actor = runtime()
+    actor.details['session'] = details
+    actor.has_quotes = Mock(return_value=True)
+    actor.guardian.repository.get.return_value = details
+    observing, release, evaluated = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    async def observe(*args, **kwargs):
+        observing.set()
+        await release.wait()
+    actor.guardian.advance.side_effect = observe
+    async def evaluate(position, *, observation_only, armed_only):
+        assert observation_only and armed_only and not release.is_set()
+        decision, value, _, reasons = evaluate_protection(position, market,
+            now=at + timedelta(milliseconds=age_ms), observation_only=observation_only)
+        assert (decision.action == 'CLOSE') is triggered
+        assert (value is not None) is triggered
+        assert ('MARKET_DATA_UNAVAILABLE' in reasons) is (not triggered)
+        evaluated.set()
+        return N(session=N(resource_version=2), active_close_intent_id='native-intent' if triggered else None)
+    actor.guardian.evaluate = AsyncMock(side_effect=evaluate)
+    actor.pending['session'] = True
+    observation = asyncio.create_task(actor.process('session'))
+    actor.jobs['session'] = observation
+    try:
+        await asyncio.wait_for(observing.wait(), 1)
+        actor.quote_changed('session')
+        await asyncio.wait_for(evaluated.wait(), 1)
+        await until(lambda: not actor.price_tasks)
+        assert ('session' in actor.pending) is triggered
+        assert actor.details['session'].active_close_intent_id == ('native-intent' if triggered else None)
+        actor.guardian.heartbeat.assert_not_awaited()
+    finally:
+        observation.cancel()
+        release.set()
+        await asyncio.gather(observation, return_exceptions=True)
+        await actor.close()
+
+
+@pytest.mark.asyncio
+async def test_armed_quote_burst_coalesces_and_drop_cancels_its_reader():
+    actor = runtime()
+    details = N(session=N(status='ARMED',guardian_owner='guardian',
+        lease_expires_at=utc_string(datetime.now(timezone.utc)+timedelta(seconds=30))),active_close_intent_id=None)
+    actor.details['session'] = details
+    actor.has_quotes = Mock(return_value=True)
+    first, second = asyncio.Event(), asyncio.Event()
+    async def evaluate(*args, **kwargs):
+        if actor.guardian.evaluate.await_count == 1:
+            await first.wait()
+            return details
+        await second.wait()
+    actor.guardian.evaluate = AsyncMock(side_effect=evaluate)
+    try:
+        actor.quote_changed('session')
+        await until(lambda: actor.guardian.evaluate.await_count == 1)
+        for _ in range(100):
+            actor.quote_changed('session')
+        assert len(actor.price_tasks)==1 and actor.price_dirty=={'session'}
+        first.set()
+        await until(lambda: actor.guardian.evaluate.await_count == 2)
+        await actor.drop('session')
+        assert not actor.price_tasks and not actor.price_dirty
+        actor.guardian.advance.assert_not_awaited()
+    finally:
+        await actor.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('status,intent', [('EXIT_WORKING','original-partial-close'), ('RECOVERING',None)])
+async def test_trigger_checks_current_state_after_a_concurrent_reduction_or_recovery(status, intent):
+    from contextlib import asynccontextmanager
+    from src.risk_service.options_protection import OptionProtectionRepository
+    from tests.risk_service.test_options_trigger_authority import scenario
+    _, old, market = scenario()
+    target = old.session.execution_target
+    current = N(session=N(status=status), active_close_intent_id=intent)
+    @asynccontextmanager
+    async def transaction():
+        yield object()
+    repository = OptionProtectionRepository(N(sessions=transaction,_lock=AsyncMock(return_value={})))
+    repository._read = AsyncMock(return_value=current)
+    repository._writer, repository._save = AsyncMock(), AsyncMock()
+    assert await repository.evaluate('session', target, owner='guardian', epoch=1, market=market,
+        observation_only=True, armed_only=True) is current
+    repository._writer.assert_awaited_once()
+    repository._save.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('failed', [False, True])
 async def test_independent_account_refresh_preserves_success_or_explicit_failure_in_the_input_queue(failed):
     actor = runtime()

@@ -32,6 +32,7 @@ class GuardianRuntime:
         self.sync_lock = asyncio.Lock()
         self.review_tasks, self.review_dirty = {}, set()
         self.quote_deadlines = {}
+        self.price_tasks, self.price_dirty = {}, set()
 
     def spawn(self, operation):
         task = asyncio.create_task(operation)
@@ -105,7 +106,7 @@ class GuardianRuntime:
                         expiry = min(times)+timedelta(milliseconds=spec.entry_policy.max_quote_age_ms, microseconds=1)
                         self.schedule(identity, 'quote_expiry', expiry)
                     if identity in self.details:
-                        self.enqueue(identity)
+                        self.quote_changed(identity)
                         self.request_review(identity)
                 raise OptionDomainError('OPTION_STREAM_UNAVAILABLE', 'Native quote subscription ended.')
             except asyncio.CancelledError:
@@ -131,6 +132,49 @@ class GuardianRuntime:
                         LOGGER.exception('Guardian quote subscription cleanup failed')
             await asyncio.sleep(min(30, 0.5*2**min(failures, 6)))
             failures += 1
+
+    def quote_changed(self, identity):
+        details = self.details[identity]
+        state = details.session
+        if (state.status != 'ARMED' or details.active_close_intent_id is not None
+                or state.guardian_owner != self.guardian.instance_id or state.lease_expires_at is None
+                or utc_datetime(state.lease_expires_at) <= datetime.now(timezone.utc) or not self.has_quotes(identity)):
+            self.enqueue(identity)
+            return
+        # An already running Orders/Account observation must still finish.
+        # A price trigger has its own Market proof and checks the latest
+        # committed inventory/policy under the Risk writer fence.
+        self.price_dirty.add(identity)
+        if identity not in self.price_tasks:
+            self.price_tasks[identity] = self.spawn(self.evaluate_prices(identity))
+
+    async def evaluate_prices(self, identity):
+        try:
+            while identity in self.price_dirty and identity in self.details:
+                self.price_dirty.discard(identity)
+                details = self.details[identity]
+                if details.session.status != 'ARMED' or details.active_close_intent_id is not None:
+                    self.enqueue(identity)
+                    return
+                if not self.has_quotes(identity):
+                    return
+                try:
+                    # The subscription wakes evaluation. Its receipt time
+                    # never substitutes for an executable PROTECTION snapshot.
+                    current = await self.guardian.evaluate(details, observation_only=True, armed_only=True)
+                except OptionDomainError as exc:
+                    await self.failure(identity, exc.code)
+                    self.enqueue(identity)
+                    return
+                if current.active_close_intent_id is not None:
+                    latest = self.details.get(identity)
+                    if latest is not None and latest.session.resource_version <= current.session.resource_version:
+                        self.details[identity] = current
+                    self.enqueue(identity, observe=True)
+                    return
+        finally:
+            self.price_dirty.discard(identity)
+            self.price_tasks.pop(identity, None)
 
     def schedule(self, identity, kind, at):
         key, token = (identity, kind), (identity, kind, at)
@@ -452,6 +496,11 @@ class GuardianRuntime:
 
     async def drop(self, identity):
         self.details.pop(identity, None)
+        self.price_dirty.discard(identity)
+        price = self.price_tasks.get(identity)
+        if price is not None:
+            price.cancel()
+            await asyncio.gather(price, return_exceptions=True)
         self.review_dirty.discard(identity)
         review = self.review_tasks.pop(identity, None)
         if review is not None and review is not asyncio.current_task():

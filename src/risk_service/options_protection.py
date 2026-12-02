@@ -791,12 +791,15 @@ class OptionProtectionRepository:
                         {"key": account_key(target)})
             return result
 
-    async def evaluate(self, identity, target, *, owner, epoch, market=None, time_only=False, underlying=None, observation_only=False):
+    async def evaluate(self, identity, target, *, owner, epoch, market=None, time_only=False, underlying=None, observation_only=False,
+                       armed_only=False):
         market = OptionMarketEvidence.model_validate(market.model_dump(mode="json")) if market is not None else None
         async with self.sessions() as session:
             budget = await self.exposure._lock(session, account_key(target))
             details = await self._read(session, identity, target)
             await self._writer(session, details, owner, epoch)
+            if armed_only and (details.session.status != 'ARMED' or details.active_close_intent_id is not None):
+                return details
             now = await self._now(session)
             if details.reservation_id is None and not any(leg.signed_contracts for leg in details.session.actual_legs):
                 return details
