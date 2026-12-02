@@ -151,7 +151,7 @@ async def test_worsened_financial_breach_waits_for_release_expiry(monkeypatch, r
     async def update_risk(equity, daily_pnl):
         observation = snapshot('synthetic-live', equity)
         if risk_kind == 'daily_loss':
-            observation['metrics']['DailyPnL'] = daily_pnl
+            observation['metrics']['RealizedPnLToday'] = daily_pnl
         await engine._update_drawdown_from_account_snapshot(observation)
 
     await update_risk(90, -6)
@@ -214,6 +214,7 @@ async def test_old_losses_stay_acknowledged_across_day_boundary(monkeypatch):
 @pytest.mark.asyncio
 async def test_release_overlapping_an_old_evaluation_does_not_restore_halt(monkeypatch):
     app, sdk, manager, engine, scope, _ = await setup_halt(monkeypatch)
+    await engine._cache.set_daily_halt(False)
     entered, resume = asyncio.Event(), asyncio.Event()
     write = engine._cache.set_daily_halt_with_ttl
     paused = False

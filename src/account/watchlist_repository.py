@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from sqlalchemy.exc import IntegrityError
+
 from ati_shared_sdk.database import BaseRepository
 
 __all__ = [
@@ -348,55 +350,65 @@ class WatchlistRepository(BaseRepository):
         item_id: int,
         target_group_id: int,
         target_index: int,
-    ) -> list[WatchlistGroupRecord]:
-        source_row = await self.fetch_one(
-            (
-                "SELECT i.id, i.group_ref_id, g.group_type AS parent_group_type "
-                "FROM watchlist_items i "
-                "JOIN watchlist_groups g ON g.id = i.group_ref_id "
-                "WHERE i.id = ?"
-            ),
-            [int(item_id)],
-        )
-        if source_row is None:
-            raise ValueError("Watchlist item not found")
-        source_group_id = _to_int(source_row.get("group_ref_id"), default=0)
-        source_group_type = str(source_row.get("parent_group_type") or "manual").lower()
-        if source_group_type != "manual":
-            raise ValueError("Managed watchlist groups are read-only")
+    ) -> None:
+        try:
+            async with self.session_factory() as session:
+                source = (await session.execute(
+                    "SELECT group_ref_id FROM watchlist_items WHERE id = ?", (item_id,)
+                )).mappings().first()
+                if source is None:
+                    raise ValueError("Watchlist item not found")
 
-        target_group = await self._require_group(target_group_id)
-        if target_group is None:
-            raise ValueError("Target watchlist group not found")
-        if target_group.group_type != "manual":
-            raise ValueError("Managed watchlist groups are read-only")
+                # Lock the affected groups in a consistent order, then read the
+                # latest item ordering while holding those locks until commit.
+                group_ids = tuple(sorted((source["group_ref_id"], target_group_id)))
+                groups = (await session.execute(
+                    "SELECT id, group_type FROM watchlist_groups WHERE id IN (?, ?) ORDER BY id FOR UPDATE",
+                    group_ids,
+                )).mappings().all()
+                group_types = {row["id"]: row["group_type"].lower() for row in groups}
+                if target_group_id not in group_types:
+                    raise ValueError("Target watchlist group not found")
+                if any(group_type != "manual" for group_type in group_types.values()):
+                    raise ValueError("Managed watchlist groups are read-only")
 
-        target_rows = await self.fetch_all(
-            "SELECT id FROM watchlist_items WHERE group_ref_id = ? AND id <> ? ORDER BY sort_order ASC, id ASC",
-            [target_group.id, int(item_id)],
-        )
-        target_ids = [_to_int(row.get("id"), default=0) for row in target_rows]
-        target_ids = [value for value in target_ids if value > 0]
+                rows = (await session.execute(
+                    "SELECT id, group_ref_id, sort_order FROM watchlist_items WHERE group_ref_id IN (?, ?) "
+                    "ORDER BY group_ref_id, sort_order, id FOR UPDATE",
+                    group_ids,
+                )).mappings().all()
+                current = {row["id"]: row for row in rows}
+                moved = current.get(item_id)
+                if moved is None:
+                    raise ValueError("Watchlist item changed; refresh and retry")
 
-        index = max(0, min(int(target_index), len(target_ids)))
-        target_ids.insert(index, int(item_id))
+                source_group_id = moved["group_ref_id"]
+                target_ids = [row["id"] for row in rows if row["group_ref_id"] == target_group_id and row["id"] != item_id]
+                target_ids.insert(max(0, min(target_index, len(target_ids))), item_id)
+                new_orders = {current_id: order for order, current_id in enumerate(target_ids)}
+                if source_group_id != target_group_id:
+                    source_ids = (row["id"] for row in rows if row["group_ref_id"] == source_group_id and row["id"] != item_id)
+                    new_orders.update({current_id: order for order, current_id in enumerate(source_ids)})
 
-        now = _serialize_datetime(datetime.now(timezone.utc))
-        await self.execute(
-            "UPDATE watchlist_items SET group_ref_id = ?, updated_at = ? WHERE id = ?",
-            [target_group.id, now, int(item_id)],
-        )
-
-        for order, current_id in enumerate(target_ids):
-            await self.execute(
-                "UPDATE watchlist_items SET sort_order = ?, updated_at = ? WHERE id = ?",
-                [order, now, current_id],
-            )
-
-        if source_group_id > 0 and source_group_id != target_group.id:
-            await self._reindex_group_items(source_group_id)
-
-        return await self.list_groups()
+                changed = {
+                    current_id: order for current_id, order in new_orders.items()
+                    if order != current[current_id]["sort_order"]
+                    or (current_id == item_id and source_group_id != target_group_id)
+                }
+                if changed:
+                    cases = " ".join("WHEN ? THEN ?" for _ in changed)
+                    item_ids = ", ".join("?" for _ in changed)
+                    order_params = [value for pair in changed.items() for value in pair]
+                    await session.execute(
+                        "UPDATE watchlist_items "
+                        "SET group_ref_id = CASE WHEN id = ? THEN ? ELSE group_ref_id END, "
+                        f"sort_order = CASE id {cases} END, updated_at = ? WHERE id IN ({item_ids})",
+                        (item_id, target_group_id, *order_params, _serialize_datetime(datetime.now(timezone.utc)), *changed),
+                    )
+        except IntegrityError as exc:
+            if getattr(exc.orig, "args", ())[:1] == (1062,):
+                raise ValueError("Symbol already exists in group") from exc
+            raise
 
     async def _require_group(self, group_id: int) -> WatchlistGroupRecord | None:
         if int(group_id) <= 0:

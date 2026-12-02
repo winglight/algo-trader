@@ -1,7 +1,7 @@
 """User-scoped watchlist snapshots on the authenticated gateway WebSocket.
 
 The account-service HTTP API remains authoritative. A gateway stream epoch resets
-on process restart; each successful serialized read/mutation obtains a sequence.
+on process restart; each authoritative snapshot obtains a sequence.
 No client-supplied username or topic suffix is used for delivery.
 """
 from __future__ import annotations
@@ -35,14 +35,26 @@ class WatchlistStream:
             self.sequence += 1
             payload = deepcopy(result)
             payload["watchlistVersion"] = {"epoch": self.epoch, "sequence": self.sequence}
-            if publish and hub is not None:
-                try:
-                    await hub.broadcast_to_user(TOPIC, payload, username=username)
-                except Exception:
-                    # A committed HTTP mutation must not become an apparent failure
-                    # and get retried solely because a socket disconnected.
-                    LOGGER.warning("Watchlist push unavailable; resubscribe restores snapshot")
-            return payload
+        if publish and hub is not None:
+            try:
+                await hub.broadcast_to_user(TOPIC, payload, username=username)
+            except Exception:
+                LOGGER.warning("Watchlist push unavailable; resubscribe restores snapshot")
+        return payload
+
+    async def move_item(self, operation: Callable[[], Awaitable[dict]], *, username: str) -> dict[str, bool]:
+        if not username or not username.strip():
+            raise ValueError("Authenticated watchlist principal required")
+        async with self.lock:
+            result = await operation()
+            # Accept the previous Account service response during a rolling upgrade.
+            return {"success": result.get("success") is True or isinstance(result.get("groups"), list)}
+
+    async def publish_snapshot(self, operation: Callable[[], Awaitable[dict]], *, username: str, hub: Any) -> None:
+        try:
+            await self.execute(operation, username=username, hub=hub, publish=True)
+        except Exception:
+            LOGGER.warning("Watchlist refresh unavailable; resubscribe restores snapshot", exc_info=True)
 
 
 def stream_for_app(app: Any) -> WatchlistStream:

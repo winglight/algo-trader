@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
 __all__ = ["router", "compat_router"]
@@ -55,16 +55,28 @@ async def _account_watchlist_request(
     method: str,
     path: str,
     body: dict[str, object] | None = None,
-    *, username: str,
+    *, username: str, background_tasks: BackgroundTasks | None = None,
 ) -> dict[str, object]:
     client, warning = await _get_account_client(request)
     if client is None:
         raise HTTPException(status_code=503, detail=warning or "Account service unavailable")
     try:
-        return await stream_for_app(request.app).execute(
+        stream = stream_for_app(request.app)
+        hub = getattr(request.app.state, "websocket_hub", None)
+        if background_tasks is not None:
+            receipt = await stream.move_item(
+                lambda: client.request_watchlist(method, path, body=body), username=username,
+            )
+            if receipt["success"] and hub is not None:
+                background_tasks.add_task(
+                    stream.publish_snapshot, lambda: client.request_watchlist("GET", "/account/watchlist"),
+                    username=username, hub=hub,
+                )
+            return receipt
+        return await stream.execute(
             lambda: client.request_watchlist(method, path, body=body),
             username=username,
-            hub=getattr(request.app.state, "websocket_hub", None),
+            hub=hub,
             publish=method != "GET",
         )
     except AccountServiceUnavailable as exc:
@@ -114,8 +126,14 @@ async def delete_account_watchlist_item(item_id: int, request: Request, user: Au
 
 
 @router.post("/account/watchlist/items/move")
-async def move_account_watchlist_item(payload: WatchlistMovePayload, request: Request, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, object]:
-    return await _account_watchlist_request(request, "POST", "/account/watchlist/items/move", payload.model_dump(), username=user.username)
+async def move_account_watchlist_item(
+    payload: WatchlistMovePayload, request: Request, background_tasks: BackgroundTasks,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, object]:
+    return await _account_watchlist_request(
+        request, "POST", "/account/watchlist/items/move", payload.model_dump(),
+        username=user.username, background_tasks=background_tasks,
+    )
 
 
 def _record_account_service_warning(

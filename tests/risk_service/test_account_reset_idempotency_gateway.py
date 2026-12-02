@@ -37,6 +37,42 @@ async def test_normal_clear_forwards_scope_and_state_hash_through_both_proxy_lay
 
 
 @pytest.mark.asyncio
+async def test_live_account_metrics_do_not_conflict_with_a_confirmed_halt_release(monkeypatch):
+    app, sdk, manager, _, scope, _ = await transaction_roundtrip(monkeypatch)
+    redis = manager.client
+    pipeline_type = type(redis.pipeline())
+    execute = pipeline_type.execute
+    updates = 0
+
+    async def execute_during_market_update(pipe, *args, **kwargs):
+        nonlocal updates
+        if pipe.watching:
+            updates += 1
+            await redis.mset({
+                f'risk:global:today:drawdown_ratio:{scope}': str(updates / 1000),
+                f'risk:account:today:broker_pnl:{scope}': str(-445.13 - updates),
+            })
+        return await execute(pipe, *args, **kwargs)
+
+    monkeypatch.setattr(pipeline_type, 'execute', execute_during_market_update)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://gateway') as client:
+            params = {'broker_account_id': 'logical'}
+            diagnostics = (await client.get('/risk/global-halt/diagnostics', params=params)).json()
+            result = await client.post('/risk/global-halt/clear', params={
+                **params, 'expected_halt_state_hash': diagnostics['haltStateHash'],
+                'reset_request_id': str(uuid4()),
+            })
+        assert updates == 1
+        assert result.status_code == 200, result.text
+        assert result.json()['cleared'] is True
+        assert await redis.get(f'risk:global:today:drawdown_ratio:{scope}') == '0.001'
+    finally:
+        await sdk.aclose()
+        await redis.aclose()
+
+
+@pytest.mark.asyncio
 async def test_lost_response_retry_does_not_clear_new_risk_event(monkeypatch):
     app,sdk,manager,engine,scope,calls=await transaction_roundtrip(monkeypatch)
     request_id=str(uuid4())

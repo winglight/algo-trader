@@ -149,13 +149,13 @@ async def delete_account_watchlist_item(item_id: int, request: Request) -> dict[
 
 
 @router.post("/account/watchlist/items/move")
-async def move_account_watchlist_item(payload: WatchlistMoveRequest, request: Request) -> dict[str, object]:
+async def move_account_watchlist_item(payload: WatchlistMoveRequest, request: Request) -> dict[str, bool]:
     repository = _watchlist_repository(request)
     try:
-        groups = await repository.move_item(item_id=payload.item_id, target_group_id=payload.target_group_id, target_index=payload.target_index)
+        await repository.move_item(item_id=payload.item_id, target_group_id=payload.target_group_id, target_index=payload.target_index)
     except ValueError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
-    return {"groups": [_watchlist_group_payload(group) for group in groups]}
+    return {"success": True}
 
 
 def _get_service(request: Request) -> AccountDataService:

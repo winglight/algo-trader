@@ -301,25 +301,34 @@ def test_refresh_does_not_let_slow_pnl_block_account_updates() -> None:
     asyncio.run(_run())
 
 
-def test_account_daily_pnl_keeps_its_source_time_across_equity_pushes() -> None:
+def test_account_pnl_keeps_native_realized_sample_time_across_equity_pushes() -> None:
     async def _run() -> None:
         service = AccountDataService(AccountServiceSettings(), ib_client_factory=None)
         client = _SlowPnlClient()
-        client.get_account_pnl = AsyncMock(return_value={'DailyPnL': -17.38, 'UnrealizedPnL': 213.37})
+        client.get_account_pnl = AsyncMock(return_value={'DailyPnL': -17.38, 'RealizedPnL': 0, 'UnrealizedPnL': 213.37})
         service._ib_client = client
         account, _ = await service.refresh()
         first = account.to_dict()
         assert first['metrics']['DailyPnL'] == -17.38
         assert first['daily_pnl_observed_at'] == first['updated_at']
+        assert 'RealizedPnLToday' not in first['metrics']
+        assert 'realized_pnl_observed_at' not in first
         try:
-            await service._handle_ib_account_update([AccountSummaryItem('DU123456', 'DailyPnL', '0', 'USD')])
+            await service._handle_ib_account_update([
+                AccountSummaryItem('DU123456', 'DailyPnL', '-445.13', 'USD'),
+                AccountSummaryItem('DU123456', 'RealizedPnLToday', '0', 'USD'),
+            ])
             pnl_update, _ = await service._cache.get()
-            assert pnl_update.metrics['DailyPnL'] == 0
+            assert pnl_update.metrics['DailyPnL'] == -445.13
+            assert pnl_update.metrics['RealizedPnLToday'] == 0
             assert pnl_update.daily_pnl_observed_at == pnl_update.updated_at
+            assert pnl_update.realized_pnl_observed_at == pnl_update.updated_at
             await service._handle_ib_account_update([AccountSummaryItem('DU123456', 'NetLiquidation', '99000', 'USD')])
             equity_update, _ = await service._cache.get()
-            assert equity_update.metrics['DailyPnL'] == 0
+            assert equity_update.metrics['DailyPnL'] == -445.13
+            assert equity_update.metrics['RealizedPnLToday'] == 0
             assert equity_update.daily_pnl_observed_at == pnl_update.daily_pnl_observed_at
+            assert equity_update.realized_pnl_observed_at == pnl_update.realized_pnl_observed_at
         finally:
             await service.shutdown()
 

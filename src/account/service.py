@@ -259,6 +259,7 @@ class AccountSnapshot:
     metrics: dict[str, float]
     updated_at: datetime
     daily_pnl_observed_at: datetime | None = None
+    realized_pnl_observed_at: datetime | None = None
 
     @classmethod
     def from_summary(cls, items: Sequence[AccountSummaryItem]) -> "AccountSnapshot":
@@ -291,6 +292,7 @@ class AccountSnapshot:
             metrics=metrics,
             updated_at=observed_at,
             daily_pnl_observed_at=observed_at if "DailyPnL" in metrics else None,
+            realized_pnl_observed_at=observed_at if "RealizedPnLToday" in metrics else None,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -302,6 +304,8 @@ class AccountSnapshot:
             "metrics": self.metrics,
             **({"daily_pnl_observed_at": self.daily_pnl_observed_at.isoformat()}
                if self.daily_pnl_observed_at is not None else {}),
+            **({"realized_pnl_observed_at": self.realized_pnl_observed_at.isoformat()}
+               if self.realized_pnl_observed_at is not None else {}),
         }
 
 
@@ -1379,6 +1383,7 @@ class AccountDataService:
                     metrics=metrics,
                     updated_at=incoming.updated_at,
                     daily_pnl_observed_at=incoming.daily_pnl_observed_at or existing.daily_pnl_observed_at,
+                    realized_pnl_observed_at=incoming.realized_pnl_observed_at or existing.realized_pnl_observed_at,
                 )
             self._account_snapshots_by_id[account_id] = incoming
             self._account_update_pending_accounts.add(account_id)
@@ -1632,6 +1637,7 @@ class AccountDataService:
                 metrics=dict(cached_account.metrics),
                 updated_at=_now(),
                 daily_pnl_observed_at=cached_account.daily_pnl_observed_at,
+                realized_pnl_observed_at=cached_account.realized_pnl_observed_at,
             )
         else:
             account_snapshot = AccountSnapshot(

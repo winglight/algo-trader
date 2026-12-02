@@ -333,6 +333,7 @@ class _SpyCache:
         self.cleared_adapter_ids: list[str] = []
         self.equity_change: float | None = None
         self.broker_daily_pnl: float | None = None
+        self.realized_daily_pnl: float | None = None
         self.daily_equity: dict[str, Any] | None = None
         self.day_date: str | None = None
         self.loss_streak_last_evaluated_day: str | None = None
@@ -468,11 +469,14 @@ class _SpyCache:
         observed_at: datetime,
         broker_daily_pnl: float | None,
         broker_pnl_observed_at: datetime | None = None,
+        realized_daily_pnl: float | None = None,
+        realized_pnl_observed_at: datetime | None = None,
     ) -> dict[str, Any]:
         opening = self.initial_equity if self.initial_equity is not None else equity
         peak = max(self.peak_equity if self.peak_equity is not None else equity, equity)
         self.equity_change = equity - opening
         self.broker_daily_pnl = broker_daily_pnl
+        self.realized_daily_pnl = realized_daily_pnl
         self.daily_equity = {
             "date": date_key,
             "opening_equity": opening,
@@ -481,6 +485,7 @@ class _SpyCache:
             "latest_equity": equity,
             "equity_change": self.equity_change,
             "broker_daily_pnl": broker_daily_pnl,
+            "realized_daily_pnl": realized_daily_pnl,
             "sample_count": 1,
             "last_observed_at": observed_at.isoformat(),
         }
@@ -489,8 +494,8 @@ class _SpyCache:
     async def get_day_equity_change(self) -> float | None:
         return self.equity_change
 
-    async def get_day_broker_pnl(self) -> float | None:
-        return self.broker_daily_pnl
+    async def get_day_realized_pnl(self) -> float | None:
+        return self.realized_daily_pnl
 
     async def load_daily_equity_ledger(self, date_key: str | None = None) -> dict[str, Any] | None:
         return self.daily_equity
@@ -498,6 +503,7 @@ class _SpyCache:
     async def clear_day_equity_metrics(self) -> None:
         self.equity_change = None
         self.broker_daily_pnl = None
+        self.realized_daily_pnl = None
 
     async def clear_day_initial_equity(self) -> None:
         self.cleared_initial_equity = True
@@ -812,7 +818,7 @@ async def test_loss_streak_day_is_counted_once_when_both_boundary_paths_run() ->
     )
     spy_cache = _SpyCache()
     spy_cache.day_date = "2026-09-23"
-    spy_cache.broker_daily_pnl = -25.0
+    spy_cache.realized_daily_pnl = -25.0
     runtime._cache = spy_cache  # type: ignore[assignment]
 
     await runtime._evaluate_loss_streak_days("2026-09-23")
