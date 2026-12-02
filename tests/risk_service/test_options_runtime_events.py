@@ -273,7 +273,7 @@ async def test_trigger_checks_current_state_after_a_concurrent_reduction_or_reco
     from tests.risk_service.test_options_trigger_authority import scenario
     _, old, market = scenario()
     target = old.session.execution_target
-    current = N(session=N(status=status), active_close_intent_id=intent)
+    current = N(session=N(status=status), active_close_intent_id=intent, close_reason='USER', orders_evidence=None)
     @asynccontextmanager
     async def transaction():
         yield object()

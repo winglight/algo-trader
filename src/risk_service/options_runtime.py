@@ -11,6 +11,8 @@ from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.plan_streams import plan_market_changes
 from ati_shared_sdk.common.options.schedule import entry_window, ny_date
 
+from .options_protection import quote_rule_eligible
+
 LOGGER = logging.getLogger(__name__)
 
 
@@ -136,11 +138,15 @@ class GuardianRuntime:
     def quote_changed(self, identity):
         details = self.details[identity]
         state = details.session
-        if (state.status != 'ARMED' or details.active_close_intent_id is not None
+        if (not quote_rule_eligible(details)
                 or state.guardian_owner != self.guardian.instance_id or state.lease_expires_at is None
                 or utc_datetime(state.lease_expires_at) <= datetime.now(timezone.utc) or not self.has_quotes(identity)):
             self.enqueue(identity)
             return
+        if details.active_close_intent_id is not None and state.active_close_group_id is None:
+            # Preserve the original wake-up for a partial close awaiting price.
+            # Its independent single-writer job still owns every financial send.
+            self.enqueue(identity)
         # An already running Orders/Account observation must still finish.
         # A price trigger has its own Market proof and checks the latest
         # committed inventory/policy under the Risk writer fence.
@@ -153,7 +159,7 @@ class GuardianRuntime:
             while identity in self.price_dirty and identity in self.details:
                 self.price_dirty.discard(identity)
                 details = self.details[identity]
-                if details.session.status != 'ARMED' or details.active_close_intent_id is not None:
+                if not quote_rule_eligible(details):
                     self.enqueue(identity)
                     return
                 if not self.has_quotes(identity):
@@ -170,8 +176,11 @@ class GuardianRuntime:
                     latest = self.details.get(identity)
                     if latest is not None and latest.session.resource_version < current.session.resource_version:
                         self.details[identity] = current
-                    self.enqueue(identity, observe=True)
-                    return
+                    if (details.active_close_intent_id != current.active_close_intent_id
+                            or details.requested_groups != current.requested_groups
+                            or details.selected_leg_ids != current.selected_leg_ids):
+                        self.enqueue(identity, observe=True)
+                        return
         finally:
             self.price_dirty.discard(identity)
             self.price_tasks.pop(identity, None)

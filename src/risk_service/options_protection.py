@@ -2,7 +2,7 @@
 
 from contextlib import asynccontextmanager
 from asyncio import timeout, to_thread
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from hashlib import sha256
 from copy import copy
 import logging
@@ -21,6 +21,8 @@ from ati_shared_sdk.common.options.canonical import decimal_string, decimal_valu
 from ati_shared_sdk.common.options.models import ExecutionTarget, ProtectionSession
 from ati_shared_sdk.common.options.orders_control import WriterLease
 from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionDetails, ProtectionTighten, ProtectionOrdersEvidence, ProtectionEvaluation, ProtectionTerminalReceipt, ProtectionReplacementReceipt, reconcile_protection, evaluate_protection, require_terminal_flat
+from ati_shared_sdk.common.options.protection import partial_user_close_pending
+from ati_shared_sdk.common.options.residual import close_selection
 from ati_shared_sdk.common.options.trail_mode import ProtectionTrailToggle, change_trail_mode
 from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
 from ati_shared_sdk.common.options.market import OptionMarketEvidence
@@ -33,6 +35,46 @@ EXIT_PRIORITY = {"RESIDUAL": 0, "ASSIGNMENT": 0, "GLOBAL_HALT": 0, "TIME": 1, "U
 # explicit failed/unavailable Account observation and clears that source.
 ACCOUNT_UNOBSERVED = object()
 LOGGER = logging.getLogger(__name__)
+
+
+def quote_rule_eligible(details):
+    state = details.session
+    if details.active_close_intent_id is None:
+        return state.status == 'ARMED'
+    if state.status not in {'EXIT_REQUESTED', 'EXIT_WORKING'} or details.close_reason != 'USER':
+        return False
+    orders = details.orders_evidence
+    if (orders is None or orders.checkpoint != state.orders_checkpoint or 'DELIVERY_REVIEW' in details.health_reasons
+            or any(g.progress_reasons or g.order_group.order_group_id in orders.ownership.unresolved_order_refs
+                   or g.order_group.status in {'SENDING', 'SUBMISSION_UNKNOWN', 'CANCEL_PENDING'} for g in orders.groups)):
+        return False
+    owned = Counter()
+    for lot in orders.lots:
+        owned[lot.leg_id] += lot.signed_remaining_contracts
+    if owned != Counter({leg.leg_id:leg.signed_contracts for leg in state.actual_legs}):
+        return False
+    if partial_user_close_pending(details):
+        return True
+    # Selected-leg exits can protect only independently guarded owned legs.
+    # Retain the normal short-cover protection when determining what this
+    # request actually selects, including an unlimited quantity on one leg.
+    policy = details.exit_policy_override or details.spec.exit_policy
+    if not (details.selected_leg_ids and details.managed_leg_exits and policy.rule and policy.rule.mode in {'any', 'trailLeg'}):
+        return False
+    try:
+        selected, quantity, _ = close_selection(details)
+    except OptionDomainError:
+        return False
+    guarded = {price.leg_id for price in policy.rule.leg_prices}
+    return any(leg.leg_id in guarded and abs(leg.signed_contracts) > (quantity if leg.leg_id == selected[0].leg_id else 0)
+               for leg in state.actual_legs)
+
+
+def partial_quote_progress(details):
+    state = details.session
+    return (details.active_close_intent_id, details.close_reason, details.requested_groups, details.selected_leg_ids,
+            state.highwater_value, state.effective_stop_value, details.trailing_active, details.leg_stops,
+            details.leg_targets, details.underlying_stop, details.trail_mode)
 
 
 def protection_progress(details):
@@ -829,7 +871,7 @@ class OptionProtectionRepository:
             budget = await self.exposure._lock(session, account_key(target))
             details = await self._read(session, identity, target)
             await self._writer(session, details, owner, epoch)
-            if armed_only and (details.session.status != 'ARMED' or details.active_close_intent_id is not None):
+            if armed_only and not quote_rule_eligible(details):
                 return details
             now = await self._now(session)
             if details.reservation_id is None and not any(leg.signed_contracts for leg in details.session.actual_legs):
@@ -846,6 +888,9 @@ class OptionProtectionRepository:
                 return details
             decision, value, premium, reasons = evaluate_protection(details, market, now=now, global_halt=global_halt,
                 underlying=underlying, observation_only=observation_only)
+            partial_quote = armed_only and details.active_close_intent_id is not None
+            if partial_quote and value is None and decision.reason not in {'DUE_AT', 'GLOBAL_HALT'}:
+                return details
             reason = {"DUE_AT": "TIME", "MANUAL_CLOSE": "USER"}.get(decision.reason, decision.reason)
             payload = details.model_dump(mode="json")
             updates = dict(effective_stop_value=decimal_string(decision.state.effective_stop),
@@ -890,6 +935,8 @@ class OptionProtectionRepository:
                 underlying_stop=decimal_string(decision.state.underlying_stop) if decision.state.underlying_stop is not None else None,
                 underlying_evidence=underlying.model_dump(mode='json') if underlying else None,
                 market_evidence=market.model_dump(mode="json") if market else None, last_evaluation=evaluation.model_dump(mode="json"))
+            if partial_quote and partial_quote_progress(details) == partial_quote_progress(result):
+                return details
             if protection_progress(details) != protection_progress(result):
                 notify_committed(session, 'risk.options.progress', account_key(target))
             return await self._save(session, result, "PROTECTION_EVALUATED")
