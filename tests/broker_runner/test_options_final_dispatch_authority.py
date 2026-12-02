@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import json
 from types import SimpleNamespace as N
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -7,12 +8,13 @@ import pytest
 from algo_trader_broker_sdk import dataclass_to_payload
 from algo_trader_broker_sdk.errors import BrokerConnectionError, BrokerContractError, BrokerCapabilityError
 from algo_trader_broker_sdk.options import BrokerOptionBinding, OptionContractKey, OptionMarketSnapshot, OptionQuote
+from ati_shared_sdk.app_logging.setup import JSONFormatter
 from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.models import ExecutionTarget
 from src.broker_runner.option_dispatch import GuardedOptionDispatch
 from src.broker_runner.options_context import RunnerOptionContext
-from tests.orders.test_options_groups_mariadb import inputs, closing
+from tests.orders.test_options_groups_mariadb import inputs, closing, rehash
 
 
 @pytest.mark.asyncio
@@ -38,13 +40,18 @@ async def test_option_dispatch_maps_pre_send_connection_errors_to_options_envelo
 @pytest.mark.parametrize('action, failure, renew_quote', [
     (action, failure, False) for action in ('OPEN', 'CLOSE')
     for failure in (None, 'denied', 'changed_contract', 'early_check', 'late_cancel')
-] + [('OPEN', 'global_halt', False)] + [('CLOSE', failure, True) for failure in (None, 'crossed_limit', 'stale')])
-async def test_preparation_has_no_authority_and_final_native_boundary_still_checks_every_command(action, failure, renew_quote):
+] + [('OPEN', 'global_halt', False)] + [('CLOSE', failure, True) for failure in (
+    None, 'crossed_limit', 'debit_crossed_limit', 'missing', 'stale')])
+async def test_preparation_has_no_authority_and_final_native_boundary_still_checks_every_command(action, failure, renew_quote, caplog):
     target = ExecutionTarget(account_id='fixture', broker='IBKR' if renew_quote else 'ALPACA', environment='PAPER',
                              profile_id='fixture', expected_generation=1)
     spec, command = inputs(target)
     if action == 'CLOSE':
         command, _ = closing(command, target)
+        if failure == 'debit_crossed_limit':
+            wire = command.model_dump(mode='json')
+            wire['order_group']['signed_limit'] = '1.3'
+            command = rehash(wire)
     scope = RunnerOptionContext.scope(target)
     expiry = utc_string(datetime.now(timezone.utc) + timedelta(minutes=1))
     from ati_shared_sdk.common.options.residual import execution_structure
@@ -77,6 +84,7 @@ async def test_preparation_has_no_authority_and_final_native_boundary_still_chec
         orders.authorize_option.side_effect = OptionDomainError('WRITER_FENCED', 'late writer change')
     repository = N(receipt=AsyncMock(return_value=None), begin=AsyncMock(), finish=AsyncMock(), retain_native=AsyncMock())
     active = N(adapter_id='alpaca_paper', bind_option_account=Mock(), option_capabilities=AsyncMock(return_value=caps))
+    native_books = []
     if renew_quote:
         active.option_native_preparation_version = 1
         async def snapshot(request):
@@ -84,14 +92,18 @@ async def test_preparation_has_no_authority_and_final_native_boundary_still_chec
             assert request.purpose == 'PROTECTION' and request.feed == feed
             now = datetime.now(timezone.utc)
             quote_at = now - timedelta(seconds=20) if failure == 'stale' else now
+            long_bbo = ('4', '4.1') if failure == 'crossed_limit' else ('2', '2.1')
+            short_bbo = ('3', '3.1') if failure == 'debit_crossed_limit' else ('1', '1.1')
             quotes = tuple(OptionQuote(canonical_id=leg.contract.contract_id,
-                bid=('4' if failure == 'crossed_limit' else '2') if leg.ratio > 0 else '1',
-                ask=('4.1' if failure == 'crossed_limit' else '2.1') if leg.ratio > 0 else '1.1',
+                bid=bbo[0], ask=bbo[1],
                 bid_size=1, ask_size=1, quote_at=utc_string(quote_at), received_at=utc_string(now),
                 provider='IBKR', feed=feed, quality='EXECUTABLE', entitlement_scope='fixture',
                 delta=None, gamma=None, vega_per_vol_point=None, theta_per_day=None, iv_decimal=None,
-                greeks_source=None, greeks_as_of=None, oi=None, oi_date=None) for leg in spec.legs)
-            return OptionMarketSnapshot('refresh', quotes, (), True, 0, utc_string(now))
+                greeks_source=None, greeks_as_of=None, oi=None, oi_date=None) for leg, bbo in zip(spec.legs, (long_bbo, short_bbo)))
+            missing = tuple(q.canonical_id for q in quotes) if failure == 'missing' else ()
+            book = OptionMarketSnapshot('refresh', () if missing else tuple(reversed(quotes)), missing, not missing, 0, utc_string(now))
+            native_books.append(book)
+            return book
         active.option_snapshot = AsyncMock(side_effect=snapshot)
     sent = []
     acknowledgement = N(status='NEW')
@@ -117,13 +129,14 @@ async def test_preparation_has_no_authority_and_final_native_boundary_still_chec
         if failure:
             expected = {'denied': 'WRITER_FENCED', 'changed_contract': 'CONTRACT_BINDING_CHANGED', 'global_halt': 'ACCOUNT_HALTED',
                         'early_check': 'DISPATCH_AUTHORITY_UNAVAILABLE', 'late_cancel': 'OPTION_DISPATCH_UNKNOWN',
-                        'crossed_limit': 'OPTION_DISPATCH_UNKNOWN', 'stale': 'OPTION_DISPATCH_UNKNOWN'}[failure]
+                        'crossed_limit': 'OPTION_DISPATCH_UNKNOWN', 'debit_crossed_limit': 'OPTION_DISPATCH_UNKNOWN',
+                        'missing': 'OPTION_DISPATCH_UNKNOWN', 'stale': 'OPTION_DISPATCH_UNKNOWN'}[failure]
             with pytest.raises(OptionDomainError, match=expected) as exc:
                 await service.submit(command)
             assert not sent
             if renew_quote:
                 assert exc.value.__cause__.code == (
-                    'PRICE_POLICY_EXCEEDED' if failure == 'crossed_limit' else 'EXIT_BLOCKED_PRICE')
+                    'PRICE_POLICY_EXCEEDED' if failure in {'crossed_limit', 'debit_crossed_limit'} else 'EXIT_BLOCKED_PRICE')
             if failure == 'late_cancel' or renew_quote:
                 repository.begin.assert_awaited_once()
                 repository.finish.assert_awaited_once_with(command)
@@ -136,9 +149,27 @@ async def test_preparation_has_no_authority_and_final_native_boundary_still_chec
             assert [leg.position_effect for leg in sent[0].legs] == [action, action]
             if renew_quote:
                 assert sent[0].signed_limit == command.order_group.signed_limit
-                active.option_snapshot.assert_awaited_once()
             orders.authorize_option.assert_awaited_once_with(command)
             repository.begin.assert_awaited_once()
+        if renew_quote:
+            active.option_snapshot.assert_awaited_once()
+        events = [r for r in caplog.records if getattr(r, 'event', None) == 'broker.options.close_price_rejected']
+        if failure in {'crossed_limit', 'debit_crossed_limit'}:
+            event, = events
+            assert event.reason_code == 'PRICE_POLICY_EXCEEDED'
+            rendered = json.loads(JSONFormatter().format(event))
+            assert rendered['quotes'] == event.quotes and 'execution_target' not in rendered and 'account_id' not in rendered
+            expected_values = ('2.9', '-2.8') if failure == 'crossed_limit' else ('-1.1', '1.2')
+            assert (event.liquidation_value, event.signed_boundary) == expected_values
+            assert (event.order_group_id, event.signed_limit) == (command.order_group.order_group_id, command.order_group.signed_limit)
+            assert (event.net_tick, event.max_exit_slippage, event.feed) == ('0.01', '0.1', feed)
+            by_contract = {q.canonical_id: q for q in native_books[0].quotes}
+            for leg, detail in zip(spec.legs, event.quotes, strict=True):
+                q = by_contract[leg.contract.contract_id]
+                assert detail == dict(leg_id=leg.leg_id, contract_id=q.canonical_id, ratio=leg.ratio,
+                                      bid=q.bid, ask=q.ask, as_of=q.quote_at, received_at=q.received_at)
+        else:
+            assert not events
         if action == 'OPEN' and failure in {None, 'global_halt', 'late_cancel'}:
             trading_gate.assert_awaited_once_with(target.profile_id, active.adapter_id)
         else:

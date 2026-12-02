@@ -41,8 +41,28 @@ def close_quote_deadline(snapshot, *, command, legs, feed, policy, slippage, tic
             'EXIT_BLOCKED_PRICE', 'Native close needs a current executable quote.')
     limit = quote_boundary_limit(decimal_string(value.value.copy_negate()),
         adverse_buffer=slippage, certified_net_tick=tick)
-    require(decimal_value(command.order_group.signed_limit) <= limit,
-            'PRICE_POLICY_EXCEEDED', 'The frozen close limit exceeds slippage against the current native quote.')
+    if decimal_value(command.order_group.signed_limit) > limit:
+        by_contract = {quote.contract_id: quote for quote in quotes}
+        leg_quotes = []
+        for leg in legs[:4]:
+            quote = by_contract[leg.contract.contract_id]
+            leg_quotes.append({
+                "leg_id": leg.leg_id, "contract_id": quote.contract_id, "ratio": leg.ratio,
+                "bid": quote.bid, "ask": quote.ask, "as_of": quote.as_of, "received_at": quote.received_at,
+            })
+        LOGGER.warning("Native option close limit exceeded the current price boundary", extra={
+            "event": "broker.options.close_price_rejected",
+            "reason_code": "PRICE_POLICY_EXCEEDED",
+            "order_group_id": command.order_group.order_group_id,
+            "signed_limit": command.order_group.signed_limit,
+            "signed_boundary": decimal_string(limit),
+            "liquidation_value": decimal_string(value.value),
+            "net_tick": tick,
+            "max_exit_slippage": slippage,
+            "feed": feed,
+            "quotes": leg_quotes,
+        })
+        raise OptionDomainError('PRICE_POLICY_EXCEEDED', 'The frozen close limit exceeds slippage against the current native quote.')
     return value.as_of + timedelta(milliseconds=policy.max_quote_age_ms)
 
 
