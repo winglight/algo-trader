@@ -129,9 +129,30 @@ def test_one_compact_inference_returns_typed_watches():
     assert result["watches"][0]["condition"] == "cross"
     complete.assert_awaited_once()
     prompt = complete.await_args.kwargs["prompt"]
-    assert '"factPrefix":"p0_i36"' in prompt
-    assert '"factPrefix":"p0_i35"' not in prompt
-    assert "full-hash" not in prompt
+    assert json.loads(prompt)["market"][0]["data"]["items"] == [{"close": i} for i in range(36, 60)]
+    assert "factPrefix" not in prompt and "full-hash" not in prompt
+
+
+def test_market_analysis_survives_a_suggestion_without_executable_snapshot_prices():
+    context = dict(parts=[
+        {"id": "quote", "kind": "market.price", "data": {"price": 100}},
+        {"id": "history", "kind": "market.bars", "data": {"items": [{"low": 97, "high": 110}]}},
+    ], scope={"instrument": "MNQ", "timeframe": "5m"}, missingInputs=["MARKET_CURRENT_BAR_UNAVAILABLE"])
+    complete = AsyncMock(return_value={
+        "reason": "Last trade is 100. There is no forming bar.",
+        "proposal": {"side": "buy", "trigger": "immediate", "entryPrice": 100,
+                     "stopLossPrice": 98, "takeProfitPrices": [110]},
+        "watches": [{"source": "last", "price": "105", "direction": "above", "minutes": 15}],
+    })
+    result = asyncio.run(analyze({"request_id": "test"}, {"text": "Review the market", "_minimumRewardRisk": "1",
+                                                        "_automation": {}}, context, complete))
+    assert result["answer"] == "Last trade is 100. There is no forming bar."
+    assert result["recommendation"] == "OBSERVATION" and result["tradePlans"] == []
+    assert result["suggestedPlan"]["stopLossPrice"] == "98"
+    assert result["analysisNotes"] == ["COPILOT_AUTOMATION_PLAN_PRICE_UNSUPPORTED"]
+    assert result["watches"][0]["price"] == "105"
+    complete.assert_awaited_once()
+    assert json.loads(complete.await_args.kwargs["prompt"])["missingInputs"] == context["missingInputs"]
 
 
 @pytest.mark.parametrize(("stage", "failure", "error_code"), [
@@ -373,8 +394,8 @@ def test_scheduled_analysis_and_immediate_plan_use_native_handoff_with_mariadb()
                          data=dict(items=[dict(low="97.5", high="110")], contractId=42)),
                 ])
             inference = AsyncMock(return_value=dict(output=dict(
-                proposal=dict(id="ready", side="buy", trigger="immediate", entryFact="p0_price",
-                              stopFact="p1_i0_low", targetFacts=["p1_i0_high"]), watches=[]),
+                proposal=dict(side="buy", trigger="immediate", entryPrice=100,
+                              stopLossPrice="97.5", takeProfitPrices=[110]), watches=[]),
                 usage={"total_tokens": 144}, model="fixture"))
             authority = SimpleNamespace(authorize=AsyncMock(return_value=dict(owner="owner", revision="v1", binding={})))
             contract = dict(symbol="MNQ", conId=42, secType="FUT", localSymbol="MNQZ6")
@@ -423,7 +444,7 @@ def test_scheduled_analysis_and_immediate_plan_use_native_handoff_with_mariadb()
             assert len(runs["items"]) == 1 and runs["nextCursor"] is None
             run_record = runs["items"][0]
             assert run_record["taskId"] == task_id and run_record["state"] == "completed"
-            assert run_record["recommendation"] == "IMMEDIATE" and run_record["tradePlans"][0]["id"] == "ready"
+            assert run_record["recommendation"] == "IMMEDIATE" and run_record["tradePlans"][0]["entryPrice"] == "100"
             assert await runtime.turns.automation_run("other", turn["id"]) is None
             assert await runtime.turns.automation_run("owner", turn["id"]) == run_record
             assert await runtime.turns.automation_runs("owner", before=turn["id"], limit=1) == {

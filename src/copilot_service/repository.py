@@ -71,7 +71,8 @@ def _automation_run(row):
         environment=origin['environment'], state=row['state'], errorCode=row['error_code'],
         createdAt=row['created_at'], updatedAt=row['updated_at'],
         **({'planMonitor': monitor} if monitor else {}),
-        **{key: result[key] for key in ('answer', 'recommendation', 'tradePlans', 'watches') if key in result},
+        **{key: result[key] for key in ('answer', 'recommendation', 'tradePlans', 'watches',
+                                       'suggestedPlan', 'analysisNotes') if key in result},
     )
 
 
