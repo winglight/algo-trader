@@ -9,6 +9,7 @@ from ati_shared_sdk.common.options.account_evidence import OrdersOwnershipEviden
 from ati_shared_sdk.common.options.broker_journal import JournalPage
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery
+from ati_shared_sdk.common.options.research_evidence import RESEARCH_GROUP_HISTORY_MEDIA_TYPE
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 from src.orders.options_ownership_evidence import OptionOwnershipService
 from tests.orders.test_options_leases_api import TARGET, TOKENS
@@ -132,3 +133,78 @@ def test_research_reads_retained_journal_without_the_current_execution_connectio
         source.repository.snapshot.assert_awaited_once_with(TARGET,
             observed_runner_head=None, protection_query=query, research=True)
     asyncio.run(scenario())
+
+
+def test_research_group_history_is_opt_in_on_the_existing_read_scope():
+    async def scenario():
+        source = service()
+        application = app(source)
+        application.state.options_service_auth = OptionServiceAuth(TOKENS)
+        query = ProtectionOrdersQuery(context=TARGET, protection_session_id='protection',
+            basket_id='basket', round_id='round', plan_hash='a' * 64)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://orders") as http:
+            path = "/internal/options/v1/order-groups/research-snapshot"
+            for accept in ('application/json', RESEARCH_GROUP_HISTORY_MEDIA_TYPE):
+                response = await http.post(path, json=query.model_dump(mode='json'),
+                    headers={'Authorization':'Bearer ' + TOKENS['options'], 'Accept':accept})
+                assert response.status_code == 200
+        assert source.repository.snapshot.await_args_list == [
+            call(TARGET, observed_runner_head=0, protection_query=query, research=True),
+            call(TARGET, observed_runner_head=0, protection_query=query, research=True, include_group_history=True),
+        ]
+    asyncio.run(scenario())
+
+
+def test_group_history_uses_only_applied_native_status_or_the_exact_local_receipt(monkeypatch):
+    import json
+    import sqlite3
+    from datetime import datetime
+    from src.orders import options_ownership_evidence
+
+    query = ProtectionOrdersQuery(context=TARGET, protection_session_id='protection',
+        basket_id='basket', round_id='round', plan_hash='a' * 64)
+    with sqlite3.connect(':memory:') as database:
+        database.row_factory = sqlite3.Row
+        def json_value(value, path):
+            item = json.loads(value) if value is not None else None
+            for key in path.split('.')[1:]:
+                item = item.get(key) if isinstance(item, dict) else None
+            return item
+        database.create_function('JSON_VALUE', 2, json_value)
+        database.executescript("""
+            CREATE TABLE option_order_group (group_id, created_at, account_key, round_id, basket_id, session_id,
+                plan_hash, admission_phase, status, payload_hash);
+            CREATE TABLE option_order_status_fact (receipt_id, group_id, status, effective_at);
+            CREATE TABLE option_order_raw_inbox (receipt_id, processing_state);
+            CREATE TABLE option_cancel_command (account_key, group_id, phase, receipt_payload, receipt_hash, command_hash);
+            INSERT INTO option_order_raw_inbox VALUES ('first','APPLIED'), ('unapplied','PENDING'), ('working','APPLIED');
+            INSERT INTO option_order_status_fact VALUES ('first','native','FILLED','2026-12-01T16:00:20'),
+                ('unapplied','native','CANCELED','2026-12-01T16:00:30'),
+                ('working','pending','ACKNOWLEDGED','2026-12-01T16:00:30');
+        """)
+        key = account_key(TARGET)
+        for gid, phase, status, scope in [('native','AUTHORIZED','FILLED','protection'),
+                ('unsent','ABORTED','CANCELED','protection'), ('pending','AUTHORIZED','ACKNOWLEDGED','protection'),
+                ('other','AUTHORIZED','FILLED','another-protection')]:
+            database.execute("INSERT INTO option_order_group VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (gid,'2026-12-01T16:00:00',key,'round','basket',scope,'a'*64,phase,status,'command-hash'))
+        receipt = dict(kind='NOT_SENT', canceled_at='2026-12-01T16:00:12Z', request={'reason':'EXPIRED_BEFORE_SEND'},
+                       original={'payload_hash':'command-hash','order_group':{'order_group_id':'unsent'}})
+        database.execute("INSERT INTO option_cancel_command VALUES (?,?,?,?,?,?)",
+            (key,'unsent','ACKNOWLEDGED',json.dumps(receipt),'receipt-hash','receipt-hash'))
+
+        async def rows(_, sql, params):
+            values = [dict(record) for record in database.execute(sql, params)]
+            for value in values:
+                for clock in ('created_at', 'terminal_at'):
+                    if value[clock] is not None:
+                        value[clock] = datetime.fromisoformat(value[clock])
+            return values
+
+        monkeypatch.setattr(options_ownership_evidence, 'rows', rows)
+        result = asyncio.run(options_ownership_evidence.research_group_history(None, query))
+    assert [(row['group_id'],row['created_at'],row['terminal_at'],row['unsent_reason']) for row in result] == [
+        ('native','2026-12-01T16:00:00Z','2026-12-01T16:00:20Z',None),
+        ('pending','2026-12-01T16:00:00Z',None,None),
+        ('unsent','2026-12-01T16:00:00Z','2026-12-01T16:00:12Z','EXPIRED_BEFORE_SEND'),
+    ]

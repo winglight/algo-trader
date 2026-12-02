@@ -46,6 +46,35 @@ async def pending_option_groups(session, target, groups, pending):
     return unresolved
 
 
+async def research_group_history(session, query):
+    """Use original native end times and durable local unsent receipts."""
+    records = await rows(session, """SELECT g.group_id,g.created_at,
+        (SELECT MAX(f.effective_at) FROM option_order_status_fact f
+          JOIN option_order_raw_inbox r ON r.receipt_id=f.receipt_id AND r.processing_state='APPLIED'
+          WHERE f.group_id=g.group_id AND f.status IN ('FILLED','CANCELED','REJECTED','EXPIRED')) AS terminal_at,
+        JSON_VALUE(c.receipt_payload,'$.canceled_at') AS canceled_at,
+        JSON_VALUE(c.receipt_payload,'$.request.reason') AS unsent_reason
+        FROM option_order_group g
+        LEFT JOIN option_cancel_command c ON c.account_key=g.account_key AND c.group_id=g.group_id
+          AND g.admission_phase='ABORTED' AND g.status='CANCELED' AND c.phase='ACKNOWLEDGED'
+          AND c.receipt_hash=c.command_hash AND JSON_VALUE(c.receipt_payload,'$.kind')='NOT_SENT'
+          AND JSON_VALUE(c.receipt_payload,'$.original.order_group.order_group_id')=g.group_id
+          AND JSON_VALUE(c.receipt_payload,'$.original.payload_hash')=g.payload_hash
+        WHERE g.account_key=:key AND g.round_id=:round AND g.basket_id=:basket
+          AND g.session_id=:scope AND g.plan_hash=:plan ORDER BY g.group_id""",
+        dict(key=account_key(query.context), round=query.round_id, basket=query.basket_id,
+             scope=query.protection_session_id, plan=query.plan_hash))
+    history = []
+    for record in records:
+        terminal = record['terminal_at']
+        canceled_at = record['canceled_at']
+        terminal_at = canceled_at or (utc_string(terminal.replace(tzinfo=timezone.utc)) if terminal is not None else None)
+        history.append(dict(group_id=record['group_id'],
+            created_at=utc_string(record['created_at'].replace(tzinfo=timezone.utc)), terminal_at=terminal_at,
+            unsent_reason=record['unsent_reason'] if canceled_at else None))
+    return history
+
+
 class OptionOwnershipRepository:
     def __init__(self, session_factory):
         self.sessions = session_factory
@@ -143,7 +172,7 @@ class OptionOwnershipRepository:
                 links=links,as_of=utc_string(now))
             return OrderIdentityEvidence(**body,checkpoint=digest(body))
 
-    async def snapshot(self, target, *, observed_runner_head, protection_query=None, research=False):
+    async def snapshot(self, target, *, observed_runner_head, protection_query=None, research=False, include_group_history=False):
         try:
             return await self._snapshot(target, observed_runner_head=observed_runner_head, protection_query=protection_query, research=research)
         except ValidationError as exc:
@@ -300,6 +329,10 @@ class OptionOwnershipRepository:
             external = [item.model_dump(mode='json') for item in await booked_closes(session, target) if item.lot_id in lot_ids]
             if external:
                 body['external_closes'] = external
+            if include_group_history:
+                group_history = await research_group_history(session, query)
+                if group_history:
+                    body['group_history'] = group_history
             return ResearchRoundEvidence(checkpoint=digest(body), **body)
 
 
@@ -312,7 +345,7 @@ class OptionOwnershipService:
         query = ProtectionOrdersQuery.model_validate(query.model_dump(mode="json"))
         return await self.option_ownership(query.context, protection_query=query)
 
-    async def research_snapshot(self, query):
+    async def research_snapshot(self, query, *, include_group_history=False):
         query = ProtectionOrdersQuery.model_validate(query.model_dump(mode="json"))
         # Reporting observes the retained native journal boundary, including
         # after reconnection. It neither collects callbacks nor needs the old
@@ -320,7 +353,7 @@ class OptionOwnershipService:
         # explicit; local orders, fills and ownership remain readable.
         head = await self._observed_head(query.context, collect=False)
         return await self.repository.snapshot(query.context, observed_runner_head=head,
-            protection_query=query, research=True)
+            protection_query=query, research=True, **({'include_group_history':True} if include_group_history else {}))
 
     async def order_identity(self, query):
         from ati_shared_sdk.common.options.order_identity import OrderIdentityQuery
