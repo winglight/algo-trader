@@ -653,8 +653,7 @@ class OptionProtectionRepository:
         updates.update(orders_checkpoint=orders.checkpoint,
             account_checkpoint=account.checkpoint if account is not None else details.session.account_checkpoint)
         result = self._change(details, session=updates, health_reasons=reasons,
-                              orders_evidence=orders.model_dump(mode="json"),
-                              account_evidence=account.model_dump(mode="json") if account is not None else None)
+                              orders_evidence=orders, account_evidence=account)
         return result
 
     async def record_inputs(self, orders, account, *, owner, epoch):

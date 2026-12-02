@@ -12,16 +12,18 @@ from src.risk_service.options_protection import OptionProtectionRepository, term
 
 def test_direct_terminal_archive_uses_sealed_proof_and_fences_newer_facts():
     checked = datetime.now(timezone.utc)
-    orders = N(groups=[N(active_close=False)], financial_sequence=5, raw_sequence=8)
-    receipt = N(checked_at=utc_string(checked), orders=orders)
-    details = N(reservation_id=None, orders_evidence=N(financial_sequence=4, raw_sequence=8))
+    group = N(order_group_id='group')
+    orders = N(groups=[N(active_close=False, order_group=group, resource_version=3)], financial_sequence=5, raw_sequence=8)
+    receipt = N(checked_at=utc_string(checked), orders=orders, account=object())
+    known = N(order_group=group, resource_version=3)
+    details = N(reservation_id=None, orders_evidence=N(financial_sequence=4, raw_sequence=8, groups=[known]))
     now = checked + timedelta(seconds=7)
     assert terminal_archive_clock(details, receipt, same_snapshot=True, now=now) == checked
     with pytest.raises(OptionDomainError, match='TERMINAL_EVIDENCE_STALE'):
         terminal_archive_clock(details, receipt, same_snapshot=False, now=now)
     with pytest.raises(OptionDomainError, match='TERMINAL_EVIDENCE_STALE'):
         terminal_archive_clock(details, receipt, same_snapshot=True, now=checked + timedelta(seconds=16))
-    details.orders_evidence.raw_sequence = 9
+    known.resource_version = 4
     with pytest.raises(OptionDomainError, match='TERMINAL_EVIDENCE_CHANGED'):
         terminal_archive_clock(details, receipt, same_snapshot=True, now=now)
     details.reservation_id = 'cash-claim'

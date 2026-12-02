@@ -4,6 +4,7 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 from ati_shared_sdk.common.options.schedule import within_entry_window
 from ati_shared_sdk.common.options.canonical import utc_datetime
@@ -36,6 +37,7 @@ class OptionGuardian:
         self.copilot_notifications = CopilotNotifications(pubsub)
         self._exit_locks = {}
         self._exit_input_locks = {}
+        self._writer_locks = WeakValueDictionary()
 
     def require_new_entry(self):
         if not self.new_entry_enabled:
@@ -73,6 +75,10 @@ class OptionGuardian:
         return await self.repository.track_confirmed_open(request, orders, lease)
 
     async def heartbeat(self, details):
+        async with self._writer_locks.setdefault(details.session.protection_session_id, asyncio.Lock()):
+            return await self._heartbeat(details)
+
+    async def _heartbeat(self, details):
         state, orders = details.session, self._orders()
         renewal_failure = None
         if state.guardian_owner == self.instance_id and state.lease_expires_at is not None and utc_datetime(state.lease_expires_at) > datetime.now(timezone.utc):
@@ -130,7 +136,11 @@ class OptionGuardian:
 
     async def observe(self, details, *, refresh_account=True, account_update=ACCOUNT_READ):
         state = details.session
-        await self._orders().sync_events(state.execution_target)
+        # A financial protection_snapshot checks the native journal head and
+        # runs Orders' own bounded catch-up on lag. With a durable close already
+        # pending, an extra account-wide sync ages the writer before that read.
+        if not details.active_close_intent_id:
+            await self._orders().sync_events(state.execution_target)
         query = ProtectionOrdersQuery(context=state.execution_target, protection_session_id=state.protection_session_id,
             basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)
         orders = await self._orders().protection_snapshot(query)
@@ -214,16 +224,29 @@ class OptionGuardian:
             max_age_ms=details.spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=details.spec.entry_policy.max_leg_skew_ms)
 
         await self._renew_exit_writer(state)
-        results = await asyncio.gather(self._orders().protection_snapshot(query), self.market.snapshot(market_query),
-            return_exceptions=True)
-        for result in results:
-            if isinstance(result, BaseException):
-                raise result
-        orders, market = results
-        if utc_datetime(market.expires_at) <= datetime.now(timezone.utc):
+        # Observe() may just have obtained this exact round's current Orders
+        # proof. Its clock and journal checks still apply at both handoffs.
+        retained = getattr(details, 'orders_evidence', None)
+        now = datetime.now(timezone.utc)
+        if (retained is not None and retained.query == query
+                and 0 <= (now - utc_datetime(retained.ownership.as_of)).total_seconds() < 1
+                and not {'BROKER_JOURNAL_UNAVAILABLE','BROKER_JOURNAL_LAG'}.intersection(retained.ownership.quality_reasons)):
+            orders = retained
             market = await self.market.snapshot(market_query)
+        else:
+            results = await asyncio.gather(self._orders().protection_snapshot(query), self.market.snapshot(market_query),
+                return_exceptions=True)
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
+            orders, market = results
+        # An Orders refresh can itself take longer than the whole BBO window.
+        # Check the shorter-lived price *after* that refresh, then validate
+        # both source clocks together. Never carry forward a later read time.
         if (datetime.now(timezone.utc) - utc_datetime(orders.ownership.as_of)).total_seconds() >= 4:
             orders = await self._orders().protection_snapshot(query)
+        if utc_datetime(market.expires_at) <= datetime.now(timezone.utc):
+            market = await self.market.snapshot(market_query)
         now = datetime.now(timezone.utc)
         require(market.executable and now < utc_datetime(market.expires_at),
                 'EXIT_BLOCKED_PRICE', 'Closing needs current executable quotes for this order.')
@@ -237,10 +260,13 @@ class OptionGuardian:
         # the lease may truncate the permit before Orders can receive it.
         if utc_datetime(state.lease_expires_at) - datetime.now(timezone.utc) >= timedelta(seconds=12):
             return
-        lease = await self._orders().renew_writer(state.protection_session_id, WriterLeaseRenew(
-            context=state.execution_target, guardian_instance_id=self.instance_id, guardian_epoch=state.guardian_epoch,
-            command_id='close-lease-' + str(uuid4())))
-        await self.repository.record_lease(lease)
+        # The deadline heartbeat uses the same lock through its receipt write.
+        # Otherwise two valid renewals can be persisted in reverse order.
+        async with self._writer_locks.setdefault(state.protection_session_id, asyncio.Lock()):
+            lease = await self._orders().renew_writer(state.protection_session_id, WriterLeaseRenew(
+                context=state.execution_target, guardian_instance_id=self.instance_id, guardian_epoch=state.guardian_epoch,
+                command_id='close-lease-' + str(uuid4())))
+            await self.repository.record_lease(lease)
 
     async def close(self, details):
         from ati_shared_sdk.common.options.account_evidence import account_key
@@ -249,16 +275,27 @@ class OptionGuardian:
             return await self._close_current(details)
 
     async def _close_current(self, details):
-        details = await self.repository.get(details.session.protection_session_id,details.session.execution_target)
-        market, inputs = None, None
-        if details.close_authorization is None:
-            inputs, market = await self.exit_inputs(details)
-        # Retry the retained command after an ambiguous intake response.
-        # Orders checks an unaccepted command before dispatch and returns the
-        # original receipt for an accepted one; do not create another permit.
         state = details.session
-        authority = await self.repository.authorize_close(state.protection_session_id, state.execution_target,
-            owner=self.instance_id, epoch=state.guardian_epoch, market=market, inputs=inputs)
+        for attempt in range(2):
+            details = await self.repository.get(state.protection_session_id, state.execution_target)
+            state = details.session
+            market, inputs = None, None
+            if details.close_authorization is None:
+                inputs, market = await self.exit_inputs(details)
+            try:
+                authority = await self.repository.authorize_close(state.protection_session_id, state.execution_target,
+                    owner=self.instance_id, epoch=state.guardian_epoch, market=market, inputs=inputs)
+            except OptionDomainError as exc:
+                # The proof can expire while waiting for the shared account
+                # transaction. This is a declined *local preparation*. Its
+                # transaction rolled back, so reacquire both sources outside
+                # the lock and re-read any concurrently committed permit.
+                if attempt or inputs is None or exc.code not in {'EXIT_BLOCKED_PRICE','ORDERS_EVIDENCE_STALE','QUOTE_EXPIRED'}:
+                    raise
+                continue
+            break
+        # An ambiguous Orders result retains the original command and permit.
+        # Only the local preparation above may reacquire evidence.
         return await self._orders().submit_group(authority.command)
 
     async def finalize(self, details, *, abort_unaccepted=False):
