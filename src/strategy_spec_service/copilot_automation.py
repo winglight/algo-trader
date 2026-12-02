@@ -19,11 +19,16 @@ from .copilot_conditional import (
     JOURNAL, MAX_FINAL_EVENT_AGE, first_eligible_bar, locked, make_plan, notify,
     read_row, read_source, reject,
 )
-from .copilot_conditional_state import MAX_LIVE_TRADE_AGE, entry_cap
-from .copilot_plans import SCHEMA, operation_id, owned_plan
+from .copilot_conditional_state import ACTIVE, BAR, MAX_LIVE_TRADE_AGE, cap_allows_trigger, entry_cap
+from .copilot_plans import SCHEMA, conditional_rollout_enabled, operation_id, owned_plan
 
 LOGGER = logging.getLogger(__name__)
-TASK_STATUS_FIELDS = ("status", "nextAt", "decision", "planState")
+TASK_STATUS_FIELDS = ("status", "nextAt", "decision", "planState", "planExpiresAt")
+MONITOR_BLOCKS_ANALYSIS = ACTIVE | {"outcome_unknown"}
+
+
+def setup_key(plan):
+    return [plan["contract"]["id"], plan["side"], str(Decimal(plan["breakoutPrice"]).normalize())]
 
 
 def crossed(watch, previous, current):
@@ -87,6 +92,28 @@ class Automation:
     async def tasks(self, owner):
         return await self.repo.fetch_all(
             "SELECT * FROM copilot_trading_tasks WHERE owner=? AND deleted_at IS NULL ORDER BY id", (owner,))
+
+    async def attach_plan_monitors(self, owner, runs):
+        by_operation = {
+            operation_id(owner, run["id"], run["tradePlans"][0]["id"]): run
+            for run in runs if run.get("tradePlans")
+        }
+        if not by_operation:
+            return
+        placeholders = ",".join("?" for _ in by_operation)
+        rows = await self.repo.fetch_all(f"""SELECT operation_id,receipt_json FROM {JOURNAL}
+            WHERE operation_id IN ({placeholders}) AND owner=?""", (*by_operation, owner))
+        for row in rows:
+            receipt = json.loads(row["receipt_json"] or "{}")
+            if receipt.get("_provenance", {}).get("automation") and receipt.get("status"):
+                monitor = {
+                    key: receipt[key] for key in ("status", "reason", "expiresAt", "lastBarEnd", "revision")
+                    if key in receipt
+                }
+                if monitor.get("reason") == "COPILOT_CONDITIONAL_EXPIRED" and not receipt.get("setupConfirmed"):
+                    monitor["reason"] = ("COPILOT_CONDITIONAL_RETEST_TIMEOUT" if receipt.get("breakoutBarEnd")
+                                         else "COPILOT_AUTOMATION_BREAKOUT_EXPIRED")
+                by_operation[row["operation_id"]]["planMonitor"] = monitor
 
     async def save(self, owner, principal, task_id, payload, expected_account):
         current = await self.account()
@@ -169,6 +196,39 @@ class Automation:
             if any(previous.get(key) != runtime.get(key) for key in TASK_STATUS_FIELDS):
                 await self.push(row["principal"], row["id"], revision=row["revision"],
                                 runtime={key: runtime.get(key) for key in TASK_STATUS_FIELDS})
+
+    async def record_plan_error(self, row, turn_id, code):
+        await self.turns.record_automation_plan_error(turn_id, code)
+        await self.push(row["principal"], row["id"], runId=turn_id)
+
+    async def pause_analysis_for_monitor(self, row, runtime):
+        operation = runtime.get("operation")
+        if not operation:
+            return False
+        from .copilot_conditional import reconcile_standard_outcome
+        native = await reconcile_standard_outcome(self.trader, await read_row(self.repo, operation))
+        receipt = json.loads(native["receipt_json"]) if native and native.get("receipt_json") else {}
+        state = receipt.get("status")
+        plan = receipt.get("conditionalPlan")
+        if plan:
+            key = setup_key(plan)
+            if key not in runtime.get("setups", []):
+                runtime.setdefault("setups", []).append(key)
+        blocking = not state or state in MONITOR_BLOCKS_ANALYSIS
+        if runtime.get("turn") and (blocking or (
+            runtime.get("planState") in MONITOR_BLOCKS_ANALYSIS and runtime.get("lastStart", 0) >= receipt["armedAt"]
+        )):
+            # Retain any analysis started by an older scheduler for history only.
+            runtime["ignoreTurn"] = runtime["turn"]
+        runtime.update(planState=state, planExpiresAt=receipt.get("expiresAt") if state in ACTIVE else None)
+        if not blocking:
+            return False
+        runtime.update(status="monitoring_plan" if state in ACTIVE else "waiting_plan_outcome",
+                       nextAt=None, watches=[])
+        if plan:
+            runtime["decision"] = "IMMEDIATE" if plan["trigger"] == "immediate" else "CONDITIONAL"
+        await self.update(row, runtime)
+        return True
 
     async def run(self):
         await self.repo.execute(TASKS)
@@ -278,6 +338,7 @@ class Automation:
         rows = await self.calendar({"metadata": {"sessionCalendarSources": [
             dict(symbol=config.symbol, session=config.session, contractIdentity=contract),
         ]}}, config.symbol, now)
+        now = datetime.now(UTC)
         periods = list(windows(config, session_calendar(rows, symbol=config.symbol)))
         opened = next(((a, b) for a, b in periods if a <= now < b), None)
         if not opened:
@@ -288,18 +349,20 @@ class Automation:
             return
         start, end = opened
         runtime["windowEnd"] = end.timestamp()
-        if runtime.get("operation"):
-            from .copilot_conditional import reconcile_standard_outcome
-            native = await reconcile_standard_outcome(self.trader, await read_row(self.repo, runtime["operation"]))
-            receipt = json.loads(native["receipt_json"]) if native and native.get("receipt_json") else {}
-            runtime["planState"] = receipt.get("status")
+        if await self.pause_analysis_for_monitor(row, runtime):
+            return
         if runtime.get("turn"):
             turn = await self.repo.fetch_one("SELECT * FROM copilot_turns WHERE id=?", (runtime["turn"],))
             if turn and turn["state"] in {"queued", "running"}:
+                runtime.update(status="analyzing", nextAt=None)
                 await self.update(row, runtime)
                 return
             runtime["turn"] = None
-            if turn and turn["state"] == "completed":
+            ignored = runtime.pop("ignoreTurn", None)
+            if turn and turn["id"] == ignored:
+                if turn["state"] == "completed" and json.loads(turn["result_json"]).get("tradePlans"):
+                    await self.record_plan_error(row, turn["id"], "COPILOT_AUTOMATION_MONITOR_ACTIVE")
+            elif turn and turn["state"] == "completed":
                 result = json.loads(turn["result_json"])
                 provenance = json.loads(turn["input_json"])["_automation"]
                 if provenance["revision"] != row["revision"] or provenance["contractId"] != contract["conId"]:
@@ -314,17 +377,21 @@ class Automation:
                               for watch in runtime["watches"]}
                 runtime["latchedWatches"] = sorted(signatures.intersection(runtime.get("latchedWatches", [])))
                 runtime["watchFrom"] = now.timestamp()
-                if config.autoExecute and result.get("tradePlans") and provenance["deadline"] > now.timestamp():
+                if config.autoExecute and result.get("tradePlans"):
                     try:
                         operation = await self.arm(row, identity, config, contract, turn, result, now, end, runtime)
                     except Exception as exc:
                         from fastapi import HTTPException
                         detail = exc.detail if isinstance(exc, HTTPException) else {}
                         runtime["reason"] = detail.get("code", "COPILOT_PLAN_NOT_ARMED") if isinstance(detail, dict) else "COPILOT_PLAN_NOT_ARMED"
+                        await self.record_plan_error(row, turn["id"], runtime["reason"])
                         operation = None
                     if operation:
-                        runtime["operations"] = [*runtime.get("operations", []), operation]
+                        if operation not in runtime.get("operations", []):
+                            runtime["operations"] = [*runtime.get("operations", []), operation]
                         runtime["operation"] = operation
+                        if await self.pause_analysis_for_monitor(row, runtime):
+                            return
             elif turn:
                 runtime["reason"] = turn["error_code"]
         cause, upcoming = schedule(config, start, end, now, runtime)
@@ -423,14 +490,20 @@ class Automation:
         runtime.update(turn=receipt["id"], lastStart=now.timestamp(), watches=[], status="analyzing")
 
     async def arm(self, row, identity, config, contract, turn, result, now, end, runtime):
-        if runtime.get("planState") in {"waiting_entry", "waiting_breakout", "waiting_retest", "outcome_unknown"}:
-            return None
-        if not self.ready.is_set() or await self.account() != json.loads(row["binding_json"]):
-            raise reject("COPILOT_ACCOUNT_OR_DATA_UNAVAILABLE")
+        if runtime.get("planState") in MONITOR_BLOCKS_ANALYSIS:
+            raise reject("COPILOT_AUTOMATION_MONITOR_ACTIVE")
         plan_id = result["tradePlans"][0]["id"]
         operation = operation_id(identity["owner"], turn["id"], plan_id)
+        # The native row can commit before the task runtime is updated.
         if await read_row(self.repo, operation):
-            return operation if operation not in runtime.get("operations", []) else None
+            return operation
+        origin = json.loads(turn["input_json"])["_automation"]
+        if origin["deadline"] <= now.timestamp():
+            raise reject("COPILOT_AUTOMATION_PLAN_TOO_LATE")
+        if not conditional_rollout_enabled(self.trader):
+            raise reject("COPILOT_CONDITIONAL_ROLLOUT_DISABLED", 503)
+        if not self.ready.is_set() or await self.account() != json.loads(row["binding_json"]):
+            raise reject("COPILOT_ACCOUNT_OR_DATA_UNAVAILABLE")
         evidence, provenance = await owned_plan(self.repo, identity["owner"], turn["id"], plan_id)
         if evidence["symbol"] != config.symbol or evidence["timeframe"] != config.timeframe:
             raise reject("COPILOT_PLAN_SCOPE_CHANGED")
@@ -453,36 +526,44 @@ class Automation:
             entry_cap(plan)
         else:
             plan = await make_plan(self.trader, evidence, now)
+            if not cap_allows_trigger(plan):
+                raise reject("COPILOT_CONDITIONAL_ENTRY_CAP_REQUIRES_REVIEW")
         if (plan["contract"]["id"], plan["contract"]["localSymbol"]) != (contract["conId"], contract["localSymbol"]):
             raise reject("COPILOT_CONTRACT_CHANGED")
         # Keep the same setup occupied over scheduled and event-driven analyses.
-        setup = [contract["conId"], plan["side"], str(Decimal(plan["breakoutPrice"]).normalize())]
-        if setup in runtime.get("setups", []):
-            return None
-        deadline = min(end.timestamp(), (first_eligible_bar(now) + timedelta(minutes=30)).timestamp())
-        if immediate:
-            deadline = min(deadline, now.timestamp() + 10)
+        if setup_key(plan) in runtime.get("setups", []):
+            raise reject("COPILOT_AUTOMATION_SETUP_ALREADY_MONITORED")
+        armed = datetime.now(UTC)
+        if armed.timestamp() >= min(origin["deadline"], end.timestamp()):
+            raise reject("COPILOT_AUTOMATION_PLAN_TOO_LATE")
+        first_start = first_eligible_bar(armed)
+        deadline = min(end.timestamp(), (first_start + timedelta(minutes=30)).timestamp())
         last = result.get("automaticRelease") == "last"
+        if immediate:
+            deadline = min(deadline, armed.timestamp() + 10)
+        elif not last:
+            bars = 2 if plan["trigger"] == "close_break_retest" else 1
+            if (first_start + bars * BAR).timestamp() >= deadline:
+                raise reject("COPILOT_CONDITIONAL_EXPIRY_TOO_SOON")
         if immediate or last:
             plan["priceEvidence"] = "live_trade_after_close"
         plan["quantity"] = config.quantity
-        provenance["automation"] = json.loads(turn["input_json"])["_automation"]
+        provenance["automation"] = origin
         provenance["executionAccount"] = json.loads(row["binding_json"])
         receipt = dict(status="waiting_entry" if last or immediate else "waiting_breakout", executionMode="conditional",
             operationId=operation, dispatchMode="standard", brokerSubmitted=False, barsWaited=0, revision=1,
-            conditionalPlan=plan, armedAt=now.timestamp(), expiresAt=deadline,
-            firstEligibleBarStart=first_eligible_bar(now).isoformat(), setupConfirmed=last or immediate,
-            liveEntrySince=now.isoformat(), _username=row["principal"], _provenance=provenance,
+            conditionalPlan=plan, armedAt=armed.timestamp(), expiresAt=deadline,
+            firstEligibleBarStart=first_start.isoformat(), setupConfirmed=last or immediate,
+            liveEntrySince=armed.isoformat(), _username=row["principal"], _provenance=provenance,
             _requireCross=last)
         encoded = canonical(receipt)
         live_row = await self.row(row["id"])
         if not live_row["enabled"] or live_row["revision"] != row["revision"]:
-            return None
+            raise reject("COPILOT_TASK_AUTHORIZATION_CHANGED")
         await self.repo.execute(f"""INSERT IGNORE INTO {JOURNAL}
             (operation_id,owner,turn_id,plan_id,request_hash,request_json,armed_at,expires_at,state,receipt_json,created_at)
             VALUES (?,?,?,?,?,?,?,?,'conditional',?,?)""",
-            (operation, identity["owner"], turn["id"], plan_id, operation, "{}", now.timestamp(), deadline, encoded, now.timestamp()))
-        runtime.setdefault("setups", []).append(setup)
+            (operation, identity["owner"], turn["id"], plan_id, operation, "{}", armed.timestamp(), deadline, encoded, armed.timestamp()))
         await notify(self.trader, receipt)
         return operation
 
@@ -545,4 +626,4 @@ def public_task(row):
     return dict(id=row["id"], revision=row["revision"], enabled=bool(row["enabled"]),
                 config=json.loads(row["config_json"]), accountId=binding["accountId"],
                 environment=binding["environment"],
-                **{key: runtime.get(key) for key in ("status", "nextAt", "decision", "reason", "watches", "planState")})
+                **{key: runtime.get(key) for key in (*TASK_STATUS_FIELDS, "reason", "watches")})

@@ -1,5 +1,6 @@
 """Copilot task tests with a synthetic broker and point-in-time snapshots."""
 import asyncio
+import json
 import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -33,6 +34,59 @@ def test_schedule_keeps_bar_period_and_market_window_independent():
     assert schedule(settings, start, end, start + timedelta(minutes=5), state) == (None, start + timedelta(minutes=15))
     assert schedule(settings, start, end, start + timedelta(minutes=15), state)[0] == "review"
     assert schedule(settings, start, end, end, state) == (None, None)
+
+
+@pytest.mark.parametrize("state", ["waiting_breakout", "waiting_retest", "outcome_unknown"])
+def test_monitor_blocks_scheduled_and_event_reviews_until_terminal(state):
+    async def run():
+        now = datetime.now(UTC)
+        binding = {"accountId": "paper"}
+        contract = {"conId": 42, "symbol": "MNQ", "localSymbol": "MNQZ6"}
+        receipt = dict(status=state, expiresAt=(now + timedelta(minutes=5)).timestamp(),
+                       armedAt=(now - timedelta(minutes=20)).timestamp(),
+                       conditionalPlan={"trigger": "close_break_retest", "contract": {"id": 42},
+                                        "side": "buy", "breakoutPrice": "100"})
+        repo = SimpleNamespace(session_factory=None, fetch_one=AsyncMock(return_value={
+            "receipt_json": json.dumps(receipt), "state": "conditional",
+        }))
+        engine = Automation(SimpleNamespace(repository=repo), None, asyncio.Event(),
+                            authority=SimpleNamespace(authorize=AsyncMock(return_value={"owner": "owner"})))
+        engine.account = AsyncMock(return_value=binding)
+        engine.calendar = AsyncMock(return_value=[
+            dict(symbol="MNQ", sessionOpen=(now - timedelta(hours=1)).isoformat(),
+                 sessionClose=(now + timedelta(hours=1)).isoformat()),
+        ])
+        engine.launch = AsyncMock()
+
+        async def store(row, runtime):
+            row["runtime_json"] = json.dumps(runtime)
+
+        engine.update = store
+        row = dict(id="task", enabled=True, revision=2, owner="owner", principal="fixture",
+                   config_json=config(autoExecute=True).model_dump_json(), binding_json=json.dumps(binding),
+                   runtime_json=json.dumps(dict(revision=2, operation="plan", contract=contract, turn="old-review",
+                       qualifyAt=now.timestamp() + 60, decision="HOLD", lastStart=now.timestamp() - 16 * 60,
+                       watches=[{"until": now.timestamp() - 1}])))
+        await engine.advance(row)
+        engine.launch.assert_not_awaited()
+        blocked = json.loads(row["runtime_json"])
+        assert blocked["planState"] == state and blocked["nextAt"] is None
+        assert blocked["decision"] == "CONDITIONAL" and not blocked["watches"]
+        assert blocked["ignoreTurn"] == "old-review"
+        assert blocked["status"] == ("waiting_plan_outcome" if state == "outcome_unknown" else "monitoring_plan")
+
+        receipt["status"] = "expired"
+        repo.fetch_one.side_effect = [
+            {"receipt_json": json.dumps(receipt), "state": "conditional"},
+            {"id": "old-review", "state": "completed", "result_json": '{"recommendation":"HOLD"}'},
+        ]
+        await engine.advance(row)
+        engine.launch.assert_awaited_once()
+        resumed = json.loads(row["runtime_json"])
+        assert resumed["turn"] is None and "ignoreTurn" not in resumed
+        assert resumed["decision"] == "CONDITIONAL" and resumed["planState"] == "expired"
+
+    asyncio.run(run())
 
 
 def test_last_cross_does_not_confirm_a_bar_close_or_repeat():
@@ -282,7 +336,8 @@ def test_task_configuration_serializes_revisions_in_mariadb():
             row = await runtime.row(task["id"])
             await runtime.update(row, {"revision": 2, "status": "waiting_session", "nextAt": 5, "qualifyAt": 10})
             runtime.push.assert_awaited_once_with("fixture", task["id"], revision=2,
-                runtime={"status": "waiting_session", "nextAt": 5, "decision": None, "planState": None})
+                runtime={"status": "waiting_session", "nextAt": 5, "decision": None, "planState": None,
+                         "planExpiresAt": None})
             await runtime.update(row, {"revision": 2, "status": "waiting_session", "nextAt": 5, "qualifyAt": 20})
             assert runtime.push.await_count == 1
             await runtime.delete("owner", task["id"], 2)
@@ -390,15 +445,34 @@ def test_scheduled_analysis_and_immediate_plan_use_native_handoff_with_mariadb()
             finally:
                 worker.stopped.set()
                 await dispatch
-            await runtime.advance(await runtime.row(task_id))
+            assert run_record["planMonitor"] == {"status": "unconfirmed"}
+            before_arm = await runtime.row(task_id)
+            trader._event_publisher = publisher
+            publisher.publish.reset_mock()
+            await runtime.advance(before_arm.copy())
             entry = await repo.fetch_one("SELECT * FROM strategy_copilot_plan_executions")
             assert entry is not None, (await runtime.row(task_id))["runtime_json"]
             assert entry["state"] == "conditional"
             operation = entry["operation_id"]
+            await runtime.attach_plan_monitors("owner", [run_record])
+            assert run_record["planMonitor"]["status"] == "waiting_entry"
+            assert run_record["planMonitor"]["expiresAt"] == entry["expires_at"]
+            assert any(call.args[1].get("runId") == turn["id"] for call in publisher.publish.await_args_list)
+            # Recover the committed monitor even if the runtime write was lost and the analysis window ended.
+            await repo.execute("UPDATE copilot_trading_tasks SET runtime_json=? WHERE id=?",
+                               (before_arm["runtime_json"], task_id))
+            await repo.execute("UPDATE copilot_turns SET input_json=JSON_SET(input_json,'$._automation.deadline',0) WHERE id=?",
+                               (turn["id"],))
+            await runtime.advance(await runtime.row(task_id))
+            recovered = json.loads((await runtime.row(task_id))["runtime_json"])
+            assert recovered["operation"] == operation and recovered["status"] == "monitoring_plan"
+            assert recovered["setups"] == [[42, "buy", "1E+2"]]
             observed = LiveTrade(datetime.now(UTC), Decimal("99.75"))
             await consume_live_trade(trader, operation, ("MNQ", 42, "MNQZ6"), observed)
             await consume_live_trade(trader, operation, ("MNQ", 42, "MNQZ6"), observed)
             orders.submit_order_intent.assert_awaited_once()
             assert (await repo.fetch_one("SELECT state FROM strategy_copilot_plan_executions"))["state"] == "started"
+            await runtime.attach_plan_monitors("owner", [run_record])
+            assert run_record["planMonitor"]["status"] == "submitted"
 
     asyncio.run(run())

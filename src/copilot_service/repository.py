@@ -53,18 +53,24 @@ RECOMMENDATION_SETTINGS = 'SELECT minimum_reward_risk,revision FROM copilot_reco
 AUTOMATION_RUNS = """FROM copilot_sessions s JOIN copilot_turns t ON t.session_id=s.id
     WHERE s.owner=? AND JSON_EXTRACT(s.scope_json,'$.automationTask') IS NOT NULL
     AND t.request_id LIKE 'auto:%' AND JSON_EXTRACT(t.input_json,'$._automation') IS NOT NULL"""
-AUTOMATION_RUN_FIELDS = 't.id,t.state,t.input_json,t.result_json,t.error_code,t.created_at,t.updated_at'
+AUTOMATION_RUN_FIELDS = 't.id,t.state,t.input_json,t.result_json,t.error_code,t.automation_plan_error,t.created_at,t.updated_at'
 
 
 def _automation_run(row):
     origin = json.loads(row['input_json'])['_automation']
     config = origin['configuration']
     result = json.loads(row['result_json'] or '{}')
+    monitor = None
+    if result.get('tradePlans'):
+        monitor = dict(status='unconfirmed' if config.get('autoExecute') else 'suggested')
+        if row['automation_plan_error']:
+            monitor = dict(status='not_armed', reason=row['automation_plan_error'], revision=1)
     return dict(
         id=row['id'], taskId=origin['taskId'], revision=origin['revision'], cause=origin['cause'],
         name=config['name'], symbol=config['symbol'], timeframe=config['timeframe'],
         environment=origin['environment'], state=row['state'], errorCode=row['error_code'],
         createdAt=row['created_at'], updatedAt=row['updated_at'],
+        **({'planMonitor': monitor} if monitor else {}),
         **{key: result[key] for key in ('answer', 'recommendation', 'tradePlans', 'watches') if key in result},
     )
 
@@ -77,6 +83,7 @@ class CopilotRepository(BaseRepository):
     async def ensure_schema(self):
         for sql in SCHEMA:
             await self.execute(sql)
+        await self.execute('ALTER TABLE copilot_turns ADD COLUMN IF NOT EXISTS automation_plan_error VARCHAR(128) NULL')
         # MariaDB upgrades existing installations without changing list bounds.
         await self.execute('ALTER TABLE copilot_sessions ADD INDEX IF NOT EXISTS copilot_recent_owner (owner,updated_at,id)')
         await self.execute('ALTER TABLE copilot_turns ADD INDEX IF NOT EXISTS copilot_first_turn (session_id,created_at,id)')
@@ -159,6 +166,10 @@ class CopilotRepository(BaseRepository):
     async def automation_run(self, owner, run_id):
         row = await self.fetch_one(f"SELECT {AUTOMATION_RUN_FIELDS} {AUTOMATION_RUNS} AND t.id=?", (owner, run_id))
         return _automation_run(row) if row is not None else None
+
+    async def record_automation_plan_error(self, turn_id, code):
+        await self.execute("""UPDATE copilot_turns SET automation_plan_error=?
+            WHERE id=? AND request_id LIKE 'auto:%' AND state='completed'""", (code, turn_id))
 
     async def _event(self, session, identity, turn, kind, payload):
         await session.execute('UPDATE copilot_sessions SET event_seq=event_seq+1,updated_at=? WHERE id=?', (time.time(),identity))

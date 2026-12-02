@@ -64,15 +64,20 @@ async def delete(request: Request, task_id: str = Path(pattern=r"^[0-9a-f]{32}$"
 async def runs(request: Request, before: str | None = Query(None, pattern=r"^[0-9a-f]{32}$"),
                limit: int = Query(20, ge=1, le=50), user=Depends(get_current_user)):
     identity = await authority(request, user, write=False)
-    return await backend(request).turns.automation_runs(identity["owner"], before=before, limit=limit)
+    instance = backend(request)
+    page = await instance.turns.automation_runs(identity["owner"], before=before, limit=limit)
+    await instance.attach_plan_monitors(identity["owner"], page["items"])
+    return page
 
 
 @router.get("/runs/{run_id}")
 async def run(request: Request, run_id: str = Path(pattern=r"^[0-9a-f]{32}$"), user=Depends(get_current_user)):
     identity = await authority(request, user, write=False)
-    item = await backend(request).turns.automation_run(identity["owner"], run_id)
+    instance = backend(request)
+    item = await instance.turns.automation_run(identity["owner"], run_id)
     if item is None:
         raise reject("COPILOT_RUN_NOT_FOUND", 404)
+    await instance.attach_plan_monitors(identity["owner"], [item])
     return item
 
 

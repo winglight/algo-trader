@@ -136,9 +136,11 @@ async def notify(service, receipt):
     if publisher is None:
         return
     try:
+        provenance = receipt.get("_provenance") or {}
         await publisher.publish(STATUS_TOPIC, {
             "username": receipt["_username"], "operationId": receipt["operationId"],
             "revision": receipt["revision"],
+            **({"automation": True, "runId": provenance["turnId"]} if provenance.get("automation") else {}),
         })
     except asyncio.CancelledError:
         raise
