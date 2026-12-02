@@ -17,6 +17,15 @@ from ati_shared_sdk.common.change_workers import run_change_worker
 LOGGER = logging.getLogger(__name__)
 
 
+async def _read_close_checks(*reads):
+    """Join independent read-only gates and preserve their refusal priority."""
+    results = await asyncio.gather(*reads, return_exceptions=True)
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
+    return results
+
+
 class OptionGroupService:
     def __init__(self, repository, *, guard, risk, runner=None, signals=None):
         self.repository, self.guard, self.risk = repository, guard, risk
@@ -152,13 +161,14 @@ class OptionGroupService:
 
     async def authorize_dispatch(self, command):
         require(self.guard is not None, "ORDERS_CONTEXT_UNAVAILABLE", "A current Runner guard is required.")
-        await self.guard.guard(command.order_group.execution_target)
+        target = command.order_group.execution_target
         if command.order_group.action == "OPEN":
+            await self.guard.guard(target)
             approval = await self.dispatches.authorize_confirmed_open(command)
         else:
-            details, permit, issuer = await self._authority(command)
+            _, (details, permit, _) = await _read_close_checks(self.guard.guard(target), self._authority(command))
             approval = await self.dispatches.authorize(command, details, permit)
-        await self.guard.guard(command.order_group.execution_target)
+        await self.guard.guard(target)
         return approval
 
     async def dispatch(self, command):
@@ -365,23 +375,13 @@ class OptionGroupService:
         if receipt is not None:
             return receipt
         require(self.guard is not None, "ORDERS_CONTEXT_UNAVAILABLE", "A current Runner guard is required.")
-        await self.guard.guard(group.execution_target)
-        if receipt is None:
-            # These independently authenticated reads do not mutate intake or
-            # dispatch. Join them before the same atomic admission checks so
-            # capability I/O does not spend the quote lifetime after Risk I/O.
-            reads = await asyncio.gather(self._authority(command),
-                self._adapter_identity(group.execution_target), return_exceptions=True)
-            for result in reads:
-                if isinstance(result, BaseException):
-                    raise result
-            (details, permit, issuer), adapter_id = reads
-            authority = details.close_authorization
-            replacement = await self._closing_replacement(group, details)
-            receipt = await self.repository.accept(command, details.spec,
-                issuer=issuer,
-                guardian_instance_id=authority.guardian_instance_id, adapter_id=adapter_id, close_permit=permit, replacement_receipt=replacement)
-        await self.guard.guard(group.execution_target)
+        target = group.execution_target
+        _, (details, permit, issuer), adapter_id = await _read_close_checks(
+            self.guard.guard(target), self._authority(command), self._adapter_identity(target))
+        replacement = await self._closing_replacement(group, details)
+        receipt = await self.repository.accept(command, details.spec, issuer=issuer,
+            guardian_instance_id=details.close_authorization.guardian_instance_id, adapter_id=adapter_id,
+            close_permit=permit, replacement_receipt=replacement)
         if self.runner is not None:
             try:
                 # Intake is already durable. Use the same serialized dispatch
@@ -392,6 +392,9 @@ class OptionGroupService:
             except Exception as exc:
                 LOGGER.warning('Admitted option close awaits native recovery group=%s reason=%s',
                     group.order_group_id, getattr(exc, 'code', type(exc).__name__))
+        # Every new send checks the current scope inside dispatch's account
+        # lock. Check the binding again when returning the admission receipt.
+        await self.guard.guard(target)
         return receipt
 
     async def _closing_replacement(self, group, details):
