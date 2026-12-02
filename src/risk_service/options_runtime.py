@@ -163,7 +163,7 @@ class GuardianRuntime:
                     # never substitutes for an executable PROTECTION snapshot.
                     current = await self.guardian.evaluate(details, observation_only=True, armed_only=True)
                 except OptionDomainError as exc:
-                    await self.failure(identity, exc.code)
+                    await self.failure(identity, exc.code, attempted_state=details.session)
                     self.enqueue(identity)
                     return
                 if current.active_close_intent_id is not None:
@@ -275,7 +275,7 @@ class GuardianRuntime:
                 await self.guardian.repository.evaluate(identity, state.execution_target, owner=self.guardian.instance_id,
                     epoch=state.guardian_epoch, time_only=True)
             except OptionDomainError as exc:
-                await self.failure(identity, exc.code)
+                await self.failure(identity, exc.code, attempted_state=state)
             self.enqueue(identity, observe=True)
 
     def request_review(self, identity, *, immediate=False):
@@ -341,15 +341,23 @@ class GuardianRuntime:
                         or current.session.guardian_owner != state.guardian_owner):
                     self.enqueue(identity, observe=True)
             except OptionDomainError as exc:
-                await self.failure(identity, exc.code)
+                await self.failure(identity, exc.code, attempted_state=state)
             except Exception:
                 LOGGER.exception('Guardian lease renewal awaits its expiry deadline or a connection event')
 
-    async def failure(self, identity, reason):
+    async def failure(self, identity, reason, *, attempted_state=None):
         details = self.details.get(identity)
         if details is None:
             return
         state = details.session
+        if attempted_state is not None:
+            # Another callback may have installed a new writer while this
+            # operation was awaiting its peer. An old failure cannot demote
+            # the replacement to RECOVERING. Re-observe under its own fence.
+            if state.guardian_epoch > attempted_state.guardian_epoch:
+                self.enqueue(identity, observe=True)
+                return
+            state = attempted_state
         try:
             await self.guardian.repository.input_failure(identity, state.execution_target, owner=self.guardian.instance_id,
                 epoch=state.guardian_epoch, reason=reason)
@@ -379,22 +387,24 @@ class GuardianRuntime:
                 state = self.details[identity].session
                 try:
                     current = await self.guardian.repository.get(identity, state.execution_target)
-                    writer = current.session
-                    if (writer.guardian_owner != self.guardian.instance_id or writer.lease_expires_at is None
-                            or utc_datetime(writer.lease_expires_at) <= datetime.now(timezone.utc)):
+                    state = current.session
+                    if (state.guardian_owner != self.guardian.instance_id or state.lease_expires_at is None
+                            or utc_datetime(state.lease_expires_at) <= datetime.now(timezone.utc)):
                         # A dependency can remain down through both lease
                         # deadlines. Retry only on this actual source event,
                         # through the ordinary serialized Orders writer CAS.
                         await self.renew(identity, enqueue=False)
                         if identity not in self.details:
                             return
+                        state = self.details[identity].session
                         current = await self.guardian.repository.get(identity, state.execution_target)
+                        state = current.session
                     await self.guardian.advance(current, refresh_account=False, observe=observe, observation_only=True,
                         account_observed=account_observed)
                     current = await self.guardian.repository.get(identity, state.execution_target)
                     await self.track(current)
                 except OptionDomainError as exc:
-                    await self.failure(identity, exc.code)
+                    await self.failure(identity, exc.code, attempted_state=state)
                 except Exception:
                     LOGGER.exception('Guardian input awaits another source event: %s', identity)
         finally:

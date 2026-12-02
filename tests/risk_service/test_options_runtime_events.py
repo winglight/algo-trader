@@ -48,6 +48,64 @@ def runtime():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('lane', ['price', 'renew'])
+@pytest.mark.parametrize('epoch_changed', [True, False])
+async def test_delayed_writer_failure_belongs_to_the_attempted_epoch(lane, epoch_changed):
+    actor = runtime()
+    target = object()
+    entered, release = asyncio.Event(), asyncio.Event()
+    def details(epoch):
+        return N(active_close_intent_id=None, session=N(status='ARMED', execution_target=target,
+            guardian_owner='guardian', guardian_epoch=epoch, lease_expires_at=utc_string(datetime.now(timezone.utc)+timedelta(seconds=15))))
+
+    async def fail_after_update(attempted, **kwargs):
+        assert attempted.session.guardian_epoch == 4
+        entered.set()
+        await release.wait()
+        raise OptionDomainError('WRITER_FENCED', 'Observed by the original attempt.')
+
+    actor.details['session'] = details(4)
+    actor.enqueue = Mock()
+    actor.has_quotes = Mock(return_value=True)
+    if lane == 'price':
+        actor.guardian.evaluate = fail_after_update
+        actor.price_dirty.add('session')
+        task = asyncio.create_task(actor.evaluate_prices('session'))
+    else:
+        actor.guardian.heartbeat = fail_after_update
+        task = asyncio.create_task(actor.renew('session'))
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        actor.details['session'] = details(5 if epoch_changed else 4)
+    finally:
+        release.set()
+        await task
+    if epoch_changed:
+        actor.guardian.repository.input_failure.assert_not_awaited()
+        actor.enqueue.assert_any_call('session', observe=True)
+    else:
+        actor.guardian.repository.input_failure.assert_awaited_once_with('session', target,
+            owner='guardian', epoch=4, reason='WRITER_FENCED')
+    await actor.close()
+
+
+@pytest.mark.asyncio
+async def test_reconciliation_failure_uses_writer_fetched_from_risk_repository():
+    actor = runtime()
+    target = object()
+    actor.details['session'] = N(session=N(execution_target=target, guardian_epoch=4))
+    current = N(session=N(execution_target=target, guardian_owner='guardian', guardian_epoch=5,
+                         lease_expires_at=utc_string(datetime.now(timezone.utc)+timedelta(seconds=15))))
+    actor.guardian.repository.get.return_value = current
+    actor.guardian.advance.side_effect = OptionDomainError('ORDERS_EVIDENCE_STALE', 'Current evidence expired.')
+    actor.pending['session'] = True
+    await actor.process('session')
+    actor.guardian.repository.input_failure.assert_awaited_once_with('session', target,
+        owner='guardian', epoch=5, reason='ORDERS_EVIDENCE_STALE')
+    await actor.close()
+
+
+@pytest.mark.asyncio
 async def test_reconnection_and_explicit_control_retry_expired_writer_and_refresh_account():
     actor = runtime()
     actor.sync_notified = AsyncMock(return_value=True)
