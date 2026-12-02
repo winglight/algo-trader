@@ -20,8 +20,8 @@ async def test_expired_queue_never_collects_new_funds_but_unknown_native_attempt
         order_group_id='group',action='OPEN',reservation_id=None,execution_target=N(
             account_id='account',broker='IBKR',environment='PAPER')))
     receipt=object()
-    service=OptionGroupService(N(sessions=None,details=AsyncMock(return_value={
-        'order_group':{'status':status},'admission_phase':'PENDING'})),guard=N(guard=AsyncMock()),
+    service=OptionGroupService(N(sessions=None,dispatch_state=AsyncMock(return_value={
+        'status':status,'admission_phase':'PENDING'})),guard=N(guard=AsyncMock()),
         runner=N(submit_option_group=AsyncMock(return_value=receipt)),
         risk=N(entry_reservation=AsyncMock(),claim_entry=AsyncMock()))
     service.dispatches=N(begin=AsyncMock(),finish=AsyncMock())
@@ -48,7 +48,7 @@ async def test_expired_queue_never_collects_new_funds_but_unknown_native_attempt
 async def test_missing_native_receipt_cannot_retire_a_cancellation_as_unsent(status):
     command = N(expires_at=utc_string(datetime.now(timezone.utc)), order_group=N(order_group_id='group',
         execution_target=N(account_id='account', broker='IBKR', environment='LIVE')))
-    service = OptionGroupService(N(sessions=None, details=AsyncMock(return_value={'order_group': {'status': status}})),
+    service = OptionGroupService(N(sessions=None, dispatch_state=AsyncMock(return_value={'status': status})),
         guard=N(guard=AsyncMock()), runner=N(submit_option_group=AsyncMock(side_effect=OptionDomainError(
             'OPTION_DISPATCH_NOT_FOUND', 'No retained native receipt.'))), risk=None)
     service.dispatches = N(begin=AsyncMock(), expire_not_started=AsyncMock())
@@ -70,8 +70,8 @@ async def test_failed_initial_send_recovers_same_attempt_once_without_a_second_s
     failure = OptionDomainError('QUOTE_EXPIRED', 'Expired before native dispatch.')
     recovered = receipt if retained else OptionDomainError('OPTION_DISPATCH_NOT_FOUND', 'No native attempt.')
     runner = N(submit_option_group=AsyncMock(side_effect=[failure, recovered]))
-    service = OptionGroupService(N(sessions=None, details=AsyncMock(return_value={
-        'order_group': {'status': 'PENDING'}, 'admission_phase': 'PENDING'})),
+    service = OptionGroupService(N(sessions=None, dispatch_state=AsyncMock(return_value={
+        'status': 'PENDING', 'admission_phase': 'PENDING'})),
         guard=N(guard=AsyncMock()), runner=runner, risk=None)
     service.dispatches = N(begin=AsyncMock(return_value=True), finish=AsyncMock(), expire_not_started=AsyncMock(),
         leases=N(get=AsyncMock(return_value=N(guardian_instance_id='guardian'))))
@@ -94,8 +94,8 @@ async def test_retired_reserved_open_cannot_cross_the_native_boundary():
     command = N(order_group=N(order_group_id='group', protection_session_id='session', action='OPEN', reservation_id='reservation',
         execution_target=N(account_id='account', broker='ALPACA', environment='PAPER')))
     command.expires_at=utc_string(datetime.now(timezone.utc)+timedelta(minutes=1))
-    service = OptionGroupService(N(sessions=None, details=AsyncMock(return_value={
-        'order_group': {'status': 'PENDING'}, 'admission_phase': 'PENDING'})),
+    service = OptionGroupService(N(sessions=None, dispatch_state=AsyncMock(return_value={
+        'status': 'PENDING', 'admission_phase': 'PENDING'})),
         guard=N(guard=AsyncMock()), risk=None, runner=N(submit_option_group=AsyncMock()))
     service.dispatches = N(begin=AsyncMock())
     with pytest.raises(OptionDomainError, match='RESERVED_ENTRY_RETIRED'):
@@ -109,12 +109,12 @@ async def test_close_uses_local_fence_then_rechecks_risk_at_native_boundary():
     command = N(order_group=N(order_group_id='group', protection_session_id='session', action='CLOSE',
         execution_target=N(account_id='account', broker='ALPACA', environment='PAPER')))
     command.expires_at=utc_string(datetime.now(timezone.utc)+timedelta(minutes=1))
-    service = OptionGroupService(N(sessions=None, details=AsyncMock(return_value={
-        'order_group': {'status': 'PENDING'}, 'admission_phase': 'PENDING'})),
+    service = OptionGroupService(N(sessions=None, dispatch_state=AsyncMock(return_value={
+        'status': 'PENDING', 'admission_phase': 'PENDING', 'writer_owner': 'guardian'})),
         guard=N(guard=AsyncMock()), risk=None)
     service._authority = AsyncMock(side_effect=OptionDomainError('CLOSE_PERMIT_EXPIRED', 'Close permit expired.'))
     service.dispatches = N(begin=AsyncMock(return_value=True), finish=AsyncMock(), expire_not_started=AsyncMock(),
-        authorize=AsyncMock(), leases=N(get=AsyncMock(return_value=N(guardian_instance_id='guardian'))))
+        authorize=AsyncMock())
     native_send = AsyncMock()
 
     async def runner(exact, *, recover):
@@ -137,8 +137,8 @@ async def test_confirmed_open_dispatch_does_not_contact_risk():
     command=N(order_group=N(action='OPEN',reservation_id=None,order_group_id='confirmed',execution_target=N(
         account_id='account',broker='ALPACA',environment='PAPER')))
     command.expires_at=utc_string(datetime.now(timezone.utc)+timedelta(minutes=1))
-    service=OptionGroupService(N(sessions=None,details=AsyncMock(return_value={
-        'order_group':{'status':'PENDING'},'admission_phase':'PENDING'})),
+    service=OptionGroupService(N(sessions=None,dispatch_state=AsyncMock(return_value={
+        'status':'PENDING','admission_phase':'PENDING'})),
         guard=N(guard=AsyncMock()),risk=None)
     approval,receipt=object(),object()
     service.dispatches=N(begin=AsyncMock(return_value=True),finish=AsyncMock(),

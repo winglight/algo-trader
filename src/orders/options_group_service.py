@@ -187,8 +187,10 @@ class OptionGroupService:
         started = perf_counter()
         require(self.runner is not None and self.guard is not None, "OPTION_DISPATCH_UNAVAILABLE", "An authenticated Runner transport is required.")
         group = command.order_group
-        state = await self.repository.details(group.execution_target, group.order_group_id)
-        status = state["order_group"]["status"]
+        # This observation only routes work. begin() repeats all authoritative
+        # command, writer, lot and expiry checks under the account lock.
+        state = await self.repository.dispatch_state(command)
+        status = state["status"]
         filled_paper = status in {'PARTIALLY_FILLED', 'FILLED'} and (
             group.execution_target.broker, group.execution_target.environment) == ('IBKR', 'PAPER')
         recover = filled_paper or status in {"SENDING", "SUBMISSION_UNKNOWN", "CANCEL_PENDING", "CANCELED"}
@@ -204,13 +206,13 @@ class OptionGroupService:
             require(datetime.now(timezone.utc) < utc_datetime(command.expires_at),
                     'QUOTE_EXPIRED', 'The queued order command expired before dispatch.')
             await self.guard.guard(group.execution_target)
-        require(recover or (state["order_group"]["status"] == "PENDING" and state["admission_phase"] == "PENDING"),
+        require(recover or (status == "PENDING" and state["admission_phase"] == "PENDING"),
                 "DISPATCH_NOT_PENDING", "A canceled or terminal group cannot claim funds or start sending.")
         if not recover:
             owner = None
             if group.action != "OPEN":
-                writer = await self.dispatches.leases.get(group.execution_target, group.protection_session_id)
-                owner = writer.guardian_instance_id
+                owner = state["writer_owner"]
+                require(owner is not None, "WRITER_LEASE_NOT_FOUND", "Closing dispatch requires its retained writer.")
             try:
                 recover = not await self.dispatches.begin(command, owner)
             except OptionDomainError as exc:

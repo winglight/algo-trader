@@ -32,9 +32,8 @@ class OptionOrderGroupRepository:
         await group_event(session, state, kind, data)
 
     async def accepted(self, command):
-        """Recover an admission receipt without treating it as send authority."""
+        """Read a committed receipt. On a miss, accept() locks and checks it again."""
         async with self.sessions() as session:
-            await lock_account(session, command.order_group.execution_target)
             previous = await row(session, "SELECT payload_hash,accepted_receipt FROM option_order_group WHERE account_key=:key AND command_id=:command",
                 {"key": account_key(command.order_group.execution_target), "command": command.order_group.command_id})
             if previous is None:
@@ -236,6 +235,20 @@ class OptionOrderGroupRepository:
             await self._event(session, state, event,
                 {"command": command.model_dump(mode="json"), "guardian_instance_id": guardian_instance_id, "issuer": issuer})
             return receipt
+
+    async def dispatch_state(self, command):
+        """Choose send or receipt recovery from one committed read, without reserving anything."""
+        group = command.order_group
+        async with self.sessions() as session:
+            state = await row(session, """SELECT g.status,g.admission_phase,g.resource_version,g.payload_hash,
+                    w.owner AS writer_owner
+                FROM option_order_group g LEFT JOIN option_writer_lease w
+                    ON w.session_id=g.session_id AND w.account_key=g.account_key
+                WHERE g.group_id=:id AND g.account_key=:key""",
+                {"id": group.order_group_id, "key": account_key(group.execution_target)})
+        require(state is not None and state["payload_hash"] == command.payload_hash,
+                "DISPATCH_COMMAND_MISMATCH", "Dispatch requires the exact retained group.")
+        return state
 
     async def details(self, target, identity):
         async with self.sessions() as session:

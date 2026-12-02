@@ -172,6 +172,26 @@ async def close(repo, spec, command, evidence, owner="guardian"):
     return await repo.accept(command, spec, adapter_id="alpaca_paper", issuer="risk", guardian_instance_id=owner, close_permit=evidence)
 
 
+@pytest.mark.asyncio
+async def test_dispatch_routing_reads_committed_group_while_financial_writer_holds_account():
+    from src.orders.options_store import lock_account
+
+    async with database() as (repo, fills, sessions, target):
+        spec, opening = inputs(target)
+        await prepare(repo, sessions, spec, opening)
+        for index in range(len(opening.order_group.legs)):
+            await record(repo, fills, target, opening, index)
+        command, proof = closing(opening, target)
+        receipt = await close(repo, spec, command, proof)
+        async with sessions() as session:
+            await lock_account(session, target)
+            assert await asyncio.wait_for(repo.accepted(command), timeout=1) == receipt
+            state = await asyncio.wait_for(repo.dispatch_state(command), timeout=1)
+            assert (state['status'], state['admission_phase'], state['writer_owner']) == ('PENDING', 'PENDING', 'guardian')
+            with pytest.raises(OptionDomainError, match='DISPATCH_COMMAND_MISMATCH'):
+                await repo.dispatch_state(command.model_copy(update={'payload_hash': '0' * 64}))
+
+
 def test_eight_duplicate_commands_create_one_pending_group_exact_leg_orders_and_saga_event():
     async def scenario():
         async with database() as (repo, fills, sessions, target):

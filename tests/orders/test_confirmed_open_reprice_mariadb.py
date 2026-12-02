@@ -35,7 +35,7 @@ async def test_reserved_openings_can_only_recover_previous_native_attempts(statu
     receipt = object()
     runner = SimpleNamespace(submit_option_group=AsyncMock(return_value=receipt))
     guard = SimpleNamespace(guard=AsyncMock())
-    repo = SimpleNamespace(sessions=None, details=AsyncMock(return_value={"order_group": {"status": status}}))
+    repo = SimpleNamespace(sessions=None, dispatch_state=AsyncMock(return_value={"status": status}))
     service = OptionGroupService(repo, guard=guard, risk=None, runner=runner)
     service.dispatches = SimpleNamespace(finish=AsyncMock())
     if status == "PENDING":
