@@ -55,7 +55,8 @@ async def test_eth_ticker_snapshot_reaches_native_broker_before_rth(monkeypatch)
     config = MarketDataSubscription(symbol="QQQ", sec_type="STK", bar_use_rth=False,
         enable_latest_price=True, enable_ticker=False, enable_bars=False, enable_dom=False)
     service._resolve_contract = AsyncMock(side_effect=RuntimeError("native broker boundary reached"))
+    service._subscriptions[config.subscription_id] = _SubscriptionHandle(service, config, None)
     with pytest.raises(RuntimeError, match="native broker boundary reached"):
-        await service._fetch_ticker_snapshot(config=config, is_active=True, symbol="QQQ",
-            sec_type="STK", exchange="SMART", currency="USD", local_symbol="QQQ", snapshot=True)
+        await service.get_latest_ticker_by_symbol("QQQ")
     service._resolve_contract.assert_awaited_once()
+    assert service._resolve_contract.await_args.args[0] is config

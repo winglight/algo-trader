@@ -4365,7 +4365,9 @@ class MarketDataService:
                 currency=currency,
                 local_symbol=local_symbol,
                 require_active=False,
-                required_capability="ticker",
+                # Latest-price subscriptions populate the ticker cache too.
+                # Keep their contract and session policy for a symbol read.
+                required_capability="price_quote",
             )
         except SymbolSubscriptionNotFoundError:
             pass
@@ -6556,18 +6558,19 @@ class MarketDataService:
         if required_capability:
             capability_key = required_capability.strip().lower()
             capability_map = {
-                "bars": "enable_bars",
-                "dom": "enable_dom",
-                "ticker": "enable_ticker",
-                "latest_price": "enable_latest_price",
+                "bars": ("enable_bars",),
+                "dom": ("enable_dom",),
+                "ticker": ("enable_ticker",),
+                "latest_price": ("enable_latest_price",),
+                "price_quote": ("enable_ticker", "enable_latest_price"),
             }
-            capability_attr = capability_map.get(capability_key)
-            if capability_attr is None:
+            capability_attrs = capability_map.get(capability_key)
+            if capability_attrs is None:
                 raise ValueError(f"Unsupported subscription capability '{required_capability}'")
             filtered = [
                 (config, is_active)
                 for config, is_active in zip(matches, active_flags, strict=False)
-                if bool(getattr(config, capability_attr, False))
+                if any(getattr(config, attr, False) for attr in capability_attrs)
             ]
             matches = [config for config, _ in filtered]
             active_flags = [is_active for _, is_active in filtered]
