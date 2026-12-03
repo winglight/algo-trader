@@ -1,7 +1,7 @@
 import asyncio
 from types import SimpleNamespace as N
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -21,6 +21,69 @@ def exit_scope():
         lease_expires_at=utc_string(now+timedelta(seconds=30))),
         spec=N(basket_id='basket', legs=[], bindings=[], entry_policy=N(max_leg_skew_ms=1000, max_quote_age_ms=3000)),
         selected_leg_ids=None, managed_leg_exits=False)
+
+
+@pytest.mark.asyncio
+async def test_confirmed_closed_session_retains_exit_without_preparing_or_resending(exit_scope):
+    before_open = datetime(2026, 12, 3, 13, 21, tzinfo=timezone.utc)
+    opening = before_open.replace(hour=14, minute=30)
+    clock = [before_open]
+    exit_scope.spec.legs = [N(leg_id='L1', contract=N(contract_id='call'))]
+    exit_scope.close_authorization = None
+    exit_scope.health_reasons = []
+    async def calendar(_):
+        return N(expires_at=utc_string(clock[0]+timedelta(minutes=5)), calendar={
+            'observed_at':utc_string(clock[0]),'sessions':[
+                {'is_trading_day':True,'session_open_at':utc_string(opening),
+                 'session_close_at':'2026-12-03T21:15:00Z','broker_close_cutoff_at':'2026-12-03T21:15:00Z'}]})
+    market = N(calendar=AsyncMock(side_effect=calendar), snapshot=AsyncMock(side_effect=lambda _: N(
+        executable=True,expires_at=utc_string(clock[0]+timedelta(seconds=3)))))
+    orders = N(protection_snapshot=AsyncMock(side_effect=lambda _: N(ownership=N(
+        as_of=utc_string(clock[0]),quality_reasons=[]))), submit_group=AsyncMock(return_value='accepted'))
+    repository = N(get=AsyncMock(return_value=exit_scope), authorize_close=AsyncMock(return_value=N(command='pinned')),
+                   clear_exit_session_wait=AsyncMock())
+    guardian = OptionGuardian(repository,orders=orders,market=market,instance_id='guardian')
+    guardian._runtime = N(schedule=Mock())
+    with patch('src.risk_service.options_exit_session.OptionMarketCalendarQuery'), \
+         patch('src.risk_service.options_guardian.OptionMarketQuery'), \
+         patch('src.risk_service.options_exit_session.datetime', wraps=datetime) as calendar_clock, \
+         patch('src.risk_service.options_guardian.datetime', wraps=datetime) as guardian_clock:
+        calendar_clock.now.side_effect = guardian_clock.now.side_effect = lambda _: clock[0]
+        for elapsed in (0, 600):
+            clock[0] = before_open + timedelta(seconds=elapsed)
+            with pytest.raises(OptionDomainError,match='EXIT_SESSION_CLOSED'):
+                await guardian.close(exit_scope)
+        market.calendar.assert_awaited_once()
+        market.snapshot.assert_not_awaited()
+        repository.authorize_close.assert_not_awaited()
+        orders.submit_group.assert_not_awaited()
+        guardian._runtime.schedule.assert_called_with('session','exit_session',opening)
+        clock[0] = opening
+        exit_scope.session.lease_expires_at = utc_string(opening+timedelta(seconds=30))
+        exit_scope.health_reasons = ['EXIT_SESSION_CLOSED']
+        assert await guardian.close(exit_scope) == 'accepted'
+        repository.clear_exit_session_wait.assert_awaited_once()
+        market.snapshot.assert_awaited_once()
+        orders.submit_group.assert_awaited_once_with('pinned')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('owner', ['guardian', 'other-writer'])
+async def test_fenced_renewal_only_restores_its_own_current_writer_receipt(exit_scope, owner):
+    writer = N(guardian_instance_id=owner, guardian_epoch=3,
+               expires_at=utc_string(datetime.now(timezone.utc)+timedelta(seconds=30)))
+    orders = N(renew_writer=AsyncMock(side_effect=OptionDomainError('WRITER_FENCED','Epoch changed')),
+        emergency_status=AsyncMock(return_value=None), writer_lease=AsyncMock(return_value=writer), claim_writer=AsyncMock())
+    repository = N(record_lease=AsyncMock(return_value=exit_scope))
+    guardian = OptionGuardian(repository,orders=orders,instance_id='guardian')
+    if owner == 'guardian':
+        assert await guardian.heartbeat(exit_scope) is exit_scope
+        repository.record_lease.assert_awaited_once_with(writer)
+    else:
+        with pytest.raises(OptionDomainError,match='WRITER_FENCED'):
+            await guardian.heartbeat(exit_scope)
+        repository.record_lease.assert_not_awaited()
+    orders.claim_writer.assert_not_awaited()
 
 
 @pytest.mark.asyncio

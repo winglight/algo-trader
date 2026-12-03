@@ -146,6 +146,8 @@ class GuardianRuntime:
     def quote_changed(self, identity):
         details = self.details[identity]
         state = details.session
+        if (identity, 'exit_session') in self.timers:
+            return
         if not self.has_quotes(identity):
             # An exit can price a subset of the frozen plan. Its normal lane
             # still validates the required legs with native execution evidence.
@@ -289,6 +291,8 @@ class GuardianRuntime:
             await self.renew(identity, due_only=True)
         elif kind == 'carry_checkpoint':
             self.request_review(identity, immediate=True)
+        elif kind == 'exit_session':
+            self.enqueue(identity, observe=True)
         elif kind == 'quote_expiry':
             if not self.has_quotes(identity) and identity not in self.quote_expired:
                 self.quote_expired.add(identity)

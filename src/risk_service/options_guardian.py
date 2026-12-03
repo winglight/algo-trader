@@ -19,6 +19,7 @@ from ati_shared_sdk.common.options.market import OptionMarketQuery
 from ati_shared_sdk.common.options.cancel import OptionCancelRequest
 from ati_shared_sdk.common.options.residual import close_selection
 from src.copilot_notifications import CopilotNotifications
+from .options_exit_session import EXIT_SESSION_CLOSED, ExitCalendar
 
 LOGGER = logging.getLogger(__name__)
 ACCOUNT_READ = object()
@@ -40,6 +41,7 @@ class OptionGuardian:
         self.copilot_notifications = CopilotNotifications(pubsub)
         self._exit_locks = {}
         self._exit_input_locks = {}
+        self.exit_calendar = ExitCalendar(market)
         self._writer_locks = WeakValueDictionary()
         self._price_locks = WeakValueDictionary()
 
@@ -106,6 +108,11 @@ class OptionGuardian:
                     guardian_instance_id=self.instance_id, expected_epoch=writer.guardian_epoch, command_id="emergency-return-" + str(uuid4())))
                 return await self.repository.record_lease(lease)
         if renewal_failure is not None:
+            if renewal_failure.code in {'WRITER_FENCED', 'WRITER_LEASE_EXPIRED'}:
+                writer = await orders.writer_lease(state.protection_session_id, state.execution_target)
+                if (writer.guardian_instance_id == self.instance_id and
+                        utc_datetime(writer.expires_at) > datetime.now(timezone.utc)):
+                    return await self.repository.record_lease(writer)
             raise renewal_failure
         # Orders DB decides validity; a recovery reads the emergency state once.
         claim = WriterLeaseClaim(context=state.execution_target, guardian_instance_id=self.instance_id,
@@ -225,6 +232,7 @@ class OptionGuardian:
             basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)
         legs = close_selection(details, residual=details.residual_exit)[0] if (
             details.selected_leg_ids or details.managed_leg_exits) else details.spec.legs
+        await self.require_exit_window(details, legs)
         market_query = OptionMarketQuery(context=state.execution_target, legs=legs,
             bindings=[b for b in details.spec.bindings if b.leg_id in {leg.leg_id for leg in legs}], purpose='PROTECTION',
             max_age_ms=details.spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=details.spec.entry_policy.max_leg_skew_ms)
@@ -259,6 +267,17 @@ class OptionGuardian:
         require_current_round_orders(orders, now=now)
         return (orders, None), market
 
+    async def require_exit_window(self, details, legs):
+        state = details.session
+        resume = await self.exit_calendar.resume_at(details, legs, now=datetime.now(timezone.utc))
+        if resume is not None:
+            if self._runtime is not None:
+                self._runtime.schedule(state.protection_session_id, 'exit_session', resume)
+            raise OptionDomainError(EXIT_SESSION_CLOSED, 'The broker close window is not open. The original exit remains pending.')
+        if EXIT_SESSION_CLOSED in getattr(details, 'health_reasons', ()):
+            await self.repository.clear_exit_session_wait(state.protection_session_id, state.execution_target,
+                owner=self.instance_id, epoch=state.guardian_epoch)
+
     async def _renew_exit_writer(self, state):
         require(state.guardian_owner == self.instance_id and state.lease_expires_at is not None,
                 'WRITER_FENCED', 'Closing must keep the writer that verified the current round.')
@@ -288,6 +307,9 @@ class OptionGuardian:
             market, inputs = None, None
             if details.close_authorization is None:
                 inputs, market = await self.exit_inputs(details)
+            elif self.market is not None:
+                retained = getattr(details.close_authorization, 'market', None)
+                await self.require_exit_window(details, retained.query.legs if retained is not None else details.spec.legs)
             try:
                 authority = await self.repository.authorize_close(state.protection_session_id, state.execution_target,
                     owner=self.instance_id, epoch=state.guardian_epoch, market=market, inputs=inputs)
@@ -328,6 +350,10 @@ class OptionGuardian:
 
     async def _replace_close_current(self, details):
         state = details.session
+        if self.market is not None:
+            legs = close_selection(details, residual=details.residual_exit)[0] if (
+                details.selected_leg_ids or details.managed_leg_exits) else details.spec.legs
+            await self.require_exit_window(details, legs)
         predecessor = state.active_close_group_id
         intent_id = details.active_close_intent_id
         query = ProtectionOrdersQuery(context=state.execution_target, protection_session_id=state.protection_session_id,
@@ -386,11 +412,12 @@ class OptionGuardian:
                     context=state.execution_target, command_id="residual-cancel-" + str(uuid4()),
                     expected_version=item.resource_version, reason="RESIDUAL"))
             return None
+        legs, _, _ = close_selection(current, residual=True)
+        await self.require_exit_window(current, legs)
         prior = next((item.order_group.order_group_id for item in current.orders_evidence.groups if item.active_close), None)
         if prior is None and current.recovery is not None:
             # A new recovery exit is anchored to its retained notice, not to
             # the already consumed replacement link of a historical group.
-            legs, _, _ = close_selection(current, residual=True)
             require(self.market is not None, "EXIT_BLOCKED_PRICE", "Recovery needs current leg quotes.")
             market = await self.market.snapshot(OptionMarketQuery(context=state.execution_target, legs=legs,
                 bindings=[item for item in current.spec.bindings if item.leg_id in {leg.leg_id for leg in legs}], purpose="PROTECTION",
@@ -406,6 +433,7 @@ class OptionGuardian:
             order_group_id=prior, purpose="FLATTEN", guardian_instance_id=self.instance_id, guardian_epoch=state.guardian_epoch))
         current = await self.observe(current)
         legs, _, _ = close_selection(current, residual=True)
+        await self.require_exit_window(current, legs)
         require(self.market is not None, "EXIT_BLOCKED_PRICE", "Residual reduction needs executable leg quotes.")
         market = await self.market.snapshot(OptionMarketQuery(context=state.execution_target, legs=legs,
             bindings=[item for item in current.spec.bindings if item.leg_id in {leg.leg_id for leg in legs}], purpose="PROTECTION",
@@ -468,6 +496,7 @@ class OptionGuardian:
         state = details.session
         if state.guardian_owner != self.instance_id or state.lease_expires_at is None or utc_datetime(state.lease_expires_at) <= datetime.now(timezone.utc):
             return
+        current = details
         try:
             if observe:
                 kwargs = dict(refresh_account=refresh_account)
@@ -476,8 +505,6 @@ class OptionGuardian:
                     kwargs['account_update'] = (ACCOUNT_READ if account_observed is True else
                         None if account_observed is False else ACCOUNT_UNOBSERVED)
                 current = await self.observe(details, **kwargs)
-            else:
-                current = details
             if current.orders_evidence is None:
                 return await self.evaluate(current, observation_only=observation_only)
             authority = current.close_authorization
@@ -583,8 +610,9 @@ class OptionGuardian:
                 await self.close(current)
         except OptionDomainError as exc:
             try:
-                await self.repository.input_failure(state.protection_session_id, state.execution_target,
-                    owner=self.instance_id, epoch=state.guardian_epoch, reason=exc.code)
+                observed_state = current.session
+                await self.repository.input_failure(observed_state.protection_session_id, observed_state.execution_target,
+                    owner=self.instance_id, epoch=observed_state.guardian_epoch, reason=exc.code)
             except OptionDomainError:
                 # A replaced instance cannot publish a new health state.
                 pass

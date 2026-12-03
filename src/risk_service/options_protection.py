@@ -731,6 +731,8 @@ class OptionProtectionRepository:
             require(account.account_sequence >= details.account_evidence.account_sequence,
                     "PROTECTION_EVIDENCE_STALE", "Account evidence cannot move backwards.")
         updates, reasons = reconcile_protection(details, orders, account, now=await self._now(session))
+        if details.active_close_intent_id and 'EXIT_SESSION_CLOSED' in details.health_reasons:
+            reasons = sorted({*reasons, 'EXIT_SESSION_CLOSED'})
         updates.update(orders_checkpoint=orders.checkpoint,
             account_checkpoint=account.checkpoint if account is not None else details.session.account_checkpoint)
         result = self._change(details, session=updates, health_reasons=reasons,
@@ -760,6 +762,7 @@ class OptionProtectionRepository:
             details = await self._read(session, identity, target)
             await self._writer(session, details, owner, epoch)
             price_only = reason in {'QUOTE_EXPIRED', 'QUOTE_MISSING', 'MARKET_DATA_UNAVAILABLE', 'OPTION_STREAM_UNAVAILABLE'}
+            wait_only = reason == 'EXIT_SESSION_CLOSED'
             price_blocked = details.active_close_intent_id is not None and (price_only or reason in {
                 "EXIT_BLOCKED_PRICE", "PRICE_POLICY_EXCEEDED", "ZERO_NET_PRICE_UNSUPPORTED"})
             reasons = set(details.health_reasons + [reason])
@@ -767,15 +770,26 @@ class OptionProtectionRepository:
                 # Price availability is a health flag, not loss of the known
                 # inventory, exit intent or active closing-order state.
                 reasons.add("EXIT_BLOCKED_PRICE")
-            status = details.session.status if price_only or price_blocked else 'RECOVERING'
+            status = details.session.status if wait_only or price_only or price_blocked else 'RECOVERING'
             if sorted(reasons) == sorted(details.health_reasons) and status == details.session.status:
                 # Repeated source failures do not create a new financial fact.
                 # Keep the original receipt/version and avoid flooding SSE and
                 # the shared account journal with unchanged health flags.
                 return details
-            result = self._change(details, session={} if price_only or price_blocked else {"status": "RECOVERING"},
+            result = self._change(details, session={} if wait_only or price_only or price_blocked else {"status": "RECOVERING"},
                 health_reasons=sorted(reasons))
             return await self._save(session, result, "PROTECTION_INPUTS_UNAVAILABLE")
+
+    async def clear_exit_session_wait(self, identity, target, *, owner, epoch):
+        async with self.sessions() as session:
+            await self.exposure._lock(session, account_key(target))
+            details = await self._read(session, identity, target)
+            await self._writer(session, details, owner, epoch)
+            if 'EXIT_SESSION_CLOSED' in details.health_reasons:
+                details = await self._save(session, self._change(details,
+                    health_reasons=[reason for reason in details.health_reasons if reason != 'EXIT_SESSION_CLOSED']),
+                    'PROTECTION_INPUTS_OBSERVED')
+            return details
 
     async def retire_expired_unsent(self, proof):
         from ati_shared_sdk.common.options.cancel import OptionUnsentCancellation
