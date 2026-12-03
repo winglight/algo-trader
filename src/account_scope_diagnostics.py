@@ -24,7 +24,7 @@ def account_scope_detail(code: str, reason: str | None = None) -> dict[str, str]
     return detail
 
 
-def log_account_scope_failure(logger, error: Exception, *, stage: str) -> None:
+def log_account_scope_failure(logger, error: Exception, *, stage: str, elapsed_ms: int | None = None) -> None:
     """Retain the failure boundary without SQL, parameters or exception text."""
     driver = error.orig if isinstance(error, DBAPIError) else error
     args = getattr(driver, 'args', ())
@@ -34,6 +34,8 @@ def log_account_scope_failure(logger, error: Exception, *, stage: str) -> None:
         'error_type': type(error).__name__, 'driver_error_type': type(driver).__name__,
         'database_error_code': code,
     }
+    if elapsed_ms is not None:
+        evidence["elapsed_ms"] = elapsed_ms
     logger.error(
         'Account scope read failed (stage=%s, error_type=%s, driver_error_type=%s, database_error_code=%s)',
         stage, evidence['error_type'], evidence['driver_error_type'], code, extra=evidence,

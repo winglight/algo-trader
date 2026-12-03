@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -8,6 +9,22 @@ from src.orders.daily_metrics_cache import (
     BindingVersion, DailyMetricsCache, binding_version_provider, day_bounds,
 )
 from src.orders.performance_service import CurrentPerformanceAccountScope, PerformanceScopeError, PerformanceService
+
+
+def binding_repository(fetch_one, *, acquire=None):
+    @asynccontextmanager
+    async def session_factory():
+        async def checkout():
+            if acquire is not None:
+                await acquire()
+
+        async def execute(sql, parameters):
+            row = await fetch_one(sql, parameters)
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(first=lambda: row))
+
+        yield SimpleNamespace(acquire_connection=checkout, execute=execute)
+
+    return SimpleNamespace(session_factory=session_factory)
 
 
 def fixture(monkeypatch):
@@ -140,13 +157,13 @@ def test_binding_read_uses_only_nonsecret_metadata_and_detects_selection_race():
             assert "secret" not in sql and "broker_account_ref" not in sql and "enabled" not in sql
             return {"profile_id": "paper", "adapter_type": "ib", "current_broker_account_id": "logical", "revision": 1,
                     "account_id": "logical", "account_status": "verified", "account_deleted_at": None}
-        provider = binding_version_provider(SimpleNamespace(fetch_one=row), selected)
+        provider = binding_version_provider(binding_repository(row), selected)
         assert await provider() == BindingVersion("paper", "ib", "logical", 1)
         sequence = iter(["paper", "live"])
         async def racing():
             return next(sequence)
         with pytest.raises(PerformanceScopeError, match="ACCOUNT_SCOPE_CHANGED"):
-            await binding_version_provider(SimpleNamespace(fetch_one=row), racing)()
+            await binding_version_provider(binding_repository(row), racing)()
     asyncio.run(run())
 
 
@@ -164,12 +181,55 @@ def test_binding_metadata_retains_safe_failure_reason(changes, reason):
             return {"profile_id": "paper", "adapter_type": "ib", "current_broker_account_id": "logical",
                     "revision": 1, "account_id": "logical", "account_status": "verified",
                     "account_deleted_at": None, **changes}
-        provider = binding_version_provider(SimpleNamespace(fetch_one=row), selected)
+        provider = binding_version_provider(binding_repository(row), selected)
         with pytest.raises(PerformanceScopeError) as error:
             await provider()
         assert error.value.detail == {"code": "ACCOUNT_SCOPE_UNAVAILABLE", "reason": reason,
                                       "message": f"ACCOUNT_SCOPE_UNAVAILABLE: {reason}"}
     asyncio.run(run())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["selection.read", "database.checkout", "database.query", "selection.recheck"])
+async def test_binding_timeout_reports_the_waiting_phase_and_recovers(monkeypatch, caplog, phase):
+    from src.orders import daily_metrics_cache
+
+    monkeypatch.setattr(daily_metrics_cache, "MANIFEST_TIMEOUT_SECONDS", 0.02)
+    fail = True
+    reads = 0
+
+    async def wait_if_failed(current):
+        if phase == current and fail:
+            await asyncio.Event().wait()
+
+    async def selected():
+        nonlocal reads
+        reads += 1
+        await wait_if_failed("selection.read" if reads % 2 else "selection.recheck")
+        return "paper"
+
+    async def checkout():
+        await wait_if_failed("database.checkout")
+
+    async def fetch(_, __):
+        await wait_if_failed("database.query")
+        return {"profile_id": "paper", "adapter_type": "ib", "current_broker_account_id": "logical",
+                "revision": 1, "account_id": "logical"}
+
+    cache, state = fixture(monkeypatch)
+    cache.binding_provider = binding_version_provider(binding_repository(fetch, acquire=checkout), selected)
+    start, end = day_bounds(state.now)
+    with pytest.raises(PerformanceScopeError) as exc:
+        await cache.read([7], start_at=start, end_at=end)
+    assert exc.value.detail["reason"] == "PROVIDER_TIMEOUT"
+    record, = caplog.records
+    assert record.stage == f"binding.{phase}"
+    assert record.elapsed_ms >= 0
+    assert record.database_error_code is None
+    fail = False
+    state.account = "logical"
+    await cache.refresh()
+    assert (await cache.read([7], start_at=start, end_at=end))[0]["daily_pnl"] == 10
 
 
 def test_ny_dst_day_boundaries():

@@ -30,6 +30,7 @@ from src.server.market_data import (
     MarketDataServiceError,
     MarketDataServiceResponseError,
 )
+from src.server.risk import RiskServiceResponseError, RiskServiceUnavailable
 from src.server.routes.license import LICENSE_RECOVERY_TOPIC, publish_license_snapshot
 from src.server.routes.auth import build_current_user_payload
 from src.server.license import screeners_access_allowed
@@ -252,17 +253,35 @@ def _compact_exit_summary_payload(payload: Any) -> dict[str, Any]:
 
 
 async def _push_exit_summary_snapshot(app: Any, hub: WebSocketHub, client_id: str) -> None:
-    risk_client = getattr(app.state, "risk_client", None)
-    if risk_client is None:
-        return
-    try:
-        payload = await risk_client.exit_summary(limit=80)
-    except Exception:
-        LOGGER.exception(
-            "Failed to push risk.exit.summary snapshot to WebSocket client %s",
-            client_id,
-        )
-        return
+    delay = 1
+    while True:
+        retry = True
+        try:
+            risk_client = getattr(app.state, "risk_client", None)
+            if risk_client is None:
+                raise RiskServiceUnavailable("Risk client is not configured yet")
+            payload = await risk_client.exit_summary(limit=80)
+            break
+        except RiskServiceUnavailable:
+            pass
+        except RiskServiceResponseError as exc:
+            retry = exc.status_code in {502, 503, 504}
+        except Exception:
+            LOGGER.exception("Failed to read exit summary for WebSocket client %s", client_id)
+            retry = False
+        if delay == 1:
+            LOGGER.warning("Exit summary temporarily unavailable for WebSocket client %s", client_id)
+            await hub.send_direct(client_id, {
+                "type": "error",
+                "action": "subscribe",
+                "topic": "risk.exit.summary",
+                "code": "risk_exit_summary_unavailable",
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            })
+        if not retry:
+            return
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, 30)
     await hub.send_direct(
         client_id,
         {
@@ -508,6 +527,7 @@ async def websocket_events(websocket: WebSocket) -> None:
     LOGGER.debug("WebSocket client %s connected", client_id)
     await hub.register_client(client_id, websocket, user=metadata)
     account_updates_subscribed = False
+    exit_summary_task: asyncio.Task[None] | None = None
 
     try:
         await _send_json_safe(
@@ -765,6 +785,10 @@ async def websocket_events(websocket: WebSocket) -> None:
                     ]
                 elif isinstance(raw_topics, str):
                     unsubscribed_topics = [raw_topics]
+                if "risk.exit.summary" in unsubscribed_topics and exit_summary_task is not None:
+                    exit_summary_task.cancel()
+                    await asyncio.gather(exit_summary_task, return_exceptions=True)
+                    exit_summary_task = None
                 if 'orders.snapshot' in unsubscribed_topics and broadcaster is not None:
                     broadcaster.remove_client_query(client_id)
                 if account_updates_subscribed and ACCOUNT_UPDATE_TOPICS.intersection(
@@ -861,8 +885,8 @@ async def websocket_events(websocket: WebSocket) -> None:
                             "timestamp": datetime.now(timezone.utc).isoformat(),
                         },
                     )
-                if "risk.exit.summary" in topics:
-                    await _push_exit_summary_snapshot(app, hub, client_id)
+                if "risk.exit.summary" in topics and (exit_summary_task is None or exit_summary_task.done()):
+                    exit_summary_task = asyncio.create_task(_push_exit_summary_snapshot(app, hub, client_id))
                 for topic, account_id in halt_accounts.items():
                     if topic in topics:
                         await _push_global_halt_snapshot(app, hub, client_id, topic, account_id)
@@ -989,6 +1013,9 @@ async def websocket_events(websocket: WebSocket) -> None:
         raise
     finally:
         LOGGER.debug("Cleaning up WebSocket client %s", client_id)
+        if exit_summary_task is not None:
+            exit_summary_task.cancel()
+            await asyncio.gather(exit_summary_task, return_exceptions=True)
         if account_updates_subscribed:
             try:
                 await _unsubscribe_account_updates(app, client_id)

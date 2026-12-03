@@ -7,9 +7,12 @@ from copy import copy, deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import logging
+from time import monotonic
 from zoneinfo import ZoneInfo
 
-from .performance_service import PerformanceScopeError, PerformanceService
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
+
+from .performance_service import MANIFEST_TIMEOUT_SECONDS, PerformanceScopeError, PerformanceService
 from src.performance_cache import CachedPerformanceLedger
 from src.account_scope_diagnostics import log_account_scope_failure
 
@@ -37,34 +40,50 @@ class BindingVersion:
 def binding_version_provider(repository, selection_provider):
     """Read existing non-secret binding metadata, not Runner or account credentials."""
     async def read():
-        selected = await selection_provider()
-        if not selected:
-            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "ACTIVE_PROFILE_MISSING")
-        row = await repository.fetch_one(
-            "SELECT p.profile_id, p.adapter_type, p.current_broker_account_id, p.revision, "
-            "a.id AS account_id, a.deleted_at AS account_deleted_at "
-            "FROM broker_adapter_profiles p LEFT JOIN broker_accounts a "
-            "ON a.id = p.current_broker_account_id AND a.profile_id = p.id "
-            "WHERE p.profile_id = ? AND p.deleted_at IS NULL",
-            (selected,),
-        )
-        if not row:
-            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "PROFILE_NOT_FOUND")
-        if not row.get("current_broker_account_id"):
-            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "ACCOUNT_UNBOUND")
-        if not row.get("account_id"):
-            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "ACCOUNT_NOT_FOUND")
-        if row.get("account_deleted_at") is not None:
-            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "ACCOUNT_DELETED")
-        revision = row.get("revision")
-        if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
-            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "PROFILE_REVISION_INVALID")
-        values = [row.get(k) for k in ("profile_id", "adapter_type", "current_broker_account_id")]
-        if any(not isinstance(v, str) or not v or v != v.strip() for v in values):
-            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE")
-        if values[0] != selected or selected != await selection_provider():
-            raise PerformanceScopeError("ACCOUNT_SCOPE_CHANGED", "ACTIVE_PROFILE_CHANGED")
-        return BindingVersion(*values, revision)
+        stage, started = "binding.selection.read", monotonic()
+        try:
+            async with asyncio.timeout(MANIFEST_TIMEOUT_SECONDS):
+                selected = await selection_provider()
+                if not selected:
+                    raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "ACTIVE_PROFILE_MISSING")
+                stage, started = "binding.database.checkout", monotonic()
+                async with repository.session_factory() as session:
+                    await session.acquire_connection()
+                    stage, started = "binding.database.query", monotonic()
+                    result = await session.execute(
+                        "SELECT p.profile_id, p.adapter_type, p.current_broker_account_id, p.revision, "
+                        "a.id AS account_id, a.deleted_at AS account_deleted_at "
+                        "FROM broker_adapter_profiles p LEFT JOIN broker_accounts a "
+                        "ON a.id = p.current_broker_account_id AND a.profile_id = p.id "
+                        "WHERE p.profile_id = ? AND p.deleted_at IS NULL",
+                        (selected,),
+                    )
+                    row = result.mappings().first()
+                    stage, started = "binding.database.release", monotonic()
+                if not row:
+                    raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "PROFILE_NOT_FOUND")
+                if not row.get("current_broker_account_id"):
+                    raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "ACCOUNT_UNBOUND")
+                if not row.get("account_id"):
+                    raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "ACCOUNT_NOT_FOUND")
+                if row.get("account_deleted_at") is not None:
+                    raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "ACCOUNT_DELETED")
+                revision = row.get("revision")
+                if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
+                    raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "PROFILE_REVISION_INVALID")
+                values = [row.get(k) for k in ("profile_id", "adapter_type", "current_broker_account_id")]
+                if any(not isinstance(v, str) or not v or v != v.strip() for v in values):
+                    raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE")
+                stage, started = "binding.selection.recheck", monotonic()
+                if values[0] != selected or selected != await selection_provider():
+                    raise PerformanceScopeError("ACCOUNT_SCOPE_CHANGED", "ACTIVE_PROFILE_CHANGED")
+                return BindingVersion(*values, revision)
+        except PerformanceScopeError:
+            raise
+        except Exception as error:
+            log_account_scope_failure(LOGGER, error, stage=stage, elapsed_ms=round((monotonic() - started) * 1000))
+            reason = "PROVIDER_TIMEOUT" if isinstance(error, (TimeoutError, PoolTimeoutError)) else "DATABASE_UNAVAILABLE"
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", reason) from None
     return read
 
 
@@ -89,9 +108,8 @@ class DailyMetricsCache:
         self._wake.set()
 
     async def _binding(self):
-        from .performance_service import MANIFEST_TIMEOUT_SECONDS
         try:
-            return await asyncio.wait_for(self.binding_provider(), timeout=MANIFEST_TIMEOUT_SECONDS)
+            return await self.binding_provider()
         except PerformanceScopeError:
             raise
         except TimeoutError as error:
@@ -107,8 +125,6 @@ class DailyMetricsCache:
             try:
                 start, end = day_bounds(self.clock())
                 provider = self.repository.performance_account_scope_provider
-                from .performance_service import MANIFEST_TIMEOUT_SECONDS
-
                 async def read_scope():
                     try:
                         return await asyncio.wait_for(provider(), timeout=MANIFEST_TIMEOUT_SECONDS)
@@ -290,9 +306,10 @@ class DailyMetricsCache:
                         needs_refresh = (self._snapshot is None
                                          or self._snapshot[1:3] != day_bounds(self.clock())
                                          or self._snapshot[0] != await self._binding())
-                    except Exception:
+                    except PerformanceScopeError as exc:
                         self._snapshot = None
-                        needs_refresh = False
+                        self._error = exc
+                        needs_refresh = True
         finally:
             for task in listener_tasks:
                 task.cancel()
