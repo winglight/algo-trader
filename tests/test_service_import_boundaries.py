@@ -68,6 +68,7 @@ IMAGES = [
     ("Dockerfile.account", "account"), ("Dockerfile.market_data", "market_data"),
     ("Dockerfile.broker_runner", "broker_runner"), ("Dockerfile.risk", "risk_service"),
     ("Dockerfile.strategy-spec-service", "strategy_spec_service"),
+    ("Dockerfile.copilot-service", "copilot_service"),
     ("Dockerfile.audit-service", "audit_service"),
     ("Dockerfile.screeners", "screeners"),
 ]
@@ -134,7 +135,10 @@ def test_image_build_steps_and_application_import_with_only_packaged_source(tmp_
     if package == "risk_service":
         assert not (tmp_path / "src/risk").exists()
         assert (tmp_path / "config/risk_service.env").is_file()
-    run_python(["-c", f"from src.{package}.application import create_app; assert callable(create_app)"], "application import")
+    if package == "copilot_service":
+        run_python(["-c", "from src.copilot_service.bootstrap import create_runtime"], "runtime import")
+    else:
+        run_python(["-c", f"from src.{package}.application import create_app; assert callable(create_app)"], "application import")
     if package == "orders":
         run_python(["-c", """
 from src.orders.performance_service import PerformanceScopeError

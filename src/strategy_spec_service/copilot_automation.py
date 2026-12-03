@@ -12,8 +12,8 @@ from ati_shared_sdk.common.copilot.authorization import ProductAuthority
 from ati_shared_sdk.common.copilot.contracts import canonical
 from ati_shared_sdk.common.session_risk import session_calendar
 from ati_shared_sdk.common.pricing_defaults import resolve_min_price_increment
-from src.copilot_service.repository import CopilotRepository
-from src.risk_service.session_calendar import BrokerSessionCalendar
+from src.broker_session_calendar import BrokerSessionCalendar
+from src.copilot_repository import CopilotRepository
 from .copilot_automation_contract import TASKS, TaskConfig, schedule, windows
 from .copilot_conditional import (
     JOURNAL, MAX_FINAL_EVENT_AGE, first_eligible_bar, locked, make_plan, notify,

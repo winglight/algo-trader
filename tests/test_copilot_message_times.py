@@ -59,7 +59,7 @@ async def test_question_and_response_times_remain_distinct_and_owner_scoped(monk
         ('queued','chat','request2','chat','queued','{"text":"next question"}',None,None,2000,2001),
         ('foreign','other-chat','request3','chat','completed','{}','{}',None,3000,4000)])
     repo = repository(CopilotRepository, db)
-    monkeypatch.setattr('src.copilot_service.repository.time.time', lambda: pytest.fail('Reads must not invent a timestamp'))
+    monkeypatch.setattr('src.copilot_repository.time.time', lambda: pytest.fail('Reads must not invent a timestamp'))
     history = await repo.history('owner', 'chat')
     assert len(history) == 2
     assert history[0]['respondedAt'] is None

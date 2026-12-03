@@ -12,6 +12,7 @@ SERVICE_OWNERS = {
     "account": "account", "orders": "orders", "market_data": "market-data",
     "risk_service": "risk", "strategy_spec_service": "strategy-spec",
     "audit_service": "audit", "screeners": "screeners",
+    "copilot_service": "copilot",
     "ml_inference_runtime": "ml-inference-runtime",
     "broker_runner": "broker-runner", "broker_adapters": "broker-runner", "ib": "broker-runner",
 }
