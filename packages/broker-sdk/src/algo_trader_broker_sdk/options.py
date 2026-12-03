@@ -474,6 +474,7 @@ class ContractPage(OptionDTO):
     listed_expirations: tuple[str, ...] | None = field(default=None, metadata={"omit_if_none": True})
     checked_candidates: int | None = field(default=None, metadata={"omit_if_none": True})
     next_strike_page: int | None = field(default=None, metadata={"omit_if_none": True})
+    unverified_candidates: int | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
@@ -486,6 +487,10 @@ class ContractPage(OptionDTO):
                   == self.listed_expirations, "Listed expirations must be unique ordered ISO dates")
         if self.checked_candidates is not None:
             check(len(self.contracts) <= self.checked_candidates <= 200, "Invalid checked-candidate count")
+        if self.unverified_candidates is not None:
+            check(self.checked_candidates is not None
+                  and 0 <= self.unverified_candidates <= self.checked_candidates - len(self.contracts)
+                  and (not self.unverified_candidates or not self.complete), "Invalid unverified-candidate count")
         if self.next_strike_page is not None:
             check(self.checked_candidates is not None and not self.complete and self.next_cursor is None
                   and 1 <= self.next_strike_page <= 2500, "Invalid next indexed strike page")
