@@ -185,7 +185,12 @@ def step(receipt, bar, now):
         return terminal(receipt, "invalidated", "COPILOT_CONDITIONAL_BAR_GAP")
     long = plan["side"] == "buy"
     threshold, stop, target = amount(plan["breakoutPrice"]), amount(plan["stopLossPrice"]), amount(first_target(plan))
-    advanced = {**receipt, "lastBarEnd": bar.end.isoformat(), "revision": receipt["revision"] + 1}
+    advanced = {
+        **receipt,
+        "lastBarEnd": bar.end.isoformat(),
+        "lastBarClosePrice": format(bar.close, "f"),
+        "revision": receipt["revision"] + 1,
+    }
     exit_touched = (bar.low <= stop or bar.high >= target) if long else (bar.high >= stop or bar.low <= target)
     if exit_touched:
         return {**advanced, "status": "invalidated", "reason": "COPILOT_CONDITIONAL_EXIT_LEVEL_ALREADY_TOUCHED"}

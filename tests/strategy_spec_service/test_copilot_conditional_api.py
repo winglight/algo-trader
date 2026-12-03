@@ -239,6 +239,8 @@ class ConditionalApiTests(IsolatedAsyncioTestCase):
         waiting = (await self.client.get(PATH)).json()
         self.assertEqual(waiting["status"], "waiting_entry")
         self.assertTrue(waiting["setupConfirmed"])
+        self.assertEqual(waiting["lastBarEnd"], confirmed(40)["end"])
+        self.assertEqual(waiting["lastBarClosePrice"], "25896")
         self.assertEqual(waiting["expiresAt"], waiting["lastEligibleCloseAt"]+60)
         self.assertEqual(updates[-1]["status"], "waiting_entry")
         self.risk.evaluate_order.assert_not_awaited()
