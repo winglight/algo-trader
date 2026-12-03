@@ -147,6 +147,10 @@ class GuardianRuntime:
         details = self.details[identity]
         state = details.session
         if not self.has_quotes(identity):
+            # An exit can price a subset of the frozen plan. Its normal lane
+            # still validates the required legs with native execution evidence.
+            if details.active_close_intent_id is not None or details.managed_leg_exits:
+                self.enqueue(identity)
             return
         if (not quote_rule_eligible(details)
                 or state.guardian_owner != self.guardian.instance_id or state.lease_expires_at is None

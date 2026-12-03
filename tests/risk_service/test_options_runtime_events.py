@@ -382,7 +382,8 @@ async def test_old_expiry_callback_does_not_renew_again_after_due_keepalive():
 @pytest.mark.asyncio
 async def test_incomplete_quotes_do_not_enqueue_protection_and_expiry_is_reported_once():
     actor = runtime()
-    actor.details['session'] = N(session=N(execution_target=object(), guardian_epoch=1))
+    actor.details['session'] = N(session=N(execution_target=object(), guardian_epoch=1),
+        active_close_intent_id=None, managed_leg_exits=False)
     actor.has_quotes = Mock(return_value=False)
     actor.enqueue = Mock()
 
@@ -392,6 +393,18 @@ async def test_incomplete_quotes_do_not_enqueue_protection_and_expiry_is_reporte
 
     actor.enqueue.assert_not_called()
     actor.guardian.repository.input_failure.assert_awaited_once()
+    await actor.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('close_intent,managed', [('close', False), (None, True)])
+async def test_incomplete_plan_quotes_still_wake_exits_using_only_a_subset(close_intent, managed):
+    actor = runtime()
+    actor.details['session'] = N(session=N(), active_close_intent_id=close_intent, managed_leg_exits=managed)
+    actor.has_quotes = Mock(return_value=False)
+    actor.enqueue = Mock()
+    actor.quote_changed('session')
+    actor.enqueue.assert_called_once_with('session')
     await actor.close()
 
 
