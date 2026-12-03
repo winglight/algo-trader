@@ -11,7 +11,7 @@ from src.orders.daily_metrics_cache import (
 from src.orders.performance_service import CurrentPerformanceAccountScope, PerformanceScopeError, PerformanceService
 
 
-def binding_repository(fetch_one, *, acquire=None):
+def binding_repository(fetch_one, *, acquire=None, explicit_checkout=True):
     @asynccontextmanager
     async def session_factory():
         async def checkout():
@@ -22,7 +22,10 @@ def binding_repository(fetch_one, *, acquire=None):
             row = await fetch_one(sql, parameters)
             return SimpleNamespace(mappings=lambda: SimpleNamespace(first=lambda: row))
 
-        yield SimpleNamespace(acquire_connection=checkout, execute=execute)
+        session = SimpleNamespace(execute=execute)
+        if explicit_checkout:
+            session.acquire_connection = checkout
+        yield session
 
     return SimpleNamespace(session_factory=session_factory)
 
@@ -146,7 +149,8 @@ def test_binding_race_discards_projection_and_failed_refresh_clears_cache(monkey
     asyncio.run(run())
 
 
-def test_binding_read_uses_only_nonsecret_metadata_and_detects_selection_race():
+@pytest.mark.parametrize("explicit_checkout", [True, False])
+def test_binding_read_uses_only_nonsecret_metadata_and_detects_selection_race(explicit_checkout):
     async def run():
         calls = []
         async def selected():
@@ -157,13 +161,14 @@ def test_binding_read_uses_only_nonsecret_metadata_and_detects_selection_race():
             assert "secret" not in sql and "broker_account_ref" not in sql and "enabled" not in sql
             return {"profile_id": "paper", "adapter_type": "ib", "current_broker_account_id": "logical", "revision": 1,
                     "account_id": "logical", "account_status": "verified", "account_deleted_at": None}
-        provider = binding_version_provider(binding_repository(row), selected)
+        repository = binding_repository(row, explicit_checkout=explicit_checkout)
+        provider = binding_version_provider(repository, selected)
         assert await provider() == BindingVersion("paper", "ib", "logical", 1)
         sequence = iter(["paper", "live"])
         async def racing():
             return next(sequence)
         with pytest.raises(PerformanceScopeError, match="ACCOUNT_SCOPE_CHANGED"):
-            await binding_version_provider(binding_repository(row), racing)()
+            await binding_version_provider(repository, racing)()
     asyncio.run(run())
 
 

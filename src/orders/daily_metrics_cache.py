@@ -48,7 +48,9 @@ def binding_version_provider(repository, selection_provider):
                     raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "ACTIVE_PROFILE_MISSING")
                 stage, started = "binding.database.checkout", monotonic()
                 async with repository.session_factory() as session:
-                    await session.acquire_connection()
+                    checkout = getattr(session, "acquire_connection", None)
+                    if checkout is not None:
+                        await checkout()
                     stage, started = "binding.database.query", monotonic()
                     result = await session.execute(
                         "SELECT p.profile_id, p.adapter_type, p.current_broker_account_id, p.revision, "
