@@ -1273,6 +1273,7 @@ class MarketSubscriptionCoordinator:
                         enable_latest_price=owner_state.latest_price > 0,
                         enable_bars=owner_state.bars > 0,
                         bar_timeframe=record.timeframe,
+                        bar_use_rth=False,
                         metadata=metadata or None,
                     )
                 )

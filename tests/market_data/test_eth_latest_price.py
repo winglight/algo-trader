@@ -59,4 +59,6 @@ async def test_eth_ticker_snapshot_reaches_native_broker_before_rth(monkeypatch)
     with pytest.raises(RuntimeError, match="native broker boundary reached"):
         await service.get_latest_ticker_by_symbol("QQQ")
     service._resolve_contract.assert_awaited_once()
-    assert service._resolve_contract.await_args.args[0] is config
+    snapshot = service._resolve_contract.await_args.args[0]
+    assert snapshot.bar_use_rth is False and snapshot.ticker_snapshot is True
+    assert config.ticker_snapshot is False

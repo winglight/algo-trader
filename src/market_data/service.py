@@ -7326,8 +7326,8 @@ class MarketDataService:
             enable_bars=False,
             ticker_snapshot=snapshot,
         )
-        if snapshot is not None:
-            snapshot_config.ticker_snapshot = snapshot
+        if config is not None and snapshot is not None:
+            snapshot_config = replace(config, ticker_snapshot=snapshot)
         paused, _ = self._live_market_data_paused(
             symbol=snapshot_config.symbol,
             exchange=snapshot_config.exchange,

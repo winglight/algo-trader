@@ -103,6 +103,7 @@ async def test_shared_record_lease_refresh_preserves_each_owners_price_priority(
         request = client.starts[-1]
         assert request.owner_id == 'ws:' + owner
         assert request.metadata.get('price_usage') == ('display' if owner == 'watch' else None)
+        assert request.to_payload()['bar_use_rth'] is False
     await coordinator.unsubscribe('chart', ['market.dom-SPY'])
     record = await coordinator.get_subscription_record('SPY')
     assert all('price_usage' not in item for item in record.owners['ws:chart'].metadata_items())
