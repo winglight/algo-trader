@@ -35,6 +35,10 @@ EXIT_PRIORITY = {"RESIDUAL": 0, "ASSIGNMENT": 0, "GLOBAL_HALT": 0, "TIME": 1, "U
 # explicit failed/unavailable Account observation and clears that source.
 ACCOUNT_UNOBSERVED = object()
 LOGGER = logging.getLogger(__name__)
+PROTECTION_OBSERVATIONS = frozenset({
+    'GUARDIAN_LEASE_OBSERVED', 'PROTECTION_INPUTS_OBSERVED', 'PROTECTION_INPUTS_UNAVAILABLE',
+    'PROTECTION_EVALUATED', 'OVERNIGHT_REVIEWED',
+})
 
 
 def quote_rule_eligible(details):
@@ -82,6 +86,11 @@ def protection_progress(details):
     trail = (details.leg_stops, details.leg_targets) if details.trail_mode is not None else None
     return (state.status, state.actual_legs, state.active_close_group_id, details.active_close_intent_id,
             details.close_reason, details.requested_groups, trail)
+
+
+def same_protection(before, after):
+    state = after.session.model_copy(update={'resource_version': before.session.resource_version})
+    return before == after.model_copy(update={'session': state})
 
 
 def close_authority_projection(details):
@@ -197,8 +206,9 @@ class OptionProtectionRepository:
         # exact database bytes and hash, not just a version or identity.
         self._remember(params['id'], params['hash'], params['payload'], details)
         written = perf_counter()
-        await self.exposure._event(session, params["key"], params["id"], kind,
-            {"session_id": params["id"], "resource_version": params["version"], "state": wire})
+        if kind not in PROTECTION_OBSERVATIONS:
+            await self.exposure._event(session, params["key"], params["id"], kind,
+                {"session_id": params["id"], "resource_version": params["version"], "state": wire})
         if kind in {'CLOSE_PERMIT_ISSUED', 'CLOSE_REPLACEMENT_AUTHORIZED'}:
             LOGGER.warning('Option close persistence timing kind=%s validation_ms=%s encoding_ms=%s write_ms=%s event_ms=%s bytes=%s',
                 kind, int((validated-started)*1000), int((serialized-validated)*1000),
@@ -207,8 +217,7 @@ class OptionProtectionRepository:
         # Do not turn them into periodic downstream projection reads.
         if kind != 'GUARDIAN_LEASE_OBSERVED':
             notify_committed(session, 'risk.options.state', params['key'])
-        if kind not in {'GUARDIAN_LEASE_OBSERVED', 'PROTECTION_INPUTS_OBSERVED',
-                        'PROTECTION_INPUTS_UNAVAILABLE', 'PROTECTION_EVALUATED', 'OVERNIGHT_REVIEWED'}:
+        if kind not in PROTECTION_OBSERVATIONS:
             notify_committed(session, 'risk.options.progress', params['key'])
         if kind in {'TIGHTEN', 'REQUEST_CLOSE', 'TRAIL_MODE_CHANGED', 'OVERNIGHT_APPROVED', 'HOLDING_REVISED',
                     'LATE_EXPOSURE_RESTORED', 'RESIDUAL_EXIT_REQUESTED','PARTIAL_CLOSE_COMPLETED'}:
@@ -625,23 +634,22 @@ class OptionProtectionRepository:
                     "WRITER_FENCED", "A previous Guardian cannot restore its authority.")
             require(lease.guardian_epoch != state.guardian_epoch or state.lease_expires_at is None or
                     utc_datetime(lease.expires_at) >= utc_datetime(state.lease_expires_at), "WRITER_FENCED", "Lease receipt is stale.")
-            changed_owner = state.guardian_owner is not None and (state.guardian_owner, state.guardian_epoch) != (lease.guardian_instance_id, lease.guardian_epoch)
+            same_writer = (state.guardian_owner, state.guardian_epoch) == (lease.guardian_instance_id, lease.guardian_epoch)
+            changed_owner = state.guardian_owner is not None and not same_writer
             reasons = set(details.health_reasons) - {"GUARDIAN_LEASE_REQUIRED"}
             if changed_owner:
                 reasons.add("RECOVERY_RECONCILIATION_REQUIRED")
-            if (state.guardian_owner, state.guardian_epoch) == (lease.guardian_instance_id, lease.guardian_epoch) and reasons == set(details.health_reasons):
+            if same_writer and reasons == set(details.health_reasons):
                 # A renewal by the same writer extends its lease without
                 # invalidating a price edit for the unchanged protection.
+                if state.lease_expires_at is not None and utc_datetime(state.lease_expires_at) == utc_datetime(lease.expires_at):
+                    return details
                 details = details.model_copy(update={'session':state.model_copy(update={'lease_expires_at':lease.expires_at})})
             else:
                 details = self._change(details, session=dict(guardian_owner=lease.guardian_instance_id,
                     guardian_epoch=lease.guardian_epoch, lease_expires_at=lease.expires_at,
                     status="RECOVERING" if changed_owner else state.status), health_reasons=sorted(reasons))
-            result = await self._save(session, details, "GUARDIAN_LEASE_OBSERVED")
-            if changed_owner:
-                notify_committed(session, 'risk.options.state', account_key(lease.execution_target))
-                notify_committed(session, 'risk.options.progress', account_key(lease.execution_target))
-            return result
+            return await self._save(session, details, 'GUARDIAN_LEASE_OBSERVED' if same_writer else 'GUARDIAN_WRITER_CHANGED')
 
     async def recovery_targets(self, *, after="", limit=100):
         async with self.sessions() as session:
@@ -740,6 +748,8 @@ class OptionProtectionRepository:
             details = await self._read(session, query.protection_session_id, query.context)
             await self._writer(session, details, owner, epoch)
             result = await self._merge_inputs(session, details, orders, account)
+            if same_protection(details, result):
+                return details
             if protection_progress(details) != protection_progress(result):
                 notify_committed(session, 'risk.options.progress', account_key(query.context))
             return await self._save(session, result, "PROTECTION_INPUTS_OBSERVED")
@@ -937,6 +947,15 @@ class OptionProtectionRepository:
                 market_evidence=market.model_dump(mode="json") if market else None, last_evaluation=evaluation.model_dump(mode="json"))
             if partial_quote and partial_quote_progress(details) == partial_quote_progress(result):
                 return details
+            if details.last_evaluation is not None and same_protection(details, result.model_copy(update={
+                'last_evaluation': evaluation.model_copy(update={'evaluated_at': details.last_evaluation.evaluated_at}),
+            })):
+                return details
+            exit_changed = result.active_close_intent_id is not None and (
+                result.active_close_intent_id, result.close_reason, result.requested_groups, result.selected_leg_ids
+            ) != (details.active_close_intent_id, details.close_reason, details.requested_groups, details.selected_leg_ids)
+            if exit_changed:
+                return await self._save(session, result, 'PROTECTION_EXIT_TRIGGERED')
             if protection_progress(details) != protection_progress(result):
                 notify_committed(session, 'risk.options.progress', account_key(target))
             return await self._save(session, result, "PROTECTION_EVALUATED")

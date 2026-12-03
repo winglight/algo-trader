@@ -69,6 +69,8 @@ async def test_guardian_lease_only_fences_price_edit_when_writer_changes(monkeyp
         expires_at=expiry,resource_version=3)
     renewal=await repo.record_lease(lease)
     assert renewal.session.lease_expires_at==expiry
+    assert await repo.record_lease(lease) == renewal
+    assert repo.saved == ['GUARDIAN_WRITER_CHANGED' if changed_owner else 'GUARDIAN_LEASE_OBSERVED']
     if changed_owner:
         assert renewal.session.resource_version>state.resource_version
         with pytest.raises(OptionDomainError,match='EXIT_AMENDMENT_UNAVAILABLE'):

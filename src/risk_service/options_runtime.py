@@ -14,6 +14,7 @@ from ati_shared_sdk.common.options.schedule import entry_window, ny_date
 from .options_protection import quote_rule_eligible
 
 LOGGER = logging.getLogger(__name__)
+LEASE_RENEWAL_LEAD = timedelta(seconds=5)
 
 
 class GuardianRuntime:
@@ -33,7 +34,7 @@ class GuardianRuntime:
         self.transport_ready = False
         self.sync_lock = asyncio.Lock()
         self.review_tasks, self.review_dirty = {}, set()
-        self.quote_deadlines = {}
+        self.quote_deadlines, self.quote_expired = {}, set()
         self.price_tasks, self.price_dirty = {}, set()
 
     def spawn(self, operation):
@@ -88,18 +89,25 @@ class GuardianRuntime:
                 require(market is not None and self.pubsub is not None, 'OPTION_STREAM_UNAVAILABLE', 'Guardian needs Market quote subscription transport.')
                 owner = 'guardian_' + uuid4().hex
                 source = plan_market_changes(market, spec, self.pubsub, owner_id=owner, underlying=spot)
+                latest_quotes, latest_spot = {}, None
                 async for kind, value in source:
                     failures = 0
                     if kind == 'OPTION':
                         observed = utc_datetime(value.quote_at)
                         previous = self.quote_times[identity].get(value.canonical_id)
-                        if previous is None or observed >= previous:
-                            self.quote_times[identity][value.canonical_id] = observed
+                        if ((previous is not None and observed < previous)
+                                or value == latest_quotes.get(value.canonical_id)):
+                            continue
+                        self.quote_times[identity][value.canonical_id] = observed
+                        latest_quotes[value.canonical_id] = value
                     else:
                         observed = utc_datetime(value.as_of)
-                        if observed >= self.spot_times.get(identity, observed):
-                            self.spot_times[identity] = observed
+                        if observed < self.spot_times.get(identity, observed) or value == latest_spot:
+                            continue
+                        self.spot_times[identity] = observed
+                        latest_spot = value
                     if self.has_quotes(identity):
+                        self.quote_expired.discard(identity)
                         if identity not in self.covered:
                             self.covered.add(identity)
                             self.signals.notify('risk.options.authority', account_key(spec.execution_target))
@@ -138,9 +146,11 @@ class GuardianRuntime:
     def quote_changed(self, identity):
         details = self.details[identity]
         state = details.session
+        if not self.has_quotes(identity):
+            return
         if (not quote_rule_eligible(details)
                 or state.guardian_owner != self.guardian.instance_id or state.lease_expires_at is None
-                or utc_datetime(state.lease_expires_at) <= datetime.now(timezone.utc) or not self.has_quotes(identity)):
+                or utc_datetime(state.lease_expires_at) <= datetime.now(timezone.utc)):
             self.enqueue(identity)
             return
         if details.active_close_intent_id is not None and state.active_close_group_id is None:
@@ -236,6 +246,8 @@ class GuardianRuntime:
         if state.status == 'CLOSED':
             await self.drop(identity)
             return
+        if previous is not None and state.guardian_epoch != saved.guardian_epoch:
+            self.quote_expired.discard(identity)
         self.details[identity] = details
         model = details.entry_authorization is not None and details.entry_authorization.risk_evidence is not None and details.entry_authorization.risk_evidence.model is not None
         approval = details.overnight_approval
@@ -254,9 +266,9 @@ class GuardianRuntime:
             expiry = utc_datetime(state.lease_expires_at)+timedelta(microseconds=1)
             self.schedule(identity, 'lease_expiry', expiry)
             if state.guardian_owner == self.guardian.instance_id:
-                self.schedule(identity, 'lease_renewal', expiry-timedelta(seconds=5))
+                self.schedule(identity, 'lease_renewal', expiry-LEASE_RENEWAL_LEAD)
         else:
-            self.spawn(self.renew(identity))
+            self.spawn(self.renew(identity, due_only=True))
         self.schedule(identity, 'due', utc_datetime(details.effective_due_at or details.spec.exit_policy.due_at))
         if details.entry_authorization is not None:
             self.schedule(identity, 'entry_expiry', utc_datetime(details.entry_authorization.command.expires_at))
@@ -270,13 +282,18 @@ class GuardianRuntime:
         if identity not in self.details:
             return
         if kind in {'lease_renewal', 'lease_expiry'}:
-            await self.renew(identity)
+            await self.renew(identity, due_only=True)
         elif kind == 'carry_checkpoint':
             self.request_review(identity, immediate=True)
         elif kind == 'quote_expiry':
-            if not self.has_quotes(identity):
+            if not self.has_quotes(identity) and identity not in self.quote_expired:
+                self.quote_expired.add(identity)
                 self.covered.discard(identity)
-                await self.failure(identity, 'QUOTE_EXPIRED')
+                try:
+                    await self.failure(identity, 'QUOTE_EXPIRED')
+                except Exception:
+                    self.quote_expired.discard(identity)
+                    raise
         else:
             details = self.details[identity]
             state = details.session
@@ -334,13 +351,18 @@ class GuardianRuntime:
         finally:
             self.review_tasks.pop(identity, None)
 
-    async def renew(self, identity, *, enqueue=True):
+    async def renew(self, identity, *, enqueue=True, due_only=False):
         async with self.lease_locks.setdefault(identity, asyncio.Lock()):
             if identity not in self.details:
                 return
             state = self.details[identity].session
-            ordinary_renewal = state.guardian_owner == self.guardian.instance_id and state.lease_expires_at is not None and (
-                utc_datetime(state.lease_expires_at) > datetime.now(timezone.utc))
+            now = datetime.now(timezone.utc)
+            expiry = utc_datetime(state.lease_expires_at) if state.lease_expires_at is not None else None
+            ordinary_renewal = state.guardian_owner == self.guardian.instance_id and expiry is not None and expiry > now
+            if due_only and ordinary_renewal and expiry > now + LEASE_RENEWAL_LEAD:
+                # A renewal and an expiry callback can queue behind the same
+                # writer lock. The first successful renewal supersedes both.
+                return
             try:
                 # Renewal is a fenced write command. The cached lease receipt
                 # is sufficient; no periodic state/position/price reads.
@@ -510,8 +532,8 @@ class GuardianRuntime:
                         refresh = reset or any(topic in {'orders.options.facts', 'runner.options.context'} for topic, _ in hints)
                         recovered = await self.sync_notified(None if reset or '*' in keys else keys, refresh=refresh,
                             recover=reset or any(topic in {'orders.options.facts', 'runner.options.financial'} for topic, _ in hints),
-                            renew_fences=reset or any(topic in {'orders.options.emergency.progress', 'runner.options.context',
-                                'risk.options.command'} for topic, _ in hints),
+                            renew_fences=reset or any(topic in {'orders.options.emergency.progress', 'runner.options.context'}
+                                for topic, _ in hints),
                             review_changed=reset or any(topic in {'risk.options.command', 'risk.options.budget',
                                 'orders.options.facts', 'runner.options.financial', 'runner.options.context'} for topic, _ in hints),
                             account_changed=any(topic == 'options.account' for topic, _ in hints))
@@ -548,6 +570,7 @@ class GuardianRuntime:
         for store in (self.specs, self.quote_times, self.spot_times, self.spot_required, self.pending, self.account_pending):
             store.pop(identity, None)
         self.covered.discard(identity)
+        self.quote_expired.discard(identity)
         self.fired = {token for token in self.fired if token[0] != identity}
 
     async def close(self):

@@ -1,4 +1,6 @@
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from types import SimpleNamespace as N
 from unittest.mock import AsyncMock, patch
 
@@ -82,6 +84,72 @@ def test_validation_cache_has_a_fixed_bound():
     for i in range(40):
         repository._remember(str(i), row['payload_hash'], row['payload'], original)
     assert len(repository._validated) == 32
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind, journaled', [
+    ('GUARDIAN_LEASE_OBSERVED', False),
+    ('PROTECTION_INPUTS_OBSERVED', False),
+    ('PROTECTION_INPUTS_UNAVAILABLE', False),
+    ('PROTECTION_EVALUATED', False),
+    ('OVERNIGHT_REVIEWED', False),
+    ('GUARDIAN_WRITER_CHANGED', True),
+    ('PROTECTION_EXIT_TRIGGERED', True),
+    ('PROTECTION_CLOSED', True),
+])
+async def test_observations_update_current_protection_without_writing_an_outbox_snapshot(kind, journaled):
+    repository, _, original, _, _ = fixture()
+    repository.exposure._event = AsyncMock()
+    session = N(execute=AsyncMock())
+
+    saved = await repository._save(session, original, kind)
+
+    assert saved == original
+    assert 'UPDATE option_protection_session' in session.execute.await_args.args[0]
+    if journaled:
+        repository.exposure._event.assert_awaited_once()
+        assert repository.exposure._event.await_args.args[3] == kind
+    else:
+        repository.exposure._event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_identical_evaluation_is_skipped_but_a_real_exit_trigger_is_journaled(monkeypatch):
+    repository, _, original, target, now = fixture()
+    current = original.model_copy(update={'reservation_id': 'reservation'})
+    session = N()
+
+    @asynccontextmanager
+    async def sessions():
+        yield session
+
+    async def save(_, details, kind):
+        nonlocal current
+        current = details
+        return details
+
+    repository.sessions = sessions
+    repository.exposure._lock = AsyncMock(return_value={'global_halt': False})
+    repository._read = AsyncMock(side_effect=lambda *args: current)
+    repository._now = AsyncMock(side_effect=[now, now, now + timedelta(seconds=1), now + timedelta(seconds=1),
+        now + timedelta(seconds=2), now + timedelta(seconds=2)])
+    repository._save = AsyncMock(side_effect=save)
+    exit_state = N(effective_stop=Decimal('1'), highwater=None, trailing_active=False,
+        leg_stops={}, leg_targets={}, underlying_stop=None)
+    decision = N(action='HOLD', reason=None, state=exit_state)
+    monkeypatch.setattr('src.risk_service.options_protection.evaluate_protection',
+        lambda *args, **kwargs: (decision, '1', None, []))
+
+    initial = await repository.evaluate('session', target, owner='guardian', epoch=1)
+    repeated = await repository.evaluate('session', target, owner='guardian', epoch=1)
+    assert repeated is initial
+    repository._save.assert_awaited_once_with(session, initial, 'PROTECTION_EVALUATED')
+
+    decision.action, decision.reason = 'CLOSE', 'STOP'
+    triggered = await repository.evaluate('session', target, owner='guardian', epoch=1)
+    assert triggered.active_close_intent_id and triggered.close_reason == 'STOP'
+    assert triggered.session.resource_version == initial.session.resource_version + 1
+    repository._save.assert_awaited_with(session, triggered, 'PROTECTION_EXIT_TRIGGERED')
 
 
 @pytest.mark.integration

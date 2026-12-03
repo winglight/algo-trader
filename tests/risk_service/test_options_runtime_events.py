@@ -106,7 +106,7 @@ async def test_reconciliation_failure_uses_writer_fetched_from_risk_repository()
 
 
 @pytest.mark.asyncio
-async def test_reconnection_and_explicit_control_retry_expired_writer_and_refresh_account():
+async def test_reconnection_refreshes_writer_but_protection_commands_do_not_extend_healthy_leases():
     actor = runtime()
     actor.sync_notified = AsyncMock(return_value=True)
     task = asyncio.create_task(actor.changes())
@@ -120,7 +120,8 @@ async def test_reconnection_and_explicit_control_retry_expired_writer_and_refres
         assert call.kwargs['renew_fences'] and call.kwargs['refresh']
         actor.signals.notify('risk.options.command', 'original-account')
         await until(lambda: actor.sync_notified.await_count == 3)
-        assert actor.sync_notified.await_args.kwargs['renew_fences'] is True
+        assert actor.sync_notified.await_args.args == ({'original-account'},)
+        assert actor.sync_notified.await_args.kwargs['renew_fences'] is False
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -342,6 +343,84 @@ async def test_ordinary_lease_keepalive_never_collects_orders_positions_or_marke
     actor.guardian.market.snapshot.assert_not_awaited()
     actor.enqueue.assert_not_called()
     await actor.close()
+
+
+@pytest.mark.asyncio
+async def test_old_expiry_callback_does_not_renew_again_after_due_keepalive():
+    actor = runtime()
+    now = datetime.now(timezone.utc)
+    entered, release = asyncio.Event(), asyncio.Event()
+    original = N(session=N(guardian_owner='guardian', guardian_epoch=1,
+        lease_expires_at=utc_string(now + timedelta(seconds=4))))
+    renewed = N(session=N(guardian_owner='guardian', guardian_epoch=1,
+        lease_expires_at=utc_string(now + timedelta(seconds=15))))
+    actor.details['session'] = original
+
+    async def heartbeat(details):
+        assert details is original
+        entered.set()
+        await release.wait()
+        return renewed
+
+    async def track(details):
+        actor.details['session'] = details
+
+    actor.guardian.heartbeat.side_effect = heartbeat
+    actor.track = AsyncMock(side_effect=track)
+    keepalive = asyncio.create_task(actor.deadline('session', 'lease_renewal'))
+    await asyncio.wait_for(entered.wait(), 1)
+    expiry = asyncio.create_task(actor.deadline('session', 'lease_expiry'))
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(keepalive, expiry)
+
+    actor.guardian.heartbeat.assert_awaited_once_with(original)
+    assert actor.details['session'] is renewed
+    await actor.close()
+
+
+@pytest.mark.asyncio
+async def test_incomplete_quotes_do_not_enqueue_protection_and_expiry_is_reported_once():
+    actor = runtime()
+    actor.details['session'] = N(session=N(execution_target=object(), guardian_epoch=1))
+    actor.has_quotes = Mock(return_value=False)
+    actor.enqueue = Mock()
+
+    for _ in range(20):
+        actor.quote_changed('session')
+        await actor.deadline('session', 'quote_expiry')
+
+    actor.enqueue.assert_not_called()
+    actor.guardian.repository.input_failure.assert_awaited_once()
+    await actor.close()
+
+
+@pytest.mark.asyncio
+async def test_replayed_and_older_quotes_do_not_wake_guardian_but_same_clock_changes_do(monkeypatch):
+    actor = runtime()
+    actor.details['session'] = N(overnight_approval=None)
+    actor.quote_times['session'] = {}
+    actor.has_quotes = Mock(return_value=True)
+    actor.quote_changed = Mock()
+    actor.schedule = Mock()
+    target = ExecutionTarget(broker='ALPACA', environment='PAPER', account_id='account',
+        profile_id='profile', expected_generation=1)
+    spec, _ = inputs(target)
+    source = Source()
+    monkeypatch.setattr('src.risk_service.options_runtime.plan_market_changes', lambda *args, **kwargs: source)
+    now = datetime.now(timezone.utc)
+    quote = N(canonical_id=spec.legs[0].contract.contract_id, quote_at=utc_string(now), bid='1')
+    duplicate = N(**vars(quote))
+    older = N(**{**vars(quote), 'quote_at': utc_string(now - timedelta(seconds=1))})
+    updated = N(**{**vars(quote), 'bid': '2'})
+    actor.spawn(actor._watch('session', spec, False))
+    try:
+        for value in (quote, duplicate, older, updated):
+            source.queue.put_nowait(('OPTION', value))
+        await until(lambda: source.queue.empty())
+        assert actor.quote_changed.call_count == actor.schedule.call_count == 2
+    finally:
+        await actor.close()
 
 
 @pytest.mark.asyncio

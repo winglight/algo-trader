@@ -190,8 +190,7 @@ class OptionGuardian:
         try:
             return await self.market.underlying_snapshot(UnderlyingScope(context=details.session.execution_target,
                 underlying=details.spec.legs[0].contract.underlying))
-        except OptionDomainError as exc:
-            LOGGER.warning('Guardian underlying observation unavailable: %s', exc.code)
+        except OptionDomainError:
             return None
 
     async def protection_quote(self, details):
@@ -204,8 +203,8 @@ class OptionGuardian:
                 return await self.market.snapshot(OptionMarketQuery(context=state.execution_target, legs=legs,
                     bindings=bindings, purpose="PROTECTION", max_age_ms=spec.entry_policy.max_quote_age_ms,
                     max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms))
-            except OptionDomainError as exc:
-                LOGGER.warning("Guardian market observation unavailable: %s", exc.code)
+            except OptionDomainError:
+                return None
         return None
 
     async def evaluate(self, details, *, observation_only=False, armed_only=False):
@@ -583,7 +582,6 @@ class OptionGuardian:
                     leg.signed_contracts for leg in current.session.actual_legs):
                 await self.close(current)
         except OptionDomainError as exc:
-            LOGGER.warning("Guardian inputs for %s unavailable: %s", state.protection_session_id, str(exc))
             try:
                 await self.repository.input_failure(state.protection_session_id, state.execution_target,
                     owner=self.instance_id, epoch=state.guardian_epoch, reason=exc.code)
