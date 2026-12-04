@@ -115,3 +115,21 @@ async def test_actual_calendar_boundary_wakes_once_and_older_calendars_cannot_re
     assert actor.signals.events==[('runner.options.deadline',next(iter(actor.fired))[0])]
     actor.run_once.assert_not_awaited()
     assert not actor.timers
+
+
+@pytest.mark.asyncio
+async def test_ib_activity_statement_wake_uses_next_business_morning_and_a_single_notification(monkeypatch):
+    from src.broker_runner import options_activity_worker as module
+
+    assert utc_string(module.next_activity_report_at('2026-12-04')) == '2026-12-07T10:15:00Z'
+    actor=worker()
+    target=ExecutionTarget(broker='IBKR',environment='PAPER',account_id='account',profile_id='profile',expected_generation=1)
+    now=datetime.now(timezone.utc)
+    monkeypatch.setattr(module,'next_activity_report_at',lambda _:now+timedelta(milliseconds=25))
+    calendar=N(trade_date='2026-12-04',observed_at=utc_string(now),sessions=[N(session_open_at=None,
+        session_close_at=utc_string(now-timedelta(minutes=5)),exercise_cutoff_at=None)])
+    actor.calendar_changed(target,calendar)
+    actor.calendar_changed(target,calendar)
+    assert len(actor.timers)==1
+    await until(lambda:bool(actor.signals.events))
+    assert actor.signals.events==[('runner.options.lifecycle',account_key(target))]

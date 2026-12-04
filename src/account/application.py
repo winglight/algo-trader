@@ -594,6 +594,8 @@ def create_app(
         if option_signals is not None:
             background_tasks.append(asyncio.create_task(app.state.option_account_service.run_source_updates(option_signals),
                 name='account.option-native-financial-sources'))
+            background_tasks.append(asyncio.create_task(app.state.option_account_service.run_lifecycle_updates(option_signals),
+                name='account.option-native-lifecycle-sources'))
             option_signals.notify('options.account')
 
         try:

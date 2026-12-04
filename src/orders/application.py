@@ -562,6 +562,9 @@ def create_app(
             collector=app.state.option_journal_collector, market=option_market, signals=option_changes,
             pubsub=PubSubChannel(resources.redis_manager) if resources.redis_manager is not None else None)
         app.state.option_group_service.emergency = app.state.option_emergency_service
+        if option_changes is not None and option_account is not None and app.state.option_ownership_service.runner is not None:
+            background_tasks.append(asyncio.create_task(app.state.option_lifecycle_service.run(option_changes),
+                name='orders.option-broker-lifecycle'))
         if env_map.get("ORDERS_OPTIONS_DISPATCH_ENABLED", "").lower() in _TRUTHY:
             app.state.option_dispatch_tasks = [
                 asyncio.create_task(app.state.option_journal_collector.run(), name="orders.option-events"),

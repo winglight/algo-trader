@@ -5,7 +5,7 @@ from pydantic import ValidationError
 from algo_trader_broker_sdk import dataclass_to_payload
 
 from ati_shared_sdk.common.broker.client import BrokerRunnerClient
-from ati_shared_sdk.common.broker.options import OptionScope
+from ati_shared_sdk.common.broker.options import ActivityQuery, OptionScope
 from ati_shared_sdk.common.options.account_evidence import (
     AccountFeeEvidence, CashExecutionEvidence, StockInventoryEvidence, BrokerAccountObservation, BrokerPositionEvidence, LifecycleEvidence, OptionAccountCapabilities,
     UnresolvedPositionEvidence, account_key, normalize_position_cost,
@@ -14,6 +14,14 @@ from ati_shared_sdk.common.options.canonical import digest
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import CanonicalContract, ExecutionTarget
 from ati_shared_sdk.common.options.order_events import native_order_reference
+
+
+def lifecycle_evidence(items):
+    return [LifecycleEvidence(source=item.source, activity_id=item.event_id, revision=item.revision, kind=item.kind,
+        contract_id=item.canonical_id, signed_option_contracts_delta=item.signed_option_contracts_delta,
+        underlying=item.underlying, delivered_shares=item.delivered_shares, cash_delta=item.cash_delta,
+        currency=item.currency, effective_at=item.effective_at, correction_of_revision=item.correction_of_revision,
+        raw_ref=item.raw_ref, effective_date=item.effective_date) for item in items]
 
 
 class RunnerAccountEvidence:
@@ -33,6 +41,18 @@ class RunnerAccountEvidence:
 
     async def import_flex_statement(self, request):
         return await self.client.import_option_flex_statement(request)
+
+    async def option_lifecycle_activity(self, target):
+        cursor, events = None, []
+        scope = dataclass_to_payload(self.scope(target))
+        for _ in range(16):
+            page = await self.client.option_lifecycle_events(ActivityQuery(**scope, since=None, cursor=cursor, limit=200))
+            events.extend(lifecycle_evidence(page.events))
+            if not page.next_cursor:
+                return events, bool(set(page.unresolved_refs) & {'IB_FLEX_PENDING', 'IB_FLEX_UNAVAILABLE'})
+            require(page.next_cursor != cursor, 'LIFECYCLE_CURSOR_INVALID', 'Broker activity cursor repeated.')
+            cursor = page.next_cursor
+        raise OptionDomainError('LIFECYCLE_ACTIVITY_LIMIT', 'Broker option activity exceeded the bounded collection.')
 
     async def option_account_capabilities(self, target: ExecutionTarget) -> OptionAccountCapabilities:
         result = await self.client.option_account_permissions(self.scope(target))
@@ -86,11 +106,7 @@ class RunnerAccountEvidence:
                 cost_basis_unit="CASH_TOTAL" if total is not None else "UNKNOWN", average_premium_per_unit=average,
                 deliverable_hash=digest(deliverable), raw_cost_ref=item.raw_ref,
                 broker_as_of=item.broker_as_of, received_at=item.received_at))
-        lifecycle = [LifecycleEvidence(source=item.source, activity_id=item.event_id, revision=item.revision, kind=item.kind,
-            contract_id=item.canonical_id, signed_option_contracts_delta=item.signed_option_contracts_delta,
-            underlying=item.underlying, delivered_shares=item.delivered_shares, cash_delta=item.cash_delta,
-            currency=item.currency, effective_at=item.effective_at, correction_of_revision=item.correction_of_revision,
-            raw_ref=item.raw_ref, effective_date=item.effective_date) for item in result.activities]
+        lifecycle = lifecycle_evidence(result.activities)
         return BrokerAccountObservation(execution_target=target, recovery_context=None if recovery is None else recovery.current,
             snapshot_id=result.snapshot_id, position_cost_required=False,
             as_of=result.observed_at, received_at=result.received_at, currency=result.currency,

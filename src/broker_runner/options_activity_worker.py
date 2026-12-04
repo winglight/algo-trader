@@ -2,7 +2,8 @@
 
 import asyncio
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
+from functools import lru_cache
 from hashlib import sha256
 from zoneinfo import ZoneInfo
 
@@ -21,6 +22,19 @@ from .options_recovery import recovery_policy
 
 LOGGER = logging.getLogger(__name__)
 SCAN_PREFIX = "runner-auto:"
+NY = ZoneInfo('America/New_York')
+
+
+@lru_cache(maxsize=32)
+def next_activity_report_at(trade_date):
+    import exchange_calendars
+
+    calendar = exchange_calendars.get_calendar('XNYS')
+    next_day = datetime.fromisoformat(trade_date).date() + timedelta(days=1)
+    report_day = calendar.date_to_session(next_day.isoformat(), direction='next').date()
+    # IBKR daily activity statements are generally available by 05:00 ET.
+    # https://www.interactivebrokers.com/support/faq/articles/locate-download-statement-27279116
+    return datetime.combine(report_day, time(5, 15), NY).astimezone(timezone.utc)
 
 
 class RunnerOptionActivityWorker:
@@ -161,22 +175,22 @@ class RunnerOptionActivityWorker:
         if observed < self.calendar_versions.get(scope, observed):
             return
         self.calendar_versions[scope] = observed
+        wakes = {utc_datetime(value): 'runner.options.deadline' for session in calendar.sessions
+                 for value in (session.session_open_at, session.session_close_at, session.exercise_cutoff_at) if value}
+        if target.broker == 'IBKR' and any(session.session_close_at for session in calendar.sessions):
+            wakes[next_activity_report_at(calendar.trade_date)] = 'runner.options.lifecycle'
         wanted = set()
-        for session in calendar.sessions:
-            for value in (session.session_open_at, session.session_close_at, session.exercise_cutoff_at):
-                if value is None:
-                    continue
-                at = utc_datetime(value)
-                token = (*scope, at)
-                wanted.add(token)
-                if at <= datetime.now(timezone.utc) or token in self.timers or token in self.fired:
-                    continue
-                def reached(token=token):
-                    self.timers.pop(token, None)
-                    self.fired.add(token)
-                    self.signals.notify('runner.options.deadline', token[0])
-                self.timers[token] = asyncio.get_running_loop().call_later(
-                    max(0, (at-datetime.now(timezone.utc)).total_seconds())+.001, reached)
+        for at, topic in wakes.items():
+            token = (*scope, at, topic)
+            wanted.add(token)
+            if at <= datetime.now(timezone.utc) or token in self.timers or token in self.fired:
+                continue
+            def reached(token=token):
+                self.timers.pop(token, None)
+                self.fired.add(token)
+                self.signals.notify(token[-1], token[0])
+            self.timers[token] = asyncio.get_running_loop().call_later(
+                max(0, (at-datetime.now(timezone.utc)).total_seconds())+.001, reached)
         for token, timer in list(self.timers.items()):
             if token[:4] == scope and token not in wanted:
                 timer.cancel()
@@ -193,7 +207,7 @@ class RunnerOptionActivityWorker:
                     AND JSON_UNQUOTE(JSON_EXTRACT(IF(JSON_VALID(raw_payload),raw_payload,'{}'),'$.source'))='REVIEWED_OPTION_CALENDAR'
                     AND JSON_UNQUOTE(JSON_EXTRACT(IF(JSON_VALID(raw_payload),raw_payload,'{}'),'$.result.trade_date'))>=:day ORDER BY raw_hash LIMIT 100""",
                     dict(key=account_key(target), after=after, through=through,
-                        day=datetime.now(ZoneInfo('America/New_York')).date().isoformat()))).mappings().all()
+                        day=(datetime.now(NY).date() - timedelta(days=7 if target.broker == 'IBKR' else 0)).isoformat()))).mappings().all()
             for record in values:
                 try:
                     require(sha256(bytes(record['raw_payload'])).hexdigest() == record['raw_hash'],

@@ -2,19 +2,25 @@
 
 from datetime import timezone
 from decimal import localcontext
+import logging
 
 from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
 from ati_shared_sdk.common.options.account_evidence import account_key
-from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value, digest, utc_string
+from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_string, decimal_value, digest, utc_datetime, utc_string
 from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.lifecycle_allocation import (
     LifecycleAllocationRequest, LifecycleAllocationReceipt, LifecycleLotAttribution,
-    LifecycleAllocationQuery, LifecycleAllocationPage, LifecycleLotIdentity,
+    LifecycleAllocationQuery, LifecycleAllocationPage, LifecycleLotChoice, LifecycleLotIdentity,
 )
 from ati_shared_sdk.common.options.models import OptionExecutionSpec
+from ati_shared_sdk.common.options.schedule import ny_date
+from ati_shared_sdk.common.change_workers import run_change_worker
 
 from .options_store import lock_account, row
+
+LOG = logging.getLogger(__name__)
+RETIREMENTS = {'EXERCISE', 'ASSIGNMENT', 'EXPIRATION'}
 
 
 def activity_key(event):
@@ -103,6 +109,42 @@ def attribute(event, choice, lot, state):
     return LifecycleLotAttribution(lot_id=lot.lot_id, basket_id=lot.basket_id, round_id=lot.round_id,
         leg_id=lot.leg_id, contract_id=lot.contract_id, signed_option_contracts_delta=delta,
         delivered_shares=shares, cash_delta=cash)
+
+
+def automatic_choices(event, previous, projection, fills, observation):
+    """Only apply broker activity with a unique, inventory-backed lot allocation."""
+    from .options_ownership import payload
+
+    if not observation.positions_complete or observation.unresolved_positions:
+        return None
+    observed_at = utc_datetime(observation.as_of)
+    if event.effective_at and utc_datetime(event.effective_at) > observed_at or (
+            event.effective_date and event.effective_date > ny_date(observed_at)):
+        return None
+    lots = [lot for lot in projection.lots.values() if lot.contract_id == event.contract_id and lot.signed_remaining]
+    delta = event.signed_option_contracts_delta
+    native = sum(position.signed_contracts for position in observation.positions
+                 if position.contract.contract_id == event.contract_id)
+    if sum(lot.signed_remaining for lot in lots) + delta != native or any(lot.reserved_contracts for lot in lots):
+        return None
+    if previous is not None:
+        if delta == 0:
+            return []
+        if delta == previous.event.signed_option_contracts_delta and previous.attributions:
+            return [LifecycleLotChoice(lot_id=lot.lot_id, contracts=abs(lot.signed_option_contracts_delta))
+                    for lot in previous.attributions]
+        return None
+    if not delta or not lots or native * delta > 0 or any(lot.signed_remaining * delta >= 0 for lot in lots):
+        return None
+    for lot in lots:
+        opened_at = payload(fills[lot.fill_id]['payload'])['effective_at']
+        if (utc_datetime(opened_at) > utc_datetime(event.effective_at) if event.effective_at
+                else ny_date(utc_datetime(opened_at)) > event.effective_date):
+            return None
+    if len(lots) > 1 and sum(abs(lot.signed_remaining) for lot in lots) != abs(delta):
+        return None
+    return [LifecycleLotChoice(lot_id=lot.lot_id, contracts=min(abs(lot.signed_remaining), abs(delta)))
+            for lot in sorted(lots, key=lambda lot: lot.lot_id)]
 
 
 class OptionLifecycleAllocationService:
@@ -222,7 +264,6 @@ class OptionLifecycleAllocationService:
         return receipt
 
     async def allocate(self, request):
-        from .options_ownership import group_event, ownership_projection, project_ownership
         request = LifecycleAllocationRequest.model_validate(request.model_dump(mode="json"))
         require(self.ownership is not None and self.ownership.guard is not None and self.account is not None,
                 "LIFECYCLE_ALLOCATION_UNAVAILABLE", "Allocation needs independent Account and scoped Orders ownership.")
@@ -243,18 +284,55 @@ class OptionLifecycleAllocationService:
         matches = [event for event in proof.observation.lifecycle_events if event.revision_ref == request.event_ref]
         require(len(matches) == 1, "LIFECYCLE_REVISION_STALE", "Select a current broker lifecycle revision.")
         event = matches[0]
-        require(event.kind in {"EXERCISE", "ASSIGNMENT", "EXPIRATION"},
+        require(event.kind in RETIREMENTS,
                 "LIFECYCLE_ALLOCATION_UNSUPPORTED", "Only option retirement events are supported in P0.")
+        return await self._apply(target, proof, event, request=request)
+
+    async def run(self, signals):
+        await run_change_worker(signals, self.apply_source, topics={'options.account', 'orders.options.facts'},
+                                registry_services={'account', 'broker-runner'}, logger=LOG)
+
+    async def apply_source(self, keys):
+        target = await self.ownership.runner.current_option_context()
+        if keys is not None and account_key(target) not in keys:
+            return
+        try:
+            proof = await self.account.snapshot(target)
+            proof.require_fresh()
+        except OptionDomainError as error:
+            if error.code in {'ACCOUNT_SNAPSHOT_STALE', 'ACCOUNT_EVIDENCE_UNAVAILABLE', 'ACCOUNT_CAPABILITIES_EXPIRED'}:
+                return
+            raise
+        owned = {lot.contract_id for lot in proof.ownership.lots if lot.signed_remaining_contracts}
+        events = sorted(proof.observation.lifecycle_events, key=lambda e: (e.effective_date or ny_date(utc_datetime(e.effective_at)), e.activity_id))
+        for event in events:
+            if (event.kind in RETIREMENTS and event.revision_ref in proof.unallocated_lifecycle
+                    and (event.contract_id in owned or event.correction_of_revision is not None)):
+                try:
+                    await self._apply(target, proof, event)
+                except OptionDomainError as error:
+                    LOG.info('Broker option retirement not projected: %s', error.code)
+
+    async def _apply(self, target, proof, event, *, request=None):
+        from .options_ownership import group_event, ownership_projection, project_ownership
+        require(proof.observation.execution_target == target, 'EXECUTION_TARGET_CHANGED', 'Account returned another scope.')
         await self.ownership.guard.guard(target)
-        async with sessions() as session:
+        automatic = request is None
+        async with self.ownership.repository.sessions() as session:
             account = await lock_account(session, target)
-            previous_command = await self._command(session, request)
-            if previous_command is not None:
-                return previous_command
-            history = [item for item in await latest(session, target) if activity_key(item.event) == activity_key(event)]
-            previous = history[0] if history else None
-            require(request.previous_event_ref == (previous.event.revision_ref if previous else None),
-                    "LIFECYCLE_REVISION_CONFLICT", "The previously allocated revision changed.")
+            if request is not None:
+                previous_command = await self._command(session, request)
+                if previous_command is not None:
+                    return previous_command
+            state = await row(session, """SELECT * FROM option_lifecycle_allocation
+                WHERE account_key=:key AND activity_key=:activity ORDER BY revision DESC LIMIT 1""",
+                dict(key=account_key(target), activity=activity_key(event)))
+            previous = retained(state) if state else None
+            if automatic and previous is not None and event.revision <= previous.event.revision:
+                return None
+            if not automatic:
+                require(request.previous_event_ref == (previous.event.revision_ref if previous else None),
+                        "LIFECYCLE_REVISION_CONFLICT", "The previously allocated revision changed.")
             # The current Account revision replaces the last actually allocated
             # projection. Intermediate, unallocated reports have no lot effect.
             require(previous is None or
@@ -264,14 +342,21 @@ class OptionLifecycleAllocationService:
                      and (event.contract_id, event.kind, event.underlying, event.currency) ==
                          (previous.event.contract_id, previous.event.kind, previous.event.underlying, previous.event.currency)),
                     "LIFECYCLE_REVISION_CONFLICT", "Allocation needs the explicit current correction lineage.")
+            _, states, _, projection, fills, _ = await ownership_projection(session, target,
+                exclude_lifecycle_activity=activity_key(event))
+            if automatic:
+                choices = automatic_choices(event, previous, projection, fills, proof.observation)
+                if choices is None:
+                    return None
+                request = LifecycleAllocationRequest(context=target, command_id='broker_retirement_'+event.revision_ref,
+                    event_ref=event.revision_ref, previous_event_ref=previous.event.revision_ref if previous else None,
+                    allocations=choices)
             if event.signed_option_contracts_delta == 0:
                 require(previous is not None and not request.allocations and event.delivered_shares == 0
                         and decimal_value(event.cash_delta) == 0,
                         "LIFECYCLE_ALLOCATION_INVALID", "A zero revision must explicitly cancel an existing allocated economic event.")
             else:
                 require(bool(request.allocations), "LIFECYCLE_ALLOCATION_INVALID", "Nonzero lifecycle allocation requires owned lots.")
-            _, states, _, projection, _, _ = await ownership_projection(session, target,
-                exclude_lifecycle_activity=activity_key(event))
             state_by_id = {state["group_id"]: state for state in states}
             attributions = []
             for choice in request.allocations:

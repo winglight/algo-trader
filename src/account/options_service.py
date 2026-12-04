@@ -19,6 +19,27 @@ from ati_shared_sdk.common.options.canonical import digest, utc_datetime
 from .options_repository import OptionAccountRepository
 
 
+def owned_lifecycle_activity(events, observation, ownership):
+    """Use the archived report entries associated with ATI-owned option inventory."""
+    allocated = set(ownership.allocated_lifecycle_refs)
+    owned, native = {}, {}
+    for lot in ownership.lots:
+        owned[lot.contract_id] = owned.get(lot.contract_id, 0) + lot.signed_remaining_contracts
+    for position in observation.positions:
+        cid = position.contract.contract_id
+        native[cid] = native.get(cid, 0) + position.signed_contracts
+    for event in events:
+        if event.kind not in {'EXPIRATION', 'EXERCISE', 'ASSIGNMENT'} or event.revision_ref in allocated:
+            continue
+        correction = (event.correction_of_revision is not None and
+                      digest([event.source, event.activity_id, event.correction_of_revision]) in allocated)
+        quantity = owned.get(event.contract_id, 0)
+        if correction or (observation.positions_complete and not observation.unresolved_positions
+                          and quantity * event.signed_option_contracts_delta < 0
+                          and quantity + event.signed_option_contracts_delta == native.get(event.contract_id, 0)):
+            yield event
+
+
 class BrokerAccountEvidencePort(Protocol):
     async def guard_target(self, target: ExecutionTarget) -> None: ...
     async def option_account_capabilities(self, target: ExecutionTarget) -> OptionAccountCapabilities: ...
@@ -36,6 +57,8 @@ class OptionAccountEvidenceService:
         self.repository, self.broker, self.orders = repository, broker, orders
         self._snapshot_locks = {}
         self._collections = {}
+        self._lifecycle_source = None
+        self._lifecycle_collected = None
         self._closed = False
 
     @staticmethod
@@ -54,7 +77,7 @@ class OptionAccountEvidenceService:
             previous = self._collections.get(self.collection_key(target)) if keys is not None else None
             if previous is not None:
                 await asyncio.shield(asyncio.gather(previous, return_exceptions=True))
-            await self.snapshot(target, refresh=True)
+            return await self.snapshot(target, refresh=True)
 
     async def close(self):
         self._closed = True
@@ -71,6 +94,38 @@ class OptionAccountEvidenceService:
         await run_change_worker(signals, self.collect_source,
             topics={'runner.options.financial', 'runner.options.context', 'orders.options.external_close'},
             registry_services={'broker-runner', 'orders'}, logger=logging.getLogger(__name__))
+
+    async def collect_lifecycle(self, keys=None):
+        target = await self.broker.current_target()
+        if target.broker != 'IBKR' or keys is not None and account_key(target) not in keys:
+            return
+        # Flex prepares a report asynchronously. Follow that report on a bounded
+        # schedule independently of admission and native positions reads.
+        for delay in (0, 6, 15, 45):
+            if delay:
+                await asyncio.sleep(delay)
+            await self.guard(target)
+            events, pending = await self.broker.option_lifecycle_activity(target)
+            source = (target, frozenset(event.revision_ref for event in events))
+            if events and source != self._lifecycle_collected:
+                self._lifecycle_source = (target, events)
+                snapshot = await self.collect_source({account_key(target)}) or {}
+                ownership = snapshot.get('ownership', {})
+                owned = {lot['contract_id'] for lot in ownership.get('lots', [])
+                         if lot['signed_remaining_contracts']}
+                allocated = set(ownership.get('allocated_lifecycle_refs', []))
+                # The broker may publish the activity just before updating its
+                # inventory. Keep such evidence eligible on the next source event.
+                outstanding = any(event.contract_id in owned and event.revision_ref not in allocated for event in events)
+                if self._lifecycle_source is None and not outstanding:
+                    self._lifecycle_collected = source
+            if not pending:
+                return
+
+    async def run_lifecycle_updates(self, signals):
+        await run_change_worker(signals, self.collect_lifecycle,
+            topics={'runner.options.context', 'runner.options.native', 'runner.options.deadline', 'runner.options.lifecycle'},
+            registry_services={'broker-runner'}, logger=logging.getLogger(__name__))
 
     async def guard(self, target: ExecutionTarget):
         if self.broker is None:
@@ -166,7 +221,17 @@ class OptionAccountEvidenceService:
                     "EXECUTION_TARGET_CHANGED", "Collected evidence differs from the requested scope.")
             await self.guard(target)
             guarded = perf_counter()
+            lifecycle = self._lifecycle_source
+            if lifecycle is not None and lifecycle[0] == target:
+                observed = {event.revision_ref: event for event in observation.lifecycle_events}
+                for event in owned_lifecycle_activity(lifecycle[1], observation, ownership):
+                    require(observed.get(event.revision_ref, event) == event, 'LIFECYCLE_REVISION_CONFLICT',
+                            'Broker lifecycle evidence changed within one revision.')
+                    observed[event.revision_ref] = event
+                observation = observation.model_copy(update={'lifecycle_events': list(observed.values())})
             collected = await self.repository.record(observation, ownership, capabilities)
+            if self._lifecycle_source is lifecycle:
+                self._lifecycle_source = None
             if isinstance(observation, BrokerAccountObservation):
                 age = (datetime.now(timezone.utc)-utc_datetime(observation.as_of)).total_seconds()*1000
                 if age > 2000:
@@ -202,6 +267,8 @@ class OptionAccountEvidenceService:
         require(result.context == request.context and result.file_hash == request.file_hash,
                 "FLEX_RECEIPT_INVALID", "Statement receipt changed context or file.")
         await self.guard(request.context)
+        if (signals := getattr(self.repository, 'signals', None)) is not None:
+            signals.notify('runner.options.lifecycle', account_key(request.context))
         # The normal snapshot collector still owns Account financial projection.
         # Importing source evidence does not bypass fresh positions/ownership.
         return result.model_dump(mode="json")
