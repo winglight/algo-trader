@@ -18,6 +18,7 @@ from src.server.local_mcp_policy import AUTOMATION_PATH
 from .cloud_gateway import cloud_context_headers_from_request, cloud_gateway_url_from_request
 
 LOGGER = logging.getLogger(__name__)
+LAB_RECOMMENDATION = "research/trading-prompt/recommend"
 
 def _log_options_transport_failure(error, method, path):
     # Never log exception text, URL, query, body, headers, or arbitrary class names.
@@ -37,6 +38,7 @@ def _log_options_transport_failure(error, method, path):
     operation = path if path in {
         "research/fixed-quotes", "direct/order-list/events", "research/history",
         "research/advice", "research/prices", "workbench/prices", "workbench/navigation", "direct/order-events",
+        LAB_RECOMMENDATION,
     } else "other"
     safe_method = method if method in {"GET", "POST", "DELETE"} else "other"
     LOGGER.warning("Options gateway upstream transport failed category=%s method=%s operation=%s",
@@ -136,7 +138,7 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
         # Whole-chain advice and the bounded AI call share one response stream.
         sse = "text/event-stream" in headers.get("accept", "").lower()
         streaming_read = sse and request.method == "GET"
-        streaming_advice = sse and request.method == "POST" and path == "research/advice"
+        streaming_advice = sse and request.method == "POST" and path in {"research/advice", LAB_RECOMMENDATION}
         remaining = min(300 if streaming_read or streaming_advice else 60,
                         int(browser_claims["exp"]) - int(time.time()))
         if remaining <= 0:
@@ -195,7 +197,7 @@ async def proxy_options(path: str, request: Request, user=Depends(get_current_us
     native_advice = request.method == 'POST' and path in {
         'research/advice', 'research/prices', 'workbench/copilot', 'workbench/prices'}
     native_preparation = request.method == 'POST' and path in {
-        'workbench/scan', 'direct/preview', 'research/valuation', 'research/theoretical'}
+        'workbench/scan', 'direct/preview', 'research/valuation', 'research/theoretical', LAB_RECOMMENDATION}
     native_trade_read = request.method == 'GET' and (
         len(parts) == 3 and parts[:2] == ['workbench', 'trades']
         or len(parts) == 4 and parts[:3] == ['direct', 'order-list', 'direct'])

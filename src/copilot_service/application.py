@@ -255,6 +255,7 @@ def create_app(service,*,jwt_secret,start_callbacks=(),close_callbacks=()):
         if lab:
             if payload.feature!='chat':
                 raise CopilotError('UNSUPPORTED_TRADING_TASK',422)
+            body['_lab_chart']=True
             body['analysis_context']=lab['context']
             body['constraints']={'contextReferences':{'domain':'chart',**lab['context']}}
             lab_request='请仅给出方向信号、等待条件和缺失数据。' if lab['task']=='signal' else '请分析并给出条件交易计划，证据不足时明确等待。'

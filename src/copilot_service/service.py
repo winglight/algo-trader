@@ -185,7 +185,10 @@ class CopilotService:
             import json
             scope=json.loads(parent['scope_json'])
             analysis=payload.get('analysis_context')
-            if analysis is not None:
+            if payload.get('_lab_chart'):
+                # Lab exports request a fresh chart capture, independent of the current tab or object.
+                scope={'domain':'chart', **analysis}
+            elif analysis is not None:
                 if analysis['instrument'] != str(scope.get('instrument') or '').strip().upper():
                     # References tied to the previous asset cannot enter a new asset's snapshot.
                     for key in ('deploymentId','objectType','objectId','subjectId','legsJson'):
