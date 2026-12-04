@@ -1,5 +1,6 @@
 """Fresh Account funds must not wait on a recursive auxiliary Account fee read."""
 
+import asyncio
 from contextlib import asynccontextmanager
 from hashlib import sha256
 from types import SimpleNamespace as N
@@ -11,6 +12,7 @@ from ati_shared_sdk.common.options.account_evidence import OrdersOwnershipEviden
 from ati_shared_sdk.common.options.broker_journal import JournalPage, journal_event_id
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.models import ExecutionTarget
+from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery
 from src.orders import options_collector as module
 from src.orders.options_collector import OptionJournalCollector
 from src.orders.options_ownership_evidence import OptionOwnershipService, OptionOwnershipRepository
@@ -108,6 +110,24 @@ async def test_foreground_keeps_retained_facts_with_explicit_unknown_source_cove
     assert result.owned_order_refs == ['existing-native-order']
     repository.snapshot.assert_awaited_once_with(TARGET,
         observed_runner_head=None, protection_query=None, research=False)
+
+
+@pytest.mark.asyncio
+async def test_reporting_returns_durable_fills_when_runner_head_is_slow(monkeypatch):
+    monkeypatch.setattr('src.orders.options_ownership_evidence.RESEARCH_SOURCE_WAIT_SECONDS', .015)
+    retained = object()
+    repository = N(snapshot=AsyncMock(return_value=retained))
+    service = OptionOwnershipService(repository, N(), N())
+
+    async def wait_for_runner(*_, **__):
+        await asyncio.Future()
+
+    monkeypatch.setattr(service, '_observed_head', wait_for_runner)
+    query = ProtectionOrdersQuery(context=TARGET, protection_session_id='protection',
+        basket_id='basket', round_id='round', plan_hash='a' * 64)
+    assert await asyncio.wait_for(service.research_snapshot(query, include_group_history=True), .5) is retained
+    repository.snapshot.assert_awaited_once_with(TARGET, observed_runner_head=None,
+        protection_query=query, research=True, include_group_history=True)
 
 
 @pytest.mark.asyncio

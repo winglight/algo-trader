@@ -15,7 +15,9 @@ from .options_protection import quote_rule_eligible
 from .options_exit_session import EXIT_EXPIRY_SETTLEMENT_PENDING
 
 LOGGER = logging.getLogger(__name__)
-LEASE_RENEWAL_LEAD = timedelta(seconds=5)
+# Renew early enough to survive a busy account transaction. Orders still
+# enforces the existing lease expiration and requires a new epoch after it.
+LEASE_RENEWAL_LEAD = timedelta(seconds=9)
 
 
 class GuardianRuntime:

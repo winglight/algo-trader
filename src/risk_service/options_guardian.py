@@ -244,13 +244,21 @@ class OptionGuardian:
         # proof. Its clock and journal checks still apply at both handoffs.
         retained = getattr(details, 'orders_evidence', None)
         now = datetime.now(timezone.utc)
+        observed_market = getattr(details, 'market_evidence', None)
+
+        async def current_market():
+            if (observed_market is not None and observed_market.query == market_query and observed_market.executable
+                    and utc_datetime(observed_market.expires_at) > now + timedelta(milliseconds=500)):
+                return observed_market
+            return await self.market.snapshot(market_query)
+
         if (reuse_observed_orders and retained is not None and retained.query == query
                 and 0 <= (now - utc_datetime(retained.ownership.as_of)).total_seconds() < 1
                 and not {'BROKER_JOURNAL_UNAVAILABLE','BROKER_JOURNAL_LAG'}.intersection(retained.ownership.quality_reasons)):
             orders = retained
-            market = await self.market.snapshot(market_query)
+            market = await current_market()
         else:
-            results = await asyncio.gather(self._orders().protection_snapshot(query), self.market.snapshot(market_query),
+            results = await asyncio.gather(self._orders().protection_snapshot(query), current_market(),
                 return_exceptions=True)
             for result in results:
                 if isinstance(result, BaseException):

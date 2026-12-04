@@ -170,6 +170,25 @@ async def test_exit_reads_quote_and_round_concurrently_without_account(exit_scop
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('usable', [True, False])
+async def test_exit_reuses_exact_executable_trigger_quote_with_time_to_send(exit_scope, usable):
+    now = datetime.now(timezone.utc)
+    query = N(scope='close')
+    retained = N(query=query if usable else N(scope='other'), executable=True,
+                 expires_at=utc_string(now+timedelta(seconds=3)))
+    replacement = N(executable=True, expires_at=retained.expires_at)
+    ownership = N(as_of=utc_string(now), quality_reasons=[])
+    exit_scope.market_evidence = retained
+    market = N(snapshot=AsyncMock(return_value=replacement))
+    guardian = OptionGuardian(N(), orders=N(protection_snapshot=AsyncMock(return_value=N(ownership=ownership))),
+                             market=market, instance_id='guardian')
+    with patch('src.risk_service.options_guardian.OptionMarketQuery', return_value=query):
+        _, quote = await guardian.exit_inputs(exit_scope)
+    assert quote is (retained if usable else replacement)
+    assert market.snapshot.await_count == (0 if usable else 1)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('failure', [None, 'BROKER_JOURNAL_LAG', 'stale_round', 'expired_quote', 'unavailable_quote'])
 async def test_exit_refreshes_expired_quote_and_old_round_once(exit_scope, failure):
     now = datetime.now(timezone.utc)

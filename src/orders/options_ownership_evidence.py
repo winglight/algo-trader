@@ -1,5 +1,6 @@
 """Consistent, bounded Orders evidence for Account; never repair data on reads."""
 
+from asyncio import timeout
 from datetime import timezone
 from hashlib import sha256
 import logging
@@ -23,6 +24,7 @@ from .options_retained_authority import retained_command_hash, retained_spec_has
 
 
 MAX_EVIDENCE_ROWS = 10000
+RESEARCH_SOURCE_WAIT_SECONDS = .25
 LOGGER = logging.getLogger(__name__)
 
 
@@ -377,7 +379,11 @@ class OptionOwnershipService:
         # after reconnection. It neither collects callbacks nor needs the old
         # execution connection to remain active. Missing source coverage is
         # explicit; local orders, fills and ownership remain readable.
-        head = await self._observed_head(query.context, collect=False)
+        try:
+            async with timeout(RESEARCH_SOURCE_WAIT_SECONDS):
+                head = await self._observed_head(query.context, collect=False)
+        except TimeoutError:
+            head = None
         return await self.repository.snapshot(query.context, observed_runner_head=head,
             protection_query=query, research=True, **({'include_group_history':True} if include_group_history else {}))
 
