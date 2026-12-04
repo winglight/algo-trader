@@ -1,4 +1,5 @@
 """Risk adapter semantics over validated protection envelopes; no broker or DB IO."""
+import asyncio
 import json
 from pathlib import Path
 from contextlib import asynccontextmanager
@@ -8,10 +9,11 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import pytest
-from ati_shared_sdk.common.options.models import OptionExecutionSpec, OptionExitPolicy
+from ati_shared_sdk.common.options.market import OptionMarketEvidence, OptionMarketQuery
+from ati_shared_sdk.common.options.models import OptionExecutionSpec, OptionExitPolicy, Quote
 from ati_shared_sdk.common.options.protection import ProtectionDetails, ProtectionTighten
 from ati_shared_sdk.common.options.errors import OptionDomainError
-from ati_shared_sdk.common.options.canonical import utc_datetime, utc_string
+from ati_shared_sdk.common.options.canonical import digest, utc_datetime, utc_string
 from ati_shared_sdk.common.options.orders_control import WriterLease
 from ati_shared_sdk.common.options.trail_mode import OptionTrailMode, ProtectionTrailToggle
 from src.risk_service.options_protection import OptionProtectionRepository
@@ -137,7 +139,8 @@ async def test_freeze_does_not_need_market_and_cannot_overwrite_a_pending_close(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('during_refresh', ['current', 'exit', 'crossed', 'revision_changed', 'ownership_unknown'])
+@pytest.mark.parametrize('during_refresh', ['current', 'exit', 'crossed', 'revision_changed', 'ownership_unknown',
+    'deadline', 'stream_recovered'])
 async def test_enable_trail_refreshes_missing_quote_once_and_rechecks_protection(monkeypatch, during_refresh):
     repo, spec = scenario()
     now = utc_datetime(spec.entry_policy.valid_from)
@@ -149,9 +152,17 @@ async def test_enable_trail_refreshes_missing_quote_once_and_rechecks_protection
     repo.value = repo._change(repo.value, reservation_id=None, exit_policy_override=OptionExitPolicy.model_validate(policy),
         session={'actual_legs': [dict(leg_id=leg.leg_id, signed_contracts=leg.ratio) for leg in spec.legs]})
     before = repo.value
-    quote = SimpleNamespace(observed_at=utc_string(now), quotes=[
-        SimpleNamespace(contract_id=leg.contract.contract_id, bid='1.00', ask='1.02', as_of=utc_string(now))
-        for leg in spec.legs])
+    query = OptionMarketQuery(context=spec.execution_target, legs=spec.legs, bindings=spec.bindings,
+        purpose='PROTECTION', max_age_ms=spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms)
+    quotes = [Quote.model_validate({**dict.fromkeys(Quote.model_fields),
+        'contract_id':leg.contract.contract_id,'bid':'1','ask':'1.02','as_of':utc_string(now),
+        'bid_size':10,'ask_size':10,'received_at':utc_string(now),'provider':spec.execution_target.broker,
+        'feed':'INDICATIVE','quality':'RESEARCH_ONLY','reference_pricing_allowed':True}).model_dump(mode='json')
+        for leg in spec.legs]
+    snapshot = dict(query=query.model_dump(mode='json'), snapshot_id='trail-fixture', feed='INDICATIVE', quotes=quotes,
+        missing_contract_ids=[], observed_at=utc_string(now), expires_at=utc_string(now+timedelta(milliseconds=100)),
+        capability_revision='fixture', capability_status='IMPLEMENTED', executable=True, quality_reasons=[])
+    quote = OptionMarketEvidence(**snapshot, snapshot_hash=digest(snapshot))
 
     def evaluate(details, market, *, now):
         if market is None:
@@ -166,19 +177,25 @@ async def test_enable_trail_refreshes_missing_quote_once_and_rechecks_protection
             repo.value = repo._change(before, active_close_intent_id='triggered', session={'status':'EXIT_REQUESTED'})
         if during_refresh == 'revision_changed':
             repo.value = repo._change(before, trail_revision=1)
+        if during_refresh in {'deadline', 'stream_recovered'}:
+            if during_refresh == 'stream_recovered':
+                repo.value = before.model_copy(update={'market_evidence':quote})
+            await asyncio.Future()
         return quote
 
     monkeypatch.setattr('src.risk_service.options_protection.evaluate_protection', evaluate)
+    monkeypatch.setattr('src.risk_service.options_protection.TRAIL_QUOTE_REFRESH_SECONDS', .015)
     read_market = AsyncMock(side_effect=refresh)
     request = ProtectionTrailToggle(context=spec.execution_target, command_id='refresh-trail', expected_revision=0, enabled=True)
-    if during_refresh == 'current':
+    if during_refresh in {'current', 'stream_recovered'}:
         result = await repo.set_trail(before.session.protection_session_id, request, read_market=read_market)
         assert result.trail_mode.enabled and result.trail_revision == 1
         assert result.leg_stops == {spec.legs[0].leg_id: '0.6', spec.legs[1].leg_id: '1.4'}
         assert repo.saved == ['TRAIL_MODE_CHANGED']
     else:
         code = {'exit':'TRAIL_HOLDING_UNAVAILABLE', 'crossed':'TRAIL_LEVEL_CROSSED',
-                'revision_changed':'TRAIL_REVISION_CHANGED', 'ownership_unknown':'TRAIL_QUOTE_UNAVAILABLE'}[during_refresh]
+                'revision_changed':'TRAIL_REVISION_CHANGED', 'ownership_unknown':'TRAIL_QUOTE_UNAVAILABLE',
+                'deadline':'TRAIL_QUOTE_UNAVAILABLE'}[during_refresh]
         with pytest.raises(OptionDomainError, match=code):
             await repo.set_trail(before.session.protection_session_id, request, read_market=read_market)
         assert repo.saved == []

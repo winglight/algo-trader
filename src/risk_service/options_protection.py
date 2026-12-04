@@ -36,6 +36,9 @@ EXIT_PRIORITY = {"RESIDUAL": 0, "ASSIGNMENT": 0, "GLOBAL_HALT": 0, "TIME": 1, "U
 # explicit failed/unavailable Account observation and clears that source.
 ACCOUNT_UNOBSERVED = object()
 LOGGER = logging.getLogger(__name__)
+# Bound only the optional on-demand quote read. Journal replay and the final
+# ownership/revision check still use the authoritative database transaction.
+TRAIL_QUOTE_REFRESH_SECONDS = 0.4
 PROTECTION_OBSERVATIONS = frozenset({
     'GUARDIAN_LEASE_OBSERVED', 'PROTECTION_INPUTS_OBSERVED', 'PROTECTION_INPUTS_UNAVAILABLE',
     'PROTECTION_EVALUATED', 'OVERNIGHT_REVIEWED',
@@ -415,9 +418,13 @@ class OptionProtectionRepository:
                 raise
             # Read outside the account lock. The same command rechecks the
             # current revision, ownership and exit trigger under that lock.
-            fresh_market = await read_market(quote_scope)
-            if fresh_market is None:
-                raise
+            try:
+                async with timeout(TRAIL_QUOTE_REFRESH_SECONDS):
+                    fresh_market = await read_market(quote_scope)
+            except TimeoutError:
+                pass
+            # The Guardian may have committed a fresh observation while the
+            # on-demand read was in flight. Check it under the same fence.
             result = await self._command(request.context, request.command_id, 'TRAIL_MODE_CHANGED', body, apply)
         return ProtectionDetails.model_validate(result)
 
