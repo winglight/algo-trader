@@ -36,6 +36,10 @@ async def test_session_worker_blocks_between_financial_policy_and_connection_eve
         await until(lambda: service.enforce_no_overnight_positions.await_count == 6)
         for _ in range(20): await asyncio.sleep(0)
         assert service.enforce_no_overnight_positions.await_count == 6
+        service.enforce_no_overnight_positions.side_effect = None
+        RiskService.request_session_review(service)
+        await until(lambda: service.enforce_no_overnight_positions.await_count == 7)
+        service.enforce_no_overnight_positions.assert_awaited_with(discover=True)
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)

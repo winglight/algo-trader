@@ -1872,6 +1872,11 @@ def create_app(
             setattr(resources, state_attr, client)
             setattr(app.state, state_attr, client)
 
+        order_client = clients.get("orders_client")
+        orders_broadcaster = getattr(app.state, "orders_snapshot_broadcaster", None)
+        if order_client is not None and orders_broadcaster is not None:
+            await orders_broadcaster.rebind_orders_client(order_client)
+
         market_client = clients.get("market_data_client")
         if market_client is not None:
             subscription_coordinator = resources.market_subscription_coordinator

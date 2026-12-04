@@ -92,6 +92,14 @@ class OrdersSnapshotBroadcaster:
     def remove_client_query(self, client_id: str) -> None:
         self._client_queries.pop(client_id, None)
 
+    async def rebind_orders_client(self, client: OrderServiceClient) -> None:
+        """Refresh existing subscriptions after a committed service discovery change."""
+        async with self._snapshot_lock:
+            self._order_client = client
+            self._snapshot_cache = None
+        if self._hub.has_subscribers("orders.snapshot"):
+            self._refresh_trigger.set()
+
     async def start(self) -> None:
         """Start listening to Redis and scheduling snapshot refreshes."""
 
@@ -228,22 +236,19 @@ class OrdersSnapshotBroadcaster:
         if not self._hub.has_subscribers("orders.snapshot"):
             return
         now = time.monotonic()
-        if now < self._suppress_until:
-            return
+        refresh_after = self._suppress_until
         if self._snapshot_cache is not None:
-            refresh_after = self._snapshot_cached_at + self._min_refresh_interval
-            remaining = refresh_after - now
-            if remaining > 0:
-                try:
-                    await asyncio.wait_for(self._stop_event.wait(), timeout=remaining)
-                except asyncio.TimeoutError:
-                    pass
-                if self._stop_event.is_set():
-                    return
-                # Events received while waiting are all represented by the
-                # authoritative snapshot below. Events arriving during the
-                # request remain set and cause one further trailing refresh.
-                self._refresh_trigger.clear()
+            refresh_after = max(refresh_after, self._snapshot_cached_at + self._min_refresh_interval)
+        if refresh_after > now:
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=refresh_after - now)
+            except asyncio.TimeoutError:
+                pass
+            if self._stop_event.is_set() or not self._hub.has_subscribers("orders.snapshot"):
+                return
+            # Coalesce hints already represented by this read. Hints arriving
+            # during the request remain set for a trailing refresh.
+            self._refresh_trigger.clear()
         try:
             payload = await self._get_snapshot_payload(filters)
         except Exception as exc:
@@ -261,7 +266,7 @@ class OrdersSnapshotBroadcaster:
         await self._hub.broadcast("orders.snapshot", payload)
         # A selected page is a server-side query, including membership and
         # totals. Push it directly; the browser never follows a push with GET.
-        snapshots: dict[str, Mapping[str, Any]] = {}
+        snapshots: dict[tuple[int, str], Mapping[str, Any]] = {}
         for client_id, query in tuple(self._client_queries.items()):
             try:
                 await self._publish_client_query(client_id, query, snapshots)
@@ -269,16 +274,17 @@ class OrdersSnapshotBroadcaster:
                 LOGGER.warning('Failed to push selected orders page to %s', client_id, exc_info=True)
 
     async def _publish_client_query(self, client_id, query, snapshots=None):
+        order_client = self._order_client
         params = query.model_dump(mode='json', exclude={'query_id'}, exclude_none=True)
         params['exclude_options'] = True
-        key = json.dumps(params, sort_keys=True)
+        key = (id(order_client), json.dumps(params, sort_keys=True))
         snapshots = snapshots if snapshots is not None else {}
         if key not in snapshots:
             timestamp = datetime.now(timezone.utc).isoformat()
-            response = await self._order_client.list_orders(params)
+            response = await order_client.list_orders(params)
             filters = {k: v for k, v in params.items() if k not in {'page', 'page_size'}}
             snapshots[key] = self._snapshot_payload(response, filters, timestamp)
-        if self._client_queries.get(client_id) is not query:
+        if self._order_client is not order_client or self._client_queries.get(client_id) is not query:
             return
         snapshot = snapshots[key]
         payload = {**snapshot, 'metadata': {**snapshot['metadata'], 'client_query': query.query_id}}

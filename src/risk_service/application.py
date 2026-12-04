@@ -687,6 +687,8 @@ def create_app(
             app.state.service_discovery = discovery
             for attr, resolver in resolvers.items():
                 setattr(app.state, f"{attr}_resolver", resolver)
+            if isinstance(orders_candidate, AsyncOrdersClient):
+                risk_service.request_session_review()
 
         exposure_specs = ()
         risk_token = exposure_auth.outbound_token("risk")

@@ -1,4 +1,5 @@
 import asyncio
+import time
 from types import SimpleNamespace as N
 from unittest.mock import AsyncMock
 
@@ -48,6 +49,37 @@ async def test_quiet_page_does_not_query_or_refresh_itself():
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+@pytest.mark.asyncio
+async def test_orders_rebinding_recovers_failed_snapshot_without_a_new_order_event():
+    broadcaster, client, hub = setup()
+    _, recovered, _ = setup()
+    client.list_orders.side_effect = ConnectionError('Orders is starting')
+    broadcaster.set_client_query('one', {'scope': 'active', 'page': 2, 'query_id': 'selected'})
+    with pytest.raises(ConnectionError):
+        await broadcaster.publish_snapshot_to_client('one')
+    hub.send_direct.assert_not_awaited()
+
+    await broadcaster.rebind_orders_client(recovered)
+    assert broadcaster._refresh_trigger.is_set()
+    await broadcaster._publish_snapshot({})
+
+    assert recovered.list_orders.await_count == 2
+    _, event = hub.send_direct.call_args.args
+    assert event['payload']['orders'][0]['id'] == 'active-2'
+    assert event['payload']['metadata']['client_query'] == 'selected'
+
+
+@pytest.mark.asyncio
+async def test_order_event_received_during_backoff_is_not_discarded():
+    broadcaster, client, hub = setup()
+    broadcaster._suppress_until = time.monotonic() + 0.02
+
+    await broadcaster._publish_snapshot({})
+
+    client.list_orders.assert_awaited_once()
+    hub.broadcast.assert_awaited_once()
 
 
 @pytest.mark.asyncio
