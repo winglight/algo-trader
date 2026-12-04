@@ -6,7 +6,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Tuple
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from ati_shared_sdk.common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
 
@@ -89,7 +89,7 @@ class AppSettings:
     openapi_url: str = "/openapi.json"
     cors_enabled: bool = True
     cors_allow_origins: Tuple[str, ...] = field(
-        default_factory=lambda: ("*",),
+        default_factory=tuple,
     )
     cors_allow_methods: Tuple[str, ...] = field(
         default_factory=lambda: ("*",),
@@ -588,6 +588,59 @@ def _service_url_from_discovery(
     return fallback or None
 
 
+def validate_runtime_credentials(settings: AppSettings) -> None:
+    """Fail closed before a real HTTP server starts with missing or weak keys."""
+    blocked = {"admin", "password", "changeme", "change-me", "replace-me", "default", "secret"}
+
+    def insecure(value: str, minimum: int) -> bool:
+        stripped = value.strip()
+        return (
+            len(stripped) < minimum
+            or len(set(stripped)) < 4
+            or stripped.casefold() in blocked
+            or stripped.casefold().startswith(("replace-with-", "your-secret", "change-me"))
+        )
+
+    if insecure(settings.jwt_secret, 32):
+        raise RuntimeError("JWT_SECRET must be configured with a strong, unique value of at least 32 characters")
+    if (insecure(settings.admin_password, 12)
+            or settings.admin_password.strip().casefold() == settings.admin_username.strip().casefold()):
+        raise RuntimeError("ADMIN_PASSWORD must be configured with a strong, unique value of at least 12 characters")
+
+
+def browser_cors_origins(settings: AppSettings) -> tuple[str, ...]:
+    """Use only explicit HTTP(S) origins, including in legacy wildcard installs."""
+    def origin(value: str) -> str | None:
+        value = value.strip()
+        if not value or any(char.isspace() for char in value):
+            return None
+        try:
+            parsed = urlsplit(value)
+            hostname, port = parsed.hostname, parsed.port
+        except ValueError:
+            return None
+        if (parsed.scheme not in {"http", "https"} or not hostname
+                or parsed.username is not None or parsed.password is not None
+                or parsed.path not in {"", "/"} or parsed.query or parsed.fragment
+                or "#" in value or "?" in value or "\\" in value):
+            return None
+        host = f"[{hostname}]" if ":" in hostname else hostname
+        default_port = 443 if parsed.scheme == "https" else 80
+        authority = host if port in {None, default_port} else f"{host}:{port}"
+        return f"{parsed.scheme}://{authority}"
+
+    explicit = tuple(dict.fromkeys(
+        candidate for value in settings.cors_allow_origins if (candidate := origin(value))
+    ))
+    if explicit:
+        return explicit
+    if any(value.strip() != "*" for value in settings.cors_allow_origins):
+        return ()
+    return tuple(dict.fromkeys(
+        candidate for value in settings.browser_auth_allowed_origins if (candidate := origin(value))
+    ))
+
+
 def load_app_settings(
     env: dict[str, str] | None = None,
     *,
@@ -595,7 +648,7 @@ def load_app_settings(
 ) -> AppSettings:
     """Load :class:`AppSettings` from environment variables."""
 
-    env = env or os.environ
+    env = os.environ if env is None else env
 
     defaults = AppSettings()
 
@@ -620,9 +673,7 @@ def load_app_settings(
         "true",
         "yes",
     }
-    cors_origins = _split_env_list(env.get("APP_CORS_ALLOW_ORIGINS")) or (
-        "*",
-    )
+    cors_origins = _split_env_list(env.get("APP_CORS_ALLOW_ORIGINS"))
     cors_methods = _split_env_list(env.get("APP_CORS_ALLOW_METHODS")) or ("*",)
     cors_headers = _split_env_list(env.get("APP_CORS_ALLOW_HEADERS")) or ("*",)
     cors_allow_credentials = env.get(
@@ -631,7 +682,7 @@ def load_app_settings(
     ).lower() in {"1", "true", "yes"}
 
     admin_username = env.get("ADMIN_USERNAME", defaults.admin_username)
-    admin_password = env.get("ADMIN_PASSWORD", defaults.admin_password)
+    admin_password = env.get("ADMIN_PASSWORD", "")
     allow_anonymous_access = _coerce_bool(
         env.get("ALLOW_ANONYMOUS_ACCESS"), defaults.allow_anonymous_access
     )
@@ -642,7 +693,7 @@ def load_app_settings(
         anonymous_roles = _split_env_list(env.get("ANONYMOUS_ROLES"))
     else:
         anonymous_roles = defaults.anonymous_roles
-    jwt_secret = env.get("JWT_SECRET", defaults.jwt_secret)
+    jwt_secret = env.get("JWT_SECRET", "")
     token_expire_minutes = int(
         env.get("TOKEN_EXPIRE_MINUTES", str(defaults.token_expire_minutes))
     )
