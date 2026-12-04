@@ -41,7 +41,9 @@ from .discovery import build_service_url, normalize_service_url
 from .config import (
     AppSettings,
     ServiceDocConfig,
+    browser_cors_origins,
     load_app_settings,
+    validate_runtime_credentials,
     _merge_managed_services_with_discovery,
 )
 from .environment import ensure_server_env_loaded
@@ -49,7 +51,6 @@ from .anyio_compat import register_asyncio_loop
 from .request_timing import ChartApplicationTiming, ChartRequestTiming, discovery_timing
 from .middleware import (
     AuthMiddleware,
-    CredentialedWildcardCORSMiddleware,
     DemoModeMiddleware,
     RequestIdMiddleware,
 )
@@ -666,6 +667,9 @@ def create_app(
     """Create and configure the FastAPI application."""
 
     ensure_server_env_loaded()
+    base_settings = settings if settings is not None else load_app_settings()
+    if settings is None:
+        validate_runtime_credentials(base_settings)
     audit_reporter = build_audit_reporter_from_env(
         os.environ, service="api",
         discovery_provider=lambda: resources.service_discovery,
@@ -678,7 +682,6 @@ def create_app(
     _auto_configure_redis_manager(resources, os.environ)
     _auto_configure_database_factory(resources, os.environ)
 
-    base_settings = settings if settings is not None else load_app_settings()
     discovery_enabled = base_settings.service_discovery_enabled
     registry_key = base_settings.service_discovery_registry_key
 
@@ -2170,12 +2173,6 @@ def create_app(
     app.state.ensure_runtime_dependencies = _ensure_runtime_dependencies
     _ensure_runtime_dependencies()
 
-    wildcard_credentials = (
-        settings.cors_enabled
-        and settings.cors_allow_credentials
-        and "*" in settings.cors_allow_origins
-    )
-
     app.add_middleware(ChartApplicationTiming)
     app.add_middleware(RequestIdMiddleware)
     app.add_middleware(DemoModeMiddleware)
@@ -2194,9 +2191,6 @@ def create_app(
         )
 
     if settings.cors_enabled:
-        allow_origin_regex = None
-        allow_origins = [origin for origin in settings.cors_allow_origins if origin != "*"]
-
         if "*" in settings.cors_allow_methods:
             allow_methods = ["*"]
         else:
@@ -2214,28 +2208,15 @@ def create_app(
                     if header
                 }
             )
-        if wildcard_credentials:
-            allow_origin_regex = ".*"
-        elif "*" in settings.cors_allow_origins:
-            allow_origins = ["*"]
-
-        cors_kwargs = dict(
-            allow_origins=allow_origins,
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(browser_cors_origins(settings)),
             allow_methods=allow_methods,
             allow_headers=allow_headers,
             allow_credentials=settings.cors_allow_credentials,
         )
-        if allow_origin_regex is not None:
-            cors_kwargs["allow_origin_regex"] = allow_origin_regex
 
-        app.add_middleware(CORSMiddleware, **cors_kwargs)
-        app.add_middleware(
-            CredentialedWildcardCORSMiddleware,
-            allow_methods=allow_methods,
-            allow_headers=allow_headers,
-        )
-
-    # Outermost: keep permissive legacy CORS from exposing browser consent.
+    # Outermost: MCP browser consent retains its independent origin policy.
     from .local_mcp_oauth import LocalMCPAuthMiddleware, protect_access_logs
     protect_access_logs()
     app.add_middleware(LocalMCPAuthMiddleware)
