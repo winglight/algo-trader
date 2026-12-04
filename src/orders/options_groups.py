@@ -109,11 +109,15 @@ class OptionOrderGroupRepository:
             if not confirmed_open:
                 await self.leases.assert_writer(session, target, group.protection_session_id, group.guardian_epoch, owner=guardian_instance_id)
             now = await self.leases._now(session)
-            require(now < utc_datetime(command.expires_at).replace(tzinfo=None), "QUOTE_EXPIRED", "Order command's quote validity expired.")
+            command_expiry = utc_datetime(command.expires_at).replace(tzinfo=None)
             if close_permit:
-                permit_expiry = utc_datetime(close_permit.expires_at).replace(tzinfo=None)
+                permit_deadline = utc_datetime(close_permit.expires_at).replace(tzinfo=None)
+                permit_expiry = min(command_expiry, permit_deadline)
                 require(now < permit_expiry, "CLOSE_PERMIT_EXPIRED", "Risk close permit expired.")
-                require(permit_expiry <= now + timedelta(seconds=10), "CLOSE_PERMIT_INVALID", "Normal close permits cannot exceed a ten-second validity window.")
+                require(permit_deadline <= now + timedelta(seconds=10),
+                        "CLOSE_PERMIT_INVALID", "Normal close permits cannot exceed a ten-second validity window.")
+            else:
+                require(now < command_expiry, "QUOTE_EXPIRED", "Order command's quote validity expired.")
             existing_session = await row(session, "SELECT basket_id,round_id,plan_hash FROM option_order_group WHERE session_id=:id LIMIT 1",
                 {"id": group.protection_session_id})
             require(existing_session is None or (existing_session["basket_id"], existing_session["round_id"], existing_session["plan_hash"]) ==
@@ -190,7 +194,7 @@ class OptionOrderGroupRepository:
                  "request": canonical_bytes(command.model_dump(mode="json")).decode(), "spec": canonical_bytes(spec.model_dump(mode="json")).decode(),
                  "permit": canonical_bytes(close_permit.model_dump(mode="json")).decode() if close_permit else None,
                  "receipt": canonical_bytes(receipt.model_dump(mode="json")).decode(),
-                 "expires": utc_datetime(command.expires_at).replace(tzinfo=None), "now": now})
+                "expires": command_expiry, "now": now})
             state = await row(session, "SELECT * FROM option_order_group WHERE group_id=:id", {"id": identity})
             require(state is not None and state["creation_token"] == creation, "GROUP_ID_CONFLICT", "Group ID is permanently bound to an earlier command.")
             if confirmed_open:
@@ -236,7 +240,7 @@ class OptionOrderGroupRepository:
             await ensure_client_reference(session, target, identity)
             await project_ownership(session, target)
             if close_permit is not None:
-                require(await self.leases._now(session) < min(permit_expiry, utc_datetime(command.expires_at).replace(tzinfo=None)),
+                require(await self.leases._now(session) < permit_expiry,
                         'CLOSE_PERMIT_EXPIRED',
                         'Close preparation consumed the permit before it could enter dispatch.')
             event = ("CONFIRMED_REPRICE_ACCEPTED" if confirmed_reprice is not None else

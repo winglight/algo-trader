@@ -283,7 +283,8 @@ class OptionEmergencyService:
             bindings=[item for item in details.spec.bindings if item.leg_id in {leg.leg_id for leg in legs}], purpose="PROTECTION",
             max_age_ms=details.spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=details.spec.entry_policy.max_leg_skew_ms))
         authority = build_close_authorization(details, now=datetime.now(timezone.utc), group_id="emergency-group-" + str(uuid4()),
-            command_id="emergency-close-" + str(uuid4()), permit_id="emergency-permit-" + str(uuid4()), market_override=market)
+            command_id="emergency-close-" + str(uuid4()), permit_id="emergency-permit-" + str(uuid4()),
+            market_override=market, quote_bound_handoff=True)
         details = change(details, close_authorization=authority.model_dump(mode="json"))
         state = await self.save(state, details)
         await self.groups.accept_close(authority.command)

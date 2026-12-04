@@ -83,7 +83,8 @@ class OptionGroupDispatchRepository:
         if group.action != "OPEN" or group.reservation_id is not None:
             await self.leases.assert_writer(session, target, group.protection_session_id, group.guardian_epoch, owner=owner)
         now = (await self.leases._now(session)).replace(tzinfo=timezone.utc)
-        require(now < utc_datetime(command.expires_at), "QUOTE_EXPIRED", "The exact order command expired.")
+        require(now < utc_datetime(command.expires_at), "QUOTE_EXPIRED" if group.action == "OPEN" else "CLOSE_PERMIT_EXPIRED",
+                "The exact order command expired.")
         for allocation in command.closing_lot_allocations:
             owned = await row(session, """SELECT a.contracts,a.consumed_contracts,a.released,l.open_contracts,l.closed_contracts,l.reserved_close_contracts
                 FROM option_close_allocation a JOIN option_owned_lot l ON l.lot_id=a.lot_id

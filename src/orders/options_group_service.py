@@ -216,7 +216,8 @@ class OptionGroupService:
             # current broker/funding reads or a full financial projection;
             # SENDING/UNKNOWN attempts still take their read-only recovery.
             require(datetime.now(timezone.utc) < utc_datetime(command.expires_at),
-                    'QUOTE_EXPIRED', 'The queued order command expired before dispatch.')
+                    'QUOTE_EXPIRED' if group.action == 'OPEN' else 'CLOSE_PERMIT_EXPIRED',
+                    'The queued order command expired before dispatch.')
             await self.guard.guard(group.execution_target)
         if not recover:
             owner = None

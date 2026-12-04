@@ -1,5 +1,4 @@
 from datetime import datetime, timedelta, timezone
-import json
 from types import SimpleNamespace as N
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -7,8 +6,7 @@ import pytest
 
 from algo_trader_broker_sdk import dataclass_to_payload
 from algo_trader_broker_sdk.errors import BrokerConnectionError, BrokerContractError, BrokerCapabilityError
-from algo_trader_broker_sdk.options import BrokerOptionBinding, OptionContractKey, OptionMarketSnapshot, OptionQuote
-from ati_shared_sdk.app_logging.setup import JSONFormatter
+from algo_trader_broker_sdk.options import BrokerOptionBinding, OptionContractKey
 from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.models import ExecutionTarget
@@ -37,29 +35,32 @@ async def test_option_dispatch_maps_pre_send_connection_errors_to_options_envelo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('action, failure, renew_quote', [
+@pytest.mark.parametrize('action, failure, native_preparation', [
     (action, failure, False) for action in ('OPEN', 'CLOSE')
     for failure in (None, 'denied', 'changed_contract', 'early_check', 'late_cancel')
 ] + [('OPEN', 'global_halt', False)] + [('CLOSE', failure, True) for failure in (
-    None, 'crossed_limit', 'debit_crossed_limit', 'missing', 'stale')])
-async def test_preparation_has_no_authority_and_final_native_boundary_still_checks_every_command(action, failure, renew_quote, caplog):
-    target = ExecutionTarget(account_id='fixture', broker='IBKR' if renew_quote else 'ALPACA', environment='PAPER',
+    None, 'debit', 'off_tick', 'zero_limit', 'expired_authority')])
+async def test_final_native_boundary_preserves_fixed_limits_and_checks_authority(action, failure, native_preparation):
+    target = ExecutionTarget(account_id='fixture', broker='IBKR' if native_preparation else 'ALPACA', environment='PAPER',
                              profile_id='fixture', expected_generation=1)
     spec, command = inputs(target)
     if action == 'CLOSE':
         command, _ = closing(command, target)
-        if failure == 'debit_crossed_limit':
+        if failure in {'debit', 'off_tick', 'zero_limit'}:
             wire = command.model_dump(mode='json')
-            wire['order_group']['signed_limit'] = '1.3'
+            wire['order_group']['signed_limit'] = {'debit':'1.3', 'off_tick':'1.301', 'zero_limit':'0'}[failure]
             command = rehash(wire)
     scope = RunnerOptionContext.scope(target)
     expiry = utc_string(datetime.now(timezone.utc) + timedelta(minutes=1))
     from ati_shared_sdk.common.options.residual import execution_structure
     shape = N(structure=execution_structure(spec.legs, closing=action != 'OPEN'), route='NATIVE',
-              capability=N(status='IMPLEMENTED'), net_tick='0.01', native_combo=True)
-    feed = 'IBKR_LIVE' if renew_quote else 'INDICATIVE'
+              capability=N(status='IMPLEMENTED'), net_tick='0.01', native_combo=True,
+              max_legs=4, max_ratio=100, zero_net_price=False)
+    is_close = action == 'CLOSE'
+    feed = 'IBKR_LIVE' if native_preparation else 'INDICATIVE'
     caps = N(scope=scope, observed_at=utc_string(datetime.now(timezone.utc)), expires_at=expiry,
-             shapes=[shape], feeds=[feed], quotes=N(status='IMPLEMENTED'), revision='cap')
+             shapes=[shape], feeds=[] if is_close else [feed],
+             quotes=N(status='TEMPORARILY_UNAVAILABLE' if is_close else 'IMPLEMENTED'), revision='cap')
     resolved = {}
     for frozen, leg in zip(command.bindings, spec.legs):
         binding = BrokerOptionBinding(adapter_id='alpaca_paper', adapter_version='fixture', environment='paper',
@@ -71,11 +72,13 @@ async def test_preparation_has_no_authority_and_final_native_boundary_still_chec
     async def resolve(target, adapter, native, symbol):
         orders.authorize_option.assert_not_awaited()
         return resolved[native]
-    approval = N(spec=spec, market=N(feed=feed, capability_revision='cap',
+    approval = N(spec=spec, market=N(feed=feed, capability_revision='previous-feed' if is_close else 'cap',
         expires_at=utc_string(datetime.now(timezone.utc) - timedelta(seconds=1))),
-        valid_until=expiry, check=Mock(), needs_native_quote_check=lambda _command: renew_quote)
+        valid_until=expiry, check=Mock())
     if failure == 'late_cancel':
         approval.check.side_effect = [None, OptionDomainError('CANCEL_PENDING', 'cancel before native send')]
+    if failure == 'expired_authority':
+        approval.check.side_effect = OptionDomainError('DISPATCH_AUTHORIZATION_EXPIRED', 'permit expired before native send')
     if failure == 'changed_contract':
         changed = spec.legs[0].model_copy(update={'contract': spec.legs[0].contract.model_copy(update={'strike': '599'})})
         approval.spec = spec.model_copy(update={'legs': [changed, *spec.legs[1:]]})
@@ -83,35 +86,17 @@ async def test_preparation_has_no_authority_and_final_native_boundary_still_chec
     if failure == 'denied':
         orders.authorize_option.side_effect = OptionDomainError('WRITER_FENCED', 'late writer change')
     repository = N(receipt=AsyncMock(return_value=None), begin=AsyncMock(), finish=AsyncMock(), retain_native=AsyncMock())
-    active = N(adapter_id='alpaca_paper', bind_option_account=Mock(), option_capabilities=AsyncMock(return_value=caps))
-    native_books = []
-    if renew_quote:
+    active = N(adapter_id='alpaca_paper', bind_option_account=Mock(), option_capabilities=AsyncMock(return_value=caps),
+        option_snapshot=AsyncMock(side_effect=AssertionError('Native send must use the frozen limit')))
+    if native_preparation:
         active.option_native_preparation_version = 1
-        async def snapshot(request):
-            repository.retain_native.assert_awaited_once()
-            assert request.purpose == 'PROTECTION' and request.feed == feed
-            now = datetime.now(timezone.utc)
-            quote_at = now - timedelta(seconds=20) if failure == 'stale' else now
-            long_bbo = ('4', '4.1') if failure == 'crossed_limit' else ('2', '2.1')
-            short_bbo = ('3', '3.1') if failure == 'debit_crossed_limit' else ('1', '1.1')
-            quotes = tuple(OptionQuote(canonical_id=leg.contract.contract_id,
-                bid=bbo[0], ask=bbo[1],
-                bid_size=1, ask_size=1, quote_at=utc_string(quote_at), received_at=utc_string(now),
-                provider='IBKR', feed=feed, quality='EXECUTABLE', entitlement_scope='fixture',
-                delta=None, gamma=None, vega_per_vol_point=None, theta_per_day=None, iv_decimal=None,
-                greeks_source=None, greeks_as_of=None, oi=None, oi_date=None) for leg, bbo in zip(spec.legs, (long_bbo, short_bbo)))
-            missing = tuple(q.canonical_id for q in quotes) if failure == 'missing' else ()
-            book = OptionMarketSnapshot('refresh', () if missing else tuple(reversed(quotes)), missing, not missing, 0, utc_string(now))
-            native_books.append(book)
-            return book
-        active.option_snapshot = AsyncMock(side_effect=snapshot)
     sent = []
     acknowledgement = N(status='NEW')
     async def guarded(scope, native, *, authorize, check_authority, **kwargs):
         if failure == 'early_check':
             check_authority()
         await authorize()
-        if renew_quote:
+        if native_preparation:
             await kwargs['retain_native'](b'fixture')
         check_authority()
         sent.append(native)
@@ -126,18 +111,15 @@ async def test_preparation_has_no_authority_and_final_native_boundary_still_chec
          patch('src.broker_runner.option_dispatch.dataclass_to_payload', side_effect=lambda value:
                {} if value is acknowledgement else dataclass_to_payload(value)), \
          patch('src.broker_runner.option_dispatch.OptionDispatchReceipt', return_value=receipt):
-        if failure:
-            expected = {'denied': 'WRITER_FENCED', 'changed_contract': 'CONTRACT_BINDING_CHANGED', 'global_halt': 'ACCOUNT_HALTED',
-                        'early_check': 'DISPATCH_AUTHORITY_UNAVAILABLE', 'late_cancel': 'OPTION_DISPATCH_UNKNOWN',
-                        'crossed_limit': 'OPTION_DISPATCH_UNKNOWN', 'debit_crossed_limit': 'OPTION_DISPATCH_UNKNOWN',
-                        'missing': 'OPTION_DISPATCH_UNKNOWN', 'stale': 'OPTION_DISPATCH_UNKNOWN'}[failure]
-            with pytest.raises(OptionDomainError, match=expected) as exc:
+        refused = {'denied': 'WRITER_FENCED', 'changed_contract': 'CONTRACT_BINDING_CHANGED', 'global_halt': 'ACCOUNT_HALTED',
+                   'early_check': 'DISPATCH_AUTHORITY_UNAVAILABLE', 'late_cancel': 'OPTION_DISPATCH_UNKNOWN',
+                   'expired_authority':'DISPATCH_AUTHORIZATION_EXPIRED', 'off_tick':'PRICE_OFF_TICK',
+                   'zero_limit':'ZERO_NET_PRICE_UNSUPPORTED'}
+        if failure in refused:
+            with pytest.raises(OptionDomainError, match=refused[failure]):
                 await service.submit(command)
             assert not sent
-            if renew_quote:
-                assert exc.value.__cause__.code == (
-                    'PRICE_POLICY_EXCEEDED' if failure in {'crossed_limit', 'debit_crossed_limit'} else 'EXIT_BLOCKED_PRICE')
-            if failure == 'late_cancel' or renew_quote:
+            if failure == 'late_cancel':
                 repository.begin.assert_awaited_once()
                 repository.finish.assert_awaited_once_with(command)
             else:
@@ -147,29 +129,12 @@ async def test_preparation_has_no_authority_and_final_native_boundary_still_chec
             assert await service.submit(command) is receipt
             assert len(sent) == 1
             assert [leg.position_effect for leg in sent[0].legs] == [action, action]
-            if renew_quote:
-                assert sent[0].signed_limit == command.order_group.signed_limit
+            assert sent[0].order_type == 'LMT' and sent[0].signed_limit == command.order_group.signed_limit
+            if native_preparation:
+                repository.retain_native.assert_awaited_once()
             orders.authorize_option.assert_awaited_once_with(command)
             repository.begin.assert_awaited_once()
-        if renew_quote:
-            active.option_snapshot.assert_awaited_once()
-        events = [r for r in caplog.records if getattr(r, 'event', None) == 'broker.options.close_price_rejected']
-        if failure in {'crossed_limit', 'debit_crossed_limit'}:
-            event, = events
-            assert event.reason_code == 'PRICE_POLICY_EXCEEDED'
-            rendered = json.loads(JSONFormatter().format(event))
-            assert rendered['quotes'] == event.quotes and 'execution_target' not in rendered and 'account_id' not in rendered
-            expected_values = ('2.9', '-2.8') if failure == 'crossed_limit' else ('-1.1', '1.2')
-            assert (event.liquidation_value, event.signed_boundary) == expected_values
-            assert (event.order_group_id, event.signed_limit) == (command.order_group.order_group_id, command.order_group.signed_limit)
-            assert (event.net_tick, event.max_exit_slippage, event.feed) == ('0.01', '0.1', feed)
-            by_contract = {q.canonical_id: q for q in native_books[0].quotes}
-            for leg, detail in zip(spec.legs, event.quotes, strict=True):
-                q = by_contract[leg.contract.contract_id]
-                assert detail == dict(leg_id=leg.leg_id, contract_id=q.canonical_id, ratio=leg.ratio,
-                                      bid=q.bid, ask=q.ask, as_of=q.quote_at, received_at=q.received_at)
-        else:
-            assert not events
+        active.option_snapshot.assert_not_awaited()
         if action == 'OPEN' and failure in {None, 'global_halt', 'late_cancel'}:
             trading_gate.assert_awaited_once_with(target.profile_id, active.adapter_id)
         else:

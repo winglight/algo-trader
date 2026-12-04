@@ -34,7 +34,7 @@ async def test_close_dispatch_rechecks_exact_lots_and_expiry_without_replaying_a
     repository.leases = N(assert_writer=AsyncMock(), _now=AsyncMock(return_value=now))
     account = dict(ownership_sequence=ownership_sequence, account_sequence=8)
     if expired or not owned:
-        with pytest.raises(OptionDomainError, match='QUOTE_EXPIRED' if expired else 'CLOSE_QUANTITY_EXCEEDED'):
+        with pytest.raises(OptionDomainError, match='CLOSE_PERMIT_EXPIRED' if expired else 'CLOSE_QUANTITY_EXCEEDED'):
             await repository._current(object(), command, 'guardian', account)
     else:
         assert await repository._current(object(), command, 'guardian', account) == (state, now)
