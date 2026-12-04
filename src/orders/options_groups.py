@@ -89,7 +89,7 @@ class OptionOrderGroupRepository:
                 "ORDER_AUTHORITY_INVALID", "Unreserved openings require the confirmed-order endpoint.")
         key, identity = account_key(target), group.order_group_id
         async with self.sessions() as session:
-            await lock_account(session, target)
+            account = await lock_account(session, target)
             prior = await row(session, "SELECT * FROM option_order_group WHERE account_key=:key AND command_id=:command",
                 {"key": key, "command": group.command_id})
             if prior:
@@ -118,7 +118,12 @@ class OptionOrderGroupRepository:
                 {"id": group.protection_session_id})
             require(existing_session is None or (existing_session["basket_id"], existing_session["round_id"], existing_session["plan_hash"]) ==
                     (group.basket_id, group.round_id, group.plan_hash), "PROTECTION_SESSION_CONFLICT", "Protection session is bound to another frozen round.")
-            projection = await project_ownership(session, target)
+            # A regular close checks its exact lots below. Financial writes
+            # already update the owned-lot projection under this account lock.
+            # Rebuild after reserving the new close, and before admission only
+            # when the route needs the full inventory or its checkpoint lags.
+            if group.action != 'CLOSE' or account['ownership_sequence'] != account['account_sequence']:
+                projection = await project_ownership(session, target)
             if group.action != 'OPEN' or not confirmed_open:
                 unresolved = await row(session, """SELECT group_id FROM option_order_group WHERE account_key=:key
                     AND session_id=:id AND (status NOT IN ('FILLED','CANCELED','REJECTED','EXPIRED')
@@ -230,6 +235,10 @@ class OptionOrderGroupRepository:
                      "phase": "REPLACED" if replacement_receipt.reprice_request is not None else "SUPERSEDED"})
             await ensure_client_reference(session, target, identity)
             await project_ownership(session, target)
+            if close_permit is not None:
+                require(await self.leases._now(session) < min(permit_expiry, utc_datetime(command.expires_at).replace(tzinfo=None)),
+                        'CLOSE_PERMIT_EXPIRED',
+                        'Close preparation consumed the permit before it could enter dispatch.')
             event = ("CONFIRMED_REPRICE_ACCEPTED" if confirmed_reprice is not None else
                 "CONFIRMED_OPEN_ACCEPTED" if confirmed_open else "CLAIM_RESERVATION" if group.action == "OPEN" else "VERIFY_CLOSE_PERMIT")
             await self._event(session, state, event,

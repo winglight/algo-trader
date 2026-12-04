@@ -13,6 +13,36 @@ from tests.orders.test_options_journal_push import Signals, until
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(('ownership_sequence', 'owned', 'expired'), [(8, True, False), (7, True, False), (8, False, False), (8, True, True)])
+async def test_close_dispatch_rechecks_exact_lots_and_expiry_without_replaying_a_current_ledger(
+        monkeypatch, ownership_sequence, owned, expired):
+    from src.orders import options_dispatch
+
+    now = datetime.now(timezone.utc)
+    group = N(order_group_id='close', action='CLOSE', execution_target=N(broker='IBKR', environment='PAPER', account_id='a'),
+              protection_session_id='session', guardian_epoch=1)
+    command = N(order_group=group, payload_hash='command', model_dump=lambda **_: {},
+                expires_at=utc_string(now + timedelta(seconds=-1 if expired else 1)),
+                closing_lot_allocations=[N(lot_id='lot', leg_id='L1', contracts=1)])
+    state = dict(payload_hash='command', request={}, progress_reasons=[], active_close_key='session')
+    lot = dict(contracts=1, consumed_contracts=0, released=False, open_contracts=int(owned),
+               closed_contracts=0, reserved_close_contracts=1)
+    monkeypatch.setattr(options_dispatch, 'row', AsyncMock(side_effect=[state, lot]))
+    projection = AsyncMock()
+    monkeypatch.setattr(options_dispatch, 'project_ownership', projection)
+    repository = options_dispatch.OptionGroupDispatchRepository(None)
+    repository.leases = N(assert_writer=AsyncMock(), _now=AsyncMock(return_value=now))
+    account = dict(ownership_sequence=ownership_sequence, account_sequence=8)
+    if expired or not owned:
+        with pytest.raises(OptionDomainError, match='QUOTE_EXPIRED' if expired else 'CLOSE_QUANTITY_EXCEEDED'):
+            await repository._current(object(), command, 'guardian', account)
+    else:
+        assert await repository._current(object(), command, 'guardian', account) == (state, now)
+    assert projection.await_count == int(ownership_sequence == 7)
+    repository.leases.assert_writer.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('status',['PENDING','SENDING','SUBMISSION_UNKNOWN','CANCEL_PENDING','CANCELED',
                                   'PARTIALLY_FILLED','FILLED'])
 async def test_expired_queue_never_collects_new_funds_but_unknown_native_attempts_still_recover(status):

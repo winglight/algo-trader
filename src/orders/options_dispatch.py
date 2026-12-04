@@ -54,10 +54,14 @@ class OptionGroupDispatchRepository:
             cursor = (pending[-1]['created_at'], pending[-1]['group_id']) if len(pending) == 100 else None
             return [OptionOrderGroupCommand.model_validate(payload(item["request"])) for item in pending], cursor
 
-    async def _current(self, session, command, owner):
+    async def _current(self, session, command, owner, account):
         group, target = command.order_group, command.order_group.execution_target
-        await lock_account(session, target)
-        await project_ownership(session, target)
+        # Admission (including its new reservations) and all financial writes
+        # project under this same lock. A close rechecks the exact current lot
+        # allocations, slot and writer without replaying unrelated history on
+        # both sides of the broker handoff.
+        if group.action == 'OPEN' or account['ownership_sequence'] != account['account_sequence']:
+            await project_ownership(session, target)
         state = await row(session, "SELECT * FROM option_order_group WHERE account_key=:key AND group_id=:id",
             {"key": account_key(target), "id": group.order_group_id})
         require(state is not None and state["payload_hash"] == command.payload_hash and payload(state["request"]) == command.model_dump(mode="json"),
@@ -93,12 +97,12 @@ class OptionGroupDispatchRepository:
     async def begin(self, command, owner):
         async with self.sessions() as session:
             # Historical sends are recovered through Runner's read path only.
-            await lock_account(session, command.order_group.execution_target)
+            account = await lock_account(session, command.order_group.execution_target)
             stored = await row(session, "SELECT status,payload_hash FROM option_order_group WHERE group_id=:id", {"id": command.order_group.order_group_id})
             require(stored is not None and stored["payload_hash"] == command.payload_hash, "DISPATCH_COMMAND_MISMATCH", "Command is not retained.")
             if stored["status"] in {"SENDING", "SUBMISSION_UNKNOWN"}:
                 return False
-            state, _ = await self._current(session, command, owner)
+            state, _ = await self._current(session, command, owner, account)
             require(state["status"] == "PENDING" and state["admission_phase"] == "PENDING", "DISPATCH_ALREADY_ATTEMPTED", "Only a pending group may begin a native attempt.")
             attempts = await row(session, "SELECT COUNT(*) AS n FROM option_order_group WHERE account_key=:key AND intent_id=:intent AND admission_phase='AUTHORIZED'",
                 {"key": account_key(command.order_group.execution_target), "intent": command.order_group.intent_id})
@@ -112,7 +116,8 @@ class OptionGroupDispatchRepository:
 
     async def authorize(self, command, details, permit):
         async with self.sessions() as session:
-            state, now = await self._current(session, command, details.close_authorization.guardian_instance_id)
+            account = await lock_account(session, command.order_group.execution_target)
+            state, now = await self._current(session, command, details.close_authorization.guardian_instance_id, account)
             require(state["status"] == "SENDING" and state["admission_phase"] == "AUTHORIZED",
                     "DISPATCH_NOT_STARTED", "Orders has not authorized a native send for this group.")
             # The current reserved lots and the exact permit remain
@@ -133,7 +138,8 @@ class OptionGroupDispatchRepository:
         require(group.action == "OPEN" and group.reservation_id is None,
                 "ORDER_AUTHORITY_INVALID", "Only a directly confirmed opening uses Orders dispatch authority.")
         async with self.sessions() as session:
-            state, now = await self._current(session, command, None)
+            account = await lock_account(session, group.execution_target)
+            state, now = await self._current(session, command, None, account)
             require(state["status"] == "SENDING" and state["admission_phase"] == "AUTHORIZED",
                     "DISPATCH_NOT_STARTED", "Opening send has not started.")
             spec = OptionExecutionSpec.model_validate(payload(state["frozen_spec"]))

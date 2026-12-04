@@ -29,6 +29,7 @@ from ati_shared_sdk.common.options.market import OptionMarketEvidence
 from ati_shared_sdk.common.options.close_authorization import build_close_authorization
 
 from .exposure_repository import AccountScope
+from .options_exit_session import EXIT_EXPIRY_SETTLEMENT_PENDING, EXIT_SESSION_CLOSED
 
 EXIT_PRIORITY = {"RESIDUAL": 0, "ASSIGNMENT": 0, "GLOBAL_HALT": 0, "TIME": 1, "USER": 2, "STOP": 3, "TAKE_PROFIT": 4, 'PROFIT_STAGE':5}
 # Internal absence marker, never a snapshot or a wire value. None remains an
@@ -731,8 +732,12 @@ class OptionProtectionRepository:
             require(account.account_sequence >= details.account_evidence.account_sequence,
                     "PROTECTION_EVIDENCE_STALE", "Account evidence cannot move backwards.")
         updates, reasons = reconcile_protection(details, orders, account, now=await self._now(session))
-        if details.active_close_intent_id and 'EXIT_SESSION_CLOSED' in details.health_reasons:
-            reasons = sorted({*reasons, 'EXIT_SESSION_CLOSED'})
+        waiting = {EXIT_SESSION_CLOSED} if details.active_close_intent_id else set()
+        if EXIT_EXPIRY_SETTLEMENT_PENDING in details.health_reasons and {
+                leg['leg_id']: leg['signed_contracts'] for leg in updates['actual_legs']} == {
+                leg.leg_id: leg.signed_contracts for leg in details.session.actual_legs}:
+            waiting.add(EXIT_EXPIRY_SETTLEMENT_PENDING)
+        reasons = sorted(set(reasons) | (waiting & set(details.health_reasons)))
         updates.update(orders_checkpoint=orders.checkpoint,
             account_checkpoint=account.checkpoint if account is not None else details.session.account_checkpoint)
         result = self._change(details, session=updates, health_reasons=reasons,
@@ -762,10 +767,12 @@ class OptionProtectionRepository:
             details = await self._read(session, identity, target)
             await self._writer(session, details, owner, epoch)
             price_only = reason in {'QUOTE_EXPIRED', 'QUOTE_MISSING', 'MARKET_DATA_UNAVAILABLE', 'OPTION_STREAM_UNAVAILABLE'}
-            wait_only = reason == 'EXIT_SESSION_CLOSED'
+            wait_only = reason in {EXIT_SESSION_CLOSED, EXIT_EXPIRY_SETTLEMENT_PENDING, 'CLOSE_PERMIT_EXPIRED'}
             price_blocked = details.active_close_intent_id is not None and (price_only or reason in {
                 "EXIT_BLOCKED_PRICE", "PRICE_POLICY_EXCEEDED", "ZERO_NET_PRICE_UNSUPPORTED"})
             reasons = set(details.health_reasons + [reason])
+            if reason == EXIT_EXPIRY_SETTLEMENT_PENDING:
+                reasons.discard(EXIT_SESSION_CLOSED)
             if price_blocked:
                 # Price availability is a health flag, not loss of the known
                 # inventory, exit intent or active closing-order state.
@@ -778,6 +785,8 @@ class OptionProtectionRepository:
                 return details
             result = self._change(details, session={} if wait_only or price_only or price_blocked else {"status": "RECOVERING"},
                 health_reasons=sorted(reasons))
+            if reason == EXIT_EXPIRY_SETTLEMENT_PENDING:
+                notify_committed(session, 'risk.options.progress', account_key(target))
             return await self._save(session, result, "PROTECTION_INPUTS_UNAVAILABLE")
 
     async def clear_exit_session_wait(self, identity, target, *, owner, epoch):
@@ -785,9 +794,9 @@ class OptionProtectionRepository:
             await self.exposure._lock(session, account_key(target))
             details = await self._read(session, identity, target)
             await self._writer(session, details, owner, epoch)
-            if 'EXIT_SESSION_CLOSED' in details.health_reasons:
+            if EXIT_SESSION_CLOSED in details.health_reasons:
                 details = await self._save(session, self._change(details,
-                    health_reasons=[reason for reason in details.health_reasons if reason != 'EXIT_SESSION_CLOSED']),
+                    health_reasons=[reason for reason in details.health_reasons if reason != EXIT_SESSION_CLOSED]),
                     'PROTECTION_INPUTS_OBSERVED')
             return details
 
@@ -889,7 +898,7 @@ class OptionProtectionRepository:
             return result
 
     async def evaluate(self, identity, target, *, owner, epoch, market=None, time_only=False, underlying=None, observation_only=False,
-                       armed_only=False):
+                       armed_only=False, expiry_due_at=None):
         market = OptionMarketEvidence.model_validate(market.model_dump(mode="json")) if market is not None else None
         async with self.sessions() as session:
             budget = await self.exposure._lock(session, account_key(target))
@@ -908,9 +917,13 @@ class OptionProtectionRepository:
                 if revoke_reason:
                     details = await self._save(session, self._change(details, effective_due_at=approval['default_due_at'],
                         overnight_approval={**approval,'revoked':True,'revoke_reason':revoke_reason}), 'OVERNIGHT_REVOKED')
-            if time_only and now < utc_datetime(details.effective_due_at or details.spec.exit_policy.due_at) and not global_halt:
+            configured_due = utc_datetime(details.effective_due_at or details.spec.exit_policy.due_at)
+            expiry_due = utc_datetime(expiry_due_at) if expiry_due_at is not None else configured_due
+            due = min(expiry_due, configured_due)
+            if time_only and now < due and not global_halt:
                 return details
-            decision, value, premium, reasons = evaluate_protection(details, market, now=now, global_halt=global_halt,
+            evaluation_scope = details if due == configured_due else details.model_copy(update={'effective_due_at':utc_string(due)})
+            decision, value, premium, reasons = evaluate_protection(evaluation_scope, market, now=now, global_halt=global_halt,
                 underlying=underlying, observation_only=observation_only)
             partial_quote = armed_only and details.active_close_intent_id is not None
             if partial_quote and value is None and decision.reason not in {'DUE_AT', 'GLOBAL_HALT'}:

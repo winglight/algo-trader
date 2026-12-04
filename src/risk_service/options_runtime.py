@@ -2,16 +2,17 @@
 
 import asyncio
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from uuid import uuid4
 
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import utc_datetime
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.plan_streams import plan_market_changes
-from ati_shared_sdk.common.options.schedule import entry_window, ny_date
+from ati_shared_sdk.common.options.schedule import NY, entry_window, ny_date
 
 from .options_protection import quote_rule_eligible
+from .options_exit_session import EXIT_EXPIRY_SETTLEMENT_PENDING
 
 LOGGER = logging.getLogger(__name__)
 LEASE_RENEWAL_LEAD = timedelta(seconds=5)
@@ -146,7 +147,7 @@ class GuardianRuntime:
     def quote_changed(self, identity):
         details = self.details[identity]
         state = details.session
-        if (identity, 'exit_session') in self.timers:
+        if (identity, 'exit_session') in self.timers or EXIT_EXPIRY_SETTLEMENT_PENDING in getattr(details, 'health_reasons', ()):
             return
         if not self.has_quotes(identity):
             # An exit can price a subset of the frozen plan. Its normal lane
@@ -255,6 +256,9 @@ class GuardianRuntime:
         if previous is not None and state.guardian_epoch != saved.guardian_epoch:
             self.quote_expired.discard(identity)
         self.details[identity] = details
+        if (EXIT_EXPIRY_SETTLEMENT_PENDING in getattr(details, 'health_reasons', ())
+                and EXIT_EXPIRY_SETTLEMENT_PENDING not in getattr(previous, 'health_reasons', ())):
+            self.refresh(state.execution_target)
         model = details.entry_authorization is not None and details.entry_authorization.risk_evidence is not None and details.entry_authorization.risk_evidence.model is not None
         approval = details.overnight_approval
         carry = bool(approval and not approval.get('revoked'))
@@ -276,6 +280,11 @@ class GuardianRuntime:
         else:
             self.spawn(self.renew(identity, due_only=True))
         self.schedule(identity, 'due', utc_datetime(details.effective_due_at or details.spec.exit_policy.due_at))
+        owned = {leg.leg_id for leg in getattr(state, 'actual_legs', ()) if leg.signed_contracts}
+        if owned:
+            first_expiry = min(leg.contract.expiry for leg in details.spec.legs if leg.leg_id in owned)
+            expiry_day = datetime.combine(date.fromisoformat(first_expiry), time.min, NY).astimezone(timezone.utc)
+            self.schedule(identity, 'expiry_exit_check', expiry_day)
         if details.entry_authorization is not None:
             self.schedule(identity, 'entry_expiry', utc_datetime(details.entry_authorization.command.expires_at))
             calendar = details.entry_authorization.risk_evidence.calendar if details.entry_authorization.risk_evidence else None
@@ -291,7 +300,7 @@ class GuardianRuntime:
             await self.renew(identity, due_only=True)
         elif kind == 'carry_checkpoint':
             self.request_review(identity, immediate=True)
-        elif kind == 'exit_session':
+        elif kind in {'exit_session', 'expiry_exit_check', 'expiry_exit', 'expiry_cutoff'}:
             self.enqueue(identity, observe=True)
         elif kind == 'quote_expiry':
             if not self.has_quotes(identity) and identity not in self.quote_expired:

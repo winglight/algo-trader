@@ -28,7 +28,7 @@ async def test_confirmed_closed_session_retains_exit_without_preparing_or_resend
     before_open = datetime(2026, 12, 3, 13, 21, tzinfo=timezone.utc)
     opening = before_open.replace(hour=14, minute=30)
     clock = [before_open]
-    exit_scope.spec.legs = [N(leg_id='L1', contract=N(contract_id='call'))]
+    exit_scope.spec.legs = [N(leg_id='L1', contract=N(contract_id='call', expiry='2026-12-04'))]
     exit_scope.close_authorization = None
     exit_scope.health_reasons = []
     async def calendar(_):
@@ -44,7 +44,8 @@ async def test_confirmed_closed_session_retains_exit_without_preparing_or_resend
                    clear_exit_session_wait=AsyncMock())
     guardian = OptionGuardian(repository,orders=orders,market=market,instance_id='guardian')
     guardian._runtime = N(schedule=Mock())
-    with patch('src.risk_service.options_exit_session.OptionMarketCalendarQuery'), \
+    with patch('src.risk_service.options_exit_session.OptionMarketCalendarQuery',
+               return_value=N(close_buffer_seconds=900, broker_buffer_seconds=900)), \
          patch('src.risk_service.options_guardian.OptionMarketQuery'), \
          patch('src.risk_service.options_exit_session.datetime', wraps=datetime) as calendar_clock, \
          patch('src.risk_service.options_guardian.datetime', wraps=datetime) as guardian_clock:
@@ -65,6 +66,54 @@ async def test_confirmed_closed_session_retains_exit_without_preparing_or_resend
         repository.clear_exit_session_wait.assert_awaited_once()
         market.snapshot.assert_awaited_once()
         orders.submit_group.assert_awaited_once_with('pinned')
+
+
+@pytest.mark.asyncio
+async def test_expiration_uses_native_cutoff_to_schedule_an_automatic_exit(exit_scope):
+    expiry_date = '2026-12-03'
+    exit_scope.spec.legs = [N(leg_id='L1', contract=N(contract_id='call', expiry=expiry_date))]
+    exit_scope.session.actual_legs = [N(leg_id='L1', signed_contracts=1)]
+    exit_scope.active_close_intent_id = None
+    cutoff = datetime.fromisoformat(expiry_date+'T20:45:00Z')
+    clock = [cutoff-timedelta(minutes=20)]
+
+    async def calendar(_):
+        return N(expires_at=utc_string(clock[0]+timedelta(seconds=25)), calendar={
+            'observed_at':utc_string(clock[0]), 'sessions':[{'is_trading_day':True,
+            'session_open_at':expiry_date+'T12:30:00Z', 'session_close_at':expiry_date+'T21:15:00Z',
+            'broker_close_cutoff_at':utc_string(cutoff)}]})
+
+    market = N(calendar=AsyncMock(side_effect=calendar))
+    opened_exit = N(active_close_intent_id='automatic')
+    waiting = N(health_reasons=['EXIT_EXPIRY_SETTLEMENT_PENDING'])
+    repository = N(evaluate=AsyncMock(return_value=opened_exit), input_failure=AsyncMock(return_value=waiting))
+    guardian = OptionGuardian(repository, market=market, instance_id='guardian')
+    guardian._runtime = N(schedule=Mock())
+    with patch('src.risk_service.options_exit_session.OptionMarketCalendarQuery',
+               return_value=N(close_buffer_seconds=900, broker_buffer_seconds=900)), \
+         patch('src.risk_service.options_exit_session.datetime', wraps=datetime) as calendar_clock, \
+         patch('src.risk_service.options_guardian.datetime', wraps=datetime) as guardian_clock:
+        calendar_clock.now.side_effect = guardian_clock.now.side_effect = lambda _: clock[0]
+        assert await guardian.enforce_expiry_deadline(exit_scope) is exit_scope
+        due = cutoff-timedelta(minutes=15)
+        assert guardian._runtime.schedule.call_count == 2
+        guardian._runtime.schedule.assert_any_call('session', 'expiry_cutoff', cutoff)
+        guardian._runtime.schedule.assert_any_call('session', 'expiry_exit', due)
+        clock[0] = due
+        assert await guardian.enforce_expiry_deadline(exit_scope) is opened_exit
+        repository.evaluate.assert_awaited_once_with('session', exit_scope.session.execution_target,
+            owner='guardian', epoch=2, time_only=True, expiry_due_at=utc_string(due))
+        clock[0] = cutoff
+        assert await guardian.enforce_expiry_deadline(exit_scope) is waiting
+        repository.input_failure.assert_awaited_once_with('session', exit_scope.session.execution_target,
+            owner='guardian', epoch=2, reason='EXIT_EXPIRY_SETTLEMENT_PENDING')
+        with pytest.raises(OptionDomainError, match='EXIT_EXPIRY_SETTLEMENT_PENDING'):
+            await guardian.require_exit_window(exit_scope, exit_scope.spec.legs)
+        clock[0] = cutoff+timedelta(days=1)
+        market.calendar.reset_mock()
+        with pytest.raises(OptionDomainError, match='EXIT_EXPIRY_SETTLEMENT_PENDING'):
+            await guardian.require_exit_window(exit_scope, exit_scope.spec.legs)
+        market.calendar.assert_not_called()
 
 
 @pytest.mark.asyncio

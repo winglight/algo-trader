@@ -7,7 +7,7 @@ from uuid import uuid4
 from weakref import WeakValueDictionary
 
 from ati_shared_sdk.common.options.schedule import within_entry_window
-from ati_shared_sdk.common.options.canonical import utc_datetime
+from ati_shared_sdk.common.options.canonical import utc_datetime, utc_string
 from ati_shared_sdk.common.options.allocation_reconciliation import ALLOCATION_CHANGED
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim, WriterLeaseRenew
@@ -19,7 +19,7 @@ from ati_shared_sdk.common.options.market import OptionMarketQuery
 from ati_shared_sdk.common.options.cancel import OptionCancelRequest
 from ati_shared_sdk.common.options.residual import close_selection
 from src.copilot_notifications import CopilotNotifications
-from .options_exit_session import EXIT_SESSION_CLOSED, ExitCalendar
+from .options_exit_session import EXIT_EXPIRY_SETTLEMENT_PENDING, EXIT_SESSION_CLOSED, ExitCalendar
 
 LOGGER = logging.getLogger(__name__)
 ACCOUNT_READ = object()
@@ -172,7 +172,9 @@ class OptionGuardian:
                 orders = await self._orders().protection_snapshot(query)
         from .options_protection import ACCOUNT_UNOBSERVED
         account = ACCOUNT_UNOBSERVED if account_update is ACCOUNT_UNOBSERVED else None
-        if (details.active_close_intent_id is not None or (details.exit_policy_override or details.spec.exit_policy).overnight != 'REVIEW_DAILY'):
+        settlement = EXIT_EXPIRY_SETTLEMENT_PENDING in getattr(details, 'health_reasons', ())
+        if not settlement and (details.active_close_intent_id is not None or
+                              (details.exit_policy_override or details.spec.exit_policy).overnight != 'REVIEW_DAILY'):
             account = None
         elif account_update is ACCOUNT_READ and self.account is not None:
             try:
@@ -277,6 +279,32 @@ class OptionGuardian:
         if EXIT_SESSION_CLOSED in getattr(details, 'health_reasons', ()):
             await self.repository.clear_exit_session_wait(state.protection_session_id, state.execution_target,
                 owner=self.instance_id, epoch=state.guardian_epoch)
+
+    async def enforce_expiry_deadline(self, details):
+        state = details.session
+        if EXIT_EXPIRY_SETTLEMENT_PENDING in getattr(details, 'health_reasons', ()):
+            return details
+        owned = {leg.leg_id for leg in state.actual_legs if leg.signed_contracts}
+        legs = [leg for leg in details.spec.legs if leg.leg_id in owned]
+        now = datetime.now(timezone.utc)
+        due, cutoff = await self.exit_calendar.expiry_deadline(details, legs, now=now)
+        now = datetime.now(timezone.utc)
+        if cutoff is not None:
+            if now >= cutoff:
+                return await self.repository.input_failure(state.protection_session_id, state.execution_target,
+                    owner=self.instance_id, epoch=state.guardian_epoch, reason=EXIT_EXPIRY_SETTLEMENT_PENDING)
+            if self._runtime is not None:
+                self._runtime.schedule(state.protection_session_id, 'expiry_cutoff', cutoff)
+        if details.active_close_intent_id is not None and details.close_reason not in {'USER', 'PROFIT_STAGE'}:
+            return details
+        if due is None:
+            return details
+        if now < due:
+            if self._runtime is not None:
+                self._runtime.schedule(state.protection_session_id, 'expiry_exit', due)
+            return details
+        return await self.repository.evaluate(state.protection_session_id, state.execution_target,
+            owner=self.instance_id, epoch=state.guardian_epoch, time_only=True, expiry_due_at=utc_string(due))
 
     async def _renew_exit_writer(self, state):
         require(state.guardian_owner == self.instance_id and state.lease_expires_at is not None,
@@ -507,6 +535,7 @@ class OptionGuardian:
                 current = await self.observe(details, **kwargs)
             if current.orders_evidence is None:
                 return await self.evaluate(current, observation_only=observation_only)
+            current = await self.enforce_expiry_deadline(current)
             authority = current.close_authorization
             if (authority is not None and utc_datetime(authority.command.expires_at) <= datetime.now(timezone.utc)
                     and all(item.order_group.order_group_id != authority.command.order_group.order_group_id
@@ -571,7 +600,8 @@ class OptionGuardian:
             if current.session.status == "FLAT_PENDING_RECONCILE":
                 await self.finalize(current)
                 return
-            if (current.residual_exit or current.session.status == "RESIDUAL_EXPOSURE") and any(
+            settling = EXIT_EXPIRY_SETTLEMENT_PENDING in getattr(current, 'health_reasons', ())
+            if not settling and (current.residual_exit or current.session.status == "RESIDUAL_EXPOSURE") and any(
                     leg.signed_contracts for leg in current.session.actual_legs):
                 await self.reduce_residual(current)
                 return
@@ -584,7 +614,7 @@ class OptionGuardian:
             # trigger evaluation. Observe fills above, then spend the short
             # quote window on the actual close/replacement input checks below.
             # Partial/managed exits still evaluate every remaining leg's rules.
-            if not closing_all:
+            if not closing_all and not settling:
                 current = await self.evaluate(current, observation_only=observation_only)
             previous_id=current.session.active_close_group_id or (current.close_authorization.command.order_group.order_group_id
                 if current.close_authorization is not None else None)
@@ -592,6 +622,8 @@ class OptionGuardian:
                 if item.order_group.order_group_id == previous_id), None) if current.orders_evidence else None
             if prior is not None and prior.order_group.action in {'CLOSE','REDUCE_RESIDUAL'} and prior.order_group.status=='FILLED':
                 await self.complete_partial_close(current,previous_id)
+                return
+            if settling:
                 return
             if prior is not None and prior.order_group.action=='REDUCE_RESIDUAL' and getattr(current,'managed_leg_exits',False) and not getattr(current,'selected_leg_ids',None) and prior.order_group.status in {'CANCELED','REJECTED','EXPIRED'}:
                 await self.reduce_residual(current)
