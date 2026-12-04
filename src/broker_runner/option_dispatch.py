@@ -19,6 +19,7 @@ from ati_shared_sdk.common.options.option_dispatch import (
 from ati_shared_sdk.common.options.order_events import client_order_reference
 from ati_shared_sdk.common.options.residual import execution_structure
 from ati_shared_sdk.common.options.semantics import execution_status_available
+from .option_open_quote import direct_open_quote_deadline
 from .options_context import RunnerOptionContext
 from .options_journal import _row
 
@@ -359,6 +360,7 @@ class GuardedOptionDispatch:
             signed_limit=group.signed_limit, tif=group.time_in_force, max_slippage="0",
             legs=tuple(OptionLegIntent(leg.leg_id, bindings[leg.contract_id], leg.side, leg.position_intent.split("_TO_")[1], leg.ratio_qty) for leg in group.legs))
         started, not_sent = False, False
+        open_quote_deadline = None
         native_preparation = getattr(active, "option_native_preparation_version", None) == 1
 
         def check():
@@ -377,14 +379,19 @@ class GuardedOptionDispatch:
                 require(caps.revision == approval.market.capability_revision and approval.market.feed in caps.feeds,
                         'CAPABILITY_CHANGED', 'Native capabilities differ from the authorized market source.')
             require(datetime.now(timezone.utc) < utc_datetime(caps.expires_at), "CAPABILITY_EXPIRED", "Native capabilities expired before send.")
+            require(open_quote_deadline is None or datetime.now(timezone.utc) < open_quote_deadline,
+                'ENTRY_QUOTE_UNAVAILABLE', '开仓盘口在原生发送前已过期，请重新核对。')
         async def authorize():
-            nonlocal approval, started
+            nonlocal approval, started, open_quote_deadline
             # Only this final boundary grants authority. The preceding work
             # reads immutable qualification, never Risk approval or funds.
             approval = await self.orders.authorize_option(command)
             check()
             if group.action == 'OPEN' and self.trading_gate is not None:
                 await self.trading_gate(group.execution_target.profile_id, active.adapter_id)
+            if group.action == 'OPEN' and group.reservation_id is None:
+                open_quote_deadline = await direct_open_quote_deadline(active, scope, caps, approval.spec, bindings.values())
+                check()
             await self.repository.begin(command, approval, native)
             started = True
         try:
