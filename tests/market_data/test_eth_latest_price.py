@@ -1,11 +1,16 @@
 """Selected ETH price subscriptions must run before RTH and retain real clocks."""
 import asyncio
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
+from fastapi import FastAPI
+from ati_shared_sdk.common.broker import RealTimePrice
 
 from src.market_data.config import MarketDataServiceSettings, MarketDataSubscription
+from src.market_data.routes.subscription import _get_service, router
 from src.market_data.service import MarketDataService, _SubscriptionHandle
 
 
@@ -62,3 +67,50 @@ async def test_eth_ticker_snapshot_reaches_native_broker_before_rth(monkeypatch)
     snapshot = service._resolve_contract.await_args.args[0]
     assert snapshot.bar_use_rth is False and snapshot.ticker_snapshot is True
     assert config.ticker_snapshot is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("symbol,history_times_out", [("QQQ", True), ("SPY", False)])
+async def test_symbol_price_without_subscription_uses_premarket_quote(
+    monkeypatch, symbol, history_times_out,
+):
+    now = datetime(2026, 12, 4, 10, 25, tzinfo=timezone.utc)
+    quote_at = now.replace(minute=24, second=59)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    async def history(contract, **kwargs):
+        assert kwargs["use_rth"] is False
+        if history_times_out:
+            await asyncio.Event().wait()
+        return []
+
+    async def quote(contract, *, snapshot):
+        assert snapshot is True
+        yield RealTimePrice(symbol, 100.0, 102.0, 101.0, None, 98.0, quote_at)
+
+    monkeypatch.setattr("src.market_data.service.datetime", Clock)
+    monkeypatch.setattr("src.market_data.service._LATEST_PRICE_HISTORY_TIMEOUT_SECONDS", 0.02)
+    service = MarketDataService(MarketDataServiceSettings(default_bar_use_rth=True))
+    broker = SimpleNamespace(
+        get_historical_data=AsyncMock(side_effect=history),
+        stream_real_time_price=AsyncMock(side_effect=quote),
+    )
+    service._prepare_adapter_qualified_contract = AsyncMock()
+    service._resolve_contract = AsyncMock(return_value=object())
+    service._ensure_ib_client = AsyncMock(return_value=broker)
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[_get_service] = lambda: service
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/market/price/latest", params={"symbol": symbol})
+
+    assert response.status_code == 200
+    assert response.json()["price"] == 101.0
+    assert response.json()["timestamp"] == quote_at.isoformat()
+    broker.get_historical_data.assert_awaited_once()
+    broker.stream_real_time_price.assert_awaited_once()

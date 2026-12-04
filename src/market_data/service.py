@@ -3790,7 +3790,7 @@ class MarketDataService:
             cached_payload = dict(payload) if payload is not None else None
         if not force_refresh:
             return cached_payload
-        if cached_payload is not None:
+        if cached_payload is not None and cached_payload.get("price") is not None:
             effective_staleness_seconds = _latest_price_effective_staleness_seconds(
                 cached_payload,
                 now=datetime.now(UTC),
@@ -3831,12 +3831,15 @@ class MarketDataService:
         # Historical requests may wait for pacing/concurrency gates or the
         # broker's 300-second history timeout. Interactive price reads must
         # finish before the gateway's downstream request timeout (20 seconds).
+        snapshot_sec_type = config.sec_type if config else infer_security_type(symbol, sec_type, {})
         snapshot_config = config or MarketDataSubscription(
             symbol=symbol,
-            sec_type=sec_type or "STK",
+            sec_type=snapshot_sec_type,
             exchange=exchange,
             currency=currency,
             local_symbol=local_symbol,
+            # A symbol-only equity lookup has no subscription session to inherit.
+            bar_use_rth=False if snapshot_sec_type == "STK" else None,
             enable_latest_price=True,
             enable_dom=False,
             enable_ticker=False,
@@ -3863,27 +3866,35 @@ class MarketDataService:
                         return cached
                     try:
                         async with asyncio.timeout(_LATEST_PRICE_HISTORY_TIMEOUT_SECONDS):
-                            return await self._fetch_latest_price_bar_snapshot(
-                                config=config, is_active=is_active, symbol=symbol,
+                            history = await self._fetch_latest_price_bar_snapshot(
+                                config=snapshot_config, is_active=is_active, symbol=symbol,
                                 sec_type=sec_type, exchange=exchange,
                                 currency=currency, local_symbol=local_symbol,
                             )
                     except TimeoutError:
+                        history = None
+                        history_timed_out = True
                         LOGGER.warning(
                             "Latest price history timed out for %s; requesting ticker snapshot", symbol,
                         )
-                        ticker = await self._fetch_ticker_snapshot(
-                            config=replace(snapshot_config), is_active=is_active, symbol=symbol,
-                            sec_type=sec_type, exchange=exchange,
-                            currency=currency, local_symbol=local_symbol, snapshot=True,
-                        )
-                        if ticker is not None:
-                            price = _build_latest_price_payload(ticker, observed_at=datetime.now(UTC))
-                            if price.get("price") is not None:
-                                return price
+                    else:
+                        history_timed_out = False
+                        if history is not None and history.get("reason") != "ib_no_data":
+                            return history
+                    ticker = await self._fetch_ticker_snapshot(
+                        config=snapshot_config, is_active=is_active, symbol=symbol,
+                        sec_type=sec_type, exchange=exchange, currency=currency,
+                        local_symbol=local_symbol, snapshot=True,
+                    )
+                    if ticker is not None:
+                        price = _build_latest_price_payload(ticker, observed_at=datetime.now(UTC))
+                        if price.get("price") is not None:
+                            return price
+                    if history_timed_out:
                         raise RealTimeDataUnavailableError(
                             f"No broker price available for {symbol}", reason="broker_no_data",
                         )
+                    return history
         except TimeoutError as exc:
             raise RealTimeDataUnavailableError(
                 f"Latest price snapshot timed out for {symbol}", reason="broker_request_timeout",
@@ -4409,8 +4420,9 @@ class MarketDataService:
         force_refresh: bool = False,
     ) -> Mapping[str, Any] | None:
         config: MarketDataSubscription | None = None
+        is_active = False
         try:
-            config, _is_active = await self._resolve_subscription(
+            config, is_active = await self._resolve_subscription(
                 symbol,
                 sec_type=sec_type,
                 exchange=exchange,
@@ -4433,13 +4445,15 @@ class MarketDataService:
                 force_refresh=force_refresh,
                 snapshot=snapshot,
             )
-            if latest is not None or not ensure_snapshot:
+            if force_refresh or not ensure_snapshot:
+                return latest
+            if latest is not None and latest.get("price") is not None:
                 return latest
         if not ensure_snapshot:
             return None
         return await self._fetch_latest_price_snapshot(
             config=config,
-            is_active=config is not None,
+            is_active=is_active,
             symbol=symbol,
             sec_type=sec_type,
             exchange=exchange,
