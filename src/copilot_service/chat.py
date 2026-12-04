@@ -135,7 +135,7 @@ _NEUTRAL_DATA = re.compile(
 
 def _observation_request(user, context):
     question = user.strip().rstrip('。？?！!').strip()
-    return (_historical_observation(context) or _NEUTRAL_CONCEPT.fullmatch(question) is not None
+    return (question.startswith('ATI_LAB_SIGNAL ') or _historical_observation(context) or _NEUTRAL_CONCEPT.fullmatch(question) is not None
             or _NEUTRAL_DATA.fullmatch(question) is not None or _causal_observation(user, context))
 
 

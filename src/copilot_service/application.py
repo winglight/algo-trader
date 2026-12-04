@@ -14,6 +14,7 @@ from ati_shared_sdk.common.http_security import AuthenticatedUser,get_current_us
 from ati_shared_sdk.common.workflow_timeframes import require_fixed_bar_timeframe_seconds
 from .repository import CopilotError
 from .generation import canonical
+from .lab_prompt import parse_lab_prompt
 from ati_shared_sdk.common.copilot_assessments import AssessmentError
 
 
@@ -220,6 +221,17 @@ def create_app(service,*,jwt_secret,start_callbacks=(),close_callbacks=()):
         resolved=await service.repository.resolve(identity['owner'],payload.scope)
         return dict(resolved,authorized=True,canAdopt=service.native is not None)
 
+    @app.post('/copilot/trading-prompt/validate')
+    async def validate_trading_prompt(payload:dict,user=Depends(get_current_user)):
+        await service.authority.authorize(user.username,write=True)
+        text=payload.get('text')
+        try:
+            validated=parse_lab_prompt(text) if isinstance(text,str) and len(text)<=20000 else None
+        except ValueError as error:
+            raise CopilotError(str(error),422) from None
+        if not validated:raise CopilotError('INVALID_TRADING_PROMPT',422)
+        return validated
+
     @app.get('/copilot/sessions/{identity}/messages')
     async def messages(identity:str,before:str|None=None,limit:int=Query(30,ge=1,le=100),user=Depends(get_current_user)):
         owner=await service.authority.authorize(user.username)
@@ -236,6 +248,17 @@ def create_app(service,*,jwt_secret,start_callbacks=(),close_callbacks=()):
         required=products(scope)
         owner=await service.authority.authorize(user.username,write=True,products=required)
         body=payload.model_dump(exclude={'request_id'},exclude_none=True)
+        try:
+            lab=parse_lab_prompt(payload.text)
+        except ValueError as error:
+            raise CopilotError(str(error),422) from None
+        if lab:
+            if payload.feature!='chat':
+                raise CopilotError('UNSUPPORTED_TRADING_TASK',422)
+            body['analysis_context']=lab['context']
+            body['constraints']={'contextReferences':{'domain':'chart',**lab['context']}}
+            lab_request='请仅给出方向信号、等待条件和缺失数据。' if lab['task']=='signal' else '请分析并给出条件交易计划，证据不足时明确等待。'
+            body['text']=('ATI_LAB_SIGNAL ' if lab['task']=='signal' else '')+lab_request+canonical(lab['strategy'])
         body.update(_products=required,_principal=user.username,_principalRoles=list(user.roles),_authorizationRevision=owner['revision'],_productBinding=owner['binding'])
         result=await service.repository.begin(owner['owner'],identity,payload.request_id,body)
         service.wake.set()

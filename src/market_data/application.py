@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import Mapping
 from urllib.parse import parse_qs, urlparse
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from ati_shared_sdk.app_logging.environment import build_logging_config
@@ -584,6 +585,29 @@ def create_app(
             allow_methods=list(allow_methods),
             allow_headers=list(allow_headers),
         )
+
+    lab_origin = os.environ.get('MARKET_DATA_STRATEGY_LAB_ORIGIN', '').strip()
+    if lab_origin:
+        parsed = urlparse(lab_origin)
+        if parsed.scheme != 'https' or not parsed.netloc or parsed.path or parsed.query or parsed.fragment or parsed.username:
+            raise ValueError('MARKET_DATA_STRATEGY_LAB_ORIGIN must be an HTTPS origin')
+
+        @app.middleware('http')
+        async def strategy_lab_read_only(request: Request, call_next):
+            if request.headers.get('origin') != lab_origin:
+                return await call_next(request)
+            if request.url.path not in {'/healthz', '/market/availability', '/market/historical'}:
+                return JSONResponse({'error': 'Route unavailable to Strategy Lab'}, status_code=403)
+            cors = {'Access-Control-Allow-Origin': lab_origin, 'Vary': 'Origin'}
+            if request.method == 'OPTIONS' and request.headers.get('access-control-request-method') == 'GET':
+                return Response(status_code=204, headers={**cors, 'Access-Control-Allow-Methods': 'GET',
+                    'Access-Control-Allow-Private-Network': 'true'})
+            if request.method != 'GET' or (request.url.path == '/market/historical' and
+                    request.query_params.getlist('schedule_backfill') != ['false']):
+                return JSONResponse({'error': 'Read-only request required'}, status_code=403, headers=cors)
+            response = await call_next(request)
+            response.headers.update(cors)
+            return response
 
     include_routes(app)
 
