@@ -9,6 +9,7 @@
 **/*.env*
 !**/.env.example
 !**/*.env.example
+config/runtime
 logs
 **/logs
 # The frontend log viewer is source code, not runtime log output.
