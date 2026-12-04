@@ -626,6 +626,67 @@ def test_cause_only_is_observational_and_mixed_trade_request_keeps_trade_contrac
         assert 'CONDITIONAL' in response_schema(context, user=question)['properties']['recommendation']['enum']
 
 
+@pytest.mark.parametrize('valid_repair', [True, False])
+def test_mnq_today_explains_attribution_gap_and_keeps_headlines_from_frozen_evidence(valid_repair, caplog):
+    question = '为什么MNQ今天大幅下跌了近2个点？'
+    now = '2026-12-04T10:26:54+00:00'
+    price_ref = 'market.price:' + 'a' * 64
+    news_ref = 'market.external_news:' + 'b' * 64
+    url = 'https://news.google.com/rss/articles/mnq-screenshot-regression'
+    published = '2026-12-04T04:21:25+00:00'
+    headline = 'Nasdaq futures slide 2.6% on AI funding concerns'
+    context = dict(scope=dict(domain='chart', instrument='MNQ', timeframe='1d'), capturedAt=now,
+                   missingInputs=['MARKET_CURRENT_BAR_UNAVAILABLE'], evidenceRefs=[price_ref, news_ref],
+                   parts=[
+                       dict(id=price_ref, kind='market.price', source='market-data', nativePath='/market/price/latest',
+                            data=dict(symbol='MNQ', price='27149', timestamp=now, price_source='last')),
+                       dict(id=news_ref, kind='market.external_news', data=dict(items=[
+                           dict(citation='news_a', title=headline, publisher='Market Desk', url=url, published_time=published),
+                           dict(citation='news_b', title='Unsafe link', publisher='Unknown', url='https://other.example/item'),
+                       ])),
+                   ])
+    initial = dict(recommendation='OBSERVATION', answer='报道称期货下滑，报道时间是 04:21:25。 {{source:news_a}}',
+                   evidenceRefs=[news_ref])
+    if valid_repair:
+        repair = dict(recommendation='OBSERVATION',
+                      answer='报道于 {{fact:published}} 发布，提到 AI 融资担忧。缺少同一合约的异动时间，无法确认因果。 {{source:news_a}}',
+                      evidenceRefs=[news_ref], facts=[
+                          dict(id='published', label='报道时间', operation='value',
+                               sources=[dict(evidenceRef=news_ref, pointer='/items/0/published_time')]),
+                      ])
+    else:
+        repair = dict(recommendation='OBSERVATION',
+                      answer='2026-12-04 04:21 的报道提到融资担忧。 {{source:news_a}}', evidenceRefs=[news_ref])
+    outputs = iter((initial, repair))
+    calls = []
+
+    async def complete(**kwargs):
+        calls.append(json.loads(kwargs['prompt']))
+        return next(outputs)
+
+    result = asyncio.run(answer_chat(complete, request_id='mnq-original', user=question, messages=[],
+                                     constraints={}, context=context))
+    assert len(calls) == 2
+    assert all(prompt['user'] == question and prompt['evidenceSnapshot'] == context for prompt in calls)
+    assert calls[1]['validationFeedback']['code'] == 'COPILOT_OUTPUT_NUMERIC_EVIDENCE_REQUIRED'
+    assert 'clock time' in calls[1]['validationFeedback']['instruction']
+    assert calls[0]['outputSchema']['properties']['recommendation']['enum'] == ['OBSERVATION']
+    assert result['recommendation'] == 'OBSERVATION' and result['tradePlans'] == []
+    assert result['executionAuthority'] is False
+    assert result['evidenceRefs'] == [news_ref, price_ref]
+    assert f'[{headline} · Market Desk](<{url}>) · 2026-12-03 23:21:25 EST' in result['answer']
+    assert 'Unsafe link' not in result['answer']
+    assert '27149.00' in result['answer']
+    assert 'attempt=1 code=COPILOT_OUTPUT_NUMERIC_EVIDENCE_REQUIRED' in caplog.text
+    if valid_repair:
+        assert published in result['answer'] and '缺少同一合约的异动时间' in result['answer']
+        assert 'attempt=2' not in caplog.text
+    else:
+        assert '同一合约的变动时段' in result['answer'] and '交叉核实' in result['answer']
+        assert 'attempt=2 code=COPILOT_OUTPUT_NUMERIC_EVIDENCE_REQUIRED' in caplog.text
+        assert '2026-12-04 04:21' not in result['answer']
+
+
 def test_market_brief_renders_only_frozen_news_links_without_treating_urls_as_numbers():
     context=snapshot()
     news_ref='market.external_news:'+('b'*64)
