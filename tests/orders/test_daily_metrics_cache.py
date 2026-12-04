@@ -67,6 +67,9 @@ def fixture(monkeypatch):
 def test_cold_cache_does_not_fabricate_zero_or_compute_on_read(monkeypatch):
     async def run():
         cache, state = fixture(monkeypatch)
+        async def unexpected_binding():
+            pytest.fail('A cold snapshot must not use a database connection')
+        cache.binding_provider = unexpected_binding
         start, end = day_bounds(state.now)
         with pytest.raises(PerformanceScopeError, match="DAILY_METRICS_NOT_READY"):
             await cache.read([7], start_at=start, end_at=end)
@@ -200,8 +203,9 @@ async def test_binding_timeout_reports_the_waiting_phase_and_recovers(monkeypatc
     from src.orders import daily_metrics_cache
 
     monkeypatch.setattr(daily_metrics_cache, "MANIFEST_TIMEOUT_SECONDS", 0.02)
-    fail = True
+    fail = False
     reads = 0
+    checkouts = 0
 
     async def wait_if_failed(current):
         if phase == current and fail:
@@ -214,6 +218,8 @@ async def test_binding_timeout_reports_the_waiting_phase_and_recovers(monkeypatc
         return "paper"
 
     async def checkout():
+        nonlocal checkouts
+        checkouts += 1
         await wait_if_failed("database.checkout")
 
     async def fetch(_, __):
@@ -223,6 +229,9 @@ async def test_binding_timeout_reports_the_waiting_phase_and_recovers(monkeypatc
 
     cache, state = fixture(monkeypatch)
     cache.binding_provider = binding_version_provider(binding_repository(fetch, acquire=checkout), selected)
+    state.account = "logical"
+    await cache.refresh()
+    fail = True
     start, end = day_bounds(state.now)
     with pytest.raises(PerformanceScopeError) as exc:
         await cache.read([7], start_at=start, end_at=end)
@@ -231,10 +240,40 @@ async def test_binding_timeout_reports_the_waiting_phase_and_recovers(monkeypatc
     assert record.stage == f"binding.{phase}"
     assert record.elapsed_ms >= 0
     assert record.database_error_code is None
+    counts = (reads, checkouts)
+    with pytest.raises(PerformanceScopeError) as repeated:
+        await cache.read([7], start_at=start, end_at=end)
+    assert repeated.value.detail['reason'] == 'PROVIDER_TIMEOUT'
+    assert (reads, checkouts) == counts
+    assert cache._wake.is_set()
     fail = False
-    state.account = "logical"
     await cache.refresh()
     assert (await cache.read([7], start_at=start, end_at=end))[0]["daily_pnl"] == 10
+
+
+@pytest.mark.asyncio
+async def test_late_binding_failure_does_not_invalidate_a_newer_snapshot(monkeypatch):
+    cache, state = fixture(monkeypatch)
+    await cache.refresh()
+    original_binding = cache.binding_provider
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def blocked_binding():
+        started.set()
+        await finish.wait()
+        raise TimeoutError
+
+    cache.binding_provider = blocked_binding
+    start, end = day_bounds(state.now)
+    read = asyncio.create_task(cache.read([7], start_at=start, end_at=end))
+    await started.wait()
+    cache.binding_provider = original_binding
+    state.pnl = 20
+    await cache.refresh()
+    finish.set()
+    with pytest.raises(PerformanceScopeError):
+        await read
+    assert (await cache.read([7], start_at=start, end_at=end))[0]['daily_pnl'] == 20
 
 
 def test_ny_dst_day_boundaries():

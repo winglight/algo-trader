@@ -206,15 +206,19 @@ class DailyMetricsCache:
         return ledger
 
     async def _read_snapshot(self, *, start_at, end_at):
-        before = await self._binding()
         snapshot = self._snapshot
-        if snapshot is None and self._error is not None:
-            raise self._error
-        if (snapshot is None or snapshot[0] != before
-                or snapshot[1:3] != (start_at, end_at)
+        if snapshot is None:
+            if self._error is not None:
+                raise self._error
+            raise PerformanceScopeError("DAILY_METRICS_NOT_READY")
+        if (snapshot[1:3] != (start_at, end_at)
                 or snapshot[1:3] != day_bounds(self.clock())):
             raise PerformanceScopeError("DAILY_METRICS_NOT_READY")
-        after = await self._binding()
+        before = await self._read_snapshot_binding(snapshot)
+        snapshot = self._snapshot
+        if snapshot is None or snapshot[0] != before or snapshot[1:3] != (start_at, end_at):
+            raise PerformanceScopeError("DAILY_METRICS_NOT_READY")
+        after = await self._read_snapshot_binding(snapshot)
         current = self._snapshot
         # An event refresh can publish a newer immutable replay while metadata
         # is being verified. That is not an account switch. Use the newest
@@ -228,6 +232,18 @@ class DailyMetricsCache:
             if not account_scope or getattr(current[5], "account_scope", None) != account_scope:
                 raise PerformanceScopeError("ACCOUNT_SCOPE_CHANGED")
         return current
+
+    async def _read_snapshot_binding(self, snapshot):
+        try:
+            return await self._binding()
+        except PerformanceScopeError as error:
+            if self._snapshot is snapshot:
+                # Let the worker recover once instead of turning every reader
+                # into another checkout while the binding is unavailable.
+                self._snapshot = None
+                self._error = error
+                self._wake.set()
+            raise
 
     async def run(self, pubsub=None, *, binding_channel="broker_runner.account_binding.changed", publish=None,
                   order_channels=(), metadata_interval=30.0, changes=None):
