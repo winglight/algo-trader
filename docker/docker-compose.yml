@@ -46,7 +46,7 @@ services:
       additional_contexts: *ati-shared-sdk-build-contexts
     container_name: algo-trader-broker-runner
     ports:
-      - "8115:8115"
+      - "127.0.0.1:8115:8115"
     volumes:
       - ../:/app
       - *ati-shared-sdk-volume
@@ -78,7 +78,7 @@ services:
       additional_contexts: *ati-shared-sdk-build-contexts
     container_name: algo-trader-account
     ports:
-      - "8100:8100"
+      - "127.0.0.1:8100:8100"
     volumes:
       - ../:/app
       - *ati-shared-sdk-volume
@@ -126,7 +126,7 @@ services:
       additional_contexts: *ati-shared-sdk-build-contexts
     container_name: algo-trader-market-data
     ports:
-      - "8102:8102"
+      - "127.0.0.1:8102:8102"
     volumes:
       - ../:/app
       - *ati-shared-sdk-volume
@@ -156,7 +156,7 @@ services:
       additional_contexts: *ati-shared-sdk-build-contexts
     container_name: algo-trader-risk
     ports:
-      - "8103:8103"
+      - "127.0.0.1:8103:8103"
     volumes:
       - ../:/app
       - *ati-shared-sdk-volume
@@ -177,7 +177,7 @@ services:
       additional_contexts: *ati-shared-sdk-build-contexts
     container_name: algo-trader-audit
     ports:
-      - "8109:8109"
+      - "127.0.0.1:8109:8109"
     volumes:
       - ../:/app
       - *ati-shared-sdk-volume
@@ -200,7 +200,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "8114:8114"
+      - "127.0.0.1:8114:8114"
     volumes:
       - ../:/app
       - *ati-shared-sdk-volume
@@ -268,7 +268,7 @@ services:
       additional_contexts: *ati-shared-sdk-build-contexts
     container_name: algo-trader-screeners
     ports:
-      - "8116:8116"
+      - "127.0.0.1:8116:8116"
     volumes:
       - ../:/app
       - *ati-shared-sdk-volume
