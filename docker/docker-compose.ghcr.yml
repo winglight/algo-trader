@@ -26,7 +26,7 @@ services:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/account-service:latest
     container_name: algo-trader-account
     ports:
-      - "8100:8100"
+      - "127.0.0.1:8100:8100"
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
@@ -68,7 +68,7 @@ services:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/market-data-service:latest
     container_name: algo-trader-market-data
     ports:
-      - "8102:8102"
+      - "127.0.0.1:8102:8102"
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
@@ -89,7 +89,7 @@ services:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/risk-service:latest
     container_name: algo-trader-risk
     ports:
-      - "8103:8103"
+      - "127.0.0.1:8103:8103"
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
@@ -110,7 +110,7 @@ services:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/audit-service:latest
     container_name: algo-trader-audit
     ports:
-      - "8109:8109"
+      - "127.0.0.1:8109:8109"
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
@@ -132,7 +132,7 @@ services:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/strategy-spec-service:latest
     container_name: algo-trader-strategy-spec
     ports:
-      - "8114:8114"
+      - "127.0.0.1:8114:8114"
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
