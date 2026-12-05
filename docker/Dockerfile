@@ -72,4 +72,4 @@ EXPOSE 8000
 RUN python -c "from src.server.application import create_app"
 
 ENTRYPOINT ["/entrypoint.sh"]
-CMD ["uvicorn", "src.server.application:create_app", "--host", "0.0.0.0", "--port", "8000", "--factory"]
+CMD ["python", "-m", "src.server"]
