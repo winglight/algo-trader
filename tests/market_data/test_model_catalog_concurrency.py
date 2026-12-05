@@ -59,6 +59,44 @@ async def test_chain_model_reuses_only_the_same_native_observation_and_keeps_sou
     assert service._native_cached.await_args.args[1].prefer_closed_reference
 
 
+@pytest.mark.asyncio
+async def test_chain_model_uses_frozen_broker_iv_without_frozen_book(monkeypatch):
+    from hashlib import sha256
+    from algo_trader_broker_sdk import dataclass_to_payload
+    from algo_trader_broker_sdk.options import BrokerOptionBinding, NativeGreekObservation, OptionMarketSnapshot, OptionQuote, SnapshotRequest
+    from ati_shared_sdk.common.options.market_reads import market_scope
+
+    original = model_query(0).market_query()
+    query = original.model_copy(update={'legs': original.legs[:1], 'bindings': original.bindings[:1]})
+    guard = market_scope(query.context)
+    at = utc_string(datetime.now(timezone.utc))
+    cid = query.legs[0].contract.contract_id
+    binding = BrokerOptionBinding('ibkr-paper', '1', 'paper', guard.account, cid, '123', 'NATIVE', 'SMART', at, 'metadata')
+    raw = '{"fixture":"broker greeks"}'
+    native = NativeGreekObservation(cid, 'IBKR', 'PROVIDER_MODEL', None, None, 'PER_SHARE_PER_VOL_POINT_PER_DAY',
+        at, raw, sha256(raw.encode()).hexdigest(), ('GREEKS_LIVE_DATA_UNVERIFIED',))
+    quote = OptionQuote(cid, '1', '1.1', 1, 1, at, at, 'IBKR', 'IBKR_FROZEN', 'RESEARCH_ONLY', guard.account,
+        '0.5', '0.02', '0.1', '-0.03', '0.25', 'PROVIDER_MODEL', at, None, None, native, reference_pricing_allowed=False)
+    service = OptionMarketService(N(guard_option_context=AsyncMock()))
+    service._native_cached = AsyncMock(return_value=OptionMarketSnapshot('frozen', (quote,), (), True, 0, at))
+    cap = N(quotes=N(status='IMPLEMENTED'), revision='fixture', expires_at=utc_string(datetime.now(timezone.utc)+timedelta(seconds=10)), shapes=[])
+    service._qualified = AsyncMock(return_value=(guard, cap, (binding,)))
+    monkeypatch.setattr('ati_shared_sdk.common.options.market_reads.select_option_feed', lambda *args: 'IBKR_LIVE')
+
+    request = SnapshotRequest(**dataclass_to_payload(guard), bindings=(binding,), feed='IBKR_FROZEN',
+        purpose='RESEARCH', max_age_ms=30000, max_leg_skew_ms=2000)
+    await service.native_read(request, 'option_snapshot')
+    result = await service.chain_model_snapshot(query)
+    observed, = result.quotes
+    assert result.feed == 'IBKR_FROZEN' and not result.executable
+    assert observed.bid is observed.ask is None
+    assert (observed.iv_decimal, observed.greeks_as_of) == ('0.25', at)
+    assert service._native_cached.await_count == 1
+    key = service._chain_observation_key(guard, 'IBKR_LIVE', binding)
+    assert service.chain_observations.cached(key, valid=lambda _: True) is None
+    await service.aclose()
+
+
 def model_query(index):
     spec = OptionExecutionSpec.model_validate(json.loads(
         (Path(__file__).parents[1] / 'orders/fixtures/options-journal.json').read_text())['spec'])

@@ -1,7 +1,9 @@
 """Scoped Local option quote reads through the existing Runner connection."""
 
 from contextlib import nullcontext
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import asyncio
 
 from algo_trader_broker_sdk.options import OptionContract, OptionContractKey, OptionMarketSnapshot, OptionScope, QualificationRequest, SnapshotRequest
@@ -103,11 +105,20 @@ class OptionMarketService:
         return (scope, feed, binding.canonical_id, binding.broker_contract_id, binding.metadata_version)
 
     def _remember_chain_observations(self, scope, request, snapshot):
-        if request.purpose != 'RESEARCH' or request.feed != 'IBKR_LIVE':
+        if request.purpose != 'RESEARCH' or request.feed not in {'IBKR_LIVE', 'IBKR_FROZEN'}:
             return
         bindings = {binding.canonical_id: binding for binding in request.bindings}
         for quote in snapshot.quotes:
-            require(quote.canonical_id in bindings, 'CONTRACT_SCOPE_MISMATCH', 'Native quote is outside the chain read.')
+            require(quote.canonical_id in bindings and quote.feed == request.feed,
+                    'CONTRACT_SCOPE_MISMATCH', 'Native quote is outside the chain read.')
+            if request.feed == 'IBKR_FROZEN':
+                if (quote.quality != 'RESEARCH_ONLY' or quote.reference_pricing_allowed is not False
+                        or quote.iv_decimal is None or Decimal(quote.iv_decimal) <= 0 or quote.native_greeks is None
+                        or not quote.greeks_as_of):
+                    continue
+                # Preserve broker IV for chain-only research. Frozen sides
+                # have no exchange clock and cannot become pricing evidence.
+                quote = replace(quote, bid=None, ask=None, bid_size=None, ask_size=None)
             key = self._chain_observation_key(scope, request.feed, bindings[quote.canonical_id])
             existing = self.chain_observations.cached(key, valid=lambda _: True)
             if existing and existing[0].iv_decimal is not None and quote.iv_decimal is None:
@@ -128,6 +139,11 @@ class OptionMarketService:
                    for binding in bindings]
         if capabilities.quotes.status in {'UNSUPPORTED','UNKNOWN','DENIED','TEMPORARILY_UNAVAILABLE'}:
             return await self.snapshot(query)
+        if query.feed is None and not all(record and record[0].iv_decimal is not None for record in records):
+            frozen = [self.chain_observations.cached(self._chain_observation_key(guard, 'IBKR_FROZEN', binding),
+                      valid=lambda _: True) for binding in bindings]
+            if all(frozen):
+                records, feed = frozen, 'IBKR_FROZEN'
         sampled_at = None
         if not all(records):
             # This route only prepares research models. Use the bounded display
