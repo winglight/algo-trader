@@ -28,7 +28,7 @@ READERS = frozenset({"account", "orders", "market"})
 CONTEXT_READERS = READERS | frozenset({"options"})
 LOGGER = logging.getLogger(__name__)
 NATIVE_READ_RESOURCE_KINDS = frozenset({"ACCOUNT", "ACCOUNT_ACTIVITIES", "POSITIONS", "ORDERS",
-    "OPTION_CONTRACTS", "ORDER_DETAIL", "OPTION_CONTRACT_DETAIL", "OTHER"})
+    "OPTION_CONTRACTS", "ORDER_DETAIL", "OPTION_CONTRACT_DETAIL", "OPTION_HISTORY", "OTHER"})
 WHAT_IF_CHECKS = (
     'IB preview requires current exact contract bindings',
     'IB preview connection or request expired',
@@ -43,9 +43,12 @@ WHAT_IF_CHECKS = (
 def _log_native_read_failure(method, exc):
     kind = exc.details.get('resource_kind')
     if not isinstance(kind, str) or kind not in NATIVE_READ_RESOURCE_KINDS:
-        kind = 'UNKNOWN'
+        kind = 'OPTION_HISTORY' if method == 'option_history' else 'UNKNOWN'
+    error_type = exc.details.get('error_type', type(exc).__name__)
+    if method == 'option_history' and isinstance(exc.__cause__, TimeoutError):
+        error_type = 'TimeoutError'
     LOGGER.warning('Native option operation unavailable: method=%s resource_kind=%s error_type=%s status_code=%s',
-        method, kind, exc.details.get('error_type', type(exc).__name__), exc.details.get('status_code'))
+        method, kind, error_type, exc.details.get('status_code'))
     return kind
 
 
@@ -192,8 +195,10 @@ async def read_native(app, runtime, parsed, response_type, method):
         # Keep provider status/type visible to diagnose a failed read. Never
         # log request payloads, credentials, URLs or native response bodies.
         kind = _log_native_read_failure(method, exc)
-        raise OptionDomainError("BROKER_CONNECTION_UNAVAILABLE",
-            f"Broker native read is unavailable (resource_kind={kind}).", status=503) from exc
+        message = f"Broker native read is unavailable (resource_kind={kind})."
+        if method == 'option_history' and isinstance(exc.__cause__, TimeoutError):
+            message = 'Broker native option history timed out before the read completed (resource_kind=OPTION_HISTORY).'
+        raise OptionDomainError("BROKER_CONNECTION_UNAVAILABLE", message, status=503) from exc
     except BrokerContractError as exc:
         raise _native_contract_failure(parsed, method, exc) from exc
 
