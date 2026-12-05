@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.testclient import TestClient
 import pytest
 
@@ -25,7 +26,7 @@ from src.server.browser_sessions import (
     RefreshInvalid,
     SessionUnavailable,
 )
-from src.server.config import AppSettings
+from src.server.config import AppSettings, browser_cors_origins
 from src.server.local_mcp_oauth import (
     router,
     LocalMCPAuthMiddleware,
@@ -34,7 +35,7 @@ from src.server.local_mcp_oauth import (
     PRM_PATH,
 )
 from src.server.local_mcp_store import LocalMCPStore
-from src.server.middleware import AuthMiddleware, CredentialedWildcardCORSMiddleware
+from src.server.middleware import AuthMiddleware
 from src.server.routes import auth, options
 from tests.license_redis import make_license_manager
 
@@ -101,7 +102,13 @@ def app(tmp_path, monkeypatch):
     app.add_middleware(
         AuthMiddleware, secret=app.state.settings.jwt_secret, exempt_paths=("/api/login", "/login")
     )
-    app.add_middleware(CredentialedWildcardCORSMiddleware, allow_methods=["*"], allow_headers=["*"])
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(browser_cors_origins(app.state.settings)),
+        allow_methods=["*"],
+        allow_headers=["*"],
+        allow_credentials=app.state.settings.cors_allow_credentials,
+    )
     app.add_middleware(LocalMCPAuthMiddleware)
     for r in (
         router,

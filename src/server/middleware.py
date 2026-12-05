@@ -25,7 +25,6 @@ from .security import (
 __all__ = [
     "RequestIdMiddleware",
     "AuthMiddleware",
-    "CredentialedWildcardCORSMiddleware",
     "DemoModeMiddleware",
 ]
 
