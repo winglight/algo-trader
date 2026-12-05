@@ -41,18 +41,19 @@ async def subscribe(request: Request):
         pending = None
         try:
             while True:
-                checked, _ = await runtime.guard(scope)
-                require(checked is active and runtime._nonce == nonce, "EXECUTION_TARGET_CHANGED", "Quote connection changed; subscribe again.")
                 if pending is None: pending = asyncio.create_task(anext(source))
                 done, _ = await asyncio.wait({pending}, timeout=1)
+                # The adapter already fences the native connection on read.
+                # Check the durable binding immediately before publication,
+                # and also on idle wakeups while no quotes are arriving.
+                checked, _ = await runtime.guard(scope)
+                require(checked is active and runtime._nonce == nonce, "EXECUTION_TARGET_CHANGED", "Quote connection changed before publish.")
                 if not done: continue
                 try:
                     quote = pending.result()
                 except StopAsyncIteration:
                     raise BrokerContractError("Native quote stream ended; coverage has a gap") from None
                 pending = None
-                checked, _ = await runtime.guard(scope)
-                require(checked is active and runtime._nonce == nonce, "EXECUTION_TARGET_CHANGED", "Quote connection changed before publish.")
                 quote = option_from_payload(OptionQuote, dataclass_to_payload(quote))
                 require(quote.canonical_id in {binding.canonical_id for binding in parsed.bindings}
                     and quote.feed == parsed.feed and quote.entitlement_scope == scope.account,
