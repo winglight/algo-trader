@@ -30,7 +30,9 @@ from ati_shared_sdk.common.market_data.timeframes import coerce_supported_bar_ti
 from ati_shared_sdk.common.workflow_timeframes import workflow_timeframe_seconds
 from src.market_data import financialjuice
 from ati_shared_sdk.common.broker.contracts import infer_security_type
+from ati_shared_sdk.common.options.errors import OptionDomainError
 from src.market_data.daily_sessions import native_daily_session
+from src.market_data.legacy_option_chain import read_legacy_option_chain
 from src.market_data.query import MarketDataQueryError, MarketDataQueryService
 from src.market_data.service import (
     MarketDataService,
@@ -491,9 +493,9 @@ def _parse_published_before(value: datetime | None) -> datetime | None:
     return value.astimezone(UTC)
 
 
-def _detect_option_capabilities(service: MarketDataService | None) -> dict[str, Any]:
+def _detect_option_capabilities(service: MarketDataService | None, option_market=None) -> dict[str, Any]:
     contract_support = False
-    option_chain_support = False
+    option_chain_support = getattr(option_market, "runner", None) is not None
     greeks_snapshot_support = False
     missing: list[str] = []
     notes: list[str] = []
@@ -514,10 +516,6 @@ def _detect_option_capabilities(service: MarketDataService | None) -> dict[str, 
             candidate = None
 
     if candidate is not None:
-        option_chain_support = any(
-            callable(getattr(candidate, name, None))
-            for name in ("request_option_chain", "get_option_chain", "request_option_parameters")
-        )
         greeks_snapshot_support = any(
             callable(getattr(candidate, name, None))
             for name in ("request_option_snapshot", "request_option_greeks")
@@ -525,7 +523,7 @@ def _detect_option_capabilities(service: MarketDataService | None) -> dict[str, 
     if not option_chain_support:
         missing.append("option_chain_query")
         notes.append(
-            "当前 IB 包装层尚未提供标准化的期权链查询接口；需要先在 market_data/ib 层补齐 secdef + chain + greeks 查询。"
+            "Market Data 尚未配置可查询期权链的 Broker Runner 连接。"
         )
     if not greeks_snapshot_support:
         missing.append("greeks_snapshot")
@@ -1499,12 +1497,12 @@ def _aggregate_fallback_records(
 @router.get("/options/capabilities", summary="Report options data readiness for Strategy Studio")
 async def get_options_capabilities(request: Request) -> dict[str, Any]:
     service = _get_market_service(request)
-    payload = _detect_option_capabilities(service)
+    payload = _detect_option_capabilities(service, getattr(request.app.state, "option_market_service", None))
     payload["service_ready"] = service is not None
     return payload
 
 
-@router.get("/options/chain", summary="Fetch normalized option chain data from IB")
+@router.get("/options/chain", summary="Fetch verified IB option contracts and available snapshots")
 async def get_option_chain(
     request: Request,
     symbol: str = Query(..., min_length=1, description="Underlying symbol"),
@@ -1518,11 +1516,9 @@ async def get_option_chain(
     include_quotes: bool = Query(True, description="Whether to fetch quote and greeks snapshots"),
     right: str | None = Query(None, description="Optional option side filter: C or P"),
 ) -> dict[str, Any]:
-    service = _get_market_service(request)
-    if service is None:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Market data service unavailable")
     try:
-        return await service.get_option_chain(
+        return await read_legacy_option_chain(
+            getattr(request.app.state, "option_market_service", None),
             symbol=symbol,
             sec_type=sec_type,
             exchange=exchange,
@@ -1534,8 +1530,16 @@ async def get_option_chain(
             include_quotes=include_quotes,
             right=right,
         )
-    except MarketDataServiceError as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Option chain read timed out") from exc
+    except OptionDomainError as exc:
+        code = exc.status
+        if code == 422:
+            if exc.code.endswith(("_UNAVAILABLE", "_UNCONFIGURED")) or exc.code in {"OPTION_CONTEXT_REQUIRED", "UNDERLYING_QUOTE_MISSING"}:
+                code = 503
+            elif exc.code == "CONTRACT_SCOPE_MISMATCH":
+                code = 502
+        raise HTTPException(status_code=code, detail=exc.message) from exc
 
 
 @router.get("/options/snapshot", summary="Fetch a single option contract snapshot from IB")

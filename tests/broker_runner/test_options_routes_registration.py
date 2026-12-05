@@ -22,7 +22,7 @@ def test_options_service_can_read_current_context_without_broker_data_or_dispatc
 
     monkeypatch.delenv("ATI_OPTIONS_SERVICE_TOKENS", raising=False)
     app = create_app(BrokerRunnerSettings(profile_registry_enabled=False, service_registry_enabled=False))
-    app.state.options_service_auth = OptionServiceAuth({"options": "o" * 48, "risk": "r" * 48, "account": "a" * 48})
+    app.state.options_service_auth = OptionServiceAuth({"options": "o" * 48, "risk": "r" * 48, "account": "a" * 48, "market": "m" * 48})
     target = ExecutionTarget(broker="IBKR", environment="PAPER", account_id="paper-account",
         profile_id="ibkr_paper", expected_generation=1)
 
@@ -37,6 +37,11 @@ def test_options_service_can_read_current_context_without_broker_data_or_dispatc
     assert response.json() == target.model_dump(mode="json")
     account = client.post('/broker/options/v1/context/current',json={},headers={'Authorization':'Bearer '+'a'*48})
     assert account.status_code==200 and account.json()==target.model_dump(mode='json')
+    market_headers = {'Authorization': 'Bearer ' + 'm' * 48}
+    market = client.post('/broker/options/v1/context/current', json={}, headers=market_headers)
+    assert market.status_code == 200 and market.json() == target.model_dump(mode='json')
+    assert client.post('/broker/options/v1/context/current', json={'profile_id':'other'}, headers=market_headers).status_code == 422
+    assert client.post('/broker/options/v1/orders/preview', json={}, headers=market_headers).status_code == 403
     assert client.post('/broker/options/v1/context/current',json={'profile_id':'other'},
         headers={'Authorization':'Bearer '+'a'*48}).status_code==422
     assert client.post('/broker/options/v1/execution/submit',json={},
