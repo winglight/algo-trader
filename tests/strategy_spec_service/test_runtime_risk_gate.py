@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -13,6 +14,7 @@ from ati_shared_sdk.common.market_data.api import (
     MarketDataServiceResponseError,
     MarketDataServiceUnavailable,
 )
+from ati_shared_sdk.common.orders_api import OrderServiceResponseError
 from ati_shared_sdk.common.schemas import (
     StrategyPackageBundle,
     StrategyPackageManifest,
@@ -169,15 +171,13 @@ class _FakeOrdersClient:
 
 
 class _RejectingOrdersClient:
-    def __init__(self, reason: str) -> None:
-        self.reason = reason
+    def __init__(self, error: OrderServiceResponseError) -> None:
+        self.error = error
         self.intents = []
 
     async def submit_order_intent(self, payload):
         self.intents.append(payload)
-        from src.server.orders import OrderServiceError
-
-        raise OrderServiceError(self.reason)
+        raise self.error
 
 
 class _PendingOrdersClient:
@@ -3597,10 +3597,18 @@ async def test_runtime_order_propagates_future_contract_identity() -> None:
 
 
 @pytest.mark.asyncio
-async def test_runtime_order_rejection_after_risk_pass_publishes_alert() -> None:
+@pytest.mark.parametrize(("error", "blocked", "message"), [
+    (OrderServiceResponseError(400, "FUT order must provide local_symbol or last_trade_date"),
+     False, "FUT order must provide local_symbol or last_trade_date"),
+    (OrderServiceResponseError(500, "Unhandled server exception\nTraceback (most recent call last)"),
+     False, "Orders returned HTTP 500. Submission status requires reconciliation."),
+    (OrderServiceResponseError(503, {"code": "broker_preflight_unavailable"}),
+     True, "Broker execution service is unavailable. The order was not sent."),
+])
+async def test_runtime_order_rejection_after_risk_pass_publishes_alert(error, blocked, message) -> None:
     repository = _FakeRepository()
     risk_client = _FakeRiskClient(True)
-    orders_client = _RejectingOrdersClient("FUT order must provide local_symbol or last_trade_date")
+    orders_client = _RejectingOrdersClient(error)
     publisher = _FakeEventPublisher()
     service = StrategySpecService(
         repository=repository,
@@ -3634,6 +3642,7 @@ async def test_runtime_order_rejection_after_risk_pass_publishes_alert() -> None
     service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
         workflow_id="wf-1",
         execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+        nodes=(),
     )
     service._resolve_signal_node_id = lambda *_args, **_kwargs: "signal_node"  # type: ignore[method-assign]
     service._resolve_runtime_quantity = lambda *_args, **_kwargs: 1.0  # type: ignore[method-assign]
@@ -3649,20 +3658,25 @@ async def test_runtime_order_rejection_after_risk_pass_publishes_alert() -> None
             "symbol_override": "MNQ",
         }
 
-        await service._emit_runtime_signal_flow(deployment=deployment, bundle=_bundle_stub())
+        expectation = nullcontext() if blocked else pytest.raises(RuntimeError, match="submission_unknown")
+        with expectation:
+            await service._emit_runtime_signal_flow(deployment=deployment, bundle=_bundle_stub())
     finally:
         StrategyStudioWorkflowEngine.run = original_run  # type: ignore[method-assign]
 
     assert len(risk_client.requests) == 1
     assert len(orders_client.intents) == 1
-    assert any(event["event_name"] == "order.submit_failed" for event in repository.events)
+    expected_event = "order.submit_blocked" if blocked else "order.submit_failed"
+    assert any(event["event_name"] == expected_event for event in repository.events)
     notification = next(payload for channel, payload in publisher.messages if channel == "notifications")
     assert notification["level"] == "error"
     assert notification["category"] == "orders"
     assert notification["metadata"]["event"] == "strategy_spec.order_submission_rejected"
     assert notification["metadata"]["symbol"] == "MNQ"
     assert notification["metadata"]["decisionTraceId"].startswith("spec-corr-8-signal_node-")
-    assert "passed risk but Orders rejected" in notification["message"]
+    assert message in notification["message"]
+    assert "Traceback" not in notification["message"]
+    assert "Traceback" not in notification["metadata"]["reason"]
     assert [channel for channel, _payload in publisher.messages] == ["notifications"]
 
 

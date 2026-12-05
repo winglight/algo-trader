@@ -18,6 +18,8 @@ from zoneinfo import ZoneInfo
 from typing import Any, Callable, Iterable, Mapping, Sequence
 from uuid import uuid4
 
+import httpx
+
 from algo_trader_broker_sdk.metadata import (
     empty_adapter_metadata,
     validate_adapter_metadata,
@@ -34,7 +36,7 @@ from ati_shared_sdk.common.broker import (
     StockOrderRequest,
 )
 from ati_shared_sdk.common.broker.contracts import normalize_index_future_exchange
-from ati_shared_sdk.common.broker.errors import BrokerError
+from ati_shared_sdk.common.broker.errors import BrokerConnectionError, BrokerError
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from ati_shared_sdk.common.market_data.pricing import PriceNormalizer
 from ati_shared_sdk.common.orders import OrderSide
@@ -221,6 +223,12 @@ _AUTO_INACTIVE_ZOMBIE_REASON = "Auto-inactive: zombie order"
 
 class OrderExecutionError(RuntimeError):
     """Base exception raised when submitting or updating orders fails."""
+
+
+class BrokerPreflightUnavailable(OrderExecutionError):
+    """Broker Runner was unavailable before the order could be sent."""
+
+    code = "broker_preflight_unavailable"
 
 
 class OrderNotFoundError(OrderExecutionError):
@@ -1122,8 +1130,14 @@ class OrderExecutionService:
     async def _enforce_global_risk_gate(self, submission: OrderSubmission | None = None) -> None:
         if self._is_reduce_only_submission(submission):
             return
-        client = await self._ensure_ib_client()
-        await client.check_trading_gate()
+        try:
+            client = await self._ensure_ib_client()
+            await client.check_trading_gate()
+        except (httpx.TransportError, BrokerConnectionError) as exc:
+            LOGGER.warning("Broker execution preflight unavailable (%s)", type(exc).__name__)
+            raise BrokerPreflightUnavailable(
+                "Broker execution service is unavailable. The order was not sent."
+            ) from exc
 
     @staticmethod
     def _decode_redis_text(value: Any) -> str:

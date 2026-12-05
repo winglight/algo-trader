@@ -36,6 +36,7 @@ from src.orders.account_identity import (
 from src.orders.order_performance import enrich_order_payloads
 from src.orders.service import (
     BrokerExitCleanupResult,
+    BrokerPreflightUnavailable,
     BulkCancelResult,
     OrderExecutionError,
     OrderExecutionService,
@@ -1588,6 +1589,10 @@ async def submit_order(request: Request, payload: OrderSubmissionPayload) -> dic
         record = await service.submit_order(payload.to_submission())
     except BrokerSwitchGateError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=exc.to_payload()) from exc
+    except BrokerPreflightUnavailable as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail={
+            "code": exc.code, "message": str(exc),
+        }) from exc
     except OrderExecutionError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except Exception as exc:
@@ -1613,6 +1618,10 @@ async def submit_order_intent(
         record = await service.submit_order_intent(payload)
     except BrokerSwitchGateError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=exc.to_payload()) from exc
+    except BrokerPreflightUnavailable as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail={
+            "code": exc.code, "message": str(exc),
+        }) from exc
     except OrderExecutionError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return {

@@ -124,7 +124,7 @@ from ati_shared_sdk.common.market_data.api import MarketDataSubscriptionStopRequ
 from ati_shared_sdk.common.market_data.history_cache import RedisHistoryBarCache
 from ati_shared_sdk.redis_client.manager import RedisClientManager
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
-from ati_shared_sdk.common.orders_api import OrderServiceClient, OrderServiceError
+from ati_shared_sdk.common.orders_api import OrderServiceClient, OrderServiceError, OrderServiceResponseError
 from ati_shared_sdk.common.notification_localization import build_global_halt_localized_content
 from ati_shared_sdk.common.risk_api import OrderEvaluationRequest, RiskServiceClient
 from .repository import StrategySpecRepository
@@ -2791,11 +2791,15 @@ class StrategySpecService:
             or deployment.get("package_key")
             or "Strategy Spec"
         ).strip()
-        title = "Order submission rejected after risk approval"
-        message = (
-            f"{strategy_name} {symbol} {side.upper()} passed risk but Orders rejected "
-            f"the submission: {reason}"
-        )
+        if error_type == "broker_preflight_unavailable":
+            title = "Order not sent because broker execution is unavailable"
+            message = f"{strategy_name} {symbol} {side.upper()}. {reason}"
+        else:
+            title = "Order submission rejected after risk approval"
+            message = (
+                f"{strategy_name} {symbol} {side.upper()} passed risk but Orders rejected "
+                f"the submission: {reason}"
+            )
         metadata: dict[str, Any] = {
             "event": "strategy_spec.order_submission_rejected",
             "deploymentId": deployment_id,
@@ -9808,8 +9812,20 @@ class StrategySpecService:
             try:
                 command = await self._orders_client.submit_order_intent(intent_payload)
             except OrderServiceError as exc:
-                submission_unknown = True
+                unavailable_before_send = (
+                    isinstance(exc, OrderServiceResponseError)
+                    and exc.status_code == 503
+                    and isinstance(exc.detail, Mapping)
+                    and exc.detail.get("code") == "broker_preflight_unavailable"
+                )
+                submission_unknown |= not unavailable_before_send
+                error_type = type(exc).__name__
                 reason = str(exc)
+                if unavailable_before_send:
+                    error_type = "broker_preflight_unavailable"
+                    reason = "Broker execution service is unavailable. The order was not sent."
+                elif isinstance(exc, OrderServiceResponseError) and exc.status_code >= 500:
+                    reason = f"Orders returned HTTP {exc.status_code}. Submission status requires reconciliation."
                 await self.repository.record_event(
                     package_id=int(deployment["package_id"]),
                     version_id=int(deployment["version_id"]),
@@ -9817,14 +9833,14 @@ class StrategySpecService:
                     run_id=run_id,
                     event_scope="order",
                     event_type="order",
-                    event_name="order.submit_failed",
+                    event_name="order.submit_blocked" if unavailable_before_send else "order.submit_failed",
                     trace_type="order_intent",
                     trace_id=intent_id,
                     node_id=signal_node_id,
                     position_group_id=int(position_group["position_group_id"]),
                     correlation_id=correlation_id,
                     severity="error",
-                    payload={"reason": reason},
+                    payload={"reason": reason, "errorType": error_type},
                 )
                 await self._publish_order_submission_alert(
                     deployment=deployment,
@@ -9834,13 +9850,14 @@ class StrategySpecService:
                     intent_id=intent_id,
                     correlation_id=correlation_id,
                     reason=reason,
-                    error_type=exc.__class__.__name__,
+                    error_type=error_type,
                     order_payload=intent_payload,
                 )
                 continue
             except Exception as exc:
                 submission_unknown = True
-                reason = str(exc)
+                LOGGER.exception("Unexpected Orders submission error for intent %s", intent_id)
+                reason = "Order submission status could not be confirmed. Reconciliation is required."
                 await self.repository.record_event(
                     package_id=int(deployment["package_id"]),
                     version_id=int(deployment["version_id"]),
