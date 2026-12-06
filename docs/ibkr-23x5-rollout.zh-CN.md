@@ -18,6 +18,10 @@
 
 在隔离 Gateway 上建立四组对照。相同 Gateway 镜像分别连接 ATI 安装的 `ib_async` 和 IBKR 官方 API 客户端，再对候选 Gateway 重做两组。最后用通过的组合经过 Broker Runner 的正常入口重放。每组记录镜像 tag/digest、实际 Gateway build、协商的 `serverVersion`、客户端版本及来源 commit、ATI commit、合约 `conId`/`secType`/场所、行情类型与测试环境。本地公开安装配置的基线是 `10.42.1a`，这个默认值与运行中的镜像需分别记录。 [安装配置](../../algo-trader-ib/middle/docker-compose.yml)
 
+2026 年 12 月 6 日，北京时间。运行中的 Paper Gateway 安装版本为 `10.53.1a`，容器配置引用 `ghcr.io/gnzsnz/ib-gateway:latest`。实际镜像与版本标签的 OCI 索引摘要一致，为 `sha256:3a2fe376a1bb8c77026e41246ec5655f766d58e33404a5df28ba31964198963d`。运行中的客户端为 `ib_async 2.0.1`，协商协议为 `178`。Broker Runner 返回有效 scanner 参数目录。普通扫描及只使用 `priceAbove` / `priceBelow` 的 `TOP_AFTER_HOURS_PERC_GAIN` 均返回完整快照并确认取消。相同扫描加上目录列出的 `floatSharesBelow` 后连续两次收到 IB `10360`，小盘筛选验收未通过。安装器默认使用此前通过验收的 `10.42.1a`。隔离环境可通过 `ATI_IB_GATEWAY_IMAGE` 指定上述摘要重复验证 23×5 候选组合。
+
+同一筛选通过 Broker Runner 正常接口复核。价格过滤返回 HTTP `200` 和 10 行，加入流通股过滤返回 HTTP `409` 和原生码 `10360`。两项安装默认版本回归及相关 scanner 测试共 31 项通过。
+
 本机 `ib_async 2.0.1` 的客户端协议范围是 157–178。离线检查在 `Order` 模型、发单发送路径、open/completed order 解析路径都未发现 `includeEarly` 或 `conditionsIncludeEarly`。IBKR 在 10.53 增加这两个独立字段。候选版本须补齐实际传输和回报，单凭存在属性或发行版本号无法验收。必要时以官方 API 建立真值，验证候选 `ib_async` 或受维护的协议补丁，并锁定实际通过的客户端构建。 [IBKR API 生产发布说明](https://www.ibkrguides.com/releasenotes/prod-2026.htm) · [`ib_async` 发行记录](https://github.com/ib-api-reloaded/ib_async/releases)
 
 ```bash
