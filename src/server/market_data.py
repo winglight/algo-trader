@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 import re
 import shutil
-from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence, TYPE_CHECKING
+from typing import Any, Awaitable, Callable, Iterable, Literal, Mapping, Sequence, TYPE_CHECKING
 from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
@@ -2797,6 +2797,9 @@ class MarketDataPriceResponse(BaseModel):
     """Latest price response returned by the market data feed."""
 
     price: float | None = Field(None, description="Latest price for the instrument")
+    reason: Literal["market_closed"] | None = Field(
+        None, description="Market closure confirmed while no quote is available"
+    )
     price_source: str | None = Field(
         None, description="Source used to derive the latest price"
     )

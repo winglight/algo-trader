@@ -1674,6 +1674,8 @@ async def get_latest_price(
                 _raise_realtime_unavailable_http(fallback_exc)
         else:
             _raise_realtime_unavailable_http(exc)
+    if latest is not None and latest.get("reason") == "market_closed" and latest.get("price") is None:
+        return {"price": None, "reason": "market_closed"}
     if latest is None or latest.get("price") is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

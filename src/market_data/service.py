@@ -3598,7 +3598,7 @@ class MarketDataService:
                     )
                     if ticker is not None:
                         price = _build_latest_price_payload(ticker, observed_at=datetime.now(UTC))
-                        if price.get("price") is not None:
+                        if price.get("price") is not None or price.get("reason") == "market_closed":
                             return price
                     if history_timed_out:
                         raise RealTimeDataUnavailableError(
@@ -7041,7 +7041,7 @@ class MarketDataService:
     ) -> Mapping[str, Any] | None:
         snapshot_config = config or MarketDataSubscription(
             symbol=symbol,
-            sec_type=sec_type or "STK",
+            sec_type=infer_security_type(symbol, sec_type, {}),
             exchange=exchange,
             currency=currency,
             local_symbol=local_symbol,
@@ -7073,7 +7073,8 @@ class MarketDataService:
             )
             async with self._state_lock:
                 self._latest_ticker[snapshot_config.subscription_id] = dict(placeholder)
-                self._latest_price[snapshot_config.subscription_id] = latest_price_placeholder
+                if latest_price_placeholder["price"] is not None:
+                    self._latest_price[snapshot_config.subscription_id] = latest_price_placeholder
             if not is_active:
                 await self._store_passive_config(snapshot_config)
             return placeholder

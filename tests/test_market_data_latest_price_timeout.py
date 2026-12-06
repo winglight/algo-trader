@@ -10,9 +10,12 @@ import pytest
 from fastapi import FastAPI
 
 from src.market_data import service as service_module
+from src.market_data import chart_session
 from src.market_data.config import MarketDataServiceSettings, MarketDataSubscription
 from src.market_data.routes.subscription import _get_service, router
 from src.market_data.service import MarketDataService, RealTimeDataUnavailableError
+from src.server.market_data import MarketDataServiceClient
+from src.server.routes import market as gateway_routes
 
 
 def _snapshot_args():
@@ -29,6 +32,80 @@ def service(monkeypatch):
 
 async def _blocked(*args, **kwargs):
     await asyncio.Event().wait()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("history_times_out", [False, True])
+async def test_weekend_mnq_without_price_reports_closed(service, monkeypatch, history_times_out):
+    class WeekendClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 6, 10, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(service_module, "datetime", WeekendClock)
+    monkeypatch.setattr(chart_session, "datetime", WeekendClock)
+    history = AsyncMock(
+        side_effect=_blocked if history_times_out else None,
+        return_value={"price": None, "reason": "ib_no_data"},
+    )
+    monkeypatch.setattr(service, "_fetch_latest_price_bar_snapshot", history)
+    broker = AsyncMock()
+    monkeypatch.setattr(service, "_ensure_ib_client", broker)
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[_get_service] = lambda: service
+    gateway = FastAPI()
+    gateway.include_router(gateway_routes.router)
+    gateway.state.auth_optional = True
+    upstream = MarketDataServiceClient("http://market-data", transport=httpx.ASGITransport(app=app))
+    gateway.state.market_data_client = upstream
+    monkeypatch.setattr(gateway_routes, "require_service_license", lambda *args, **kwargs: None)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway), base_url="http://test") as client:
+            latest = await client.get("/market/price/latest", params={"symbol": "MNQ"})
+            summary = await client.get("/market/ticker/latest", params={"symbol": "MNQ", "include_session": "true"})
+    finally:
+        await upstream.aclose()
+
+    assert latest.status_code == summary.status_code == 200
+    assert latest.json() == {
+        "price": None, "reason": "market_closed", "price_source": None,
+        "timestamp": None, "observed_at": None,
+    }
+    assert summary.json()["sec_type"] == "FUT"
+    assert summary.json()["market_session"] == {
+        "is_open": False,
+        "transitions": [{"at": "2026-12-06T18:00:00-05:00", "is_open": True}],
+    }
+    broker.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broker_disconnected", [False, True])
+async def test_open_mnq_without_price_after_history_timeout_still_reports_503(service, monkeypatch, broker_disconnected):
+    class OpenClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 7, 15, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(service_module, "datetime", OpenClock)
+    monkeypatch.setattr(service, "_fetch_latest_price_bar_snapshot", AsyncMock(side_effect=_blocked))
+    if broker_disconnected:
+        monkeypatch.setattr(service, "_resolve_contract", AsyncMock(return_value=object()))
+        monkeypatch.setattr(service, "_ensure_ib_client", AsyncMock(return_value=None))
+    else:
+        monkeypatch.setattr(service, "_fetch_ticker_snapshot", AsyncMock(return_value={"last": None}))
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[_get_service] = lambda: service
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/market/price/latest", params={"symbol": "MNQ"})
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["reason"] == (
+        "ib_unavailable" if broker_disconnected else "broker_no_data"
+    )
 
 
 @pytest.mark.asyncio
