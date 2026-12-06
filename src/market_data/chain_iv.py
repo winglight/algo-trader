@@ -129,11 +129,7 @@ async def trade_bar_calibration(service, query, leg, request):
         'MODEL_IV_MISSING','没有可用于研究估价的近期原生交易时段。')
     scope,caps,bindings=await service._qualified(query.market_query())
     native=next(binding for binding in bindings if binding.canonical_id==leg.contract.contract_id)
-    history_query=OptionHistoryRequest(**dataclass_to_payload(scope),bindings=(native,),feed=select_option_feed(caps,history=True),
-        purpose='RESEARCH',max_age_ms=30000,max_leg_skew_ms=2000,data_kind='BAR',
-        time_from=utc_string(end-lookback),time_to=utc_string(end),adjustment='raw',cursor=None,
-        limit=2400 if lookback>timedelta(minutes=30) else 60,timeframe='1Min')
-    async def load():
+    async def load(history_query):
         pages,cursors=[],set()
         current=history_query
         for _ in range(3):
@@ -145,18 +141,39 @@ async def trade_bar_calibration(service, query, leg, request):
             cursors.add(page.next_cursor)
             current=replace(history_query,cursor=page.next_cursor)
         require(False,'MODEL_IV_MISSING','Native option history exceeded its bounded page count.')
-    cache=getattr(service,'read_cache',None)
-    pages=await (cache.read(('model-iv-trade-bars',digest(dataclass_to_payload(history_query))),load,ttl=60,valid=lambda _:True)
-        if cache is not None else load())
-    bars=[bar for history in pages for bar in history.bars if bar.canonical_id==leg.contract.contract_id and bar.volume>0
-        and utc_datetime(history_query.time_from)<=utc_datetime(bar.time) and utc_datetime(bar.time)+timedelta(minutes=1)<=end
-        and Decimal(bar.close)>0]
-    require(bool(bars),'MODEL_IV_MISSING','所选合约近期没有带真实成交量的已完成原生分钟线，无法校准 IV。')
-    bar=max(bars,key=lambda item:utc_datetime(item.time))
+
+    # The IB history reader serves at most one day per native request. For
+    # latest-trade calibration, read that day first and only visit the older
+    # part of the same lookback when the newer window has no eligible trade.
+    start = end - lookback
+    recent_start = max(start, end - timedelta(days=1))
+    windows = [(recent_start, end)]
+    if start < recent_start:
+        windows.append((start, recent_start))
+    cache = getattr(service, 'read_cache', None)
+    history_pages = []
+    bar = None
+    for window_start, window_end in windows:
+        history_query = OptionHistoryRequest(**dataclass_to_payload(scope), bindings=(native,),
+            feed=select_option_feed(caps, history=True), purpose='RESEARCH', max_age_ms=30000,
+            max_leg_skew_ms=2000, data_kind='BAR', time_from=utc_string(window_start),
+            time_to=utc_string(window_end), adjustment='raw', cursor=None,
+            limit=2400 if lookback > timedelta(minutes=30) else 60, timeframe='1Min')
+        key = ('model-iv-trade-bars', digest(dataclass_to_payload(history_query)))
+        pages = await (cache.read(key, lambda: load(history_query), ttl=60, valid=lambda _: True)
+                       if cache is not None else load(history_query))
+        history_pages.extend(pages)
+        bars = (item for page in pages for item in page.bars if item.canonical_id == leg.contract.contract_id
+                and item.volume > 0 and window_start <= utc_datetime(item.time)
+                and utc_datetime(item.time) + timedelta(minutes=1) <= window_end and Decimal(item.close) > 0)
+        bar = max(bars, key=lambda item: utc_datetime(item.time), default=None)
+        if bar is not None:
+            break
+    require(bar is not None,'MODEL_IV_MISSING','所选合约近期没有带真实成交量的已完成原生分钟线，无法校准 IV。')
     at=utc_string(utc_datetime(bar.time)+timedelta(minutes=1))
     calibration,stock=await historical_calibration(service,target,request,SimpleNamespace(as_of=at))
     metadata=dict(basis='NATIVE_COMPLETED_TRADE_BAR',contract_id=leg.contract.contract_id,provider=target.broker,
-        option_bar=dataclass_to_payload(bar),option_observed_at=at,option_history_source=pages[-1].source,
-        option_history_hash=digest([dataclass_to_payload(history) for history in pages]),underlying_calibration=stock,
+        option_bar=dataclass_to_payload(bar),option_observed_at=at,option_history_source=history_pages[-1].source,
+        option_history_hash=digest([dataclass_to_payload(history) for history in history_pages]),underlying_calibration=stock,
         calibration_request=calibration.model_dump(mode='json'))
     return calibration,bar.close,at,metadata
