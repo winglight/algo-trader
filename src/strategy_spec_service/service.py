@@ -16,6 +16,7 @@ import time as time_module
 import uuid
 from collections import defaultdict
 from datetime import datetime, time, timedelta, timezone
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
@@ -425,6 +426,8 @@ class StrategySpecService:
         self._broker_capability_provider = broker_capability_provider
         self._broker_contract_qualifier = broker_contract_qualifier
         self._deployment_tasks: dict[int, asyncio.Task[None]] = {}
+        self._deployment_hold_path = Path("/app/data/.strategy-spec-deployment-hold")
+        self._active_runtime_passes = 0
         self._deployment_startup_tasks: dict[int, asyncio.Task[None]] = {}
         self._deployment_bar_wakeup_tasks: dict[int, asyncio.Task[None]] = {}
         self._deployment_wakeup_events: dict[int, asyncio.Event] = {}
@@ -3715,7 +3718,24 @@ class StrategySpecService:
                 deployment_id,
             )
 
+    def deployment_drain_status(self) -> dict[str, bool | int]:
+        return {
+            "held": self._deployment_hold_path.exists(),
+            "active_passes": self._active_runtime_passes,
+        }
+
     async def _run_deployment_once(self, deployment_id: int) -> None:
+        while self._deployment_hold_path.exists():
+            await asyncio.sleep(0.5)
+        # No await between observing the hold and marking the pass active.
+        # The updater can now distinguish a parked pass from one that may send.
+        self._active_runtime_passes += 1
+        try:
+            await self._evaluate_deployment_pass(deployment_id)
+        finally:
+            self._active_runtime_passes -= 1
+
+    async def _evaluate_deployment_pass(self, deployment_id: int) -> None:
         run_started_at = time_module.perf_counter()
         last_mark = run_started_at
         stage_durations_ms: dict[str, float] = {}
@@ -3728,7 +3748,7 @@ class StrategySpecService:
 
         deployment = await self.repository.get_deployment(deployment_id)
         mark_stage("load_deployment")
-        if deployment is None:
+        if deployment is None or str(deployment.get("status") or "") != "running":
             return
         bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
         self._require_trading_execution_capabilities(bundle)
@@ -3788,7 +3808,7 @@ class StrategySpecService:
             return
         for trigger in pending_triggers:
             latest_deployment = await self.repository.get_deployment(deployment_id)
-            if latest_deployment is None:
+            if latest_deployment is None or str(latest_deployment.get("status") or "") != "running":
                 return
             deployment = latest_deployment
             if self._bar_trigger_already_processed(deployment, trigger):

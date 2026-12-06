@@ -128,8 +128,12 @@ def _cloud_base_url_from_request(request: Request) -> str | None:
 
 
 @router.get("/healthz")
-async def healthz() -> dict[str, str]:
-    return {"status": "ok"}
+async def healthz(request: Request) -> dict[str, Any]:
+    service = getattr(request.app.state, "strategy_spec_service", None)
+    return {
+        "status": "ok",
+        **({"deployment_drain": service.deployment_drain_status()} if service is not None else {}),
+    }
 
 
 @router.get("/readyz")

@@ -7,6 +7,8 @@ import json
 import types
 import unittest
 from unittest.mock import AsyncMock
+
+from ati_shared_sdk.common.orders_api import OrderServiceResponseError
 from test_service_feature_recovery import Repo, Service, execute, ns, rows, cls
 
 
@@ -25,6 +27,7 @@ ns.update(
     OrderIntent=Model,
     OrderEvaluationRequest=Model,
     OrderServiceError=RuntimeError,
+    OrderServiceResponseError=OrderServiceResponseError,
 )
 
 
