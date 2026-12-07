@@ -29,6 +29,7 @@ async def test_expired_unaccepted_successor_is_proved_absent_before_replacing_pr
     guardian = OptionGuardian(repository, orders=orders, instance_id='guardian')
     guardian.observe = AsyncMock(return_value=current)
     guardian.evaluate = AsyncMock(return_value=current)
+    guardian.enforce_expiry_deadline = AsyncMock(return_value=current)
     guardian.replace_close = AsyncMock()
     guardian.close = AsyncMock()
     await guardian.advance(current)
@@ -70,6 +71,7 @@ async def test_retained_successor_expires_during_permit_check_then_obeys_orders_
         reconcile_replacement=AsyncMock(), submit_group=AsyncMock())
     guardian = OptionGuardian(repository, orders=orders, instance_id='guardian')
     guardian.observe = AsyncMock(return_value=current)
+    guardian.enforce_expiry_deadline = AsyncMock(return_value=current)
     guardian.exit_inputs = AsyncMock(return_value=(object(), object()))
     with patch('src.risk_service.options_guardian.datetime') as dt:
         dt.now.side_effect = lambda _: clock[0]
