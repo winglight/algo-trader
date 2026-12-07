@@ -691,28 +691,6 @@ def _bounded_timeout(value: float | None, *, fallback: float, minimum: float, ma
     return max(minimum, min(maximum, numeric))
 
 
-def _option_snapshot_has_signal(snapshot: Mapping[str, Any] | None) -> bool:
-    if not isinstance(snapshot, Mapping):
-        return False
-    direct_fields = (
-        snapshot.get("bid"),
-        snapshot.get("ask"),
-        snapshot.get("last"),
-        snapshot.get("close"),
-        snapshot.get("markPrice"),
-        snapshot.get("volume"),
-        snapshot.get("callOpenInterest"),
-        snapshot.get("putOpenInterest"),
-        snapshot.get("impliedVolatility"),
-    )
-    if any(value is not None for value in direct_fields):
-        return True
-    model_greeks = snapshot.get("modelGreeks")
-    if isinstance(model_greeks, Mapping):
-        return any(value is not None for value in model_greeks.values())
-    return False
-
-
 def _infer_security_type(
     symbol: str, sec_type: str | None, metadata: Mapping[str, Any]
 ) -> str:
@@ -2677,102 +2655,6 @@ class MarketDataService:
             return list(result or [])
 
         raise MarketDataServiceError("Broker Runner does not expose scanner execution")
-
-    async def get_option_snapshot(
-        self,
-        *,
-        symbol: str,
-        expiry: str,
-        strike: float,
-        right: str,
-        exchange: str | None = None,
-        currency: str | None = None,
-        multiplier: str | None = None,
-        trading_class: str | None = None,
-    ) -> dict[str, Any]:
-        """Fetch a normalized option snapshot for a single contract."""
-
-        base_timeout = _bounded_timeout(
-            getattr(self.settings, "ib_connection_timeout", None),
-            fallback=8.0,
-            minimum=3.0,
-            maximum=20.0,
-        )
-        qualification_timeout = _bounded_timeout(
-            base_timeout / 2.0,
-            fallback=4.0,
-            minimum=2.0,
-            maximum=8.0,
-        )
-        snapshot_timeout = _bounded_timeout(
-            base_timeout / 3.0,
-            fallback=2.0,
-            minimum=1.0,
-            maximum=3.0,
-        )
-        normalized_symbol = str(symbol or "").strip().upper()
-        normalized_expiry = str(expiry or "").strip()
-        normalized_right = str(right or "").strip().upper()
-        try:
-            client = await asyncio.wait_for(self._ensure_ib_client(), timeout=base_timeout)
-        except Exception as exc:
-            raise MarketDataServiceError(
-                f"IB client unavailable for option snapshot {normalized_symbol} {normalized_expiry} {strike} {normalized_right}: {exc}"
-            ) from exc
-        if client is None:
-            raise MarketDataServiceError("IB client unavailable for option snapshot queries")
-
-        contract_params = ContractParams(
-            symbol=normalized_symbol,
-            sec_type="OPT",
-            exchange=exchange or "SMART",
-            currency=currency or "USD",
-            last_trade_date_or_contract_month=normalized_expiry,
-            strike=float(strike),
-            right=normalized_right,
-            multiplier=multiplier,
-            trading_class=trading_class,
-            metadata={
-                "exchange": exchange or "SMART",
-                "currency": currency or "USD",
-                "tradingClass": trading_class,
-                "multiplier": multiplier,
-            },
-        )
-        built_contract = self._contract_factory.build(contract_params).contract
-        try:
-            qualified_contract = await asyncio.wait_for(
-                client.qualify_contract(built_contract),
-                timeout=qualification_timeout,
-            )
-        except Exception as exc:
-            raise MarketDataServiceError(
-                f"Failed to qualify option contract {symbol} {expiry} {strike} {right}: {exc}"
-            ) from exc
-        try:
-            snapshot = await asyncio.wait_for(
-                client.request_option_snapshot(
-                    qualified_contract,
-                    snapshot_timeout=snapshot_timeout,
-                ),
-                timeout=snapshot_timeout + 1.0,
-            )
-        except Exception as exc:
-            raise MarketDataServiceError(
-                f"Failed to fetch option snapshot {normalized_symbol} {normalized_expiry} {strike} {normalized_right}: {exc}"
-            ) from exc
-        if not _option_snapshot_has_signal(snapshot):
-            raise MarketDataServiceError(
-                f"Option snapshot returned no market data for {normalized_symbol} {normalized_expiry} {strike} {normalized_right}"
-            )
-        return {
-            "symbol": normalized_symbol,
-            "contract": _contract_debug_snapshot(qualified_contract),
-            "snapshot": snapshot,
-            "generated_at": datetime.now(UTC).isoformat(),
-            "source": "ib",
-            "live_data": True,
-        }
 
     async def upsert_subscription(
         self,

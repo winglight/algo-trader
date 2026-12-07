@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -176,3 +177,65 @@ async def test_no_verified_catalog_returns_service_unavailable():
         response = await client.get('/market/options/chain', params=dict(symbol='QQQ'))
     assert response.status_code == 503
     market.snapshot.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_active_alpaca_uses_native_catalog_pages_and_exact_contract_reads():
+    market = NativeMarket()
+    target = TARGET.model_copy(update={'broker': 'ALPACA'})
+    market.runner.current_option_context.return_value = target
+    market.bindings = tuple(replace(binding, broker_contract_id=f'alpaca-{index}')
+                            for index, binding in enumerate(market.bindings))
+    market.qualifications = tuple(QualificationResult(contract.canonical_id, 'EXACT', binding, contract, ())
+        for binding, contract in zip(market.bindings, market.contracts, strict=True))
+
+    async def underlying(query):
+        return (await NativeMarket.underlying_snapshot(market, query)).model_copy(update={
+            'context': target, 'source': 'ALPACA:native_stock_market', 'feed': 'IEX',
+        })
+
+    async def native_read(request, method):
+        market.reads.append((method, request))
+        if method == 'list_option_contracts':
+            if request.expirations_only:
+                return ContractPage(market.contracts[:1], 'provider-cursor', False, CLOCK)
+            assert request.strike_min and request.strike_max
+            if request.cursor is None:
+                return ContractPage(market.contracts[:3], 'provider-cursor', False, CLOCK)
+            assert request.cursor == 'provider-cursor'
+            return ContractPage(market.contracts[3:], None, True, CLOCK)
+        if method == 'qualify_option_contracts':
+            ids = {item.canonical_id for item in request.contracts}
+            return QualificationBatch(tuple(item for item in market.qualifications if item.canonical_id in ids), CLOCK)
+        if method == 'option_capabilities':
+            return dict(default_feed='INDICATIVE', feeds=['INDICATIVE', 'OPRA'])
+        assert method == 'option_snapshot' and request.feed == 'INDICATIVE'
+        snapshot = market.make_snapshot(request.bindings)
+        return replace(snapshot, quotes=tuple(replace(quote, provider='ALPACA', feed='INDICATIVE')
+                                             for quote in snapshot.quotes))
+
+    market.underlying_snapshot = underlying
+    market.native_read = native_read
+    selector = f'{market.expiry}|649|P'
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=make_app(market)), base_url='http://market.test') as client:
+        response = await client.get('/market/options/chain', params=dict(symbol='QQQ', strike_count=1))
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload['provider'] == 'ALPACA' and payload['feed'] == 'INDICATIVE'
+        assert payload['live_data'] is False and len(payload['contracts']) == 6
+        assert payload['contracts'][0]['snapshot']['quote_at'] == CLOCK
+        assert 'conId' not in payload['contracts'][0]
+        assert any(req.cursor for method, req in market.reads if method == 'list_option_contracts')
+
+        market.reads.clear()
+        response = await client.get('/market/options/chain', params=dict(symbol='QQQ', contract=selector))
+        assert response.status_code == 200
+        [contract] = response.json()['contracts']
+        assert (contract['strike'], contract['right']) == (649, 'P')
+        assert [method for method, _ in market.reads] == ['qualify_option_contracts', 'option_capabilities', 'option_snapshot']
+
+        response = await client.get('/market/options/snapshot',
+                                    params=dict(symbol='QQQ', expiry=market.expiry, strike=649, right='P'))
+        assert response.status_code == 200
+        assert response.json()['snapshot'] == contract['snapshot']
+        assert response.json()['contract']['canonical_id'] == contract['canonical_id']

@@ -32,7 +32,7 @@ from src.market_data import financialjuice
 from ati_shared_sdk.common.broker.contracts import infer_security_type
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from src.market_data.daily_sessions import native_daily_session
-from src.market_data.legacy_option_chain import read_legacy_option_chain
+from src.market_data.legacy_option_chain import read_option_chain
 from src.market_data.query import MarketDataQueryError, MarketDataQueryService
 from src.market_data.service import (
     MarketDataService,
@@ -1502,7 +1502,7 @@ async def get_options_capabilities(request: Request) -> dict[str, Any]:
     return payload
 
 
-@router.get("/options/chain", summary="Fetch verified IB option contracts and available snapshots")
+@router.get("/options/chain", summary="Fetch option contracts and snapshots from the active broker")
 async def get_option_chain(
     request: Request,
     symbol: str = Query(..., min_length=1, description="Underlying symbol"),
@@ -1515,20 +1515,20 @@ async def get_option_chain(
     strike_count: int = Query(3, ge=1, le=10, description="Strikes to include on each side of ATM"),
     include_quotes: bool = Query(True, description="Whether to fetch quote and greeks snapshots"),
     right: str | None = Query(None, description="Optional option side filter: C or P"),
+    contract: Annotated[list[str] | None, Query(description="Exact contract, expiry|strike|right; repeat for multiple contracts")] = None,
 ) -> dict[str, Any]:
+    return await _read_option_chain(
+        request, symbol=symbol, sec_type=sec_type, exchange=exchange, currency=currency, target_dte_days=target_dte_days,
+        min_dte_days=min_dte_days, max_dte_days=max_dte_days, strike_count=strike_count, include_quotes=include_quotes,
+        right=right, selectors=contract or (),
+    )
+
+
+async def _read_option_chain(request: Request, **kwargs) -> dict[str, Any]:
     try:
-        return await read_legacy_option_chain(
+        return await read_option_chain(
             getattr(request.app.state, "option_market_service", None),
-            symbol=symbol,
-            sec_type=sec_type,
-            exchange=exchange,
-            currency=currency,
-            target_dte_days=target_dte_days,
-            min_dte_days=min_dte_days,
-            max_dte_days=max_dte_days,
-            strike_count=strike_count,
-            include_quotes=include_quotes,
-            right=right,
+            **kwargs,
         )
     except TimeoutError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Option chain read timed out") from exc
@@ -1542,7 +1542,7 @@ async def get_option_chain(
         raise HTTPException(status_code=code, detail=exc.message) from exc
 
 
-@router.get("/options/snapshot", summary="Fetch a single option contract snapshot from IB")
+@router.get("/options/snapshot", summary="Fetch an exact option snapshot from the active broker")
 async def get_option_snapshot(
     request: Request,
     symbol: str = Query(..., min_length=1, description="Underlying symbol"),
@@ -1554,22 +1554,20 @@ async def get_option_snapshot(
     multiplier: str | None = Query(None, description="Contract multiplier"),
     trading_class: str | None = Query(None, description="IB trading class"),
 ) -> dict[str, Any]:
-    service = _get_market_service(request)
-    if service is None:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Market data service unavailable")
-    try:
-        return await service.get_option_snapshot(
-            symbol=symbol,
-            expiry=expiry,
-            strike=strike,
-            right=right,
-            exchange=exchange,
-            currency=currency,
-            multiplier=multiplier,
-            trading_class=trading_class,
-        )
-    except MarketDataServiceError as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    underlying = symbol.strip().upper()
+    if multiplier not in (None, "100") or trading_class and trading_class.upper() != underlying:
+        raise HTTPException(status_code=422, detail="This endpoint supports standard 100-share option contracts")
+    day = re.sub(r"^(\d{4})(\d{2})(\d{2})$", r"\1-\2-\3", expiry.strip())
+    side = {"CALL": "C", "PUT": "P"}.get(right.strip().upper(), right.strip().upper())
+    chain = await _read_option_chain(request, symbol=underlying, exchange=exchange, currency=currency,
+                                    selectors=(f"{day}|{strike}|{side}",), include_underlying=False)
+    contract = chain["contracts"][0]
+    snapshot = contract.pop("snapshot")
+    if not snapshot:
+        raise HTTPException(status_code=503, detail="Option snapshot returned no market data")
+    return {key: chain[key] for key in ("symbol", "generated_at", "source", "provider", "feed", "live_data")} | {
+        "contract": contract, "snapshot": snapshot,
+    }
 
 
 async def _stream_historical_generator(
