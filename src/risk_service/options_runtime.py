@@ -18,6 +18,9 @@ LOGGER = logging.getLogger(__name__)
 # Renew early enough to survive a busy account transaction. Orders still
 # enforces the existing lease expiration and requires a new epoch after it.
 LEASE_RENEWAL_LEAD = timedelta(seconds=9)
+# An outage can outlast both normal deadlines while the quote stream is also
+# down. Give an exposed session a bounded chance to recover its Orders fence.
+LEASE_RECOVERY_DELAYS = (1, 2, 4, 8, 16, 30)
 
 
 class GuardianRuntime:
@@ -32,7 +35,7 @@ class GuardianRuntime:
         self.quote_times, self.spot_times, self.spot_required = {}, {}, {}
         self.covered = set()
         self.timers, self.fired, self.tasks = {}, set(), set()
-        self.lease_locks = {}
+        self.lease_locks, self.lease_retries = {}, {}
         self.stopping = False
         self.transport_ready = False
         self.sync_lock = asyncio.Lock()
@@ -298,7 +301,7 @@ class GuardianRuntime:
     async def deadline(self, identity, kind):
         if identity not in self.details:
             return
-        if kind in {'lease_renewal', 'lease_expiry'}:
+        if kind in {'lease_renewal', 'lease_expiry', 'lease_recovery'}:
             await self.renew(identity, due_only=True)
         elif kind == 'carry_checkpoint':
             self.request_review(identity, immediate=True)
@@ -370,6 +373,21 @@ class GuardianRuntime:
         finally:
             self.review_tasks.pop(identity, None)
 
+    def retry_expired_writer(self, identity, attempted_state):
+        current = self.details.get(identity)
+        if current is None or current.session.guardian_epoch != attempted_state.guardian_epoch:
+            return
+        now = datetime.now(timezone.utc)
+        state = current.session
+        if state.lease_expires_at is not None and utc_datetime(state.lease_expires_at) > now:
+            return
+        if not current.active_close_intent_id and not any(leg.signed_contracts for leg in state.actual_legs):
+            return
+        attempt = self.lease_retries.get(identity, 0)
+        if attempt < len(LEASE_RECOVERY_DELAYS) and (identity, 'lease_recovery') not in self.timers:
+            self.schedule(identity, 'lease_recovery', now + timedelta(seconds=LEASE_RECOVERY_DELAYS[attempt]))
+            self.lease_retries[identity] = attempt + 1
+
     async def renew(self, identity, *, enqueue=True, due_only=False):
         async with self.lease_locks.setdefault(identity, asyncio.Lock()):
             if identity not in self.details:
@@ -386,12 +404,21 @@ class GuardianRuntime:
                 # Renewal is a fenced write command. The cached lease receipt
                 # is sufficient; no periodic state/position/price reads.
                 current = await self.guardian.heartbeat(self.details[identity])
+                self.lease_retries.pop(identity, None)
+                retry = self.timers.pop((identity, 'lease_recovery'), None)
+                if retry is not None:
+                    retry[1].cancel()
                 await self.track(current)
                 if enqueue and (not ordinary_renewal or current.session.guardian_epoch != state.guardian_epoch
                         or current.session.guardian_owner != state.guardian_owner):
                     self.enqueue(identity, observe=True)
             except OptionDomainError as exc:
+                if exc.code in {'ORDERS_CONTROL_TRANSPORT_UNAVAILABLE', 'WRITER_LEASE_EXPIRED'}:
+                    self.retry_expired_writer(identity, state)
                 await self.failure(identity, exc.code, attempted_state=state)
+            except (ConnectionError, TimeoutError):
+                self.retry_expired_writer(identity, state)
+                LOGGER.exception('Guardian writer heartbeat lost its transport')
             except Exception:
                 LOGGER.exception('Guardian lease renewal awaits its expiry deadline or a connection event')
 
@@ -586,7 +613,8 @@ class GuardianRuntime:
             if key[0] == identity:
                 timer.cancel()
                 self.timers.pop(key, None)
-        for store in (self.specs, self.quote_times, self.spot_times, self.spot_required, self.pending, self.account_pending):
+        for store in (self.specs, self.quote_times, self.spot_times, self.spot_required, self.pending,
+                      self.account_pending, self.lease_retries):
             store.pop(identity, None)
         self.covered.discard(identity)
         self.quote_expired.discard(identity)

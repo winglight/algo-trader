@@ -453,8 +453,8 @@ async def test_emergency_completion_recovers_writer_even_when_cached_lease_looks
 @pytest.mark.asyncio
 async def test_actual_source_event_recovers_after_dependency_outlasts_both_lease_deadlines():
     actor=runtime()
-    original=N(session=N(guardian_owner='guardian',guardian_epoch=1,execution_target=object(),
-        lease_expires_at=utc_string(datetime.now(timezone.utc)-timedelta(seconds=1))))
+    original=N(active_close_intent_id=None, session=N(guardian_owner='guardian',guardian_epoch=1,execution_target=object(),
+        actual_legs=(), lease_expires_at=utc_string(datetime.now(timezone.utc)-timedelta(seconds=1))))
     recovered=N(session=N(guardian_owner='guardian',guardian_epoch=2,
         execution_target=original.session.execution_target,
         lease_expires_at=utc_string(datetime.now(timezone.utc)+timedelta(seconds=15))))
@@ -464,8 +464,8 @@ async def test_actual_source_event_recovers_after_dependency_outlasts_both_lease
     actor.track=AsyncMock(side_effect=track)
     await actor.renew('session')
     assert actor.guardian.heartbeat.await_count==1
-    # No timer loop or synthetic clock advances the writer. A real quote or
-    # financial notification coalesces into the existing per-session job.
+    # This unexposed session still waits for a committed source event.
+    assert ('session', 'lease_recovery') not in actor.timers
     actor.guardian.repository.get.side_effect=[original,recovered,recovered]
     actor.pending['session']=True
     await actor.process('session')
@@ -475,6 +475,48 @@ async def test_actual_source_event_recovers_after_dependency_outlasts_both_lease
     actor.guardian.account.snapshot.assert_not_awaited()
     actor.guardian.market.snapshot.assert_not_awaited()
     await actor.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('orders_recovers', [True, False])
+async def test_expired_exposed_writer_retries_without_a_new_quote(monkeypatch, orders_recovers):
+    from src.risk_service import options_runtime
+
+    monkeypatch.setattr(options_runtime, 'LEASE_RECOVERY_DELAYS', (.01, .02))
+    actor = runtime()
+    now = datetime.now(timezone.utc)
+    target = object()
+    original = N(active_close_intent_id=None, session=N(
+        guardian_owner='guardian', guardian_epoch=1, execution_target=target,
+        actual_legs=[N(signed_contracts=1)], lease_expires_at=utc_string(now - timedelta(seconds=1))))
+    recovered = N(active_close_intent_id=None, session=N(
+        guardian_owner='guardian', guardian_epoch=2, execution_target=target,
+        actual_legs=original.session.actual_legs, lease_expires_at=utc_string(now + timedelta(seconds=15))))
+    unavailable = OptionDomainError('ORDERS_CONTROL_TRANSPORT_UNAVAILABLE', 'Orders is temporarily unavailable.')
+    actor.guardian.heartbeat.side_effect = [unavailable, recovered] if orders_recovers else [unavailable] * 3
+    actor.details['session'] = original
+
+    async def track(details):
+        actor.details['session'] = details
+
+    actor.track = AsyncMock(side_effect=track)
+    actor.enqueue = Mock()
+    try:
+        await actor.deadline('session', 'lease_expiry')
+        if orders_recovers:
+            await until(lambda: actor.details['session'] is recovered)
+            assert actor.guardian.heartbeat.await_count == 2
+            actor.enqueue.assert_called_once_with('session', observe=True)
+            assert 'session' not in actor.lease_retries
+        else:
+            await until(lambda: actor.guardian.heartbeat.await_count == 3 and not actor.tasks)
+            actor.enqueue.assert_not_called()
+        assert ('session', 'lease_recovery') not in actor.timers
+        actor.guardian.repository.get.assert_not_awaited()
+        actor.guardian.account.snapshot.assert_not_awaited()
+        actor.guardian.market.snapshot.assert_not_awaited()
+    finally:
+        await actor.close()
 
 
 @pytest.mark.asyncio
