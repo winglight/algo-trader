@@ -147,11 +147,9 @@ class OptionGuardian:
 
     async def observe(self, details, *, refresh_account=True, account_update=ACCOUNT_READ):
         state = details.session
-        # A financial protection_snapshot checks the native journal head and
-        # runs Orders' own bounded catch-up on lag. With a durable close already
-        # pending, an extra account-wide sync ages the writer before that read.
-        if not details.active_close_intent_id:
-            await self._orders().sync_events(state.execution_target)
+        # The scoped financial snapshot checks the native journal head and
+        # catches up if needed. A separate sync can stall the writer lease
+        # before the protection read has even started.
         query = ProtectionOrdersQuery(context=state.execution_target, protection_session_id=state.protection_session_id,
             basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)
         orders = await self._orders().protection_snapshot(query)

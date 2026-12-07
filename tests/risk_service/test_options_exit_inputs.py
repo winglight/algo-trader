@@ -342,9 +342,8 @@ async def test_observation_keeps_owned_fills_when_cached_account_head_is_another
     assert observed_account is (account if same_scope and not closing else None)
     if closing:
         guardian.account.snapshot.assert_not_awaited()
-        client.sync_events.assert_not_awaited()
-    else:
-        client.sync_events.assert_awaited_once_with(target)
+    client.sync_events.assert_not_awaited()
+    assert client.protection_snapshot.await_count == (2 if same_scope and not closing else 1)
     assert account.observation.execution_target == other
     assert account.observation.as_of == 'unchanged-original-source-time'
 
