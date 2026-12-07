@@ -171,12 +171,16 @@ def test_group_history_uses_only_applied_native_status_or_the_exact_local_receip
                 item = item.get(key) if isinstance(item, dict) else None
             return item
         database.create_function('JSON_VALUE', 2, json_value)
+        database.create_function('JSON_QUERY', 2, lambda value, path:
+            json.dumps(item) if (item := json_value(value, path)) is not None else None)
         database.executescript("""
             CREATE TABLE option_order_group (group_id, created_at, account_key, round_id, basket_id, session_id,
                 plan_hash, admission_phase, status, payload_hash);
             CREATE TABLE option_order_status_fact (receipt_id, group_id, status, effective_at);
             CREATE TABLE option_order_raw_inbox (receipt_id, processing_state);
-            CREATE TABLE option_cancel_command (account_key, group_id, phase, receipt_payload, receipt_hash, command_hash);
+            CREATE TABLE option_cancel_command (account_key, group_id, phase, receipt_payload, receipt_hash, command_hash,
+                accepted_receipt);
+            CREATE TABLE option_order_outbox (account_key, group_id, resource_version, event_kind, payload);
             INSERT INTO option_order_raw_inbox VALUES ('first','APPLIED'), ('unapplied','PENDING'), ('working','APPLIED');
             INSERT INTO option_order_status_fact VALUES ('first','native','FILLED','2026-12-01T16:00:20'),
                 ('unapplied','native','CANCELED','2026-12-01T16:00:30'),
@@ -188,10 +192,15 @@ def test_group_history_uses_only_applied_native_status_or_the_exact_local_receip
                 ('other','AUTHORIZED','FILLED','another-protection')]:
             database.execute("INSERT INTO option_order_group VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (gid,'2026-12-01T16:00:00',key,'round','basket',scope,'a'*64,phase,status,'command-hash'))
-        receipt = dict(kind='NOT_SENT', canceled_at='2026-12-01T16:00:12Z', request={'reason':'EXPIRED_BEFORE_SEND'},
+        receipt = dict(kind='NOT_SENT', canceled_at='2026-12-01T16:00:12Z', request={'reason':'ENTRY_SESSION_CLOSED'},
                        original={'payload_hash':'command-hash','order_group':{'order_group_id':'unsent'}})
-        database.execute("INSERT INTO option_cancel_command VALUES (?,?,?,?,?,?)",
-            (key,'unsent','ACKNOWLEDGED',json.dumps(receipt),'receipt-hash','receipt-hash'))
+        database.execute("INSERT INTO option_cancel_command VALUES (?,?,?,?,?,?,?)",
+            (key,'unsent','ACKNOWLEDGED',json.dumps(receipt),'receipt-hash','receipt-hash','{"resource_version":3}'))
+        checked = {'reason':'SESSION_CLOSED','checked_at':'2026-12-01T16:00:11Z'}
+        for version, proof in [(2,'receipt-hash'), (3,'unrelated'), (3,'receipt-hash')]:
+            database.execute("INSERT INTO option_order_outbox VALUES (?,?,?,?,?)",
+                (key,'unsent',version,'CANCELED_NOT_SENT',
+                 json.dumps(dict(proof_hash=proof, entry_preflight=checked if proof=='receipt-hash' else {}))))
 
         async def rows(_, sql, params):
             values = [dict(record) for record in database.execute(sql, params)]
@@ -206,5 +215,7 @@ def test_group_history_uses_only_applied_native_status_or_the_exact_local_receip
     assert [(row['group_id'],row['created_at'],row['terminal_at'],row['unsent_reason']) for row in result] == [
         ('native','2026-12-01T16:00:00Z','2026-12-01T16:00:20Z',None),
         ('pending','2026-12-01T16:00:00Z',None,None),
-        ('unsent','2026-12-01T16:00:00Z','2026-12-01T16:00:12Z','EXPIRED_BEFORE_SEND'),
+        ('unsent','2026-12-01T16:00:00Z','2026-12-01T16:00:12Z','ENTRY_SESSION_CLOSED'),
     ]
+    assert 'entry_preflight' not in result[0] and 'entry_preflight' not in result[1]
+    assert result[2]['entry_preflight'] == checked
