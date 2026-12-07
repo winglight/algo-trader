@@ -703,6 +703,7 @@ _NATIVE_FEE_FAMILIES = (
     ("commissionAndFees", "minCommissionAndFees", "maxCommissionAndFees",
      "commissionAndFeesCurrency"),
 )
+_IB_ASYNC_V3_FEE_FIELDS = ("commissionAndFees", "minCommission", "maxCommission", "commissionCurrency")
 
 
 def _native_fee_cash(value):
@@ -725,15 +726,22 @@ def _native_fee_cash(value):
         return None
 
 
-def _native_fee_values(native):
+def _native_fee_values(native, api_version):
     check(type(native) is dict and not set(native) - set(sum(_NATIVE_FEE_FAMILIES, ())),
           "Unknown native cost field")
     check(all(type(value) in (str, int, type(None)) for value in native.values()),
           "Native cost fields must retain scalar wire values")
-    families = [family for family in _NATIVE_FEE_FAMILIES if any(k in native for k in family)]
-    basis = ("IB_BOTH_COMMISSION_FIELD_SETS" if len(families) == 2 else
-             "IB_COMMISSION_FIELDS" if families == [_NATIVE_FEE_FAMILIES[0]] else
-             "IB_COMMISSION_AND_FEES_FIELDS" if families else "IB_NO_COMMISSION_FIELDS")
+    if (api_version and api_version.startswith("ib_async/3.0.0;") and
+            "commissionAndFees" in native and set(native) <= set(_IB_ASYNC_V3_FEE_FIELDS)):
+        # ib_async 3.0 renamed the amount while retaining the decoded
+        # currency and range names. Keep that exact evidence and one family.
+        families = [_IB_ASYNC_V3_FEE_FIELDS]
+        basis = "IB_COMMISSION_AND_FEES_FIELDS"
+    else:
+        families = [family for family in _NATIVE_FEE_FAMILIES if any(k in native for k in family)]
+        basis = ("IB_BOTH_COMMISSION_FIELD_SETS" if len(families) == 2 else
+                 "IB_COMMISSION_FIELDS" if families == [_NATIVE_FEE_FAMILIES[0]] else
+                 "IB_COMMISSION_AND_FEES_FIELDS" if families else "IB_NO_COMMISSION_FIELDS")
     currencies = [native.get(family[3]) for family in families]
     currency = currencies[0] if currencies and all(c == currencies[0] for c in currencies) else ""
     currency = currency if type(currency) is str else ""
@@ -800,7 +808,7 @@ class NativeOptionCostObservation(OptionDTO):
               and raw["observed_at"] == self.observed_at
               and raw["api_version"] == self.api_version,
               "Native cost evidence changed request or context")
-        expected = _native_fee_values(raw["native_fields"])
+        expected = _native_fee_values(raw["native_fields"], self.api_version)
         check((self.field_basis, self.currency, self.estimate_cash, self.min_cash, self.max_cash)
               == expected, "Native cost values differ from raw fields")
         for value in (self.estimate_cash, self.min_cash, self.max_cash):
@@ -825,7 +833,7 @@ class NativeOptionCostObservation(OptionDTO):
         import json
         from hashlib import sha256
         from .serialization import dataclass_to_payload
-        basis, currency, estimate, minimum, maximum = _native_fee_values(native_fields)
+        basis, currency, estimate, minimum, maximum = _native_fee_values(native_fields, api_version)
         raw = json.dumps(dict(source="IB_OPTION_WHAT_IF_COSTS", scope=dataclass_to_payload(scope),
             request_hash=request_hash, observed_at=observed_at, api_version=api_version,
             native_fields=native_fields), sort_keys=True, separators=(",", ":"),

@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, status
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, model_validator
 
 from ati_shared_sdk.common.schemas import ExitSignal as RuntimeExitSignal
 from ati_shared_sdk.common.schemas import OrderExecutionResult as RuntimeOrderExecutionResult
@@ -96,6 +96,8 @@ class OrderSubmissionPayload(BaseModel):
     invoker_price: float | None = None
     metrics_owner_id: str | None = None
     outside_rth: bool | None = Field(default=None, alias="outsideRth")
+    include_early: StrictBool | None = Field(default=None, alias="includeEarly")
+    conditions_include_early: StrictBool | None = Field(default=None, alias="conditionsIncludeEarly")
     execution_policy_id: str | None = Field(default=None, alias="executionPolicyId")
     reduce_only: bool = Field(default=False, alias="reduceOnly")
     margin_mode: str | None = Field(default=None, alias="marginMode")
@@ -111,6 +113,19 @@ class OrderSubmissionPayload(BaseModel):
 
     def to_submission(self) -> OrderSubmission:
         data = self.model_dump()
+        early_flags = {
+            native: value for native, value in (
+                ("includeEarly", data.pop("include_early")),
+                ("conditionsIncludeEarly", data.pop("conditions_include_early")),
+            ) if value is not None
+        }
+        if early_flags:
+            raw = dict(data.get("raw_payload") or {})
+            metadata = raw.get("metadata")
+            if metadata is not None and not isinstance(metadata, dict):
+                raise OrderExecutionError("raw_payload.metadata must be an object when supplying EARLY flags")
+            raw["metadata"] = {**(metadata or {}), **early_flags}
+            data["raw_payload"] = raw
         field_names = set(OrderSubmission.__dataclass_fields__.keys())
 
         submission_data: dict[str, Any] = {
@@ -247,11 +262,20 @@ def _record_payload(record: OrderRecord) -> dict[str, Any]:
         payload["notes"] = resolve_order_display_notes(record.notes)
     adapter_metadata = payload.get("adapter_metadata")
     if isinstance(adapter_metadata, Mapping):
-        payload["adapter_metadata"] = {
+        public_metadata = {
             key: adapter_metadata[key]
             for key in ("schemaVersion", "diagnostics", "extensions")
             if key in adapter_metadata
         }
+        native = adapter_metadata.get("native")
+        if isinstance(native, Mapping):
+            early_flags = {
+                key: native[key] for key in ("includeEarly", "conditionsIncludeEarly")
+                if type(native.get(key)) is bool
+            }
+            if early_flags:
+                public_metadata["native"] = early_flags
+        payload["adapter_metadata"] = public_metadata
     else:
         payload["adapter_metadata"] = {}
     payload["pnl_estimated"] = False

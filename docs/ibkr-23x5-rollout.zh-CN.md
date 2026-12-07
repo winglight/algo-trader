@@ -99,3 +99,16 @@ IBKR 文档说明 12 月 6 日 02:00 ET 后旧 `OVERNIGHT` 停用及挂单取消
 - 北京时间 12 月 7 日，QQQ 策略于 10:00:10 完成本次夜盘首次评估，MNQ 策略于 07:05:07 完成首次评估。截至 13:25，两套策略分别完成 42 次和 77 次评估，核对窗口内均无发单事件。
 - 运行中的 Broker Runner 使用 `ib_async 2.0.1` 和协议 `178`。上游 `2.2.0` 仍使用相同协议上限。已发布的 `3.0.0` 实现 `includeEarly` 和 `conditionsIncludeEarly`，发送端要求协议 `228`。Runner 镜像的依赖范围仍为 `>=2.0.1,<3`。迁移须同时验证 Gateway 版本、protobuf 客户端和 Trader 的订单映射。 [ib_async 2.2.0](https://pypi.org/project/ib_async/2.2.0/) · [ib_async 3.0.0 订单模型](https://github.com/ib-api-reloaded/ib_async/blob/v3.0.0/ib_async/order.py) · [ib_async 3.0.0 发送端](https://github.com/ib-api-reloaded/ib_async/blob/v3.0.0/ib_async/client.py)
 - Paper 当前拒绝 `floatSharesBelow`（`10360`），`usdMarketCapBelow` 也被禁用。旧小盘筛选器已保存 `numSharesBelow=20_000_000`，原生接口以其完整条件返回三条候选。新建小盘模板与向导使用相同的总股本上限。总股本上限是流通股上限的保守替代，会排除总股本较大但流通股较少的公司。 [IBKR Scanner 接口](https://www.interactivebrokers.com/docs/tws-api/doc/market-scanner/subscription)
+
+### 12 月 7 日 `ib_async 3.0.0` 候选验证
+
+Trader 镜像可用 `IB_ASYNC_VERSION=3.0.0` 构建候选版本，常规安装仍选择 `2.0.1`。Studio 的兼容代码固定 `3.0.0`，两个 IBKR 历史行情入口使用只读连接并跳过启动同步。测试使用独立进程和客户端 ID，连接既有 Paper Gateway `10.53.1a`，协商协议 `228`。测试期间只请求行情、日历和 scanner。 [Studio PR](https://github.com/winglight/ati-cloud/pull/887) · [IBKR 发布说明](https://www.ibkrguides.com/releasenotes/prod-2026.htm)
+
+| 验收项 | 结果 |
+| --- | --- |
+| QQQ 扩时数据 | SMART 从北京时间 10:00 开始返回 Trader 180 根 1 分钟 K 线和 Studio 36 根 5 分钟 K 线。IB 历史日历的 `refDate` 为 `20261207`。 |
+| 实时行情 | QQQ 返回实时 5 秒 K 线和实时双边报价。Options 使用的 QQQ 标的快照也取得双边报价。只读探针结束后取消了对应行情订阅。 |
+| Scanner | 参数目录可解析。`MOST_ACTIVE` 返回 10 条，使用 `numSharesBelow` 的现有小盘 `TOP_PERC_GAIN` 条件返回 4 条。`floatSharesBelow` 仍返回 `10360`。 |
+| 订单映射 | Trader 的美股订单支持 `includeEarly` 和 `conditionsIncludeEarly`，保留显式 `true`、显式 `false` 和省略的区别。通过离线 protobuf 帧验证发送及 open/completed order 回报，并验证 Orders 账本及 API 读回。Paper 的实际订单接受、路由及成交留待后续订单验收。 |
+
+Trader 的 3.0.0 和 2.0.1 回归分别通过 495 项和 497 项，另有 36 项 scanner 与 Runner 测试通过。Studio 的 245 项行情相关回归通过。Trader 候选镜像仅保存在本机。本次测试没有向 Paper 或实盘发单、改单、撤单或发出 what-if 请求，也未执行服务部署。

@@ -99,6 +99,47 @@ def test_manual_stock_close_keeps_close_semantics_through_orders_and_runner() ->
     assert request.side == 'BUY' and request.quantity == 40
 
 
+@pytest.mark.asyncio
+async def test_stock_early_flags_flow_through_orders_and_guarded_payload() -> None:
+    from pydantic import ValidationError
+    from ati_shared_sdk.common.options.guarded_dispatch import ExposureSendIntent
+    from src.orders.config import OrdersServiceSettings
+    from src.orders.routes.orders import OrderSubmissionPayload
+    from src.orders.service import OrderExecutionService
+
+    wire = _normalise_submission_payload({
+        "symbol": "QQQ", "side": "buy", "quantity": 1, "order_type": "lmt", "limit_price": 100,
+        "client_order_id": "early-check", "includeEarly": False, "conditionsIncludeEarly": True,
+    })
+    submission = OrderSubmissionPayload.model_validate(wire).to_submission()
+    service = OrderExecutionService(SimpleNamespace(), OrdersServiceSettings())
+    expected = {"includeEarly": False, "conditionsIncludeEarly": True}
+    broker = SimpleNamespace(place_stock_order=AsyncMock(), place_guarded_stock_order=AsyncMock())
+    service._ensure_ib_client = AsyncMock(return_value=broker)
+    await service._submit_to_ib(submission=submission, sec_type="STK", exchange="SMART", currency="USD", tif="DAY")
+    assert broker.place_stock_order.await_args.args[0].adapter_parameters == {
+        "executionPurpose": "LEDGER_TRADING", **expected,
+    }
+
+    repository = SimpleNamespace(bind_native=AsyncMock())
+    service._exposure_admission = SimpleNamespace(repository=repository)
+    service._guarded_runner_client = broker
+    intent = ExposureSendIntent.model_validate({
+        "context": {"account_id": "DU123", "broker": "IBKR", "environment": "PAPER",
+                    "profile_id": "fixture", "expected_generation": 1},
+        "order_id": 1, "command_id": "early-check", "reservation_id": "reservation", "reservation_version": 1,
+        "order_payload_hash": "a" * 64, "claim_hash": "b" * 64, "account_checkpoint": "c" * 64,
+        "expires_at": "2026-12-07T08:00:00Z",
+    })
+    await service._submit_to_ib(submission=submission, sec_type="STK", exchange="SMART", currency="USD",
+                                tif="DAY", admission_intent=intent)
+    command = broker.place_guarded_stock_order.await_args.args[0]
+    assert command.stock.to_broker(intent.context).adapter_parameters == expected
+    repository.bind_native.assert_awaited_once_with(command)
+    with pytest.raises(ValidationError):
+        OrderSubmissionPayload.model_validate({**wire, "includeEarly": "false"})
+
+
 def test_build_close_position_payload_preserves_contract_identity() -> None:
     position = SimpleNamespace(
         symbol="MNQ",

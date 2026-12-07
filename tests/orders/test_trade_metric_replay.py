@@ -6,7 +6,36 @@ from ati_shared_sdk.common.orders import OrderSide
 from ati_shared_sdk.common.trade_update import TradeUpdate
 from src.orders.config import OrdersServiceSettings
 from src.orders.models import OrderFillRecord, OrderRecord, OrderStatus, PositionEffect
+from src.orders.routes.orders import _record_list_payload, _record_payload
 from src.orders.service import OrderExecutionService
+
+
+@pytest.mark.asyncio
+async def test_native_stock_early_flags_are_buffered_without_losing_prior_confirmation():
+    order = OrderRecord(
+        id=7, symbol="QQQ", adapter_id="ibkr_paper", adapter_order_id="7",
+        side=OrderSide.BUY, status=OrderStatus.SUBMITTED, quantity=1,
+        adapter_metadata={"schemaVersion": 1, "native": {"openClose": "O", "includeEarly": True}},
+    )
+    service = OrderExecutionService(repository=object(), settings=OrdersServiceSettings())
+    service._buffer_order_update = AsyncMock()
+    update = TradeUpdate(
+        adapter_id="ibkr_paper", adapter_order_id="7", status="Submitted",
+        event_time=datetime.now(UTC),
+        adapter_metadata={"schemaVersion": 1, "native": {"conditionsIncludeEarly": False}},
+    )
+
+    await service._apply_trade_update(order, update)
+
+    previous, changes, *_ = service._buffer_order_update.await_args.args
+    assert previous.adapter_metadata["native"] == {"openClose": "O", "includeEarly": True}
+    assert changes["adapter_metadata"]["native"] == {
+        "openClose": "O", "includeEarly": True, "conditionsIncludeEarly": False,
+    }
+    for response in (_record_payload(order), _record_list_payload(order)):
+        assert response["adapter_metadata"]["native"] == {
+            "includeEarly": True, "conditionsIncludeEarly": False,
+        }
 
 
 @pytest.mark.asyncio

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import fields, is_dataclass
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any, Mapping
 
 from .dto import ScreenerSnapshot, ScreenerSymbolRow, TradeUpdate
@@ -19,6 +20,8 @@ def dataclass_to_payload(value: Any) -> Any:
     if isinstance(value, datetime):
         moment = value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
         return moment.isoformat()
+    if isinstance(value, Decimal):
+        return str(value)
     if isinstance(value, tuple):
         return [dataclass_to_payload(item) for item in value]
     if isinstance(value, set):

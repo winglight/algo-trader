@@ -218,6 +218,7 @@ _TRANSIENT_TERMINAL_STATUS_SOURCES: frozenset[str] = frozenset(
     {"orderStatusEvent", "poll.open_orders", "errorEvent"}
 )
 _IBKR_ADAPTER_IDS = frozenset({"ibkr_paper", "ibkr_live", "ibkr"})
+_IB_EARLY_FIELDS = ("includeEarly", "conditionsIncludeEarly")
 _AUTO_INACTIVE_ZOMBIE_REASON = "Auto-inactive: zombie order"
 
 
@@ -2200,6 +2201,9 @@ class OrderExecutionService:
         submission.stop_price = normalized_payload.get("stop_price")
         submission.exchange = normalized_payload.get("exchange")
         submission.currency = normalized_payload.get("currency")
+        early_flags = self._ib_early_parameters(submission)
+        if early_flags and submission.sec_type != "STK":
+            raise OrderExecutionError("IB EARLY flags require a stock order")
 
         delivery_pending = None
         command_id = _truncate_varchar(
@@ -2984,7 +2988,15 @@ class OrderExecutionService:
                     "DISPATCH_AUTHORITY_UNAVAILABLE", "Admitted stock orders require the authenticated guarded Runner client.")
         metadata = (submission.raw_payload or {}).get('metadata') or {}
         purpose = metadata.get('executionPurpose', 'LEDGER_TRADING')
+        if admission_intent is not None:
+            # Admission already binds this stock order to a Paper or Live
+            # ledger account. Validation-only purposes use the ordinary port.
+            require(purpose in (None, 'LEDGER_TRADING'), 'execution_purpose_not_authorized',
+                    'Guarded stock orders require a ledger trading purpose.')
+            purpose = None
         adapter_parameters = {'executionPurpose': purpose} if purpose is not None else {}
+        if sec_type == "STK":
+            adapter_parameters.update(self._ib_early_parameters(submission))
         if sec_type == "FUT":
             from algo_trader_broker_sdk.submission_gate import FUTURE_PRE_SEND_SECONDS, FUTURE_SEND_DEADLINE_PARAM
 
@@ -3081,6 +3093,25 @@ class OrderExecutionService:
             await self._exposure_admission.repository.bind_native(command)
             return await self._guarded_runner_client.place_guarded_stock_order(command)
         return await client.place_stock_order(request)
+
+    @staticmethod
+    def _ib_early_parameters(submission: OrderSubmission) -> dict[str, bool]:
+        metadata = (submission.raw_payload or {}).get("metadata")
+        if not isinstance(metadata, Mapping):
+            return {}
+        result = {}
+        for name in _IB_EARLY_FIELDS:
+            if name in metadata:
+                value = metadata[name]
+                if type(value) is not bool:
+                    raise OrderExecutionError(f"{name} must be a Boolean")
+                result[name] = value
+        return result
+
+    @staticmethod
+    def _ib_early_readback(metadata: Mapping[str, Any]) -> dict[str, bool]:
+        native = metadata.get("native", {})
+        return {name: native[name] for name in _IB_EARLY_FIELDS if type(native.get(name)) is bool}
 
     @staticmethod
     def _crypto_venue() -> str:
@@ -4890,6 +4921,11 @@ class OrderExecutionService:
         adapter_order_id = self._normalise_identifier(result.adapter_order_id)
         adapter_order_ref = self._normalise_identifier(result.adapter_order_ref)
         adapter_metadata = validate_adapter_metadata(result.adapter_metadata)
+        if result.adapter_id in _IBKR_ADAPTER_IDS:
+            retained_early = self._ib_early_readback(validate_adapter_metadata(order.adapter_metadata))
+            if retained_early:
+                adapter_metadata["native"] = {**retained_early, **adapter_metadata.get("native", {})}
+                adapter_metadata = validate_adapter_metadata(adapter_metadata)
         original_status = order.status
         result_status = self._coerce_status(result.status)
         status = result_status or OrderStatus.SUBMITTED
@@ -9878,15 +9914,18 @@ class OrderExecutionService:
                 order.account = native_account
         incoming_metadata = validate_adapter_metadata(update.adapter_metadata)
         incoming_extensions = incoming_metadata.get("extensions")
-        if isinstance(incoming_extensions, Mapping) and incoming_extensions:
+        early_readback = self._ib_early_readback(incoming_metadata) if update.adapter_id in _IBKR_ADAPTER_IDS else {}
+        if incoming_extensions or early_readback:
             current_metadata = validate_adapter_metadata(order.adapter_metadata)
-            current_extensions = current_metadata.get("extensions")
-            merged_extensions = dict(
-                current_extensions if isinstance(current_extensions, Mapping) else {}
-            )
-            merged_extensions.update(incoming_extensions)
             merged_metadata = dict(current_metadata)
-            merged_metadata["extensions"] = merged_extensions
+            if incoming_extensions:
+                merged_metadata["extensions"] = {
+                    **current_metadata.get("extensions", {}), **incoming_extensions,
+                }
+            if early_readback:
+                merged_metadata["native"] = {
+                    **current_metadata.get("native", {}), **early_readback,
+                }
             merged_metadata = validate_adapter_metadata(merged_metadata)
             if merged_metadata != current_metadata:
                 updates["adapter_metadata"] = merged_metadata
