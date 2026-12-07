@@ -118,3 +118,19 @@ Trader 的 3.0.0 和 2.0.1 回归分别通过 495 项和 497 项，另有 36 项
 `ib_async 3.0.0` 的原生编码器通过省略 `transmit` 表达暂存。Trader 对显式 `false` 直接写入 protobuf，供验收时检查字段存在性。离线 socket 帧回归覆盖无 EARLY 字段，以及两个 EARLY 字段分别取 `true` 和 `false` 并附带时间条件的请求。测试帧由本地替身接收。
 
 验收分两步。在专用 Paper Gateway 上用 `transmit=false` 核对实际暂存结果、原生错误与可取得的本地回报。只记录来自 Gateway 的回报或暂存订单证据，客户端创建的 `Trade` 对象不计入。IB 的未传输订单留在当前会话，而且 API 可能无法查询这类订单。Paper 服务端接受与仿真路由需要单独的发送样本。当前唯一已核实的 IBKR Paper Gateway 由运行中的 Trader 共用，尚待确认专用测试实例。 [IBKR 订单暂存说明](https://interactivebrokers.github.io/tws-api/order_submission.html)
+
+### 12 月 7 日 Paper 订单实测
+
+本轮经用户授权使用现有模拟账户。Gateway `10.53.1a` 与独立 `ib_async 3.0.0` 测试客户端协商协议 `228`。北京 15:29 起以 AAPL 一股限价单测试，保留发送帧和 Gateway 原生回报。未升级服务，也未修改 Gateway 预防设置。
+
+| 用例 | Paper 观察 |
+| --- | --- |
+| `transmit=false` | 4 笔订单通过真实连接暂存。清理时逐笔收到 `Cancelled` 及 `202 Order was discarded`，无成交。未取得这组订单的 `openOrder` 或 `completedOrder`，活动订单查询为空。 |
+| 无条件 SMART 单 | `includeEarly=true` 和 `false` 均由 `PreSubmitted` 变为 `Submitted`。开放和完成回报包含 `true`，两类回报均省略 `false` 字段。 |
+| SMART 时间条件单 | 相同条件下，`includeEarly=false` 时两种 `conditionsIncludeEarly` 值均获接受并进入 `PreSubmitted`。后者为 `true` 时，开放和完成回报均携带该字段。`includeEarly=true` 时两种 `conditionsIncludeEarly` 值均被 `201` 拒绝，原因为该交易所和证券类型组合不支持条件单。 |
+| 直接指定 `EARLY` | Gateway 返回 `10329`，指出 API 预防设置限制了直连。订单随后以 `201` 丢弃。 |
+| SMART 模拟成交 | 北京 15:33 收到一股 `includeEarly=true` 的 `Filled` 与成交回报，`execution.exchange=ARCA`。该成交出现在已开放的扩展盘。 |
+
+EARLY 时段内的条件评估与成交仍待验证。IBKR 的常规工作日 EARLY 时段为美东 20:00–21:00，当晚对应北京时间 12 月 8 日 09:00–10:00。 [IBKR EARLY 路由说明](https://www.interactivebrokers.com/docs/tws-api/doc/orders/place-order)
+
+截至北京时间 15:44，逐笔成交对账确认本轮净买入一股 AAPL，Paper 原生持仓快照同为一股。平仓限价单未成交，市价平仓请求收到 `399`，提示只能在北京时间 22:30 常规开盘后送达。已撤销这些平仓请求并确认本轮无活动订单，模拟持仓仍余一股。
