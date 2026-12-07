@@ -78,3 +78,18 @@ IBKR 文档说明 12 月 6 日 02:00 ET 后旧 `OVERNIGHT` 停用及挂单取消
 - Trader 的股票延长行情监听与日 K 边界使用共享规则。Options 的标的图与期权腿历史各自取数，日期选择可读到上一晚股票 K 线。股票数据请求范围扩大只决定尝试读取的时段，券商/供应商实际返回的覆盖以实测为准。
 - 本地 IB 下载用 UTC 秒数分页。权限、限速和超时会报告失败，既有 Parquet 保留。最初的 12 个 Studio 基线失败已修复，重放覆盖上线前、上线后和跨切换窗口。跨切换的测试行情为受控样本，Gateway、`ib_async` 和真实数据源的上线后证据仍按本计划采集。
 - 扩展 ML 和分页模拟回归有 7 项既有失败，在变更前的 Cloud 和 SDK 上也能复现。它们涉及 Orchestrator 锁定版本和既有分页模拟行为。
+
+### 12 月 7 日首夜只读验收
+
+结论为部分通过。北京时间 12:42 至 12:52 在运行中的 Paper Gateway `10.53.1a`、`ib_async 2.0.1`、协议 `178` 上取证，使用上文记录的镜像摘要。未提交订单，未写入线上 Studio 行情，也未重启服务。
+
+| 验收项 | 实测结果 |
+| --- | --- |
+| IB 历史和实时行情 | SMART 的 QQQ、SPY、NVDA 各返回 162 根 1 分钟 K 线，首根为美东 12 月 6 日 21:00。QQQ 的 `EARLY` 直连返回周日 18:00–21:00 的全部 180 根 1 分钟 K 线。`useRTH=true` 对照返回零根夜盘 K 线。QQQ SMART 实时订阅收到连续四根 5 秒 K 线，采样后已撤销订阅。MNQ 夜盘和 QQQ 当日期权合约的原生时段分别核对。 |
+| Trader 与 Options | Trader 的 verified 历史接口返回新增夜盘 32 根及旧日期 24 根已完成的 QQQ 5 分钟 K 线。Options 标的历史服务返回首夜 164 根 QQQ 1 分钟 K 线，响应为 `PARTIAL`。同一窗口的 QQQ 期权合约仍按合约自身时段返回零根。Options 工作台浏览器验收待测。 |
+| 日历归属 | IB 历史 `SCHEDULE` 把美东周日 21:00 开始的 SMART 会话标为 `20261207`。共享 SDK 和 Studio 使用 `2026-12-07`。Broker Runner 的 SMART `date` 返回 `20261206`，Nasdaq `ISLAND` 的 03:55 暂停前后区间也以两条记录分别返回。实际区间边界保留，交易日标签和分段的统一归属待修复。 |
+| 下载及回放 | IB 下载器跨切换分页返回 158 根唯一的 QQQ 5 分钟 K 线，其中首夜 32 根。使用隔离 Parquet 写入并重跑，保留 68 根唯一 K 线。Trader 共享回放与 Studio 回放引擎使用同一组真实样本，分别处理旧范围 36 根、新夜盘 32 根和跨切换 68 根，成交笔数及净损益一致。 |
+| Studio 线上覆盖 | 同一 QQQ 1 分钟来源的旧窗口覆盖 30/30。首夜 `2026-12-07T02:00:00Z` 至 `04:44:00Z` 覆盖 0/164，仍待线上数据源接入或补数后重验。 |
+| 订单和余下边界 | 运行中的 `ib_async` 在订单模型、编码和读回中均缺 `includeEarly`、`conditionsIncludeEarly`。待经单独授权在隔离 Paper 验证订单。Nasdaq 原生日历已返回 03:55–04:00 ET 暂停，待北京时间 17:55–18:00 实际验证 K 线，随后验证 RTH 和下一交易日。 |
+
+本次相关回归通过 250 项，包括 Trader 32 项、共享 SDK 72 项、Options 24 项、Studio 122 项。 [Nasdaq 首次上线公告](https://www.nasdaqtrader.com/TraderNews.aspx?id=ETA2026-77) · [Nasdaq 夜盘技术公告](https://www.nasdaqtrader.com/TraderNews.aspx?id=ETA2026-72)
