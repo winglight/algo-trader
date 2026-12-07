@@ -1229,9 +1229,21 @@ def test_local_license_fetches_bound_cloud_account_summary(
     assert summary["credit_estimates"]["pnl_review"]["credits"] == 10
 
 
-def test_cloud_account_summary_failure_does_not_revoke_active_runtime_lease(
+@pytest.mark.parametrize(
+    ("connector_managed", "rejected_path", "binding_active"),
+    [
+        (False, "/cloud/auth/me", True),
+        (True, "/cloud/auth/me", False),
+        (True, "/cloud/me/credits", True),
+        (True, None, True),
+    ],
+)
+def test_account_summary_rejects_stale_connector_binding_without_overwriting_grant(
     tmp_path: Path,
     monkeypatch,
+    connector_managed: bool,
+    rejected_path: str | None,
+    binding_active: bool,
 ) -> None:
     monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1")
 
@@ -1248,10 +1260,14 @@ def test_cloud_account_summary_failure_does_not_revoke_active_runtime_lease(
         json_payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         calls.append(path)
-        if path == "/cloud/auth/me":
+        if path == rejected_path:
             raise PermissionError("cloud_request_failed:401:not_authenticated")
+        if path == "/cloud/auth/me":
+            return {"user": {"id": "user_cloud"}}
         if path == "/cloud/me/credits":
             return {"balance": 0, "purchased": 0, "spent": 0}
+        if path == "/cloud/local-runtime/ai/credit-estimates/pnl-review":
+            return {}
         raise AssertionError(path)
 
     monkeypatch.setattr(LocalLicenseManager, "_cloud_request", fake_cloud_request)
@@ -1275,6 +1291,7 @@ def test_cloud_account_summary_failure_does_not_revoke_active_runtime_lease(
             "allowed_services": ["core", "market_data"],
             "cloud_authorization": {
                 "enabled": True,
+                "connector_managed": connector_managed,
                 "gateway_url": "https://ati-gateway.broyustudio.com",
                 "environment_id": "env_cloud",
                 "runtime_lease_id": "lease_cloud",
@@ -1286,11 +1303,44 @@ def test_cloud_account_summary_failure_does_not_revoke_active_runtime_lease(
     summary = manager.fetch_cloud_account_summary()
     state = manager.load_state()
 
-    assert calls == ["/cloud/auth/me"]
-    assert summary["local_environment_binding"]["active"] is True
+    assert calls[0] == "/cloud/auth/me"
+    if rejected_path:
+        assert calls[-1] == rejected_path
+    assert summary["local_environment_binding"]["active"] is binding_active
+    assert summary["credits"]["balance"] == 0
     assert state["license_state"] == "active"
     assert state["activation_required"] is False
     assert state["runtime_lease"]["cloud_lease_id"] == "lease_cloud"
+
+
+def test_connector_unbind_clears_old_binding_from_public_snapshot(tmp_path, monkeypatch) -> None:
+    manager = LocalLicenseManager.default()
+    state = manager.load_state()
+    state.update(
+        environment_id="env_cloud",
+        runtime_lease={"cloud_lease_id": "lease_cloud"},
+        cloud_authorization={
+            "enabled": True,
+            "connector_managed": True,
+            "environment_id": "env_cloud",
+            "runtime_access_token": "runtime-token",
+        },
+    )
+    manager.save_state(state)
+    grant = tmp_path / "runtime-grant.json"
+    grant.write_text('{"status": "revoked"}')
+    monkeypatch.setenv("ATI_CONNECTOR_RUNTIME_GRANT", str(grant))
+
+    summary = manager.fetch_cloud_account_summary()
+
+    assert summary["local_environment_binding"]["active"] is False
+    snapshot = summary["license_snapshot"]
+    assert snapshot["environment_id"] is None
+    assert snapshot["runtime_lease"] is None
+    assert snapshot["cloud_authorization"] == {
+        "enabled": False,
+        "last_error": "cloud_environment_unbound",
+    }
 
 
 def test_cloud_heartbeat_detects_explicit_unbind_and_requires_onboarding_immediately(
