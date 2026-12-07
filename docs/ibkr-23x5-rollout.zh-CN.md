@@ -112,3 +112,9 @@ Trader 镜像可用 `IB_ASYNC_VERSION=3.0.0` 构建候选版本，常规安装�
 | 订单映射 | Trader 的美股订单支持 `includeEarly` 和 `conditionsIncludeEarly`，保留显式 `true`、显式 `false` 和省略的区别。通过离线 protobuf 帧验证发送及 open/completed order 回报，并验证 Orders 账本及 API 读回。Paper 的实际订单接受、路由及成交留待后续订单验收。 |
 
 Trader 的 3.0.0 和 2.0.1 回归分别通过 495 项和 497 项，另有 36 项 scanner 与 Runner 测试通过。Studio 的 245 项行情相关回归通过。Trader 候选镜像仅保存在本机。本次测试没有向 Paper 或实盘发单、改单、撤单或发出 what-if 请求，也未执行服务部署。
+
+### `transmit=false` 订单验收准备
+
+`ib_async 3.0.0` 的原生编码器通过省略 `transmit` 表达暂存。Trader 对显式 `false` 直接写入 protobuf，供验收时检查字段存在性。离线 socket 帧回归覆盖无 EARLY 字段，以及两个 EARLY 字段分别取 `true` 和 `false` 并附带时间条件的请求。测试帧由本地替身接收。
+
+验收分两步。在专用 Paper Gateway 上用 `transmit=false` 核对实际暂存结果、原生错误与可取得的本地回报。只记录来自 Gateway 的回报或暂存订单证据，客户端创建的 `Trade` 对象不计入。IB 的未传输订单留在当前会话，而且 API 可能无法查询这类订单。Paper 服务端接受与仿真路由需要单独的发送样本。当前唯一已核实的 IBKR Paper Gateway 由运行中的 Trader 共用，尚待确认专用测试实例。 [IBKR 订单暂存说明](https://interactivebrokers.github.io/tws-api/order_submission.html)
