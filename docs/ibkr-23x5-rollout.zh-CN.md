@@ -93,3 +93,9 @@ IBKR 文档说明 12 月 6 日 02:00 ET 后旧 `OVERNIGHT` 停用及挂单取消
 | 订单和余下边界 | 运行中的 `ib_async` 在订单模型、编码和读回中均缺 `includeEarly`、`conditionsIncludeEarly`。待经单独授权在隔离 Paper 验证订单。Nasdaq 原生日历已返回 03:55–04:00 ET 暂停，待北京时间 17:55–18:00 实际验证 K 线，随后验证 RTH 和下一交易日。 |
 
 本次相关回归通过 250 项，包括 Trader 32 项、共享 SDK 72 项、Options 24 项、Studio 122 项。 [Nasdaq 首次上线公告](https://www.nasdaqtrader.com/TraderNews.aspx?id=ETA2026-77) · [Nasdaq 夜盘技术公告](https://www.nasdaqtrader.com/TraderNews.aspx?id=ETA2026-72)
+
+### 12 月 7 日策略运行与筛选复核
+
+- 北京时间 12 月 7 日，QQQ 策略于 10:00:10 完成本次夜盘首次评估，MNQ 策略于 07:05:07 完成首次评估。截至 13:25，两套策略分别完成 42 次和 77 次评估，核对窗口内均无发单事件。
+- 运行中的 Broker Runner 使用 `ib_async 2.0.1` 和协议 `178`。上游 `2.2.0` 仍使用相同协议上限。已发布的 `3.0.0` 实现 `includeEarly` 和 `conditionsIncludeEarly`，发送端要求协议 `228`。Runner 镜像的依赖范围仍为 `>=2.0.1,<3`。迁移须同时验证 Gateway 版本、protobuf 客户端和 Trader 的订单映射。 [ib_async 2.2.0](https://pypi.org/project/ib_async/2.2.0/) · [ib_async 3.0.0 订单模型](https://github.com/ib-api-reloaded/ib_async/blob/v3.0.0/ib_async/order.py) · [ib_async 3.0.0 发送端](https://github.com/ib-api-reloaded/ib_async/blob/v3.0.0/ib_async/client.py)
+- Paper 当前拒绝 `floatSharesBelow`（`10360`），`usdMarketCapBelow` 也被禁用。旧小盘筛选器已保存 `numSharesBelow=20_000_000`，原生接口以其完整条件返回三条候选。新建小盘模板与向导使用相同的总股本上限。总股本上限是流通股上限的保守替代，会排除总股本较大但流通股较少的公司。 [IBKR Scanner 接口](https://www.interactivebrokers.com/docs/tws-api/doc/market-scanner/subscription)

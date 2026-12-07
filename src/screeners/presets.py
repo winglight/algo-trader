@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 from .capabilities import ScreenerCapabilityProfile
 from .compiler import ScreenerDefinition
@@ -18,7 +18,12 @@ class SmallCapHodPresetRequest(BaseModel):
     connectionProfileId: str | None = Field(default=None, max_length=191)
     priceAbove: float = Field(default=2.0, gt=0)
     priceBelow: float = Field(default=20.0, gt=0)
-    floatSharesBelow: int | None = Field(default=20_000_000, gt=0)
+    numSharesBelow: int | None = Field(
+        default=20_000_000,
+        gt=0,
+        validation_alias=AliasChoices("numSharesBelow", "floatSharesBelow"),
+        description="Maximum shares outstanding. The legacy floatSharesBelow input also sets this ceiling.",
+    )
     relativeVolumeAtLeast: float = Field(default=5.0, gt=0)
     requireNews: bool = True
     maxRowsPerSource: int = Field(default=50, ge=1, le=500)
@@ -40,17 +45,13 @@ def build_small_cap_hod_preset(
         "priceAbove": request.priceAbove,
         "priceBelow": request.priceBelow,
     }
-    if request.floatSharesBelow is not None:
-        native_parameters["floatSharesBelow"] = request.floatSharesBelow
+    if request.numSharesBelow is not None:
+        native_parameters["numSharesBelow"] = request.numSharesBelow
     fields = [
         {"key": "price"},
         {"key": "sessionCumVolume"},
         {"key": "high_of_day"},
     ]
-    if request.floatSharesBelow is not None:
-        # The native condition is only a discovery predicate. Fetch and expose
-        # the asset's actual float as a separate supplemental result field.
-        fields.append({"key": "float_shares"})
     filters: list[dict[str, object]] = [
         {
             "fieldKey": "relative_volume",
@@ -87,8 +88,8 @@ def build_small_cap_hod_preset(
                         "priceAbove": "GTE",
                         "priceBelow": "LTE",
                         **(
-                            {"floatSharesBelow": "LTE"}
-                            if request.floatSharesBelow is not None
+                            {"numSharesBelow": "LTE"}
+                            if request.numSharesBelow is not None
                             else {}
                         ),
                     },

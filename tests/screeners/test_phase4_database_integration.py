@@ -47,7 +47,7 @@ async def test_phase4_definition_catalog_and_preview_persistence() -> None:
             ("discovery_source", "HOT_BY_VOLUME"),
             ("native_field", "priceAbove"),
             ("native_field", "priceBelow"),
-            ("native_field", "floatSharesBelow"),
+            ("native_field", "numSharesBelow"),
         ):
             assert identity in catalog
 
