@@ -16,7 +16,6 @@ import time as time_module
 import uuid
 from collections import defaultdict
 from datetime import datetime, time, timedelta, timezone
-from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
@@ -426,8 +425,8 @@ class StrategySpecService:
         self._broker_capability_provider = broker_capability_provider
         self._broker_contract_qualifier = broker_contract_qualifier
         self._deployment_tasks: dict[int, asyncio.Task[None]] = {}
-        self._deployment_hold_path = Path("/app/data/.strategy-spec-deployment-hold")
-        self._active_runtime_passes = 0
+        self._stopping = False
+        self._runtime_passes: set[asyncio.Event] = set()
         self._deployment_startup_tasks: dict[int, asyncio.Task[None]] = {}
         self._deployment_bar_wakeup_tasks: dict[int, asyncio.Task[None]] = {}
         self._deployment_wakeup_events: dict[int, asyncio.Event] = {}
@@ -815,6 +814,8 @@ class StrategySpecService:
         return self._repository
 
     async def shutdown(self) -> None:
+        self._stopping = True
+        await asyncio.gather(*(finished.wait() for finished in self._runtime_passes))
         await self.stop_one_shot_candidate_consumer()
         one_shot_monitors = list(self._one_shot_monitor_tasks.values())
         self._one_shot_monitor_tasks.clear()
@@ -3718,22 +3719,16 @@ class StrategySpecService:
                 deployment_id,
             )
 
-    def deployment_drain_status(self) -> dict[str, bool | int]:
-        return {
-            "held": self._deployment_hold_path.exists(),
-            "active_passes": self._active_runtime_passes,
-        }
-
     async def _run_deployment_once(self, deployment_id: int) -> None:
-        while self._deployment_hold_path.exists():
-            await asyncio.sleep(0.5)
-        # No await between observing the hold and marking the pass active.
-        # The updater can now distinguish a parked pass from one that may send.
-        self._active_runtime_passes += 1
+        if self._stopping:
+            return
+        finished = asyncio.Event()
+        self._runtime_passes.add(finished)
         try:
             await self._evaluate_deployment_pass(deployment_id)
         finally:
-            self._active_runtime_passes -= 1
+            self._runtime_passes.remove(finished)
+            finished.set()
 
     async def _evaluate_deployment_pass(self, deployment_id: int) -> None:
         run_started_at = time_module.perf_counter()

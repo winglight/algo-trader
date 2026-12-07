@@ -797,6 +797,9 @@ def create_app(
                 await risk_sync_task
             except asyncio.CancelledError:
                 pass
+        service = getattr(app.state, "strategy_spec_service", None)
+        if isinstance(service, StrategySpecService):
+            await service.shutdown()
         discovery_clients_task = getattr(app.state, "strategy_spec_discovery_clients_task", None)
         discovery_bootstrap = getattr(
             app.state,
@@ -819,9 +822,6 @@ def create_app(
         optimization = getattr(app.state,"report_optimization_service",None)
         if optimization is not None:
             await optimization.loop.close()
-        service = getattr(app.state, "strategy_spec_service", None)
-        if isinstance(service, StrategySpecService):
-            await service.shutdown()
         if deployment_changes is not None:
             await deployment_changes.close()
         if broker_capability_client is not None:
