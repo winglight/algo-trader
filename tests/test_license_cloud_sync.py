@@ -1232,13 +1232,13 @@ def test_local_license_fetches_bound_cloud_account_summary(
 @pytest.mark.parametrize(
     ("connector_managed", "rejected_path", "binding_active"),
     [
-        (False, "/cloud/auth/me", True),
+        (False, "/cloud/auth/me", False),
         (True, "/cloud/auth/me", False),
         (True, "/cloud/me/credits", True),
         (True, None, True),
     ],
 )
-def test_account_summary_rejects_stale_connector_binding_without_overwriting_grant(
+def test_account_summary_reports_rejected_login_without_overwriting_grant(
     tmp_path: Path,
     monkeypatch,
     connector_managed: bool,
@@ -1311,6 +1311,85 @@ def test_account_summary_rejects_stale_connector_binding_without_overwriting_gra
     assert state["license_state"] == "active"
     assert state["activation_required"] is False
     assert state["runtime_lease"]["cloud_lease_id"] == "lease_cloud"
+
+
+@pytest.mark.parametrize(
+    ("sync_enabled", "bearer_expired", "remote_status", "expected_paths"),
+    [
+        (False, False, "revoked", ["auth/me", "me/local-environments"]),
+        (True, False, "revoked", ["heartbeat", "auth/me", "me/local-environments"]),
+        (False, True, "revoked", ["me/local-environments"]),
+        (False, False, "active", ["auth/me", "me/local-environments", "auth/me", "me/credits", "estimate"]),
+        (False, False, "unauthorized", ["auth/me", "me/local-environments"]),
+    ],
+)
+def test_account_summary_checks_trader_binding_with_studio_session(
+    monkeypatch, sync_enabled, bearer_expired, remote_status, expected_paths,
+) -> None:
+    monkeypatch.setenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "1" if sync_enabled else "0")
+    now = datetime.now(timezone.utc)
+    manager = LocalLicenseManager.default()
+    state = manager.load_state()
+    state.update(
+        license_state="active",
+        environment_id="env_cloud",
+        runtime_lease={"cloud_lease_id": "lease_cloud", "expires_at": (now + timedelta(hours=6)).isoformat()},
+        cloud_authorization={
+            "enabled": True,
+            "environment_id": "env_cloud",
+            "session_token": "stored-session",
+            "runtime_access_token": "stored-bearer",
+            "runtime_access_token_expires_at": (now + timedelta(hours=-1 if bearer_expired else 1)).isoformat(),
+        },
+    )
+    manager.save_state(state)
+    calls = []
+
+    def cloud_request(self, method, path, *, session_token, runtime_access_token=None, **kwargs):
+        assert session_token == "stored-session"
+        if path.endswith("/heartbeat"):
+            calls.append("heartbeat")
+            assert runtime_access_token == "stored-bearer"
+            raise PermissionError("cloud_request_failed:401:Invalid session")
+        if path == "/cloud/local-runtime/ai/credit-estimates/pnl-review":
+            calls.append("estimate")
+            assert runtime_access_token is None
+            return {}
+        calls.append(path.removeprefix("/cloud/"))
+        if path == "/cloud/me/local-environments":
+            assert runtime_access_token is None
+            if remote_status == "unauthorized":
+                raise PermissionError("cloud_request_failed:401:Invalid session")
+            return {"items": [{"id": "env_cloud", "status": remote_status}]}
+        if path == "/cloud/auth/me":
+            if runtime_access_token:
+                raise PermissionError("cloud_request_failed:401:Invalid session")
+            return {"user": {"id": "user_cloud"}}
+        assert path == "/cloud/me/credits" and runtime_access_token is None
+        return {"balance": 12}
+
+    monkeypatch.setattr(LocalLicenseManager, "_cloud_request", cloud_request)
+    app = FastAPI()
+    app.state.license_manager = manager
+    app.include_router(license_routes.router)
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+        username="tester", roles=(), issued_at=now, expires_at=now + timedelta(minutes=5),
+    )
+
+    response = TestClient(app).get("/license/cloud/account-summary")
+
+    assert response.status_code == 200
+    assert calls == expected_paths
+    payload = response.json()
+    assert payload["local_environment_binding"]["active"] is (remote_status == "active")
+    if remote_status == "revoked":
+        assert payload["license_snapshot"]["environment_id"] is None
+        assert payload["license_snapshot"]["runtime_lease"] is None
+        assert manager.load_state()["cloud_authorization"]["enabled"] is False
+    else:
+        assert payload["license_snapshot"]["environment_id"] == "env_cloud"
+        assert manager.load_state()["cloud_authorization"]["enabled"] is True
+    assert payload["credits"]["balance"] == (12 if remote_status == "active" else 0)
 
 
 def test_connector_unbind_clears_old_binding_from_public_snapshot(tmp_path, monkeypatch) -> None:

@@ -704,7 +704,7 @@ async def get_cloud_account_summary(
         # Opening the local user menu is an asynchronous cloud refresh point.
         # Refresh the runtime lease first so changed roles/entitlements are
         # visible immediately and publish_license_snapshot refreshes Redis TTL.
-        manager.refresh_cloud_runtime_lease_for_account_summary()
+        await asyncio.to_thread(manager.refresh_cloud_runtime_lease_for_account_summary)
         summary = await asyncio.to_thread(manager.fetch_cloud_account_summary)
         await _persist_cloud_credit_estimates(request, summary)
         summary["license_snapshot"] = await publish_license_snapshot(request)
