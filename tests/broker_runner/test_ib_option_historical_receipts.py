@@ -97,6 +97,32 @@ async def test_historical_generation_uses_exact_preparation_and_confirmed_parent
 
 
 @pytest.mark.asyncio
+async def test_empty_reconnect_receipt_recovers_only_the_retained_native_order_link(monkeypatch):
+    raw, record = historical_submission()
+    frame = strict_json_loads(raw['raw_payload'])
+    frame['observations'] = []
+    current = TARGET.model_copy(update={'expected_generation': TARGET.expected_generation + 1})
+    raw.update(source='IB_OPTION_SUBMISSION', receipt_id='fixture-raw', raw_payload=canonical_bytes(frame),
+               observed_target=current.model_dump(mode='json'))
+    monkeypatch.setattr(submission_evidence, '_row', AsyncMock(return_value=record))
+    normalize = AsyncMock()
+    monkeypatch.setattr(submission_evidence.RunnerOptionJournal, 'normalize', normalize)
+
+    extension = IBOptionHostExtension()
+    assert await extension.process_source(sessions, current, raw) is True
+    _, identity, fact = normalize.await_args.args
+    assert identity == raw['receipt_id']
+    assert fact.kind == 'LINK' and fact.correlation.broker_order_id == '101'
+    assert fact.correlation.client_order_ref == raw['native_event_id']
+
+    normalize.reset_mock()
+    record['prepared_native_hash'] = '0' * 64
+    with pytest.raises(OptionDomainError, match='differs from its acknowledged native preparation'):
+        await extension.process_source(sessions, current, raw)
+    normalize.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_receipt_recovers_exact_filled_bag_from_retained_callbacks():
     raw, _ = historical_submission()
     event = strict_json_loads(raw['raw_payload'])

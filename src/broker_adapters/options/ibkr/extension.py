@@ -37,6 +37,15 @@ class IBOptionHostExtension(OptionHostExtension):
             original_fingerprint=wire.get('original_fingerprint'))
 
     async def process_source(self, sessions, target, raw):
+        if target.environment == 'PAPER' and raw['source'] == 'IB_OPTION_SUBMISSION':
+            from ati_shared_sdk.common.options.account_evidence import account_key
+            from ati_shared_sdk.common.options.models import ExecutionTarget
+            from .submission_evidence import normalize_empty_historical_submission
+            from src.broker_runner.options_journal import _payload
+            observed = ExecutionTarget.model_validate(_payload(raw['observed_target']))
+            require(account_key(observed) == account_key(target), 'EXECUTION_TARGET_CHANGED',
+                    'Raw submission changed its stable account.')
+            return await normalize_empty_historical_submission(sessions, observed, raw)
         from .options_flex_trades import SOURCE,FlexTradeCancellations
         from .options_flex_fees import SOURCE as FEE_SOURCE,FlexTradeFees
         if raw['source']==SOURCE:
