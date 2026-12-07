@@ -28,6 +28,7 @@ ISSUER = "ati-trading"
 COOKIE_NAME = "ati_trading_refresh"
 COOKIE_PATH = "/api/auth"
 GRACE_SECONDS = 10
+ACCESS_REUSE_MARGIN_SECONDS = 30
 AUTH_CACHE_HEADERS = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 REFRESH_FAILURE_REASONS = frozenset({
     "refresh_invalid", "refresh_cookie_missing", "refresh_credential_invalid",
@@ -289,8 +290,10 @@ class BrowserSessionStore:
                 if row is not None:
                     db.execute("UPDATE browser_session SET revoked=1 WHERE sid=?", (row["sid"],))
             elif token_hash == row["current_hash"]:
-                if now < row["grace_until"]:
-                    # Current child retries do not rotate again or extend any lifetime.
+                if (now < row["grace_until"] or
+                        row["generation"] > 0 and now + ACCESS_REUSE_MARGIN_SECONDS < row["access_expires"]):
+                    # Tabs arriving mid-session share the still-valid access and
+                    # do not needlessly consume the current refresh credential.
                     result = self._session(row, token)
                 else:
                     generation = row["generation"] + 1

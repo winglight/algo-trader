@@ -3,25 +3,61 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, localcontext
+from zoneinfo import ZoneInfo
 
 from algo_trader_broker_sdk import dataclass_to_payload
 from algo_trader_broker_sdk.errors import BrokerCapabilityError, BrokerConnectionError, BrokerContractError
 from algo_trader_broker_sdk.options import OptionMarketSnapshot, SnapshotRequest
+from algo_trader_broker_sdk.options_calendar import OptionCalendar, OptionCalendarQuery
 from ati_shared_sdk.common.broker.options_validation import validate_read_response
-from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value, utc_datetime
+from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value, utc_datetime, utc_string
+from ati_shared_sdk.common.options.entry_preflight import EntryPreflightError, EntryPreflightEvidence
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.exit_evaluator import ExitState, evaluate_exit
 from ati_shared_sdk.common.options.market_reads import select_option_feed
 
 
+async def ibkr_entry_cutoff(adapter, scope, bindings, timeout):
+    # The native IBKR combo has outsideRth=False. Its live feed can still
+    # publish quotes outside the regular session.
+    now = datetime.now(timezone.utc)
+    query = OptionCalendarQuery(**dataclass_to_payload(scope), bindings=bindings,
+        trade_date=now.astimezone(ZoneInfo('America/New_York')).date().isoformat())
+    try:
+        async with asyncio.timeout(timeout):
+            calendar = await adapter.option_calendar(query)
+        require(isinstance(calendar, OptionCalendar), 'ENTRY_SESSION_UNAVAILABLE', '无法核实券商的交易时段。')
+        validate_read_response(query, calendar)
+        now = datetime.now(timezone.utc)
+        require(utc_datetime(calendar.observed_at) <= now < utc_datetime(calendar.expires_at),
+                'ENTRY_SESSION_UNAVAILABLE', '券商交易时段已过期，请重新核对。')
+        trading_day = all(session.is_trading_day for session in calendar.sessions)
+        start = cutoff = None
+        if trading_day:
+            require(all(session.session_open_at and session.broker_entry_cutoff_at for session in calendar.sessions),
+                    'ENTRY_SESSION_UNAVAILABLE', '券商未提供全部合约的开仓时段。')
+            start = max(utc_datetime(session.session_open_at) for session in calendar.sessions)
+            cutoff = min(utc_datetime(session.broker_entry_cutoff_at) for session in calendar.sessions)
+            if start <= now < cutoff:
+                return cutoff
+    except (TimeoutError, OptionDomainError, BrokerCapabilityError, BrokerConnectionError, BrokerContractError) as exc:
+        raise OptionDomainError('ENTRY_SESSION_UNAVAILABLE', '开仓前未能核实 IBKR 常规交易时段，请重新核对。') from exc
+    raise EntryPreflightError('ENTRY_SESSION_CLOSED', '当前不在 IBKR 组合委托的常规交易时段，开仓未发送。',
+        EntryPreflightEvidence(reason='SESSION_CLOSED', checked_at=utc_string(now),
+            session_open_at=utc_string(start) if start else None, session_close_at=utc_string(cutoff) if cutoff else None))
+
+
 async def direct_open_quote_deadline(adapter, scope, capabilities, spec, bindings):
     policy = spec.entry_policy
+    bindings = tuple(bindings)
+    timeout = policy.max_quote_age_ms / 1000
+    cutoff = await ibkr_entry_cutoff(adapter, scope, bindings, timeout) if spec.execution_target.broker == 'IBKR' else None
     try:
         # Protection reads require executable BBO without waiting for models or Greeks.
-        query = SnapshotRequest(**dataclass_to_payload(scope), bindings=tuple(bindings),
+        query = SnapshotRequest(**dataclass_to_payload(scope), bindings=bindings,
             feed=select_option_feed(capabilities), purpose='PROTECTION',
             max_age_ms=policy.max_quote_age_ms, max_leg_skew_ms=policy.max_leg_skew_ms)
-        async with asyncio.timeout(policy.max_quote_age_ms / 1000):
+        async with asyncio.timeout(timeout):
             snapshot = await adapter.option_snapshot(query)
         require(isinstance(snapshot, OptionMarketSnapshot), 'ENTRY_QUOTE_UNAVAILABLE', '开仓前的盘口回报格式无效。')
         validate_read_response(query, snapshot)
@@ -60,6 +96,23 @@ async def direct_open_quote_deadline(adapter, scope, capabilities, spec, binding
     decision = evaluate_exit(exit_policy, ExitState(decimal_value(exit_policy.initial_stop_value)), now=now,
         liquidation_value=decimal_string(liquidation), actual_entry_signed_premium=decimal_string(entry), leg_quotes=leg_quotes)
     require(decision.action != 'RECONCILE', 'ENTRY_QUOTE_UNAVAILABLE', '开仓前尚无法核验已确认的保护规则。')
-    require(decision.action != 'CLOSE' or (decision.reason == 'TAKE_PROFIT' and exit_policy.profit_gate is not None),
-        'ENTRY_PROTECTION_ALREADY_TRIGGERED', '当前可执行盘口已触发本组合的退出保护，开仓委托未发送。')
-    return deadline
+    if decision.action == 'CLOSE' and not (decision.reason == 'TAKE_PROFIT' and exit_policy.profit_gate is not None):
+        triggers = []
+        if decision.triggered_legs:
+            for leg in exit_policy.rule.leg_prices:
+                if leg.leg_id in decision.triggered_legs:
+                    side = 'BID' if decimal_value(leg.take_profit) > decimal_value(leg.entry) else 'ASK'
+                    threshold = (decimal_string(decision.state.leg_stops[leg.leg_id])
+                                 if decision.reason == 'STOP' else leg.take_profit)
+                    triggers.append(dict(leg_id=leg.leg_id, price_side=side,
+                        price=leg_quotes[leg.leg_id][side.lower()], threshold=threshold))
+        elif decision.reason in {'STOP', 'TAKE_PROFIT'}:
+            threshold = decimal_string(decision.state.effective_stop) if decision.reason == 'STOP' else exit_policy.take_profit_value
+            triggers.append(dict(price_side='NET', price=decimal_string(liquidation), threshold=threshold))
+        evidence = EntryPreflightEvidence(reason=decision.reason, checked_at=utc_string(now),
+            observed_at=snapshot.observed_at, feed=query.feed, triggers=triggers,
+            quotes=[dict(leg_id=leg.leg_id, quote_at=quotes[leg.contract.contract_id].quote_at, **leg_quotes[leg.leg_id])
+                    for leg in spec.legs])
+        raise EntryPreflightError('ENTRY_PROTECTION_ALREADY_TRIGGERED',
+            '当前可执行盘口已触发本组合的退出保护，开仓委托未发送。', evidence)
+    return min(deadline, cutoff) if cutoff else deadline

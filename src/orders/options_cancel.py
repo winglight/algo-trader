@@ -19,7 +19,7 @@ class OptionCancelRepository:
     def __init__(self, sessions):
         self.sessions, self.leases = sessions, OptionWriterLeaseRepository(sessions)
 
-    async def request(self, group_id, request, *, issuer, details, preflight_rejected=False):
+    async def request(self, group_id, request, *, issuer, details, preflight_rejected=False, entry_preflight=None):
         request = OptionCancelRequest.model_validate(request.model_dump(mode="json"))
         target, key = request.context, account_key(request.context)
         request_hash = digest([group_id, issuer, request.model_dump(mode="json")])
@@ -71,7 +71,8 @@ class OptionCancelRepository:
             if proved_unsent or state["status"] == "PENDING" and state["admission_phase"] == "PENDING":
                 from .options_unsent import cancel_unsent
                 await cancel_unsent(session, state, original, request, issuer=issuer, details=details,
-                    accepted=accepted, request_hash=request_hash, proved_unsent=proved_unsent)
+                    accepted=accepted, request_hash=request_hash, proved_unsent=proved_unsent,
+                    entry_preflight=entry_preflight)
                 return accepted
             native = None
             if state["dispatch_receipt"] is not None:

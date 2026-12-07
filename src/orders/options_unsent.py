@@ -25,7 +25,8 @@ def check_no_native_effect(state, counts):
             "ORDER_MAY_HAVE_BEEN_SENT", "Native links, status facts or executions require broker reconciliation.")
 
 
-async def cancel_unsent(session, state, original, request, *, issuer, details, accepted, request_hash, proved_unsent=False):
+async def cancel_unsent(session, state, original, request, *, issuer, details, accepted, request_hash,
+                        proved_unsent=False, entry_preflight=None):
     require(proved_unsent or state["status"] == "PENDING" and state["admission_phase"] == "PENDING",
             "ORDER_MAY_HAVE_BEEN_SENT", "Only an order that never entered sending can be canceled locally.")
     await require_no_native_effect(session, state)
@@ -48,8 +49,10 @@ async def cancel_unsent(session, state, original, request, *, issuer, details, a
         resource_version=:version,updated_at=UTC_TIMESTAMP(6) WHERE group_id=:id""",
         {"id": state["group_id"], "version": state["resource_version"]})
     # Keep closing allocations/slot until independent terminal reconciliation.
-    await group_event(session, state, "CANCELED_NOT_SENT",
-        {"command_id": request.command_id, "proof_hash": proof.command_hash, "reason": request.reason})
+    event = {"command_id": request.command_id, "proof_hash": proof.command_hash, "reason": request.reason}
+    if entry_preflight is not None:
+        event['entry_preflight'] = entry_preflight.model_dump(mode='json')
+    await group_event(session, state, "CANCELED_NOT_SENT", event)
     await project_ownership(session, request.context)
 
 

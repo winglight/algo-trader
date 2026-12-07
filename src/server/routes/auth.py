@@ -194,7 +194,8 @@ async def refresh(request: Request, response: Response) -> TokenResponse:
     except SessionUnavailable as exc:
         _log_refresh_rejection("store_unavailable", 503, storage_reason=exc.storage_reason)
         raise HTTPException(503, detail={"code": "auth_unavailable"}, headers=AUTH_CACHE_HEADERS) from exc
-    set_refresh_cookie(response, request, session)
+    if session.refresh_token != token:
+        set_refresh_cookie(response, request, session)
     return TokenResponse(access_token=access, expires_in=seconds)
 
 

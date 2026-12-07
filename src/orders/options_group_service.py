@@ -255,14 +255,16 @@ class OptionGroupService:
             if not recover:
                 if (group.action == 'OPEN' and group.reservation_id is None
                         and getattr(exc, 'code', None) in {'BROKER_OPTIONS_CONTRACT_INVALID', 'ACCOUNT_HALTED',
-                            'ENTRY_QUOTE_UNAVAILABLE', 'ENTRY_PROTECTION_ALREADY_TRIGGERED'}):
+                            'ENTRY_QUOTE_UNAVAILABLE', 'ENTRY_PROTECTION_ALREADY_TRIGGERED',
+                            'ENTRY_SESSION_CLOSED', 'ENTRY_SESSION_UNAVAILABLE'}):
                     from ati_shared_sdk.common.options.cancel import OptionCancelRequest
                     current = await self.repository.details(group.execution_target, group.order_group_id)
                     try:
                         await self.cancels.request(group.order_group_id, OptionCancelRequest(
                             context=group.execution_target, command_id='retire-'+command.payload_hash,
                             expected_version=current['resource_version'], reason=exc.code),
-                            issuer='options', details=None, preflight_rejected=True)
+                            issuer='options', details=None, preflight_rejected=True,
+                            entry_preflight=getattr(exc, 'evidence', None))
                     except OptionDomainError:
                         LOGGER.warning('Could not retain pre-send option refusal %s', group.order_group_id)
                     else:

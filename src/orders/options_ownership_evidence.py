@@ -71,13 +71,17 @@ async def research_group_history(session, query):
           JOIN option_order_raw_inbox r ON r.receipt_id=f.receipt_id AND r.processing_state='APPLIED'
           WHERE f.group_id=g.group_id AND f.status IN ('FILLED','CANCELED','REJECTED','EXPIRED')) AS terminal_at,
         JSON_VALUE(c.receipt_payload,'$.canceled_at') AS canceled_at,
-        JSON_VALUE(c.receipt_payload,'$.request.reason') AS unsent_reason
+        JSON_VALUE(c.receipt_payload,'$.request.reason') AS unsent_reason,
+        JSON_QUERY(o.payload,'$.entry_preflight') AS entry_preflight
         FROM option_order_group g
         LEFT JOIN option_cancel_command c ON c.account_key=g.account_key AND c.group_id=g.group_id
           AND g.admission_phase='ABORTED' AND g.status='CANCELED' AND c.phase='ACKNOWLEDGED'
           AND c.receipt_hash=c.command_hash AND JSON_VALUE(c.receipt_payload,'$.kind')='NOT_SENT'
           AND JSON_VALUE(c.receipt_payload,'$.original.order_group.order_group_id')=g.group_id
           AND JSON_VALUE(c.receipt_payload,'$.original.payload_hash')=g.payload_hash
+        LEFT JOIN option_order_outbox o ON o.group_id=g.group_id AND o.account_key=g.account_key
+          AND o.resource_version=CAST(JSON_VALUE(c.accepted_receipt,'$.resource_version') AS UNSIGNED)
+          AND o.event_kind='CANCELED_NOT_SENT' AND JSON_VALUE(o.payload,'$.proof_hash')=c.receipt_hash
         WHERE g.account_key=:key AND g.round_id=:round AND g.basket_id=:basket
           AND g.session_id=:scope AND g.plan_hash=:plan ORDER BY g.group_id""",
         dict(key=account_key(query.context), round=query.round_id, basket=query.basket_id,
@@ -87,9 +91,12 @@ async def research_group_history(session, query):
         terminal = record['terminal_at']
         canceled_at = record['canceled_at']
         terminal_at = canceled_at or (utc_string(terminal.replace(tzinfo=timezone.utc)) if terminal is not None else None)
-        history.append(dict(group_id=record['group_id'],
+        item = dict(group_id=record['group_id'],
             created_at=utc_string(record['created_at'].replace(tzinfo=timezone.utc)), terminal_at=terminal_at,
-            unsent_reason=record['unsent_reason'] if canceled_at else None))
+            unsent_reason=record['unsent_reason'] if canceled_at else None)
+        if record['entry_preflight'] is not None:
+            item['entry_preflight'] = payload(record['entry_preflight'])
+        history.append(item)
     return history
 
 
