@@ -1,6 +1,7 @@
 """Real OAuth admission and Gateway dispatch; isolated native business fixtures."""
 
 import asyncio
+from base64 import b64encode
 import json
 import logging
 import re
@@ -13,6 +14,7 @@ from fastapi import Depends, HTTPException, Request
 from ati_shared_sdk.common.http_security import get_current_user
 from ati_shared_sdk.common.oauth_security import pkce_s256
 from src.server.local_mcp_policy import ALL_SCOPES, DEFAULT_RUNTIME_SCOPES, AUTOMATION_PATH
+from src.server import local_mcp_protocol as protocol
 from src.server.local_automation import router
 from src.server import local_automation_state as receipts
 from tests import test_local_mcp_oauth as oauth_fixture
@@ -115,6 +117,57 @@ def rpc(client, tokens, name=None, args=None, method="tools/call", **extra):
         },
         headers={"Authorization": "Bearer " + tokens["access_token"], **extra},
     )
+
+
+def modern_rpc(client, tokens, method, *, name=None, arguments=None, version=protocol.VERSION,
+               headers=None):
+    request_headers = {
+        "Authorization": "Bearer " + tokens["access_token"],
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": version,
+        "Mcp-Method": method,
+    }
+    params = {"_meta": {protocol.VERSION_META: version, protocol.CAPABILITIES_META: {}}}
+    if name is not None:
+        request_headers["Mcp-Name"] = name
+        params.update(name=name, arguments=arguments or {})
+    return client.post(AUTOMATION_PATH, headers=request_headers | (headers or {}),
+                       json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+
+
+def test_modern_discovery_and_calls_do_not_require_initialize(client, hub):
+    _, tokens = delegated(client)
+    discovery = modern_rpc(client, tokens, "server/discover")
+    assert discovery.status_code == 200
+    info = discovery.json()["result"]
+    assert info["resultType"] == "complete" and protocol.VERSION in info["supportedVersions"]
+    assert info["capabilities"] == {"tools": {}} and info["cacheScope"] == "private"
+    assert "mcp-session-id" not in discovery.headers
+    assert info["_meta"][protocol.SERVER_INFO_META]["name"] == "ati-local-automation"
+    tools = modern_rpc(client, tokens, "tools/list").json()["result"]
+    assert tools["resultType"] == "complete"
+    assert "local_runtime_status" in {tool["name"] for tool in tools["tools"]}
+    name = "local_runtime_status"
+    encoded = b64encode(name.encode()).decode()
+    status = modern_rpc(client, tokens, "tools/call", name=name,
+                        headers={"Mcp-Name": f"=?base64?{encoded}?="})
+    assert status.json()["result"]["resultType"] == "complete"
+    assert result(status) == {"services": []}
+
+
+def test_modern_rejects_mismatched_headers_and_keeps_exact_oauth_scope(client, hub):
+    _, tokens = delegated(client)
+    name = "local_runtime_status"
+    mismatch = modern_rpc(client, tokens, "tools/call", name=name, headers={"Mcp-Name": "wrong"})
+    assert mismatch.status_code == 400 and mismatch.json()["error"]["code"] == -32020
+    denied = modern_rpc(client, tokens, "tools/call", name="local_runtime_start")
+    assert denied.status_code == 403
+    future = modern_rpc(client, tokens, "ping", version="2027-01-01")
+    assert future.status_code == 400 and future.json()["error"]["code"] == -32022
+    assert protocol.VERSION in future.json()["error"]["data"]["supported"]
+    unknown = modern_rpc(client, tokens, "unknown/method")
+    assert unknown.status_code == 404 and unknown.json()["error"]["code"] == -32601
+    assert hub.state.native == []
 
 
 def result(response):

@@ -34,6 +34,8 @@ def required_scopes(payload):
     ):
         return None
     method = payload.get("method")
+    if not isinstance(method, str):
+        return None
     if method != "notifications/initialized" and type(payload.get("id")) not in (str, int):
         return None
     if method == "notifications/initialized" and "id" in payload:
@@ -42,6 +44,7 @@ def required_scopes(payload):
     if method in {
         "initialize",
         "ping",
+        "server/discover",
         "notifications/initialized",
         "tools/list",
         "resources/list",
@@ -52,6 +55,8 @@ def required_scopes(payload):
     if method != "tools/call" or type(payload.get("id")) not in (str, int):
         return None
     name = payload.get("params", {}).get("name")
+    if not isinstance(name, str):
+        return None
     from .local_automation import TOOL_SCOPES
 
     if name in TOOL_SCOPES:

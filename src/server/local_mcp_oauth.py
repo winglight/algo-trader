@@ -23,6 +23,7 @@ from starlette.requests import ClientDisconnect
 from ati_shared_sdk.common.http_security import AuthenticatedUser, parse_authorization_header
 from ati_shared_sdk.common.oauth_security import CHALLENGE, configured_origin, valid_redirect_uri
 from ati_shared_sdk.common.options.oauth_scopes import DEFAULT_SCOPES, SCOPES, required_scopes
+from . import local_mcp_protocol as protocol
 from .local_mcp_policy import (available_scopes, mcp_enabled, ALL_SCOPES, RUNTIME_SCOPES, AUTOMATION_PATH, resource_policy, required_scopes as automation_scopes)
 from .browser_sessions import (
     COOKIE_NAME,
@@ -765,7 +766,9 @@ async def authenticate(request, token):
     )
     if grant is None:
         return challenge(request)
+    unified = request.url.path == AUTOMATION_PATH
     unsupported_discovery = False
+    unknown_modern_method = False
     payload = None
     if request.method == "POST":
         raw = await request.body()
@@ -779,8 +782,15 @@ async def authenticate(request, token):
                 method if isinstance(method, str) and method in _MCP_DIAGNOSTIC_METHODS
                 else "unknown" if isinstance(method, str) else "invalid"
             )
-            needed = automation_scopes(payload) if request.url.path == AUTOMATION_PATH else required_scopes(payload)
-            if request.url.path == AUTOMATION_PATH and method == 'tools/call':
+            modern = unified and protocol.is_modern(request, payload)
+            if modern:
+                request.state.local_mcp_modern = True
+                if error := protocol.validate(request, payload):
+                    request.state.local_mcp_diagnostic_reason = "protocol_not_supported"
+                    return error
+                unknown_modern_method = method not in protocol.CONNECT_METHODS and method != 'tools/call'
+            needed = automation_scopes(payload) if unified else required_scopes(payload)
+            if unified and method == 'tools/call':
                 from .local_automation import TOOL_SCOPES
                 from ati_shared_sdk.common.options.oauth_scopes import TOOL_SCOPES as option_tools
 
@@ -789,15 +799,13 @@ async def authenticate(request, token):
                 if isinstance(name, str) and (name in TOOL_SCOPES or name in option_tools):
                     request.state.local_mcp_diagnostic_tool = name
             unsupported_discovery = (
-                isinstance(payload, dict) and payload.get("jsonrpc") == "2.0"
+                not modern and isinstance(payload, dict) and payload.get("jsonrpc") == "2.0"
                 and method == "server/discover" and type(payload.get("id")) in (str, int)
                 and isinstance(payload.get("params", {}), dict)
             )
-            if unsupported_discovery:
-                # Legacy-only endpoint: a known discovery probe is not an
-                # authorization-scope request. Authenticate/admit connect first,
-                # then reject locally; never forward an unknown business method.
-                needed = frozenset({"local-runtime:connect" if request.url.path == AUTOMATION_PATH else "local-options:connect"})
+            if unsupported_discovery or unknown_modern_method:
+                # Protocol errors still require their endpoint's connect grant.
+                needed = frozenset({"local-runtime:connect" if unified else "local-options:connect"})
         except (ValueError, UnicodeError):
             request.state.local_mcp_diagnostic_method = "invalid"
             needed = None
@@ -822,6 +830,9 @@ async def authenticate(request, token):
             return challenge(request,needed,status=403,code='insufficient_scope',diagnostic_reason='optional_product_unavailable')
     request.state.local_mcp_diagnostic_phase = 'native_admission'
     await native_admission(request, needed, grant["username"])
+    if unknown_modern_method:
+        request.state.local_mcp_diagnostic_reason = "protocol_not_supported"
+        return protocol.unknown_method(payload)
     if unsupported_discovery:
         request.state.local_mcp_diagnostic_reason = "protocol_not_supported"
         return JSONResponse(
@@ -882,11 +893,12 @@ class LocalMCPAuthMiddleware(BaseHTTPMiddleware):
             # identity, credentials, grants or response bodies.
             LOGGER.info(
                 "local_mcp.request path=%s http_method=%s rpc_method=%s http_status=%s reason=%s auth_class=%s request_id=%s "
-                "phase=%s tool=%s elapsed_ms=%d exception_type=%s tool_status=%s audit_status=%s",
+                "phase=%s tool=%s elapsed_ms=%d exception_type=%s tool_status=%s audit_status=%s modern_protocol=%s",
                 request.url.path, http_method, method, status, reason, auth_class, request_id,
                 request.state.local_mcp_diagnostic_phase, getattr(request.state, 'local_mcp_diagnostic_tool', '-'),
                 (monotonic() - started) * 1000, getattr(request.state, 'local_mcp_diagnostic_exception', '-'),
                 getattr(request.state, 'local_mcp_tool_status', '-'), getattr(request.state, 'local_mcp_audit_status', '-'),
+                getattr(request.state, 'local_mcp_modern', False),
             )
 
     async def _dispatch(self, request, call_next):

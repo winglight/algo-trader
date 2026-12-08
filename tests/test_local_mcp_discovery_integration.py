@@ -141,9 +141,10 @@ def test_native_secret_mismatch_is_not_a_scope_bypass(client, app):
 
 def test_unified_gateway_trade_idea_scope_and_exact_operation_consent(client, app, actual_options):
     from src.server.local_automation import router
+    from src.server.local_mcp_protocol import SERVER_INFO_META
     from src.server.local_mcp_policy import AUTOMATION_PATH
     from src.server.operation_registry import legacy_ceiling, operations
-    from tests.test_local_automation import delegated, rpc
+    from tests.test_local_automation import delegated, modern_rpc, rpc
     from tests.test_local_mcp_oauth import ORIGIN
 
     app.include_router(router)
@@ -168,6 +169,13 @@ def test_unified_gateway_trade_idea_scope_and_exact_operation_consent(client, ap
     result = rpc(client, allowed, tool, arguments).json()['result']['structuredContent']
     assert result['ok'] and result['data']['status'] == 'NO_PROFILE'
     assert result['data']['execution_authority'] is False
+    modern = modern_rpc(client, allowed, 'tools/call', name=tool, arguments=arguments)
+    assert modern.status_code == 200
+    adapted = modern.json()['result']
+    assert adapted['resultType'] == 'complete'
+    assert adapted['_meta'][SERVER_INFO_META]['name'] == 'ati-local-automation'
+    assert adapted['structuredContent']['data']['status'] == result['data']['status']
+    assert 'options_upstream' in modern.headers['server-timing']
     assert 'local_options_submit_direct_order' not in catalog
     assert rpc(client, allowed, 'local_options_submit_direct_order', {}).status_code == 403
     actual_options.start.assert_not_awaited()

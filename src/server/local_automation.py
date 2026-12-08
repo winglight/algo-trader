@@ -21,6 +21,7 @@ from . import mcp_notifications
 from . import business_automation as business
 from . import local_broker_tools as broker
 from . import local_automation_state as receipts
+from . import local_mcp_protocol as protocol
 from .local_mcp_policy import AUTOMATION_PATH, ALL_SCOPES, DEFAULT_RUNTIME_SCOPES, required_scopes
 
 router = APIRouter(tags=["local-automation"])
@@ -431,6 +432,8 @@ def tool_error(message, code, request):
 
 @router.get(AUTOMATION_PATH)
 async def notifications(request:Request):
+    if protocol.is_modern(request):
+        return Response(status_code=405, headers={"Allow": "POST"})
     return await mcp_notifications.stream(request)
 
 
@@ -438,6 +441,8 @@ async def notifications(request:Request):
 async def close_notification_session(request:Request):
     if not getattr(request.state,'local_mcp_oauth',None):
         raise HTTPException(401,'Delegated OAuth required')
+    if protocol.is_modern(request):
+        return Response(status_code=405, headers={"Allow": "POST"})
     return Response(status_code=204)
 
 
@@ -450,14 +455,17 @@ async def mcp(request: Request):
     method = payload.get("method")
     identity = payload.get("id")
     params = payload.get("params", {})
+    modern = getattr(request.state, "local_mcp_modern", False)
     needed = required_scopes(payload)
     if needed is None or not needed.issubset(grant["scopes"]):
         raise HTTPException(403, "Insufficient scope")
+    if modern and method == "server/discover":
+        return protocol.discovery(request, identity)
     if method == "notifications/initialized":
         return Response(status_code=202)
     if method == "initialize":
         version = params.get("protocolVersion", "2025-03-26")
-        if version not in {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}:
+        if version not in protocol.LEGACY_VERSIONS:
             version = "2025-03-26"
         result = {
             "protocolVersion": version,
@@ -486,7 +494,7 @@ async def mcp(request: Request):
                 result = await dispatch(request, name, params.get("arguments", {}))
             if isinstance(result, Response):
                 status = "forwarded" if result.status_code < 400 else "native_refused"
-                return result
+                return protocol.complete_proxied_response(request, result) if modern else result
             if (isinstance(result, dict) and set(result) == {'id', 'status', 'result'}
                     and result['status'] in ('running', 'outcome_unknown', 'failed', 'rejected')):
                 status = result['status']
@@ -530,6 +538,8 @@ async def mcp(request: Request):
             if method == "resources/templates/list"
             else {"prompts": []}
         )
+    if modern:
+        result = protocol.complete(request, result)
     return JSONResponse(
         {"jsonrpc": "2.0", "id": identity, "result": result}, headers={"Cache-Control": "no-store"}
     )
