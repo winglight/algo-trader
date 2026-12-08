@@ -460,6 +460,15 @@ class GuardianRuntime:
             self.queued.add(identity)
             self.queue.put_nowait(identity)
 
+    def wake_exit(self, details):
+        async def start():
+            await self.track(details)
+            identity = details.session.protection_session_id
+            if identity in self.details:
+                self.enqueue(identity, observe=self.details[identity].orders_evidence is None)
+
+        self.spawn(start())
+
     async def inputs(self):
         while True:
             identity = await self.queue.get()

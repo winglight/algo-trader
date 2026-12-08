@@ -107,7 +107,13 @@ async def revise_holding(request: Request, session_id: str = Depends(identity)):
 
 @router.post("/{session_id}/close-requests", status_code=202)
 async def close(request: Request, session_id: str = Depends(identity)):
-    return await repository(request).change(session_id, await body(request, ProtectionCloseRequest))
+    details = await repository(request).change(session_id, await body(request, ProtectionCloseRequest))
+    guardian = getattr(request.app.state, 'option_guardian', None)
+    if guardian is not None:
+        # The request has committed. Wake its existing actor without waiting
+        # for a complete account refresh or delaying the acknowledgement.
+        guardian.wake_exit(details)
+    return details
 
 
 @router.post("/{session_id}/replace/{group_id}", status_code=202)

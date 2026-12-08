@@ -48,6 +48,28 @@ def runtime():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('has_orders', [False, True])
+async def test_committed_close_wakes_its_round_while_account_sync_is_busy(has_orders):
+    actor = runtime()
+    loaded = N(session=N(protection_session_id='requested-exit'), orders_evidence=object() if has_orders else None)
+
+    async def track(details):
+        actor.details[details.session.protection_session_id] = details
+
+    actor.track = AsyncMock(side_effect=track)
+    actor.enqueue = Mock()
+    try:
+        async with actor.sync_lock:
+            actor.wake_exit(loaded)
+            await until(lambda: actor.enqueue.call_count == 1)
+        actor.track.assert_awaited_once_with(loaded)
+        actor.enqueue.assert_called_once_with('requested-exit', observe=not has_orders)
+        actor.guardian.repository.active.assert_not_awaited()
+    finally:
+        await actor.close()
+
+
+@pytest.mark.asyncio
 async def test_closed_exit_deadline_refreshes_calendar_only_until_window_opens():
     actor = runtime()
     target = object()

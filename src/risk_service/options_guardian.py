@@ -71,6 +71,10 @@ class OptionGuardian:
         require(self.orders is not None, "GUARDIAN_ORDERS_UNAVAILABLE", "Guardian needs the authenticated Orders client.")
         return self.orders
 
+    def wake_exit(self, details):
+        if self._runtime is not None and details.active_close_intent_id is not None:
+            self._runtime.wake_exit(details)
+
     async def track_confirmed_open(self, request):
         """Follow the Orders journal after acceptance; this grants no send authority."""
         scope = request.scope()
@@ -251,7 +255,6 @@ class OptionGuardian:
             bindings=[b for b in details.spec.bindings if b.leg_id in {leg.leg_id for leg in legs}], purpose='PROTECTION',
             max_age_ms=details.spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=details.spec.entry_policy.max_leg_skew_ms)
 
-        await self._renew_exit_writer(state)
         # Observe() may just have obtained this exact round's current Orders
         # proof. Its clock and journal checks still apply at both handoffs.
         retained = getattr(details, 'orders_evidence', None)
@@ -264,18 +267,21 @@ class OptionGuardian:
                 return observed_market
             return await self.market.snapshot(market_query)
 
-        if (reuse_observed_orders and retained is not None and retained.query == query
-                and 0 <= (now - utc_datetime(retained.ownership.as_of)).total_seconds() < 1
-                and not {'BROKER_JOURNAL_UNAVAILABLE','BROKER_JOURNAL_LAG'}.intersection(retained.ownership.quality_reasons)):
-            orders = retained
-            market = await current_market()
-        else:
-            results = await asyncio.gather(self._orders().protection_snapshot(query), current_market(),
-                return_exceptions=True)
-            for result in results:
-                if isinstance(result, BaseException):
-                    raise result
-            orders, market = results
+        async def current_orders():
+            if (reuse_observed_orders and retained is not None and retained.query == query
+                    and 0 <= (now - utc_datetime(retained.ownership.as_of)).total_seconds() < 1
+                    and not {'BROKER_JOURNAL_UNAVAILABLE','BROKER_JOURNAL_LAG'}.intersection(retained.ownership.quality_reasons)):
+                return retained
+            return await self._orders().protection_snapshot(query)
+
+        # These reads do not send a native order. Risk still checks the
+        # current writer, complete Orders evidence and quote under its lock.
+        results = await asyncio.gather(self._renew_exit_writer(state), current_orders(), current_market(),
+            return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+        _, orders, market = results
         # An Orders refresh can itself take longer than the whole BBO window.
         # Check the shorter-lived price *after* that refresh, then validate
         # both source clocks together. Never carry forward a later read time.

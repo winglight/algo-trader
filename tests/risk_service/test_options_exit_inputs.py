@@ -193,9 +193,9 @@ async def test_fenced_renewal_only_restores_its_own_current_writer_receipt(exit_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('failure', [None, 'market', 'orders'])
-async def test_exit_reads_quote_and_round_concurrently_without_account(exit_scope, failure):
-    started = {name: asyncio.Event() for name in ('market', 'orders')}
+@pytest.mark.parametrize('failure', [None, 'market', 'orders', 'writer'])
+async def test_exit_reads_quote_and_round_while_renewing_the_writer_without_account(exit_scope, failure):
+    started = {name: asyncio.Event() for name in ('market', 'orders', 'writer')}
     now = datetime.now(timezone.utc)
     orders = N(ownership=N(as_of=utc_string(now), quality_reasons=['ORDER_EVENTS_UNRESOLVED']))
     quote = N(executable=True, expires_at=utc_string(now+timedelta(seconds=3)))
@@ -216,6 +216,9 @@ async def test_exit_reads_quote_and_round_concurrently_without_account(exit_scop
     account = N(snapshot=AsyncMock(side_effect=AssertionError('Whole account access')))
     guardian = OptionGuardian(N(), orders=N(protection_snapshot=read_orders),
         market=N(snapshot=read_market), account=account, instance_id='guardian')
+    async def renew_writer(_):
+        await read('writer', None)
+    guardian._renew_exit_writer = renew_writer
     with patch('src.risk_service.options_guardian.OptionMarketQuery'):
         if failure:
             with pytest.raises(OptionDomainError, match='SOURCE_UNAVAILABLE'):
