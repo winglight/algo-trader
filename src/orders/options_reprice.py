@@ -45,7 +45,7 @@ class OptionRepriceRepository:
             require(state is not None, "ORDER_GROUP_NOT_FOUND", "No group exists in this account.")
             command = OptionOrderGroupCommand.model_validate(payload(state["request"]))
             group = command.order_group
-            require((issuer, group.action) in {("risk", "CLOSE"), ("options", "OPEN")},
+            require((issuer, group.action) in {("risk", "CLOSE"), ("risk", "REDUCE_RESIDUAL"), ("options", "OPEN")},
                     "REPRICE_AUTHORITY_UNAVAILABLE", "Repricing requires the action's owning service.")
             confirmed = group.action == "OPEN" and group.reservation_id is None
             if confirmed:
@@ -57,11 +57,22 @@ class OptionRepriceRepository:
                     AND session_id=:id AND action<>'OPEN' LIMIT 1""", {"key": key, "id": group.protection_session_id}) is None,
                     "ENTRY_REPLACEMENT_BLOCKED", "An exiting round cannot reopen.")
             else:
-                require(group.action == "CLOSE", "RESERVED_ENTRY_RETIRED", "Reserved option openings cannot be repriced.")
+                require(group.action in {"CLOSE", "REDUCE_RESIDUAL"}, "RESERVED_ENTRY_RETIRED", "Reserved option openings cannot be repriced.")
             if not confirmed:
                 require(details.session.protection_session_id == group.protection_session_id and details.session.execution_target == target
-                        and details.session.status != "CLOSED" and not details.residual_exit,
+                        and details.session.status != "CLOSED",
                         "PROTECTION_SCOPE_CONFLICT", "Price changes belong to the current normal exit intent.")
+                require(details.session.active_close_group_id == group_id and not details.close_cancel_group_id
+                        and 'EXIT_SESSION_EXPIRED' not in details.health_reasons,
+                        'CLOSE_CONTROL_UNAVAILABLE', 'Only the current normal close can be repriced.')
+                from ati_shared_sdk.common.options.canonical import decimal_value
+                market = details.market_evidence
+                shape = market.execution_shape if market is not None else None
+                if shape is not None:
+                    price = decimal_value(request.new_signed_limit)
+                    tick = shape.get('net_tick')
+                    require(tick is None or price % decimal_value(tick) == 0, 'PRICE_OFF_TICK', 'Close price must follow the native net tick.')
+                    require(price != 0 or shape.get('zero_net_price'), 'PRICE_DIRECTION_INVALID', 'This route does not accept a zero net price.')
                 await OptionWriterLeaseRepository(self.sessions).assert_writer(session, target, group.protection_session_id,
                     details.session.guardian_epoch, owner=details.session.guardian_owner)
             require(state["resource_version"] == request.expected_version, "VERSION_CONFLICT", "Group changed before repricing.")

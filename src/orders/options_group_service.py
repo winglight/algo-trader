@@ -62,7 +62,7 @@ class OptionGroupService:
             spec = OptionExecutionSpec.model_validate(payload(stored["frozen_spec"]))
             await self._confirmed_price(spec, request.new_signed_limit)
             return await reprices.request(group_id, request, issuer=issuer, details=None)
-        require(issuer == "risk" and group["action"] == "CLOSE", "REPRICE_AUTHORITY_UNAVAILABLE",
+        require(issuer == "risk" and group["action"] in {"CLOSE", "REDUCE_RESIDUAL"}, "REPRICE_AUTHORITY_UNAVAILABLE",
                 "This route can reprice only a confirmed opening or an existing close.")
         require(self.risk is not None, "PROTECTION_UNAVAILABLE", "Close repricing needs the current Guardian.")
         await self.guard.guard(request.context)

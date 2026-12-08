@@ -304,7 +304,11 @@ class OptionGuardian:
 
     async def require_exit_window(self, details, legs, *, clear_wait=True):
         state = details.session
-        waiting = await self.exit_calendar.dispatch_wait(details, legs, now=datetime.now(timezone.utc))
+        now = datetime.now(timezone.utc)
+        preloaded = getattr(self._runtime, 'schedule_calendar', None)
+        if preloaded is not None:
+            preloaded(details, legs, now=now)
+        waiting = await self.exit_calendar.dispatch_wait(details, legs, now=now, cached_only=preloaded is not None)
         if waiting is not None:
             code, resume = waiting
             if self._runtime is not None:
@@ -325,7 +329,8 @@ class OptionGuardian:
             return details
         legs = [leg for leg in details.spec.legs if leg.leg_id in owned]
         now = datetime.now(timezone.utc)
-        due, cutoff = await self.exit_calendar.expiry_deadline(details, legs, now=now)
+        due, cutoff = await self.exit_calendar.expiry_deadline(details, legs, now=now,
+            cached_only=hasattr(self._runtime, 'schedule_calendar'))
         now = datetime.now(timezone.utc)
         if cutoff is not None:
             if now >= cutoff:
@@ -453,12 +458,13 @@ class OptionGuardian:
         # An uncertain transport outcome belongs to this exact command.
         return await self._orders().submit_group(authority.command)
 
-    async def complete_partial_close(self,details,group_id):
+    async def complete_partial_close(self,details,group_id,*,canceled=False):
         state=details.session
         query=ProtectionOrdersQuery(context=state.execution_target,protection_session_id=state.protection_session_id,
             basket_id=details.spec.basket_id,round_id=state.round_id,plan_hash=state.plan_hash)
         receipt=await self._orders().reconcile_replacement(ProtectionReplacementRequest(query=query,
-            order_group_id=group_id,purpose='PARTIAL_CLOSE',guardian_instance_id=self.instance_id,guardian_epoch=state.guardian_epoch))
+            order_group_id=group_id,purpose='CANCEL_CLOSE' if canceled else 'PARTIAL_CLOSE',
+            guardian_instance_id=self.instance_id,guardian_epoch=state.guardian_epoch))
         released=await self._orders().protection_snapshot(query)
         return await self.repository.complete_partial_close(receipt,released,owner=self.instance_id,epoch=state.guardian_epoch)
 
@@ -654,6 +660,19 @@ class OptionGuardian:
             if current.session.status == "FLAT_PENDING_RECONCILE":
                 await self.finalize(current)
                 return
+            canceled_group = current.close_cancel_group_id
+            if canceled_group is not None:
+                prior = next((item for item in current.orders_evidence.groups
+                              if item.order_group.order_group_id == canceled_group), None)
+                if prior is None or prior.order_group.status in {'CANCEL_PENDING', 'SUBMISSION_UNKNOWN'}:
+                    return
+                if prior.order_group.status in {'CANCELED','REJECTED','EXPIRED','FILLED'}:
+                    await self.complete_partial_close(current, canceled_group, canceled=prior.order_group.status != 'FILLED')
+                else:
+                    await self._orders().cancel_group(canceled_group, OptionCancelRequest(context=state.execution_target,
+                        command_id=f'close-cancel-{canceled_group}-{prior.resource_version}',
+                        expected_version=prior.resource_version, reason='USER'))
+                return
             if waiting_for_session:
                 return current
             settling = EXIT_EXPIRY_SETTLEMENT_PENDING in getattr(current, 'health_reasons', ())
@@ -685,7 +704,7 @@ class OptionGuardian:
                 await self.reduce_residual(current)
                 return
             if prior is not None and prior.order_group.action=='REDUCE_RESIDUAL' and getattr(current,'selected_leg_ids',None) and prior.order_group.status in {'CANCELED','REJECTED','EXPIRED'}:
-                if current.selected_close_retry:
+                if current.selected_close_retry or prior.reprice_request is not None:
                     await self.replace_close(current)
                 else:
                     await self.repository.input_failure(state.protection_session_id,state.execution_target,owner=self.instance_id,epoch=state.guardian_epoch,reason='SELECTED_CLOSE_REJECTED')

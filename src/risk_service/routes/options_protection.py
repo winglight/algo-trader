@@ -93,9 +93,7 @@ async def tighten(request: Request, session_id: str = Depends(identity)):
 
 @router.post("/{session_id}/trail-mode")
 async def set_trail(request: Request, session_id: str = Depends(identity)):
-    guardian = getattr(request.app.state, 'option_guardian', None)
-    return await repository(request).set_trail(session_id, await body(request, ProtectionTrailToggle),
-        read_market=guardian.protection_quote if guardian is not None else None)
+    return await repository(request).set_trail(session_id, await body(request, ProtectionTrailToggle))
 
 
 @router.post('/{session_id}/holding-revision')
@@ -128,6 +126,16 @@ async def replace_close(group_id: str, request: Request, session_id: str = Depen
     guardian = getattr(request.app.state, "option_guardian", None)
     require(guardian is not None, "PROTECTION_UNAVAILABLE", "Guardian is unavailable.")
     return await guardian._orders().replace_group(group_id, command)
+
+
+@router.post('/{session_id}/cancel-close/{group_id}')
+async def cancel_active_close(group_id: str, request: Request, session_id: str = Depends(identity)):
+    from ati_shared_sdk.common.options.cancel import OptionCancelRequest
+    result = await repository(request).request_close_cancel(session_id, group_id, await body(request, OptionCancelRequest))
+    guardian = getattr(request.app.state, 'option_guardian', None)
+    if guardian is not None:
+        guardian.wake_exit(result)
+    return result
 
 
 @router.post('/{session_id}/overnight-review')

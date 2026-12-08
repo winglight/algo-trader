@@ -103,6 +103,27 @@ async def test_intraday_exit_cannot_resume_in_the_next_broker_session(exit_scope
 
 
 @pytest.mark.asyncio
+async def test_close_uses_preloaded_contract_window_without_waiting_for_market(exit_scope):
+    from src.risk_service.options_exit_session import CloseWindow, ExitCalendar
+
+    now = datetime(2026, 12, 3, 15, 0, tzinfo=timezone.utc)
+    legs = [N(leg_id='L1', contract=N(contract_id='call', expiry='2026-12-11'))]
+    exit_scope.spec.exit_policy.due_at = '2026-12-03T20:45:00Z'
+    market = N(calendar=AsyncMock(side_effect=AssertionError('close path queried Market')))
+    calendar = ExitCalendar(market)
+    window = CloseWindow(now+timedelta(minutes=2), now-timedelta(minutes=30), now+timedelta(hours=6))
+    calendar.windows[calendar._key(exit_scope, legs, now)] = window
+    with patch('src.risk_service.options_exit_session.datetime', wraps=datetime) as clock:
+        clock.now.return_value = now
+        assert await calendar.dispatch_wait(exit_scope, legs, now=now, cached_only=True) is None
+        assert calendar.refresh_at(exit_scope, legs, now=now) == window.checked_until-timedelta(seconds=15)
+        calendar.windows.clear()
+        code, retry = await calendar.dispatch_wait(exit_scope, legs, now=now, cached_only=True)
+        assert code == 'EXIT_SESSION_UNAVAILABLE' and retry == now+timedelta(seconds=1)
+    market.calendar.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_unverified_close_window_defers_original_permit_without_order_io(exit_scope):
     now = datetime.now(timezone.utc)
     exit_scope.spec.legs = [N(leg_id='L1', contract=N(contract_id='call',

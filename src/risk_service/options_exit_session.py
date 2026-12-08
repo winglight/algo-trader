@@ -39,7 +39,29 @@ class ExitCalendar:
         self.market = market
         self.windows = OrderedDict()
 
-    async def dispatch_wait(self, details, legs, *, now):
+    def _key(self, details, legs, now):
+        target = details.session.execution_target
+        return (details.session.protection_session_id, target.expected_generation, now.astimezone(NY).date().isoformat(),
+                tuple(sorted(leg.contract.contract_id for leg in legs)))
+
+    def refresh_at(self, details, legs, *, now):
+        local = now.astimezone(NY)
+        premarket = datetime.combine(local.date(), time(8), NY).astimezone(timezone.utc)
+        if now < premarket:
+            return premarket
+        window = self.windows.get(self._key(details, legs, now))
+        if window is None:
+            return now
+        if window.closed_day or window.closes_at is not None and now >= window.closes_at:
+            return datetime.combine(local.date() + timedelta(days=1), time(8), NY).astimezone(timezone.utc)
+        if window.opens_at is None:
+            return max(now, window.checked_until)
+        return max(now, window.checked_until - timedelta(seconds=15))
+
+    async def preload(self, details, legs, *, now):
+        await self._window(details, legs, now=now, refresh=True)
+
+    async def dispatch_wait(self, details, legs, *, now, cached_only=False):
         if not legs:
             return None
         expiry = min(leg.contract.expiry for leg in legs)
@@ -57,7 +79,9 @@ class ExitCalendar:
             return resume
 
         checked_resume(None)
-        window = await self._window(details, legs, now=now)
+        window = self.windows.get(self._key(details, legs, now)) if cached_only else await self._window(details, legs, now=now)
+        if window is None:
+            return EXIT_SESSION_UNAVAILABLE, max(now + timedelta(seconds=1), self.refresh_at(details, legs, now=now))
         now = max(now, datetime.now(timezone.utc))
         day = now.astimezone(NY).date().isoformat()
         resume = checked_resume(window.resume_at(now))
@@ -68,7 +92,7 @@ class ExitCalendar:
             return EXIT_SESSION_UNAVAILABLE, retry
         return None
 
-    async def expiry_deadline(self, details, legs, *, now):
+    async def expiry_deadline(self, details, legs, *, now, cached_only=False):
         expiry = min((leg.contract.expiry for leg in legs), default=None)
         day = now.astimezone(NY).date().isoformat()
         if expiry is None or expiry > day:
@@ -76,10 +100,10 @@ class ExitCalendar:
         if expiry < day:
             midnight = datetime.combine(date.fromisoformat(expiry) + timedelta(days=1), time.min, NY).astimezone(timezone.utc)
             return None, midnight
-        window = await self._window(details, legs, now=now)
-        return window.protection_at, window.closes_at
+        window = self.windows.get(self._key(details, legs, now)) if cached_only else await self._window(details, legs, now=now)
+        return (window.protection_at, window.closes_at) if window is not None else (None,None)
 
-    async def _window(self, details, legs, *, now):
+    async def _window(self, details, legs, *, now, refresh=False):
         client = self.market
         read = getattr(client, 'calendar', None)
         if read is None:
@@ -87,11 +111,10 @@ class ExitCalendar:
         target = details.session.execution_target
         day = now.astimezone(NY).date().isoformat()
         ids = {leg.leg_id for leg in legs}
-        key = (details.session.protection_session_id, target.expected_generation, day,
-               tuple(sorted(leg.contract.contract_id for leg in legs)))
+        key = self._key(details, legs, now)
         window = self.windows.get(key)
         if window is not None:
-            if window.resume_at(now) is not None or now < window.checked_until:
+            if not refresh and (window.resume_at(now) is not None or now < window.checked_until):
                 self.windows.move_to_end(key)
                 return window
         previous = window
@@ -99,15 +122,16 @@ class ExitCalendar:
             bindings=[binding for binding in details.spec.bindings if binding.leg_id in ids])
         window = CloseWindow(now + timedelta(seconds=15))
         try:
-            async with asyncio.timeout(2):
+            async with asyncio.timeout(12 if refresh else 2):
                 native = await read(query)
             now = datetime.now(timezone.utc)
             if now.astimezone(NY).date().isoformat() != day:
                 return CloseWindow(now)
-            checked_until = utc_datetime(native.expires_at)
+            envelope_expires = utc_datetime(native.expires_at)
+            checked_until = utc_datetime(native.calendar.get('expires_at', native.expires_at))
             sessions = native.calendar['sessions']
             reasons = set(getattr(native, 'reason_codes', ()))
-            if utc_datetime(native.calendar['observed_at']) <= now < checked_until:
+            if utc_datetime(native.calendar['observed_at']) <= now < min(checked_until, envelope_expires):
                 if any(not row['is_trading_day'] and set(row.get('reason_codes', ())) <= _CLOSED_DAY_REASONS
                        for row in sessions):
                     window = CloseWindow(checked_until, closed_day=True)
@@ -134,7 +158,7 @@ class ExitCalendar:
         if previous is not None and previous.protection_at is not None and window.opens_at is None and not window.closed_day:
             # Keep a previously verified same-day time trigger during a source
             # outage; it cannot itself authorize a native send.
-            window = CloseWindow(window.checked_until, protection_at=previous.protection_at)
+            window = previous if now < previous.checked_until else CloseWindow(window.checked_until, protection_at=previous.protection_at)
         self.windows[key] = window
         self.windows.move_to_end(key)
         if len(self.windows) > 256:

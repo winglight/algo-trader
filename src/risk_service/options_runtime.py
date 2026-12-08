@@ -12,7 +12,7 @@ from ati_shared_sdk.common.options.plan_streams import plan_market_changes
 from ati_shared_sdk.common.options.schedule import NY, entry_window, ny_date
 
 from .options_protection import quote_rule_eligible
-from .options_exit_session import EXIT_EXPIRY_SETTLEMENT_PENDING
+from .options_exit_session import EXIT_EXPIRY_SETTLEMENT_PENDING, EXIT_SESSION_UNAVAILABLE
 
 LOGGER = logging.getLogger(__name__)
 # Renew early enough to survive a busy account transaction. Orders still
@@ -42,6 +42,8 @@ class GuardianRuntime:
         self.review_tasks, self.review_dirty = {}, set()
         self.quote_deadlines, self.quote_expired = {}, set()
         self.price_tasks, self.price_dirty = {}, set()
+        self.calendar_legs, self.calendar_pending = {}, set()
+        self.calendar_slots = asyncio.Semaphore(8)
 
     def spawn(self, operation):
         task = asyncio.create_task(operation)
@@ -240,6 +242,17 @@ class GuardianRuntime:
         delay = max(0, (at-datetime.now(timezone.utc)).total_seconds())
         self.timers[key] = (at, asyncio.get_running_loop().call_later(delay, fire))
 
+    def schedule_calendar(self, details, legs, *, now, retry_floor=None):
+        if not legs:
+            return
+        identity = details.session.protection_session_id
+        existing = self.calendar_legs.get(identity)
+        self.calendar_legs[identity] = legs
+        if identity in self.calendar_pending or (existing == legs and (identity, 'calendar_refresh') in self.timers):
+            return
+        at = self.guardian.exit_calendar.refresh_at(details, legs, now=now)
+        self.schedule(identity, 'calendar_refresh', max(at,retry_floor) if retry_floor is not None else at)
+
     async def track(self, details):
         state = details.session
         identity = state.protection_session_id
@@ -287,6 +300,7 @@ class GuardianRuntime:
         self.schedule(identity, 'due', utc_datetime(details.effective_due_at or details.spec.exit_policy.due_at))
         owned = {leg.leg_id for leg in getattr(state, 'actual_legs', ()) if leg.signed_contracts}
         if owned:
+            self.schedule_calendar(details, self.calendar_legs.get(identity, details.spec.legs), now=datetime.now(timezone.utc))
             first_expiry = min(leg.contract.expiry for leg in details.spec.legs if leg.leg_id in owned)
             expiry_day = datetime.combine(date.fromisoformat(first_expiry), time.min, NY).astimezone(timezone.utc)
             self.schedule(identity, 'expiry_exit_check', expiry_day)
@@ -305,6 +319,24 @@ class GuardianRuntime:
             await self.renew(identity, due_only=True)
         elif kind == 'carry_checkpoint':
             self.request_review(identity, immediate=True)
+        elif kind == 'calendar_refresh':
+            details = self.details[identity]
+            legs = self.calendar_legs[identity]
+            self.calendar_pending.add(identity)
+            try:
+                async with self.calendar_slots:
+                    await self.guardian.exit_calendar.preload(details, legs, now=datetime.now(timezone.utc))
+            except OptionDomainError as exc:
+                LOGGER.warning('Option calendar preload waits for broker source: %s', exc.code)
+            finally:
+                self.calendar_pending.discard(identity)
+                if identity in self.details:
+                    now = datetime.now(timezone.utc)
+                    self.schedule_calendar(self.details[identity], self.calendar_legs[identity], now=now,
+                                           retry_floor=now+timedelta(seconds=2))
+            current = self.details.get(identity)
+            if current is not None and EXIT_SESSION_UNAVAILABLE in current.health_reasons:
+                self.enqueue(identity)
         elif kind == 'exit_session':
             details = self.details[identity]
             # Waiting for the exchange calendar does not require an Orders
@@ -634,7 +666,7 @@ class GuardianRuntime:
                 timer.cancel()
                 self.timers.pop(key, None)
         for store in (self.specs, self.quote_times, self.spot_times, self.spot_required, self.pending,
-                      self.account_pending, self.lease_retries):
+                      self.account_pending, self.lease_retries, self.calendar_legs):
             store.pop(identity, None)
         self.covered.discard(identity)
         self.quote_expired.discard(identity)

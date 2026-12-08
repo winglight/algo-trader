@@ -156,10 +156,12 @@ class OptionTerminalService:
             prior = next((item for item in orders.groups if item.order_group.order_group_id == request.order_group_id), None)
             flatten = request.purpose == "FLATTEN"
             partial = request.purpose == 'PARTIAL_CLOSE'
+            canceled = request.purpose == 'CANCEL_CLOSE'
             opening = request.purpose == "OPEN_REPLACE"
             require(prior is not None and (flatten or not opening and prior.order_group.action=="REDUCE_RESIDUAL" or prior.order_group.action == ("OPEN" if opening else "CLOSE"))
-                    and (prior.active_close or partial and not any(item.active_close for item in orders.groups)
+                    and (prior.active_close or (partial or canceled) and not any(item.active_close for item in orders.groups)
                         or ((flatten or opening) and prior.order_group.action == "OPEN" and not any(item.active_close for item in orders.groups)))
+                    and (not canceled or prior.order_group.action == 'CLOSE')
                     and prior.order_group.status in ({'FILLED'} if partial else {"FILLED", "CANCELED", "REJECTED", "EXPIRED"} if flatten else {"CANCELED", "REJECTED", "EXPIRED"}),
                     "REPLACEMENT_NOT_READY", "The terminal predecessor must retain its original session scope and slot.")
             terminal = await terminal_groups(session, orders, None)
@@ -182,7 +184,8 @@ class OptionTerminalService:
             reprice = await row(session, "SELECT request_payload,request_hash,command_id FROM option_reprice_request WHERE account_key=:key AND group_id=:id AND phase='PENDING'",
                 {"key": key, "id": request.order_group_id})
             require_open_reprice(request,reprice)
-            if reprice is not None and request.purpose in {"REPLACE", "OPEN_REPLACE"}:
+            if reprice is not None and (request.purpose in {"REPLACE", "OPEN_REPLACE"}
+                                        or flatten and prior.order_group.action == 'REDUCE_RESIDUAL'):
                 instruction = payload(reprice["request_payload"])
                 require(reprice["request_hash"] == digest([request.order_group_id, "options" if opening else "risk", instruction])
                         and instruction["command_id"] == reprice["command_id"],
@@ -196,14 +199,13 @@ class OptionTerminalService:
             state["resource_version"] += 1
             await session.execute("UPDATE option_order_group SET resource_version=:version,updated_at=UTC_TIMESTAMP(6) WHERE group_id=:id",
                 {"id": request.order_group_id, "version": state["resource_version"]})
-            if partial:
-                # The receipt proves fully consumed close allocations and
-                # complete remaining groups from the original executions.
-                # Only this finished close slot is released; no position,
-                # reservation, fill or remaining protection is deleted.
+            if partial or canceled:
                 await session.execute('UPDATE option_order_group SET active_close_key=NULL WHERE group_id=:id',
                     {'id':request.order_group_id})
                 state['active_close_key']=None
+                if canceled and reprice is not None:
+                    await session.execute("UPDATE option_reprice_request SET phase='SUPERSEDED' WHERE account_key=:key AND group_id=:id AND phase='PENDING'",
+                        {'key':key, 'id':request.order_group_id})
             await group_event(session, state, "CLOSE_RECONCILED", {"receipt_hash": receipt.receipt_hash})
         await ownership.guard.guard(query.context)
         return receipt

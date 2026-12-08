@@ -1,5 +1,4 @@
 """Risk adapter semantics over validated protection envelopes; no broker or DB IO."""
-import asyncio
 import json
 from pathlib import Path
 from contextlib import asynccontextmanager
@@ -7,7 +6,7 @@ from copy import deepcopy
 from datetime import timedelta
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 import pytest
 from ati_shared_sdk.common.options.market import OptionMarketEvidence, OptionMarketQuery
 from ati_shared_sdk.common.options.models import OptionExecutionSpec, OptionExitPolicy, Quote
@@ -129,29 +128,43 @@ async def test_freeze_does_not_need_market_and_cannot_overwrite_a_pending_close(
     with pytest.raises(OptionDomainError, match='TRAIL_REVISION_CHANGED'):
         await repo.set_trail(identity, request)
     enable = request.model_copy(update={'command_id': 'enable', 'expected_revision': 4, 'enabled': True})
-    with pytest.raises(OptionDomainError, match='TRAIL_QUOTE_UNAVAILABLE'):
-        await repo.set_trail(identity, enable)
     repo.value = repo._change(frozen, active_close_intent_id='close-triggered',
-                             session={'status': 'EXIT_REQUESTED'})
-    with pytest.raises(OptionDomainError, match='TRAIL_HOLDING_UNAVAILABLE'):
-        await repo.set_trail(identity, enable)
-    assert repo.saved == ['TRAIL_MODE_CHANGED']
+                             session={'status':'EXIT_REQUESTED'})
+    requested = await repo.set_trail(identity, enable)
+    assert requested.trail_activation_pending and requested.trail_revision == 5
+    assert requested.active_close_intent_id == 'close-triggered'
+    assert requested.leg_stops == stops and requested.leg_targets == targets
+    disabled = await repo.set_trail(identity, request.model_copy(update={
+        'command_id':'withdraw-enable','expected_revision':5}))
+    assert not disabled.trail_activation_pending and not disabled.trail_mode.enabled
+    assert disabled.active_close_intent_id == 'close-triggered'
+    assert disabled.trail_revision == 6
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('during_refresh', ['current', 'exit', 'crossed', 'revision_changed', 'ownership_unknown',
-    'deadline', 'stream_recovered'])
-async def test_enable_trail_refreshes_missing_quote_once_and_rechecks_protection(monkeypatch, during_refresh):
+@pytest.mark.parametrize('signal', ['no_market','current','crossed'])
+async def test_trail_settings_apply_without_source_io_then_use_guardian_quotes(monkeypatch, signal):
+    from src.risk_service.options_protection import ExitState
     repo, spec = scenario()
     now = utc_datetime(spec.entry_policy.valid_from)
     repo._now = AsyncMock(return_value=now)
+    repo._writer = AsyncMock()
+    repo.exposure = SimpleNamespace(_lock=AsyncMock(return_value={'global_halt':False}))
+
+    @asynccontextmanager
+    async def sessions():
+        yield None
+
+    repo.sessions = sessions
+    monkeypatch.setattr('src.risk_service.options_protection.notify_committed', lambda *_:None)
     policy = spec.exit_policy.model_dump(mode='json')
     policy['rule'] = dict(mode='any', underlying_direction=None, underlying_stop=None, keep_take_profit=True,
         leg_prices=[dict(leg_id=leg.leg_id, entry='1', stop='0.6' if leg.ratio > 0 else '1.4',
                          take_profit='1.6' if leg.ratio > 0 else '0.4') for leg in spec.legs])
-    repo.value = repo._change(repo.value, reservation_id=None, exit_policy_override=OptionExitPolicy.model_validate(policy),
-        session={'actual_legs': [dict(leg_id=leg.leg_id, signed_contracts=leg.ratio) for leg in spec.legs]})
-    before = repo.value
+    repo.value = repo._change(repo.value, reservation_id=None,
+        exit_policy_override=OptionExitPolicy.model_validate(policy),
+        session={'status':'RECOVERING','actual_legs':[
+            dict(leg_id=leg.leg_id,signed_contracts=leg.ratio) for leg in spec.legs]})
     query = OptionMarketQuery(context=spec.execution_target, legs=spec.legs, bindings=spec.bindings,
         purpose='PROTECTION', max_age_ms=spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms)
     quotes = [Quote.model_validate({**dict.fromkeys(Quote.model_fields),
@@ -163,40 +176,27 @@ async def test_enable_trail_refreshes_missing_quote_once_and_rechecks_protection
         missing_contract_ids=[], observed_at=utc_string(now), expires_at=utc_string(now+timedelta(milliseconds=100)),
         capability_revision='fixture', capability_status='IMPLEMENTED', executable=True, quality_reasons=[])
     quote = OptionMarketEvidence(**snapshot, snapshot_hash=digest(snapshot))
+    state = ExitState(Decimal(repo.value.session.effective_stop_value))
 
-    def evaluate(details, market, *, now):
+    def evaluate(details, market, **kwargs):
         if market is None:
-            reasons = ['OWNERSHIP_REVIEW_REQUIRED'] if during_refresh == 'ownership_unknown' else ['MARKET_DATA_UNAVAILABLE']
-            return SimpleNamespace(action='RECONCILE'), None, None, reasons
-        assert market is quote
-        return SimpleNamespace(action='CLOSE' if during_refresh == 'crossed' else 'HOLD'), '1', None, []
+            return SimpleNamespace(action='RECONCILE',reason='MARKET_DATA_UNAVAILABLE',state=state), None, None, ['MARKET_DATA_UNAVAILABLE']
+        return SimpleNamespace(action='CLOSE' if signal=='crossed' else 'HOLD',
+            reason='STOP' if signal=='crossed' else None,state=state), '1', None, []
 
-    async def refresh(scope):
-        assert scope == before and repo.saved == []
-        if during_refresh == 'exit':
-            repo.value = repo._change(before, active_close_intent_id='triggered', session={'status':'EXIT_REQUESTED'})
-        if during_refresh == 'revision_changed':
-            repo.value = repo._change(before, trail_revision=1)
-        if during_refresh in {'deadline', 'stream_recovered'}:
-            if during_refresh == 'stream_recovered':
-                repo.value = before.model_copy(update={'market_evidence':quote})
-            await asyncio.Future()
-        return quote
-
-    monkeypatch.setattr('src.risk_service.options_protection.evaluate_protection', evaluate)
-    monkeypatch.setattr('src.risk_service.options_protection.TRAIL_QUOTE_REFRESH_SECONDS', .015)
-    read_market = AsyncMock(side_effect=refresh)
-    request = ProtectionTrailToggle(context=spec.execution_target, command_id='refresh-trail', expected_revision=0, enabled=True)
-    if during_refresh in {'current', 'stream_recovered'}:
-        result = await repo.set_trail(before.session.protection_session_id, request, read_market=read_market)
-        assert result.trail_mode.enabled and result.trail_revision == 1
+    evaluator = Mock(side_effect=evaluate)
+    monkeypatch.setattr('src.risk_service.options_protection.evaluate_protection', evaluator)
+    request = ProtectionTrailToggle(context=spec.execution_target, command_id='enable-trail', expected_revision=0, enabled=True)
+    identity = repo.value.session.protection_session_id
+    requested = await repo.set_trail(identity, request)
+    evaluator.assert_not_called()
+    assert requested.trail_activation_pending and requested.trail_mode is None
+    result = await repo.evaluate(identity,spec.execution_target,owner='guardian',epoch=2,
+                                 market=None if signal=='no_market' else quote)
+    assert result.trail_revision == 1
+    if signal == 'current':
+        assert result.trail_mode.enabled and not result.trail_activation_pending
         assert result.leg_stops == {spec.legs[0].leg_id: '0.6', spec.legs[1].leg_id: '1.4'}
-        assert repo.saved == ['TRAIL_MODE_CHANGED']
     else:
-        code = {'exit':'TRAIL_HOLDING_UNAVAILABLE', 'crossed':'TRAIL_LEVEL_CROSSED',
-                'revision_changed':'TRAIL_REVISION_CHANGED', 'ownership_unknown':'TRAIL_QUOTE_UNAVAILABLE',
-                'deadline':'TRAIL_QUOTE_UNAVAILABLE'}[during_refresh]
-        with pytest.raises(OptionDomainError, match=code):
-            await repo.set_trail(before.session.protection_session_id, request, read_market=read_market)
-        assert repo.saved == []
-    assert read_market.await_count == (0 if during_refresh == 'ownership_unknown' else 1)
+        assert result.trail_mode is None and result.trail_activation_pending
+        assert (result.close_reason == 'STOP') == (signal == 'crossed')
