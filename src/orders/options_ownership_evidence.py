@@ -1,6 +1,6 @@
 """Consistent, bounded Orders evidence for Account; never repair data on reads."""
 
-from asyncio import timeout, to_thread
+from asyncio import create_task, gather, timeout, to_thread
 from datetime import timezone
 from hashlib import sha256
 import logging
@@ -237,17 +237,22 @@ class OptionOwnershipRepository:
                 links=links,as_of=utc_string(now))
             return OrderIdentityEvidence(**body,checkpoint=digest(body))
 
-    async def snapshot(self, target, *, observed_runner_head, protection_query=None, research=False, include_group_history=False):
+    async def snapshot(self, target, *, observed_runner_head, protection_query=None, research=False,
+                       include_group_history=False, research_head_task=None):
         try:
             return await self._snapshot(target, observed_runner_head=observed_runner_head, protection_query=protection_query,
-                                        research=research, include_group_history=include_group_history)
+                                        research=research, include_group_history=include_group_history,
+                                        research_head_task=research_head_task)
         except ValidationError as exc:
             raise OptionDomainError("OWNERSHIP_AUTHORITY_CONFLICT", "Stored ownership evidence is malformed.", status=409) from exc
 
-    async def _snapshot(self, target, *, observed_runner_head, protection_query=None, research=False, include_group_history=False):
+    async def _snapshot(self, target, *, observed_runner_head, protection_query=None, research=False,
+                        include_group_history=False, research_head_task=None):
         target = ExecutionTarget.model_validate(target.model_dump(mode="json"))
         require(observed_runner_head is None or type(observed_runner_head) is int and 0 <= observed_runner_head <= 2**53 - 1,
                 "JOURNAL_CURSOR_INVALID", "A server-observed Runner head is required.")
+        require(research_head_task is None or (research and protection_query is not None and observed_runner_head is None),
+                'JOURNAL_CURSOR_INVALID', 'Only round reporting may overlap an independent Runner head read.')
         key = account_key(target)
         async with self.sessions() as session:
             research_as_of = None
@@ -326,6 +331,10 @@ class OptionOwnershipRepository:
                         reasons.add("ORDER_STATE_UNRESOLVED")
             require(len(unresolved) <= MAX_EVIDENCE_ROWS, "OWNERSHIP_EVIDENCE_LIMIT", "Unresolved evidence exceeds the snapshot budget.")
             consumed = await self._cursor(session, key)
+            if research_head_task is not None:
+                # A concurrent head can advance past this read view. That
+                # contributes lag and cannot certify newer financial facts.
+                observed_runner_head = await research_head_task
             if observed_runner_head is None:
                 reasons.add("BROKER_JOURNAL_UNAVAILABLE")
             elif consumed < observed_runner_head:
@@ -446,13 +455,21 @@ class OptionOwnershipService:
         # after reconnection. It neither collects callbacks nor needs the old
         # execution connection to remain active. Missing source coverage is
         # explicit; local orders, fills and ownership remain readable.
+        async def observe():
+            try:
+                async with timeout(RESEARCH_SOURCE_WAIT_SECONDS):
+                    return await self._observed_head(query.context, collect=False)
+            except TimeoutError:
+                return None
+
+        head = create_task(observe())
         try:
-            async with timeout(RESEARCH_SOURCE_WAIT_SECONDS):
-                head = await self._observed_head(query.context, collect=False)
-        except TimeoutError:
-            head = None
-        return await self.repository.snapshot(query.context, observed_runner_head=head,
-            protection_query=query, research=True, **({'include_group_history':True} if include_group_history else {}))
+            return await self.repository.snapshot(query.context, observed_runner_head=None, protection_query=query,
+                research=True, include_group_history=include_group_history, research_head_task=head)
+        finally:
+            if not head.done():
+                head.cancel()
+            await gather(head, return_exceptions=True)
 
     async def order_identity(self, query):
         from ati_shared_sdk.common.options.order_identity import OrderIdentityQuery

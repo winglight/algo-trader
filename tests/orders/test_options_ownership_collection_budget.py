@@ -116,18 +116,29 @@ async def test_foreground_keeps_retained_facts_with_explicit_unknown_source_cove
 async def test_reporting_returns_durable_fills_when_runner_head_is_slow(monkeypatch):
     monkeypatch.setattr('src.orders.options_ownership_evidence.RESEARCH_SOURCE_WAIT_SECONDS', .015)
     retained = object()
-    repository = N(snapshot=AsyncMock(return_value=retained))
+    database_started, runner_started = asyncio.Event(), asyncio.Event()
+
+    async def read_snapshot(*_, research_head_task, **__):
+        database_started.set()
+        await runner_started.wait()
+        assert await research_head_task is None
+        return retained
+
+    repository = N(snapshot=AsyncMock(side_effect=read_snapshot))
     service = OptionOwnershipService(repository, N(), N())
 
     async def wait_for_runner(*_, **__):
+        runner_started.set()
+        await database_started.wait()
         await asyncio.Future()
 
     monkeypatch.setattr(service, '_observed_head', wait_for_runner)
     query = ProtectionOrdersQuery(context=TARGET, protection_session_id='protection',
         basket_id='basket', round_id='round', plan_hash='a' * 64)
     assert await asyncio.wait_for(service.research_snapshot(query, include_group_history=True), .5) is retained
+    task = repository.snapshot.await_args.kwargs['research_head_task']
     repository.snapshot.assert_awaited_once_with(TARGET, observed_runner_head=None,
-        protection_query=query, research=True, include_group_history=True)
+        protection_query=query, research=True, include_group_history=True, research_head_task=task)
 
 
 @pytest.mark.asyncio

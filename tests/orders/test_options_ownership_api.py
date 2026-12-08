@@ -23,7 +23,12 @@ EVIDENCE = OrdersOwnershipEvidence(execution_target=TARGET, checkpoint="fixture"
 
 
 def service():
-    repo = SimpleNamespace(delivery_cursor=AsyncMock(return_value=0), snapshot=AsyncMock(return_value=EVIDENCE))
+    async def snapshot(*_, research_head_task=None, **__):
+        if research_head_task is not None:
+            await research_head_task
+        return EVIDENCE
+
+    repo = SimpleNamespace(delivery_cursor=AsyncMock(return_value=0), snapshot=AsyncMock(side_effect=snapshot))
     guard = SimpleNamespace(guard=AsyncMock())
     runner = SimpleNamespace(option_journal_events=AsyncMock(return_value=JournalPage(context=TARGET,
         after_sequence=0, head_sequence=0, next_sequence=0, has_more=False, events=[])))
@@ -123,15 +128,19 @@ def test_research_reads_retained_journal_without_the_current_execution_connectio
         assert await source.research_snapshot(query) == EVIDENCE
         source.guard.guard.assert_not_awaited()
         source.collector.collect.assert_not_awaited()
-        source.repository.snapshot.assert_awaited_once_with(TARGET, observed_runner_head=0,
-            protection_query=query, research=True)
+        head = source.repository.snapshot.await_args.kwargs['research_head_task']
+        assert head.result() == 0
+        source.repository.snapshot.assert_awaited_once_with(TARGET, observed_runner_head=None,
+            protection_query=query, research=True, include_group_history=False, research_head_task=head)
         source.repository.snapshot.reset_mock()
         source.runner.option_journal_events.return_value = JournalPage(
             context=TARGET.model_copy(update={'expected_generation': 9}),
             after_sequence=0, head_sequence=0, next_sequence=0, has_more=False, events=[])
         await source.research_snapshot(query)
+        head = source.repository.snapshot.await_args.kwargs['research_head_task']
+        assert head.result() is None
         source.repository.snapshot.assert_awaited_once_with(TARGET,
-            observed_runner_head=None, protection_query=query, research=True)
+            observed_runner_head=None, protection_query=query, research=True, include_group_history=False, research_head_task=head)
     asyncio.run(scenario())
 
 
@@ -148,10 +157,13 @@ def test_research_group_history_is_opt_in_on_the_existing_read_scope():
                 response = await http.post(path, json=query.model_dump(mode='json'),
                     headers={'Authorization':'Bearer ' + TOKENS['options'], 'Accept':accept})
                 assert response.status_code == 200
-        assert source.repository.snapshot.await_args_list == [
-            call(TARGET, observed_runner_head=0, protection_query=query, research=True),
-            call(TARGET, observed_runner_head=0, protection_query=query, research=True, include_group_history=True),
-        ]
+        calls = source.repository.snapshot.await_args_list
+        assert len(calls) == 2
+        for requested, invocation in zip((False,True),calls,strict=True):
+            head = invocation.kwargs['research_head_task']
+            assert head.result() == 0
+            assert invocation == call(TARGET, observed_runner_head=None, protection_query=query, research=True,
+                include_group_history=requested, research_head_task=head)
     asyncio.run(scenario())
 
 
