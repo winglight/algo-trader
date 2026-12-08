@@ -64,6 +64,28 @@ async def pending_option_groups(session, target, groups, pending):
     return unresolved
 
 
+async def round_pending_events(session, key, round_id):
+    return await rows(session, """SELECT DISTINCT r.receipt_id,g.group_id
+        FROM option_order_raw_inbox r
+        JOIN JSON_TABLE(r.normalized,'$' COLUMNS (
+            client_ref VARCHAR(48) PATH '$.correlation.client_order_ref',
+            native_id VARCHAR(128) PATH '$.correlation.broker_order_id',
+            native_session VARCHAR(128) PATH '$.correlation.broker_order_session_key',
+            NESTED PATH '$.facts[*]' COLUMNS (
+                batch_client_ref VARCHAR(48) PATH '$.correlation.client_order_ref',
+                batch_native_id VARCHAR(128) PATH '$.correlation.broker_order_id',
+                batch_native_session VARCHAR(128) PATH '$.correlation.broker_order_session_key'))) f
+        JOIN option_order_group g ON g.account_key=r.account_key AND g.round_id=:round
+        WHERE r.account_key=:key AND r.processing_state<>'APPLIED' AND (
+            EXISTS (SELECT 1 FROM option_order_client_ref c WHERE c.group_id=g.group_id
+                AND c.client_order_ref=BINARY COALESCE(f.batch_client_ref,f.client_ref))
+            OR EXISTS (SELECT 1 FROM option_broker_order_link l WHERE l.group_id=g.group_id
+                AND l.broker_order_id=BINARY COALESCE(f.batch_native_id,f.native_id)
+                AND l.broker_order_session_key=BINARY COALESCE(f.batch_native_session,f.native_session)))
+        ORDER BY r.receipt_id,g.group_id LIMIT :limit""",
+        dict(key=key, round=round_id, limit=MAX_EVIDENCE_ROWS+1))
+
+
 async def research_group_history(session, query):
     """Use original native end times and durable local unsent receipts."""
     records = await rows(session, """SELECT g.group_id,g.created_at,
@@ -139,13 +161,18 @@ class OptionOwnershipRepository:
             require(count["n"] <= MAX_EVIDENCE_ROWS, "OWNERSHIP_EVIDENCE_LIMIT", "Account ownership requires a larger snapshot workflow.")
 
     @staticmethod
-    async def _verified_native_links(session, key, groups, group_id=None):
+    async def _verified_native_links(session, key, groups, group_id=None, research_round=None):
+        scope = {'key': key, 'group_id': group_id}
         where = ' AND l.group_id=:group_id' if group_id is not None else ''
+        if research_round is not None:
+            scope['round'] = research_round.round_id
+            where += ''' AND EXISTS (SELECT 1 FROM option_order_group g
+                WHERE g.group_id=l.group_id AND g.account_key=:key AND g.round_id=:round)'''
         limit = 1001 if group_id is not None else MAX_EVIDENCE_ROWS+1
         links = await rows(session, """SELECT l.*,r.account_key AS raw_account,r.raw_payload,r.raw_hash,
             r.normalized,r.normalized_hash,r.processing_state FROM option_broker_order_link l
             JOIN option_order_raw_inbox r ON r.receipt_id=l.evidence_receipt_id
-            WHERE l.account_key=:key"""+where+' ORDER BY l.link_key LIMIT :limit', {"key": key,'group_id':group_id,'limit':limit})
+            WHERE l.account_key=:key"""+where+' ORDER BY l.link_key LIMIT :limit', {**scope, 'limit':limit})
         require(len(links)<limit,'ORDER_IDENTITY_LIMIT','Native linkage exceeds its bounded view.')
         verified = []
         for batch in retained_batches(links):
@@ -181,8 +208,9 @@ class OptionOwnershipRepository:
         return result
 
     @classmethod
-    async def _native_refs(cls, session, key, groups):
-        return sorted(item['broker_order_ref'] for item in await cls._verified_native_links(session,key,groups))
+    async def _native_refs(cls, session, key, groups, *, research_round=None):
+        return sorted(item['broker_order_ref'] for item in await cls._verified_native_links(
+            session,key,groups,research_round=research_round))
 
     async def order_identity(self, query):
         from ati_shared_sdk.common.options.order_identity import OrderIdentityEvidence
@@ -223,19 +251,32 @@ class OptionOwnershipRepository:
         key = account_key(target)
         async with self.sessions() as session:
             research_as_of = None
-            if research and protection_query is not None:
+            research_round = (ProtectionOrdersQuery.model_validate(protection_query.model_dump(mode='json'))
+                              if research and protection_query is not None else None)
+            if research_round is not None:
+                # Reports verify the requested round. Account and Risk retain
+                # the full ownership authority through their existing paths.
+                require(research_round.context == target, 'EXECUTION_TARGET_CHANGED', 'Research query differs from observed context.')
                 research_as_of = await _research_read_view(session, target)
             else:
                 await lock_account(session, target)
-            await self._bounds(session, key)
+                await self._bounds(session, key)
             scope = protection_query.protection_session_id if protection_query else None
             round_id = protection_query.round_id if protection_query else None
+            params = dict(key=key, scope=scope, round=round_id, limit=MAX_EVIDENCE_ROWS + 1)
+            condition = ' AND (round_id=:round OR session_id=:scope)' if research_round is not None else ''
             states = await rows(session, """SELECT group_id,basket_id,round_id,session_id,action,status,request,
                 payload_hash,frozen_spec,plan_hash,progress_reasons,resource_version,active_close_key,admission_phase,
                 IF(session_id=:scope OR round_id=:round,dispatch_receipt,NULL) AS dispatch_receipt,
                 IF(session_id=:scope OR round_id=:round,dispatch_receipt_hash,NULL) AS dispatch_receipt_hash
-                FROM option_order_group WHERE account_key=:key""", dict(key=key, scope=scope, round=round_id))
-            account, states, groups, projection, facts, allocations = await ownership_projection(session, target, states=states)
+                FROM option_order_group WHERE account_key=:key""" + condition + ' LIMIT :limit', params)
+            require(len(states) <= MAX_EVIDENCE_ROWS, 'OWNERSHIP_EVIDENCE_LIMIT', 'Order groups exceed their snapshot budget.')
+            if research_round is not None:
+                require(all((state['basket_id'],state['round_id'],state['plan_hash'],state['session_id']) ==
+                        (research_round.basket_id,round_id,research_round.plan_hash,scope) for state in states),
+                        'PROTECTION_SCOPE_CONFLICT', 'Protection session differs from the retained Orders plan.')
+            account, states, groups, projection, facts, allocations = await ownership_projection(
+                session, target, states=states, research_round=research_round)
             if account is None and research_as_of is not None:
                 # The first mutation initializes the database defaults. An
                 # empty historical read need not create a financial account.
@@ -244,8 +285,10 @@ class OptionOwnershipRepository:
                 account = dict(account_sequence=0, raw_sequence=0, ownership_sequence=0, ownership_reasons=None)
             for batch in retained_batches(states):
                 await to_thread(_verify_group_authority, batch, groups)
+            lot_condition = ' AND basket_id=:basket AND round_id=:round' if research_round is not None else ''
             stored = {item["lot_id"]: item for item in await rows(session,
-                "SELECT * FROM option_owned_lot WHERE account_key=:key", {"key": key})}
+                "SELECT * FROM option_owned_lot WHERE account_key=:key" + lot_condition,
+                {**params, 'basket':research_round.basket_id if research_round is not None else None})}
             require(set(stored) == set(projection.lots), "OWNERSHIP_AUTHORITY_CONFLICT", "Owned lot inventory differs from unique executions.")
             lots = []
             for identity, lot in sorted(projection.lots.items()):
@@ -260,13 +303,14 @@ class OptionOwnershipRepository:
             for allocation in allocations:
                 require(allocation["consumed_contracts"] == projection.consumed.get((allocation["group_id"], allocation["lot_id"]), 0),
                         "ALLOCATION_AUTHORITY_CONFLICT", "Consumed close allocation differs from executions.")
-            require(account["ownership_sequence"] == account["account_sequence"] and
-                    set(payload(account["ownership_reasons"]) or []) == projection.reasons,
+            require(account["ownership_sequence"] == account["account_sequence"] and (research_round is not None or
+                    set(payload(account["ownership_reasons"]) or []) == projection.reasons),
                     "OWNERSHIP_AUTHORITY_CONFLICT", "Stored ownership checkpoint differs from its financial authority.")
-            owned = await self._native_refs(session, key, groups)
-            pending = await rows(session, """SELECT receipt_id,IF(:scoped,normalized,NULL) AS normalized FROM option_order_raw_inbox
+            owned = await self._native_refs(session, key, groups, research_round=research_round)
+            pending = (await round_pending_events(session, key, round_id) if research_round is not None else
+                await rows(session, """SELECT receipt_id,IF(:scoped,normalized,NULL) AS normalized FROM option_order_raw_inbox
                 WHERE account_key=:key AND processing_state<>'APPLIED' ORDER BY receipt_id LIMIT :limit""",
-                {"key": key, "scoped": protection_query is not None, "limit": MAX_EVIDENCE_ROWS + 1})
+                {"key": key, "scoped": protection_query is not None, "limit": MAX_EVIDENCE_ROWS + 1}))
             unresolved = {item["receipt_id"] for item in pending}
             reasons = set(projection.reasons)
             recovery = await row(session, "SELECT recovery_id FROM option_protection_recovery WHERE account_key=:key AND phase='PENDING' LIMIT 1", {"key": key})
@@ -293,7 +337,7 @@ class OptionOwnershipRepository:
             wire = dict(execution_target=target.model_dump(mode="json"), as_of=utc_string(now), complete=not reasons,
                 lots=[lot.model_dump(mode="json") for lot in lots], allocated_lifecycle_refs=sorted(projection.allocated_lifecycle_refs),
                 unresolved_order_refs=sorted(unresolved), owned_order_refs=owned, quality_reasons=sorted(reasons))
-            fee_refs = await allocated_fee_refs(session, key)
+            fee_refs = await allocated_fee_refs(session, key, research_round=research_round)
             if fee_refs:
                 wire["allocated_fee_refs"] = fee_refs
             # Account persists this entire evidence object with its checkpoint.
@@ -306,12 +350,15 @@ class OptionOwnershipRepository:
             query = ProtectionOrdersQuery.model_validate(protection_query.model_dump(mode="json"))
             require(query.context == target, "EXECUTION_TARGET_CHANGED", "Protection query differs from observed context.")
             selected = []
-            pending_groups = await pending_option_groups(session, target, groups, pending)
+            pending_groups = ({item['group_id'] for item in pending} if research_round is not None else
+                              await pending_option_groups(session, target, groups, pending))
             corrections = {item['group_id'] for item in allocations if item['released']
                 and effective_consumption(item) != item['consumed_contracts']}
             reprices = {}
-            for reprice in await rows(session, """SELECT group_id,request_payload FROM option_reprice_request
-                    WHERE account_key=:key AND phase='PENDING'""", {'key': key}):
+            reprice_scope = ''' AND EXISTS (SELECT 1 FROM option_order_group g WHERE g.group_id=r.group_id
+                AND g.account_key=:key AND g.round_id=:round)''' if research_round is not None else ''
+            for reprice in await rows(session, """SELECT r.group_id,r.request_payload FROM option_reprice_request r
+                    WHERE r.account_key=:key AND r.phase='PENDING'""" + reprice_scope, params):
                 reprices.setdefault(reprice['group_id'], reprice)
             for state in states:
                 group = groups[state["group_id"]]
@@ -374,8 +421,7 @@ class OptionOwnershipRepository:
             from .options_round_financials import round_financial_facts
             body.update(await round_financial_facts(session, query))
             from .options_external_close import booked_closes
-            lot_ids = {item['lot_id'] for item in selected_lots}
-            external = [item.model_dump(mode='json') for item in await booked_closes(session, target) if item.lot_id in lot_ids]
+            external = [item.model_dump(mode='json') for item in await booked_closes(session, target, research_round=query)]
             if external:
                 body['external_closes'] = external
             if include_group_history:

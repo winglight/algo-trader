@@ -16,12 +16,25 @@ from ati_shared_sdk.common.options.errors import require
 from .options_store import lock_account, row
 
 
-async def delivery_balances(session, target):
-    from .options_lifecycle_allocation import latest
-    originals = project_delivery_lots(await latest(session, target))
-    records = (await session.execute('SELECT * FROM order_delivery_close WHERE account_key=:key LIMIT 10001',
-        {'key': account_key(target)})).mappings().all()
+async def delivery_records(session, target, *, research_round=None):
+    params = {'key': account_key(target)}
+    condition = ''
+    if research_round is not None:
+        params.update(basket=research_round.basket_id, round=research_round.round_id)
+        condition = """ AND BINARY JSON_VALUE(request_payload,'$.basket_id')=:basket
+                         AND BINARY JSON_VALUE(request_payload,'$.round_id')=:round"""
+    records = (await session.execute('SELECT * FROM order_delivery_close WHERE account_key=:key'
+        + condition + ' ORDER BY command_id LIMIT 10001', params)).mappings().all()
     require(len(records) <= 10000, 'OWNERSHIP_EVIDENCE_LIMIT', 'Delivery close history exceeds its evidence bound.')
+    return records
+
+
+async def delivery_balances(session, target, *, research_round=None):
+    from .options_lifecycle_allocation import latest
+    originals = project_delivery_lots(await latest(session, target, research_round=research_round))
+    if research_round is not None:
+        originals = [lot for lot in originals if (lot.basket_id,lot.round_id) == (research_round.basket_id,research_round.round_id)]
+    records = await delivery_records(session, target, research_round=research_round)
     quantities = {}
     identities = {lot.lot_id for lot in originals}
     for stored in records:

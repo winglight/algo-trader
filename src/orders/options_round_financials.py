@@ -6,7 +6,7 @@ from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value, utc_string
 from ati_shared_sdk.common.options.errors import require
 
-from .delivery_close import DeliveryCloseRepository, delivery_balances
+from .delivery_close import DeliveryCloseRepository, delivery_balances, delivery_records
 from .options_lifecycle_allocation import latest
 from .options_store import row
 
@@ -14,7 +14,7 @@ from .options_store import row
 async def round_financial_facts(session, query):
     target = query.context
     effects = []
-    for receipt in await latest(session, target):
+    for receipt in await latest(session, target, research_round=query):
         choices = [item for item in receipt.attributions if (item.basket_id, item.round_id) == (query.basket_id, query.round_id)]
         if not choices:
             continue
@@ -22,12 +22,9 @@ async def round_financial_facts(session, query):
         effects.append(dict(context=target.model_dump(mode='json'), source=event.source, activity_id=event.activity_id,
             event_ref=event.revision_ref, revision=event.revision, kind=event.kind, effective_at=event.effective_at,
             effective_date=event.effective_date, attributions=[item.model_dump(mode='json') for item in choices]))
-    balances = [lot for lot in await delivery_balances(session, target)
-        if (lot.basket_id, lot.round_id) == (query.basket_id, query.round_id)]
+    balances = await delivery_balances(session, target, research_round=query)
     lots = {lot.lot_id: lot for lot in balances}
-    records = (await session.execute('SELECT * FROM order_delivery_close WHERE account_key=:key ORDER BY command_id LIMIT 10001',
-        dict(key=account_key(target)))).mappings().all()
-    require(len(records) <= 10000, 'PERFORMANCE_EVIDENCE_LIMIT', 'Delivery exit evidence exceeds its bounded snapshot.')
+    records = await delivery_records(session, target, research_round=query)
     exits, count = [], 0
     for stored in records:
         request = DeliveryCloseRepository.request(stored)

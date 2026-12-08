@@ -16,9 +16,16 @@ async def enrich_option_orders(repository, records, payloads):
     for (adapter, account), selected in scopes.items():
         if not adapter or not account:
             continue
-        # One detached read includes every opening, close allocation and current
-        # execution revision. A page/date filter must never drop cost basis.
-        rows = await repository.fetch_all("""SELECT o.*, f.id AS financial_id,f.adapter_execution_id,f.fill_time,
+        selected_ids = tuple(dict.fromkeys(str(record.id) for record, _ in selected))
+        placeholders = ','.join('?' for _ in selected_ids)
+        # Resolve the visible orders to their original rounds in SQL. Keep
+        # earlier openings within those rounds so a date window preserves basis.
+        rows = await repository.fetch_all(f"""WITH selected_rounds AS (
+            SELECT DISTINCT g.account_key,g.round_id FROM orders o
+            JOIN option_order_leg l ON l.order_id=o.id JOIN option_order_group g ON g.group_id=l.group_id
+            WHERE o.adapter_id=? AND o.account=?
+              AND (o.id IN ({placeholders}) OR o.parent_order_id IN ({placeholders})))
+            SELECT o.*, f.id AS financial_id,f.adapter_execution_id,f.fill_time,
             f.quantity_decimal AS quantity,f.price_decimal AS price,f.commission_decimal AS commission,
             f.price_multiplier_decimal AS price_multiplier,f.currency,f.commission_currency,
             e.payload AS fill_payload,e.payload_hash AS fill_hash,g.round_id,g.action AS option_action,
@@ -30,9 +37,10 @@ async def enrich_option_orders(repository, records, payloads):
             FROM order_fills f JOIN orders o ON o.id=f.order_id
             JOIN option_execution_identity e ON e.order_fill_id=f.id
             JOIN option_order_leg l ON l.order_id=o.id JOIN option_order_group g ON g.group_id=l.group_id
+            JOIN selected_rounds s ON s.account_key=g.account_key AND s.round_id=g.round_id
             WHERE o.adapter_id=? AND o.account=? AND NOT EXISTS
               (SELECT 1 FROM option_execution_identity newer WHERE newer.order_fill_id=e.order_fill_id AND newer.revision>e.revision)
-            ORDER BY f.fill_time,f.id""", (adapter, account))
+            ORDER BY f.fill_time,f.id""", (adapter, account, *selected_ids, *selected_ids, adapter, account))
         facts = []
         for raw in rows:
             fill = strict_json_loads(raw['fill_payload'])

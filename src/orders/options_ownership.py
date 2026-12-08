@@ -61,7 +61,8 @@ def _financial_fills(facts, groups):
     return fills, by_fill
 
 
-async def ownership_projection(session, target, *, exclude_lifecycle_activity=None, updating_lots=False, states=None):
+async def ownership_projection(session, target, *, exclude_lifecycle_activity=None, updating_lots=False, states=None,
+                               research_round=None):
     """Read the financial authority under the caller's stable account lock or read view."""
     started = perf_counter()
     key = account_key(target)
@@ -77,12 +78,24 @@ async def ownership_projection(session, target, *, exclude_lifecycle_activity=No
         terms.update(await asyncio.to_thread(_group_terms, batch))
     groups = {identity: group for identity, (group, _) in terms.items()}
     commands_done = perf_counter()
+    scope = {'key': key}
+    group_condition = ''
+    scoped_limit = ''
+    if research_round is not None:
+        scope.update(round=research_round.round_id, basket=research_round.basket_id,
+                     session=research_round.protection_session_id, plan=research_round.plan_hash)
+        group_condition = ' AND g.round_id=:round AND g.basket_id=:basket AND g.session_id=:session AND g.plan_hash=:plan'
+        scoped_limit = ' LIMIT 10001'
     facts = await rows(session, """SELECT e.payload,e.payload_hash,e.fill_id,e.order_fill_id,f.order_id,f.adapter_execution_id,
         f.quantity_decimal,f.price_decimal,f.price_multiplier_decimal,l.group_id AS linked_group,l.leg_id AS linked_leg
         FROM option_execution_identity e JOIN order_fills f ON f.id=e.order_fill_id
         LEFT JOIN option_order_leg l ON l.order_id=f.order_id
+        """ + ('JOIN option_order_group g ON g.group_id=l.group_id AND g.account_key=e.account_key' if research_round else '') + """
         WHERE e.account_key=:key AND NOT EXISTS
-        (SELECT 1 FROM option_execution_identity newer WHERE newer.order_fill_id=e.order_fill_id AND newer.revision>e.revision)""", {"key": key})
+        (SELECT 1 FROM option_execution_identity newer WHERE newer.order_fill_id=e.order_fill_id AND newer.revision>e.revision)"""
+        + group_condition + scoped_limit, scope)
+    require(research_round is None or len(facts) <= 10000,
+            'RESEARCH_EVIDENCE_LIMIT', 'Execution history exceeds the requested round budget.')
     fills, by_fill = [], {}
     for batch in retained_batches(facts):
         verified, linked = await asyncio.to_thread(_financial_fills, batch, groups)
@@ -90,7 +103,10 @@ async def ownership_projection(session, target, *, exclude_lifecycle_activity=No
         by_fill.update(linked)
     fills_done = perf_counter()
     allocation_rows = await rows(session, """SELECT a.* FROM option_close_allocation a
-        JOIN option_order_group g ON g.group_id=a.group_id WHERE g.account_key=:key""", {"key": key})
+        JOIN option_order_group g ON g.group_id=a.group_id WHERE g.account_key=:key"""
+        + group_condition + scoped_limit, scope)
+    require(research_round is None or len(allocation_rows) <= 10000,
+            'RESEARCH_EVIDENCE_LIMIT', 'Close allocations exceed the requested round budget.')
     from .options_allocation_reconciliation import verify_consumption
     allocations, released, released_consumed, receipts = {}, set(), {}, {}
     expected_allocations = {(identity, value.lot_id): value for identity, (_, requested) in terms.items() for value in requested}
@@ -110,9 +126,10 @@ async def ownership_projection(session, target, *, exclude_lifecycle_activity=No
     projection = await asyncio.to_thread(project_owned_lots, target, groups, fills, allocations=allocations,
         released_groups=frozenset(released), released_consumed=released_consumed)
     from .options_lifecycle_allocation import apply_lifecycle_projection
-    await apply_lifecycle_projection(session, target, projection, exclude_activity=exclude_lifecycle_activity)
+    await apply_lifecycle_projection(session, target, projection, exclude_activity=exclude_lifecycle_activity,
+                                     research_round=research_round)
     from .options_external_close import apply_external_close_projection
-    await apply_external_close_projection(session, target, projection)
+    await apply_external_close_projection(session, target, projection, research_round=research_round)
     if perf_counter()-started > .3:
         from .options_retained_authority import _validated
         cache = _validated.cache_info()

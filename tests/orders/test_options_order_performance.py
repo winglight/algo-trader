@@ -27,6 +27,9 @@ def project(rows,ids):
     repo=N(fetch_all=AsyncMock(return_value=deepcopy(rows)))
     asyncio.run(enrich_option_orders(repo,records,payloads))
     assert repo.fetch_all.await_count==1
+    sql, params = repo.fetch_all.await_args.args
+    assert 'JOIN selected_rounds s ON s.account_key=g.account_key AND s.round_id=g.round_id' in sql
+    assert params == ('alpaca_paper','account',*map(str,ids),*map(str,ids),'alpaca_paper','account')
     return payloads
 
 

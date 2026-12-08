@@ -32,9 +32,19 @@ def checked_receipt(item):
     return fee
 
 
-async def allocated_fee_refs(session, key):
+async def allocated_fee_refs(session, key, *, research_round=None):
     """Expose allocations only with their original fee and financial revision."""
-    receipts = await rows(session, "SELECT * FROM option_account_fee_receipt WHERE account_key=:key AND state='APPLIED' ORDER BY fee_key LIMIT 10001", {"key": key})
+    params = {'key': key}
+    condition = ''
+    if research_round is not None:
+        params.update(basket=research_round.basket_id, round=research_round.round_id)
+        condition = ''' AND EXISTS (SELECT 1 FROM option_execution_identity e
+            JOIN order_fills f ON f.id=e.order_fill_id JOIN option_order_leg l ON l.order_id=f.order_id
+            JOIN option_order_group g ON g.group_id=l.group_id
+            WHERE e.account_key=r.account_key AND e.fill_id=r.fill_id
+                AND g.account_key=:key AND g.basket_id=:basket AND g.round_id=:round)'''
+    receipts = await rows(session, "SELECT r.* FROM option_account_fee_receipt r WHERE r.account_key=:key AND r.state='APPLIED'"
+        + condition + ' ORDER BY r.fee_key LIMIT 10001', params)
     require(len(receipts) <= 10000, "OWNERSHIP_EVIDENCE_LIMIT", "Fee allocation evidence exceeds the snapshot budget.")
     result = []
     for item in receipts:

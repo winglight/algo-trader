@@ -44,22 +44,31 @@ def retained(state):
     return receipt
 
 
-async def latest(session, target):
+async def latest(session, target, *, research_round=None):
     from .options_ownership import rows
+    scope = {'key': account_key(target)}
+    condition = ''
+    if research_round is not None:
+        scope.update(round=research_round.round_id, basket=research_round.basket_id)
+        condition = """ AND EXISTS (SELECT 1 FROM JSON_TABLE(a.receipt,'$.attributions[*]' COLUMNS (
+            basket_id VARCHAR(128) PATH '$.basket_id',round_id VARCHAR(128) PATH '$.round_id')) scope
+            WHERE BINARY scope.basket_id=:basket AND BINARY scope.round_id=:round)"""
     states = await rows(session, """SELECT a.* FROM option_lifecycle_allocation a
         WHERE a.account_key=:key AND NOT EXISTS (SELECT 1 FROM option_lifecycle_allocation newer
-        WHERE newer.account_key=a.account_key AND newer.activity_key=a.activity_key AND newer.revision>a.revision)
-        ORDER BY a.activity_key LIMIT 10001""", {"key": account_key(target)})
+        WHERE newer.account_key=a.account_key AND newer.activity_key=a.activity_key AND newer.revision>a.revision)"""
+        + condition + ' ORDER BY a.activity_key LIMIT 10001', scope)
     require(len(states) <= 10000, "OWNERSHIP_EVIDENCE_LIMIT", "Lifecycle ownership snapshot exceeds its bound.")
     return [retained(state) for state in states]
 
 
-async def apply_lifecycle_projection(session, target, projection, *, exclude_activity=None):
+async def apply_lifecycle_projection(session, target, projection, *, exclude_activity=None, research_round=None):
     delivery_review = False
-    for receipt in await latest(session, target):
+    for receipt in await latest(session, target, research_round=research_round):
         if activity_key(receipt.event) == exclude_activity:
             continue
         for item in receipt.attributions:
+            if research_round is not None and (item.basket_id,item.round_id) != (research_round.basket_id,research_round.round_id):
+                continue
             lot = projection.lots.get(item.lot_id)
             require(lot is not None and (lot.basket_id, lot.round_id, lot.leg_id, lot.contract_id) ==
                     (item.basket_id, item.round_id, item.leg_id, item.contract_id)
@@ -77,7 +86,7 @@ async def apply_lifecycle_projection(session, target, projection, *, exclude_act
             delivery_review = True
     if delivery_review:
         from .delivery_close import delivery_balances
-        balances = await delivery_balances(session, target)
+        balances = await delivery_balances(session, target, research_round=research_round)
         if any(lot.signed_remaining_shares or lot.reserved_close_shares for lot in balances):
             projection.reasons.add("DELIVERED_ASSET_REVIEW_REQUIRED")
 

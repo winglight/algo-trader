@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+from types import SimpleNamespace
 from urllib.parse import urlparse
 from uuid import uuid4
 
@@ -211,13 +212,59 @@ async def test_research_snapshot_includes_original_group_clock_only_when_request
 
 
 @pytest.mark.asyncio
+async def test_research_snapshot_reads_only_the_requested_round_with_account_safety_intact():
+    from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery
+    from src.orders.options_inbox import OptionEventInbox
+    from src.orders.options_order_performance import enrich_option_orders
+    from src.orders.options_ownership_evidence import OptionOwnershipRepository
+    from src.orders.repository import OrderRepository
+    from tests.orders.test_options_inbox_mariadb import staged, status
+
+    async with database() as (repo, fills, sessions, target):
+        spec, requested = inputs(target)
+        other_spec, other = inputs(target, suffix='other')
+        await prepare(repo, sessions, spec, requested)
+        await prepare(repo, sessions, other_spec, other)
+        for command in (requested, other):
+            for leg in (0, 1):
+                await record(repo, fills, target, command, leg_index=leg, fill_id=f'{command.order_group.intent_id}-{leg}')
+        group = requested.order_group
+        query = ProtectionOrdersQuery(context=target,protection_session_id=group.protection_session_id,
+            basket_id=group.basket_id,round_id=group.round_id,plan_hash=group.plan_hash)
+        async with sessions() as session:
+            await session.execute('UPDATE option_order_group SET payload_hash=:different WHERE group_id=:other',
+                dict(different='0'*64,other=other.order_group.order_group_id))
+        repository = OptionOwnershipRepository(sessions)
+        result = await repository.snapshot(target,observed_runner_head=0,protection_query=query,research=True)
+        assert {fill.order_group_id for fill in result.fills} == {group.order_group_id}
+        assert len(result.protection.ownership.lots) == 2
+        assert result.protection.ownership.complete
+        local = await repo.details(target,group.order_group_id)
+        order_id = local['leg_progress'][0]['order_id']
+        order = SimpleNamespace(id=order_id,asset_class='US_OPTION',sec_type='OPT',adapter_id='alpaca_paper',
+                                account=target.account_id)
+        payloads = [{}]
+        await enrich_option_orders(OrderRepository(sessions),[order],payloads)
+        assert payloads[0]['fill_price'] == 1.123456789012
+
+        inbox = OptionEventInbox(sessions)
+        unrelated = await staged(inbox,target,status(target,other,'ACKNOWLEDGED'))
+        receipt = await staged(inbox,target,dict(kind='BATCH',facts=[status(target,requested,'ACKNOWLEDGED')]))
+        pending = await repository.snapshot(target,observed_runner_head=0,protection_query=query,research=True)
+        assert receipt in pending.protection.ownership.unresolved_order_refs
+        assert unrelated not in pending.protection.ownership.unresolved_order_refs
+        with pytest.raises(OptionDomainError,match='GROUP_AUTHORITY_CONFLICT'):
+            await repository.snapshot(target,observed_runner_head=0)
+
+
+@pytest.mark.asyncio
 async def test_research_read_view_allows_writer_renewal_fills_and_close_dispatch(monkeypatch):
     from ati_shared_sdk.common.options.canonical import digest, utc_datetime
     from ati_shared_sdk.common.options.orders_control import WriterLeaseRenew
     from ati_shared_sdk.common.options.protection import ProtectionOrdersQuery
     from sqlalchemy.exc import DBAPIError
     from src.orders.options_dispatch import OptionGroupDispatchRepository
-    from src.orders.options_ownership_evidence import OptionOwnershipRepository
+    from src.orders import options_ownership_evidence as evidence
 
     async with database() as (repo, fills, sessions, target):
         spec, opening = inputs(target)
@@ -232,19 +279,20 @@ async def test_research_read_view_allows_writer_renewal_fills_and_close_dispatch
         try:
             async with readers() as session:
                 await session.execute("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
-            research = OptionOwnershipRepository(readers)
+            research = evidence.OptionOwnershipRepository(readers)
             view_open, resume = asyncio.Event(), asyncio.Event()
-            bounds = research._bounds
+            read_view = evidence._research_read_view
 
-            async def pause_after_read_view(session, key):
+            async def pause_after_read_view(session, target):
+                observed = await read_view(session, target)
                 with pytest.raises(DBAPIError) as read_only:
                     await session.execute("UPDATE option_order_account SET account_key=account_key WHERE 1=0")
                 assert read_only.value.orig.args[0] == 1792  # ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION
                 view_open.set()
                 await resume.wait()
-                await bounds(session, key)
+                return observed
 
-            monkeypatch.setattr(research, "_bounds", pause_after_read_view)
+            monkeypatch.setattr(evidence, '_research_read_view', pause_after_read_view)
             history = asyncio.create_task(research.snapshot(target, observed_runner_head=0,
                 protection_query=query, research=True, include_group_history=True))
             try:

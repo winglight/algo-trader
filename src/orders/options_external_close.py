@@ -91,19 +91,25 @@ def stored_close(target, stored):
                                receipt_id=stored['receipt_id'], execution_key=stored['execution_key'], execution=fact)
 
 
-async def booked_closes(session, target):
+async def booked_closes(session, target, *, research_round=None):
     if target.broker != 'IBKR':
         return []
+    params = {'key': account_key(target)}
+    condition = ''
+    if research_round is not None:
+        params.update(basket=research_round.basket_id, round=research_round.round_id)
+        condition = """ AND EXISTS (SELECT 1 FROM option_owned_lot l WHERE l.lot_id=a.lot_id
+            AND l.account_key=:key AND l.basket_id=:basket AND l.round_id=:round)"""
     records = await rows(session, """SELECT a.*,r.source,r.raw_payload,r.raw_hash,r.normalized,r.normalized_hash,r.processing_state
         FROM option_external_close_execution a JOIN option_order_raw_inbox r
           ON r.receipt_id=a.receipt_id AND r.account_key=a.account_key
-        WHERE a.account_key=:key ORDER BY a.financial_sequence LIMIT 10001""", {'key': account_key(target)})
+        WHERE a.account_key=:key""" + condition + ' ORDER BY a.financial_sequence LIMIT 10001', params)
     require(len(records) <= 10000, 'OWNERSHIP_EVIDENCE_LIMIT', 'External close evidence exceeds its bounded snapshot.')
     return [stored_close(target, item) for item in records]
 
 
-async def apply_external_close_projection(session, target, projection):
-    for close in await booked_closes(session, target):
+async def apply_external_close_projection(session, target, projection, *, research_round=None):
+    for close in await booked_closes(session, target, research_round=research_round):
         fact, lot = close.execution, projection.lots.get(close.lot_id)
         require(lot is not None and (lot.leg_id, lot.contract_id) == (close.leg_id, fact.contract_id)
                 and lot.direction == (1 if fact.side == 'SELL' else -1),
