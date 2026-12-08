@@ -43,7 +43,7 @@ async def test_idle_waits_without_state_queries_and_only_relevant_event_replays(
     manager, signals, stop = Manager(), Signals(), asyncio.Event()
     broadcast, refresh = AsyncMock(), Mock()
     monitor = LicenseMonitor(manager, signals=signals, redis_client=object(), refresh=refresh,
-        broadcast=broadcast, enabled=lambda: False)
+        broadcast=broadcast, enabled=lambda state: False)
     task = asyncio.create_task(monitor.run(stop))
     try:
         await until(lambda: broadcast.await_count == 1)
@@ -66,7 +66,7 @@ async def test_cache_lease_keepalive_only_writes_frozen_evidence():
     manager, stop = Manager(), asyncio.Event()
     broadcast = AsyncMock()
     monitor = LicenseMonitor(manager, signals=Signals(), redis_client=object(), refresh=Mock(),
-        broadcast=broadcast, enabled=lambda: False, cache_ttl=.02)
+        broadcast=broadcast, enabled=lambda state: False, cache_ttl=.02)
     task = asyncio.create_task(monitor.run(stop))
     try:
         await until(lambda: len(manager.writes) >= 3)
@@ -80,9 +80,10 @@ async def test_cache_lease_keepalive_only_writes_frozen_evidence():
 @pytest.mark.asyncio
 async def test_failed_startup_refresh_never_schedules_hourly_queries():
     manager, stop = Manager(), asyncio.Event()
+    manager.value['cloud_authorization'] = {'enabled': True}
     refresh = Mock(side_effect=ValueError('business refused'))
     monitor = LicenseMonitor(manager, signals=Signals(), redis_client=object(), refresh=refresh,
-        broadcast=AsyncMock(), enabled=lambda: True)
+        broadcast=AsyncMock(), enabled=lambda state: True)
     task = asyncio.create_task(monitor.run(stop))
     try:
         await until(lambda: bool(manager.writes))
@@ -99,7 +100,7 @@ async def test_lease_renewal_due_is_attempted_once_not_rearmed_after_refusal():
     manager = Manager()
     refresh = Mock(side_effect=ValueError('renew refused'))
     monitor = LicenseMonitor(manager, signals=None, redis_client=None, refresh=refresh,
-        broadcast=AsyncMock(), enabled=lambda: True)
+        broadcast=AsyncMock(), enabled=lambda state: True)
     monitor.state = {**manager.value, 'runtime_lease': {**manager.value['runtime_lease'],
         'expires_at': (datetime.now(timezone.utc)+timedelta(seconds=299)).isoformat()}}
     await monitor.due()
