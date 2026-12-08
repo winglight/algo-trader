@@ -8,11 +8,12 @@ from datetime import date, datetime, time, timedelta, timezone
 from ati_shared_sdk.common.options.canonical import utc_datetime
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarQuery
-from ati_shared_sdk.common.options.schedule import NY
+from ati_shared_sdk.common.options.schedule import NY, intraday_exit_day
 
 
 EXIT_SESSION_CLOSED = 'EXIT_SESSION_CLOSED'
 EXIT_SESSION_UNAVAILABLE = 'EXIT_SESSION_UNAVAILABLE'
+EXIT_SESSION_EXPIRED = 'EXIT_SESSION_EXPIRED'
 EXIT_SESSION_WAIT = {EXIT_SESSION_CLOSED, EXIT_SESSION_UNAVAILABLE}
 EXIT_EXPIRY_SETTLEMENT_PENDING = 'EXIT_EXPIRY_SETTLEMENT_PENDING'
 _CLOSED_DAY_REASONS = {'MARKET_CLOSED', 'CALENDAR_SESSION_CLOSED', 'NO_TRADING_SESSION', 'SESSION_CLOSED', 'NON_TRADING_DAY'}
@@ -43,11 +44,16 @@ class ExitCalendar:
             return None
         expiry = min(leg.contract.expiry for leg in legs)
         day = now.astimezone(NY).date().isoformat()
+        exit_day = intraday_exit_day(details)
 
         def checked_resume(resume):
             if expiry < day or (resume is not None and expiry < resume.astimezone(NY).date().isoformat()):
                 raise OptionDomainError(EXIT_EXPIRY_SETTLEMENT_PENDING,
                     'A closing leg is past its last broker trading window. Reconcile the original exposure with the native lifecycle.')
+            if exit_day is not None and (exit_day < day or
+                    (resume is not None and exit_day < resume.astimezone(NY).date().isoformat())):
+                raise OptionDomainError(EXIT_SESSION_EXPIRED,
+                    'The intraday exit expired. A new exit must be confirmed for the current session.')
             return resume
 
         checked_resume(None)

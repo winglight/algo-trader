@@ -19,7 +19,7 @@ from ati_shared_sdk.common.options.market import OptionMarketQuery
 from ati_shared_sdk.common.options.cancel import OptionCancelRequest
 from ati_shared_sdk.common.options.residual import close_selection
 from src.copilot_notifications import CopilotNotifications
-from .options_exit_session import EXIT_EXPIRY_SETTLEMENT_PENDING, EXIT_SESSION_CLOSED, EXIT_SESSION_WAIT, ExitCalendar
+from .options_exit_session import EXIT_EXPIRY_SETTLEMENT_PENDING, EXIT_SESSION_CLOSED, EXIT_SESSION_EXPIRED, EXIT_SESSION_WAIT, ExitCalendar
 
 LOGGER = logging.getLogger(__name__)
 ACCOUNT_READ = object()
@@ -566,7 +566,7 @@ class OptionGuardian:
                 try:
                     await self.require_exit_window(details, legs, clear_wait=False)
                 except OptionDomainError as exc:
-                    if exc.code not in EXIT_SESSION_WAIT:
+                    if exc.code not in EXIT_SESSION_WAIT and exc.code != EXIT_SESSION_EXPIRED:
                         raise
                     waiting_for_session = True
                     if exc.code not in details.health_reasons:

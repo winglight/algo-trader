@@ -7,7 +7,7 @@ from hashlib import sha256
 from copy import copy
 import logging
 from time import perf_counter
-from datetime import timezone
+from datetime import timedelta, timezone
 from uuid import uuid4
 from pydantic import ValidationError
 from ati_shared_sdk.common.change_workers import notify_committed
@@ -27,9 +27,10 @@ from ati_shared_sdk.common.options.trail_mode import ProtectionTrailToggle, chan
 from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
 from ati_shared_sdk.common.options.market import OptionMarketEvidence
 from ati_shared_sdk.common.options.close_authorization import build_close_authorization
+from ati_shared_sdk.common.options.schedule import intraday_exit_day, ny_date, require_current_intraday_exit
 
 from .exposure_repository import AccountScope
-from .options_exit_session import EXIT_EXPIRY_SETTLEMENT_PENDING, EXIT_SESSION_WAIT
+from .options_exit_session import EXIT_EXPIRY_SETTLEMENT_PENDING, EXIT_SESSION_EXPIRED, EXIT_SESSION_WAIT
 
 EXIT_PRIORITY = {"RESIDUAL": 0, "ASSIGNMENT": 0, "GLOBAL_HALT": 0, "TIME": 1, "USER": 2, "STOP": 3, "TAKE_PROFIT": 4, 'PROFIT_STAGE':5}
 # Internal absence marker, never a snapshot or a wire value. None remains an
@@ -495,6 +496,12 @@ class OptionProtectionRepository:
             else:
                 require(request.requested_groups is None or request.requested_groups <= details.spec.groups,
                         "PROTECTION_REQUEST_INVALID", "Close request exceeds the confirmed groups.")
+                exit_day = intraday_exit_day(details)
+                requested_at = utc_datetime(request.requested_at) if request.requested_at is not None else None
+                renewed = False
+                if request.reason == 'USER' and exit_day is not None and requested_at is not None and exit_day < ny_date(requested_at):
+                    now = await self._now(session)
+                    renewed = ny_date(requested_at) == ny_date(now) and requested_at <= now + timedelta(seconds=5)
                 if request.selected_leg_ids:
                     policy=details.exit_policy_override or details.spec.exit_policy
                     require(policy.rule is not None and policy.rule.mode in {'any','trailLeg'},
@@ -510,11 +517,17 @@ class OptionProtectionRepository:
                 # The accepted intent survives retries, competing triggers and owner changes.
                 # It grants no dispatch permission or authority to invent owned quantities.
                 reason = request.reason if details.close_reason is None or EXIT_PRIORITY[request.reason] < EXIT_PRIORITY[details.close_reason] else details.close_reason
+                if renewed and reason == 'TIME':
+                    reason = 'USER'
                 requested = None if details.active_close_intent_id and (details.requested_groups is None or request.requested_groups is None) else max(details.requested_groups or 0, request.requested_groups or 0) or None
+                health = set(details.health_reasons) | {'EXIT_RECONCILIATION_REQUIRED'}
+                if renewed:
+                    health -= EXIT_SESSION_WAIT | {EXIT_SESSION_EXPIRED}
                 details = self._change(details, active_close_intent_id=details.active_close_intent_id or "close-" + str(uuid4()),
                     close_reason=reason, requested_groups=requested,
+                    intraday_close_requested_at=request.requested_at if renewed else details.intraday_close_requested_at,
                     session={"status": "EXIT_REQUESTED" if state.active_close_group_id is None else state.status},
-                    health_reasons=sorted(set(details.health_reasons + ["EXIT_RECONCILIATION_REQUIRED"])))
+                    health_reasons=sorted(health))
             return (await self._save(session, details, operation)).model_dump(mode="json")
         result = await self._command(request.context, request.command_id, operation,
                                      {"session_id": identity, "request": request.model_dump(mode="json")}, apply)
@@ -523,7 +536,6 @@ class OptionProtectionRepository:
     async def revise_holding(self, identity, request, read_calendar):
         from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarQuery
         from ati_shared_sdk.common.options.models import OptionExitPolicy
-        from ati_shared_sdk.common.options.schedule import ny_date
 
         async def apply(session):
             details = await self._read(session, identity, request.context)
@@ -739,7 +751,7 @@ class OptionProtectionRepository:
             require(account.account_sequence >= details.account_evidence.account_sequence,
                     "PROTECTION_EVIDENCE_STALE", "Account evidence cannot move backwards.")
         updates, reasons = reconcile_protection(details, orders, account, now=await self._now(session))
-        waiting = set(EXIT_SESSION_WAIT) if details.active_close_intent_id else set()
+        waiting = EXIT_SESSION_WAIT | {EXIT_SESSION_EXPIRED} if details.active_close_intent_id else set()
         if EXIT_EXPIRY_SETTLEMENT_PENDING in details.health_reasons and {
                 leg['leg_id']: leg['signed_contracts'] for leg in updates['actual_legs']} == {
                 leg.leg_id: leg.signed_contracts for leg in details.session.actual_legs}:
@@ -774,11 +786,12 @@ class OptionProtectionRepository:
             details = await self._read(session, identity, target)
             await self._writer(session, details, owner, epoch)
             price_only = reason in {'QUOTE_EXPIRED', 'QUOTE_MISSING', 'MARKET_DATA_UNAVAILABLE', 'OPTION_STREAM_UNAVAILABLE'}
-            wait_only = reason in EXIT_SESSION_WAIT or reason in {EXIT_EXPIRY_SETTLEMENT_PENDING, 'CLOSE_PERMIT_EXPIRED'}
+            exit_window_reason = reason in EXIT_SESSION_WAIT or reason in {EXIT_SESSION_EXPIRED, EXIT_EXPIRY_SETTLEMENT_PENDING}
+            wait_only = exit_window_reason or reason == 'CLOSE_PERMIT_EXPIRED'
             price_blocked = details.active_close_intent_id is not None and (price_only or reason in {
                 "EXIT_BLOCKED_PRICE", "PRICE_POLICY_EXCEEDED", "ZERO_NET_PRICE_UNSUPPORTED"})
             reasons = set(details.health_reasons + [reason])
-            if reason in EXIT_SESSION_WAIT or reason == EXIT_EXPIRY_SETTLEMENT_PENDING:
+            if exit_window_reason:
                 reasons.difference_update(EXIT_SESSION_WAIT - {reason})
             if price_blocked:
                 # Price availability is a health flag, not loss of the known
@@ -792,7 +805,7 @@ class OptionProtectionRepository:
                 return details
             result = self._change(details, session={} if wait_only or price_only or price_blocked else {"status": "RECOVERING"},
                 health_reasons=sorted(reasons))
-            if reason in EXIT_SESSION_WAIT or reason == EXIT_EXPIRY_SETTLEMENT_PENDING:
+            if exit_window_reason:
                 notify_committed(session, 'risk.options.progress', account_key(target))
             return await self._save(session, result, "PROTECTION_INPUTS_UNAVAILABLE")
 
@@ -1021,10 +1034,13 @@ class OptionProtectionRepository:
             # Retain the exact command across retries/restarts. An expired or
             # unknown command requires Orders reconciliation, never a new ID.
             if details.close_authorization is not None:
+                require_current_intraday_exit(details, await self._now(session))
                 return details.close_authorization
             if inputs is not None:
                 details = await self._merge_inputs(session, details, *inputs)
-            authorization = build_close_authorization(details, now=await self._now(session),
+            now = await self._now(session)
+            require_current_intraday_exit(details, now)
+            authorization = build_close_authorization(details, now=now,
                 group_id="group-" + str(uuid4()), command_id="command-" + str(uuid4()), permit_id="permit-" + str(uuid4()),
                 market_override=market)
             await self._save(session, self._change(details, close_authorization=authorization.model_dump(mode="json")), "CLOSE_PERMIT_ISSUED")
@@ -1065,6 +1081,8 @@ class OptionProtectionRepository:
             await self._writer(session, details, owner, epoch)
             if inputs is not None:
                 details = await self._merge_inputs(session, details, *inputs)
+            now = await self._now(session)
+            require_current_intraday_exit(details, now)
             previous = receipt.previous_group
             require((query.basket_id, query.round_id, query.plan_hash) == (details.spec.basket_id, details.session.round_id, details.session.plan_hash)
                     and (receipt.request.purpose == "FLATTEN" or details.active_close_intent_id == previous.intent_id),
@@ -1081,7 +1099,7 @@ class OptionProtectionRepository:
             candidate = details.model_copy(update=dict(replacement_receipt=receipt, close_authorization=None,
                 active_close_intent_id=details.active_close_intent_id or "close-" + str(uuid4()),
                 close_reason=details.close_reason or "RESIDUAL"))
-            authority = build_close_authorization(candidate, now=await self._now(session),
+            authority = build_close_authorization(candidate, now=now,
                 group_id="group-" + str(uuid4()), command_id="command-" + str(uuid4()), permit_id="permit-" + str(uuid4()),
                 market_override=market)
             await self._save(session, self._change(candidate, close_authorization=authority.model_dump(mode="json"),selected_close_retry=False), "CLOSE_REPLACEMENT_AUTHORIZED")

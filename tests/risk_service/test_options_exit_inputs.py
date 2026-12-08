@@ -19,7 +19,9 @@ def exit_scope():
     return N(session=N(execution_target=target, protection_session_id='session', round_id='round',
         plan_hash='0'*64, guardian_owner='guardian', guardian_epoch=2,
         lease_expires_at=utc_string(now+timedelta(seconds=30))),
-        spec=N(basket_id='basket', legs=[], bindings=[], entry_policy=N(max_leg_skew_ms=1000, max_quote_age_ms=3000)),
+        spec=N(basket_id='basket', legs=[], bindings=[], entry_policy=N(max_leg_skew_ms=1000, max_quote_age_ms=3000),
+            exit_policy=N(overnight='DENY', due_at=utc_string(now))),
+        exit_policy_override=None, effective_due_at=None, intraday_close_requested_at=None, entry_authorization=None,
         selected_leg_ids=None, managed_leg_exits=False)
 
 
@@ -29,6 +31,7 @@ async def test_confirmed_closed_session_retains_exit_without_preparing_or_resend
     before_open = datetime(2026, 12, 3, 13, 21, tzinfo=timezone.utc)
     opening = before_open.replace(hour=14, minute=30)
     clock = [before_open]
+    exit_scope.spec.exit_policy.due_at = '2026-12-03T20:50:00Z'
     exit_scope.spec.legs = [N(leg_id='L1', contract=N(contract_id='call', expiry='2026-12-04'))]
     exit_scope.close_authorization = None
     exit_scope.health_reasons = []
@@ -70,6 +73,33 @@ async def test_confirmed_closed_session_retains_exit_without_preparing_or_resend
         repository.clear_exit_session_wait.assert_awaited_once()
         market.snapshot.assert_awaited_once()
         orders.submit_group.assert_awaited_once_with('pinned')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('after_midnight', [False, True])
+async def test_intraday_exit_cannot_resume_in_the_next_broker_session(exit_scope, after_midnight):
+    from src.risk_service.options_exit_session import CloseWindow, ExitCalendar
+
+    after_close = datetime(2026, 12, 3, 21, 1, tzinfo=timezone.utc)
+    now = after_close + timedelta(days=1) if after_midnight else after_close
+    legs = [N(leg_id='L1', contract=N(contract_id='call', expiry='2026-12-11'))]
+    exit_scope.spec.exit_policy.due_at = '2026-12-03T20:45:00Z'
+    calendar = ExitCalendar(None)
+    calendar._window = AsyncMock(return_value=CloseWindow(now+timedelta(minutes=1),
+        opens_at=after_close.replace(hour=14, minute=30), closes_at=after_close.replace(minute=0)))
+    with patch('src.risk_service.options_exit_session.datetime', wraps=datetime) as clock:
+        clock.now.return_value = now
+        with pytest.raises(OptionDomainError, match='EXIT_SESSION_EXPIRED'):
+            await calendar.dispatch_wait(exit_scope, legs, now=now)
+        if after_midnight:
+            calendar._window.assert_not_awaited()
+            # A newly confirmed user exit is eligible on its own trading day.
+            exit_scope.intraday_close_requested_at = '2026-12-04T14:31:00Z'
+            current = now.replace(hour=14, minute=40)
+            clock.now.return_value = current
+            calendar._window.return_value = CloseWindow(current+timedelta(minutes=1),
+                opens_at=current.replace(minute=30), closes_at=current.replace(hour=21, minute=0))
+            assert await calendar.dispatch_wait(exit_scope, legs, now=current) is None
 
 
 @pytest.mark.asyncio

@@ -12,7 +12,7 @@ from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc
 from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.models import ExecutionTarget, ProtectionSession
-from ati_shared_sdk.common.options.protection import ProtectionDetails
+from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionDetails
 from src.risk_service.options_protection import OptionProtectionRepository
 from tests.orders.test_options_groups_mariadb import inputs
 
@@ -84,6 +84,36 @@ def test_validation_cache_has_a_fixed_bound():
     for i in range(40):
         repository._remember(str(i), row['payload_hash'], row['payload'], original)
     assert len(repository._validated) == 32
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('request_day', ['previous', 'current'])
+async def test_only_a_fresh_manual_request_reactivates_an_expired_intraday_exit(request_day):
+    repository, _, original, target, _ = fixture()
+    now = datetime(2026, 12, 9, 15, tzinfo=timezone.utc)
+    policy = original.spec.exit_policy.model_copy(update={'overnight': 'DENY', 'due_at': '2026-12-08T20:45:00Z'})
+    previous = original.model_copy(update={'active_close_intent_id': 'close-old', 'close_reason': 'TIME',
+        'exit_policy_override': policy, 'health_reasons': ['EXIT_SESSION_EXPIRED']})
+    repository._read = AsyncMock(return_value=previous)
+    repository._now = AsyncMock(return_value=now)
+    repository._save = AsyncMock(side_effect=lambda _, details, __: details)
+
+    async def command(_, __, ___, ____, apply):
+        return await apply(object())
+
+    repository._command = command
+    sent_at = utc_string(now if request_day == 'current' else now - timedelta(days=1))
+    request = ProtectionCloseRequest(context=target, command_id='user-close', expected_version=1,
+                                     reason='USER', requested_at=sent_at)
+    result = await repository.change('session', request)
+    assert result.active_close_intent_id == 'close-old'
+    if request_day == 'current':
+        assert result.intraday_close_requested_at == sent_at
+        assert 'EXIT_SESSION_EXPIRED' not in result.health_reasons
+        assert result.close_reason == 'USER'
+    else:
+        assert result.intraday_close_requested_at is None
+        assert 'EXIT_SESSION_EXPIRED' in result.health_reasons
 
 
 @pytest.mark.asyncio
