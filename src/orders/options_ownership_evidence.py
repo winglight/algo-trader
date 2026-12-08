@@ -25,6 +25,7 @@ from .options_retained_authority import retained_batches, retained_command_hash,
 
 MAX_EVIDENCE_ROWS = 10000
 RESEARCH_SOURCE_WAIT_SECONDS = .25
+ACCOUNT_SOURCE_WAIT_SECONDS = .45
 LOGGER = logging.getLogger(__name__)
 
 
@@ -238,31 +239,37 @@ class OptionOwnershipRepository:
             return OrderIdentityEvidence(**body,checkpoint=digest(body))
 
     async def snapshot(self, target, *, observed_runner_head, protection_query=None, research=False,
-                       include_group_history=False, research_head_task=None):
+                       include_group_history=False, research_head_task=None, account_read=False):
         try:
             return await self._snapshot(target, observed_runner_head=observed_runner_head, protection_query=protection_query,
                                         research=research, include_group_history=include_group_history,
-                                        research_head_task=research_head_task)
+                                        research_head_task=research_head_task, account_read=account_read)
         except ValidationError as exc:
             raise OptionDomainError("OWNERSHIP_AUTHORITY_CONFLICT", "Stored ownership evidence is malformed.", status=409) from exc
 
     async def _snapshot(self, target, *, observed_runner_head, protection_query=None, research=False,
-                        include_group_history=False, research_head_task=None):
+                        include_group_history=False, research_head_task=None, account_read=False):
         target = ExecutionTarget.model_validate(target.model_dump(mode="json"))
         require(observed_runner_head is None or type(observed_runner_head) is int and 0 <= observed_runner_head <= 2**53 - 1,
                 "JOURNAL_CURSOR_INVALID", "A server-observed Runner head is required.")
-        require(research_head_task is None or (research and protection_query is not None and observed_runner_head is None),
-                'JOURNAL_CURSOR_INVALID', 'Only round reporting may overlap an independent Runner head read.')
+        require(not account_read or protection_query is None and not research,
+                'OWNERSHIP_REQUEST_INVALID', 'Account observations cannot request a protection session.')
+        require(research_head_task is None or (observed_runner_head is None and
+                (account_read or research and protection_query is not None)),
+                'JOURNAL_CURSOR_INVALID', 'Only read-only snapshots may overlap an independent Runner head read.')
         key = account_key(target)
         async with self.sessions() as session:
-            research_as_of = None
+            read_as_of = None
             research_round = (ProtectionOrdersQuery.model_validate(protection_query.model_dump(mode='json'))
                               if research and protection_query is not None else None)
             if research_round is not None:
                 # Reports verify the requested round. Account and Risk retain
                 # the full ownership authority through their existing paths.
                 require(research_round.context == target, 'EXECUTION_TARGET_CHANGED', 'Research query differs from observed context.')
-                research_as_of = await _research_read_view(session, target)
+                read_as_of = await _research_read_view(session, target)
+            elif account_read:
+                read_as_of = await _research_read_view(session, target)
+                await self._bounds(session, key)
             else:
                 await lock_account(session, target)
                 await self._bounds(session, key)
@@ -282,7 +289,7 @@ class OptionOwnershipRepository:
                         'PROTECTION_SCOPE_CONFLICT', 'Protection session differs from the retained Orders plan.')
             account, states, groups, projection, facts, allocations = await ownership_projection(
                 session, target, states=states, research_round=research_round)
-            if account is None and research_as_of is not None:
+            if account is None and read_as_of is not None:
                 # The first mutation initializes the database defaults. An
                 # empty historical read need not create a financial account.
                 require(not states and not facts and not allocations, "OWNERSHIP_AUTHORITY_CONFLICT",
@@ -342,7 +349,7 @@ class OptionOwnershipRepository:
             # Financial reads hold the account lock through assembly. Research
             # readers can coexist with a later commit and must date their facts
             # at the original read view.
-            now = research_as_of or (await row(session, 'SELECT UTC_TIMESTAMP(6) AS now', {}))['now'].replace(tzinfo=timezone.utc)
+            now = read_as_of or (await row(session, 'SELECT UTC_TIMESTAMP(6) AS now', {}))['now'].replace(tzinfo=timezone.utc)
             wire = dict(execution_target=target.model_dump(mode="json"), as_of=utc_string(now), complete=not reasons,
                 lots=[lot.model_dump(mode="json") for lot in lots], allocated_lifecycle_refs=sorted(projection.allocated_lifecycle_refs),
                 unresolved_order_refs=sorted(unresolved), owned_order_refs=owned, quality_reasons=sorted(reasons))
@@ -448,6 +455,24 @@ class OptionOwnershipService:
     async def protection_snapshot(self, query):
         query = ProtectionOrdersQuery.model_validate(query.model_dump(mode="json"))
         return await self.option_ownership(query.context, protection_query=query)
+
+    async def account_snapshot(self, target):
+        # The native subscriber owns catch-up. A read reports any gap against
+        # the exact committed view and never waits for callback replay.
+        async def observe():
+            try:
+                async with timeout(ACCOUNT_SOURCE_WAIT_SECONDS):
+                    return await self._observed_head(target, collect=False)
+            except TimeoutError:
+                return None
+
+        head = create_task(observe())
+        try:
+            return await self.repository.snapshot(target, observed_runner_head=None, research_head_task=head, account_read=True)
+        finally:
+            if not head.done():
+                head.cancel()
+            await gather(head, return_exceptions=True)
 
     async def research_snapshot(self, query, *, include_group_history=False):
         query = ProtectionOrdersQuery.model_validate(query.model_dump(mode="json"))

@@ -39,4 +39,4 @@ async def snapshot(request: Request,
     service = getattr(request.app.state, "option_ownership_service", None)
     if service is None:
         raise OptionDomainError("OWNERSHIP_STORAGE_UNAVAILABLE", "Orders ownership storage is unavailable.", status=503)
-    return await service.option_ownership(target)
+    return await service.account_snapshot(target)

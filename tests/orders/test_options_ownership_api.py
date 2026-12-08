@@ -118,6 +118,22 @@ def test_live_ownership_uses_the_consumed_boundary_not_a_later_moving_head():
     asyncio.run(scenario())
 
 
+def test_account_reads_report_unresolved_ownership_without_replaying_the_journal():
+    async def scenario():
+        source = service()
+        source.collector = SimpleNamespace(collect=AsyncMock(side_effect=AssertionError('Replay cannot run in the read path')))
+        incomplete = EVIDENCE.model_copy(update={'complete':False,'quality_reasons':['ORDER_EVENTS_UNRESOLVED']})
+        async def snapshot(*_, research_head_task, **__):
+            assert await research_head_task == 0
+            return incomplete
+
+        source.repository.snapshot.side_effect = snapshot
+        assert await source.account_snapshot(TARGET) == incomplete
+        source.collector.collect.assert_not_awaited()
+        assert source.repository.snapshot.await_args.kwargs['account_read'] is True
+    asyncio.run(scenario())
+
+
 def test_research_reads_retained_journal_without_the_current_execution_connection():
     async def scenario():
         source = service()
