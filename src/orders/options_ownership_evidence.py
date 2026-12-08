@@ -1,6 +1,6 @@
 """Consistent, bounded Orders evidence for Account; never repair data on reads."""
 
-from asyncio import timeout
+from asyncio import timeout, to_thread
 from datetime import timezone
 from hashlib import sha256
 import logging
@@ -13,14 +13,14 @@ from ati_shared_sdk.common.options.canonical import digest, utc_string
 from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import ExecutionTarget, OptionExecutionSpec, OrderGroup
-from ati_shared_sdk.common.options.order_events import BROKER_FACT, client_order_reference, native_order_reference
+from ati_shared_sdk.common.options.order_events import client_order_reference, native_order_reference
 from ati_shared_sdk.common.options.protection import ProtectionOrdersEvidence, ProtectionOrdersQuery
 
 from .options_ownership import check_lot_identity, lot_values, ownership_projection, payload, rows
 from .options_store import lock_account, row
 from .options_account_fees import allocated_fee_refs
 from .options_allocation_reconciliation import effective_consumption
-from .options_retained_authority import retained_command_hash, retained_spec_hash
+from .options_retained_authority import retained_batches, retained_command_hash, retained_link_facts, retained_spec_hash
 
 
 MAX_EVIDENCE_ROWS = 10000
@@ -100,6 +100,16 @@ async def research_group_history(session, query):
     return history
 
 
+def _verify_group_authority(states, groups):
+    for state in states:
+        group = groups[state['group_id']]
+        require(retained_command_hash(state['request']) == state['payload_hash'] and
+                retained_spec_hash(state['frozen_spec']) == state['plan_hash'] == group.plan_hash and
+                (state['group_id'], state['basket_id'], state['round_id'], state['action'], state['session_id']) ==
+                (group.order_group_id, group.basket_id, group.round_id, group.action, group.protection_session_id),
+                'GROUP_AUTHORITY_CONFLICT', 'Owned group identity differs from its immutable command or plan.')
+
+
 class OptionOwnershipRepository:
     def __init__(self, session_factory):
         self.sessions = session_factory
@@ -137,6 +147,13 @@ class OptionOwnershipRepository:
             JOIN option_order_raw_inbox r ON r.receipt_id=l.evidence_receipt_id
             WHERE l.account_key=:key"""+where+' ORDER BY l.link_key LIMIT :limit', {"key": key,'group_id':group_id,'limit':limit})
         require(len(links)<limit,'ORDER_IDENTITY_LIMIT','Native linkage exceeds its bounded view.')
+        verified = []
+        for batch in retained_batches(links):
+            verified.extend(await to_thread(OptionOwnershipRepository._verify_links, batch, key, groups))
+        return verified
+
+    @staticmethod
+    def _verify_links(links, key, groups):
         result = []
         for link in links:
             group = groups.get(link["group_id"])
@@ -144,15 +161,10 @@ class OptionOwnershipRepository:
                     link["link_key"] == digest([key, link["broker_order_session_key"], link["broker_order_id"]]) and
                     link["client_order_ref"] == client_order_reference(group.execution_target, group.order_group_id),
                     "BROKER_CORRELATION_CONFLICT", "Native ownership link differs from the retained group authority.")
-            wire = payload(link["normalized"])
-            require(sha256(bytes(link["raw_payload"])).hexdigest() == link["raw_hash"] and digest(wire) == link["normalized_hash"],
+            require(sha256(bytes(link["raw_payload"])).hexdigest() == link["raw_hash"],
                     "RAW_AUTHORITY_CONFLICT", "Native order ownership requires intact original evidence.")
-            fact = BROKER_FACT.validate_python(wire)
-            components = fact.facts if fact.kind == "BATCH" else [fact]
             proven = False
-            for component in components:
-                if component.kind not in {"LINK", "LEG_LINK"}:
-                    continue
+            for component in retained_link_facts(link['normalized'], link['normalized_hash']):
                 correlation = component.correlation
                 leg = (next((item.leg_id for item in group.legs if item.contract_id == component.contract_id), None)
                        if component.kind == "LEG_LINK" else component.leg_id)
@@ -216,20 +228,22 @@ class OptionOwnershipRepository:
             else:
                 await lock_account(session, target)
             await self._bounds(session, key)
-            account, states, groups, projection, facts, allocations = await ownership_projection(session, target)
+            scope = protection_query.protection_session_id if protection_query else None
+            round_id = protection_query.round_id if protection_query else None
+            states = await rows(session, """SELECT group_id,basket_id,round_id,session_id,action,status,request,
+                payload_hash,frozen_spec,plan_hash,progress_reasons,resource_version,active_close_key,admission_phase,
+                IF(session_id=:scope OR round_id=:round,dispatch_receipt,NULL) AS dispatch_receipt,
+                IF(session_id=:scope OR round_id=:round,dispatch_receipt_hash,NULL) AS dispatch_receipt_hash
+                FROM option_order_group WHERE account_key=:key""", dict(key=key, scope=scope, round=round_id))
+            account, states, groups, projection, facts, allocations = await ownership_projection(session, target, states=states)
             if account is None and research_as_of is not None:
                 # The first mutation initializes the database defaults. An
                 # empty historical read need not create a financial account.
                 require(not states and not facts and not allocations, "OWNERSHIP_AUTHORITY_CONFLICT",
                         "Financial records have no owning account.")
                 account = dict(account_sequence=0, raw_sequence=0, ownership_sequence=0, ownership_reasons=None)
-            for state in states:
-                group = groups[state["group_id"]]
-                require(retained_command_hash(state["request"]) == state["payload_hash"] and
-                        retained_spec_hash(state["frozen_spec"]) == state["plan_hash"] == group.plan_hash and
-                        (state["group_id"], state["basket_id"], state["round_id"], state["action"], state["session_id"]) ==
-                        (group.order_group_id, group.basket_id, group.round_id, group.action, group.protection_session_id),
-                        "GROUP_AUTHORITY_CONFLICT", "Owned group identity differs from its immutable command or plan.")
+            for batch in retained_batches(states):
+                await to_thread(_verify_group_authority, batch, groups)
             stored = {item["lot_id"]: item for item in await rows(session,
                 "SELECT * FROM option_owned_lot WHERE account_key=:key", {"key": key})}
             require(set(stored) == set(projection.lots), "OWNERSHIP_AUTHORITY_CONFLICT", "Owned lot inventory differs from unique executions.")
@@ -284,7 +298,7 @@ class OptionOwnershipRepository:
                 wire["allocated_fee_refs"] = fee_refs
             # Account persists this entire evidence object with its checkpoint.
             # Delivery progress proves neither source completeness nor lifecycle allocation.
-            checkpoint = digest({"evidence": wire, "financial_sequence": account["account_sequence"],
+            checkpoint = await to_thread(digest, {"evidence": wire, "financial_sequence": account["account_sequence"],
                 "raw_sequence": account["raw_sequence"], "consumed_sequence": consumed, "runner_head": observed_runner_head})
             ownership = OrdersOwnershipEvidence(checkpoint=checkpoint, **wire)
             if protection_query is None:
@@ -350,7 +364,7 @@ class OptionOwnershipRepository:
             opening_ids={fill['fill_id'] for fill in opening}
             opening_fees=[fee for fee in fee_payloads if fee['fill_id'] in opening_ids]
             if opening_fees:evidence['opening_fee_revisions']=opening_fees
-            protection = ProtectionOrdersEvidence(checkpoint=digest(evidence), **evidence)
+            protection = await to_thread(lambda: ProtectionOrdersEvidence(checkpoint=digest(evidence), **evidence))
             if not research:
                 return protection
             from ati_shared_sdk.common.options.research_evidence import ResearchRoundEvidence
@@ -368,7 +382,7 @@ class OptionOwnershipRepository:
                 group_history = await research_group_history(session, query)
                 if group_history:
                     body['group_history'] = group_history
-            return ResearchRoundEvidence(checkpoint=digest(body), **body)
+            return await to_thread(lambda: ResearchRoundEvidence(checkpoint=digest(body), **body))
 
 
 class OptionOwnershipService:

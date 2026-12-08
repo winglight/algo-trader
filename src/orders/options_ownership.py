@@ -1,5 +1,6 @@
 """Owned lots derived transactionally from exact fills and allocated lifecycle facts."""
 
+import asyncio
 from decimal import Decimal
 import logging
 from time import perf_counter
@@ -8,12 +9,11 @@ from ati_shared_sdk.common.change_workers import notify_committed
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads
 from ati_shared_sdk.common.options.errors import require
-from ati_shared_sdk.common.options.models import ClosingLotAllocation, Fill
 from ati_shared_sdk.common.options.ownership import project_owned_lots
 
 from .options_store import row
 from .options_progress import project_progress
-from .options_retained_authority import retained_ownership_terms
+from .options_retained_authority import retained_batches, retained_fill, retained_ownership_terms
 
 
 def payload(value):
@@ -42,17 +42,39 @@ async def group_event(session, state, kind, value):
         notify_committed(session, 'orders.options.facts', state['account_key'])
 
 
-async def ownership_projection(session, target, *, exclude_lifecycle_activity=None, updating_lots=False):
-    """Read the financial authority under the caller's stable account lock."""
+def _group_terms(states):
+    return {state['group_id']: retained_ownership_terms(state['request']) for state in states}
+
+
+def _financial_fills(facts, groups):
+    fills, by_fill = [], {}
+    for fact in facts:
+        fill = retained_fill(fact['payload'], fact['payload_hash'])
+        require(fact["quantity_decimal"] == Decimal(0 if fill.is_bust else fill.contracts) and
+                fact["price_decimal"] == Decimal(fill.price) and fact["price_multiplier_decimal"] == Decimal(fill.multiplier),
+                "FILL_AUTHORITY_CONFLICT", "Current financial row differs from its exact revision.")
+        if fill.order_group_id in groups:
+            require((fact["linked_group"], fact["linked_leg"]) == (fill.order_group_id, fill.leg_id),
+                    "FILL_IDENTITY_CONFLICT", "Financial order is not the journal's immutable leg.")
+        fills.append(fill)
+        by_fill[fill.fill_id] = fact
+    return fills, by_fill
+
+
+async def ownership_projection(session, target, *, exclude_lifecycle_activity=None, updating_lots=False, states=None):
+    """Read the financial authority under the caller's stable account lock or read view."""
     started = perf_counter()
     key = account_key(target)
     account = await row(session, "SELECT * FROM option_order_account WHERE account_key=:key", {"key": key})
-    # Updating the lot projection uses the original command, group identity and
-    # outbox version. Copying every historical frozen spec and broker receipt
-    # here holds the account lock longer for the next executable close.
-    columns = "group_id,account_key,request,resource_version" if updating_lots else "*"
-    states = await rows(session, f"SELECT {columns} FROM option_order_group WHERE account_key=:key", {"key": key})
-    terms = {state["group_id"]: retained_ownership_terms(state["request"]) for state in states}
+    if states is None:
+        # Lot updates use the original command, group identity and outbox version.
+        columns = "group_id,account_key,request,resource_version" if updating_lots else "*"
+        states = await rows(session, f"SELECT {columns} FROM option_order_group WHERE account_key=:key", {"key": key})
+    # Cold schema validation of the retained journal can occupy a CPU core.
+    # Validate short batches so connection and health checks get scheduled.
+    terms = {}
+    for batch in retained_batches(states):
+        terms.update(await asyncio.to_thread(_group_terms, batch))
     groups = {identity: group for identity, (group, _) in terms.items()}
     commands_done = perf_counter()
     facts = await rows(session, """SELECT e.payload,e.payload_hash,e.fill_id,e.order_fill_id,f.order_id,f.adapter_execution_id,
@@ -62,18 +84,10 @@ async def ownership_projection(session, target, *, exclude_lifecycle_activity=No
         WHERE e.account_key=:key AND NOT EXISTS
         (SELECT 1 FROM option_execution_identity newer WHERE newer.order_fill_id=e.order_fill_id AND newer.revision>e.revision)""", {"key": key})
     fills, by_fill = [], {}
-    for fact in facts:
-        wire = payload(fact["payload"])
-        require(digest(wire) == fact["payload_hash"], "FILL_AUTHORITY_CONFLICT", "Execution revision contents changed.")
-        fill = Fill.model_validate(wire)
-        require(fact["quantity_decimal"] == Decimal(0 if fill.is_bust else fill.contracts) and
-                fact["price_decimal"] == Decimal(fill.price) and fact["price_multiplier_decimal"] == Decimal(fill.multiplier),
-                "FILL_AUTHORITY_CONFLICT", "Current financial row differs from its exact revision.")
-        if fill.order_group_id in groups:
-            require((fact["linked_group"], fact["linked_leg"]) == (fill.order_group_id, fill.leg_id),
-                    "FILL_IDENTITY_CONFLICT", "Financial order is not the journal's immutable leg.")
-        fills.append(fill)
-        by_fill[fill.fill_id] = fact
+    for batch in retained_batches(facts):
+        verified, linked = await asyncio.to_thread(_financial_fills, batch, groups)
+        fills.extend(verified)
+        by_fill.update(linked)
     fills_done = perf_counter()
     allocation_rows = await rows(session, """SELECT a.* FROM option_close_allocation a
         JOIN option_order_group g ON g.group_id=a.group_id WHERE g.account_key=:key""", {"key": key})
@@ -93,8 +107,8 @@ async def ownership_projection(session, target, *, exclude_lifecycle_activity=No
             if baseline is not None:
                 released_consumed[(allocation["group_id"], allocation["lot_id"])] = int(baseline)
     allocations_done = perf_counter()
-    projection = project_owned_lots(target, groups, fills, allocations=allocations, released_groups=frozenset(released),
-        released_consumed=released_consumed)
+    projection = await asyncio.to_thread(project_owned_lots, target, groups, fills, allocations=allocations,
+        released_groups=frozenset(released), released_consumed=released_consumed)
     from .options_lifecycle_allocation import apply_lifecycle_projection
     await apply_lifecycle_projection(session, target, projection, exclude_activity=exclude_lifecycle_activity)
     from .options_external_close import apply_external_close_projection

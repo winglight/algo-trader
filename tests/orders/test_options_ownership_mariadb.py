@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime, timezone
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -23,6 +24,7 @@ from src.orders.options_ownership_evidence import OptionOwnershipRepository, Opt
 from src.orders.options_store import lock_account, row
 from src.orders.routes.options_ownership import router
 from src.orders.routes.options_protection import router as protection_router
+from src.orders.routes.system import router as system_router
 from tests.orders.test_options_groups_mariadb import close, closing, database, inputs, lots, prepare, record
 from tests.orders.test_options_inbox_mariadb import apply, correlation, execution, staged
 
@@ -47,6 +49,7 @@ def app(service):
     result.state.option_ownership_service = service
     result.include_router(router)
     result.include_router(protection_router)
+    result.include_router(system_router)
     return result
 
 
@@ -88,6 +91,39 @@ def test_real_http_snapshot_uses_exact_current_lots_after_partial_close_bust_and
     asyncio.run(scenario())
 
 
+def test_health_returns_while_the_same_service_validates_its_retained_journal(monkeypatch):
+    from src.orders import options_ownership
+
+    async def scenario():
+        async with database() as (groups, _, sessions, target):
+            spec, command = inputs(target)
+            await prepare(groups, sessions, spec, command)
+            started, resume = asyncio.Event(), Event()
+            loop = asyncio.get_running_loop()
+            original = options_ownership._group_terms
+
+            def slow_validation(states):
+                loop.call_soon_threadsafe(started.set)
+                assert resume.wait(2), 'Journal validation blocked the serving event loop.'
+                return original(states)
+
+            monkeypatch.setattr(options_ownership, '_group_terms', slow_validation)
+            service = make_service(sessions, target)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app(service)), base_url='http://orders') as client:
+                snapshot = asyncio.create_task(service.repository.snapshot(target, observed_runner_head=0))
+                try:
+                    await asyncio.wait_for(started.wait(), 1)
+                    health = await asyncio.wait_for(client.get('/healthz'), .5)
+                    assert health.status_code == 200 and health.json()['status'] == 'ok'
+                    assert not snapshot.done()
+                finally:
+                    resume.set()
+                    result = await snapshot
+                assert result.complete
+
+    asyncio.run(scenario())
+
+
 def test_unreceived_unprocessed_quarantined_and_unknown_orders_all_block_completeness():
     async def scenario():
         async with database() as (groups, _, sessions, target):
@@ -118,7 +154,7 @@ def test_unreceived_unprocessed_quarantined_and_unknown_orders_all_block_complet
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("case", ["lot-quantity", "lot-owner", "lot-missing", "sequence", "fill-payload", "raw-link", "link-owner", "plan"])
+@pytest.mark.parametrize("case", ["lot-quantity", "lot-owner", "lot-missing", "sequence", "fill-payload", "raw-link", "normalized-link", "link-owner", "plan"])
 def test_corrupted_projection_or_evidence_never_returns_fabricated_complete_snapshot(case):
     async def scenario():
         async with database() as (groups, fills, sessions, target):
@@ -126,6 +162,8 @@ def test_corrupted_projection_or_evidence_never_returns_fabricated_complete_snap
             await prepare(groups, sessions, spec, command)
             await record(groups, fills, target, command)
             await native_link(OptionEventInbox(sessions), target, command)
+            repository = OptionOwnershipRepository(sessions)
+            assert (await repository.snapshot(target, observed_runner_head=0)).complete
             async with sessions() as session:
                 await lock_account(session, target)
                 key = {"key": account_key(target)}
@@ -135,6 +173,7 @@ def test_corrupted_projection_or_evidence_never_returns_fabricated_complete_snap
                 if case == "sequence": await session.execute("UPDATE option_order_account SET ownership_sequence=0 WHERE account_key=:key", key)
                 if case == "fill-payload": await session.execute("UPDATE option_execution_identity SET payload_hash=REPEAT('0',64) WHERE account_key=:key", key)
                 if case == "raw-link": await session.execute("UPDATE option_order_raw_inbox SET raw_payload='tampered' WHERE account_key=:key", key)
+                if case == "normalized-link": await session.execute("UPDATE option_order_raw_inbox SET normalized_hash=REPEAT('0',64) WHERE account_key=:key", key)
                 if case == "link-owner": await session.execute("UPDATE option_broker_order_link SET client_order_ref='other' WHERE account_key=:key", key)
                 if case == "plan": await session.execute("UPDATE option_order_group SET plan_hash=REPEAT('0',64) WHERE account_key=:key", key)
             with pytest.raises(OptionDomainError):
