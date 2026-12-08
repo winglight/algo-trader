@@ -24,7 +24,8 @@ def exit_scope():
 
 
 @pytest.mark.asyncio
-async def test_confirmed_closed_session_retains_exit_without_preparing_or_resending(exit_scope):
+@pytest.mark.parametrize('discovered_after_construction', [False, True])
+async def test_confirmed_closed_session_retains_exit_without_preparing_or_resending(exit_scope, discovered_after_construction):
     before_open = datetime(2026, 12, 3, 13, 21, tzinfo=timezone.utc)
     opening = before_open.replace(hour=14, minute=30)
     clock = [before_open]
@@ -42,7 +43,10 @@ async def test_confirmed_closed_session_retains_exit_without_preparing_or_resend
         as_of=utc_string(clock[0]),quality_reasons=[]))), submit_group=AsyncMock(return_value='accepted'))
     repository = N(get=AsyncMock(return_value=exit_scope), authorize_close=AsyncMock(return_value=N(command='pinned')),
                    clear_exit_session_wait=AsyncMock())
-    guardian = OptionGuardian(repository,orders=orders,market=market,instance_id='guardian')
+    guardian = OptionGuardian(repository,orders=orders,market=None if discovered_after_construction else market,
+        instance_id='guardian')
+    if discovered_after_construction:
+        guardian.market = market
     guardian._runtime = N(schedule=Mock())
     with patch('src.risk_service.options_exit_session.OptionMarketCalendarQuery',
                return_value=N(close_buffer_seconds=900, broker_buffer_seconds=900)), \

@@ -74,7 +74,8 @@ class ExitCalendar:
         return window.protection_at, window.closes_at
 
     async def _window(self, details, legs, *, now):
-        read = getattr(self.market, 'calendar', None)
+        client = self.market
+        read = getattr(client, 'calendar', None)
         if read is None:
             return CloseWindow(now + timedelta(seconds=15))
         target = details.session.execution_target
@@ -122,6 +123,8 @@ class ExitCalendar:
                 raise
             # No calendar decision can grant order authority. Existing Market
             # and Orders evidence checks still apply if this read is unavailable.
+        if client is not self.market:
+            return CloseWindow(now)
         if previous is not None and previous.protection_at is not None and window.opens_at is None and not window.closed_day:
             # Keep a previously verified same-day time trigger during a source
             # outage; it cannot itself authorize a native send.

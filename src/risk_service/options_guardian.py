@@ -29,7 +29,7 @@ EXIT_INPUT_EXPIRY = {'EXIT_BLOCKED_PRICE', 'ORDERS_EVIDENCE_STALE', 'QUOTE_EXPIR
 class OptionGuardian:
     def __init__(self, repository, *, orders=None, account=None, market=None, instance_id=None, new_entry_enabled=True,
                  require_worker_readiness=False, signals=None, pubsub=None):
-        self.repository, self.orders, self.account, self.market = repository, orders, account, market
+        self.repository, self.orders, self.account = repository, orders, account
         self.new_entry_enabled = new_entry_enabled
         # The production application requires both independent workers. Pure
         # domain fixtures can still drive the same operations explicitly.
@@ -44,6 +44,17 @@ class OptionGuardian:
         self.exit_calendar = ExitCalendar(market)
         self._writer_locks = WeakValueDictionary()
         self._price_locks = WeakValueDictionary()
+
+    @property
+    def market(self):
+        return self.exit_calendar.market
+
+    @market.setter
+    def market(self, client):
+        # Service discovery binds and replaces Market after Guardian starts.
+        if client is not self.exit_calendar.market:
+            self.exit_calendar.market = client
+            self.exit_calendar.windows.clear()
 
     def require_new_entry(self):
         if not self.new_entry_enabled:
