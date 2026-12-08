@@ -476,6 +476,8 @@ async def mcp(request: Request):
         try:
             async with asyncio.timeout(AUTOMATION_TOOL_TIMEOUT):
                 result = await list_tools(request, grant)
+            if modern:
+                return protocol.tool_catalog(request, identity, result)
         except Exception as error:
             timed_out = isinstance(error, (TimeoutError, httpx.TimeoutException))
             request.state.local_mcp_diagnostic_reason = 'tool_timeout' if timed_out else 'internal_error'

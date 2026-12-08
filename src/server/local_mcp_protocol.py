@@ -1,9 +1,10 @@
 """Stateless HTTP requests for the modern MCP protocol on the unified Gateway."""
 
 from base64 import b64decode
+from gzip import compress
 import json
 
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 VERSION = "2026-07-28"
 LEGACY_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -94,7 +95,34 @@ def discovery(request, identity):
         "ttlMs": 300000, "cacheScope": "private",
     })
     return JSONResponse({"jsonrpc": "2.0", "id": identity, "result": result},
-                        headers={"Cache-Control": "private, no-cache"})
+                        headers={"Cache-Control": "private, max-age=300", "Vary": "Authorization"})
+
+
+def _accepts_gzip(request):
+    for entry in request.headers.get("accept-encoding", "").split(","):
+        coding, _, parameters = entry.partition(";")
+        if coding.strip().lower() == "gzip":
+            if not parameters:
+                return True
+            field, _, weight = parameters.strip().partition("=")
+            try:
+                return field.strip() == "q" and 0 < float(weight) <= 1
+            except ValueError:
+                return False
+    return False
+
+
+def tool_catalog(request, identity, result):
+    # A degraded catalog is refreshed immediately. OAuth consent and product
+    # rights are still checked when invoking every tool, even after discovery.
+    ttl = 0 if result.get("_meta", {}).get("ati/optionsCatalogUnavailable") else 60
+    result = complete(request, {**result, "ttlMs": ttl * 1000, "cacheScope": "private"})
+    headers = {"Cache-Control": f"private, max-age={ttl}", "Vary": "Authorization, Accept-Encoding"}
+    response = JSONResponse({"jsonrpc": "2.0", "id": identity, "result": result}, headers=headers)
+    if len(response.body) < 1024 or not _accepts_gzip(request):
+        return response
+    return Response(compress(response.body, compresslevel=3, mtime=0), media_type="application/json",
+                    headers={**headers, "Content-Encoding": "gzip"})
 
 
 def complete_proxied_response(request, response):

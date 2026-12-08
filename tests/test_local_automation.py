@@ -144,8 +144,15 @@ def test_modern_discovery_and_calls_do_not_require_initialize(client, hub):
     assert info["capabilities"] == {"tools": {}} and info["cacheScope"] == "private"
     assert "mcp-session-id" not in discovery.headers
     assert info["_meta"][protocol.SERVER_INFO_META]["name"] == "ati-local-automation"
-    tools = modern_rpc(client, tokens, "tools/list").json()["result"]
+    catalog = modern_rpc(client, tokens, "tools/list", headers={"Accept-Encoding": "gzip"})
+    tools = catalog.json()["result"]
     assert tools["resultType"] == "complete"
+    assert tools["ttlMs"] == 60000 and tools["cacheScope"] == "private"
+    assert catalog.headers["content-encoding"] == "gzip"
+    assert catalog.headers["vary"] == "Authorization, Accept-Encoding"
+    uncoded = modern_rpc(client, tokens, "tools/list", headers={"Accept-Encoding": "gzip;q=0"})
+    assert "content-encoding" not in uncoded.headers
+    assert uncoded.json() == catalog.json()
     assert "local_runtime_status" in {tool["name"] for tool in tools["tools"]}
     name = "local_runtime_status"
     encoded = b64encode(name.encode()).decode()
