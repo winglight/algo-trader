@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
+from inspect import signature
 
 from ati_shared_sdk.common.event_consumers import transport_failure
 from ati_shared_sdk.common.license_state import RUNTIME_STATE_CACHE_TTL_SECONDS, _parse_dt
@@ -15,7 +16,10 @@ class LicenseMonitor:
     def __init__(self, manager, *, signals, redis_client, refresh, broadcast, enabled,
                  clock=lambda: datetime.now(timezone.utc), cache_ttl=RUNTIME_STATE_CACHE_TTL_SECONDS):
         self.manager, self.signals, self.redis = manager, signals, redis_client
-        self.refresh, self.broadcast, self.enabled, self.clock = refresh, broadcast, enabled, clock
+        self.refresh, self.broadcast, self.clock = refresh, broadcast, clock
+        # The Gateway and SDK are independently deployed. Older SDKs expose
+        # the explicit configuration switch as a zero-argument predicate.
+        self.enabled = enabled if signature(enabled).parameters else lambda _state: enabled()
         self.cache_ttl = cache_ttl
         self.state = {}
         self.handled = set()

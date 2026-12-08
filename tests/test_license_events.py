@@ -96,11 +96,12 @@ async def test_failed_startup_refresh_never_schedules_hourly_queries():
 
 
 @pytest.mark.asyncio
-async def test_lease_renewal_due_is_attempted_once_not_rearmed_after_refusal():
+@pytest.mark.parametrize('enabled', [lambda state: bool(state['environment_id']), lambda: True])
+async def test_lease_renewal_due_is_attempted_once_not_rearmed_after_refusal(enabled):
     manager = Manager()
     refresh = Mock(side_effect=ValueError('renew refused'))
     monitor = LicenseMonitor(manager, signals=None, redis_client=None, refresh=refresh,
-        broadcast=AsyncMock(), enabled=lambda state: True)
+        broadcast=AsyncMock(), enabled=enabled)
     monitor.state = {**manager.value, 'runtime_lease': {**manager.value['runtime_lease'],
         'expires_at': (datetime.now(timezone.utc)+timedelta(seconds=299)).isoformat()}}
     await monitor.due()
