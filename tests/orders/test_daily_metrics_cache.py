@@ -11,7 +11,7 @@ from src.orders.daily_metrics_cache import (
 from src.orders.performance_service import CurrentPerformanceAccountScope, PerformanceScopeError, PerformanceService
 
 
-def binding_repository(fetch_one, *, acquire=None, explicit_checkout=True):
+def binding_repository(fetch_one, *, acquire=None, release=None, explicit_checkout=True):
     @asynccontextmanager
     async def session_factory():
         async def checkout():
@@ -26,6 +26,8 @@ def binding_repository(fetch_one, *, acquire=None, explicit_checkout=True):
         if explicit_checkout:
             session.acquire_connection = checkout
         yield session
+        if release is not None:
+            await release()
 
     return SimpleNamespace(session_factory=session_factory)
 
@@ -198,7 +200,8 @@ def test_binding_metadata_retains_safe_failure_reason(changes, reason):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("phase", ["selection.read", "database.checkout", "database.query", "selection.recheck"])
+@pytest.mark.parametrize("phase", ["selection.read", "database.checkout", "database.query", "database.release",
+                                  "selection.recheck"])
 async def test_binding_timeout_reports_the_waiting_phase_and_recovers(monkeypatch, caplog, phase):
     from src.orders import daily_metrics_cache
 
@@ -227,8 +230,12 @@ async def test_binding_timeout_reports_the_waiting_phase_and_recovers(monkeypatc
         return {"profile_id": "paper", "adapter_type": "ib", "current_broker_account_id": "logical",
                 "revision": 1, "account_id": "logical"}
 
+    async def release():
+        await wait_if_failed("database.release")
+
     cache, state = fixture(monkeypatch)
-    cache.binding_provider = binding_version_provider(binding_repository(fetch, acquire=checkout), selected)
+    cache.binding_provider = binding_version_provider(binding_repository(fetch, acquire=checkout, release=release),
+                                                     selected)
     state.account = "logical"
     await cache.refresh()
     fail = True
@@ -249,6 +256,46 @@ async def test_binding_timeout_reports_the_waiting_phase_and_recovers(monkeypatc
     fail = False
     await cache.refresh()
     assert (await cache.read([7], start_at=start, end_at=end))[0]["daily_pnl"] == 10
+
+
+@pytest.mark.asyncio
+async def test_concurrent_daily_reads_share_only_active_binding_checkouts(monkeypatch):
+    cache, state = fixture(monkeypatch)
+    await cache.refresh()
+    entered, release = asyncio.Event(), asyncio.Event()
+    checkouts = 0
+    revision = 1
+
+    async def selected():
+        return "paper"
+
+    async def checkout():
+        nonlocal checkouts
+        checkouts += 1
+        entered.set()
+        await release.wait()
+
+    async def fetch(_, __):
+        return {"profile_id": "paper", "adapter_type": "ib", "current_broker_account_id": "logical-a",
+                "revision": revision, "account_id": "logical-a"}
+
+    cache.binding_provider = binding_version_provider(binding_repository(fetch, acquire=checkout), selected)
+    start, end = day_bounds(state.now)
+    initiating = asyncio.create_task(cache.read([7], start_at=start, end_at=end))
+    readers = [asyncio.create_task(cache.read([7], start_at=start, end_at=end)) for _ in range(24)]
+    await entered.wait()
+    initiating.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await initiating
+    assert checkouts == 1
+    release.set()
+    assert all(rows[0]["daily_pnl"] == 10 for rows in await asyncio.gather(*readers))
+    assert checkouts == 2  # Each request still uses two successive observations.
+
+    revision = 2
+    with pytest.raises(PerformanceScopeError, match="DAILY_METRICS_NOT_READY"):
+        await cache.read([7], start_at=start, end_at=end)
+    assert checkouts == 3
 
 
 @pytest.mark.asyncio

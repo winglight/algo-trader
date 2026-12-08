@@ -39,7 +39,9 @@ class BindingVersion:
 
 def binding_version_provider(repository, selection_provider):
     """Read existing non-secret binding metadata, not Runner or account credentials."""
-    async def read():
+    inflight = None
+
+    async def read_binding():
         stage, started = "binding.selection.read", monotonic()
         try:
             async with asyncio.timeout(MANIFEST_TIMEOUT_SECONDS):
@@ -86,6 +88,19 @@ def binding_version_provider(repository, selection_provider):
             log_account_scope_failure(LOGGER, error, stage=stage, elapsed_ms=round((monotonic() - started) * 1000))
             reason = "PROVIDER_TIMEOUT" if isinstance(error, (TimeoutError, PoolTimeoutError)) else "DATABASE_UNAVAILABLE"
             raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", reason) from None
+
+    async def read():
+        nonlocal inflight
+        if inflight is None or inflight.done():
+            inflight = asyncio.create_task(read_binding())
+            # A request can disconnect before its shared check completes.
+            inflight.add_done_callback(observe_result)
+        return await asyncio.shield(inflight)
+
+    def observe_result(task):
+        if not task.cancelled():
+            task.exception()
+
     return read
 
 
@@ -101,6 +116,7 @@ class DailyMetricsCache:
         self._pending = set()
         self._generation = 0
         self._known_ids = set()
+        self._ownership_refresh_revision = None
 
     def notify(self, identifiers):
         """Coalesce committed order events without blocking the execution callback."""
@@ -108,6 +124,21 @@ class DailyMetricsCache:
         self._known_ids.update(identifiers)
         self._generation += 1
         self._wake.set()
+
+    def recover_missing_ownership(self, ledger, *, symbol, instrument, quantity):
+        """Give a missed fill notification one chance to catch up for this ledger."""
+        snapshot = self._snapshot
+        if snapshot is None or snapshot[5] is not ledger:
+            return
+        revision = (snapshot[0], ledger.revision)
+        if self._ownership_refresh_revision != revision:
+            self._ownership_refresh_revision = revision
+            LOGGER.warning(
+                "Strategy position flat boundary missing; refreshing committed fills",
+                extra={"event": "strategy_position.flat_boundary_missing", "symbol": symbol,
+                       "instrument": instrument, "broker_quantity": str(quantity), "ledger_revision": ledger.revision},
+            )
+            self._wake.set()
 
     async def _binding(self):
         try:
@@ -323,7 +354,8 @@ class DailyMetricsCache:
                     try:
                         needs_refresh = (self._snapshot is None
                                          or self._snapshot[1:3] != day_bounds(self.clock())
-                                         or self._snapshot[0] != await self._binding())
+                                         or self._snapshot[0] != await self._binding()
+                                         or wake.is_set())
                     except PerformanceScopeError as exc:
                         self._snapshot = None
                         self._error = exc

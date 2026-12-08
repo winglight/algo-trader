@@ -1330,8 +1330,10 @@ async def get_performance_ledger(
 @router.get("/orders/strategy-positions", summary="Read surviving strategy lots from native executions")
 async def get_strategy_positions(request: Request, symbol: str) -> dict[str, Any]:
     from src.orders.performance_service import PerformanceService, PerformanceScopeError
+    from src.performance_cache import MISSING_FLAT_BOUNDARY
     from hashlib import sha256
-    performance = PerformanceService(_get_repository(request))
+    repository = _get_repository(request)
+    performance = PerformanceService(repository)
     scopes = []
     try:
         ledger = await performance.current_account_ledger(presentation_scope=scopes)
@@ -1363,8 +1365,16 @@ async def get_strategy_positions(request: Request, symbol: str) -> dict[str, Any
                           else getattr(position, "local_symbol", None))
             if not instrument:
                 raise ValueError("strategy_position_contract_identity_required")
-            owned.extend(ledger.active_strategy_positions(account=position.account, instrument=instrument,
-                                                          quantity=position.position))
+            try:
+                lots = ledger.active_strategy_positions(account=position.account, instrument=instrument,
+                                                        quantity=position.position)
+            except ValueError as exc:
+                cache = getattr(repository, "daily_metrics_cache", None)
+                if str(exc) == MISSING_FLAT_BOUNDARY and cache is not None:
+                    cache.recover_missing_ownership(ledger, symbol=symbol, instrument=instrument,
+                                                    quantity=position.position)
+                raise
+            owned.extend(lots)
     except PerformanceScopeError as exc:
         raise HTTPException(503, detail=exc.detail) from None
     except (OrderExecutionError, ValueError) as exc:
@@ -1380,7 +1390,7 @@ async def get_strategy_positions(request: Request, symbol: str) -> dict[str, Any
         if ledger.account_scope == {"adapterId": current.adapter_id, "accountId": current.account}:
             from src.orders.manual_protection_projection import read_manual_stop_projection
             payload["positions"] = await read_manual_stop_projection(
-                request.app.state, _get_repository(request), owned, current, symbol=symbol,
+                request.app.state, repository, owned, current, symbol=symbol,
             )
             payload["presentationScope"] = {
                 "schemaVersion": "strategy-position-presentation-scope.v1",

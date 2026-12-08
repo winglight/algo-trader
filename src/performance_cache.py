@@ -4,12 +4,18 @@ from bisect import bisect_left
 from collections import OrderedDict
 from copy import deepcopy
 
+from ati_shared_sdk.common.accounting.performance import decimal
+
+
+MISSING_FLAT_BOUNDARY = "strategy_position_flat_boundary_unavailable"
+
 
 class CachedPerformanceLedger:
     def __init__(self, ledger, *, capacity=128):
         self._ledger = ledger
         self._capacity = capacity
         self._projections = OrderedDict()
+        self._missing_boundaries = OrderedDict()
         self._read_model = None
         # Moving 'now' bounds select the same facts until an execution boundary
         # is crossed. Cache those equivalent ranges without rounding timestamps.
@@ -42,3 +48,19 @@ class CachedPerformanceLedger:
         if self._read_model is None:
             self._read_model = self._ledger.to_read_model()
         return deepcopy(self._read_model)
+
+    def active_strategy_positions(self, *, account, instrument, quantity):
+        # Missing evidence is deterministic for the same broker observation and
+        # immutable fill replay. A new quantity or ledger must be evaluated again.
+        key = (account, instrument, decimal(quantity))
+        if key in self._missing_boundaries:
+            self._missing_boundaries.move_to_end(key)
+            raise ValueError(MISSING_FLAT_BOUNDARY)
+        try:
+            return self._ledger.active_strategy_positions(account=account, instrument=instrument, quantity=quantity)
+        except ValueError as exc:
+            if str(exc) == MISSING_FLAT_BOUNDARY:
+                self._missing_boundaries[key] = None
+                if len(self._missing_boundaries) > self._capacity:
+                    self._missing_boundaries.popitem(last=False)
+            raise
