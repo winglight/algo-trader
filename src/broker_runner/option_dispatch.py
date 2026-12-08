@@ -19,7 +19,7 @@ from ati_shared_sdk.common.options.option_dispatch import (
 from ati_shared_sdk.common.options.order_events import client_order_reference
 from ati_shared_sdk.common.options.residual import execution_structure
 from ati_shared_sdk.common.options.semantics import execution_status_available
-from .option_open_quote import direct_open_quote_deadline
+from .option_open_quote import direct_open_quote_deadline, ibkr_order_cutoff
 from .options_context import RunnerOptionContext
 from .options_journal import _row
 
@@ -361,6 +361,7 @@ class GuardedOptionDispatch:
             legs=tuple(OptionLegIntent(leg.leg_id, bindings[leg.contract_id], leg.side, leg.position_intent.split("_TO_")[1], leg.ratio_qty) for leg in group.legs))
         started, not_sent = False, False
         open_quote_deadline = None
+        session_cutoff = None
         native_preparation = getattr(active, "option_native_preparation_version", None) == 1
 
         def check():
@@ -381,6 +382,8 @@ class GuardedOptionDispatch:
             require(datetime.now(timezone.utc) < utc_datetime(caps.expires_at), "CAPABILITY_EXPIRED", "Native capabilities expired before send.")
             require(open_quote_deadline is None or datetime.now(timezone.utc) < open_quote_deadline,
                 'ENTRY_QUOTE_UNAVAILABLE', '开仓盘口在原生发送前已过期，请重新核对。')
+            require(session_cutoff is None or datetime.now(timezone.utc) < session_cutoff,
+                'EXIT_SESSION_CLOSED' if closing else 'ENTRY_SESSION_CLOSED', '原生发送前交易时段已结束。')
         async def authorize():
             nonlocal approval, started, open_quote_deadline
             # Only this final boundary grants authority. The preceding work
@@ -395,6 +398,8 @@ class GuardedOptionDispatch:
             await self.repository.begin(command, approval, native)
             started = True
         try:
+            if group.execution_target.broker == 'IBKR' and (closing or group.reservation_id is not None):
+                session_cutoff = await ibkr_order_cutoff(active, scope, tuple(bindings.values()), 2, closing=closing)
             native_options = {}
             if isinstance(self.context, RunnerOptionContext):
                 async def unconsumed():

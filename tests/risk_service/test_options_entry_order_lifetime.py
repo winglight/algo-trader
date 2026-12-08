@@ -77,7 +77,8 @@ def test_user_close_still_cancels_acknowledged_opening():
 @pytest.mark.parametrize('case', ['full', 'selected', 'managed', 'profit_stage', 'partial'])
 def test_retained_full_close_uses_fresh_exit_checks_without_rewriting_trigger_state(case):
     guardian, orders, current = scenario('FILLED', close_requested=True)
-    current.session.actual_legs = [N(signed_contracts=1)]
+    current.session.actual_legs = [N(leg_id='L1', signed_contracts=1)]
+    current.spec.legs = [N(leg_id='L1', contract=N(expiry=ny_date(datetime.now(timezone.utc)+timedelta(days=1))))]
     current.spec.groups = 2
     current.requested_groups = None
     current.selected_leg_ids = None
@@ -87,6 +88,7 @@ def test_retained_full_close_uses_fresh_exit_checks_without_rewriting_trigger_st
     if case == 'profit_stage': current.close_reason = 'PROFIT_STAGE'
     if case == 'partial': current.requested_groups = 1
     guardian.close = AsyncMock()
+    guardian.require_exit_window = AsyncMock()
     guardian.repository.get = AsyncMock(return_value=current)
     asyncio.run(guardian.advance(current, observe=False))
     guardian.close.assert_awaited_once_with(current)

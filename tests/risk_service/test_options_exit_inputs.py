@@ -69,6 +69,29 @@ async def test_confirmed_closed_session_retains_exit_without_preparing_or_resend
 
 
 @pytest.mark.asyncio
+async def test_unverified_close_window_defers_original_permit_without_order_io(exit_scope):
+    now = datetime.now(timezone.utc)
+    exit_scope.spec.legs = [N(leg_id='L1', contract=N(contract_id='call',
+        expiry=(now+timedelta(days=3)).date().isoformat()))]
+    exit_scope.close_authorization = N(command='original')
+    market = N(calendar=AsyncMock(side_effect=TimeoutError()), snapshot=AsyncMock())
+    orders = N(protection_snapshot=AsyncMock(), submit_group=AsyncMock())
+    repository = N(get=AsyncMock(return_value=exit_scope), authorize_close=AsyncMock())
+    guardian = OptionGuardian(repository,orders=orders,market=market,instance_id='guardian')
+    guardian._runtime = N(schedule=Mock())
+    with patch('src.risk_service.options_exit_session.OptionMarketCalendarQuery'):
+        for _ in range(3):
+            with pytest.raises(OptionDomainError,match='EXIT_SESSION_UNAVAILABLE'):
+                await guardian.close(exit_scope)
+    market.calendar.assert_awaited_once()
+    assert len({call.args[2] for call in guardian._runtime.schedule.call_args_list}) == 1
+    market.snapshot.assert_not_awaited()
+    orders.protection_snapshot.assert_not_awaited()
+    repository.authorize_close.assert_not_awaited()
+    orders.submit_group.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_expiration_uses_native_cutoff_to_schedule_an_automatic_exit(exit_scope):
     expiry_date = '2026-12-03'
     exit_scope.spec.legs = [N(leg_id='L1', contract=N(contract_id='call', expiry=expiry_date))]
@@ -285,7 +308,7 @@ async def test_close_freezes_the_captured_quote_once_and_never_reprices_an_ambig
     command, market = object(), object()
     target = ExecutionTarget(account_id='synthetic', broker='IBKR', environment='PAPER',
         profile_id='paper', expected_generation=1)
-    details = N(close_authorization=object() if retained else None,
+    details = N(close_authorization=object() if retained else None, spec=N(legs=[]),
                 session=N(protection_session_id='session', execution_target=target, guardian_epoch=2))
     authority = N(command=command)
     repository = N(get=AsyncMock(return_value=details), authorize_close=AsyncMock(return_value=authority))
@@ -306,7 +329,7 @@ async def test_close_freezes_the_captured_quote_once_and_never_reprices_an_ambig
 @pytest.mark.parametrize('committed', [True, False])
 async def test_failed_permit_freshness_rechecks_retained_authority_before_retry(exit_scope, committed):
     prior = N(close_authorization=None,session=exit_scope.session)
-    current = N(close_authorization=object() if committed else None,session=exit_scope.session)
+    current = N(close_authorization=object() if committed else None,session=exit_scope.session,spec=exit_scope.spec)
     exact = N(command=object())
     repository = N(get=AsyncMock(side_effect=[prior,current]), authorize_close=AsyncMock(side_effect=[
         OptionDomainError('EXIT_BLOCKED_PRICE','Price expired at permit validation'), exact]))

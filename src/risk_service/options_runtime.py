@@ -305,7 +305,18 @@ class GuardianRuntime:
             await self.renew(identity, due_only=True)
         elif kind == 'carry_checkpoint':
             self.request_review(identity, immediate=True)
-        elif kind in {'exit_session', 'expiry_exit_check', 'expiry_exit', 'expiry_cutoff'}:
+        elif kind == 'exit_session':
+            details = self.details[identity]
+            # Waiting for the exchange calendar does not require an Orders
+            # refresh. Once it opens, the ordinary lane reconciles any live
+            # order and rechecks the window before preparing a new send.
+            try:
+                await self.guardian.require_exit_window(details, self.guardian.exit_legs(details), clear_wait=False)
+            except OptionDomainError as exc:
+                await self.failure(identity, exc.code, attempted_state=details.session)
+            else:
+                self.enqueue(identity, observe=True)
+        elif kind in {'expiry_exit_check', 'expiry_exit', 'expiry_cutoff'}:
             self.enqueue(identity, observe=True)
         elif kind == 'quote_expiry':
             if not self.has_quotes(identity) and identity not in self.quote_expired:

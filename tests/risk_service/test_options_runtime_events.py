@@ -48,6 +48,26 @@ def runtime():
 
 
 @pytest.mark.asyncio
+async def test_closed_exit_deadline_refreshes_calendar_only_until_window_opens():
+    actor = runtime()
+    target = object()
+    details = N(session=N(execution_target=target, guardian_epoch=4))
+    actor.details['session'] = details
+    actor.guardian.exit_legs = Mock(return_value=['leg'])
+    actor.guardian.require_exit_window = AsyncMock(side_effect=[
+        OptionDomainError('EXIT_SESSION_UNAVAILABLE', 'No calendar yet'), None])
+    actor.enqueue = Mock()
+    await actor.deadline('session', 'exit_session')
+    actor.enqueue.assert_not_called()
+    actor.guardian.require_exit_window.assert_awaited_once_with(details, ['leg'], clear_wait=False)
+    actor.guardian.repository.input_failure.assert_awaited_once_with('session', target,
+        owner='guardian', epoch=4, reason='EXIT_SESSION_UNAVAILABLE')
+    await actor.deadline('session', 'exit_session')
+    actor.enqueue.assert_called_once_with('session', observe=True)
+    await actor.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('lane', ['price', 'renew'])
 @pytest.mark.parametrize('epoch_changed', [True, False])
 async def test_delayed_writer_failure_belongs_to_the_attempted_epoch(lane, epoch_changed):

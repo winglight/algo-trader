@@ -55,7 +55,7 @@ async def test_retained_successor_expires_during_permit_check_then_obeys_orders_
     prior = N(order_group=N(order_group_id='prior', action='CLOSE', status='CANCELED'))
     current = N(session=state, reservation_id=None, orders_evidence=N(groups=[prior]), close_authorization=retained,
         entry_authorization=None, residual_exit=False, active_close_intent_id='user-close',
-        close_reason='USER', spec=N(groups=1, basket_id='basket'))
+        close_reason='USER', spec=N(groups=1, basket_id='basket', legs=[]), selected_leg_ids=None, managed_leg_exits=False)
     async def expires_at_check(*args):
         clock[0] += timedelta(seconds=2)
         raise OptionDomainError('CLOSE_PERMIT_EXPIRED', 'Expired under the Risk lock')

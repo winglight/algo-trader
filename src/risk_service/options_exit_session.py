@@ -12,6 +12,8 @@ from ati_shared_sdk.common.options.schedule import NY
 
 
 EXIT_SESSION_CLOSED = 'EXIT_SESSION_CLOSED'
+EXIT_SESSION_UNAVAILABLE = 'EXIT_SESSION_UNAVAILABLE'
+EXIT_SESSION_WAIT = {EXIT_SESSION_CLOSED, EXIT_SESSION_UNAVAILABLE}
 EXIT_EXPIRY_SETTLEMENT_PENDING = 'EXIT_EXPIRY_SETTLEMENT_PENDING'
 _CLOSED_DAY_REASONS = {'MARKET_CLOSED', 'CALENDAR_SESSION_CLOSED', 'NO_TRADING_SESSION', 'SESSION_CLOSED', 'NON_TRADING_DAY'}
 
@@ -36,7 +38,7 @@ class ExitCalendar:
         self.market = market
         self.windows = OrderedDict()
 
-    async def resume_at(self, details, legs, *, now):
+    async def dispatch_wait(self, details, legs, *, now):
         if not legs:
             return None
         expiry = min(leg.contract.expiry for leg in legs)
@@ -52,7 +54,13 @@ class ExitCalendar:
         window = await self._window(details, legs, now=now)
         now = max(now, datetime.now(timezone.utc))
         day = now.astimezone(NY).date().isoformat()
-        return checked_resume(window.resume_at(now))
+        resume = checked_resume(window.resume_at(now))
+        if resume is not None:
+            return EXIT_SESSION_CLOSED, resume
+        if window.opens_at is None or window.closes_at is None or now >= window.checked_until:
+            retry = window.checked_until if now < window.checked_until else now + timedelta(seconds=15)
+            return EXIT_SESSION_UNAVAILABLE, retry
+        return None
 
     async def expiry_deadline(self, details, legs, *, now):
         expiry = min((leg.contract.expiry for leg in legs), default=None)
@@ -68,7 +76,7 @@ class ExitCalendar:
     async def _window(self, details, legs, *, now):
         read = getattr(self.market, 'calendar', None)
         if read is None:
-            return CloseWindow(now)
+            return CloseWindow(now + timedelta(seconds=15))
         target = details.session.execution_target
         day = now.astimezone(NY).date().isoformat()
         ids = {leg.leg_id for leg in legs}
@@ -91,11 +99,12 @@ class ExitCalendar:
                 return CloseWindow(now)
             checked_until = utc_datetime(native.expires_at)
             sessions = native.calendar['sessions']
+            reasons = set(getattr(native, 'reason_codes', ()))
             if utc_datetime(native.calendar['observed_at']) <= now < checked_until:
                 if any(not row['is_trading_day'] and set(row.get('reason_codes', ())) <= _CLOSED_DAY_REASONS
                        for row in sessions):
                     window = CloseWindow(checked_until, closed_day=True)
-                elif sessions and all(row['is_trading_day'] and not row.get('reason_codes')
+                elif reasons <= {'ENTRY_WINDOW_CLOSED'} and sessions and all(row['is_trading_day'] and not row.get('reason_codes')
                        and row.get('session_open_at') and row.get('session_close_at') and row.get('broker_close_cutoff_at')
                        for row in sessions):
                     opens = max(utc_datetime(row['session_open_at']) for row in sessions)
@@ -105,8 +114,8 @@ class ExitCalendar:
                         for row in sessions for key, buffer in (('session_close_at', query.close_buffer_seconds),
                                                                ('broker_close_cutoff_at', query.broker_buffer_seconds))))
                     window = CloseWindow(checked_until, opens, closes, closed_day=opens >= closes,
-                        protection_at=protection if opens < closes and not getattr(native, 'reason_codes', ()) else None)
-        except TimeoutError:
+                        protection_at=protection if opens < closes and not reasons else None)
+        except (TimeoutError, ConnectionError, OSError):
             pass
         except OptionDomainError as error:
             if error.code in {'EXECUTION_TARGET_CHANGED','CONTRACT_BINDING_CHANGED','CALENDAR_RESPONSE_INVALID'}:

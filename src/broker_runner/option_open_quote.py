@@ -17,31 +17,37 @@ from ati_shared_sdk.common.options.exit_evaluator import ExitState, evaluate_exi
 from ati_shared_sdk.common.options.market_reads import select_option_feed
 
 
-async def ibkr_entry_cutoff(adapter, scope, bindings, timeout):
+async def ibkr_order_cutoff(adapter, scope, bindings, timeout, *, closing=False):
     # The native IBKR combo has outsideRth=False. Its live feed can still
     # publish quotes outside the regular session.
     now = datetime.now(timezone.utc)
     query = OptionCalendarQuery(**dataclass_to_payload(scope), bindings=bindings,
         trade_date=now.astimezone(ZoneInfo('America/New_York')).date().isoformat())
+    unavailable = 'EXIT_SESSION_UNAVAILABLE' if closing else 'ENTRY_SESSION_UNAVAILABLE'
     try:
         async with asyncio.timeout(timeout):
             calendar = await adapter.option_calendar(query)
-        require(isinstance(calendar, OptionCalendar), 'ENTRY_SESSION_UNAVAILABLE', '无法核实券商的交易时段。')
+        require(isinstance(calendar, OptionCalendar), unavailable, '无法核实券商的交易时段。')
         validate_read_response(query, calendar)
         now = datetime.now(timezone.utc)
         require(utc_datetime(calendar.observed_at) <= now < utc_datetime(calendar.expires_at),
-                'ENTRY_SESSION_UNAVAILABLE', '券商交易时段已过期，请重新核对。')
+                unavailable, '券商交易时段已过期，请重新核对。')
+        cutoff_field = 'broker_close_cutoff_at' if closing else 'broker_entry_cutoff_at'
         trading_day = all(session.is_trading_day for session in calendar.sessions)
         start = cutoff = None
         if trading_day:
-            require(all(session.session_open_at and session.broker_entry_cutoff_at for session in calendar.sessions),
-                    'ENTRY_SESSION_UNAVAILABLE', '券商未提供全部合约的开仓时段。')
+            require(all(session.session_open_at and session.session_close_at and getattr(session, cutoff_field)
+                        and not session.reason_codes for session in calendar.sessions),
+                    unavailable, '券商未提供全部合约的有效交易时段。')
             start = max(utc_datetime(session.session_open_at) for session in calendar.sessions)
-            cutoff = min(utc_datetime(session.broker_entry_cutoff_at) for session in calendar.sessions)
+            cutoff = min(utc_datetime(getattr(session, field)) for session in calendar.sessions
+                         for field in (cutoff_field, 'session_close_at'))
             if start <= now < cutoff:
                 return cutoff
     except (TimeoutError, OptionDomainError, BrokerCapabilityError, BrokerConnectionError, BrokerContractError) as exc:
-        raise OptionDomainError('ENTRY_SESSION_UNAVAILABLE', '开仓前未能核实 IBKR 常规交易时段，请重新核对。') from exc
+        raise OptionDomainError(unavailable, '未能核实 IBKR 常规交易时段，请重新核对。') from exc
+    if closing:
+        raise OptionDomainError('EXIT_SESSION_CLOSED', '当前不在 IBKR 组合委托的常规交易时段，平仓未发送。')
     raise EntryPreflightError('ENTRY_SESSION_CLOSED', '当前不在 IBKR 组合委托的常规交易时段，开仓未发送。',
         EntryPreflightEvidence(reason='SESSION_CLOSED', checked_at=utc_string(now),
             session_open_at=utc_string(start) if start else None, session_close_at=utc_string(cutoff) if cutoff else None))
@@ -51,7 +57,7 @@ async def direct_open_quote_deadline(adapter, scope, capabilities, spec, binding
     policy = spec.entry_policy
     bindings = tuple(bindings)
     timeout = policy.max_quote_age_ms / 1000
-    cutoff = await ibkr_entry_cutoff(adapter, scope, bindings, timeout) if spec.execution_target.broker == 'IBKR' else None
+    cutoff = await ibkr_order_cutoff(adapter, scope, bindings, timeout) if spec.execution_target.broker == 'IBKR' else None
     try:
         # Protection reads require executable BBO without waiting for models or Greeks.
         query = SnapshotRequest(**dataclass_to_payload(scope), bindings=bindings,

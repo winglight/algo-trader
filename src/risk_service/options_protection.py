@@ -29,7 +29,7 @@ from ati_shared_sdk.common.options.market import OptionMarketEvidence
 from ati_shared_sdk.common.options.close_authorization import build_close_authorization
 
 from .exposure_repository import AccountScope
-from .options_exit_session import EXIT_EXPIRY_SETTLEMENT_PENDING, EXIT_SESSION_CLOSED
+from .options_exit_session import EXIT_EXPIRY_SETTLEMENT_PENDING, EXIT_SESSION_WAIT
 
 EXIT_PRIORITY = {"RESIDUAL": 0, "ASSIGNMENT": 0, "GLOBAL_HALT": 0, "TIME": 1, "USER": 2, "STOP": 3, "TAKE_PROFIT": 4, 'PROFIT_STAGE':5}
 # Internal absence marker, never a snapshot or a wire value. None remains an
@@ -739,7 +739,7 @@ class OptionProtectionRepository:
             require(account.account_sequence >= details.account_evidence.account_sequence,
                     "PROTECTION_EVIDENCE_STALE", "Account evidence cannot move backwards.")
         updates, reasons = reconcile_protection(details, orders, account, now=await self._now(session))
-        waiting = {EXIT_SESSION_CLOSED} if details.active_close_intent_id else set()
+        waiting = set(EXIT_SESSION_WAIT) if details.active_close_intent_id else set()
         if EXIT_EXPIRY_SETTLEMENT_PENDING in details.health_reasons and {
                 leg['leg_id']: leg['signed_contracts'] for leg in updates['actual_legs']} == {
                 leg.leg_id: leg.signed_contracts for leg in details.session.actual_legs}:
@@ -774,12 +774,12 @@ class OptionProtectionRepository:
             details = await self._read(session, identity, target)
             await self._writer(session, details, owner, epoch)
             price_only = reason in {'QUOTE_EXPIRED', 'QUOTE_MISSING', 'MARKET_DATA_UNAVAILABLE', 'OPTION_STREAM_UNAVAILABLE'}
-            wait_only = reason in {EXIT_SESSION_CLOSED, EXIT_EXPIRY_SETTLEMENT_PENDING, 'CLOSE_PERMIT_EXPIRED'}
+            wait_only = reason in EXIT_SESSION_WAIT or reason in {EXIT_EXPIRY_SETTLEMENT_PENDING, 'CLOSE_PERMIT_EXPIRED'}
             price_blocked = details.active_close_intent_id is not None and (price_only or reason in {
                 "EXIT_BLOCKED_PRICE", "PRICE_POLICY_EXCEEDED", "ZERO_NET_PRICE_UNSUPPORTED"})
             reasons = set(details.health_reasons + [reason])
-            if reason == EXIT_EXPIRY_SETTLEMENT_PENDING:
-                reasons.discard(EXIT_SESSION_CLOSED)
+            if reason in EXIT_SESSION_WAIT or reason == EXIT_EXPIRY_SETTLEMENT_PENDING:
+                reasons.difference_update(EXIT_SESSION_WAIT - {reason})
             if price_blocked:
                 # Price availability is a health flag, not loss of the known
                 # inventory, exit intent or active closing-order state.
@@ -792,7 +792,7 @@ class OptionProtectionRepository:
                 return details
             result = self._change(details, session={} if wait_only or price_only or price_blocked else {"status": "RECOVERING"},
                 health_reasons=sorted(reasons))
-            if reason == EXIT_EXPIRY_SETTLEMENT_PENDING:
+            if reason in EXIT_SESSION_WAIT or reason == EXIT_EXPIRY_SETTLEMENT_PENDING:
                 notify_committed(session, 'risk.options.progress', account_key(target))
             return await self._save(session, result, "PROTECTION_INPUTS_UNAVAILABLE")
 
@@ -801,10 +801,11 @@ class OptionProtectionRepository:
             await self.exposure._lock(session, account_key(target))
             details = await self._read(session, identity, target)
             await self._writer(session, details, owner, epoch)
-            if EXIT_SESSION_CLOSED in details.health_reasons:
+            if EXIT_SESSION_WAIT.intersection(details.health_reasons):
                 details = await self._save(session, self._change(details,
-                    health_reasons=[reason for reason in details.health_reasons if reason != EXIT_SESSION_CLOSED]),
+                    health_reasons=sorted(set(details.health_reasons) - EXIT_SESSION_WAIT)),
                     'PROTECTION_INPUTS_OBSERVED')
+                notify_committed(session, 'risk.options.progress', account_key(target))
             return details
 
     async def retire_expired_unsent(self, proof):

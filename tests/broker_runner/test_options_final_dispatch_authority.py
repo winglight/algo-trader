@@ -43,7 +43,7 @@ async def test_option_dispatch_maps_pre_send_connection_errors_to_options_envelo
     for failure in (None, 'denied', 'changed_contract', 'early_check', 'late_cancel')
 ] + [('OPEN', failure, False) for failure in ('global_halt', 'direct_clear', 'direct_stop')]
   + [('CLOSE', failure, True) for failure in (
-    None, 'debit', 'off_tick', 'zero_limit', 'expired_authority')])
+    None, 'debit', 'off_tick', 'zero_limit', 'expired_authority', 'closed_session')])
 async def test_final_native_boundary_preserves_fixed_limits_and_checks_authority(action, failure, native_preparation):
     target = ExecutionTarget(account_id='fixture', broker='IBKR' if native_preparation else 'ALPACA', environment='PAPER',
                              profile_id='fixture', expected_generation=1)
@@ -86,6 +86,9 @@ async def test_final_native_boundary_preserves_fixed_limits_and_checks_authority
         return datetime.now(timezone.utc) + timedelta(seconds=3)
 
     quote_guard = AsyncMock(side_effect=read_open_quote)
+    session_guard = AsyncMock(return_value=datetime.now(timezone.utc)+timedelta(seconds=30),
+        side_effect=OptionDomainError('EXIT_SESSION_CLOSED', 'Native market is closed')
+        if failure == 'closed_session' else None)
     approval = N(spec=spec, market=N(feed=feed, capability_revision='previous-feed' if is_close else 'cap',
         expires_at=utc_string(datetime.now(timezone.utc) - timedelta(seconds=1))),
         valid_until=expiry, check=Mock())
@@ -123,13 +126,15 @@ async def test_final_native_boundary_preserves_fixed_limits_and_checks_authority
     service = GuardedOptionDispatch(repository, context, orders=orders, trading_gate=trading_gate)
     with patch('src.broker_adapters.options.state_extension'), \
          patch('src.broker_runner.option_dispatch.direct_open_quote_deadline', quote_guard), \
+         patch('src.broker_runner.option_dispatch.ibkr_order_cutoff', session_guard), \
          patch('src.broker_runner.option_dispatch.dataclass_to_payload', side_effect=lambda value:
                {} if value is acknowledgement else dataclass_to_payload(value)), \
          patch('src.broker_runner.option_dispatch.OptionDispatchReceipt', return_value=receipt):
         refused = {'denied': 'WRITER_FENCED', 'changed_contract': 'CONTRACT_BINDING_CHANGED', 'global_halt': 'ACCOUNT_HALTED',
                    'early_check': 'DISPATCH_AUTHORITY_UNAVAILABLE', 'late_cancel': 'OPTION_DISPATCH_UNKNOWN',
                    'expired_authority':'DISPATCH_AUTHORIZATION_EXPIRED', 'off_tick':'PRICE_OFF_TICK',
-                   'zero_limit':'ZERO_NET_PRICE_UNSUPPORTED', 'direct_stop':'ENTRY_PROTECTION_ALREADY_TRIGGERED'}
+                   'zero_limit':'ZERO_NET_PRICE_UNSUPPORTED', 'direct_stop':'ENTRY_PROTECTION_ALREADY_TRIGGERED',
+                   'closed_session':'EXIT_SESSION_CLOSED'}
         if failure in refused:
             with pytest.raises(OptionDomainError, match=refused[failure]):
                 await service.submit(command)
@@ -139,6 +144,9 @@ async def test_final_native_boundary_preserves_fixed_limits_and_checks_authority
                 repository.finish.assert_awaited_once_with(command)
             else:
                 repository.begin.assert_not_awaited()
+            if failure == 'closed_session':
+                orders.authorize_option.assert_not_awaited()
+                repository.retain_native.assert_not_awaited()
         else:
             # The native acknowledgement is a synthetic fixture, never broker evidence.
             assert await service.submit(command) is receipt
@@ -199,6 +207,9 @@ async def test_opening_guard_requires_fresh_book_and_respects_absolute_stop(bid,
         if before_open:
             assert failure.value.evidence.session_open_at == starts
             adapter.option_snapshot.assert_not_awaited()
+            from src.broker_runner.option_open_quote import ibkr_order_cutoff
+            with pytest.raises(OptionDomainError,match='EXIT_SESSION_CLOSED'):
+                await ibkr_order_cutoff(adapter,scope,(binding,),2,closing=True)
             return
         if reason == 'ENTRY_PROTECTION_ALREADY_TRIGGERED':
             from ati_shared_sdk.common.options.option_dispatch import OptionRunnerDispatchClient

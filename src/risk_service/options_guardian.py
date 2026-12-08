@@ -19,7 +19,7 @@ from ati_shared_sdk.common.options.market import OptionMarketQuery
 from ati_shared_sdk.common.options.cancel import OptionCancelRequest
 from ati_shared_sdk.common.options.residual import close_selection
 from src.copilot_notifications import CopilotNotifications
-from .options_exit_session import EXIT_EXPIRY_SETTLEMENT_PENDING, EXIT_SESSION_CLOSED, ExitCalendar
+from .options_exit_session import EXIT_EXPIRY_SETTLEMENT_PENDING, EXIT_SESSION_CLOSED, EXIT_SESSION_WAIT, ExitCalendar
 
 LOGGER = logging.getLogger(__name__)
 ACCOUNT_READ = object()
@@ -227,12 +227,11 @@ class OptionGuardian:
 
     async def exit_inputs(self, details, *, reuse_observed_orders=True):
         state = details.session
+        legs = self.exit_legs(details)
+        await self.require_exit_window(details, legs)
         require(self.market is not None, 'EXIT_BLOCKED_PRICE', 'Closing needs executable native quotes.')
         query = ProtectionOrdersQuery(context=state.execution_target, protection_session_id=state.protection_session_id,
             basket_id=details.spec.basket_id, round_id=state.round_id, plan_hash=state.plan_hash)
-        legs = close_selection(details, residual=details.residual_exit)[0] if (
-            details.selected_leg_ids or details.managed_leg_exits) else details.spec.legs
-        await self.require_exit_window(details, legs)
         market_query = OptionMarketQuery(context=state.execution_target, legs=legs,
             bindings=[b for b in details.spec.bindings if b.leg_id in {leg.leg_id for leg in legs}], purpose='PROTECTION',
             max_age_ms=details.spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=details.spec.entry_policy.max_leg_skew_ms)
@@ -275,14 +274,24 @@ class OptionGuardian:
         require_current_round_orders(orders, now=now)
         return (orders, None), market
 
-    async def require_exit_window(self, details, legs):
+    @staticmethod
+    def exit_legs(details):
+        residual = getattr(details, 'residual_exit', False)
+        if residual or details.selected_leg_ids or details.managed_leg_exits:
+            return close_selection(details, residual=residual)[0]
+        return details.spec.legs
+
+    async def require_exit_window(self, details, legs, *, clear_wait=True):
         state = details.session
-        resume = await self.exit_calendar.resume_at(details, legs, now=datetime.now(timezone.utc))
-        if resume is not None:
+        waiting = await self.exit_calendar.dispatch_wait(details, legs, now=datetime.now(timezone.utc))
+        if waiting is not None:
+            code, resume = waiting
             if self._runtime is not None:
                 self._runtime.schedule(state.protection_session_id, 'exit_session', resume)
-            raise OptionDomainError(EXIT_SESSION_CLOSED, 'The broker close window is not open. The original exit remains pending.')
-        if EXIT_SESSION_CLOSED in getattr(details, 'health_reasons', ()):
+            message = ('The broker close window is not open.' if code == EXIT_SESSION_CLOSED
+                       else 'The broker close window could not be verified.')
+            raise OptionDomainError(code, message + ' The original exit remains pending.')
+        if clear_wait and EXIT_SESSION_WAIT.intersection(getattr(details, 'health_reasons', ())):
             await self.repository.clear_exit_session_wait(state.protection_session_id, state.execution_target,
                 owner=self.instance_id, epoch=state.guardian_epoch)
 
@@ -291,6 +300,8 @@ class OptionGuardian:
         if EXIT_EXPIRY_SETTLEMENT_PENDING in getattr(details, 'health_reasons', ()):
             return details
         owned = {leg.leg_id for leg in state.actual_legs if leg.signed_contracts}
+        if not owned:
+            return details
         legs = [leg for leg in details.spec.legs if leg.leg_id in owned]
         now = datetime.now(timezone.utc)
         due, cutoff = await self.exit_calendar.expiry_deadline(details, legs, now=now)
@@ -341,7 +352,7 @@ class OptionGuardian:
             market, inputs = None, None
             if details.close_authorization is None:
                 inputs, market = await self.exit_inputs(details)
-            elif self.market is not None:
+            else:
                 retained = getattr(details.close_authorization, 'market', None)
                 await self.require_exit_window(details, retained.query.legs if retained is not None else details.spec.legs)
             try:
@@ -384,10 +395,8 @@ class OptionGuardian:
 
     async def _replace_close_current(self, details):
         state = details.session
-        if self.market is not None:
-            legs = close_selection(details, residual=details.residual_exit)[0] if (
-                details.selected_leg_ids or details.managed_leg_exits) else details.spec.legs
-            await self.require_exit_window(details, legs)
+        legs = self.exit_legs(details)
+        await self.require_exit_window(details, legs)
         predecessor = state.active_close_group_id
         intent_id = details.active_close_intent_id
         query = ProtectionOrdersQuery(context=state.execution_target, protection_session_id=state.protection_session_id,
@@ -532,15 +541,33 @@ class OptionGuardian:
             return
         current = details
         try:
+            # Publish a known wait before quote or Account reads can fail.
+            # Continue processing genuine financial changes and cancellations.
+            waiting_for_session = False
+            if (details.active_close_intent_id is not None and details.close_authorization is None
+                    and state.active_close_group_id is None and any(leg.signed_contracts for leg in state.actual_legs)):
+                owned = {leg.leg_id for leg in state.actual_legs if leg.signed_contracts}
+                legs = [leg for leg in details.spec.legs if leg.leg_id in owned]
+                try:
+                    await self.require_exit_window(details, legs, clear_wait=False)
+                except OptionDomainError as exc:
+                    if exc.code not in EXIT_SESSION_WAIT:
+                        raise
+                    waiting_for_session = True
+                    if exc.code not in details.health_reasons:
+                        current = await self.repository.input_failure(state.protection_session_id, state.execution_target,
+                            owner=self.instance_id, epoch=state.guardian_epoch, reason=exc.code)
+                    if not observe:
+                        return current
             if observe:
                 kwargs = dict(refresh_account=refresh_account)
                 if observation_only and not refresh_account:
                     from .options_protection import ACCOUNT_UNOBSERVED
                     kwargs['account_update'] = (ACCOUNT_READ if account_observed is True else
                         None if account_observed is False else ACCOUNT_UNOBSERVED)
-                current = await self.observe(details, **kwargs)
+                current = await self.observe(current, **kwargs)
             if current.orders_evidence is None:
-                return await self.evaluate(current, observation_only=observation_only)
+                return current if waiting_for_session else await self.evaluate(current, observation_only=observation_only)
             current = await self.enforce_expiry_deadline(current)
             authority = current.close_authorization
             if (authority is not None and utc_datetime(authority.command.expires_at) <= datetime.now(timezone.utc)
@@ -606,6 +633,8 @@ class OptionGuardian:
             if current.session.status == "FLAT_PENDING_RECONCILE":
                 await self.finalize(current)
                 return
+            if waiting_for_session:
+                return current
             settling = EXIT_EXPIRY_SETTLEMENT_PENDING in getattr(current, 'health_reasons', ())
             if not settling and (current.residual_exit or current.session.status == "RESIDUAL_EXPOSURE") and any(
                     leg.signed_contracts for leg in current.session.actual_legs):
