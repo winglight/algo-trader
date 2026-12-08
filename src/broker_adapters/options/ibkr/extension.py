@@ -15,8 +15,7 @@ class IBOptionHostExtension(OptionHostExtension):
         if target.environment != 'PAPER' or target.expected_generation < native.expected_generation:
             return None
         from .dispatch_recovery import retained_order
-        observed = target.model_copy(update={'expected_generation': native.expected_generation})
-        return await retained_order(sessions, observed, native, prepared, created)
+        return await retained_order(sessions, target, native, prepared, created)
 
     def verify_dispatch_absence(self, proof, command, native, prepared, created):
         from .dispatch_recovery import verify
@@ -36,7 +35,7 @@ class IBOptionHostExtension(OptionHostExtension):
             client_order_ref=wire.get('order_ref'),parent_order_ref=wire.get('parent_order_ref'),
             original_fingerprint=wire.get('original_fingerprint'))
 
-    async def process_source(self, sessions, target, raw):
+    async def process_source(self, journal, target, raw):
         if target.environment == 'PAPER' and raw['source'] == 'IB_OPTION_SUBMISSION':
             from ati_shared_sdk.common.options.account_evidence import account_key
             from ati_shared_sdk.common.options.models import ExecutionTarget
@@ -45,13 +44,13 @@ class IBOptionHostExtension(OptionHostExtension):
             observed = ExecutionTarget.model_validate(_payload(raw['observed_target']))
             require(account_key(observed) == account_key(target), 'EXECUTION_TARGET_CHANGED',
                     'Raw submission changed its stable account.')
-            return await normalize_empty_historical_submission(sessions, observed, raw)
+            return await normalize_empty_historical_submission(journal, observed, raw)
         from .options_flex_trades import SOURCE,FlexTradeCancellations
         from .options_flex_fees import SOURCE as FEE_SOURCE,FlexTradeFees
         if raw['source']==SOURCE:
-            return await FlexTradeCancellations(sessions).process(target,raw['receipt_id'])
+            return await FlexTradeCancellations(journal.sessions).process(target,raw['receipt_id'])
         if raw['source']==FEE_SOURCE:
-            return await FlexTradeFees(sessions).process(target,raw['receipt_id'])
+            return await FlexTradeFees(journal.sessions).process(target,raw['receipt_id'])
         return None
 
     async def normalization_target(self, sessions, observed, raw):

@@ -932,7 +932,9 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 await check_option_trading_gate(redis_manager, broker_account_profile_service.repository,
                     profile_id=profile_id, adapter_id=adapter_id)
 
-            option_dispatch = GuardedOptionDispatch(OptionDispatchRepository(create_session_factory(database_engine)),
+            from ati_shared_sdk.common.change_workers import notifying_sessions
+            option_dispatch = GuardedOptionDispatch(OptionDispatchRepository(notifying_sessions(
+                create_session_factory(database_engine), app.state.option_journal.signals)),
                 app.state.option_context, trading_gate=option_trading_gate)
             app.state.option_dispatch_service = option_dispatch
             app.state.option_activity_worker = RunnerOptionActivityWorker(

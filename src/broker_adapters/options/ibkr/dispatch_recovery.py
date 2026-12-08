@@ -45,7 +45,11 @@ async def retained_order(sessions, target, native, prepared, created):
     for row in rows:
         require(sha256(row['raw_payload']).hexdigest() == row['raw_hash'], 'RAW_AUTHORITY_CONFLICT',
                 'Retained receipt callback bytes changed.')
-        if ExecutionTarget.model_validate(_payload(row['observed_target'])) != target:
+        observed = ExecutionTarget.model_validate(_payload(row['observed_target']))
+        # A callback can be archived under the rebound connection even
+        # though its orderRef and API client/order IDs belong to the original send.
+        if (observed.model_copy(update={'expected_generation': target.expected_generation}) != target
+                or not native.expected_generation <= observed.expected_generation <= target.expected_generation):
             continue
         frame = json.loads(row['raw_payload'])
         require(frame.get('native_account_ref') == account, 'DISPATCH_EVIDENCE_INVALID',
@@ -61,7 +65,9 @@ async def retained_order(sessions, target, native, prepared, created):
                     'Retained fill changed the original native API order.')
             fills.append(frame)
 
-    require(len({frame['order']['permId'] for frame in parents if frame['order']['permId'] > 0}) <= 1,
+    permanent_ids = {frame['order']['permId'] for frame in parents if frame['order']['permId'] > 0}
+    permanent_ids.update(frame['execution']['permId'] for frame in fills if frame['execution']['permId'] > 0)
+    require(len(permanent_ids) <= 1,
             'NATIVE_ORDER_CONFLICT', 'Retained callbacks disagree about the original native parent.')
     if not parents:
         return None

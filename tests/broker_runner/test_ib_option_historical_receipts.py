@@ -97,19 +97,20 @@ async def test_historical_generation_uses_exact_preparation_and_confirmed_parent
 
 
 @pytest.mark.asyncio
-async def test_empty_reconnect_receipt_recovers_only_the_retained_native_order_link(monkeypatch):
+@pytest.mark.parametrize('generation', [TARGET.expected_generation, TARGET.expected_generation + 1])
+async def test_empty_submission_recovers_only_the_retained_native_order_link(monkeypatch, generation):
     raw, record = historical_submission()
     frame = strict_json_loads(raw['raw_payload'])
     frame['observations'] = []
-    current = TARGET.model_copy(update={'expected_generation': TARGET.expected_generation + 1})
+    current = TARGET.model_copy(update={'expected_generation': generation})
     raw.update(source='IB_OPTION_SUBMISSION', receipt_id='fixture-raw', raw_payload=canonical_bytes(frame),
                observed_target=current.model_dump(mode='json'))
     monkeypatch.setattr(submission_evidence, '_row', AsyncMock(return_value=record))
     normalize = AsyncMock()
-    monkeypatch.setattr(submission_evidence.RunnerOptionJournal, 'normalize', normalize)
+    journal = SimpleNamespace(sessions=sessions, normalize=normalize)
 
     extension = IBOptionHostExtension()
-    assert await extension.process_source(sessions, current, raw) is True
+    assert await extension.process_source(journal, current, raw) is True
     _, identity, fact = normalize.await_args.args
     assert identity == raw['receipt_id']
     assert fact.kind == 'LINK' and fact.correlation.broker_order_id == '101'
@@ -118,12 +119,13 @@ async def test_empty_reconnect_receipt_recovers_only_the_retained_native_order_l
     normalize.reset_mock()
     record['prepared_native_hash'] = '0' * 64
     with pytest.raises(OptionDomainError, match='differs from its acknowledged native preparation'):
-        await extension.process_source(sessions, current, raw)
+        await extension.process_source(journal, current, raw)
     normalize.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_receipt_recovers_exact_filled_bag_from_retained_callbacks():
+@pytest.mark.parametrize('callback_generation', [TARGET.expected_generation, TARGET.expected_generation + 1])
+async def test_receipt_recovers_exact_filled_bag_from_retained_callbacks(callback_generation):
     raw, _ = historical_submission()
     event = strict_json_loads(raw['raw_payload'])
     prepared = strict_json_loads(event['preparation'])
@@ -141,9 +143,12 @@ async def test_receipt_recovers_exact_filled_bag_from_retained_callbacks():
             conId=int(leg.binding.broker_contract_id), localSymbol=leg.binding.local_symbol))
         for index, leg in enumerate(native.legs, 1)]
 
-    def row(frame):
+    current = TARGET.model_copy(update={'expected_generation': TARGET.expected_generation + 1})
+    observed = TARGET.model_copy(update={'expected_generation': callback_generation})
+
+    def row(frame, scope=observed):
         wire = canonical_bytes(dict(frame, native_account_ref=order['account']))
-        return dict(raw_payload=wire, raw_hash=sha256(wire).hexdigest(), observed_target=TARGET.model_dump(mode='json'))
+        return dict(raw_payload=wire, raw_hash=sha256(wire).hexdigest(), observed_target=scope.model_dump(mode='json'))
 
     rows = [row(parent), *(row(fill) for fill in fills)]
 
@@ -152,10 +157,12 @@ async def test_receipt_recovers_exact_filled_bag_from_retained_callbacks():
         yield SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(mappings=lambda:
               SimpleNamespace(all=lambda: rows))))
 
-    current = TARGET.model_copy(update={'expected_generation': TARGET.expected_generation + 1})
     receipt = await IBOptionHostExtension().retained_dispatch_order(journal, current, native, prepared,
                                                                   datetime.now(timezone.utc))
     assert receipt.status == 'FILLED' and receipt.filled_groups == native.groups
     assert receipt.parent_order_ref == str(order['permId'])
     rows.pop()
-    assert await dispatch_recovery.retained_order(journal, TARGET, native, prepared, datetime.now(timezone.utc)) is None
+    wrong_profile = observed.model_copy(update={'profile_id': 'other-profile'})
+    future = observed.model_copy(update={'expected_generation': current.expected_generation + 1})
+    rows.extend([row(fills[-1], wrong_profile), row(fills[-1], future)])
+    assert await dispatch_recovery.retained_order(journal, current, native, prepared, datetime.now(timezone.utc)) is None

@@ -26,7 +26,7 @@ class OptionHostExtension:
     def verify_dispatch_absence(self, proof, command, native, prepared, created):
         raise OptionDomainError('NATIVE_NO_EFFECT_UNAVAILABLE', 'The provider does not attest this absence proof.')
 
-    async def process_source(self, sessions, target, raw):
+    async def process_source(self, journal, target, raw):
         return None
 
     async def normalization_target(self, sessions, observed, raw):

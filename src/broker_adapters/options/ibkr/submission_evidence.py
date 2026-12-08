@@ -12,7 +12,7 @@ from ati_shared_sdk.common.options.models import OptionOrderGroupCommand
 from ati_shared_sdk.common.options.option_dispatch import OptionDispatchReceipt
 from ati_shared_sdk.common.options.order_events import BrokerOrderLinkFact
 
-from src.broker_runner.options_journal import RunnerOptionJournal, _payload, _row
+from src.broker_runner.options_journal import _payload, _row
 
 
 def submission_frame(raw):
@@ -32,7 +32,7 @@ def submission_frame(raw):
 
 async def retained_submission(sessions, observed, raw, prepared, request):
     code = 'DISPATCH_EVIDENCE_INVALID'
-    require(request.expected_generation < observed.expected_generation and
+    require(request.expected_generation <= observed.expected_generation and
             raw['native_event_id'] == prepared.get('order_ref') == request.client_order_id, code,
             'Historical submission changed its original generation or native reference.')
     async with sessions() as session:
@@ -77,11 +77,11 @@ async def original_submission_target(sessions, observed, raw):
     return original
 
 
-async def normalize_empty_historical_submission(sessions, target, raw):
+async def normalize_empty_historical_submission(journal, target, raw):
     frame, prepared, request = submission_frame(raw)
-    if frame.get('observations') != [] or request.expected_generation >= target.expected_generation:
+    if frame.get('observations') != [] or request.expected_generation > target.expected_generation:
         return None
-    original, retained = await retained_submission(sessions, target, raw, prepared, request)
+    original, retained = await retained_submission(journal.sessions, target, raw, prepared, request)
     parent = retained.parent_order_ref
     require(retained.status in {'ACKNOWLEDGED', 'PARTIALLY_FILLED', 'FILLED', 'CANCEL_PENDING', 'CANCELED'}
             and parent is not None and parent.isascii() and parent.isdecimal() and int(parent) > 0,
@@ -90,5 +90,5 @@ async def normalize_empty_historical_submission(sessions, target, raw):
     # native order link already proven by the durable dispatch receipt.
     fact = BrokerOrderLinkFact(kind='LINK', leg_id=None, correlation=dict(
         client_order_ref=request.client_order_id, broker_order_id=parent, broker_order_session_key='IBKR_PERM_ID'))
-    await RunnerOptionJournal(sessions).normalize(original, raw['receipt_id'], fact)
+    await journal.normalize(original, raw['receipt_id'], fact)
     return True

@@ -9,6 +9,7 @@ from decimal import localcontext
 from algo_trader_broker_sdk import dataclass_to_payload
 from algo_trader_broker_sdk.submission_gate import order_fingerprint
 from algo_trader_broker_sdk.options import OptionExecutionRequest, OptionLegIntent, option_from_payload
+from ati_shared_sdk.common.change_workers import notify_committed
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_value, digest, strict_json_loads, utc_datetime, utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
@@ -114,6 +115,7 @@ class OptionDispatchRepository:
                 dict(key=account_key(command.order_group.execution_target), id=command.order_group.order_group_id,
                     command=command.payload_hash, receipt=canonical_bytes(wire).decode(), hash=digest(wire)))
             require(result.rowcount == 1, 'NATIVE_RECOVERY_CONFLICT', 'The native attempt changed during recovery.')
+            notify_committed(session, 'runner.options.interpret', account_key(command.order_group.execution_target))
         return receipt
 
     async def native_request(self, scope, client_order_id):

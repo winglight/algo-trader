@@ -104,7 +104,7 @@ class RunnerOptionNormalizer:
             extension = state_extension(adapter)
             require(adapter.manifest().provider_id == target.broker,
                     'EXECUTION_TARGET_CHANGED', 'Native processor belongs to another provider.')
-            handled = await extension.process_source(self.sessions,target,raw)
+            handled = await extension.process_source(self.journal,target,raw)
             if handled is not None:
                 return handled
             observed = ExecutionTarget.model_validate(_payload(raw["observed_target"]))
