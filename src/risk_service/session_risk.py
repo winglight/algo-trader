@@ -355,10 +355,10 @@ class NoOvernightPositionSupervisor:
             has_policy = registry is not None and any(no_overnight_rules(record) for record in registry.records())
             if not discover and not has_policy and self._discovered:
                 return
-            await self._tick(timestamp or datetime.now(timezone.utc))
+            await self._tick(timestamp)
             self._discovered = True
 
-    async def _tick(self, now: datetime) -> None:
+    async def _tick(self, timestamp: datetime | None) -> None:
         service = self.service
         registry = service._spec_runtime_registry
         store = service._state_store
@@ -390,8 +390,9 @@ class NoOvernightPositionSupervisor:
             for symbol in symbols:
                 if record not in registry.records_for_symbol(symbol):
                     continue
-                await service.refresh_session_calendar(record, symbol, now)
-                state = no_overnight_state(record, symbol=symbol, timestamp=now)
+                entry_observed_at = timestamp or datetime.now(timezone.utc)
+                await service.refresh_session_calendar(record, symbol, entry_observed_at)
+                state = no_overnight_state(record, symbol=symbol, timestamp=entry_observed_at)
                 if state is not None and state[1].get("entryBlocked"):
                     if not await self.cancel_entries(record, symbol=symbol, orders=orders):
                         blocked.add((*record.deployment_key, symbol.upper()))
@@ -434,10 +435,13 @@ class NoOvernightPositionSupervisor:
                 # the record refreshed above with one without local calendar rows.
                 # Refresh this exact owner before interpreting missing rows as a
                 # reason to liquidate; never copy evidence across registrations.
-                await service.refresh_session_calendar(record, position.symbol, now)
+                # A fill can arrive while Account and Orders are being read.
+                # Sample the live clock after both reads so that fill can be evaluated.
+                position_entry = service._spec_position_opened_at(context)
+                observed_at = timestamp or datetime.now(timezone.utc)
+                await service.refresh_session_calendar(record, position.symbol, observed_at)
                 decision = no_overnight_exit_decision(record, symbol=position.symbol,
-                    quantity=context.quantity, timestamp=now,
-                    position_entry=service._spec_position_opened_at(context))
+                    quantity=context.quantity, timestamp=observed_at, position_entry=position_entry)
                 if decision is None:
                     continue
                 price = await store.get_price(position.symbol, local_symbol=position.local_symbol,
@@ -468,7 +472,7 @@ class NoOvernightPositionSupervisor:
                     service._append_exit_log(symbol=position.symbol, event="risk.no_overnight.exit_pending",
                         level="WARN", details={"reason": "awaiting_confirmed_exit_state", "order_id": active_close[0].get("id")})
                     continue
-                current_session = no_overnight_state(record, symbol=position.symbol, timestamp=now)
+                current_session = no_overnight_state(record, symbol=position.symbol, timestamp=observed_at)
                 if current_session is not None:
                     current_metrics = current_session[1].get("metrics") or {}
                     decision["metrics"].update({"executionSessionOpen": current_metrics.get("sessionOpen"),
@@ -477,6 +481,10 @@ class NoOvernightPositionSupervisor:
                     decision=decision, decision_trace_id=f"no-overnight:{uuid4().hex}")
                 if event is not None:
                     service._append_exit_log(symbol=position.symbol, event="risk.no_overnight.flatten_required",
-                        level="ERROR", details={"reason": decision.get("reason"), "position": position.quantity,
+                        level="ERROR", details={"reason": decision.get("reason"),
+                                                "reason_code": decision["metrics"].get("reasonCode"),
+                                                "observed_at": observed_at.isoformat(),
+                                                "position_opened_at": position_entry.isoformat() if position_entry else None,
+                                                "position": position.quantity,
                                                 "state": "awaiting_confirmed_flat_position"})
                     await service._handle_events((event,))

@@ -177,6 +177,47 @@ async def test_wall_clock_supervisor_works_without_price_and_without_ee():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("at_cutoff", [False, True])
+async def test_live_sweep_uses_clock_after_reading_new_position(monkeypatch, at_cutoff):
+    from datetime import timedelta
+
+    from src.risk_service import session_risk
+
+    risk, _, orders = await service()
+    rec = risk._spec_runtime_registry.records()[0]
+    observed_at = NOW if at_cutoff else datetime(2026, 11, 27, 16, tzinfo=timezone.utc)
+    opened_at = observed_at - timedelta(seconds=2)
+    clock_time = observed_at - timedelta(seconds=5)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock_time.astimezone(tz)
+
+    async def strategy_positions(symbol):
+        nonlocal clock_time
+        clock_time = observed_at
+        return {"schemaVersion": "strategy-positions.v1", "positions": [{
+            "account": "DU1", "symbol": symbol, "contractId": 123,
+            "ownerId": "spec-deployment:10", "workflowId": rec.workflow_id,
+            "specHash": rec.spec_hash, "side": "LONG", "quantity": 1,
+            "avgCost": 20000, "strategyName": "Synthetic session strategy",
+            "positionId": "new-position", "openedAt": opened_at.isoformat(),
+            "entryLinks": [{"order_id": "1", "quantity": "1"}],
+        }]}
+
+    monkeypatch.setattr(session_risk, "datetime", Clock)
+    orders.strategy_positions = strategy_positions
+    await risk.enforce_no_overnight_positions()
+
+    if at_cutoff:
+        assert len(orders.submissions) == 1
+        assert "position must be flattened by its exchange session cutoff" in orders.submissions[0].notes
+    else:
+        assert not orders.submissions
+
+
+@pytest.mark.asyncio
 async def test_fixed_clock_liquidates_without_broker_calendar_or_price():
     risk, account, orders = await service()
     rec = risk._spec_runtime_registry.records()[0]
