@@ -5,6 +5,7 @@ from types import SimpleNamespace as N
 from unittest.mock import AsyncMock
 import pytest
 from ati_shared_sdk.common.options.canonical import utc_string
+from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.models import ExecutionTarget
 from src.risk_service.options_guardian import OptionGuardian
 
@@ -12,6 +13,34 @@ from src.risk_service.options_guardian import OptionGuardian
 def details(account='synthetic', generation=1):
     return N(session=N(protection_session_id=f'synthetic-{account}-{generation}',execution_target=ExecutionTarget(account_id=account, broker='IBKR',
         environment='PAPER', profile_id='paper', expected_generation=generation)))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('own_scope', [True, False])
+async def test_register_confirmed_open_from_its_retained_order_when_the_live_journal_is_unavailable(own_scope):
+    target = details().session.execution_target
+    scope = N(protection_session_id='protection', context=target)
+    original = N(order_group_id='order_open', guardian_epoch=1)
+    filled = N(order_group_id='order_open', guardian_epoch=1, model_copy=lambda *, update: original)
+    opening = N(order_id='order', scope=lambda: scope, command=lambda epoch: N(order_group=original))
+    retained = N(query=scope if own_scope else N(), groups=[N(order_group=filled)], ownership=N(complete=False))
+    lease, session = object(), object()
+    orders = N(research_snapshot=AsyncMock(return_value=N(protection=retained)),
+        protection_snapshot=AsyncMock(side_effect=TimeoutError), claim_writer=AsyncMock(return_value=lease))
+    repository = N(get=AsyncMock(side_effect=OptionDomainError('PROTECTION_NOT_FOUND', 'missing', status=404)),
+        track_confirmed_open=AsyncMock(return_value=session))
+    guardian = OptionGuardian(repository, orders=orders, instance_id='guardian')
+
+    if own_scope:
+        assert await guardian.track_confirmed_open(opening) is session
+        repository.track_confirmed_open.assert_awaited_once_with(opening, retained, lease)
+    else:
+        with pytest.raises(OptionDomainError, match='PROTECTION_SCOPE_CONFLICT'):
+            await guardian.track_confirmed_open(opening)
+        orders.claim_writer.assert_not_awaited()
+        repository.track_confirmed_open.assert_not_awaited()
+    orders.research_snapshot.assert_awaited_once_with(scope)
+    orders.protection_snapshot.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -153,13 +153,14 @@ def test_research_group_history_is_opt_in_on_the_existing_read_scope():
             basket_id='basket', round_id='round', plan_hash='a' * 64)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://orders") as http:
             path = "/internal/options/v1/order-groups/research-snapshot"
-            for accept in ('application/json', RESEARCH_GROUP_HISTORY_MEDIA_TYPE):
+            for role, accept in (('options', 'application/json'),
+                                 ('options', RESEARCH_GROUP_HISTORY_MEDIA_TYPE), ('risk', 'application/json')):
                 response = await http.post(path, json=query.model_dump(mode='json'),
-                    headers={'Authorization':'Bearer ' + TOKENS['options'], 'Accept':accept})
+                    headers={'Authorization':'Bearer ' + TOKENS[role], 'Accept':accept})
                 assert response.status_code == 200
         calls = source.repository.snapshot.await_args_list
-        assert len(calls) == 2
-        for requested, invocation in zip((False,True),calls,strict=True):
+        assert len(calls) == 3
+        for requested, invocation in zip((False, True, False), calls, strict=True):
             head = invocation.kwargs['research_head_task']
             assert head.result() == 0
             assert invocation == call(TARGET, observed_runner_head=None, protection_query=query, research=True,

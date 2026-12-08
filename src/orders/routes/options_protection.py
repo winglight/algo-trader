@@ -45,7 +45,9 @@ async def research_snapshot(request: Request):
 
     auth = getattr(request.app.state, "options_service_auth", None)
     require(auth is not None, "SERVICE_AUTH_UNCONFIGURED", "Research evidence requires service authentication.")
-    auth.authenticate(request.headers.get("authorization"), allowed=frozenset({"options"}))
+    include_history = request.headers.get('accept') == RESEARCH_GROUP_HISTORY_MEDIA_TYPE
+    roles = frozenset({"options"} if include_history else {"options", "risk"})
+    auth.authenticate(request.headers.get("authorization"), allowed=roles)
     require(not request.query_params, "RESEARCH_REQUEST_INVALID", "Research snapshot accepts no query overrides.")
     try:
         query = ProtectionOrdersQuery.model_validate(strict_json_loads(await request.body()))
@@ -53,7 +55,7 @@ async def research_snapshot(request: Request):
         raise OptionDomainError("RESEARCH_REQUEST_INVALID", "A complete research scope is required.") from exc
     service = getattr(request.app.state, "option_ownership_service", None)
     require(service is not None, "OWNERSHIP_STORAGE_UNAVAILABLE", "Orders ownership service is unavailable.")
-    if request.headers.get('accept') == RESEARCH_GROUP_HISTORY_MEDIA_TYPE:
+    if include_history:
         return await service.research_snapshot(query, include_group_history=True)
     return await service.research_snapshot(query)
 

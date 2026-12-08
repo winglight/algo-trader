@@ -83,7 +83,11 @@ class OptionGuardian:
             require(existing.spec == request.spec and existing.reservation_id is None,
                     'PROTECTION_SCOPE_CONFLICT', 'The tracking session belongs to another opening.')
             return existing
-        orders = await self._orders().protection_snapshot(scope)
+        # Tracking needs the retained opening command. Live journal coverage
+        # is checked separately when observing positions or authorizing an exit.
+        orders = (await self._orders().research_snapshot(scope)).protection
+        require(orders.query == scope, 'PROTECTION_SCOPE_CONFLICT',
+                'Orders returned another tracking scope.')
         group = next((item.order_group for item in orders.groups if item.order_group.order_group_id == request.order_id+'_open'), None)
         require(group is not None and group.model_copy(update={'status':'PENDING'}) == request.command(group.guardian_epoch).order_group,
                 'PROTECTION_SCOPE_CONFLICT', 'Risk can only track an exact opening already accepted by Orders.')
