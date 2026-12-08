@@ -1,5 +1,6 @@
 """Authenticated lease orchestration with an explicit Runner context guard."""
 
+import asyncio
 from typing import Protocol
 
 from algo_trader_broker_sdk.options import OptionScope
@@ -12,6 +13,9 @@ from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim, Write
 from .options_leases import OptionWriterLeaseRepository
 
 
+CONTEXT_GUARD_TIMEOUT_SECONDS = .75
+
+
 class OptionContextGuard(Protocol):
     async def guard(self, target: ExecutionTarget) -> None: ...
 
@@ -21,9 +25,18 @@ class RunnerOptionContextGuard:
         self.client = client
 
     async def guard(self, target: ExecutionTarget) -> None:
-        await self.client.guard_option_context(OptionScope(protocol_version="options/1.0", execution_target=account_key(target),
+        scope = OptionScope(protocol_version="options/1.0", execution_target=account_key(target),
             profile_id=target.profile_id, account=target.account_id,
-            environment=target.environment.lower(), expected_generation=target.expected_generation))
+            environment=target.environment.lower(), expected_generation=target.expected_generation)
+        deadline = asyncio.timeout(CONTEXT_GUARD_TIMEOUT_SECONDS)
+        try:
+            async with deadline:
+                await self.client.guard_option_context(scope)
+        except TimeoutError as error:
+            if not deadline.expired():
+                raise
+            raise OptionDomainError("BROKER_OPTIONS_TRANSPORT_UNAVAILABLE",
+                "Broker Runner did not verify the execution context within the guard deadline.", status=503) from error
 
 
 class OptionWriterLeaseService:

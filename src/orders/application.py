@@ -307,11 +307,14 @@ def create_app(
     resources = resources or OrdersServiceResources()
     option_auth = (OptionServiceAuth(resources.options_service_tokens) if resources.options_service_tokens is not None
                    else OptionServiceAuth.from_json(env_map.get("ATI_OPTIONS_SERVICE_TOKENS")))
-    option_runner_client = None
+    option_runner_client = option_guard_client = None
     if resources.option_context_guard is None and option_auth.outbound_token("orders"):
-        option_runner_client = _build_broker_runner_client_factory(env_map, None,
-            options_service_token=option_auth.outbound_token("orders"))()
-        resources.option_context_guard = RunnerOptionContextGuard(option_runner_client)
+        option_client_factory = _build_broker_runner_client_factory(env_map, None,
+            options_service_token=option_auth.outbound_token("orders"))
+        option_runner_client = option_client_factory()
+        # Keep the execution fence out of the journal and native dispatch pool.
+        option_guard_client = option_client_factory()
+        resources.option_context_guard = RunnerOptionContextGuard(option_guard_client)
 
     if provided_resources is None and resources.logging_config is None:
         resources.logging_config = build_logging_config(
@@ -701,6 +704,8 @@ def create_app(
             app.state.cash_order_reconciler = None
             app.state.exposure_dispatch_repository = None
             app.state.exposure_dispatch_guard = None
+            if option_guard_client is not None:
+                await option_guard_client.close()
             if option_runner_client is not None:
                 await option_runner_client.close()
             if owns_option_risk:

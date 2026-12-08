@@ -16,7 +16,8 @@ async def test_issued_close_permit_is_not_revoked_by_its_own_pending_account_obs
         yield 'transaction'
     now = datetime.now(timezone.utc)
     expires = utc_string(now+timedelta(seconds=2))
-    command = N(payload_hash='exact-command', expires_at=expires)
+    target = object()
+    command = N(order_group=N(execution_target=target), payload_hash='exact-command', expires_at=expires)
     market = N(executable=True, expires_at=expires)
     details = N(account_evidence=account, spec=object(), market_evidence=None,
         close_authorization=N(guardian_instance_id='guardian', market=market),
@@ -25,7 +26,10 @@ async def test_issued_close_permit_is_not_revoked_by_its_own_pending_account_obs
     repository = OptionGroupDispatchRepository(sessions)
     repository._current = AsyncMock(return_value=({'status':'SENDING', 'admission_phase':'AUTHORIZED'}, now))
     approval = N(check=Mock())
-    with patch('src.orders.options_dispatch.OptionDispatchApproval', return_value=approval):
+    checkpoint = {'ownership_sequence': 3, 'account_sequence': 3}
+    with patch('src.orders.options_dispatch.lock_account', new=AsyncMock(return_value=checkpoint)) as lock, \
+         patch('src.orders.options_dispatch.OptionDispatchApproval', return_value=approval):
         assert await repository.authorize(command, details, permit) is approval
-    repository._current.assert_awaited_once_with('transaction', command, 'guardian')
+    lock.assert_awaited_once_with('transaction', target)
+    repository._current.assert_awaited_once_with('transaction', command, 'guardian', checkpoint)
     approval.check.assert_called_once_with(command, now)

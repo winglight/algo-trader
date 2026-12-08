@@ -122,10 +122,6 @@ class OptionOrderGroupRepository:
                 {"id": group.protection_session_id})
             require(existing_session is None or (existing_session["basket_id"], existing_session["round_id"], existing_session["plan_hash"]) ==
                     (group.basket_id, group.round_id, group.plan_hash), "PROTECTION_SESSION_CONFLICT", "Protection session is bound to another frozen round.")
-            # A regular close checks its exact lots below. Financial writes
-            # already update the owned-lot projection under this account lock.
-            # Rebuild after reserving the new close, and before admission only
-            # when the route needs the full inventory or its checkpoint lags.
             if group.action != 'CLOSE' or account['ownership_sequence'] != account['account_sequence']:
                 projection = await project_ownership(session, target)
             if group.action != 'OPEN' or not confirmed_open:
@@ -166,9 +162,11 @@ class OptionOrderGroupRepository:
                         lot["contract_id"], lot["session_id"], lot["plan_hash"], lot["direction"]) ==
                         (key, group.basket_id, group.round_id, leg.leg_id, leg.contract_id, group.protection_session_id,
                          group.plan_hash, 1 if leg.side == "SELL" else -1), "CLOSE_OWNERSHIP_CONFLICT", "Closing lot belongs to another frozen leg or owner.")
-                    require(int(lot["open_contracts"]) - int(lot["closed_contracts"]) - int(lot["reserved_close_contracts"]) >= allocation.contracts,
-                            "CLOSE_QUANTITY_EXCEEDED", "Requested close exceeds the unreserved owned quantity.")
                 if group.action == "REDUCE_RESIDUAL":
+                    for allocation in command.closing_lot_allocations:
+                        lot = projection.lots.get(allocation.lot_id)
+                        require(lot is not None and lot.open_contracts - lot.closed_contracts - lot.reserved_contracts >= allocation.contracts,
+                                "CLOSE_QUANTITY_EXCEEDED", "Requested close exceeds the unreserved owned quantity.")
                     long_close = sum(group.groups * leg.ratio_qty for leg in group.legs if leg.side == "SELL")
                     short_close = sum(group.groups * leg.ratio_qty for leg in group.legs if leg.side == "BUY")
                     owned = [lot for lot in projection.lots.values() if (lot.basket_id, lot.round_id) == (group.basket_id, group.round_id)]
@@ -238,7 +236,14 @@ class OptionOrderGroupRepository:
                     {"key": key, "previous": replacement_receipt.request.order_group_id, "next": identity,
                      "phase": "REPLACED" if replacement_receipt.reprice_request is not None else "SUPERSEDED"})
             await ensure_client_reference(session, target, identity)
-            await project_ownership(session, target)
+            projected = await project_ownership(session, target)
+            if group.action == 'CLOSE':
+                # The replay includes this command's reservation. Validate it
+                # under the same lock before any receipt or outbox can commit.
+                for allocation in command.closing_lot_allocations:
+                    lot = projected.lots.get(allocation.lot_id)
+                    require(lot is not None and lot.closed_contracts + lot.reserved_contracts <= lot.open_contracts,
+                            "CLOSE_QUANTITY_EXCEEDED", "Requested close exceeds the unreserved owned quantity.")
             if close_permit is not None:
                 require(await self.leases._now(session) < permit_expiry,
                         'CLOSE_PERMIT_EXPIRED',
@@ -266,18 +271,22 @@ class OptionOrderGroupRepository:
 
     async def details(self, target, identity):
         async with self.sessions() as session:
-            account = await row(session, "SELECT * FROM option_order_account WHERE account_key=:key FOR UPDATE", {"key": account_key(target)})
-            state = await row(session, "SELECT * FROM option_order_group WHERE group_id=:id AND account_key=:key",
-                {"id": identity, "key": account_key(target)}) if account else None
-            if state is None:
-                raise OptionDomainError("ORDER_GROUP_NOT_FOUND", "Order group was not found in this account.", status=404)
-            command = payload(state["request"])
-            legs = await rows(session, "SELECT * FROM option_order_leg WHERE group_id=:id ORDER BY leg_id", {"id": identity})
-            reference = await row(session, "SELECT client_order_ref FROM option_order_client_ref WHERE group_id=:id", {"id": identity})
-            return {"order_group": {**command["order_group"], "status": state["status"]}, "admission_phase": state["admission_phase"],
-                "client_order_ref": reference["client_order_ref"] if reference else None,
-                "progress_reasons": payload(state["progress_reasons"]) or [],
-                "resource_version": state["resource_version"], "active_close_key": state["active_close_key"],
-                "leg_progress": [{"leg_id": leg["leg_id"], "order_id": leg["order_id"], "target_contracts": int(leg["target_contracts"]),
-                    "filled_contracts": int(leg["filled_contracts"])} for leg in legs],
-                "ownership_sequence": account["ownership_sequence"], "quality_reasons": payload(account["ownership_reasons"]) or []}
+            observed = await rows(session, """SELECT g.request,g.status,g.admission_phase,g.progress_reasons,
+                g.resource_version,g.active_close_key,a.ownership_sequence,a.ownership_reasons,r.client_order_ref,
+                l.leg_id,l.order_id,l.target_contracts,l.filled_contracts
+                FROM option_order_group g JOIN option_order_account a ON a.account_key=g.account_key
+                LEFT JOIN option_order_client_ref r ON r.group_id=g.group_id
+                LEFT JOIN option_order_leg l ON l.group_id=g.group_id
+                WHERE g.group_id=:id AND g.account_key=:key ORDER BY l.leg_id""",
+                {"id": identity, "key": account_key(target)})
+        if not observed:
+            raise OptionDomainError("ORDER_GROUP_NOT_FOUND", "Order group was not found in this account.", status=404)
+        state = observed[0]
+        command = payload(state["request"])
+        return {"order_group": {**command["order_group"], "status": state["status"]}, "admission_phase": state["admission_phase"],
+            "client_order_ref": state["client_order_ref"], "progress_reasons": payload(state["progress_reasons"]) or [],
+            "resource_version": state["resource_version"], "active_close_key": state["active_close_key"],
+            "leg_progress": [{"leg_id": leg["leg_id"], "order_id": leg["order_id"],
+                "target_contracts": int(leg["target_contracts"]), "filled_contracts": int(leg["filled_contracts"])}
+                for leg in observed if leg["leg_id"] is not None], "ownership_sequence": state["ownership_sequence"],
+            "quality_reasons": payload(state["ownership_reasons"]) or []}

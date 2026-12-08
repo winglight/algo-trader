@@ -44,6 +44,16 @@ def test_changed_stored_spec_and_malformed_command_are_not_hidden_by_cache():
         authority.retained_command(wire)
 
 
+def test_ownership_replay_keeps_its_group_leg_list_isolated_from_other_readers():
+    wire = json.dumps(FIXTURE['commands'][0])
+    group, allocations = authority.retained_ownership_terms(wire)
+    group.legs.clear()
+    next_group, next_allocations = authority.retained_ownership_terms(wire)
+    command = authority.retained_command(wire)
+    assert next_group == command.order_group
+    assert next_allocations == allocations == tuple(command.closing_lot_allocations)
+
+
 @pytest.mark.parametrize('as_bytes',[False,True])
 def test_exact_database_json_avoids_reencoding_and_still_detects_changed_authority(as_bytes):
     authority._validated.cache_clear()

@@ -42,6 +42,10 @@ from tests.license_redis import make_license_manager
 ORIGIN = "https://trading.example.test"
 REDIRECT = "https://client.example.test/callback?keep=%2f+%20&bare"
 VERIFIER = "v" * 64
+RETIRED_OPTIONS_OPERATIONS = {
+    "local_options_confirm_plan", "local_options_daily_first", "local_options_prepare_plan",
+    "local_options_review_plan", "local_options_start", "local_options_stop_entries",
+}
 
 
 @pytest.fixture
@@ -284,8 +288,13 @@ def test_every_tool_scope_gate_no_downstream_on_denial(client, app, name, requir
     assert rpc(client, tokens["access_token"], name).status_code == 403
     assert app.state.seen == []
     _, tokens = access(client, ("local-options:connect", *sorted(required)))
-    assert rpc(client, tokens["access_token"], name).status_code == 200
-    assert len(app.state.seen) == 1
+    response = rpc(client, tokens["access_token"], name)
+    if name in RETIRED_OPTIONS_OPERATIONS:
+        assert response.status_code == 403
+        assert app.state.seen == []
+    else:
+        assert response.status_code == 200
+        assert len(app.state.seen) == 1
 
 
 @pytest.mark.parametrize(

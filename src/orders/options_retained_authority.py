@@ -37,6 +37,14 @@ def retained_command(value):
     return command.model_copy(deep=True)
 
 
+def retained_ownership_terms(value):
+    command, _ = _authority('OptionOrderGroupCommand', value)
+    group = command.order_group
+    # The target, execution legs and allocations are frozen scalar models.
+    # Keep the mutable legs container private to this replay.
+    return group.model_copy(update={'legs': group.legs.copy()}), tuple(command.closing_lot_allocations)
+
+
 def retained_command_hash(value):
     return _authority('OptionOrderGroupCommand', value)[1]
 

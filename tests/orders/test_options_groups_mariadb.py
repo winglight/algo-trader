@@ -646,6 +646,23 @@ def test_corrupted_lot_projection_cannot_authorize_more_close_than_financial_fac
     asyncio.run(scenario())
 
 
+def test_order_details_read_committed_state_during_an_account_write():
+    async def scenario():
+        async with database() as (repo, _, sessions, target):
+            spec, opening = inputs(target)
+            await prepare(repo, sessions, spec, opening)
+            identity = opening.order_group.order_group_id
+            previous = await repo.details(target, identity)
+            async with sessions() as writer:
+                await row(writer, "SELECT account_key FROM option_order_account WHERE account_key=:key FOR UPDATE",
+                          {"key": account_key(target)})
+                await writer.execute("UPDATE option_order_group SET status='CANCELED' WHERE group_id=:id", {"id": identity})
+                observed = await asyncio.wait_for(repo.details(target, identity), .5)
+                assert observed == previous
+            assert (await repo.details(target, identity))["order_group"]["status"] == "CANCELED"
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("authority", ["allocation", "leg", "lot-owner"])
 def test_corrupt_immutable_attribution_is_detected_before_publishing_new_ownership(authority):
     async def scenario():

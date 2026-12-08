@@ -138,15 +138,17 @@ def test_application_wires_a_lazy_scoped_runner_client_only_for_explicit_orders_
     monkeypatch.setattr(application, "_auto_configure_redis_manager", lambda *args: None)
     calls = []
     remote = SimpleNamespace(close=AsyncMock())
+    guard_remote = SimpleNamespace(close=AsyncMock())
     def factory(env, redis, *, options_service_token=None):
         calls.append(options_service_token)
-        return lambda: remote
+        return iter((remote, guard_remote)).__next__
     monkeypatch.setattr(application, "_build_broker_runner_client_factory", factory)
     resources = OrdersServiceResources(options_service_tokens=TOKENS, option_writer_repository=SimpleNamespace(),
         option_group_repository=SimpleNamespace(sessions=None))
     app = application.create_app(OrdersServiceSettings(service_registry_enabled=False), resources)
     assert isinstance(app.state.option_writer_service.guard, RunnerOptionContextGuard)
-    assert resources.option_context_guard.client is remote and calls == [TOKENS["orders"]]
+    assert resources.option_context_guard.client is guard_remote and calls == [TOKENS["orders"]]
+    assert app.state.option_group_service.runner is remote
     assert app.state.option_group_service.risk._timeout == 30
     paths = app.openapi()["paths"]
     assert PREFIX.replace("session", "{session_id}") + "/claim" in paths
@@ -156,3 +158,26 @@ def test_application_wires_a_lazy_scoped_runner_client_only_for_explicit_orders_
     injected = SimpleNamespace(guard=AsyncMock())
     application.create_app(OrdersServiceSettings(service_registry_enabled=False), OrdersServiceResources(options_service_tokens=TOKENS, option_context_guard=injected))
     assert calls == [TOKENS["orders"]]
+
+
+@pytest.mark.asyncio
+async def test_overdue_runner_guard_refuses_before_persisting_a_writer_claim(monkeypatch):
+    from src.orders import options_lease_service
+
+    monkeypatch.setattr(options_lease_service, 'CONTEXT_GUARD_TIMEOUT_SECONDS', .02)
+    canceled = asyncio.Event()
+
+    async def stalled(scope):
+        try:
+            await asyncio.Future()
+        finally:
+            canceled.set()
+
+    client = SimpleNamespace(guard_option_context=AsyncMock(side_effect=stalled))
+    repository = SimpleNamespace(claim=AsyncMock())
+    service = OptionWriterLeaseService(repository, RunnerOptionContextGuard(client))
+    with pytest.raises(OptionDomainError, match='BROKER_OPTIONS_TRANSPORT_UNAVAILABLE') as failure:
+        await asyncio.wait_for(service.claim('session', CLAIM), .25)
+    assert failure.value.status == 503 and canceled.is_set()
+    client.guard_option_context.assert_awaited_once()
+    repository.claim.assert_not_awaited()

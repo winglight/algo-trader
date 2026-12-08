@@ -13,7 +13,7 @@ from ati_shared_sdk.common.options.ownership import project_owned_lots
 
 from .options_store import row
 from .options_progress import project_progress
-from .options_retained_authority import retained_command
+from .options_retained_authority import retained_ownership_terms
 
 
 def payload(value):
@@ -52,8 +52,8 @@ async def ownership_projection(session, target, *, exclude_lifecycle_activity=No
     # here holds the account lock longer for the next executable close.
     columns = "group_id,account_key,request,resource_version" if updating_lots else "*"
     states = await rows(session, f"SELECT {columns} FROM option_order_group WHERE account_key=:key", {"key": key})
-    commands = {state["group_id"]: retained_command(state["request"]) for state in states}
-    groups = {identity: command.order_group for identity, command in commands.items()}
+    terms = {state["group_id"]: retained_ownership_terms(state["request"]) for state in states}
+    groups = {identity: group for identity, (group, _) in terms.items()}
     commands_done = perf_counter()
     facts = await rows(session, """SELECT e.payload,e.payload_hash,e.fill_id,e.order_fill_id,f.order_id,f.adapter_execution_id,
         f.quantity_decimal,f.price_decimal,f.price_multiplier_decimal,l.group_id AS linked_group,l.leg_id AS linked_leg
@@ -79,7 +79,7 @@ async def ownership_projection(session, target, *, exclude_lifecycle_activity=No
         JOIN option_order_group g ON g.group_id=a.group_id WHERE g.account_key=:key""", {"key": key})
     from .options_allocation_reconciliation import verify_consumption
     allocations, released, released_consumed, receipts = {}, set(), {}, {}
-    expected_allocations = {(identity, value.lot_id): value for identity, command in commands.items() for value in command.closing_lot_allocations}
+    expected_allocations = {(identity, value.lot_id): value for identity, (_, requested) in terms.items() for value in requested}
     require({(value["group_id"], value["lot_id"]) for value in allocation_rows} == set(expected_allocations),
             "ALLOCATION_AUTHORITY_CONFLICT", "Stored close allocations differ from the immutable command.")
     for allocation in allocation_rows:

@@ -344,7 +344,7 @@ def test_http_client_and_restarted_repository_share_the_same_writer_authority():
                 updated = await client.renew_writer(identity, renew(targets[0]))
                 assert updated.resource_version == 2
                 assert await client.writer_lease(identity, targets[0]) == updated
-                assert guard.calls == 8
+                assert guard.calls == 6  # Reading the committed lease does not invoke Runner.
                 guard.target = None
                 with pytest.raises(OptionDomainError, match="CONNECTION_FENCED"):
                     await client.renew_writer(identity, renew(targets[0], command_id="stale"))
@@ -358,19 +358,27 @@ def test_orders_application_lifecycle_uses_existing_database_and_closes_its_scop
     from src.orders.config import OrdersServiceSettings
     from src.orders.resources import OrdersServiceResources
     from src.orders.exposure_providers import ConfiguredCashPolicies, RunnerCashInstruments
+    from src.orders.stock_reconciliation import CashOrderReconciler
     monkeypatch.setenv("ORDERS_AUTO_CONFIGURE_BROKER_RUNNER", "false")
     monkeypatch.setattr(application, "_auto_configure_redis_manager", lambda *args: None)
     monkeypatch.setattr(application, "build_audit_reporter_from_env", lambda *args, **kwargs: None)
-    broker = SimpleNamespace(guard_option_context=AsyncMock(), close=AsyncMock(),
+    async def wait_without_redis(self):
+        await asyncio.Future()
+    monkeypatch.setattr(CashOrderReconciler, 'run', wait_without_redis)
+    broker = SimpleNamespace(close=AsyncMock(),
         current_option_context=AsyncMock(side_effect=OptionDomainError("OPTION_CONTEXT_REQUIRED", "No test account selected")))
-    monkeypatch.setattr(application, "_build_broker_runner_client_factory", lambda *args, **kwargs: lambda: broker)
-    old_service = SimpleNamespace(startup=AsyncMock(), shutdown=AsyncMock(), backfill_missing_trade_attributions=AsyncMock(return_value=0))
+    guard = SimpleNamespace(guard_option_context=AsyncMock(), close=AsyncMock())
+    monkeypatch.setattr(application, "_build_broker_runner_client_factory", lambda *args, **kwargs: iter((broker, guard)).__next__)
+    old_service = SimpleNamespace(startup=AsyncMock(), shutdown=AsyncMock(),
+        backfill_missing_trade_attributions=AsyncMock(return_value=0),
+        _publish_cached_spec_daily_metrics=AsyncMock(), _channel=lambda channel: channel)
     assembled = {}
     def execution_service(*args, **kwargs):
         assembled.update(kwargs)
         old_service._exposure_admission = kwargs["exposure_admission"]
         old_service._guarded_runner_client = kwargs["guarded_runner_client"]
         old_service._repository = args[0]
+        old_service._change_signals = kwargs["change_signals"]
         return old_service
     monkeypatch.setattr(application, "OrderExecutionService", execution_service)
     async def scenario():
@@ -403,18 +411,19 @@ def test_orders_application_lifecycle_uses_existing_database_and_closes_its_scop
                 assert app.state.option_journal_collector.sessions is sessions
                 assert app.state.option_journal_collector.client is broker
                 assert app.state.option_journal_collector.account_fees.sessions is sessions
-                assert app.state.option_journal_collector.account_fees.client is app.state.option_terminal_service.account
+                assert app.state.option_journal_collector.account_fees.client is app.state.option_lifecycle_service.account
                 assert app.state.option_ownership_service.repository.sessions is sessions
                 assert app.state.option_ownership_service.runner is broker
                 assert app.state.option_lifecycle_service.ownership is app.state.option_ownership_service
-                assert app.state.option_lifecycle_service.account is app.state.option_terminal_service.account
-                broker.guard_option_context.assert_not_awaited()
+                assert app.state.option_terminal_service.ownership is app.state.option_ownership_service
+                guard.guard_option_context.assert_not_awaited()
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://orders") as http:
                     client = OptionOrdersClient("http://orders", service_token="r" * 32, client=http)
                     receipt = await client.claim_writer(identity, claim(targets[0]))
                     assert receipt == await repo.get(targets[0], identity)
-                assert broker.guard_option_context.await_count == 2
+                assert guard.guard_option_context.await_count == 2
             broker.close.assert_awaited_once()
+            guard.close.assert_awaited_once()
             assert app.state.option_journal_collector is None
             assert app.state.option_ownership_service is None
             old_service.shutdown.assert_awaited_once()
