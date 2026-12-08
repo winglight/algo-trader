@@ -73,7 +73,9 @@ async def verify_quantity(control, active, request, target):
             and (closing or limit is None or quantity <= limit),
             'MAX_ORDER_QUANTITY', 'Order quantity exceeds the configured instrument maximum.')
     request.account=native
-    read_open_orders = active.request_open_orders_for_quantity_limit if live_ib_futures else active.request_open_orders
+    exact_stock_close = closing and sec_type == 'STK' and request.contract_id is not None
+    strict_open_orders = live_ib_futures or (exact_stock_close and getattr(active, 'adapter_id', None) == 'ibkr_paper')
+    read_open_orders = active.request_open_orders_for_quantity_limit if strict_open_orders else active.request_open_orders
     if closing and sec_type == 'FUT':
         from .future_reduction import verify_future_reduction
         await verify_future_reduction(active, request, read_open_orders=read_open_orders if live_ib_futures else None)
@@ -87,6 +89,8 @@ async def verify_quantity(control, active, request, target):
         if row.symbol != request.symbol or row.account not in {None,'',native}:
             continue
         require(row.sec_type not in {None,''}, 'POSITION_QUANTITY_UNAVAILABLE', 'Native asset type is unavailable.')
+        if exact_stock_close and (row.account != native or row.contract_id != request.contract_id):
+            continue
         if row.sec_type==sec_type:
             held+=abs(amount(row.position))
             signed+=amount(row.position)
@@ -104,6 +108,9 @@ async def verify_quantity(control, active, request, target):
             require(0 <= already_filled <= quantity, 'POSITION_QUANTITY_UNAVAILABLE', 'Modification cannot discard an existing fill.')
             continue
         require(contract.get('secType') not in {None,''}, 'POSITION_QUANTITY_UNAVAILABLE', 'Native working-order asset type is unavailable.')
+        if exact_stock_close and contract.get('secType') == sec_type:
+            raise OptionDomainError('STOCK_CLOSE_ORDER_WORKING',
+                'IBKR still reports a working order for this stock. Review it before retrying the close.')
         require(contract.get('secType') != sec_type, 'MAX_SYMBOL_POSITION', 'An existing native order still occupies this instrument slot.')
     if automated:
         require(held == 0, 'COPILOT_POSITION_EXISTS', 'An existing native position occupies this instrument.')

@@ -90,7 +90,7 @@ def _option_trade_update(update: TradeUpdate) -> bool:
 # These Runner guards reject before the request reaches the native order writer.
 _RUNNER_PRE_SEND_CLOSE_REJECTIONS = {
     "FUT": frozenset({"FUTURE_REDUCTION_UNCONFIRMED", "future_order_pre_send_timeout"}),
-    "STK": frozenset({"MAX_SYMBOL_POSITION", "POSITION_REDUCTION_UNCONFIRMED"}),
+    "STK": frozenset({"MAX_SYMBOL_POSITION", "POSITION_REDUCTION_UNCONFIRMED", "STOCK_CLOSE_ORDER_WORKING"}),
 }
 
 _INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
@@ -2240,7 +2240,7 @@ class OrderExecutionService:
                     return existing
 
         # Connection metadata is optional ledger provenance, never admission.
-        active_adapter_id, _ = await self._active_adapter_identity()
+        active_adapter_id, active_environment = await self._active_adapter_identity()
 
         # Runner resolves the selected connection and applies its trading gate.
         # Orders never discovers an account or constructs execution identity.
@@ -2367,6 +2367,15 @@ class OrderExecutionService:
             )
             submission.account = self._normalize_account(getattr(position, "account", None))
 
+        from .stock_position_close import is_position_close, prepare, replace_queued_market_close
+
+        ibkr_position_close = (active_adapter_id == "ibkr_paper" and active_environment == "PAPER"
+                               and currency == "USD" and exchange == "SMART" and is_position_close(submission))
+        extended_stock_close = False
+        if ibkr_position_close and order_type is OrderType.MARKET and delivery_pending is None:
+            extended_stock_close = await prepare(self, submission)
+            order_type, tif = submission.order_type, submission.tif
+
         existing_spec_exit = None
         if spec_exit_key:
             # The unique spec key, not the non-unique legacy command_id column,
@@ -2452,7 +2461,7 @@ class OrderExecutionService:
                 require(sec_type == "STK", "BROKER_GUARDED_ASSET_UNAVAILABLE", "This asset requires its own guarded native writer.")
                 dispatch_started = True
                 return await self._submit_to_ib(submission=submission, sec_type=sec_type, exchange=exchange,
-                    currency=currency, tif=tif, admission_intent=intent)
+                    currency=currency, tif=tif, admission_intent=intent, exact_stock_position=ibkr_position_close)
             dispatch_started = True
             if is_crypto_spot:
                 return await self._submit_crypto_spot_order(
@@ -2475,6 +2484,7 @@ class OrderExecutionService:
                     exchange=exchange,
                     currency=currency,
                     tif=tif,
+                    exact_stock_position=ibkr_position_close,
                 )
         try:
             if self._assessment_gate is not None and not submission.reduce_only and await self._assessment_gate.covers(asset_class_for_assessment(sec_type),required=True):
@@ -2489,6 +2499,8 @@ class OrderExecutionService:
                     raise OrderExecutionError(error.code) from None
             if submission.reduce_only:
                 from .managed_stop import handoff
+                if extended_stock_close:
+                    await replace_queued_market_close(self, pending_record)
                 await handoff(self, submission, pending_record, active_adapter_id)
                 await self._admit_close_submission(submission, pending_record, active_adapter_id)
             else:
@@ -2980,6 +2992,7 @@ class OrderExecutionService:
         adapter_order_id: str | None = None,
         admission_intent=None,
         managed_stop_amendment: str | None = None,
+        exact_stock_position: bool = False,
     ) -> OrderResult:
         position_effect = self._native_position_effect(submission)
         client = await self._ensure_ib_client() if admission_intent is None else None
@@ -3079,8 +3092,9 @@ class OrderExecutionService:
             exchange=exchange,
             currency=currency,
             primary_exchange=submission.primary_exchange,
+            contract_id=self._contract_id_from_submission(submission) if exact_stock_position else None,
             tif=tif,
-            account=submission.account if adapter_order_id is not None else None,
+            account=submission.account if exact_stock_position or adapter_order_id is not None else None,
             client_order_id=submission.client_order_id,
             outside_rth=submission.outside_rth,
             position_effect=position_effect,
