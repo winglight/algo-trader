@@ -12,6 +12,7 @@ import sqlite3
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from src.strategy_spec_service.combination_jobs import (
     CombinationJobRepository, LostReportLease, ReportDayResult,
@@ -47,6 +48,9 @@ class Session:
         self.finished = True
     async def execute(self, sql, params=()):
         self.db.queries.append(sql)
+        if self.db.deadlock_at and self.db.deadlock_at in sql:
+            self.db.deadlock_at = None
+            raise OperationalError(sql, (), RuntimeError(1213, 'Deadlock found'))
         if self.db.fail_result_insert and "INSERT INTO report_combination_day_results" in sql:
             raise RuntimeError("simulated storage failure")
         sql = sql.replace(" FOR UPDATE", "").replace("UTC_TIMESTAMP(6)", "utc_now()")
@@ -63,6 +67,7 @@ class Database:
         self.lock = asyncio.Lock()
         self.queries = []
         self.fail_result_insert = False
+        self.deadlock_at = None
         self.now = datetime(2026, 10, 16, 21, tzinfo=timezone.utc)
         self.conn.create_function("JSON_UNQUOTE", 1, lambda value:
                                   json.loads(value) if isinstance(value, str) and value.startswith('"') else value)
@@ -130,6 +135,28 @@ async def test_commit_publishes_all_facts_and_one_active_revision_atomically():
     assert db.one("report_combination_day_results")["revision"] == 1
     assert (await enqueue(db))["reused"] is True
     assert await db.repo.claim() is None
+
+
+@pytest.mark.asyncio
+async def test_report_deadlocks_retry_the_transaction_without_replaying_results():
+    db = Database()
+    notify = AsyncMock()
+    db.repo.on_updated = notify
+    await enqueue(db)
+    notify.reset_mock()
+
+    db.deadlock_at = "UPDATE report_combination_jobs SET state='RUNNING'"
+    job = await db.repo.claim()
+    assert job['attempt'] == 1
+    notify.assert_awaited_once_with('c', 'combination')
+
+    notify.reset_mock()
+    db.deadlock_at = 'INSERT INTO report_combination_day_results'
+    await db.repo.complete(job, result(job))
+    assert db.one('report_combination_day_results')['revision'] == 1
+    assert db.one('report_combination_jobs')['state'] == 'COMPLETE'
+    assert db.conn.execute('SELECT COUNT(*) FROM report_combination_day_results').fetchone()[0] == 1
+    notify.assert_awaited_once_with('c', 'combination')
 
 
 @pytest.mark.asyncio
@@ -540,7 +567,13 @@ async def test_portfolio_dependency_resumes_only_after_matching_published_predec
         manifest={'engineDigest':'verified-engine'})
     db.conn.execute("UPDATE report_combination_jobs SET state='WAITING_DATA',reason='REPORT_PORTFOLIO_CAPITAL_CHANGED' WHERE job_id=?", (next_job['job_id'],))
     db.conn.execute("UPDATE report_combinations SET auto_update=0")
+    db.queries.clear()
     await db.repo.resume_portfolio_dependencies()
     row = db.conn.execute("SELECT state FROM report_combination_jobs WHERE job_id=?",(next_job['job_id'],)).fetchone()
     assert row['state'] == expected
+    if expected == 'QUEUED':
+        lock = next(i for i, sql in enumerate(db.queries) if 'report_combinations' in sql and 'FOR UPDATE' in sql)
+        update = next(i for i, sql in enumerate(db.queries) if 'UPDATE report_combination_jobs' in sql)
+        assert lock < update
+        assert 'WHERE j.combo_id=?' in db.queries[update]
     assert db.one('report_combinations')['auto_update'] == 0

@@ -6,14 +6,18 @@ The application supplies the historical runner and immutable input manifests.
 """
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from functools import wraps
 import hashlib
 import json
 import logging
 from typing import Any, Mapping
 from uuid import uuid4
+
+from sqlalchemy.exc import OperationalError
 
 from ati_shared_sdk.database import BaseRepository
 
@@ -52,6 +56,21 @@ def utc_sql(value: datetime) -> str:
 
 class LostReportLease(RuntimeError):
     pass
+
+
+def _retry_deadlocked_transaction(operation):
+    @wraps(operation)
+    async def retry(self, *args, **kwargs):
+        # MariaDB rolls back the whole transaction on 1213. An interrupted
+        # connection can leave the commit outcome unknown and is not retried.
+        for delay in (*self._retry_policy.delays()[:-1], None):
+            try:
+                return await operation(self, *args, **kwargs)
+            except OperationalError as error:
+                if delay is None or getattr(error.orig, 'args', ())[:1] != (1213,):
+                    raise
+                await asyncio.sleep(delay)
+    return retry
 
 
 @dataclass(frozen=True)
@@ -530,6 +549,7 @@ class CombinationJobRepository(BaseRepository):
         return {"jobId": row["job_id"], "sessionDate": str(row["session_date"]),
                 "state": row["state"], "reason": row.get("reason")}
 
+    @_retry_deadlocked_transaction
     async def claim(self, *, lease_seconds: int = 120) -> dict[str, Any] | None:
         if not 10 <= lease_seconds <= 3600:
             raise ValueError("REPORT_LEASE_INVALID")
@@ -580,26 +600,20 @@ class CombinationJobRepository(BaseRepository):
         """Source recovery releases waiting inputs and obsolete outage backoffs."""
         codes = tuple(sorted(TRANSIENT_INPUT_ERRORS))
         placeholders = ','.join('?' for _ in codes)
-        await self.execute("""
-            UPDATE report_combination_jobs
-            SET state='QUEUED',next_retry_at=NULL,updated_at=UTC_TIMESTAMP(6)
-            WHERE ((state='WAITING_DATA' AND COALESCE(reason,'') NOT IN
+        await self._resume_current_jobs("""
+            (j.state='WAITING_DATA' AND COALESCE(j.reason,'') NOT IN
                     ('REPORT_PORTFOLIO_PREVIOUS_DAY_PENDING','REPORT_PORTFOLIO_CAPITAL_CHANGED')) OR
-                   (state='QUEUED' AND next_retry_at IS NOT NULL AND reason IN (
-            """ + placeholders + """))) AND job_id IN
-                (SELECT desired_job_id FROM report_combination_job_heads)
-        """, codes)
+                   (j.state='QUEUED' AND j.next_retry_at IS NOT NULL AND j.reason IN (
+            """ + placeholders + "))", codes)
 
     async def resume_portfolio_dependencies(self):
         # A completed predecessor is the event that releases the next day.
         # Missing or failed market evidence remains a blocker, never zero PnL.
         # MariaDB can compare JSON scalar wrappers from different columns as
         # unequal even for identical bytes. Compare the extracted hash text.
-        return await self.execute("""UPDATE report_combination_jobs AS j
-            SET state='QUEUED',next_retry_at=NULL,updated_at=UTC_TIMESTAMP(6)
-            WHERE j.state='WAITING_DATA' AND j.reason IN
+        await self._resume_current_jobs("""
+            j.state='WAITING_DATA' AND j.reason IN
                 ('REPORT_PORTFOLIO_PREVIOUS_DAY_PENDING','REPORT_PORTFOLIO_CAPITAL_CHANGED')
-            AND j.job_id IN (SELECT desired_job_id FROM report_combination_job_heads)
             AND NOT EXISTS (SELECT 1 FROM report_combination_days d
                 LEFT JOIN report_combination_day_results r ON r.combo_id=d.combo_id
                     AND r.session_date=d.session_date AND r.revision=d.active_revision
@@ -610,6 +624,32 @@ class CombinationJobRepository(BaseRepository):
                 AND COALESCE(d.reason,'') NOT LIKE 'SCAN_%'
                 AND COALESCE(d.reason,'') NOT IN ('REPORT_SCAN_ARCHIVE_UNAVAILABLE',
                     'REPORT_SCREENER_REVISION_CHANGED','REPORT_BEFORE_FROZEN_ORIGIN'))""")
+
+    async def _resume_current_jobs(self, eligibility_sql, params=()):
+        candidates = await self.fetch_all("""
+            SELECT DISTINCT j.combo_id FROM report_combination_jobs j
+            JOIN report_combination_job_heads h ON h.combo_id=j.combo_id AND h.desired_job_id=j.job_id
+            WHERE (""" + eligibility_sql + ") ORDER BY j.combo_id", params)
+        for candidate in candidates:
+            await self._resume_combination_jobs(candidate['combo_id'], eligibility_sql, params)
+
+    @_retry_deadlocked_transaction
+    async def _resume_combination_jobs(self, combo_id, eligibility_sql, params):
+        async with self.session_factory() as session:
+            # Use the same first lock as claim and completion. Recheck the
+            # head and inputs after taking it, because the candidate read was unlocked.
+            locked = await session.execute(
+                "SELECT combo_id FROM report_combinations WHERE combo_id=? AND local_scope='local' FOR UPDATE",
+                (combo_id,),
+            )
+            if locked.mappings().first() is None:
+                return
+            await session.execute("""
+                UPDATE report_combination_jobs AS j
+                SET state='QUEUED',next_retry_at=NULL,updated_at=UTC_TIMESTAMP(6)
+                WHERE j.combo_id=? AND (""" + eligibility_sql + """)
+                AND j.job_id IN (SELECT desired_job_id FROM report_combination_job_heads WHERE combo_id=?)
+            """, (combo_id, *params, combo_id))
 
     async def next_lease_deadline(self, *, exclude=()):
         placeholders = ','.join('?' for _ in exclude)
@@ -635,6 +675,7 @@ class CombinationJobRepository(BaseRepository):
         if result.rowcount != 1:
             raise LostReportLease("REPORT_LEASE_LOST")
 
+    @_retry_deadlocked_transaction
     async def complete(self, job: Mapping[str, Any], result: ReportDayResult) -> None:
         if result.evidence["inputHash"] != job["input_hash"]:
             raise ValueError("REPORT_RESULT_INPUT_MISMATCH")
@@ -687,12 +728,14 @@ class CombinationJobRepository(BaseRepository):
                 # trusted performance after their capital predecessor changes.
                 await session.execute("""UPDATE report_combination_jobs SET state='WAITING_DATA',
                     reason='REPORT_PORTFOLIO_CAPITAL_CHANGED',lease_token=NULL,lease_until=NULL,next_retry_at=NULL
-                    WHERE job_id IN (SELECT h.desired_job_id FROM report_combination_job_heads h
+                    WHERE combo_id=? AND session_date>? AND job_id IN (
+                        SELECT h.desired_job_id FROM report_combination_job_heads h
                         JOIN report_combination_days d ON d.combo_id=h.combo_id AND d.session_date=h.session_date
                         WHERE h.combo_id=? AND h.session_date>?
                         AND COALESCE(d.reason,'') NOT LIKE 'SCAN_%'
                         AND COALESCE(d.reason,'') NOT IN ('REPORT_SCAN_ARCHIVE_UNAVAILABLE','REPORT_SCREENER_REVISION_CHANGED'))
-                    AND state IN ('COMPLETE','QUEUED','RUNNING','WAITING_DATA')""", (job['combo_id'],job['session_date']))
+                    AND state IN ('COMPLETE','QUEUED','RUNNING','WAITING_DATA')""",
+                    (job['combo_id'], job['session_date'], job['combo_id'], job['session_date']))
                 await session.execute("""UPDATE report_combination_days SET state='WAITING_DATA',
                     reason='REPORT_PORTFOLIO_CAPITAL_CHANGED' WHERE combo_id=? AND session_date>?
                     AND state IN ('COMPLETE','COMPLETE_NO_TRADES','COMPLETE_NO_SELECTION','QUEUED','RUNNING','WAITING_DATA')
