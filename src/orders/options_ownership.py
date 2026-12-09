@@ -40,6 +40,8 @@ async def group_event(session, state, kind, value):
     if kind in {'OWNERSHIP_UPDATED', 'PROGRESS_UPDATED', 'ALLOCATION_RECONCILED', 'OPEN_REPRICE_SUPERSEDED',
                 'CLOSE_RECONCILED', 'TERMINAL_RECONCILED', 'LIFECYCLE_ALLOCATED', 'DELIVERY_STOCK_EXIT_SETTLED'}:
         notify_committed(session, 'orders.options.facts', state['account_key'])
+        if state.get('round_id'):
+            notify_committed(session, 'orders.options.round', state['round_id'])
 
 
 def _group_terms(states):
@@ -69,7 +71,7 @@ async def ownership_projection(session, target, *, exclude_lifecycle_activity=No
     account = await row(session, "SELECT * FROM option_order_account WHERE account_key=:key", {"key": key})
     if states is None:
         # Lot updates use the original command, group identity and outbox version.
-        columns = "group_id,account_key,request,resource_version" if updating_lots else "*"
+        columns = "group_id,account_key,round_id,request,resource_version" if updating_lots else "*"
         states = await rows(session, f"SELECT {columns} FROM option_order_group WHERE account_key=:key", {"key": key})
     # Cold schema validation of the retained journal can occupy a CPU core.
     # Validate short batches so connection and health checks get scheduled.

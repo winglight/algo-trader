@@ -523,7 +523,16 @@ class OptionOwnershipService:
                     # A query-specific view is not a reason to replay an
                     # already consumed, complete native boundary again.
                     ownership = current.ownership if protection_query is not None else current
-                    if ownership.complete:
+                    scoped_groups = current.groups if protection_query is not None else ()
+                    scoped_ids = {item.order_group.order_group_id for item in scoped_groups}
+                    scoped_current = (bool(scoped_groups)
+                        and not {'BROKER_JOURNAL_LAG', 'BROKER_JOURNAL_UNAVAILABLE'}.intersection(ownership.quality_reasons)
+                        and not scoped_ids.intersection(ownership.unresolved_order_refs)
+                        and not any(item.progress_reasons for item in scoped_groups))
+                    # Pending callbacks for a different position do not need
+                    # another full replay to read this already-current round.
+                    # The global incomplete proof is kept intact for callers.
+                    if ownership.complete or scoped_current:
                         return current
         head = await self._observed_head(target, collect=True)
         return await self.repository.snapshot(target, observed_runner_head=head,

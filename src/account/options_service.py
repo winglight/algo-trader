@@ -1,7 +1,7 @@
 """Account evidence collection across explicit broker and Orders ports."""
 
 from typing import Protocol
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import asyncio
 import logging
 from time import perf_counter
@@ -179,44 +179,36 @@ class OptionAccountEvidenceService:
             await self.guard(target)
             if self.orders is None:
                 raise OptionDomainError("ACCOUNT_OWNERSHIP_UNAVAILABLE", "An Orders ownership evidence source is required.", status=503)
-            # Native activity reconciliation can take longer than the short
-            # ownership freshness window. Collect Orders after that read so
-            # its timestamp reflects the orders retained during collection.
-            # Permissions are independent of activity reconciliation. Read
-            # them concurrently so a second broker HTTP call does not consume
-            # the fresh funds snapshot's five-second admission window.
-            if target.broker == 'IBKR':
-                # IB serializes both downloads on the same native callback
-                # lock. Starting balances first queues permissions after them
-                # and spends their freshness budget without any concurrency.
-                # Finish metadata first; Orders still follows actual balances.
-                capabilities = await self.broker.option_account_capabilities(target)
-                observation = await self.broker.option_account_observation(target)
-            else:
-                results = await asyncio.gather(self.broker.option_account_observation(target),
-                    self.broker.option_account_capabilities(target), return_exceptions=True)
-                for result in results:
-                    if isinstance(result, BaseException):
-                        raise result
-                observation, capabilities = results
-            captured = perf_counter()
+            async def native():
+                if target.broker == 'IBKR':
+                    # Both native operations use the same callback lock.
+                    capabilities = await self.broker.option_account_capabilities(target)
+                    return await self.broker.option_account_observation(target), capabilities
+                return await asyncio.gather(self.broker.option_account_observation(target),
+                                            self.broker.option_account_capabilities(target))
+
+            # Ownership and native balances have independent source clocks.
+            # Neither should wait behind the other while both are working.
+            async with asyncio.TaskGroup() as group:
+                broker_read = group.create_task(self._timed_read(native()))
+                orders_read = group.create_task(self._timed_read(self._read_ownership(target)))
+            (observation, capabilities), captured = self._read_result(broker_read)
+            ownership, owned = self._read_result(orders_read)
+            if isinstance(observation, BrokerAccountObservation):
+                # A slow source can outlive the other observation's original
+                # window. Reread only the older source once, retaining each
+                # real timestamp. Repository.latest still owns the age check.
+                now = self.repository.clock()
+                native_at = utc_datetime(observation.as_of)
+                orders_at = utc_datetime(ownership.as_of)
+                if min(native_at, orders_at) < now - timedelta(seconds=4):
+                    if native_at < orders_at:
+                        observation = await self.broker.option_account_observation(target)
+                    else:
+                        ownership = await self._read_ownership(target)
             valid_until = getattr(capabilities, 'valid_until', None)
             if valid_until is not None and (utc_datetime(valid_until)-datetime.now(timezone.utc)).total_seconds() <= 10:
                 capabilities = await self.broker.option_account_capabilities(target)
-            try:
-                ownership = await self.orders.option_ownership(target)
-            except OptionDomainError as exc:
-                if (exc.code != 'ORDERS_CONTROL_TRANSPORT_UNAVAILABLE' or exc.status != 503
-                        or not isinstance(exc.__cause__, (httpx.NetworkError, httpx.RemoteProtocolError))):
-                    raise
-                # Only the scoped read is repeated. The original native
-                # observation still has to satisfy the caller's age limit.
-                try:
-                    async with asyncio.timeout(1):
-                        ownership = await self.orders.option_ownership(target)
-                except TimeoutError:
-                    raise exc from None
-            owned = perf_counter()
             require(observation.execution_target == ownership.execution_target == capabilities.execution_target == target,
                     "EXECUTION_TARGET_CHANGED", "Collected evidence differs from the requested scope.")
             await self.guard(target)
@@ -236,10 +228,37 @@ class OptionAccountEvidenceService:
                 age = (datetime.now(timezone.utc)-utc_datetime(observation.as_of)).total_seconds()*1000
                 if age > 2000:
                     logging.getLogger(__name__).warning(
-                        'Option account collection source age_ms=%s capture_ms=%s ownership_ms=%s guard_ms=%s record_ms=%s',
-                        int(age), int((captured-started)*1000), int((owned-captured)*1000),
-                        int((guarded-owned)*1000), int((perf_counter()-guarded)*1000))
+                        'Option account collection source age_ms=%s capture_ms=%s ownership_ms=%s total_ms=%s record_ms=%s',
+                        int(age), int((captured-started)*1000), int((owned-started)*1000),
+                        int((perf_counter()-started)*1000), int((perf_counter()-guarded)*1000))
             return collected
+
+    @staticmethod
+    async def _timed_read(operation):
+        try:
+            return await operation, perf_counter()
+        except Exception as exc:
+            return exc, perf_counter()
+
+    @staticmethod
+    def _read_result(task):
+        value, finished_at = task.result()
+        if isinstance(value, Exception):
+            raise value
+        return value, finished_at
+
+    async def _read_ownership(self, target):
+        try:
+            return await self.orders.option_ownership(target)
+        except OptionDomainError as exc:
+            if (exc.code != 'ORDERS_CONTROL_TRANSPORT_UNAVAILABLE' or exc.status != 503
+                    or not isinstance(exc.__cause__, (httpx.NetworkError, httpx.RemoteProtocolError))):
+                raise
+            try:
+                async with asyncio.timeout(1):
+                    return await self.orders.option_ownership(target)
+            except TimeoutError:
+                raise exc from None
 
     async def checkpoint(self, target: ExecutionTarget, checkpoint: str) -> dict:
         await self.guard(target)
