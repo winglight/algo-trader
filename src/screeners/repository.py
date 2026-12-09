@@ -587,48 +587,64 @@ class ScreenersRepository(ReportScanArchiveRepositoryMixin, BaseRepository):
                     "item_count": len(document.items),
                 }
 
-            insert = await session.execute(
+            prior_result = await session.execute(
                 """
-                INSERT INTO screeners_catalog_versions
-                    (provider, version, status, source_hash, fetched_at,
-                     last_checked_at, activated_at, error_json)
-                VALUES (?, ?, 'PENDING', ?, ?, ?, NULL, NULL)
+                SELECT id, status, source_hash
+                FROM screeners_catalog_versions
+                WHERE provider = ? AND version = ?
+                FOR UPDATE
                 """,
-                (
-                    document.provider,
-                    version,
-                    document.source_sha256,
-                    fetched_sql,
-                    fetched_sql,
-                ),
+                (document.provider, version),
             )
-            version_id = int(insert.lastrowid or 0)
-            if version_id <= 0:
-                raise RuntimeError("screener_catalog_version_insert_failed")
-            for item in document.items:
-                compatibility = dict(item.compatibility)
-                await session.execute(
+            prior = prior_result.mappings().first()
+            if prior is not None:
+                if prior["source_hash"] != document.source_sha256 or prior["status"] != "RETIRED":
+                    raise RuntimeError("screener_catalog_version_conflict")
+                # The prior version and its items were published in one transaction.
+                version_id = int(prior["id"])
+            else:
+                insert = await session.execute(
                     """
-                    INSERT INTO screeners_catalog_items
-                        (version_id, kind, item_key, name, description, value_type,
-                         operators_json, enum_values_json, compatibility_json,
-                         search_text, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO screeners_catalog_versions
+                        (provider, version, status, source_hash, fetched_at,
+                         last_checked_at, activated_at, error_json)
+                    VALUES (?, ?, 'PENDING', ?, ?, ?, NULL, NULL)
                     """,
                     (
-                        version_id,
-                        item.kind,
-                        item.key,
-                        item.name,
-                        item.description,
-                        item.value_type,
-                        _canonical_json(list(item.operators)),
-                        _canonical_json(list(item.enum_values)),
-                        _canonical_json(compatibility),
-                        item.search_text,
+                        document.provider,
+                        version,
+                        document.source_sha256,
+                        fetched_sql,
                         fetched_sql,
                     ),
                 )
+                version_id = int(insert.lastrowid or 0)
+                if version_id <= 0:
+                    raise RuntimeError("screener_catalog_version_insert_failed")
+                for item in document.items:
+                    compatibility = dict(item.compatibility)
+                    await session.execute(
+                        """
+                        INSERT INTO screeners_catalog_items
+                            (version_id, kind, item_key, name, description, value_type,
+                             operators_json, enum_values_json, compatibility_json,
+                             search_text, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            version_id,
+                            item.kind,
+                            item.key,
+                            item.name,
+                            item.description,
+                            item.value_type,
+                            _canonical_json(list(item.operators)),
+                            _canonical_json(list(item.enum_values)),
+                            _canonical_json(compatibility),
+                            item.search_text,
+                            fetched_sql,
+                        ),
+                    )
             await session.execute(
                 """
                 UPDATE screeners_catalog_versions
@@ -640,10 +656,10 @@ class ScreenersRepository(ReportScanArchiveRepositoryMixin, BaseRepository):
             await session.execute(
                 """
                 UPDATE screeners_catalog_versions
-                SET status = 'ACTIVE', activated_at = ?
+                SET status = 'ACTIVE', activated_at = ?, last_checked_at = ?
                 WHERE id = ?
                 """,
-                (fetched_sql, version_id),
+                (fetched_sql, fetched_sql, version_id),
             )
         return {
             "changed": True,

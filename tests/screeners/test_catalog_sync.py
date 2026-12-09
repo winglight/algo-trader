@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict
+from contextlib import asynccontextmanager
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from src.screeners.catalog import CatalogDocument, CatalogError
+from src.screeners.catalog import CatalogDocument, CatalogError, parse_ib_scanner_catalog
 from src.screeners.catalog_sync import CatalogCoordinator, _seconds_until_next_sync
+from src.screeners.repository import ScreenersRepository
 from src.screeners.settings import ScreenersSettings
 
 
@@ -145,6 +147,54 @@ async def test_same_xml_checks_catalog_without_creating_new_version() -> None:
     assert second.changed is False
     assert first.version == second.version
     assert len(repository.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_retired_catalog_can_be_reactivated_without_reinserting_items() -> None:
+    from sqlalchemy import create_engine
+
+    # Both providers enforce the same version uniqueness. SQLite only lacks the row lock.
+    engine = create_engine("sqlite://")
+    with engine.connect() as connection:
+        connection.exec_driver_sql("""CREATE TABLE screeners_catalog_versions (
+            id INTEGER PRIMARY KEY, provider TEXT, version TEXT, status TEXT, source_hash TEXT,
+            fetched_at TEXT, last_checked_at TEXT, activated_at TEXT, error_json TEXT,
+            UNIQUE (provider, version))""")
+        connection.exec_driver_sql("""CREATE TABLE screeners_catalog_items (
+            version_id INTEGER, kind TEXT, item_key TEXT, name TEXT, description TEXT,
+            value_type TEXT, operators_json TEXT, enum_values_json TEXT, compatibility_json TEXT,
+            search_text TEXT, created_at TEXT, UNIQUE (version_id, kind, item_key))""")
+        connection.commit()
+
+        class Session:
+            async def execute(self, sql, params):
+                return connection.exec_driver_sql(sql.replace("FOR UPDATE", ""), params)
+
+        @asynccontextmanager
+        async def sessions():
+            with connection.begin():
+                yield Session()
+
+        repository = ScreenersRepository(sessions)
+        first = parse_ib_scanner_catalog(XML, max_bytes=1_000_000)
+        second = replace(first, source_sha256="b" * 64)
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        await repository.activate_catalog(first, fetched_at=now)
+        await repository.activate_catalog(second, fetched_at=now + timedelta(minutes=1))
+        refreshed = await repository.activate_catalog(first, fetched_at=now + timedelta(minutes=2))
+        repeated = await repository.activate_catalog(first, fetched_at=now + timedelta(minutes=3))
+
+        saved = connection.exec_driver_sql("""SELECT source_hash, status, fetched_at, last_checked_at
+            FROM screeners_catalog_versions ORDER BY id""").all()
+        counts = connection.exec_driver_sql("""SELECT COUNT(*) FROM screeners_catalog_items
+            GROUP BY version_id ORDER BY version_id""").scalars().all()
+        assert refreshed["changed"] is True and repeated["changed"] is False
+        assert refreshed["version"] == repeated["version"] == f"ib:{first.source_sha256[:24]}"
+        assert [(row.source_hash, row.status) for row in saved] == [
+            (first.source_sha256, "ACTIVE"), (second.source_sha256, "RETIRED")]
+        assert datetime.fromisoformat(saved[0].fetched_at) == now.replace(tzinfo=None)
+        assert datetime.fromisoformat(saved[0].last_checked_at) == (now + timedelta(minutes=3)).replace(tzinfo=None)
+        assert counts == [len(first.items), len(second.items)]
 
 
 @pytest.mark.asyncio
