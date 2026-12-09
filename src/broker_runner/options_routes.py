@@ -330,7 +330,8 @@ async def account_display(request: Request):
     try:
         active, binding = await runtime.current_account(scope)
         read = getattr(active, 'option_account_display', None)
-        require(callable(read), 'ACCOUNT_DISPLAY_UNAVAILABLE', 'Current option account display is unavailable.', status=503)
+        if not callable(read):
+            raise OptionDomainError('ACCOUNT_DISPLAY_UNAVAILABLE', 'Current option account display is unavailable.', status=503)
         active.bind_option_account(binding)
         broker_started = perf_counter()
         observation = await read(scope)
