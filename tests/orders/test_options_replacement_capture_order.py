@@ -68,14 +68,15 @@ async def test_close_replace_rechecks_only_the_original_round_under_lock(change)
             native.assert_not_awaited()
 
 
-def test_round_projection_tracks_group_fill_and_fee_changes():
+def test_round_projection_tracks_group_and_fill_changes_independently_of_fees():
     before = N(raw_sequence=1, query='query', groups=[N(resource_version=5)], lots=[N(reserved_close_contracts=1)],
                opening_fills=[N(price='1.20')], opening_fee_revisions=[N(revision=1)])
     after = deepcopy(before)
     after.raw_sequence += 1
     assert same_round_projection(before, after)
-    for section, field, value in [('groups', 'resource_version', 6), ('opening_fills', 'price', '1.21'),
-                                  ('opening_fee_revisions', 'revision', 2)]:
+    after.opening_fee_revisions[0].revision = 2
+    assert same_round_projection(before, after)
+    for section, field, value in [('groups', 'resource_version', 6), ('opening_fills', 'price', '1.21')]:
         changed = deepcopy(after)
         setattr(getattr(changed, section)[0], field, value)
         assert not same_round_projection(before, changed)

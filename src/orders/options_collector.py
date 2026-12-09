@@ -19,32 +19,12 @@ from .options_store import lock_account, row
 LOGGER = logging.getLogger(__name__)
 
 
-def _report_fee_collection_error(error, *, trigger):
-    code = error.code if isinstance(error, OptionDomainError) else None
-    if code in {'OPTION_CONTEXT_REQUIRED', 'EXECUTION_TARGET_CHANGED'}:
-        LOGGER.info('Option account fees await a verified connection: %s', code)
-        return
-    if ((code == 'BROKER_CONNECTION_UNAVAILABLE' and error.status in (422, 503))
-            or (code == 'BROKER_OPTIONS_TRANSPORT_UNAVAILABLE' and error.status == 503)):
-        LOGGER.warning('Option account fees await Runner recovery: %s', code)
-        return
-    cause = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
-    LOGGER.error('Option account fee collection failed', extra={
-        'event': 'order.option_account_fee.collection_failed',
-        'trigger': trigger,
-        'exception_type': type(error).__name__,
-        'cause_type': type(cause).__name__ if cause is not None else None,
-        'error_code': code,
-    })
-
-
 class OptionJournalCollector:
     def __init__(self, session_factory, client, guard, *, signals=None):
         self.sessions, self.client, self.guard = session_factory, client, guard
         self.inbox = OptionEventInbox(session_factory)
         self._after_account = ""
         self._reported_pending = {}
-        self.account_fees = None
         self.account = None
         self.signals = signals
         self.copilot = None
@@ -215,7 +195,7 @@ class OptionJournalCollector:
                 {"key": key, "sequence": candidates[-1]["receive_sequence"] if candidates else 0})
         return results
 
-    async def collect(self, target, *, limit=100, project=True, collect_account_fees=True):
+    async def collect(self, target, *, limit=100, project=True):
         # Runner availability governs new source acquisition, not processing
         # the exact financial facts already committed in Orders.
         applied = await self.replay(target, limit=limit, refresh_identity=False) if project else []
@@ -231,11 +211,6 @@ class OptionJournalCollector:
         consumed = await self.ingest(page)
         if project:
             applied.extend(await self.replay(target, limit=limit))
-        if project and collect_account_fees and self.account_fees is not None:
-            try:
-                await self.account_fees.collect(target, limit=limit)
-            except Exception as exc:
-                _report_fee_collection_error(exc, trigger='journal_collection')
         async with self.sessions() as session:
             await lock_account(session, target)
             if project:
@@ -386,11 +361,6 @@ class OptionJournalCollector:
         await self._replay_retained(target, refresh_identity=True)
         from .options_external_close import apply_pending_external_closes
         await apply_pending_external_closes(self.sessions, self.account, target, result['observed_runner_head'])
-        if self.account_fees is not None:
-            try:
-                await self.account_fees.collect(target, limit=100)
-            except Exception as exc:
-                _report_fee_collection_error(exc, trigger='journal_catch_up')
         return result
 
     async def _replay_retained(self, target, *, refresh_identity):

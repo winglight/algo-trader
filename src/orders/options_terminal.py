@@ -29,8 +29,8 @@ def require_open_reprice(request, instruction):
 def same_round_projection(before, after):
     """Compare the original round across a locked read of the native journal."""
     return (after.raw_sequence >= before.raw_sequence
-        and (before.query, before.groups, before.lots, before.opening_fills, before.opening_fee_revisions)
-        == (after.query, after.groups, after.lots, after.opening_fills, after.opening_fee_revisions))
+        and (before.query, before.groups, before.lots, before.opening_fills)
+        == (after.query, after.groups, after.lots, after.opening_fills))
 
 
 async def terminal_groups(session, orders, account):

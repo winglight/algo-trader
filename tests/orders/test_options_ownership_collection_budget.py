@@ -33,8 +33,7 @@ def lagging_native_page():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('foreground', [False, True])
-async def test_auxiliary_fee_choice_preserves_journal_ingest_replay_and_pending_evidence(monkeypatch, foreground):
+async def test_journal_ingest_and_replay_do_not_query_account_fees(monkeypatch):
     @asynccontextmanager
     async def sessions():
         yield N()
@@ -52,9 +51,7 @@ async def test_auxiliary_fee_choice_preserves_journal_ingest_replay_and_pending_
     collector.account_fees = N(collect=AsyncMock())
     collector.inbox = N(pending=AsyncMock(return_value=[{'receipt_id':'synthetic-receipt','processing_state':'PENDING','reason':'UNRESOLVED'}]))
 
-    # Worker callers keep the existing default; only foreground reads opt out.
-    kwargs = {'collect_account_fees': False} if foreground else {}
-    progress = await collector.collect(TARGET, **kwargs)
+    progress = await collector.collect(TARGET)
 
     collector.ingest.assert_awaited_once_with(page)
     assert collector.replay.await_args_list == [
@@ -62,10 +59,7 @@ async def test_auxiliary_fee_choice_preserves_journal_ingest_replay_and_pending_
     collector.inbox.pending.assert_awaited_once_with(TARGET,limit=20)
     assert progress['observed_runner_head'] == 7
     assert not progress['has_more'] and progress['unresolved_receipts'] == 2
-    if foreground:
-        collector.account_fees.collect.assert_not_awaited()
-    else:
-        collector.account_fees.collect.assert_awaited_once_with(TARGET, limit=100)
+    collector.account_fees.collect.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -88,7 +82,7 @@ async def test_foreground_catchup_keeps_incomplete_ownership_and_existing_fee_pr
     assert result.complete is not pending
     assert result.allocated_fee_refs == ['a' * 64]
     assert collector.collect.await_args_list == [
-        call(TARGET, limit=100, collect_account_fees=False)] * (5 if pending else 1)
+        call(TARGET, limit=100)] * (5 if pending else 1)
     repository.snapshot.assert_awaited_once_with(TARGET, observed_runner_head=9,
         protection_query=None, research=False)
     guard.guard.assert_not_awaited()
@@ -174,7 +168,7 @@ async def test_verified_current_native_head_avoids_only_unnecessary_foreground_r
         collector.collect.assert_not_awaited()
         repository.snapshot.assert_awaited_once_with(TARGET,observed_runner_head=7,protection_query=None,research=False)
     else:
-        collector.collect.assert_awaited_once_with(TARGET,limit=100,collect_account_fees=False)
+        collector.collect.assert_awaited_once_with(TARGET,limit=100)
         assert result is (first if state=='source_unavailable' else final)
         assert not result.complete
         assert repository.snapshot.await_args.kwargs['observed_runner_head']==8

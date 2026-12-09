@@ -19,7 +19,6 @@ from ati_shared_sdk.common.options.protection import ProtectionOrdersEvidence, P
 
 from .options_ownership import check_lot_identity, lot_values, ownership_projection, payload, rows
 from .options_store import lock_account, row
-from .options_account_fees import allocated_fee_refs
 from .options_allocation_reconciliation import effective_consumption
 from .options_retained_authority import retained_batches, retained_command_hash, retained_link_facts, retained_spec_hash
 
@@ -357,10 +356,6 @@ class OptionOwnershipRepository:
             wire = dict(execution_target=target.model_dump(mode="json"), as_of=utc_string(now), complete=not reasons,
                 lots=[lot.model_dump(mode="json") for lot in lots], allocated_lifecycle_refs=sorted(projection.allocated_lifecycle_refs),
                 unresolved_order_refs=sorted(unresolved), owned_order_refs=owned, quality_reasons=sorted(reasons))
-            fee_started = perf_counter()
-            fee_refs = await allocated_fee_refs(session, key, research_round=research_round)
-            if fee_refs:
-                wire["allocated_fee_refs"] = fee_refs
             # Account persists this entire evidence object with its checkpoint.
             # Delivery progress proves neither source completeness nor lifecycle allocation.
             checkpoint = await to_thread(digest, {"evidence": wire, "financial_sequence": account["account_sequence"],
@@ -368,9 +363,8 @@ class OptionOwnershipRepository:
             ownership = OrdersOwnershipEvidence(checkpoint=checkpoint, **wire)
             elapsed = perf_counter() - started
             if account_read and elapsed >= .5:
-                LOGGER.info('Account ownership read total_ms=%.1f projection_ms=%.1f links_ms=%.1f fees_ms=%.1f',
-                    elapsed*1000, (projected-started)*1000, (linked-projected)*1000,
-                    (perf_counter()-fee_started)*1000)
+                LOGGER.info('Account ownership read total_ms=%.1f projection_ms=%.1f links_ms=%.1f',
+                    elapsed*1000, (projected-started)*1000, (linked-projected)*1000)
             if protection_query is None:
                 return ownership
             query = ProtectionOrdersQuery.model_validate(protection_query.model_dump(mode="json"))
@@ -422,7 +416,7 @@ class OptionOwnershipRepository:
             opening = [payload(fact["payload"]) for fact in facts.values() if fact["linked_group"] in selected_groups]
             if opening:
                 evidence["opening_fills"] = sorted(opening, key=lambda item: item["fill_id"])
-            fees = await rows(session, """SELECT f.payload,f.payload_hash FROM option_fee_revision f
+            fees = await rows(session, """SELECT f.payload FROM option_fee_revision f
                 JOIN order_fills financial ON financial.id=f.order_fill_id
                 JOIN option_order_leg l ON l.order_id=financial.order_id
                 JOIN option_order_group g ON g.group_id=l.group_id
@@ -432,8 +426,6 @@ class OptionOwnershipRepository:
                 ORDER BY f.fill_id LIMIT 10001""", dict(key=key, round=query.round_id, basket=query.basket_id))
             require(len(fees) <= MAX_EVIDENCE_ROWS, "RESEARCH_EVIDENCE_LIMIT", "Research fees exceed the bounded snapshot.")
             fee_payloads = [payload(item["payload"]) for item in fees]
-            require(all(digest(value) == item["payload_hash"] for item, value in zip(fees, fee_payloads)),
-                    "RESEARCH_EVIDENCE_CHANGED", "Retained fee evidence changed.")
             opening_ids={fill['fill_id'] for fill in opening}
             opening_fees=[fee for fee in fee_payloads if fee['fill_id'] in opening_ids]
             if opening_fees:evidence['opening_fee_revisions']=opening_fees
@@ -555,15 +547,14 @@ class OptionOwnershipService:
         # Never substitute the consumed cursor for an unknown source head.
         try:
             if collect and self.collector is not None:
-                # Avoid the Account -> Orders -> Account fee-read cycle.
-                progress = await self.collector.collect(target, limit=100, collect_account_fees=False)
+                progress = await self.collector.collect(target, limit=100)
                 for _ in range(4):
                     # No further source page can normalize an already delivered
                     # unresolved frame. The native interpreter owns that work;
                     # retain its incomplete proof without five identical passes.
                     if not progress['has_more']:
                         break
-                    progress = await self.collector.collect(target, limit=100, collect_account_fees=False)
+                    progress = await self.collector.collect(target, limit=100)
                 return progress['observed_runner_head']
             require(self.runner is not None, 'BROKER_JOURNAL_UNAVAILABLE', 'Native journal source is unavailable.')
             cursor = await self.repository.delivery_cursor(target)

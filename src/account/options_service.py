@@ -274,12 +274,6 @@ class OptionAccountEvidenceService:
         await self.guard(target)
         return result
 
-    async def fees(self, target: ExecutionTarget, *, cursor: int, limit: int):
-        # Fee pages are retained reporting evidence. The repository requires a
-        # previously captured account/profile/generation; reconnecting or
-        # losing the current broker socket must not hide closed-round fees.
-        return await self.repository.fees(target, after_cursor=cursor, limit=limit)
-
     async def import_flex_statement(self, request):
         await self.guard(request.context)
         result = await self.broker.import_flex_statement(request)

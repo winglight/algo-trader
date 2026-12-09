@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Request
 import logging
+from time import perf_counter
 
 from algo_trader_broker_sdk import dataclass_to_payload
 from algo_trader_broker_sdk.errors import BrokerCapabilityError, BrokerConnectionError, BrokerContractError
@@ -319,6 +320,30 @@ async def account_permissions(request: Request):
 @router.post("/account/state")
 async def account_state(request: Request):
     return await _invoke(request, OptionScope, OptionAccountState, "option_account_state", allowed=frozenset({"account"}))
+
+
+@router.post('/account/display')
+async def account_display(request: Request):
+    runtime = _authorize(request, frozenset({'options'}))
+    scope = await _parse(request, OptionScope)
+    started = perf_counter()
+    try:
+        active, binding = await runtime.current_account(scope)
+        read = getattr(active, 'option_account_display', None)
+        require(callable(read), 'ACCOUNT_DISPLAY_UNAVAILABLE', 'Current option account display is unavailable.', status=503)
+        active.bind_option_account(binding)
+        broker_started = perf_counter()
+        observation = await read(scope)
+        broker_ms = (perf_counter() - broker_started) * 1000
+        checked, _ = await runtime.guard(scope)
+        require(checked is active, 'EXECUTION_TARGET_CHANGED', 'Account changed during the read.')
+    except BrokerConnectionError as exc:
+        raise OptionDomainError('BROKER_CONNECTION_UNAVAILABLE', 'Current broker account data is unavailable.', status=503) from exc
+    except BrokerContractError as exc:
+        raise _native_contract_failure(scope, 'option_account_display', exc) from exc
+    runner_ms = (perf_counter() - started) * 1000
+    LOGGER.info('Option account display runner_ms=%.1f broker_ms=%.1f', runner_ms, broker_ms)
+    return dict(observation=observation, timing_ms=dict(runner=round(runner_ms, 1), broker=round(broker_ms, 1)))
 
 
 @router.post("/contracts/qualify")

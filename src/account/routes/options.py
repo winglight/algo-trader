@@ -134,9 +134,3 @@ async def import_flex_statement(request: Request, account_id: str):
 @router.get("/reconciliations/{checkpoint}")
 async def reconciliation(checkpoint: str, request: Request, target: ExecutionTarget = Depends(query_target)):
     return await service(request).checkpoint(target, checkpoint)
-
-
-@router.get("/fees")
-async def fees(request: Request, target: ExecutionTarget = Depends(query_target),
-               after_cursor: int = Query(default=0, ge=0), limit: int = Query(default=100, ge=1, le=200)):
-    return await service(request).fees(target, cursor=after_cursor, limit=limit)

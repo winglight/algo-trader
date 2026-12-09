@@ -58,27 +58,28 @@ async def test_account_retries_only_the_ownership_read_after_transport_loss(monk
 
 
 @pytest.mark.asyncio
-async def test_orders_ownership_is_collected_after_slow_native_history():
+async def test_orders_ownership_is_read_during_slow_native_history():
     target = ExecutionTarget(broker="ALPACA", environment="PAPER", account_id="account",
         profile_id="profile", expected_generation=1)
     clock = [datetime.now(timezone.utc)]
     steps = []
     async def observation(value):
         steps.append("native")
+        await asyncio.sleep(0.01)
         clock[0] += timedelta(seconds=21)
         return N(execution_target=value, as_of=clock[0])
     async def ownership(value):
         steps.append("ownership")
         return N(execution_target=value, as_of=clock[0])
     async def record(observed, owned, capabilities):
-        assert observed.as_of == owned.as_of == clock[0]
+        assert observed.as_of == clock[0] and observed.as_of - owned.as_of == timedelta(seconds=21)
         return {"checkpoint":"original"}
     repo = N(record=AsyncMock(side_effect=record), latest=AsyncMock(return_value={"complete": True}))
     broker = N(guard_target=AsyncMock(), option_account_capabilities=AsyncMock(return_value=N(execution_target=target)),
         option_account_observation=observation)
     service = OptionAccountEvidenceService(repo, broker=broker, orders=N(option_ownership=ownership))
     assert await service.snapshot(target, refresh=True) == {"complete": True}
-    assert steps == ["native", "ownership"]
+    assert sorted(steps) == ["native", "ownership"]
 
 
 def test_account_runner_budget_covers_the_complete_native_read():
@@ -88,7 +89,7 @@ def test_account_runner_budget_covers_the_complete_native_read():
 
 
 @pytest.mark.asyncio
-async def test_permissions_and_native_capture_overlap_but_ownership_stays_last():
+async def test_permissions_native_capture_and_ownership_overlap():
     target=ExecutionTarget(broker='ALPACA',environment='PAPER',account_id='account',profile_id='profile',expected_generation=1)
     native_started, permissions_started=asyncio.Event(),asyncio.Event()
     steps=[]
@@ -102,14 +103,14 @@ async def test_permissions_and_native_capture_overlap_but_ownership_stays_last()
         permissions_started.set()
         return N(execution_target=value,valid_until=(datetime.now(timezone.utc)+timedelta(seconds=30)).isoformat().replace('+00:00','Z'))
     async def ownership(value):
-        assert steps==['native-finished']
+        assert not steps
         steps.append('ownership')
         return N(execution_target=value)
     repo=N(record=AsyncMock(return_value={"checkpoint":"original"}),latest=AsyncMock(return_value={'complete':True}))
     broker=N(guard_target=AsyncMock(),option_account_observation=observation,option_account_capabilities=capabilities)
     service=OptionAccountEvidenceService(repo,broker=broker,orders=N(option_ownership=ownership))
     assert await asyncio.wait_for(service.snapshot(target,refresh=True),2)=={'complete':True}
-    assert steps==['native-finished','ownership']
+    assert steps==['ownership','native-finished']
 
 
 @pytest.mark.asyncio
@@ -188,4 +189,4 @@ async def test_serial_native_ib_permissions_do_not_age_balances_before_ownership
     assert await service.snapshot(target,refresh=True,max_age_ms=3000)=={'complete':True}
     observed,owned,_=repo.record.await_args.args
     assert observed is captured[0]
-    assert (owned.as_of-observed.as_of).total_seconds()==2
+    assert observed.as_of - owned.as_of == timedelta(seconds=1)

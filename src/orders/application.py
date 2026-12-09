@@ -50,8 +50,6 @@ from .service import OrderExecutionService
 from .options_leases import OptionWriterLeaseRepository
 from .options_lease_service import OptionWriterLeaseService, RunnerOptionContextGuard
 from .options_collector import OptionJournalCollector
-from .options_account_fees import OptionAccountFeeCollector
-from .options_fee_review import OptionFeeReviewService
 from .options_ownership_evidence import OptionOwnershipRepository, OptionOwnershipService
 from .options_lifecycle_allocation import OptionLifecycleAllocationService
 from .options_groups import OptionOrderGroupRepository
@@ -545,11 +543,6 @@ def create_app(
                 from .options_external_close import ensure_schema
                 await ensure_schema(option_sessions)
             app.state.option_journal_collector.account = option_account
-            app.state.option_journal_collector.account_fees = OptionAccountFeeCollector(
-                option_sessions, option_account, resources.option_context_guard)
-        app.state.option_fee_review_service = OptionFeeReviewService(
-            getattr(app.state.option_journal_collector, "account_fees", None) or OptionAccountFeeCollector(
-                option_sessions, option_account, resources.option_context_guard))
         app.state.option_ownership_service = OptionOwnershipService(
             resources.option_ownership_repository or OptionOwnershipRepository(option_sessions),
             resources.option_context_guard, option_runner_client or getattr(resources.option_context_guard, "client", None),
@@ -752,9 +745,6 @@ def create_app(
     app.state.exposure_dispatch_repository = getattr(resources.exposure_admission, "repository", None)
     app.state.exposure_dispatch_guard = resources.option_context_guard
     app.state.option_journal_collector = resources.option_journal_collector
-    app.state.option_fee_review_service = (OptionFeeReviewService(OptionAccountFeeCollector(
-        resources.option_ownership_repository.sessions, option_account, resources.option_context_guard))
-        if resources.option_ownership_repository is not None else None)
     app.state.option_group_service = (OptionGroupService(resources.option_group_repository,
         guard=resources.option_context_guard, risk=option_risk,
         runner=option_runner_client or getattr(resources.option_context_guard, "client", None)) if resources.option_group_repository is not None else None)
