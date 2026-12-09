@@ -82,6 +82,7 @@ def test_option_account_display_reads_bound_broker_and_returns_structured_errors
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, Mock
     from algo_trader_broker_sdk import dataclass_to_payload
+    from ati_shared_sdk.common.options.canonical import strict_json_loads
     from ati_shared_sdk.common.options.models import ExecutionTarget
     from src.broker_runner.options_context import RunnerOptionContext
 
@@ -98,7 +99,7 @@ def test_option_account_display_reads_bound_broker_and_returns_structured_errors
                                                guard=AsyncMock(return_value=(adapter, binding)))
     client = TestClient(app, headers={'Authorization': 'Bearer ' + 'o' * 48})
     response = client.post('/broker/options/v1/account/display', json=dataclass_to_payload(scope))
-    assert response.status_code == 200 and response.json()['observation'] == data
+    assert response.status_code == 200 and strict_json_loads(response.content)['observation'] == data
     adapter.option_account_display.assert_awaited_once_with(scope)
     adapter.bind_option_account.assert_called_once_with(binding)
 

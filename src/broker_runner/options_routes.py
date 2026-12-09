@@ -344,7 +344,7 @@ async def account_display(request: Request):
         raise _native_contract_failure(scope, 'option_account_display', exc) from exc
     runner_ms = (perf_counter() - started) * 1000
     LOGGER.info('Option account display runner_ms=%.1f broker_ms=%.1f', runner_ms, broker_ms)
-    return dict(observation=observation, timing_ms=dict(runner=round(runner_ms, 1), broker=round(broker_ms, 1)))
+    return dict(observation=observation, timing_ms=dict(runner=round(runner_ms), broker=round(broker_ms)))
 
 
 @router.post("/contracts/qualify")
