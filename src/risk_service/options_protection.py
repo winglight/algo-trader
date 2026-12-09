@@ -30,13 +30,32 @@ from ati_shared_sdk.common.options.close_authorization import build_close_author
 from ati_shared_sdk.common.options.schedule import intraday_exit_day, ny_date, require_current_intraday_exit
 
 from .exposure_repository import AccountScope
-from .options_exit_session import EXIT_EXPIRY_SETTLEMENT_PENDING, EXIT_SESSION_EXPIRED, EXIT_SESSION_WAIT
+from .options_exit_session import EXIT_EXPIRY_SETTLEMENT_PENDING, EXIT_SESSION_EXPIRED, EXIT_SESSION_WAIT, require_exit_not_expired
 
 EXIT_PRIORITY = {"RESIDUAL": 0, "ASSIGNMENT": 0, "GLOBAL_HALT": 0, "TIME": 1, "USER": 2, "STOP": 3, "TAKE_PROFIT": 4, 'PROFIT_STAGE':5}
 # Internal absence marker, never a snapshot or a wire value. None remains an
 # explicit failed/unavailable Account observation and clears that source.
 ACCOUNT_UNOBSERVED = object()
 LOGGER = logging.getLogger(__name__)
+
+
+def _expired_exit_allows_price_revision(details):
+    state = details.session
+    if EXIT_SESSION_EXPIRED not in details.health_reasons or state.status in {
+            'CLOSED', 'FLAT_PENDING_RECONCILE', 'RESIDUAL_EXPOSURE'}:
+        return False
+    previous = state.active_close_group_id
+    if previous is None and details.close_authorization is not None:
+        previous = details.close_authorization.command.order_group.order_group_id
+    orders = details.orders_evidence
+    groups = {item.order_group.order_group_id: item.order_group.status for item in orders.groups
+              if item.order_group.action != 'OPEN'} if orders is not None else {}
+    terminal = {'FILLED', 'CANCELED', 'REJECTED', 'EXPIRED'}
+    return (any(leg.signed_contracts for leg in state.actual_legs)
+            and (previous is None or groups.get(previous) in terminal)
+            and all(status in terminal for status in groups.values()))
+
+
 # Bound only the optional on-demand quote read. Journal replay and the final
 # ownership/revision check still use the authoritative database transaction.
 PROTECTION_OBSERVATIONS = frozenset({
@@ -401,10 +420,14 @@ class OptionProtectionRepository:
             details = await self._read(session, identity, request.context)
             state = details.session
             require(state.status != "CLOSED", "PROTECTION_CLOSED", "Closed protection cannot be changed.")
-            if model is ProtectionTighten and request.price_revision:
-                require(state.status == 'ARMED' and not details.active_close_intent_id
-                        and not state.active_close_group_id and not details.recovery and not details.residual_exit,
-                        'EXIT_AMENDMENT_UNAVAILABLE', 'Amendment requires an open, reconciled holding.')
+            user_revision = model is ProtectionTighten and request.price_revision and request.reason == 'USER' and (
+                details.spec.confirmation.manual_override_reason == 'USER_FIXED_PER_LEG_LIMIT_PRICES')
+            if model is ProtectionTighten and (request.price_revision or request.exit_policy is not None):
+                armed = (state.status == 'ARMED' and not details.active_close_intent_id
+                         and (not request.price_revision or not state.active_close_group_id))
+                require(not details.recovery and not details.residual_exit and (
+                    armed or request.price_revision and request.reason == 'USER' and _expired_exit_allows_price_revision(details)),
+                    'EXIT_AMENDMENT_UNAVAILABLE', 'Amendment requires a held position without a working exit.')
             # A close is a persistent reduction intent, not an order derived
             # from a stale price/quantity. Guardian resolves the current lots
             # and limit price separately. Lease/quote callbacks must not make
@@ -413,14 +436,10 @@ class OptionProtectionRepository:
                      else request.expected_version <= state.resource_version),
                     "VERSION_CONFLICT", "Protection version changed.")
             if model is ProtectionTighten:
-                user_revision = request.price_revision and request.reason == 'USER' and (
-                    details.spec.confirmation.manual_override_reason == 'USER_FIXED_PER_LEG_LIMIT_PRICES')
                 require(not request.rule_revision or (user_revision and request.exit_policy is not None),
                         'EXIT_RULE_INVALID', 'A rule change requires an explicit direct user revision.')
                 if request.exit_policy is not None:
                     from ati_shared_sdk.common.options.exit_evaluator import amend_exit_policy
-                    require(state.status == 'ARMED' and not details.active_close_intent_id and not details.recovery and not details.residual_exit,
-                            'EXIT_AMENDMENT_UNAVAILABLE', 'Amendment requires an open, reconciled holding.')
                     previous = details.exit_policy_override or details.spec.exit_policy
                     checkpoint = ExitState(decimal_value(state.effective_stop_value),
                         decimal_value(state.highwater_value) if state.highwater_value else None, details.trailing_active,
@@ -1031,11 +1050,13 @@ class OptionProtectionRepository:
             # Retain the exact command across retries/restarts. An expired or
             # unknown command requires Orders reconciliation, never a new ID.
             if details.close_authorization is not None:
+                require_exit_not_expired(details)
                 require_current_intraday_exit(details, await self._now(session))
                 return details.close_authorization
             if inputs is not None:
                 details = await self._merge_inputs(session, details, *inputs)
             now = await self._now(session)
+            require_exit_not_expired(details)
             require_current_intraday_exit(details, now)
             authorization = build_close_authorization(details, now=now,
                 group_id="group-" + str(uuid4()), command_id="command-" + str(uuid4()), permit_id="permit-" + str(uuid4()),
@@ -1080,6 +1101,7 @@ class OptionProtectionRepository:
             if inputs is not None:
                 details = await self._merge_inputs(session, details, *inputs)
             now = await self._now(session)
+            require_exit_not_expired(details)
             require_current_intraday_exit(details, now)
             previous = receipt.previous_group
             require((query.basket_id, query.round_id, query.plan_hash) == (details.spec.basket_id, details.session.round_id, details.session.plan_hash)

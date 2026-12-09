@@ -50,6 +50,33 @@ async def test_risk_adapter_applies_explicit_fixed_price_revision_without_cost_m
 
 
 @pytest.mark.asyncio
+async def test_editing_protection_after_an_expired_exit_cannot_revive_the_exit():
+    from src.risk_service.options_exit_session import ExitCalendar
+    repo, spec = scenario()
+    repo.value = repo._change(repo.value, active_close_intent_id='expired-exit', close_reason='USER',
+        health_reasons=['EXIT_SESSION_EXPIRED'], session={'status': 'EXIT_REQUESTED',
+            'actual_legs': [dict(leg_id=leg.leg_id, signed_contracts=leg.ratio) for leg in spec.legs]})
+    result = await repo.change(repo.value.session.protection_session_id, command(repo, spec))
+    assert result.exit_policy_override.take_profit_value != spec.exit_policy.take_profit_value
+    assert result.active_close_intent_id == 'expired-exit'
+    assert result.health_reasons == ['EXIT_SESSION_EXPIRED']
+    with pytest.raises(OptionDomainError, match='EXIT_SESSION_EXPIRED'):
+        await ExitCalendar(None).dispatch_wait(result, spec.legs,
+            now=utc_datetime(spec.confirmation.confirmed_at))
+
+
+@pytest.mark.asyncio
+async def test_expired_exit_does_not_allow_editing_while_a_close_can_still_be_working():
+    repo, spec = scenario()
+    repo.value = repo._change(repo.value, active_close_intent_id='expired-exit', close_reason='USER',
+        health_reasons=['EXIT_SESSION_EXPIRED'], session={'status': 'EXIT_WORKING',
+            'active_close_group_id': 'old-close',
+            'actual_legs': [dict(leg_id=leg.leg_id, signed_contracts=leg.ratio) for leg in spec.legs]})
+    with pytest.raises(OptionDomainError, match='EXIT_AMENDMENT_UNAVAILABLE'):
+        await repo.change(repo.value.session.protection_session_id, command(repo, spec))
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('changed_owner', [True,False])
 async def test_guardian_lease_only_fences_price_edit_when_writer_changes(monkeypatch, changed_owner):
     repo,spec=scenario()

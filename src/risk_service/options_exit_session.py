@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 
 from ati_shared_sdk.common.options.canonical import utc_datetime
-from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarQuery
 from ati_shared_sdk.common.options.schedule import NY, intraday_exit_day
 
@@ -17,6 +17,11 @@ EXIT_SESSION_EXPIRED = 'EXIT_SESSION_EXPIRED'
 EXIT_SESSION_WAIT = {EXIT_SESSION_CLOSED, EXIT_SESSION_UNAVAILABLE}
 EXIT_EXPIRY_SETTLEMENT_PENDING = 'EXIT_EXPIRY_SETTLEMENT_PENDING'
 _CLOSED_DAY_REASONS = {'MARKET_CLOSED', 'CALENDAR_SESSION_CLOSED', 'NO_TRADING_SESSION', 'SESSION_CLOSED', 'NON_TRADING_DAY'}
+
+
+def require_exit_not_expired(details):
+    require(EXIT_SESSION_EXPIRED not in getattr(details, 'health_reasons', ()), EXIT_SESSION_EXPIRED,
+            'The intraday exit expired. A new exit must be confirmed for the current session.')
 
 
 @dataclass(frozen=True)
@@ -62,6 +67,7 @@ class ExitCalendar:
         await self._window(details, legs, now=now, refresh=True)
 
     async def dispatch_wait(self, details, legs, *, now, cached_only=False):
+        require_exit_not_expired(details)
         if not legs:
             return None
         expiry = min(leg.contract.expiry for leg in legs)
