@@ -4,6 +4,7 @@ from asyncio import create_task, gather, timeout, to_thread
 from datetime import timezone
 from hashlib import sha256
 import logging
+from time import perf_counter
 from pydantic import ValidationError
 
 from ati_shared_sdk.common.options.account_evidence import OrdersOwnershipEvidence, OwnedLotEvidence, account_key
@@ -249,6 +250,7 @@ class OptionOwnershipRepository:
 
     async def _snapshot(self, target, *, observed_runner_head, protection_query=None, research=False,
                         include_group_history=False, research_head_task=None, account_read=False):
+        started = perf_counter()
         target = ExecutionTarget.model_validate(target.model_dump(mode="json"))
         require(observed_runner_head is None or type(observed_runner_head) is int and 0 <= observed_runner_head <= 2**53 - 1,
                 "JOURNAL_CURSOR_INVALID", "A server-observed Runner head is required.")
@@ -318,7 +320,9 @@ class OptionOwnershipRepository:
             require(account["ownership_sequence"] == account["account_sequence"] and (research_round is not None or
                     set(payload(account["ownership_reasons"]) or []) == projection.reasons),
                     "OWNERSHIP_AUTHORITY_CONFLICT", "Stored ownership checkpoint differs from its financial authority.")
+            projected = perf_counter()
             owned = await self._native_refs(session, key, groups, research_round=research_round)
+            linked = perf_counter()
             pending = (await round_pending_events(session, key, round_id) if research_round is not None else
                 await rows(session, """SELECT receipt_id,IF(:scoped,normalized,NULL) AS normalized FROM option_order_raw_inbox
                 WHERE account_key=:key AND processing_state<>'APPLIED' ORDER BY receipt_id LIMIT :limit""",
@@ -353,6 +357,7 @@ class OptionOwnershipRepository:
             wire = dict(execution_target=target.model_dump(mode="json"), as_of=utc_string(now), complete=not reasons,
                 lots=[lot.model_dump(mode="json") for lot in lots], allocated_lifecycle_refs=sorted(projection.allocated_lifecycle_refs),
                 unresolved_order_refs=sorted(unresolved), owned_order_refs=owned, quality_reasons=sorted(reasons))
+            fee_started = perf_counter()
             fee_refs = await allocated_fee_refs(session, key, research_round=research_round)
             if fee_refs:
                 wire["allocated_fee_refs"] = fee_refs
@@ -361,6 +366,11 @@ class OptionOwnershipRepository:
             checkpoint = await to_thread(digest, {"evidence": wire, "financial_sequence": account["account_sequence"],
                 "raw_sequence": account["raw_sequence"], "consumed_sequence": consumed, "runner_head": observed_runner_head})
             ownership = OrdersOwnershipEvidence(checkpoint=checkpoint, **wire)
+            elapsed = perf_counter() - started
+            if account_read and elapsed >= .5:
+                LOGGER.info('Account ownership read total_ms=%.1f projection_ms=%.1f links_ms=%.1f fees_ms=%.1f',
+                    elapsed*1000, (projected-started)*1000, (linked-projected)*1000,
+                    (perf_counter()-fee_started)*1000)
             if protection_query is None:
                 return ownership
             query = ProtectionOrdersQuery.model_validate(protection_query.model_dump(mode="json"))

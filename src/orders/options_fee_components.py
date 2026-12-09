@@ -82,8 +82,13 @@ async def check_projection(session, key, revision):
     source = await row(session, """SELECT projection_hash,projection_payload FROM option_fee_component_source
         WHERE account_key=:key AND fill_id=:fill AND projection_revision=:revision AND projection_payload IS NOT NULL""",
         {"key": key, "fill": revision["fill_id"], "revision": revision["revision"]})
-    require(source is not None, "ACCOUNT_FEE_CONFLICT", "Fee projection lost its source proof.")
+    verify_projection(source, revision["raw_ref"], revision["payload"])
+
+
+def verify_projection(source, raw_ref, revision_payload):
+    require(source is not None and source["projection_payload"] is not None, "ACCOUNT_FEE_CONFLICT",
+            "Fee projection lost its source proof.")
     proof = strict_json_loads(source["projection_payload"])
-    require(digest(proof) == source["projection_hash"] and revision["raw_ref"] == "fee-sources:" + source["projection_hash"]
-            and proof["revision"] == strict_json_loads(revision["payload"]),
+    require(digest(proof) == source["projection_hash"] and raw_ref == "fee-sources:" + source["projection_hash"]
+            and proof["revision"] == strict_json_loads(revision_payload),
             "ACCOUNT_FEE_CONFLICT", "Fee projection differs from its retained sources.")

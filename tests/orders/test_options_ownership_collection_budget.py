@@ -4,7 +4,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from hashlib import sha256
 from types import SimpleNamespace as N
-from unittest.mock import AsyncMock, call
+from unittest.mock import AsyncMock, call, patch
 
 import pytest
 
@@ -234,3 +234,38 @@ async def test_delivery_cursor_is_a_read_not_a_financial_account_lock(monkeypatc
 
     lock.assert_not_awaited()
     repository._cursor.assert_awaited_once()
+@pytest.mark.asyncio
+async def test_allocation_proofs_share_an_exact_page_and_one_revision_query(monkeypatch):
+    from ati_shared_sdk.common.options.account_evidence import AccountFeeEvidence, account_key
+    from ati_shared_sdk.common.options.canonical import canonical_bytes, digest
+    from ati_shared_sdk.common.options.errors import OptionDomainError
+    from src.orders import options_account_fees as fees
+
+    def entry(cursor):
+        fee = AccountFeeEvidence(source='fixture', activity_id=f'fee-{cursor}', fee_subtype=None,
+            fee_cash='1', currency='USD', effective_at=None, effective_date='2026-12-08',
+            broker_execution_id=None, raw_ref=f'raw-{cursor}')
+        return dict(cursor=cursor, fee_key=fee.fee_key, fee=fee.model_dump(mode='json'), allocation_status='ALLOCATED')
+
+    items = [entry(1), entry(2)]
+    page = dict(execution_target=TARGET.model_dump(mode='json'), checkpoint='a' * 64, fees=items,
+        next_cursor=2, has_more=False, source_complete=True, quality_reasons=[])
+    rows = []
+    for item in items:
+        revision = {'fixture_revision': item['cursor']}
+        allocation = {'fee_keys': [item['fee_key']], 'revision': revision}
+        rows.append(dict(account_key=account_key(TARGET), source_cursor=item['cursor'], fee_key=item['fee_key'],
+            fee_payload=canonical_bytes(item['fee']).decode(), fee_hash=digest(item['fee']),
+            account_page=canonical_bytes(page).decode(), page_hash=digest(page),
+            allocation_payload=canonical_bytes(allocation).decode(), allocation_hash=digest(allocation),
+            revision_ref='account-fees:'+digest(allocation), revision_payload=canonical_bytes(revision).decode(),
+            revision_hash=digest(revision)))
+    select = AsyncMock(return_value=rows)
+    monkeypatch.setattr(fees, 'rows', select)
+    with patch.object(fees.AccountFeePage, 'model_validate', wraps=fees.AccountFeePage.model_validate) as validate:
+        assert await fees.allocated_fee_refs(object(), account_key(TARGET)) == [item['fee_key'] for item in items]
+        assert validate.call_count == 1
+    assert select.await_count == 1
+    rows[1]['revision_hash'] = 'b' * 64
+    with pytest.raises(OptionDomainError, match='ACCOUNT_FEE_CONFLICT'):
+        await fees.allocated_fee_refs(object(), account_key(TARGET))

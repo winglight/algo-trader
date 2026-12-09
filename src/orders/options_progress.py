@@ -23,7 +23,7 @@ async def project_progress(session, target):
     from ati_shared_sdk.common.options.canonical import canonical_bytes
     from .options_ownership import group_event, payload, rows
 
-    states = await rows(session, """SELECT group_id,account_key,status,progress_reasons,resource_version
+    states = await rows(session, """SELECT group_id,account_key,round_id,status,progress_reasons,resource_version
         FROM option_order_group WHERE account_key=:key""", {"key": account_key(target)})
     legs_by_group, facts_by_group = {}, {}
     for leg in await rows(session, """SELECT l.group_id,l.leg_id,l.target_contracts,l.filled_contracts FROM option_order_leg l

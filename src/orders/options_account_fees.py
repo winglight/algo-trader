@@ -22,12 +22,24 @@ from .options_store import lock_account, row
 LOGGER = logging.getLogger(__name__)
 
 
-def checked_receipt(item):
-    fee_wire, page_wire = payload(item["fee_payload"]), payload(item["account_page"])
-    fee, page = AccountFeeEvidence.model_validate(fee_wire), AccountFeePage.model_validate(page_wire)
-    require(digest(fee_wire) == item["fee_hash"] and digest(page_wire) == item["page_hash"] and
-            account_key(page.execution_target) == item["account_key"] and fee.fee_key == item["fee_key"] and
-            any(entry.cursor == item["source_cursor"] and entry.fee_key == fee.fee_key and entry.fee == fee for entry in page.fees),
+def checked_receipt(item, pages=None):
+    fee_wire = payload(item["fee_payload"])
+    fee = AccountFeeEvidence.model_validate(fee_wire)
+    # One native page is retained verbatim with every receipt from it. Only
+    # share validation for the exact same original bytes within this snapshot.
+    raw_page = item["account_page"]
+    page_key = (item["page_hash"], raw_page) if isinstance(raw_page, (str, bytes)) else None
+    page = pages.get(page_key) if pages is not None and page_key is not None else None
+    if page is None:
+        page_wire = payload(raw_page)
+        require(digest(page_wire) == item["page_hash"], "ACCOUNT_FEE_CONFLICT", "Retained account fee page changed.")
+        model = AccountFeePage.model_validate(page_wire)
+        page = account_key(model.execution_target), {(entry.cursor, entry.fee_key): entry.fee for entry in model.fees}
+        if pages is not None and page_key is not None:
+            pages[page_key] = page
+    owner, entries = page
+    require(digest(fee_wire) == item["fee_hash"] and owner == item["account_key"] and fee.fee_key == item["fee_key"] and
+            entries.get((item["source_cursor"], fee.fee_key)) == fee,
             "ACCOUNT_FEE_CONFLICT", "Retained account fee differs from its authenticated page.")
     return fee
 
@@ -43,27 +55,33 @@ async def allocated_fee_refs(session, key, *, research_round=None):
             JOIN option_order_group g ON g.group_id=l.group_id
             WHERE e.account_key=r.account_key AND e.fill_id=r.fill_id
                 AND g.account_key=:key AND g.basket_id=:basket AND g.round_id=:round)'''
-    receipts = await rows(session, "SELECT r.* FROM option_account_fee_receipt r WHERE r.account_key=:key AND r.state='APPLIED'"
+    receipts = await rows(session, """SELECT r.*,v.raw_ref AS revision_ref,v.payload AS revision_payload,
+        v.payload_hash AS revision_hash,p.projection_hash,p.projection_payload
+        FROM option_account_fee_receipt r
+        LEFT JOIN option_fee_revision v ON v.account_key=r.account_key AND v.fill_id=r.fill_id AND v.revision=r.fee_revision
+        LEFT JOIN option_fee_component_source p ON p.account_key=v.account_key AND p.fill_id=v.fill_id
+            AND p.projection_revision=v.revision AND CONCAT('fee-sources:',p.projection_hash)=v.raw_ref
+        WHERE r.account_key=:key AND r.state='APPLIED'"""
         + condition + ' ORDER BY r.fee_key LIMIT 10001', params)
     require(len(receipts) <= 10000, "OWNERSHIP_EVIDENCE_LIMIT", "Fee allocation evidence exceeds the snapshot budget.")
     result = []
+    pages = {}
     for item in receipts:
-        checked_receipt(item)
+        fee = checked_receipt(item, pages)
         allocation = payload(item["allocation_payload"])
         if "review_request" in allocation:
             from .options_fee_review import checked_review
-            await checked_review(session, item, checked_receipt(item), allocation)
-        revision = await row(session, "SELECT * FROM option_fee_revision WHERE account_key=:key AND fill_id=:fill AND revision=:revision",
-            {"key": key, "fill": item["fill_id"], "revision": item["fee_revision"]})
+            await checked_review(session, item, fee, allocation)
         require(digest(allocation) == item["allocation_hash"] and item["fee_key"] in allocation["fee_keys"] and
-                revision is not None and revision["raw_ref"] == allocation.get("projection_raw_ref", "account-fees:" + item["allocation_hash"]) and
-                payload(revision["payload"]) == allocation["revision"] and
-                revision["payload_hash"] == digest(allocation["revision"]),
+                item["revision_ref"] == allocation.get("projection_raw_ref", "account-fees:" + item["allocation_hash"]) and
+                payload(item["revision_payload"]) == allocation["revision"] and
+                item["revision_hash"] == digest(allocation["revision"]),
                 "ACCOUNT_FEE_CONFLICT", "Fee allocation differs from the retained financial revision.")
         if "projection_raw_ref" in allocation:
-            from .options_fee_components import check_projection
-            await check_projection(session, key, revision)
+            from .options_fee_components import verify_projection
+            verify_projection(item, item["revision_ref"], item["revision_payload"])
         result.append(item["fee_key"])
+    require(len(result) == len(set(result)), "ACCOUNT_FEE_CONFLICT", "Fee allocation has duplicate component proofs.")
     return result
 
 
