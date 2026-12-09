@@ -19,7 +19,7 @@ from ati_shared_sdk.common.options.account_evidence import (
     reconcile_account,
 )
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_datetime, utc_string
-from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import ExecutionTarget
 
 
@@ -190,6 +190,13 @@ class OptionAccountRepository:
                 WHERE account_key=:key""" + predicate + ' ORDER BY account_sequence DESC LIMIT 1',
                 {'key': key, **({'checkpoint': checkpoint} if checkpoint is not None else {}),
                  **({'profile': target.profile_id, 'generation': target.expected_generation} if exact_context else {})})
+            if row is None:
+                if checkpoint is not None:
+                    raise OptionDomainError("ACCOUNT_SNAPSHOT_PERSISTENCE_UNAVAILABLE",
+                        "The collected option account checkpoint could not be read back.", status=503)
+                raise OptionDomainError("ACCOUNT_SNAPSHOT_NOT_OBSERVED",
+                    "No option account snapshot has been retained for the requested scope.", status=409,
+                    next_action="Wait for a committed Account observation or explicitly request a fresh snapshot.")
             self._scope(row, target)
             payload = self._payload(row["payload"])
             if exact_context:

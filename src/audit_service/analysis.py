@@ -162,6 +162,16 @@ def _is_actionable_issue(event: AuditEvent) -> bool:
         status_code = int(params.get("status_code") or 0)
         failure_category = str(params.get("failure_category") or "").strip().lower()
         error_detail = str(params.get("error_detail") or "").strip().lower()
+        if (event.service == "account"
+                and params.get("caller_service") in ("options", "orders", "risk")
+                and route.startswith("/internal/options/v1/accounts/")
+                and ((method == "POST" and route.endswith("/snapshots"))
+                     or (method == "GET" and route.endswith("/positions")))):
+            if status_code >= 500:
+                return True
+            if (status_code == 409 and params.get("error_code") == "ACCOUNT_SNAPSHOT_NOT_OBSERVED"
+                    and (method == "GET" or params.get("snapshot_refresh") is False)):
+                return False
         if status_code == 401:
             return False
         if _is_frontend_page_503(params):

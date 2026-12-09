@@ -1,15 +1,23 @@
 import asyncio
-from unittest.mock import AsyncMock
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 from fastapi import FastAPI
 import httpx
 import pytest
 
 from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.audit_middleware import install_audit_http_middleware
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.models import ExecutionTarget
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 from src.account.routes.options import option_error_response, router
+from src.account.options_repository import OptionAccountRepository
+from src.account.options_service import OptionAccountEvidenceService
+from src.audit_service.analysis import detect_issues
+from src.audit_service.schemas import AuditEvent
 
 
 TARGET = ExecutionTarget(account_id="paper-a", broker="ALPACA", environment="PAPER", profile_id="profile-a", expected_generation=1)
@@ -94,6 +102,53 @@ def test_missing_storage_or_service_credentials_fail_closed():
                 result = await client.post(PATH + "/snapshots", json=body(), headers={"authorization": "Bearer " + TOKENS["orders"]})
                 assert result.status_code == 503 and result.json()["error"]["code"] == code
     asyncio.run(scenario())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode,status,code", [
+    ("cached", 409, "ACCOUNT_SNAPSHOT_NOT_OBSERVED"),
+    ("positions", 409, "ACCOUNT_SNAPSHOT_NOT_OBSERVED"),
+    ("capture", 503, "ACCOUNT_SNAPSHOT_PERSISTENCE_UNAVAILABLE"),
+    ("broker", 503, "ACCOUNT_BROKER_EVIDENCE_UNAVAILABLE"),
+    ("ownership", 503, "ORDERS_CONTROL_TRANSPORT_UNAVAILABLE"),
+    ("storage", 503, "ACCOUNT_EVIDENCE_UNAVAILABLE"),
+])
+async def test_option_snapshot_audit_distinguishes_no_observation_from_dependency_failure(mode, status, code):
+    @asynccontextmanager
+    async def sessions():
+        result = SimpleNamespace(mappings=lambda: SimpleNamespace(first=lambda: None))
+        yield SimpleNamespace(execute=AsyncMock(return_value=result))
+
+    repository = OptionAccountRepository(sessions)
+    repository.record = AsyncMock(return_value={"checkpoint": "captured"})
+    scoped = SimpleNamespace(execution_target=TARGET)
+    broker = SimpleNamespace(guard_target=AsyncMock(), option_account_observation=AsyncMock(return_value=scoped),
+                             option_account_capabilities=AsyncMock(return_value=scoped))
+    orders = SimpleNamespace(option_ownership=AsyncMock(return_value=scoped))
+    if mode == "ownership":
+        orders.option_ownership.side_effect = OptionDomainError(code, "Orders read timeout.", status=503)
+    service = OptionAccountEvidenceService(repository, broker=None if mode == "broker" else broker, orders=orders)
+    app = app_for(None if mode == "storage" else service)
+    reporter = SimpleNamespace(enabled=True, emit_nowait=Mock())
+    install_audit_http_middleware(app, service="account", reporter=reporter)
+    refresh = mode not in {"cached", "positions"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+            headers={"authorization": "Bearer " + TOKENS["orders"], "x-caller-service": "risk"}) as client:
+        if mode == "positions":
+            result = await client.get(PATH + "/positions", params=query())
+        else:
+            result = await client.post(PATH + "/snapshots", json={**body(), "refresh": refresh})
+    assert result.status_code == status
+    error = result.json()["error"]
+    assert set(result.json()) == {"error"}
+    assert error["code"] == code and error["retryable"] is False and error["correlation_id"]
+    assert broker.option_account_observation.await_count == (1 if mode in {"capture", "ownership"} else 0)
+    event = reporter.emit_nowait.call_args.kwargs
+    assert event["params"]["caller_service"] == "orders"
+    assert event["params"].get("snapshot_refresh") is (None if mode == "positions" else refresh)
+    assert event["params"]["error_code"] == code
+    issues = detect_issues([AuditEvent(event_id="fixture", event_time=datetime.now(timezone.utc), service="account", **event)])
+    assert [issue.severity for issue in issues] == (["high"] if status == 503 else [])
 
 
 def test_account_app_registers_private_options_routes_without_legacy_auth_bypass(monkeypatch):

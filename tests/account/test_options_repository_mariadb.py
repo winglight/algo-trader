@@ -471,7 +471,7 @@ def test_scope_change_during_collection_never_commits_foreign_evidence():
             service = OptionAccountEvidenceService(repo, broker=Broker(), orders=Orders())
             with pytest.raises(OptionDomainError, match="EXECUTION_TARGET_CHANGED"):
                 await service.snapshot(target, refresh=True)
-            with pytest.raises(OptionDomainError, match="ACCOUNT_EVIDENCE_UNAVAILABLE"):
+            with pytest.raises(OptionDomainError, match="ACCOUNT_SNAPSHOT_NOT_OBSERVED"):
                 await repo.latest(target)
     asyncio.run(scenario())
 

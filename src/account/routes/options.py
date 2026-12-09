@@ -16,7 +16,9 @@ async def authenticate(request: Request):
     auth = getattr(request.app.state, "options_service_auth", None)
     if auth is None:
         raise OptionDomainError("SERVICE_AUTH_UNCONFIGURED", "Options service authentication is not configured.", status=503)
-    return auth.authenticate(request.headers.get("authorization"), allowed=frozenset({"options", "orders", "risk"}))
+    principal = auth.authenticate(request.headers.get("authorization"), allowed=frozenset({"options", "orders", "risk"}))
+    request.state.audit_caller_service = principal
+    return principal
 
 
 router = APIRouter(prefix="/internal/options/v1/accounts/{account_id}", tags=["options-account"], dependencies=[Depends(authenticate)])
@@ -78,6 +80,7 @@ _snapshot_schema["properties"]["context"] = _snapshot_schema.pop("$defs")["Execu
 }}})
 async def snapshots(request: Request, account_id: str):
     payload = await parse_snapshot_request(request, account_id)
+    request.state.audit_snapshot_refresh = payload.refresh
     return await service(request).snapshot(payload.context, refresh=payload.refresh, max_age_ms=payload.max_age_ms)
 
 

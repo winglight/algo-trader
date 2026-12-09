@@ -309,7 +309,7 @@ class OptionLifecycleAllocationService:
             proof = await self.account.snapshot(target)
             proof.require_fresh()
         except OptionDomainError as error:
-            if error.code in {'ACCOUNT_SNAPSHOT_STALE', 'ACCOUNT_EVIDENCE_UNAVAILABLE', 'ACCOUNT_CAPABILITIES_EXPIRED'}:
+            if error.code in {'ACCOUNT_SNAPSHOT_STALE', 'ACCOUNT_SNAPSHOT_NOT_OBSERVED', 'ACCOUNT_CAPABILITIES_EXPIRED'}:
                 return
             raise
         owned = {lot.contract_id for lot in proof.ownership.lots if lot.signed_remaining_contracts}
