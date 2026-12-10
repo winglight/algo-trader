@@ -22,6 +22,14 @@ from .options_stream_routes import _manager
 
 router = APIRouter(prefix='/broker/options/v1/underlying', tags=['broker-options'])
 MARKET = frozenset({'market'})
+HISTORY_BAR_SIZES = {
+    '1Min': '1 min',
+    '5Min': '5 mins',
+    '15Min': '15 mins',
+    '30Min': '30 mins',
+    '1Hour': '1 hour',
+    '1Day': '1 day',
+}
 log = logging.getLogger(__name__)
 
 
@@ -167,9 +175,8 @@ async def history(request: Request):
     nonce = runtime._nonce
     start, end = utc_datetime(query.time_from), utc_datetime(query.time_to)
     duration = f'{math.ceil((end-start).total_seconds()/86400)} D' if end-start>timedelta(days=1) else f'{math.ceil((end-start).total_seconds())} S'
-    bar_size = {'1Hour':'1 hour','1Day':'1 day'}.get(query.timeframe,query.timeframe[:-3]+' min')
     bars = await active.get_historical_data(contract(query.underlying), end_datetime=end,
-        duration=duration, bar_size=bar_size,
+        duration=duration, bar_size=HISTORY_BAR_SIZES[query.timeframe],
         what_to_show='TRADES', use_rth=False)
     await checked(runtime, query, active, nonce)
     values = {}

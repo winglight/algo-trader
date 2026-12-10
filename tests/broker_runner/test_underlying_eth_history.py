@@ -14,20 +14,25 @@ from src.broker_runner import option_underlying_routes as routes
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('broker', ['ALPACA', 'IBKR'])
-async def test_runner_routes_eth_to_guarded_current_adapter(monkeypatch, broker):
+@pytest.mark.parametrize('timeframe,bar_size', [
+    ('1Min', '1 min'), ('5Min', '5 mins'), ('15Min', '15 mins'), ('30Min', '30 mins'),
+])
+async def test_runner_routes_eth_to_guarded_current_adapter(monkeypatch, broker, timeframe, bar_size):
     spec = OptionExecutionSpec.model_validate(json.loads((Path(__file__).parents[1]/'orders/fixtures/options-journal.json').read_text())['spec'])
     target = spec.execution_target.model_copy(update={'broker':broker})
-    query = UnderlyingHistoryQuery(context=target, underlying='SPY', time_from='2026-10-23T08:00:00Z', time_to='2026-10-23T13:30:00Z', timeframe='1Min')
-    at = datetime(2026,10,23,8,1,tzinfo=timezone.utc)
+    query = UnderlyingHistoryQuery(context=target, underlying='SPY', time_from='2026-10-23T08:00:00Z', time_to='2026-10-23T13:30:00Z', timeframe=timeframe)
+    at = datetime(2026,10,23,8,30,tzinfo=timezone.utc)
     adapter = N(get_historical_data=AsyncMock(return_value=[N(time=at,open=600,high=602,low=599,close=601,volume=100)]))
     runtime = N(guard=AsyncMock(return_value=(adapter,None)),_nonce='generation')
     monkeypatch.setattr(routes,'_authorize',lambda *_:runtime)
     monkeypatch.setattr(routes,'parse',AsyncMock(return_value=query))
     result = await routes.history(N())
     args = adapter.get_historical_data.call_args
+    assert args.kwargs['bar_size'] == bar_size
+    assert args.kwargs['what_to_show'] == 'TRADES'
     assert args.kwargs['use_rth'] is False
     assert args.args[0]['symbol'] == 'SPY'
-    assert result['bars'][0]['time'] == '2026-10-23T08:01:00Z'
+    assert result['bars'][0]['time'] == '2026-10-23T08:30:00Z'
     assert result['source'] == broker+':native_stock_market'
     assert runtime.guard.await_count == 2
 
