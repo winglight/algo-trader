@@ -46,6 +46,7 @@ class TaskWrite(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision: int = Field(ge=0)
     requestId: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    enabled: bool = False
     config: TaskConfig
 
 

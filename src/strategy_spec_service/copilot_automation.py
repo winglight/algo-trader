@@ -120,25 +120,30 @@ class Automation:
         if current["accountId"] != expected_account:
             raise reject("COPILOT_ACCOUNT_CHANGED")
         config = payload.config
+        config_json = canonical(config.model_dump())
         if not task_id:
             if payload.revision != 0:
                 raise reject("COPILOT_TASK_REVISION_CHANGED")
             task_id = payload.requestId or uuid4().hex
-            config_json = canonical(config.model_dump())
             existing = await self.row(task_id)
             if existing:
                 if (existing["owner"] != owner or existing["deleted_at"] is not None or existing["revision"] != 1
-                        or existing["binding_json"] != canonical(current) or existing["config_json"] != config_json):
+                        or existing["binding_json"] != canonical(current) or existing["config_json"] != config_json
+                        or bool(existing["enabled"]) != payload.enabled):
                     raise reject("COPILOT_TASK_REVISION_CHANGED")
                 return public_task(existing)
+            if payload.enabled:
+                await self.instrument(config)
             await self.repo.execute("""INSERT INTO copilot_trading_tasks
                 (id,owner,principal,revision,enabled,config_json,binding_json,runtime_json)
-                VALUES (?,?,?,1,0,?,?,'{}')""", (task_id, owner, principal, config_json, canonical(current)))
+                VALUES (?,?,?,1,?,?,?,'{}')""", (task_id, owner, principal, payload.enabled, config_json, canonical(current)))
         else:
+            if payload.enabled:
+                await self.instrument(config)
             saved = await self.repo.execute("""UPDATE copilot_trading_tasks
-                SET config_json=?,enabled=0,revision=revision+1
+                SET config_json=?,enabled=?,revision=revision+1
                 WHERE id=? AND owner=? AND revision=? AND binding_json=? AND deleted_at IS NULL""",
-                (canonical(config.model_dump()), task_id, owner, payload.revision, canonical(current)))
+                (config_json, payload.enabled, task_id, owner, payload.revision, canonical(current)))
             if saved.rowcount != 1:
                 raise reject("COPILOT_TASK_REVISION_CHANGED")
         await self.push(principal, task_id)
@@ -317,7 +322,7 @@ class Automation:
         if runtime.get("revision") != row["revision"] or not row["enabled"]:
             if runtime.get("status") != "paused" or runtime.get("revision") != row["revision"]:
                 await self.cleanup(row, runtime, now)
-                runtime = dict(revision=row["revision"], status="paused")
+                runtime = dict(revision=row["revision"], status="waiting_session" if row["enabled"] else "paused")
                 await self.update(row, runtime)
         if not row["enabled"]:
             return
@@ -623,7 +628,12 @@ class Automation:
 def public_task(row):
     binding = json.loads(row["binding_json"])
     runtime = json.loads(row["runtime_json"])
-    return dict(id=row["id"], revision=row["revision"], enabled=bool(row["enabled"]),
+    enabled = bool(row["enabled"])
+    if runtime.get("revision") != row["revision"]:
+        runtime = {}
+    if not enabled or runtime.get("status") in (None, "paused"):
+        runtime["status"] = "waiting_session" if enabled else "paused"
+    return dict(id=row["id"], revision=row["revision"], enabled=enabled,
                 config=json.loads(row["config_json"]), accountId=binding["accountId"],
                 environment=binding["environment"],
                 **{key: runtime.get(key) for key in (*TASK_STATUS_FIELDS, "reason", "watches")})

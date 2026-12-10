@@ -36,6 +36,69 @@ def test_schedule_keeps_bar_period_and_market_window_independent():
     assert schedule(settings, start, end, end, state) == (None, None)
 
 
+@pytest.mark.parametrize(("month", "day", "utc_hour"), [(7, 9, 11), (12, 10, 12)])
+def test_enabled_task_waits_then_opens_at_730_new_york(monkeypatch, month, day, utc_hour):
+    from src.strategy_spec_service import copilot_automation
+
+    start = datetime(2026, month, day, utc_hour, 30, tzinfo=UTC)
+    end = start + timedelta(hours=9, minutes=30)
+    now = start - timedelta(seconds=1)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(copilot_automation, "datetime", Clock)
+
+    async def run():
+        nonlocal now
+        binding = {"accountId": "paper"}
+        identity = {"owner": "owner", "revision": "v1", "binding": {}}
+        engine = Automation(SimpleNamespace(repository=SimpleNamespace(session_factory=None)), None, asyncio.Event())
+        engine.account = AsyncMock(return_value=binding)
+        engine.authorize = AsyncMock(return_value=identity)
+        engine.instrument = AsyncMock(return_value={"conId": 42, "localSymbol": "MNQZ6"})
+        engine.calendar = AsyncMock(return_value=[
+            dict(symbol="MNQ", sessionOpen=(start-timedelta(hours=8)).isoformat(), sessionClose=end.isoformat()),
+            dict(symbol="MNQ", sessionOpen=(start+timedelta(hours=16)).isoformat(),
+                 sessionClose=(end+timedelta(days=1)).isoformat()),
+        ])
+        engine.launch = AsyncMock()
+
+        async def persist(row, runtime):
+            row["runtime_json"] = json.dumps(runtime)
+
+        engine.update = persist
+        settings = config(start="07:30", end="17:00")
+        row = dict(id="task", owner="owner", principal="fixture", revision=2, enabled=True,
+                   config_json=settings.model_dump_json(), binding_json=json.dumps(binding),
+                   runtime_json='{"revision": 1, "status": "paused"}')
+        await engine.advance(row)
+        state = json.loads(row["runtime_json"])
+        assert state["status"] == "waiting_session" and state["nextAt"] == start.timestamp()
+        engine.launch.assert_not_awaited()
+
+        now = start
+        await engine.advance(row)
+        engine.launch.assert_awaited_once()
+        assert engine.launch.await_args.args[4:] == (start, end, start, "session_open", None)
+
+        now = end
+        await engine.advance(row)
+        state = json.loads(row["runtime_json"])
+        assert state["status"] == "waiting_session" and state["nextAt"] == (start + timedelta(days=1)).timestamp()
+        engine.launch.assert_awaited_once()
+
+        now = start + timedelta(days=1)
+        row.update(enabled=False, revision=3)
+        await engine.advance(row)
+        assert json.loads(row["runtime_json"])["status"] == "paused"
+        engine.launch.assert_awaited_once()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("state", ["waiting_breakout", "waiting_retest", "outcome_unknown"])
 def test_monitor_blocks_scheduled_and_event_reviews_until_terminal(state):
     async def run():
@@ -310,14 +373,17 @@ def test_task_save_enable_update_and_readback_through_http(monkeypatch):
         location = f"{url}/{item['id']}"
         on = client.post(location + "/toggle", json=dict(revision=1, enabled=True))
         assert on.status_code == 200 and on.json()["enabled"], on.text
+        assert on.json()["status"] == "waiting_session"
         conflict = client.put(location, params={"accountId": "paper"},
                               json=dict(revision=1, config=config().model_dump()))
         assert conflict.status_code == 409
         update = client.put(location, params={"accountId": "paper"},
-                            json=dict(revision=2, config={**config().model_dump(), "interval": 30}))
+                            json=dict(revision=2, enabled=True,
+                                      config=config(start="07:30", end="17:00").model_dump()))
         assert update.status_code == 200 and update.json()["revision"] == 3, update.text
         readback = client.get(url).json()["items"][0]
-        assert readback["config"]["interval"] == 30 and not readback["enabled"]
+        assert readback["config"]["start"] == "07:30" and readback["config"]["end"] == "17:00"
+        assert readback["enabled"] and readback["status"] == "waiting_session"
         assert client.delete(location, params={"revision": 2}).status_code == 409
         assert client.delete(location, params={"revision": 3}).status_code == 204
         assert client.get(url).json()["items"] == []
@@ -326,6 +392,12 @@ def test_task_save_enable_update_and_readback_through_http(monkeypatch):
         assert publish.await_args.args[1] == {
             "username": "fixture", "operationId": item["id"], "automation": True, "taskChanged": True,
         }
+        payload = dict(revision=0, requestId="c" * 32, enabled=True,
+                       config=config(start="07:30", end="17:00").model_dump())
+        active = client.post(url, params={"accountId": "paper"}, json=payload)
+        assert active.status_code == 200 and active.json()["enabled"], active.text
+        retry = client.post(url, params={"accountId": "paper"}, json=payload)
+        assert retry.status_code == 200 and retry.json() == active.json(), retry.text
 
 
 def test_task_configuration_serializes_revisions_in_mariadb():
