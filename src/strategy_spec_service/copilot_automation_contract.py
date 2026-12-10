@@ -1,6 +1,6 @@
 """Persisted Copilot task configuration and exchange-aligned scheduling."""
 from datetime import UTC, datetime, time, timedelta
-from typing import Literal
+from typing import Literal, NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -56,13 +56,20 @@ class TaskToggle(BaseModel):
     enabled: bool
 
 
+class TradingWindow(NamedTuple):
+    start: datetime
+    end: datetime
+    anchor: datetime
+
+
 def windows(config, sessions):
     """Intersect the chosen window with actual broker matching intervals."""
     zone = ZoneInfo(config.timezone)
     for session in sessions.sessions:
         matching = session.matching_intervals or [(session.opened, session.closed)]
         if config.start is None:
-            yield from matching
+            for opened, closed in matching:
+                yield TradingWindow(opened, closed, session.opened)
             continue
         start, end = time.fromisoformat(config.start), time.fromisoformat(config.end)
         first = session.opened.astimezone(zone).date() - timedelta(days=1)
@@ -74,26 +81,48 @@ def windows(config, sessions):
             for opened, closed in matching:
                 a, b = max(left, opened), min(right, closed)
                 if a < b:
-                    yield a, b
+                    yield TradingWindow(a, b, left)
 
 
-def schedule(config, start, end, now, runtime):
-    if not start <= now < end:
-        return None, start if now < start else None
-    interval = timedelta(minutes=config.interval)
+REVIEW_GRID = timedelta(minutes=5)
+# The scheduler checks once a second. Allow a short dispatch window without replaying missed slots.
+REVIEW_GRACE = timedelta(seconds=3)
+
+
+def review_interval(config):
+    return REVIEW_GRID * ((config.interval + 4) // 5)
+
+
+def first_review(config, window):
+    local = window.anchor.astimezone(ZoneInfo(config.timezone))
+    first = local.replace(minute=local.minute - local.minute % 5, second=5, microsecond=0).astimezone(UTC)
+    if first < window.anchor:
+        first += REVIEW_GRID
+    interval = review_interval(config)
+    # Broker openings and matching breaks restrict eligible slots without resetting the cadence.
+    first += max(0, -((first - window.start) // interval)) * interval
+    return first if first < window.end else None
+
+
+def schedule(config, window, now, runtime):
+    if now >= window.end:
+        return None, None, None
     last = runtime.get("lastStart", 0)
-    initialized = last >= start.timestamp()
-    if config.mode == "scheduled":
-        slot = start + ((now - start) // interval) * interval
-        upcoming = slot + interval
-        return ("scheduled" if last < slot.timestamp() else None,
-                upcoming if upcoming < end else None)
-    if not initialized:
-        return "session_open", None
-    watches = runtime.get("watches", [])
-    if watches and any(watch["until"] <= now.timestamp() for watch in watches):
-        return "watch_expired", None
-    next_review = datetime.fromtimestamp(last, UTC) + interval
-    if config.mode == "hybrid" or not watches:
-        return ("review" if now >= next_review else None, next_review if next_review < end else None)
-    return None, None
+    initialized = last >= window.start.timestamp()
+    if config.mode != "scheduled" and initialized and now >= window.start:
+        watches = runtime.get("watches", [])
+        if any(watch["until"] <= now.timestamp() for watch in watches):
+            return "watch_expired", None, None
+        if config.mode == "event" and watches:
+            return None, None, None
+    first = first_review(config, window)
+    if first is None or now < first:
+        return None, None, first
+    interval = review_interval(config)
+    slot = first + ((now - first) // interval) * interval
+    upcoming = slot + interval
+    next_at = upcoming if upcoming < window.end else None
+    if now - slot >= REVIEW_GRACE or last >= slot.timestamp():
+        return None, None, next_at
+    cause = "scheduled" if config.mode == "scheduled" else "review" if initialized else "session_open"
+    return cause, slot, next_at

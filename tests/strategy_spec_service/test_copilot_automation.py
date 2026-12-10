@@ -12,28 +12,63 @@ import pytest
 from src.copilot_service.automatic_analysis import analyze
 from src.copilot_service.repository import CopilotError
 from src.strategy_spec_service.copilot_automation import Automation, crossed
-from src.strategy_spec_service.copilot_automation_contract import TaskConfig, schedule, windows
+from src.strategy_spec_service.copilot_automation_contract import TaskConfig, first_review, schedule, windows
 from src.strategy_spec_service.copilot_conditional_state import LiveTrade, live_release_price
 
 
 def config(**changes):
-    return TaskConfig(name="MNQ", symbol="MNQ", timeframe="5m", session="ETH",
-                      timezone="America/New_York", interval=15, mode="hybrid",
-                      prompt="Find a MNQ trade plan", **changes)
+    defaults = dict(name="MNQ", symbol="MNQ", timeframe="5m", session="ETH",
+                    timezone="America/New_York", interval=15, mode="hybrid", prompt="Find a MNQ trade plan")
+    return TaskConfig(**(defaults | changes))
 
 
 def test_schedule_keeps_bar_period_and_market_window_independent():
     settings = config(start="18:00", end="13:00")
     session = SimpleNamespace(opened=datetime(2026, 11, 26, 23, tzinfo=UTC),
                               closed=datetime(2026, 11, 27, 17, 30, tzinfo=UTC), matching_intervals=[])
-    start, end = next(windows(settings, SimpleNamespace(sessions=[session])))
-    assert start == session.opened and end == session.closed
-    assert schedule(settings, start, end, start, {}) == ("session_open", None)
-    watch = {"until": (start + timedelta(hours=1)).timestamp()}
-    state = {"lastStart": start.timestamp(), "watches": [watch]}
-    assert schedule(settings, start, end, start + timedelta(minutes=5), state) == (None, start + timedelta(minutes=15))
-    assert schedule(settings, start, end, start + timedelta(minutes=15), state)[0] == "review"
-    assert schedule(settings, start, end, end, state) == (None, None)
+    window = next(windows(settings, SimpleNamespace(sessions=[session])))
+    assert window.start == session.opened and window.end == session.closed
+    first = window.start + timedelta(seconds=5)
+    second = first + timedelta(minutes=15)
+    assert schedule(settings, window, window.start, {}) == (None, None, first)
+    assert schedule(settings, window, first, {}) == ("session_open", first, second)
+    watch = {"until": (window.start + timedelta(hours=1)).timestamp()}
+    state = {"lastStart": (first + timedelta(seconds=1)).timestamp(), "watches": [watch]}
+    assert schedule(settings, window, first + timedelta(minutes=5), state) == (None, None, second)
+    assert schedule(settings, window, second, state)[0] == "review"
+    assert schedule(settings, window, window.end, state) == (None, None, None)
+
+
+@pytest.mark.parametrize("mode", ["hybrid", "scheduled"])
+def test_ten_minute_schedule_keeps_its_slot_after_a_late_start_or_watch(mode):
+    settings = config(start="07:30", end="17:00", interval=10, mode=mode)
+    start = datetime(2026, 12, 10, 12, 30, tzinfo=UTC)
+    session = SimpleNamespace(opened=start-timedelta(hours=4), closed=start+timedelta(hours=10),
+                              matching_intervals=[])
+    window = next(windows(settings, SimpleNamespace(sessions=[session])))
+    first = start + timedelta(seconds=5)
+    second = first + timedelta(minutes=10)
+    third = second + timedelta(minutes=10)
+    assert schedule(settings, window, first + timedelta(minutes=4), {}) == (None, None, second)
+    delayed_run = {"lastStart": (first + timedelta(minutes=4)).timestamp()}
+    assert schedule(settings, window, second - timedelta(seconds=1), delayed_run) == (None, None, second)
+    expected = "scheduled" if mode == "scheduled" else "review"
+    assert schedule(settings, window, second, delayed_run) == (expected, second, third)
+    assert schedule(settings, window, second + timedelta(seconds=1), delayed_run) == (expected, second, third)
+    assert schedule(settings, window, second + timedelta(seconds=1), {"lastStart": second.timestamp()}) == (None, None, third)
+    assert schedule(settings, window, third, delayed_run) == (expected, third, third + timedelta(minutes=10))
+
+
+def test_broker_break_keeps_configured_clock_phase():
+    settings = config(start="07:32", end="17:00", interval=7)
+    day = datetime(2026, 12, 10, 12, tzinfo=UTC)
+    opened, closed = day, day + timedelta(hours=10)
+    session = SimpleNamespace(opened=opened, closed=closed, matching_intervals=[
+        (opened, day + timedelta(minutes=41)), (day + timedelta(minutes=47), closed),
+    ])
+    before_break, after_break = windows(settings, SimpleNamespace(sessions=[session]))
+    assert first_review(settings, before_break) == day + timedelta(minutes=35, seconds=5)
+    assert first_review(settings, after_break) == day + timedelta(minutes=55, seconds=5)
 
 
 @pytest.mark.parametrize(("month", "day", "utc_hour"), [(7, 9, 11), (12, 10, 12)])
@@ -70,24 +105,29 @@ def test_enabled_task_waits_then_opens_at_730_new_york(monkeypatch, month, day, 
             row["runtime_json"] = json.dumps(runtime)
 
         engine.update = persist
-        settings = config(start="07:30", end="17:00")
+        settings = config(start="07:30", end="17:00", interval=10)
         row = dict(id="task", owner="owner", principal="fixture", revision=2, enabled=True,
                    config_json=settings.model_dump_json(), binding_json=json.dumps(binding),
                    runtime_json='{"revision": 1, "status": "paused"}')
         await engine.advance(row)
         state = json.loads(row["runtime_json"])
-        assert state["status"] == "waiting_session" and state["nextAt"] == start.timestamp()
+        first = start + timedelta(seconds=5)
+        assert state["status"] == "waiting_session" and state["nextAt"] == first.timestamp()
         engine.launch.assert_not_awaited()
 
         now = start
         await engine.advance(row)
+        engine.launch.assert_not_awaited()
+        now = first
+        await engine.advance(row)
         engine.launch.assert_awaited_once()
-        assert engine.launch.await_args.args[4:] == (start, end, start, "session_open", None)
+        assert engine.launch.await_args.args[4:] == (end, start, "session_open", None)
+        assert engine.launch.await_args.kwargs == {"slot": first}
 
         now = end
         await engine.advance(row)
         state = json.loads(row["runtime_json"])
-        assert state["status"] == "waiting_session" and state["nextAt"] == (start + timedelta(days=1)).timestamp()
+        assert state["status"] == "waiting_session" and state["nextAt"] == (first + timedelta(days=1)).timestamp()
         engine.launch.assert_awaited_once()
 
         now = start + timedelta(days=1)
@@ -95,6 +135,38 @@ def test_enabled_task_waits_then_opens_at_730_new_york(monkeypatch, month, day, 
         await engine.advance(row)
         assert json.loads(row["runtime_json"])["status"] == "paused"
         engine.launch.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_clock_slot_identity_survives_retries_and_slow_preparation(monkeypatch):
+    from src.strategy_spec_service import copilot_automation
+
+    slot = datetime(2026, 12, 10, 12, 30, 5, tzinfo=UTC)
+    now = slot
+    monkeypatch.setattr(copilot_automation, "datetime", SimpleNamespace(now=lambda _: now))
+
+    async def run():
+        nonlocal now
+        trader = SimpleNamespace(repository=SimpleNamespace(session_factory=None), _ensure_market_data_client=AsyncMock())
+        engine = Automation(trader, None, asyncio.Event())
+        engine.turns = SimpleNamespace(resolve=AsyncMock(return_value={"activeTurn": None, "id": "session"}),
+                                       begin=AsyncMock(return_value={"id": "run"}))
+        row = dict(id="task", revision=2, principal="fixture", binding_json='{"accountId":"paper","environment":"PAPER"}')
+        identity = dict(owner="owner", revision="v1", binding={})
+        settings = config()
+        end = slot + timedelta(hours=1)
+        start = slot - timedelta(seconds=5)
+        runtime = {"contract": {"conId": 42}}
+        await engine.launch(row, identity, settings, runtime.copy(), end, start, "session_open", None, slot=slot)
+        first_args = engine.turns.begin.await_args.args
+        assert first_args[3]["_automation"]["scheduledAt"] == slot.timestamp()
+        now = slot + timedelta(seconds=1)
+        await engine.launch(row, identity, settings, runtime.copy(), end, start, "review", None, slot=slot)
+        assert engine.turns.begin.await_args.args[2] == first_args[2]
+        now = slot + timedelta(seconds=3)
+        await engine.launch(row, identity, settings, runtime.copy(), end, start, "review", None, slot=slot)
+        assert engine.turns.begin.await_count == 2
 
     asyncio.run(run())
 
@@ -150,9 +222,12 @@ def test_pending_run_waits_for_backend_events_before_reading_again():
 
 
 @pytest.mark.parametrize("state", ["waiting_breakout", "waiting_retest", "outcome_unknown"])
-def test_monitor_blocks_scheduled_and_event_reviews_until_terminal(state):
+def test_monitor_blocks_scheduled_and_event_reviews_until_terminal(state, monkeypatch):
+    from src.strategy_spec_service import copilot_automation
+
     async def run():
-        now = datetime.now(UTC)
+        now = datetime(2026, 12, 10, 12, 45, 5, tzinfo=UTC)
+        monkeypatch.setattr(copilot_automation, "datetime", SimpleNamespace(now=lambda _: now))
         binding = {"accountId": "paper"}
         contract = {"conId": 42, "symbol": "MNQ", "localSymbol": "MNQZ6"}
         receipt = dict(status=state, expiresAt=(now + timedelta(minutes=5)).timestamp(),
@@ -491,9 +566,10 @@ def test_task_configuration_serializes_revisions_in_mariadb():
     asyncio.run(run())
 
 
-def test_scheduled_analysis_and_immediate_plan_use_native_handoff_with_mariadb():
+def test_scheduled_analysis_and_immediate_plan_use_native_handoff_with_mariadb(monkeypatch):
     from src.copilot_conditional_events import RUN_CHANGED, automation_run_identity
     from src.copilot_service.service import CopilotService
+    from src.strategy_spec_service import copilot_automation
     from src.strategy_spec_service.copilot_automation_contract import TASKS, TaskToggle, TaskWrite
     from src.strategy_spec_service.copilot_conditional import consume_live_trade
     from src.strategy_spec_service.copilot_plans import SCHEMA
@@ -558,7 +634,10 @@ def test_scheduled_analysis_and_immediate_plan_use_native_handoff_with_mariadb()
 
             worker = CopilotService(runtime.turns, SimpleNamespace(complete_with_receipt=inference), authority,
                                     context=SimpleNamespace(capture=AsyncMock(return_value=context)), concurrency=1)
-            await runtime.advance(await runtime.row(task_id))
+            with monkeypatch.context() as clock:
+                clock.setattr(copilot_automation, "schedule", lambda _config, _window, instant, _runtime:
+                              ("session_open", instant, None))
+                await runtime.advance(await runtime.row(task_id))
             turn = await runtime.turns.claim("fixture-worker")
             await worker._execute(turn, "fixture-worker")
             inference.assert_awaited_once()

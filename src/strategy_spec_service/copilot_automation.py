@@ -17,7 +17,7 @@ from ati_shared_sdk.common.pricing_defaults import resolve_min_price_increment
 from src.broker_session_calendar import BrokerSessionCalendar
 from src.copilot_conditional_events import RUN_CHANGED, automation_run_identity
 from src.copilot_repository import CopilotRepository
-from .copilot_automation_contract import TASKS, TaskConfig, schedule, windows
+from .copilot_automation_contract import REVIEW_GRACE, TASKS, TaskConfig, first_review, schedule, windows
 from .copilot_conditional import (
     JOURNAL, MAX_FINAL_EVENT_AGE, first_eligible_bar, locked, make_plan, notify,
     read_row, read_source, reject,
@@ -284,7 +284,7 @@ class Automation:
                     self.trader.copilot_live_entry.track(wanted)
                 except Exception as exc:
                     LOGGER.warning("Copilot automation scheduler unavailable (%s)", type(exc).__name__)
-                await asyncio.sleep(1)
+                await asyncio.sleep(1 - datetime.now(UTC).microsecond / 1_000_000)
         finally:
             pending = list(self.active.values())
             for task in pending:
@@ -363,14 +363,16 @@ class Automation:
         ]}}, config.symbol, now)
         now = datetime.now(UTC)
         periods = list(windows(config, session_calendar(rows, symbol=config.symbol)))
-        opened = next(((a, b) for a, b in periods if a <= now < b), None)
+        opened = next((window for window in periods if window.start <= now < window.end), None)
         if not opened:
             await self.cleanup(row, runtime, now)
-            future = min((a.timestamp() for a, _ in periods if a > now), default=None)
-            await self.update(row, dict(revision=row["revision"], status="waiting_session", nextAt=future,
+            future = min((slot for window in periods if window.start > now
+                          and (slot := first_review(config, window)) is not None), default=None)
+            await self.update(row, dict(revision=row["revision"], status="waiting_session",
+                                        nextAt=future.timestamp() if future else None,
                                         contract=contract, qualifyAt=runtime["qualifyAt"]))
             return
-        start, end = opened
+        start, end = opened.start, opened.end
         runtime["windowEnd"] = end.timestamp()
         if await self.pause_analysis_for_monitor(row, runtime):
             return
@@ -429,23 +431,16 @@ class Automation:
                             return
             elif turn:
                 runtime["reason"] = turn["error_code"]
-        cause, upcoming = schedule(config, start, end, now, runtime)
+        cause, slot, upcoming = schedule(config, opened, now, runtime)
         event = self.match(runtime, contract, now)
         if config.mode == "scheduled":
             event = None
         elif event:
             cause = event["cause"]
+            slot = None
         runtime.update(status="observing", nextAt=upcoming.timestamp() if upcoming else None)
-        if cause == "scheduled" and config.timeframe == "5m" and runtime.get("barSource"):
-            slot = start + timedelta(minutes=config.interval) * ((now - start) // timedelta(minutes=config.interval))
-            bar_ready = any(stamp >= slot and source == runtime["barSource"]
-                            for stamp, _, _, _, source, _ in self.events.get((contract["conId"], "close"), []))
-            if slot > start and slot.minute % 5 == 0 and not slot.second and not bar_ready and now - slot < timedelta(seconds=30):
-                runtime.update(status="waiting_bar", nextAt=(slot + timedelta(seconds=30)).timestamp())
-                await self.update(row, runtime)
-                return
         if cause:
-            await self.launch(row, identity, config, runtime, now, end, start, cause, event)
+            await self.launch(row, identity, config, runtime, end, start, cause, event, slot=slot)
         await self.update(row, runtime)
 
     def match(self, runtime, contract, now):
@@ -477,7 +472,7 @@ class Automation:
         runtime["latchedWatches"] = sorted(latched)
         return None
 
-    async def launch(self, row, identity, config, runtime, now, end, start, cause, event):
+    async def launch(self, row, identity, config, runtime, end, start, cause, event, *, slot):
         try:
             market = await self.trader._ensure_market_data_client()
             if runtime.get("subscribedTo") != runtime["contract"]["conId"]:
@@ -506,19 +501,21 @@ class Automation:
         if parent["activeTurn"]:
             runtime["turn"] = parent["activeTurn"]
             return
-        if event:
-            trigger_key = canonical(event)
-        elif cause == "scheduled":
-            trigger_key = str(int((now - start).total_seconds()) // (config.interval * 60))
+        now = datetime.now(UTC)
+        if now >= end or (slot is not None and not slot <= now < slot + REVIEW_GRACE):
+            return
+        if slot is not None:
+            trigger = ["scheduled", slot.isoformat()]
         else:
-            trigger_key = str(runtime.get("lastStart", 0))
+            trigger = [start.isoformat(), cause, canonical(event) if event else str(runtime.get("lastStart", 0))]
         request_id = "auto:" + hashlib.sha256(canonical(
-            [row["id"], row["revision"], start.isoformat(), cause, trigger_key]).encode()).hexdigest()
+            [row["id"], row["revision"], *trigger]).encode()).hexdigest()
         scope = json.loads(row["binding_json"])
         receipt = await self.turns.begin(identity["owner"], parent["id"], request_id, dict(
             feature="chat", text=config.prompt, _principal=row["principal"], _principalRoles=["admin"],
             _authorizationRevision=identity["revision"], _productBinding=identity["binding"],
             _automation=dict(taskId=row["id"], revision=row["revision"], cause=cause, event=event,
+                             **({"scheduledAt": slot.timestamp()} if slot is not None else {}),
                              deadline=min(end.timestamp(), now.timestamp()+45), configuration=config.model_dump(),
                              contractId=runtime["contract"]["conId"], accountId=scope["accountId"],
                              environment=scope["environment"])))
