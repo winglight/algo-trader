@@ -13,6 +13,8 @@ from .options_routes import _authorize, _parse
 
 router = APIRouter(prefix="/broker/options/v1/quotes/subscriptions", tags=["broker-options"])
 MARKET = frozenset({"market"})
+WORKBENCH_QUOTE_BATCH_SECONDS = .015
+WORKBENCH_QUOTE_BATCH_SIZE = 24
 
 
 def _manager(request):
@@ -36,29 +38,44 @@ async def subscribe(request: Request):
     active.bind_option_account(verified)
     manager = _manager(request)
     nonce = runtime._nonce
+    workbench = (parsed.feed == 'IBKR_LIVE' and parsed.purpose == 'RESEARCH'
+                 and parsed.owner_id.startswith('workbench-chain-'))
+    contract_ids = {binding.canonical_id for binding in parsed.bindings}
+
     async def iterate():
         source = active.stream_option_quotes(parsed)
         pending = None
+        loop = asyncio.get_running_loop()
         try:
             while True:
                 if pending is None: pending = asyncio.create_task(anext(source))
                 done, _ = await asyncio.wait({pending}, timeout=1)
+                quotes = []
+                deadline = loop.time() + WORKBENCH_QUOTE_BATCH_SECONDS
+                while done:
+                    try:
+                        quotes.append(pending.result())
+                    except StopAsyncIteration:
+                        if quotes:
+                            break
+                        raise BrokerContractError("Native quote stream ended; coverage has a gap") from None
+                    pending = None
+                    if not workbench or len(quotes) >= WORKBENCH_QUOTE_BATCH_SIZE:
+                        break
+                    pending = asyncio.create_task(anext(source))
+                    done, _ = await asyncio.wait({pending}, timeout=max(0, deadline - loop.time()))
                 # The adapter already fences the native connection on read.
-                # Check the durable binding immediately before publication,
-                # and also on idle wakeups while no quotes are arriving.
+                # Verify the durable scope for each ready display batch
+                # and keep fencing the lease when the native stream is idle.
                 checked, _ = await runtime.guard(scope)
                 require(checked is active and runtime._nonce == nonce, "EXECUTION_TARGET_CHANGED", "Quote connection changed before publish.")
-                if not done: continue
-                try:
-                    quote = pending.result()
-                except StopAsyncIteration:
-                    raise BrokerContractError("Native quote stream ended; coverage has a gap") from None
-                pending = None
-                quote = option_from_payload(OptionQuote, dataclass_to_payload(quote))
-                require(quote.canonical_id in {binding.canonical_id for binding in parsed.bindings}
-                    and quote.feed == parsed.feed and quote.entitlement_scope == scope.account,
-                    "BROKER_OPTIONS_RESPONSE_INVALID", "Quote differs from its exact subscription.")
-                yield OptionQuoteUpdate(scope, quote)
+                for quote in quotes:
+                    require(runtime._nonce == nonce, 'EXECUTION_TARGET_CHANGED', 'Quote connection changed during publish.')
+                    quote = option_from_payload(OptionQuote, dataclass_to_payload(quote))
+                    require(quote.canonical_id in contract_ids and quote.feed == parsed.feed
+                            and quote.entitlement_scope == scope.account,
+                            "BROKER_OPTIONS_RESPONSE_INVALID", "Quote differs from its exact subscription.")
+                    yield OptionQuoteUpdate(scope, quote)
         finally:
             if pending is not None:
                 pending.cancel()
