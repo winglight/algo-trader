@@ -78,8 +78,11 @@ async def test_chain_model_uses_frozen_broker_iv_without_frozen_book(monkeypatch
     quote = OptionQuote(cid, '1', '1.1', 1, 1, at, at, 'IBKR', 'IBKR_FROZEN', 'RESEARCH_ONLY', guard.account,
         '0.5', '0.02', '0.1', '-0.03', '0.25', 'PROVIDER_MODEL', at, None, None, native, reference_pricing_allowed=False)
     service = OptionMarketService(N(guard_option_context=AsyncMock()))
-    service._native_cached = AsyncMock(return_value=OptionMarketSnapshot('frozen', (quote,), (), True, 0, at))
-    cap = N(quotes=N(status='IMPLEMENTED'), revision='fixture', expires_at=utc_string(datetime.now(timezone.utc)+timedelta(seconds=10)), shapes=[])
+    cap = N(quotes=N(status='IMPLEMENTED'), revision='fixture', observed_at=at,
+        expires_at=utc_string(datetime.now(timezone.utc)+timedelta(seconds=10)), shapes=[],
+        adapter_id=binding.adapter_id, adapter_version=binding.adapter_version)
+    service._native_cached = AsyncMock(side_effect=[
+        OptionMarketSnapshot('frozen', (quote,), (), True, 0, at), cap])
     service._qualified = AsyncMock(return_value=(guard, cap, (binding,)))
     monkeypatch.setattr('ati_shared_sdk.common.options.market_reads.select_option_feed', lambda *args: 'IBKR_LIVE')
 
@@ -94,13 +97,18 @@ async def test_chain_model_uses_frozen_broker_iv_without_frozen_book(monkeypatch
     assert service._native_cached.await_count == 1
     key = service._chain_observation_key(guard, 'IBKR_LIVE', binding)
     assert service.chain_observations.cached(key, valid=lambda _: True) is None
-    explicit = query.model_copy(update={'feed':'IBKR_FROZEN'})
+    explicit = query.model_copy(update={'feed':'IBKR_FROZEN', 'bindings': [
+        query.bindings[0].model_copy(update=dict(provider_contract_id=binding.broker_contract_id,
+            local_symbol=binding.local_symbol, exchange=binding.exchange, qualified_at=at))]})
+    assert service._qualified.await_count == 1
     assert (await service.chain_model_snapshot(explicit)).quotes == result.quotes
+    assert service._qualified.await_count == 1
+    assert service._native_cached.await_args.args == ('option_capabilities', guard)
     service.chain_observations.values.clear()
     from ati_shared_sdk.common.options.errors import OptionDomainError
     with pytest.raises(OptionDomainError, match='no qualified provider IV'):
         await service.chain_model_snapshot(explicit)
-    assert service._native_cached.await_count == 1
+    assert service._native_cached.await_count == 2
     await service.aclose()
 
 

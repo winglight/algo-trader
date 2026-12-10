@@ -104,6 +104,10 @@ class OptionMarketService:
     def _chain_observation_key(scope, feed, binding):
         return (scope, feed, binding.canonical_id, binding.broker_contract_id, binding.metadata_version)
 
+    @staticmethod
+    def _frozen_model_key(scope, contract_id, provider_id, local_symbol, exchange, qualified_at):
+        return (scope, 'frozen-model', contract_id, provider_id, local_symbol, exchange, utc_datetime(qualified_at))
+
     def _remember_chain_observations(self, scope, request, snapshot):
         if request.purpose != 'RESEARCH' or request.feed not in {'IBKR_LIVE', 'IBKR_FROZEN'}:
             return
@@ -119,22 +123,46 @@ class OptionMarketService:
                 # Preserve broker IV for chain-only research. Frozen sides
                 # have no exchange clock and cannot become pricing evidence.
                 quote = replace(quote, bid=None, ask=None, bid_size=None, ask_size=None, quote_at=quote.received_at)
-            key = self._chain_observation_key(scope, request.feed, bindings[quote.canonical_id])
+            binding = bindings[quote.canonical_id]
+            key = self._chain_observation_key(scope, request.feed, binding)
             existing = self.chain_observations.cached(key, valid=lambda _: True)
             if existing and existing[0].iv_decimal is not None and quote.iv_decimal is None:
                 continue
-            self.chain_observations.remember(key, (quote, snapshot.snapshot_id, snapshot.observed_at),
+            record = (quote, snapshot.snapshot_id, snapshot.observed_at)
+            self.chain_observations.remember(key, record,
                 ttl=30, valid=lambda record: record[0].iv_decimal is not None
                 or (record[0].bid is not None and record[0].ask is not None))
+            if request.feed == 'IBKR_FROZEN':
+                key = self._frozen_model_key(scope, binding.canonical_id, binding.broker_contract_id,
+                    binding.local_symbol, binding.exchange, binding.qualified_at)
+                self.chain_observations.remember(key, (*record, binding.adapter_id, binding.adapter_version),
+                    ttl=28, valid=lambda _: True)
 
     async def chain_model_snapshot(self, query):
-        from ati_shared_sdk.common.options.market_reads import select_option_feed
+        from ati_shared_sdk.common.options.market_reads import market_scope, select_option_feed
 
         require(query.purpose == 'RESEARCH', 'MARKET_REQUEST_INVALID', 'Retained chain quotes are research-only.')
         if query.context.broker != 'IBKR':
             return await self.snapshot(query)
-        guard, capabilities, bindings = await self._qualified(query)
         frozen_only = query.feed == 'IBKR_FROZEN'
+        guard = market_scope(query.context)
+        if frozen_only:
+            # Runner already fenced these exact bindings on the frozen read.
+            # Repeat the account and adapter checks without reopening the catalog.
+            records = [self.chain_observations.cached(self._frozen_model_key(guard, binding.contract_id,
+                binding.provider_contract_id, binding.local_symbol, binding.exchange, binding.qualified_at),
+                valid=lambda _: True) for binding in query.bindings]
+            if all(records):
+                await self.runner.guard_option_context(guard)
+                capabilities = await self._native_cached('option_capabilities', guard)
+                now = datetime.now(timezone.utc)
+                require(utc_datetime(capabilities.observed_at) <= now < utc_datetime(capabilities.expires_at),
+                        'CAPABILITY_EXPIRED', 'Market capabilities need refresh.')
+                require(all(record[3:] == (capabilities.adapter_id, capabilities.adapter_version) for record in records),
+                        'CONTRACT_BINDING_CHANGED', 'Current adapter differs from the frozen observation.')
+                await self.runner.guard_option_context(guard)
+                return self._chain_snapshot_evidence(query, capabilities, 'IBKR_FROZEN', records, ())
+        guard, capabilities, bindings = await self._qualified(query)
         feed = 'IBKR_FROZEN' if frozen_only else select_option_feed(capabilities, query.feed)
         records = [self.chain_observations.cached(self._chain_observation_key(guard, feed, binding), valid=lambda _: True)
                    for binding in bindings]
@@ -162,12 +190,17 @@ class OptionMarketService:
             records = [record or captured.get(binding.canonical_id) for binding, record in zip(bindings,records,strict=True)]
         await self.runner.guard_option_context(guard)
         missing_ids = tuple(binding.canonical_id for binding,record in zip(bindings,records,strict=True) if record is None)
+        return self._chain_snapshot_evidence(query, capabilities, feed, records, missing_ids, sampled_at)
+
+    def _chain_snapshot_evidence(self, query, capabilities, feed, records, missing_ids, sampled_at=None):
         observed = [record for record in records if record is not None]
         quotes = tuple(record[0] for record in observed)
         clocks = [utc_datetime(quote.quote_at) for quote in quotes]
         native = OptionMarketSnapshot('chain-' + digest([[record[0].canonical_id, record[1]] for record in observed]),
             quotes, missing_ids, not missing_ids, int((max(clocks)-min(clocks)).total_seconds()*1000) if clocks else 0,
             max([record[2] for record in observed] + ([sampled_at] if sampled_at else []),key=utc_datetime))
+        if query.feed == 'IBKR_FROZEN':
+            return self._snapshot_evidence(query, capabilities, native, None, feed, independent_models=True)
         return self._snapshot_evidence(query, capabilities, native, None, feed)
 
     async def underlying_snapshot(self, query):
@@ -490,7 +523,7 @@ class OptionMarketService:
         await self.runner.guard_option_context(guard)
         return self._snapshot_evidence(query, capabilities, native, recovery, feed)
 
-    def _snapshot_evidence(self, query, capabilities, native, recovery, feed):
+    def _snapshot_evidence(self, query, capabilities, native, recovery, feed, *, independent_models=False):
         target = query.context
         now = datetime.now(timezone.utc)
         quotes = [Quote(**dict(contract_id=item.canonical_id, as_of=item.quote_at,
@@ -511,15 +544,15 @@ class OptionMarketService:
             observed_at=utc_string(now), expires_at=utc_string(expires), capability_revision=capabilities.revision,
             capability_status=capabilities.quotes.status, executable=not reasons and query.purpose != "RESEARCH",
             quality_reasons=sorted(reasons))
-        try:
-            structure=execution_structure(query.legs, closing=query.purpose == "PROTECTION")
-        except OptionDomainError as error:
-            # A deliberately reduced position may be a nonstandard subset.
-            # Quote observations can protect its remaining legs without
-            # declaring that subset an executable combination. Dispatch still
-            # requires a fresh supported native shape and owned close permit.
-            if query.purpose!='PROTECTION' or error.code!='UNSUPPORTED_STRUCTURE':raise
-            structure=None
+        structure = None
+        if not independent_models:
+            try:
+                structure = execution_structure(query.legs, closing=query.purpose == "PROTECTION")
+            except OptionDomainError as error:
+                # A deliberately reduced position may be a nonstandard subset.
+                # Its research-independent close still needs a native shape.
+                if query.purpose != 'PROTECTION' or error.code != 'UNSUPPORTED_STRUCTURE':
+                    raise
         shapes = [shape for shape in capabilities.shapes if shape.structure == structure and shape.route == "NATIVE"]
         if len(shapes) == 1:
             wire["execution_shape"] = dataclass_to_payload(shapes[0])
