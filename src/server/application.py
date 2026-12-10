@@ -12,6 +12,7 @@ import copy
 from dataclasses import replace
 from datetime import datetime, timezone, timedelta
 from collections.abc import Iterable
+from functools import partial
 from importlib.util import find_spec
 from types import SimpleNamespace
 from typing import Any, Awaitable, Callable, Mapping
@@ -73,6 +74,7 @@ from .notification_settings import (
     NotificationSettingsRepository,
 )
 from src.copilot_conditional_events import STATUS_TOPIC as COPILOT_CONDITIONAL_TOPIC
+from src.copilot_conditional_events import CHANGE_STREAM as COPILOT_CHANGE_STREAM, RUN_CHANGED, push_automation_runs
 from src.copilot_notifications import CHANNEL as COPILOT_NOTIFICATION_CHANNEL, ORDER_EVENTS, REPLY
 from .cloud_runtime_config import CloudRuntimeConfigRepository
 from src.indicator_library.service import IndicatorLibraryService
@@ -989,6 +991,7 @@ def create_app(
         notification_settings_repository = None
         cloud_runtime_config_repository = None
         redis_forward_task = None
+        copilot_run_events = None
         redis_forward_stop: asyncio.Event | None = None
         redis_forward_status: RedisForwarderStatus | None = None
         strategy_spec_subscription_status_listener: Callable[[str], Awaitable[None] | None] | None = None
@@ -1259,6 +1262,12 @@ def create_app(
                 )
             )
 
+        if resources.redis_manager is not None:
+            from ati_shared_sdk.common.change_workers import run_change_worker
+            copilot_run_events = asyncio.create_task(run_change_worker(
+                ChangeSignals(resources.redis_manager, key=COPILOT_CHANGE_STREAM), partial(push_automation_runs, hub),
+                topics={RUN_CHANGED}, logger=LOGGER,
+            ), name="copilot-run-events")
 
         if (
             resources.redis_manager is not None
@@ -1450,6 +1459,10 @@ def create_app(
                 redis_forward_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await redis_forward_task
+            if copilot_run_events is not None:
+                copilot_run_events.cancel()
+                with suppress(asyncio.CancelledError):
+                    await copilot_run_events
             if screener_notification_bridge is not None:
                 await screener_notification_bridge.close()
                 app.state.screener_notification_bridge = None

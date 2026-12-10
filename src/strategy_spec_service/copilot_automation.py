@@ -8,11 +8,14 @@ import json
 import logging
 from uuid import uuid4
 
+from ati_shared_sdk.common.change_signals import RESYNC_TOPIC
+from ati_shared_sdk.common.change_workers import run_change_worker
 from ati_shared_sdk.common.copilot.authorization import ProductAuthority
 from ati_shared_sdk.common.copilot.contracts import canonical
 from ati_shared_sdk.common.session_risk import session_calendar
 from ati_shared_sdk.common.pricing_defaults import resolve_min_price_increment
 from src.broker_session_calendar import BrokerSessionCalendar
+from src.copilot_conditional_events import RUN_CHANGED, automation_run_identity
 from src.copilot_repository import CopilotRepository
 from .copilot_automation_contract import TASKS, TaskConfig, schedule, windows
 from .copilot_conditional import (
@@ -41,16 +44,31 @@ def crossed(watch, previous, current):
 
 
 class Automation:
-    def __init__(self, trader, broker, ready, *, authority=None):
+    def __init__(self, trader, broker, ready, *, authority=None, signals=None):
         self.trader, self.broker, self.ready = trader, broker, ready
         self.repo = trader.repository
-        self.turns = CopilotRepository(self.repo.session_factory)
+        self.turns = CopilotRepository(self.repo.session_factory, signals=signals)
+        self.signals = signals
+        self.waiting_turns = set()
         self.calendar = BrokerSessionCalendar(broker)
         self.authority = authority
         self.active = {}
         self.events = {}
         self.event_sequence = 0
         self.cached_account = None
+
+    async def on_run_changes(self, subjects):
+        if subjects is None:
+            self.waiting_turns.clear()
+            return
+        for subject in subjects:
+            identity = automation_run_identity(subject)
+            if identity is not None:
+                self.waiting_turns.discard(identity[0])
+
+    async def listen_run_changes(self):
+        self.signals.notify(RESYNC_TOPIC)
+        await run_change_worker(self.signals, self.on_run_changes, topics={RUN_CHANGED}, logger=LOGGER)
 
     async def authorize(self, principal):
         if self.authority is None:
@@ -356,12 +374,24 @@ class Automation:
         runtime["windowEnd"] = end.timestamp()
         if await self.pause_analysis_for_monitor(row, runtime):
             return
-        if runtime.get("turn"):
-            turn = await self.repo.fetch_one("SELECT * FROM copilot_turns WHERE id=?", (runtime["turn"],))
+        turn_id = runtime.get("turn")
+        if turn_id:
+            if turn_id in self.waiting_turns:
+                await self.update(row, runtime)
+                return
+            # Mark before reading so a commit arriving during the read still wakes this task.
+            if self.signals is not None:
+                self.waiting_turns.add(turn_id)
+            try:
+                turn = await self.repo.fetch_one("SELECT * FROM copilot_turns WHERE id=?", (turn_id,))
+            except Exception:
+                self.waiting_turns.discard(turn_id)
+                raise
             if turn and turn["state"] in {"queued", "running"}:
                 runtime.update(status="analyzing", nextAt=None)
                 await self.update(row, runtime)
                 return
+            self.waiting_turns.discard(turn_id)
             runtime["turn"] = None
             ignored = runtime.pop("ignoreTurn", None)
             if turn and turn["id"] == ignored:
@@ -592,6 +622,7 @@ class Automation:
     async def cleanup(self, row, runtime, now):
         operations = set(runtime.get("operations", []))
         if runtime.get("turn"):
+            self.waiting_turns.discard(runtime["turn"])
             retained = await self.repo.fetch_all(f"""SELECT operation_id FROM {JOURNAL} WHERE turn_id=? AND
                 JSON_UNQUOTE(JSON_EXTRACT(receipt_json,'$._provenance.automation.taskId'))=?""",
                 (runtime["turn"], row["id"]))

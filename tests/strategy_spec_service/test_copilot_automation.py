@@ -5,7 +5,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -95,6 +95,56 @@ def test_enabled_task_waits_then_opens_at_730_new_york(monkeypatch, month, day, 
         await engine.advance(row)
         assert json.loads(row["runtime_json"])["status"] == "paused"
         engine.launch.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_pending_run_waits_for_backend_events_before_reading_again():
+    from src.copilot_conditional_events import RUN_CHANGED, STATUS_TOPIC, push_automation_runs
+    from src.copilot_repository import CopilotRepository
+
+    async def run():
+        turn_id = "c" * 32
+        now = datetime.now(UTC)
+        binding = {"accountId": "paper"}
+        contract = {"conId": 42, "localSymbol": "MNQZ6"}
+        repo = SimpleNamespace(session_factory=None, fetch_one=AsyncMock(return_value={"state": "running"}))
+        engine = Automation(SimpleNamespace(repository=repo), None, asyncio.Event(), signals=object())
+        engine.account = AsyncMock(return_value=binding)
+        engine.authorize = AsyncMock(return_value={"owner": "owner"})
+        engine.calendar = AsyncMock(return_value=[dict(symbol="MNQ",
+            sessionOpen=(now-timedelta(hours=1)).isoformat(), sessionClose=(now+timedelta(hours=1)).isoformat())])
+        engine.update = AsyncMock()
+        row = dict(id="task", owner="owner", principal="fixture", revision=2, enabled=True,
+                   config_json=config().model_dump_json(), binding_json=json.dumps(binding),
+                   runtime_json=json.dumps(dict(revision=2, turn=turn_id, contract=contract,
+                                                qualifyAt=(now+timedelta(hours=1)).timestamp())))
+        await engine.advance(row)
+        await engine.advance(row)
+        repo.fetch_one.assert_awaited_once_with("SELECT * FROM copilot_turns WHERE id=?", (turn_id,))
+
+        committed_run = json.dumps([turn_id, "fixture"])
+        callbacks = []
+        signals = SimpleNamespace(notify=Mock())
+        session = SimpleNamespace(execute=AsyncMock(), after_commit=callbacks.append, _change_signals=signals)
+        turns = CopilotRepository(None)
+        turns._one = AsyncMock(return_value={"event_seq": 1})
+        await turns._event(session, "session", turn_id, "turn.completed", {"state": "completed"}, principal="fixture")
+        signals.notify.assert_not_called()
+        for callback in callbacks:
+            callback()
+        run_subjects = {call.args[1] for call in signals.notify.call_args_list if call.args[0] == RUN_CHANGED}
+        assert len(run_subjects) == 1
+
+        hub = SimpleNamespace(broadcast_to_user=AsyncMock(), broadcast=AsyncMock())
+        await push_automation_runs(hub, run_subjects)
+        hub.broadcast_to_user.assert_awaited_once_with(
+            STATUS_TOPIC, {"automation": True, "runId": turn_id}, username="fixture", require_authenticated=True,
+        )
+        hub.broadcast.assert_not_awaited()
+        await engine.on_run_changes({committed_run})
+        await engine.advance(row)
+        assert repo.fetch_one.await_count == 2
 
     asyncio.run(run())
 
@@ -442,7 +492,7 @@ def test_task_configuration_serializes_revisions_in_mariadb():
 
 
 def test_scheduled_analysis_and_immediate_plan_use_native_handoff_with_mariadb():
-    from src.copilot_notifications import CopilotNotifications
+    from src.copilot_conditional_events import RUN_CHANGED, automation_run_identity
     from src.copilot_service.service import CopilotService
     from src.strategy_spec_service.copilot_automation_contract import TASKS, TaskToggle, TaskWrite
     from src.strategy_spec_service.copilot_conditional import consume_live_trade
@@ -490,7 +540,8 @@ def test_scheduled_analysis_and_immediate_plan_use_native_handoff_with_mariadb()
 
             ready = asyncio.Event()
             ready.set()
-            runtime = Automation(trader, None, ready, authority=authority)
+            signals = SimpleNamespace(notify=Mock())
+            runtime = Automation(trader, None, ready, authority=authority, signals=signals)
             trader.copilot_automation = runtime
             runtime.account = AsyncMock(return_value=dict(accountId="paper", profileId="profile", environment="PAPER",
                                                           adapterId="ibkr_paper", nativeAccount="fixture"))
@@ -523,21 +574,8 @@ def test_scheduled_analysis_and_immediate_plan_use_native_handoff_with_mariadb()
                 "items": [], "nextCursor": None,
             }
             publisher = SimpleNamespace(publish=AsyncMock())
-            worker.notifications = CopilotNotifications(publisher)
-            worker.cursor = 0
-            head = await runtime.turns.event_head()
-            dispatch = asyncio.create_task(worker._dispatch())
-            try:
-                async with asyncio.timeout(2):
-                    while worker.cursor < head:
-                        await asyncio.sleep(0)
-                publisher.publish.assert_awaited_once()
-                assert publisher.publish.await_args.args[1] == {
-                    "username": "fixture", "automation": True, "runId": turn["id"],
-                }
-            finally:
-                worker.stopped.set()
-                await dispatch
+            assert [automation_run_identity(call.args[1]) for call in signals.notify.call_args_list
+                    if call.args[0] == RUN_CHANGED] == [(turn["id"], "fixture")] * 3
             assert run_record["planMonitor"] == {"status": "unconfirmed"}
             before_arm = await runtime.row(task_id)
             trader._event_publisher = publisher

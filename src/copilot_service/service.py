@@ -5,19 +5,23 @@ import time
 from contextlib import asynccontextmanager, suppress
 from decimal import Decimal
 from uuid import uuid4
+from ati_shared_sdk.common.change_signals import RESYNC_TOPIC
+from ati_shared_sdk.common.change_workers import run_change_worker
 from ati_shared_sdk.common.copilot.trade_plans import MINIMUM_RECOMMENDATION_REWARD_RISK
+from src.copilot_conditional_events import TURN_CHANGED
 from .conditional_advice import conditional_chart_request
 from .generation import GenerationRequest, StrategyGenerator, canonical
-from .repository import CopilotError
+from .repository import CopilotError, CopilotRepository
 
 
 class CopilotService:
-    def __init__(self, repository, ai, authority, *, concurrency=2,native=None,context=None,agent=None,assessments=None,notifications=None):
+    def __init__(self, repository, ai, authority, *, concurrency=2,native=None,context=None,agent=None,assessments=None,notifications=None,signals=None):
         self.repository,self.ai,self.authority = repository,ai,authority
         self.native,self.context=native,context
         self.agent=agent
         self.assessments=assessments
         self.notifications=notifications
+        self.signals = signals
         self.concurrency = max(1,min(concurrency,8))
         self.stopped = asyncio.Event()
         self.wake = asyncio.Event()
@@ -26,13 +30,19 @@ class CopilotService:
         self.running = {}
         self.listeners = {}
         self.healthy = True
+        if signals is None and isinstance(repository, CopilotRepository):
+            repository.event_listener = lambda identity: self._wake_sessions({identity})
 
     async def start(self):
         await self.repository.ensure_schema()
         if self.assessments:await self.assessments.repository.ensure_schema()
-        self.cursor = await self.repository.event_head()
         self.tasks = [asyncio.create_task(self._worker(worker)) for worker in self.workers]
-        self.tasks += [asyncio.create_task(self._heartbeat()),asyncio.create_task(self._dispatch())]
+        self.tasks.append(asyncio.create_task(self._heartbeat()))
+        if self.signals is not None:
+            self.signals.notify(RESYNC_TOPIC)
+            self.tasks.append(asyncio.create_task(run_change_worker(
+                self.signals, self._on_changes, topics={TURN_CHANGED}, logger=logging.getLogger(__name__),
+            )))
 
     async def close(self):
         self.stopped.set()
@@ -62,26 +72,15 @@ class CopilotService:
                 self.healthy = False
             await self._wait(5)
 
-    async def _dispatch(self):
-        # This scans only the durable event outbox. Browsers never poll status.
-        while not self.stopped.is_set():
-            try:
-                rows = await self.repository.notifications(self.cursor)
-                for row in rows:
-                    for queue in tuple(self.listeners.get(row['session_id'],())):
-                        if queue.empty():
-                            queue.put_nowait(True)
-                if rows:
-                    if self.notifications is not None:
-                        changed_runs = {(row['turn_id'], row['automation_principal'])
-                                        for row in rows if row.get('automation_principal')}
-                        for turn_id, principal in changed_runs:
-                            await self.notifications.automation_run(turn_id, principal)
-                    self.cursor = rows[-1]['event_id']
-                    continue
-            except Exception:
-                self.healthy = False
-            await self._wait(.5)
+    async def _on_changes(self, sessions):
+        self._wake_sessions(sessions)
+
+    def _wake_sessions(self, sessions):
+        self.wake.set()
+        for identity in self.listeners if sessions is None else sessions:
+            for queue in self.listeners.get(identity, ()):
+                if queue.empty():
+                    queue.put_nowait(True)
 
     @asynccontextmanager
     async def listen(self, session):
@@ -98,13 +97,10 @@ class CopilotService:
     async def _worker(self, worker):
         while not self.stopped.is_set():
             try:
+                self.wake.clear()
                 turn = await self.repository.claim(worker)
                 if turn is None:
-                    self.wake.clear()
-                    try:
-                        await asyncio.wait_for(self.wake.wait(),1)
-                    except asyncio.TimeoutError:
-                        pass
+                    await self.wake.wait()
                     continue
                 turn['worker_id'] = worker
                 self.running[worker] = turn

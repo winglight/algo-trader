@@ -708,6 +708,7 @@ def create_app(
                 name="strategy-spec-market-data-subscription-sync",
             )
         conditional_tasks = []
+        copilot_signals = None
         live_entry = None
         if redis_manager is not None and repository is not None:
             from .copilot_conditional import abandon_live_entry, consume_live_trade, listen_confirmed_bars, sweep_conditional_expiry, _now
@@ -720,11 +721,14 @@ def create_app(
             ready = asyncio.Event()
             app.state.copilot_conditional_listener_ready = ready
             from .copilot_automation import Automation
-            automation = Automation(conditional_service, broker_capability_client, ready)
+            from src.copilot_conditional_events import CHANGE_STREAM
+            copilot_signals = ChangeSignals(redis_manager, key=CHANGE_STREAM)
+            automation = Automation(conditional_service, broker_capability_client, ready, signals=copilot_signals)
             conditional_service.copilot_automation = automation
             live_entry.on_observation = automation.observed_trade
             conditional_tasks = [
                 asyncio.create_task(automation.run(), name="copilot-automation"),
+                asyncio.create_task(automation.listen_run_changes(), name="copilot-automation-run-events"),
                 asyncio.create_task(listen_confirmed_bars(app.state.strategy_spec_service, redis_manager, ready),
                                     name="copilot-conditional-confirmed-bars"),
                 asyncio.create_task(sweep_conditional_expiry(app.state.strategy_spec_service),
@@ -737,6 +741,8 @@ def create_app(
                 task.cancel()
             if conditional_tasks:
                 await asyncio.gather(*conditional_tasks, return_exceptions=True)
+            if copilot_signals is not None:
+                await copilot_signals.close()
             if live_entry is not None:
                 await live_entry.close()
 

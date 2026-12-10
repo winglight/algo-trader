@@ -5,9 +5,11 @@ import json
 import time
 from uuid import uuid4
 
+from ati_shared_sdk.common.change_workers import notifying_sessions, notify_committed
 from ati_shared_sdk.common.copilot.contracts import CopilotError, canonical
 from ati_shared_sdk.common.copilot.trade_plans import MINIMUM_RECOMMENDATION_REWARD_RISK
 from ati_shared_sdk.database import BaseRepository
+from src.copilot_conditional_events import RUN_CHANGED, TURN_CHANGED
 
 
 SCHEMA = (
@@ -79,6 +81,10 @@ def _recommendation_settings(value, revision):
 
 
 class CopilotRepository(BaseRepository):
+    def __init__(self, session_factory, *, signals=None):
+        super().__init__(notifying_sessions(session_factory, signals))
+        self.event_listener = None
+
     async def ensure_schema(self):
         for sql in SCHEMA:
             await self.execute(sql)
@@ -170,11 +176,22 @@ class CopilotRepository(BaseRepository):
         await self.execute("""UPDATE copilot_turns SET automation_plan_error=?
             WHERE id=? AND request_id LIKE 'auto:%' AND state='completed'""", (code, turn_id))
 
-    async def _event(self, session, identity, turn, kind, payload):
+    async def _event(self, session, identity, turn, kind, payload, *, principal=None):
         await session.execute('UPDATE copilot_sessions SET event_seq=event_seq+1,updated_at=? WHERE id=?', (time.time(),identity))
         row = await self._one(session,'SELECT event_seq FROM copilot_sessions WHERE id=?',(identity,))
         await session.execute('INSERT INTO copilot_events (session_id,turn_id,sequence,event_type,payload_json,created_at) VALUES (?,?,?,?,?,?)',
                               (identity,turn,row['event_seq'],kind,canonical(payload),time.time()))
+        notify_committed(session, TURN_CHANGED, identity)
+        if self.event_listener is not None:
+            session.after_commit(lambda: self.event_listener(identity))
+        if principal:
+            notify_committed(session, RUN_CHANGED, canonical([turn, principal]))
+
+    @staticmethod
+    def _automation_principal(request_id, payload):
+        if request_id.startswith('auto:') and payload.get('_automation'):
+            return payload.get('_principal')
+        return None
 
     async def begin(self, owner, identity, request_id, payload):
         digest = hashlib.sha256(canonical({key:value for key,value in payload.items() if not key.startswith('_')}).encode()).hexdigest()
@@ -197,7 +214,8 @@ class CopilotRepository(BaseRepository):
                 payload = dict(payload, _minimumRewardRisk=format(threshold.normalize(), 'f'))
             await session.execute('INSERT INTO copilot_turns (id,session_id,request_id,input_digest,feature,state,input_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)',
                                   (turn,identity,request_id,digest,payload['feature'],'queued',canonical(payload),time.time(),time.time()))
-            await self._event(session,identity,turn,'turn.accepted',dict(turnId=turn,state='queued'))
+            await self._event(session,identity,turn,'turn.accepted',dict(turnId=turn,state='queued'),
+                              principal=self._automation_principal(request_id, payload))
         return dict(id=turn,state='queued',duplicate=False)
 
     async def claim(self, worker):
@@ -206,8 +224,9 @@ class CopilotRepository(BaseRepository):
             if row is None:
                 return None
             await session.execute("UPDATE copilot_turns SET state='running',worker_id=?,lease_until=?,updated_at=? WHERE id=?",(worker,time.time()+30,time.time(),row['id']))
-            await self._event(session,row['session_id'],row['id'],'turn.started',dict(turnId=row['id'],state='running'))
-        row['input'] = json.loads(row['input_json'])
+            row['input'] = json.loads(row['input_json'])
+            await self._event(session,row['session_id'],row['id'],'turn.started',dict(turnId=row['id'],state='running'),
+                              principal=self._automation_principal(row['request_id'], row['input']))
         return row
 
     async def heartbeat(self, worker):
@@ -227,7 +246,7 @@ class CopilotRepository(BaseRepository):
 
     async def finish(self, turn, worker, *, result=None, error=None, expired=False):
         async with self.session_factory() as session:
-            row = await self._one(session,"SELECT session_id,lease_until,feature FROM copilot_turns WHERE id=? AND worker_id=? AND state='running' FOR UPDATE",(turn,worker))
+            row = await self._one(session,"SELECT session_id,lease_until,feature,request_id,input_json FROM copilot_turns WHERE id=? AND worker_id=? AND state='running' FOR UPDATE",(turn,worker))
             if row is None or (expired and row['lease_until'] >= time.time()):
                 return False
             state = 'outcome_unknown' if expired or error in {'COPILOT_OUTCOME_UNKNOWN','COPILOT_ADOPTION_OUTCOME_UNKNOWN'} else 'failed' if error else 'completed'
@@ -240,7 +259,8 @@ class CopilotRepository(BaseRepository):
                                   (state,canonical(result) if result is not None else None,error,time.time(),turn))
             await session.execute('UPDATE copilot_sessions SET active_turn=NULL WHERE id=? AND active_turn=?',(row['session_id'],turn))
             await self._event(session,row['session_id'],turn,'turn.completed' if not error else 'turn.failed',
-                              dict(turnId=turn,state=state,result=self.summary(result) if row['feature']=='strategy.generate' else result,errorCode=error))
+                              dict(turnId=turn,state=state,result=self.summary(result) if row['feature']=='strategy.generate' else result,errorCode=error),
+                              principal=self._automation_principal(row['request_id'], json.loads(row['input_json'])))
         return True
 
     async def events(self, owner, identity, after, limit=200):
@@ -276,7 +296,8 @@ class CopilotRepository(BaseRepository):
                 return dict(id=turn,state=row['state'],interrupted=False)
             await session.execute("UPDATE copilot_turns SET state='interrupted',updated_at=? WHERE id=?",(time.time(),turn))
             await session.execute('UPDATE copilot_sessions SET active_turn=NULL WHERE id=? AND active_turn=?',(row['session_id'],turn))
-            await self._event(session,row['session_id'],turn,'turn.interrupted',dict(turnId=turn,state='interrupted'))
+            await self._event(session,row['session_id'],turn,'turn.interrupted',dict(turnId=turn,state='interrupted'),
+                              principal=self._automation_principal(row['request_id'], json.loads(row['input_json'])))
             return dict(id=turn,state='interrupted',interrupted=True)
 
     async def artifact(self, owner, identity, version=None):
@@ -334,16 +355,3 @@ class CopilotRepository(BaseRepository):
         if row is None:
             raise CopilotError('COPILOT_NOT_FOUND',404)
         return dict(id=row['id'],sessionId=row['session_id'],input=json.loads(row['input_json']),result=json.loads(row['result_json']))
-
-    async def event_head(self):
-        row = await self.fetch_one('SELECT MAX(event_id) AS head FROM copilot_events')
-        return int(row['head'] or 0)
-
-    async def notifications(self, after):
-        return await self.fetch_all("""SELECT e.event_id,e.session_id,e.turn_id,
-            JSON_UNQUOTE(JSON_EXTRACT(t.input_json,'$._principal')) AS automation_principal
-            FROM copilot_events e LEFT JOIN copilot_turns t
-            ON t.id=e.turn_id AND t.request_id LIKE 'auto:%'
-            AND e.event_type IN ('turn.accepted','turn.started','turn.completed','turn.failed','turn.interrupted')
-            AND JSON_EXTRACT(t.input_json,'$._automation') IS NOT NULL
-            WHERE e.event_id>? ORDER BY e.event_id LIMIT 256""", (after,))

@@ -344,12 +344,17 @@ def create_app(service,*,jwt_secret,start_callbacks=(),close_callbacks=()):
                         yield f'id: {after}\nevent: copilot\ndata: {canonical(row)}\n\n'
                     if len(rows)==200:
                         continue
-                    remaining=(user.expires_at-datetime.now(timezone.utc)).total_seconds()
-                    if remaining<=0:
-                        return
-                    try:
-                        await asyncio.wait_for(queue.get(),min(15,remaining))
-                    except asyncio.TimeoutError:
-                        yield ': keepalive\n\n'
+                    while True:
+                        remaining=(user.expires_at-datetime.now(timezone.utc)).total_seconds()
+                        if remaining<=0:
+                            return
+                        try:
+                            await asyncio.wait_for(queue.get(),min(15,remaining))
+                            break
+                        except asyncio.TimeoutError:
+                            current=await service.authority.authorize(user.username)
+                            if user.is_expired or current['owner']!=owner['owner']:
+                                return
+                            yield ': keepalive\n\n'
         return StreamingResponse(stream(),media_type='text/event-stream',headers={'X-Accel-Buffering':'no','Cache-Control':'no-store'})
     return app

@@ -31,10 +31,6 @@ class CopilotNotifications:
         self._publisher = publisher
         self._pending = set()
 
-    async def automation_run(self, turn_id, username):
-        from src.copilot_conditional_events import STATUS_TOPIC
-        await self._publish({'username': username, 'automation': True, 'runId': turn_id}, topic=STATUS_TOPIC)
-
     def reply(self, turn_id, username, feature, result):
         plans = result.get('tradePlans') or result.get('contingencyPlans') or []
         if plans:
@@ -88,10 +84,10 @@ class CopilotNotifications:
         self._pending.add(task)
         task.add_done_callback(self._pending.discard)
 
-    async def _publish(self, envelope, *, topic=CHANNEL):
+    async def _publish(self, envelope):
         try:
             async with asyncio.timeout(2):
-                await self._publisher.publish(topic, envelope)
+                await self._publisher.publish(CHANNEL, envelope)
         except Exception:
             LOGGER.warning('Copilot notification delivery failed', exc_info=True)
 
