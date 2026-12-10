@@ -194,12 +194,13 @@ async def test_initial_handoff_waits_for_live_position_projection_to_converge(mo
     monkeypatch.setattr(protection, "_prepare_initial_stops", prepare)
     handoffs = LivePositionOrders()
     key = ("initial_stop", context.account, context.contract_id)
-    for clock.now in (100.0, 101.0, 109.0):
+    for clock.now in (100.0, 101.0):
         handoffs.enqueue(key, partial(protection._refresh_initial_stop, context))
         await handoffs.stop()
 
     assert not prepared
-    assert protection.service._orders_client.strategy_positions.await_count == 1
+    assert protection.service._orders_client.strategy_positions.await_count == 2
+    assert not protection._initial_stop_retry_at
     assert not any("Live position order handoff failed" in rec.getMessage() for rec in caplog.records)
     assert sum("strategy_position_projection_not_converged" in rec.getMessage() for rec in caplog.records) == 1
 
@@ -208,12 +209,13 @@ async def test_initial_handoff_waits_for_live_position_projection_to_converge(mo
         "quantity": 1, "side": "LONG", "ownerId": "MANUAL", "strategyName": "Manual",
         "positionId": "synthetic-cycle", "avgCost": 100, "openedAt": "2026-12-08T00:00:00Z", "entryLinks": [],
     }]
-    clock.now = 110.0
+    clock.now = 102.0
     handoffs.enqueue(key, partial(protection._refresh_initial_stop, context))
     await handoffs.stop()
 
-    assert protection.service._orders_client.strategy_positions.await_count == 2
+    assert protection.service._orders_client.strategy_positions.await_count == 3
     assert [current.position_lifecycle_id for current in prepared] == ["synthetic-cycle"]
+    assert not protection._initial_stop_projection_log_at
 
 
 @pytest.mark.asyncio
