@@ -1,6 +1,7 @@
 """Wait before collecting short-lived evidence, across recovery generations."""
 import asyncio
 from datetime import datetime, timedelta, timezone
+from contextlib import asynccontextmanager
 from types import SimpleNamespace as N
 from unittest.mock import AsyncMock
 import pytest
@@ -8,6 +9,7 @@ from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.models import ExecutionTarget
 from src.risk_service.options_guardian import OptionGuardian
+from src.risk_service.options_protection import OptionProtectionRepository
 
 
 def details(account='synthetic', generation=1):
@@ -41,6 +43,43 @@ async def test_register_confirmed_open_from_its_retained_order_when_the_live_jou
         repository.track_confirmed_open.assert_not_awaited()
     orders.research_snapshot.assert_awaited_once_with(scope)
     orders.protection_snapshot.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('enabled', [True, False])
+async def test_initial_trail_stop_is_retained_before_first_fill(enabled):
+    from ati_shared_sdk.common.options.confirmed_open import ConfirmedOptionOpen
+    from tests.orders.test_options_groups_mariadb import inputs
+
+    target = details().session.execution_target
+    spec, _ = inputs(target)
+    raw = spec.model_dump(mode='json')
+    raw['entry_policy'].update(mode='MANUAL_START',trigger='IMMEDIATE_WHEN_ELIGIBLE',schedule=None)
+    raw['confirmation']['manual_override_reason'] = 'USER_FIXED_PER_LEG_LIMIT_PRICES'
+    opening = ConfirmedOptionOpen(order_id='opening-trail',spec=raw,trail_stop_enabled=enabled)
+    # The optional setting cannot change the accepted order or native identity.
+    original = ConfirmedOptionOpen(order_id=opening.order_id,spec=opening.spec)
+    assert opening.command(1) == original.command(1)
+    assert ('trail_stop_enabled' in opening.model_dump(mode='json')) is enabled
+    scope = opening.scope()
+    now = datetime.now(timezone.utc)
+    lease = N(execution_target=target,protection_session_id=scope.protection_session_id,
+        guardian_instance_id='guardian',guardian_epoch=1,expires_at=utc_string(now+timedelta(seconds=30)))
+
+    @asynccontextmanager
+    async def sessions():
+        yield N(execute=AsyncMock(),after_commit=lambda _: None)
+
+    repository = OptionProtectionRepository(N(sessions=sessions,_lock=AsyncMock()))
+    repository._read = AsyncMock(side_effect=OptionDomainError('PROTECTION_NOT_FOUND','missing',status=404))
+    repository._now = AsyncMock(return_value=now)
+    async def save(_session, value, *_args, **_kwargs):
+        return value
+    repository._save = AsyncMock(side_effect=save)
+    result = await repository.track_confirmed_open(opening,N(query=scope,checkpoint='a'*64),lease)
+    assert result.trail_activation_pending is enabled
+    assert result.session.actual_legs == []
+    assert result.trail_mode is None
 
 
 @pytest.mark.asyncio

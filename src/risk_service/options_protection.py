@@ -320,7 +320,7 @@ class OptionProtectionRepository:
                 lease_expires_at=lease.expires_at, active_close_group_id=None, orders_checkpoint=orders.checkpoint,
                 account_checkpoint='ACCOUNT_OBSERVATION_PENDING', resource_version=1), spec=spec, reservation_id=None,
                 health_reasons=["PROTECTION_INPUTS_REQUIRED"], active_close_intent_id=None,
-                close_reason=None, requested_groups=None)
+                close_reason=None, requested_groups=None, trail_activation_pending=request.trail_stop_enabled)
             result = await self._save(session, details, "PROTECTION_TRACKING_STARTED", create=True)
             notify_committed(session, 'risk.options.command', account_key(target))
             return result
