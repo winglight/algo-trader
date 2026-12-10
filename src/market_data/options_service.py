@@ -134,10 +134,13 @@ class OptionMarketService:
         if query.context.broker != 'IBKR':
             return await self.snapshot(query)
         guard, capabilities, bindings = await self._qualified(query)
-        feed = select_option_feed(capabilities, query.feed)
+        frozen_only = query.feed == 'IBKR_FROZEN'
+        feed = 'IBKR_FROZEN' if frozen_only else select_option_feed(capabilities, query.feed)
         records = [self.chain_observations.cached(self._chain_observation_key(guard, feed, binding), valid=lambda _: True)
                    for binding in bindings]
-        if capabilities.quotes.status in {'UNSUPPORTED','UNKNOWN','DENIED','TEMPORARILY_UNAVAILABLE'}:
+        if frozen_only:
+            require(all(records), 'MODEL_IV_MISSING', 'The frozen stream has no qualified provider IV for this leg.')
+        elif capabilities.quotes.status in {'UNSUPPORTED','UNKNOWN','DENIED','TEMPORARILY_UNAVAILABLE'}:
             return await self.snapshot(query)
         if query.feed is None and not all(record and record[0].iv_decimal is not None for record in records):
             frozen = [self.chain_observations.cached(self._chain_observation_key(guard, 'IBKR_FROZEN', binding),

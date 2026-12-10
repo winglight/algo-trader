@@ -94,6 +94,13 @@ async def test_chain_model_uses_frozen_broker_iv_without_frozen_book(monkeypatch
     assert service._native_cached.await_count == 1
     key = service._chain_observation_key(guard, 'IBKR_LIVE', binding)
     assert service.chain_observations.cached(key, valid=lambda _: True) is None
+    explicit = query.model_copy(update={'feed':'IBKR_FROZEN'})
+    assert (await service.chain_model_snapshot(explicit)).quotes == result.quotes
+    service.chain_observations.values.clear()
+    from ati_shared_sdk.common.options.errors import OptionDomainError
+    with pytest.raises(OptionDomainError, match='no qualified provider IV'):
+        await service.chain_model_snapshot(explicit)
+    assert service._native_cached.await_count == 1
     await service.aclose()
 
 
