@@ -196,6 +196,8 @@ async def read_native(app, runtime, parsed, response_type, method):
         # Keep provider status/type visible to diagnose a failed read. Never
         # log request payloads, credentials, URLs or native response bodies.
         kind = _log_native_read_failure(method, exc)
+        if method == 'option_history' and exc.details.get('operation') == 'OPTION_SESSION_VOLUME':
+            raise OptionDomainError('OPTION_SESSION_VOLUME_TIMEOUT', str(exc), status=504) from exc
         message = f"Broker native read is unavailable (resource_kind={kind})."
         if method == 'option_history' and isinstance(exc.__cause__, TimeoutError):
             message = 'Broker native option history timed out before the read completed (resource_kind=OPTION_HISTORY).'
