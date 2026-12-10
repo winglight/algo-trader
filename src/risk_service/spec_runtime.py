@@ -273,6 +273,11 @@ def no_overnight_exit_decision(
     if state is None or abs(quantity) <= 1e-9:
         return None
     rule, result = state
+    if result.get("reasonCode") == "POSITION_TIMESTAMP_INVALID":
+        # A new fill can arrive before the risk observation clock reaches its
+        # broker timestamp. Its entry session is not yet proven; let the next
+        # observation evaluate it rather than selling on a clock conflict.
+        return None
     if position_entry is None:
         result = {**result, "forceCloseDue": True,
                   "reason": "position entry timestamp is required for session risk",
