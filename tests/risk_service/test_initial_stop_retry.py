@@ -174,3 +174,65 @@ async def test_handoff_worker_does_not_repeat_unavailable_orders_work(monkeypatc
         "Initial stop awaits Orders evidence" in record.getMessage()
         for record in caplog.records
     ) == 1
+
+
+@pytest.mark.asyncio
+async def test_initial_handoff_waits_for_live_position_projection_to_converge(monkeypatch, caplog):
+    from src.risk_service.strategy_positions import contexts
+
+    protection, context, clock = setup_protection(monkeypatch)
+    projection = {"schemaVersion": "strategy-positions.v1", "positions": []}
+    protection.service._orders_client = SimpleNamespace(strategy_positions=AsyncMock(return_value=projection))
+    protection.service._exit_position_epsilon = 1e-9
+    protection.service._spec_runtime_registry = SimpleNamespace(resolve_by_strategy_identity=lambda **_: None)
+    protection.service._parse_datetime_value = lambda value: value
+    prepared = []
+
+    async def prepare(current):
+        prepared.extend(await contexts(protection.service, current))
+
+    monkeypatch.setattr(protection, "_prepare_initial_stops", prepare)
+    handoffs = LivePositionOrders()
+    key = ("initial_stop", context.account, context.contract_id)
+    for clock.now in (100.0, 101.0, 109.0):
+        handoffs.enqueue(key, partial(protection._refresh_initial_stop, context))
+        await handoffs.stop()
+
+    assert not prepared
+    assert protection.service._orders_client.strategy_positions.await_count == 1
+    assert not any("Live position order handoff failed" in rec.getMessage() for rec in caplog.records)
+    assert sum("strategy_position_projection_not_converged" in rec.getMessage() for rec in caplog.records) == 1
+
+    projection["positions"] = [{
+        "symbol": context.symbol, "account": context.account, "contractId": context.contract_id,
+        "quantity": 1, "side": "LONG", "ownerId": "MANUAL", "strategyName": "Manual",
+        "positionId": "synthetic-cycle", "avgCost": 100, "openedAt": "2026-12-08T00:00:00Z", "entryLinks": [],
+    }]
+    clock.now = 110.0
+    handoffs.enqueue(key, partial(protection._refresh_initial_stop, context))
+    await handoffs.stop()
+
+    assert protection.service._orders_client.strategy_positions.await_count == 2
+    assert [current.position_lifecycle_id for current in prepared] == ["synthetic-cycle"]
+
+
+@pytest.mark.asyncio
+async def test_initial_handoff_does_not_treat_non_finite_quantities_as_pending(monkeypatch):
+    from src.risk_service.strategy_positions import contexts, PositionProjectionPending
+
+    protection, context, _ = setup_protection(monkeypatch)
+    projection = {"schemaVersion": "strategy-positions.v1", "positions": [{
+        "symbol": context.symbol, "account": context.account, "contractId": context.contract_id,
+        "quantity": float("nan"), "side": "LONG",
+    }]}
+    protection.service._orders_client = SimpleNamespace(strategy_positions=AsyncMock(return_value=projection))
+    protection.service._exit_position_epsilon = 1e-9
+
+    async def prepare(current):
+        await contexts(protection.service, current)
+
+    monkeypatch.setattr(protection, "_prepare_initial_stops", prepare)
+    with pytest.raises(ValueError, match="strategy_position_projection_not_converged") as raised:
+        await protection._refresh_initial_stop(context)
+    assert not isinstance(raised.value, PositionProjectionPending)
+    assert protection._initial_stop_retry_at == {}
