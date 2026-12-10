@@ -218,6 +218,58 @@ async def test_live_sweep_uses_clock_after_reading_new_position(monkeypatch, at_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["in_session", "at_cutoff", "persistent_future", "explicit_observation"])
+async def test_live_session_sweep_observes_clock_after_calendar_await(monkeypatch, scenario):
+    from datetime import timedelta
+
+    from src.risk_service import session_risk
+
+    risk, _, orders = await service()
+    rec = risk._spec_runtime_registry.records()[0]
+    observed_at = NOW if scenario == "at_cutoff" else datetime(2026, 11, 27, 16, tzinfo=timezone.utc)
+    opened_at = observed_at - timedelta(seconds=1)
+    clock_time = observed_at - timedelta(seconds=2)
+    explicit = clock_time if scenario == "explicit_observation" else None
+    calendar_calls = 0
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock_time.astimezone(tz)
+
+    async def strategy_positions(symbol):
+        return {"schemaVersion": "strategy-positions.v1", "positions": [{
+            "account": "DU1", "symbol": symbol, "contractId": 123,
+            "ownerId": "spec-deployment:10", "workflowId": rec.workflow_id,
+            "specHash": rec.spec_hash, "side": "LONG", "quantity": 1,
+            "avgCost": 20000, "strategyName": "Synthetic session strategy",
+            "positionId": "new-position", "openedAt": opened_at.isoformat(),
+            "entryLinks": [{"order_id": "1", "quantity": "1"}],
+        }]}
+
+    async def load_calendar(record, symbol, timestamp):
+        nonlocal calendar_calls, clock_time
+        calendar_calls += 1
+        if calendar_calls == 2 and scenario != "persistent_future":
+            clock_time = observed_at
+        return WINDOWS
+
+    monkeypatch.setattr(session_risk, "datetime", Clock)
+    orders.strategy_positions = strategy_positions
+    risk.set_session_calendar_loader(load_calendar)
+    await risk.enforce_no_overnight_positions(explicit)
+
+    assert calendar_calls == 2
+    if scenario == "in_session":
+        assert not orders.submissions
+    else:
+        assert len(orders.submissions) == 1
+        reason = ("position must be flattened by its exchange session cutoff" if scenario == "at_cutoff"
+                  else "position entry is later than the current risk observation")
+        assert reason in orders.submissions[0].notes
+
+
+@pytest.mark.asyncio
 async def test_fixed_clock_liquidates_without_broker_calendar_or_price():
     risk, account, orders = await service()
     rec = risk._spec_runtime_registry.records()[0]

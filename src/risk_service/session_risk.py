@@ -438,8 +438,12 @@ class NoOvernightPositionSupervisor:
                 # A fill can arrive while Account and Orders are being read.
                 # Sample the live clock after both reads so that fill can be evaluated.
                 position_entry = service._spec_position_opened_at(context)
+                calendar_at = timestamp or datetime.now(timezone.utc)
+                await service.refresh_session_calendar(record, position.symbol, calendar_at)
+                # Calendar retrieval can outlast a brief broker/service clock
+                # gap. Take the live observation after the last awaited read;
+                # an explicit replay timestamp remains authoritative.
                 observed_at = timestamp or datetime.now(timezone.utc)
-                await service.refresh_session_calendar(record, position.symbol, observed_at)
                 decision = no_overnight_exit_decision(record, symbol=position.symbol,
                     quantity=context.quantity, timestamp=observed_at, position_entry=position_entry)
                 if decision is None:
