@@ -83,6 +83,7 @@ class PositionProtection:
         self._checked = {}
         self._receipts = {}
         self._initial_stop_retry_at = {}
+        self._initial_stop_projection_log_at = {}
 
     def invalidate_policy(self):
         self._policy.clear()
@@ -399,6 +400,9 @@ class PositionProtection:
         self._initial_stop_retry_at = {
             key: until for key, until in self._initial_stop_retry_at.items() if until > now
         }
+        self._initial_stop_projection_log_at = {
+            key: until for key, until in self._initial_stop_projection_log_at.items() if until > now
+        }
         for position in positions:
             if not position.quantity or position.sec_type not in {"FUT", "STK"} or not position.contract_id:
                 continue
@@ -420,7 +424,17 @@ class PositionProtection:
             return
         try:
             await self._prepare_initial_stops(context)
-        except (OrdersClientResponseError, OrdersClientUnavailable, PositionProjectionPending) as exc:
+        except PositionProjectionPending as exc:
+            # Orders is reachable. The next source update may already contain
+            # valid ownership, so throttle only logs, never the protection read.
+            now = time.monotonic()
+            if now >= self._initial_stop_projection_log_at.get(key, 0):
+                self._initial_stop_projection_log_at[key] = now + INITIAL_STOP_RETRY_SECONDS
+                LOGGER.warning(
+                    "Initial stop awaits matching Orders projection | symbol=%s contract_id=%s detail=%s",
+                    context.symbol, context.contract_id, exc,
+                )
+        except (OrdersClientResponseError, OrdersClientUnavailable) as exc:
             if isinstance(exc, OrdersClientResponseError) and exc.status_code != 503:
                 raise
             self._initial_stop_retry_at[key] = time.monotonic() + INITIAL_STOP_RETRY_SECONDS
@@ -429,6 +443,8 @@ class PositionProtection:
                 "Initial stop awaits Orders evidence | symbol=%s contract_id=%s retry_in=%ss detail=%s",
                 context.symbol, context.contract_id, INITIAL_STOP_RETRY_SECONDS, detail,
             )
+        else:
+            self._initial_stop_projection_log_at.pop(key, None)
 
     async def _prepare_initial_stops(self, base):
         from ati_shared_sdk.common.ee_engine import initialize_ee_entry_protection
