@@ -29,8 +29,11 @@ class SpecRuntimeClient:
         self._generation = 0
         self._reloads_inflight = 0
 
-    async def _request(self, method, path, **kwargs):
+    async def _request(self, method, path, *, fresh_discovery=False, **kwargs):
         config = await self.resolver.resolve()
+        if fresh_discovery and not config.base_url:
+            # A registry commit is new evidence even inside the negative TTL.
+            config = await self.resolver.resolve(force=True)
         base_url = config.base_url
         if not base_url:
             raise RuntimeError('Strategy SPEC service endpoint is unavailable')
@@ -131,13 +134,14 @@ class SpecRuntimeClient:
         self._market_snapshots.pop(symbol, None)
         self._loads.pop((self._generation, symbol), None)
 
-    async def reload(self) -> None:
+    async def reload(self, *, fresh_discovery: bool = False) -> None:
         # An older in-flight read may not overwrite registrations after reload.
         self._generation += 1
         self._market_snapshots.clear()
         self._reloads_inflight += 1
         try:
-            await self._request('POST', '/internal/runtime/risk-spec/reload')
+            await self._request('POST', '/internal/runtime/risk-spec/reload',
+                                fresh_discovery=fresh_discovery)
             self._failed_until.clear()
         finally:
             self._generation += 1
