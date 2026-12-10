@@ -413,12 +413,14 @@ class PositionProtection:
             )
 
     async def _refresh_initial_stop(self, context):
+        from .strategy_positions import PositionProjectionPending
+
         key = (context.account, context.contract_id, context.quantity)
         if time.monotonic() < self._initial_stop_retry_at.get(key, 0):
             return
         try:
             await self._prepare_initial_stops(context)
-        except (OrdersClientResponseError, OrdersClientUnavailable) as exc:
+        except (OrdersClientResponseError, OrdersClientUnavailable, PositionProjectionPending) as exc:
             if isinstance(exc, OrdersClientResponseError) and exc.status_code != 503:
                 raise
             self._initial_stop_retry_at[key] = time.monotonic() + INITIAL_STOP_RETRY_SECONDS
