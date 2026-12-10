@@ -21,7 +21,6 @@ from ati_shared_sdk.common.orders_api import (
     OrderServiceClient,
     OrderServiceResponseError,
     OrderServiceUnavailable,
-    OrderSyncResponse,
 )
 from src.server.order_views import order_list_view
 from src.server.trading_views import is_option_record
@@ -1135,45 +1134,6 @@ async def cancel_all_orders(
     except OrderServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
     return dict(result)
-
-
-@router.post(
-    "/sync",
-    summary="Synchronise order state with the downstream broker",
-)
-async def sync_orders(
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, Any]:
-    client = _get_orders_client(request)
-    timeout_base = getattr(request.app.state, "orders_client_timeout", None)
-    timeout_multiplier = 3.0
-    base_timeout = float(timeout_base or 5.0)
-    sync_timeout = max(base_timeout * timeout_multiplier, 60.0)
-    try:
-        result: OrderSyncResponse = await client.sync_orders(timeout=sync_timeout)
-    except OrderServiceUnavailable as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
-    except OrderServiceResponseError as exc:
-        raise _handle_response_error(exc) from exc
-
-    payload = {
-        "accepted": bool(result.accepted),
-        "job_id": result.job_id,
-        "started": bool(result.started),
-        "status": result.status,
-        "received_at": result.received_at.isoformat(),
-    }
-    _emit_audit_event(
-        request,
-        event_name="order.sync.requested",
-        level="info" if payload["accepted"] else "warn",
-        params=dict(payload),
-    )
-    return payload
 
 
 compat_router.include_router(router)

@@ -1583,20 +1583,6 @@
       "implementation": "native_handler"
     },
     {
-      "name": "local_options_reconciliation",
-      "module": "options",
-      "operationId": "local_options_reconciliation@da7ff67242e50c1deb999b99add0bed3fa9ffeb95a900eac739b4ab00738f30f",
-      "scopes": [
-        "local-options:connect",
-        "local-options:read"
-      ],
-      "native": {
-        "method": "GET",
-        "path": "/options-api/v1/rounds/{round_id}/reconciliation"
-      },
-      "implementation": "native_handler"
-    },
-    {
       "name": "local_options_record_issue_retest",
       "module": "options",
       "operationId": "local_options_record_issue_retest@98bf2fa822efaed9c3870ab3513710ca73a63ccf06a12eeb0ffa4d5d9452cb07",
@@ -3757,14 +3743,6 @@
         "local_orders_spec_metrics"
       ],
       "reason": "Exact reviewed native contract; native authorization and final Risk remain authoritative."
-    },
-    {
-      "method": "POST",
-      "path": "/orders/sync",
-      "summary": "Synchronise order state with the downstream broker",
-      "exposure": "NOT_EXPOSED",
-      "tools": [],
-      "reason": "No reviewed typed/idempotent contract currently exists; native UI/API remains available."
     },
     {
       "method": "DELETE",

@@ -21,6 +21,8 @@ LEASE_RENEWAL_LEAD = timedelta(seconds=9)
 # An outage can outlast both normal deadlines while the quote stream is also
 # down. Give an exposed session a bounded chance to recover its Orders fence.
 LEASE_RECOVERY_DELAYS = (1, 2, 4, 8, 16, 30)
+MARKET_TIMERS = {'lease_renewal', 'lease_expiry', 'lease_recovery', 'quote_expiry',
+                 'due', 'exit_session', 'expiry_exit', 'carry_checkpoint', 'carry_deadline'}
 
 
 class GuardianRuntime:
@@ -44,6 +46,7 @@ class GuardianRuntime:
         self.price_tasks, self.price_dirty = {}, set()
         self.calendar_legs, self.calendar_pending = {}, set()
         self.calendar_slots = asyncio.Semaphore(8)
+        self.market_paused, self.market_checking, self.native_pending = set(), set(), set()
 
     def spawn(self, operation):
         task = asyncio.create_task(operation)
@@ -152,6 +155,8 @@ class GuardianRuntime:
             failures += 1
 
     def quote_changed(self, identity):
+        if self.market_blocked(identity):
+            return
         details = self.details[identity]
         state = details.session
         if (identity, 'exit_session') in self.timers or EXIT_EXPIRY_SETTLEMENT_PENDING in getattr(details, 'health_reasons', ()):
@@ -180,7 +185,7 @@ class GuardianRuntime:
 
     async def evaluate_prices(self, identity):
         try:
-            while identity in self.price_dirty and identity in self.details:
+            while identity in self.price_dirty and identity in self.details and not self.market_blocked(identity):
                 self.price_dirty.discard(identity)
                 details = self.details[identity]
                 if not quote_rule_eligible(details):
@@ -210,6 +215,8 @@ class GuardianRuntime:
             self.price_tasks.pop(identity, None)
 
     def schedule(self, identity, kind, at):
+        if kind in MARKET_TIMERS and self.market_blocked(identity):
+            return
         key, token = (identity, kind), (identity, kind, at)
         existing = self.timers.get(key)
         if existing is not None and existing[0] == at:
@@ -246,12 +253,69 @@ class GuardianRuntime:
         if not legs:
             return
         identity = details.session.protection_session_id
+        if self.market_blocked(identity):
+            return
         existing = self.calendar_legs.get(identity)
         self.calendar_legs[identity] = legs
         if identity in self.calendar_pending or (existing == legs and (identity, 'calendar_refresh') in self.timers):
             return
         at = self.guardian.exit_calendar.refresh_at(details, legs, now=now)
         self.schedule(identity, 'calendar_refresh', max(at,retry_floor) if retry_floor is not None else at)
+
+    def market_blocked(self, identity):
+        return identity in self.market_paused or identity in self.market_checking
+
+    def stop_market_work(self, identity):
+        for kind in MARKET_TIMERS | {'calendar_refresh'}:
+            timer = self.timers.pop((identity, kind), None)
+            if timer is not None:
+                timer[1].cancel()
+        for tasks in (self.watchers, self.price_tasks, self.review_tasks, self.quote_deadlines):
+            task = tasks.get(identity)
+            if task is not None and task is not asyncio.current_task():
+                task.cancel()
+        self.watchers.pop(identity, None)
+        self.price_dirty.discard(identity)
+        self.review_dirty.discard(identity)
+        self.covered.discard(identity)
+        self.quote_expired.discard(identity)
+        self.lease_retries.pop(identity, None)
+        self.fired.difference_update(token for token in tuple(self.fired)
+                                     if token[0] == identity and token[1] in MARKET_TIMERS)
+
+    async def check_market_session(self, identity):
+        details = self.details[identity]
+        calendar, legs = self.guardian.exit_calendar, details.spec.legs
+        initial = identity in self.market_checking
+        now = datetime.now(timezone.utc)
+        closed, at = calendar.market_boundary(details, legs, now=now)
+        if closed is None and at <= now:
+            try:
+                async with self.calendar_slots:
+                    await calendar.preload(details, legs, now=datetime.now(timezone.utc))
+            except OptionDomainError as exc:
+                LOGGER.warning('Option market session awaits broker calendar: %s', exc.code)
+            except Exception:
+                LOGGER.exception('Option market session could not read the broker calendar')
+            details = self.details.get(identity)
+            if details is None:
+                return
+            now = datetime.now(timezone.utc)
+            closed, at = calendar.market_boundary(details, legs, now=now)
+        self.market_checking.discard(identity)
+        # Keep a verified closure through a temporary outage at day rollover.
+        self.schedule(identity, 'market_session', max(at, now+timedelta(seconds=30)) if closed is None else at)
+        was_paused = identity in self.market_paused
+        if closed:
+            self.market_paused.add(identity)
+            self.stop_market_work(identity)
+        elif closed is False or not was_paused:
+            self.market_paused.discard(identity)
+            if initial or was_paused:
+                await self.track(details)
+                if (details.exit_policy_override or details.spec.exit_policy).overnight == 'REVIEW_DAILY':
+                    self.refresh(details.session.execution_target)
+                self.enqueue(identity, observe=True)
 
     async def track(self, details):
         state = details.session
@@ -274,9 +338,26 @@ class GuardianRuntime:
         if previous is not None and state.guardian_epoch != saved.guardian_epoch:
             self.quote_expired.discard(identity)
         self.details[identity] = details
+        calendar = getattr(self.guardian, 'exit_calendar', None)
+        if calendar is not None and details.spec.legs and (identity, 'market_session') not in self.timers:
+            if identity not in self.market_checking:
+                now = datetime.now(timezone.utc)
+                self.market_checking.add(identity)
+                self.schedule(identity, 'market_session', now)
+        if details.entry_authorization is not None:
+            self.schedule(identity, 'entry_expiry', utc_datetime(details.entry_authorization.command.expires_at))
+        if details.close_authorization is not None:
+            self.schedule(identity, 'close_expiry', utc_datetime(details.close_authorization.command.expires_at))
+        owned = {leg.leg_id for leg in getattr(state, 'actual_legs', ()) if leg.signed_contracts}
+        if owned:
+            first_expiry = min(leg.contract.expiry for leg in details.spec.legs if leg.leg_id in owned)
+            expiry_day = datetime.combine(date.fromisoformat(first_expiry), time.min, NY).astimezone(timezone.utc)
+            self.schedule(identity, 'expiry_exit_check', expiry_day)
         if (EXIT_EXPIRY_SETTLEMENT_PENDING in getattr(details, 'health_reasons', ())
                 and EXIT_EXPIRY_SETTLEMENT_PENDING not in getattr(previous, 'health_reasons', ())):
             self.refresh(state.execution_target)
+        if self.market_blocked(identity):
+            return
         model = details.entry_authorization is not None and details.entry_authorization.risk_evidence is not None and details.entry_authorization.risk_evidence.model is not None
         approval = details.overnight_approval
         carry = bool(approval and not approval.get('revoked'))
@@ -297,25 +378,27 @@ class GuardianRuntime:
                 self.schedule(identity, 'lease_renewal', expiry-LEASE_RENEWAL_LEAD)
         else:
             self.spawn(self.renew(identity, due_only=True))
-        self.schedule(identity, 'due', utc_datetime(details.effective_due_at or details.spec.exit_policy.due_at))
-        owned = {leg.leg_id for leg in getattr(state, 'actual_legs', ()) if leg.signed_contracts}
+        due = utc_datetime(details.effective_due_at or details.spec.exit_policy.due_at)
+        self.schedule(identity, 'due', due)
         if owned:
             self.schedule_calendar(details, self.calendar_legs.get(identity, details.spec.legs), now=datetime.now(timezone.utc))
-            first_expiry = min(leg.contract.expiry for leg in details.spec.legs if leg.leg_id in owned)
-            expiry_day = datetime.combine(date.fromisoformat(first_expiry), time.min, NY).astimezone(timezone.utc)
-            self.schedule(identity, 'expiry_exit_check', expiry_day)
         if details.entry_authorization is not None:
-            self.schedule(identity, 'entry_expiry', utc_datetime(details.entry_authorization.command.expires_at))
             calendar = details.entry_authorization.risk_evidence.calendar if details.entry_authorization.risk_evidence else None
             day = calendar.query.trade_date if calendar is not None else details.spec.entry_policy.trade_date
             self.schedule(identity, 'entry_window', entry_window(details.spec, day)[1])
-        if details.close_authorization is not None:
-            self.schedule(identity, 'close_expiry', utc_datetime(details.close_authorization.command.expires_at))
 
     async def deadline(self, identity, kind):
         if identity not in self.details:
             return
-        if kind in {'lease_renewal', 'lease_expiry', 'lease_recovery'}:
+        if kind == 'market_session':
+            await self.check_market_session(identity)
+        elif self.market_blocked(identity):
+            details = self.details[identity]
+            expired = kind == 'expiry_exit_check' and any(
+                leg.contract.expiry < ny_date(datetime.now(timezone.utc)) for leg in details.spec.legs)
+            if expired or kind in {'entry_expiry', 'close_expiry', 'expiry_cutoff'}:
+                self.enqueue(identity, observe=True, native=True)
+        elif kind in {'lease_renewal', 'lease_expiry', 'lease_recovery'}:
             await self.renew(identity, due_only=True)
         elif kind == 'carry_checkpoint':
             self.request_review(identity, immediate=True)
@@ -371,7 +454,7 @@ class GuardianRuntime:
 
     def request_review(self, identity, *, immediate=False):
         details = self.details.get(identity)
-        if details is None:
+        if details is None or self.market_blocked(identity):
             return
         approval = details.overnight_approval
         now = datetime.now(timezone.utc)
@@ -418,7 +501,7 @@ class GuardianRuntime:
 
     def retry_expired_writer(self, identity, attempted_state):
         current = self.details.get(identity)
-        if current is None or current.session.guardian_epoch != attempted_state.guardian_epoch:
+        if current is None or self.market_blocked(identity) or current.session.guardian_epoch != attempted_state.guardian_epoch:
             return
         now = datetime.now(timezone.utc)
         state = current.session
@@ -431,9 +514,9 @@ class GuardianRuntime:
             self.schedule(identity, 'lease_recovery', now + timedelta(seconds=LEASE_RECOVERY_DELAYS[attempt]))
             self.lease_retries[identity] = attempt + 1
 
-    async def renew(self, identity, *, enqueue=True, due_only=False):
+    async def renew(self, identity, *, enqueue=True, due_only=False, native=False):
         async with self.lease_locks.setdefault(identity, asyncio.Lock()):
-            if identity not in self.details:
+            if identity not in self.details or self.market_blocked(identity) and not native:
                 return
             state = self.details[identity].session
             now = datetime.now(timezone.utc)
@@ -484,7 +567,11 @@ class GuardianRuntime:
         except OptionDomainError:
             pass
 
-    def enqueue(self, identity, *, observe=False, account_observed=None):
+    def enqueue(self, identity, *, observe=False, account_observed=None, native=False):
+        if self.market_blocked(identity) and not native:
+            return
+        if native:
+            self.native_pending.add(identity)
         self.pending[identity] = self.pending.get(identity, False) or observe
         if account_observed is not None:
             self.account_pending[identity] = account_observed
@@ -513,6 +600,10 @@ class GuardianRuntime:
             while identity in self.pending and identity in self.details:
                 observe = self.pending.pop(identity)
                 account_observed = self.account_pending.pop(identity, None)
+                native = identity in self.native_pending
+                self.native_pending.discard(identity)
+                if self.market_blocked(identity) and not native:
+                    continue
                 state = self.details[identity].session
                 try:
                     current = await self.guardian.repository.get(identity, state.execution_target)
@@ -522,14 +613,20 @@ class GuardianRuntime:
                         # A dependency can remain down through both lease
                         # deadlines. Retry only on this actual source event,
                         # through the ordinary serialized Orders writer CAS.
-                        await self.renew(identity, enqueue=False)
+                        if native:
+                            await self.renew(identity, enqueue=False, native=True)
+                        else:
+                            await self.renew(identity, enqueue=False)
                         if identity not in self.details:
                             return
                         state = self.details[identity].session
                         current = await self.guardian.repository.get(identity, state.execution_target)
                         state = current.session
+                    closed = self.market_blocked(identity)
+                    if closed and not native:
+                        continue
                     await self.guardian.advance(current, refresh_account=False, observe=observe, observation_only=True,
-                        account_observed=account_observed)
+                        account_observed=account_observed, **({'market_closed': True} if closed else {}))
                     current = await self.guardian.repository.get(identity, state.execution_target)
                     await self.track(current)
                 except OptionDomainError as exc:
@@ -547,6 +644,12 @@ class GuardianRuntime:
                 try:
                     while key in self.dirty_accounts:
                         self.dirty_accounts.discard(key)
+                        sessions = [(identity, details) for identity, details in self.details.items()
+                                    if details.session.execution_target == target and
+                                    (not self.market_blocked(identity) or
+                                     EXIT_EXPIRY_SETTLEMENT_PENDING in getattr(details, 'health_reasons', ()))]
+                        if not sessions:
+                            continue
                         observed_account = False
                         try:
                             if self.guardian.account is not None:
@@ -556,19 +659,22 @@ class GuardianRuntime:
                             if isinstance(exc, asyncio.CancelledError):
                                 raise
                             LOGGER.warning('Guardian account collection awaits new evidence: %s', getattr(exc, 'code', type(exc).__name__))
-                        for identity, details in list(self.details.items()):
-                            if details.session.execution_target == target:
-                                self.enqueue(identity, observe=True, account_observed=observed_account)
+                        for identity, details in sessions:
+                            if identity in self.details:
+                                self.enqueue(identity, observe=True, account_observed=observed_account,
+                                             native=EXIT_EXPIRY_SETTLEMENT_PENDING in getattr(details, 'health_reasons', ()))
                 finally:
                     self.refreshes.pop(key, None)
             self.refreshes[key] = self.spawn(collect())
 
-    async def sync(self, keys=None, *, refresh=False, recover=False, renew_fences=False, review_changed=False, account_changed=False):
+    async def sync(self, keys=None, *, refresh=False, recover=False, renew_fences=False, review_changed=False,
+                   account_changed=False, financial_keys=()):
         async with self.sync_lock:
             await self._sync(keys, refresh=refresh, recover=recover, renew_fences=renew_fences, review_changed=review_changed,
-                account_changed=account_changed)
+                account_changed=account_changed, financial_keys=financial_keys)
 
-    async def _sync(self, keys=None, *, refresh=False, recover=False, renew_fences=False, review_changed=False, account_changed=False):
+    async def _sync(self, keys=None, *, refresh=False, recover=False, renew_fences=False, review_changed=False,
+                    account_changed=False, financial_keys=()):
         if recover:
             await self.guardian.recover_once()
         found, targets, after = set(), {}, ''
@@ -578,9 +684,19 @@ class GuardianRuntime:
                 state = details.session
                 identity = state.protection_session_id
                 found.add(identity)
-                if details.active_close_intent_id is None and (details.exit_policy_override or details.spec.exit_policy).overnight == 'REVIEW_DAILY':
-                    targets[account_key(state.execution_target)] = state.execution_target
+                key = account_key(state.execution_target)
+                previous = self.details.get(identity)
                 await self.track(details)
+                if self.market_blocked(identity):
+                    cancel = getattr(details, 'close_cancel_group_id', None)
+                    settlement = EXIT_EXPIRY_SETTLEMENT_PENDING in details.health_reasons
+                    if (key in financial_keys or '*' in financial_keys or account_changed and settlement
+                            or cancel is not None and cancel != getattr(previous, 'close_cancel_group_id', None)):
+                        self.enqueue(identity, observe=True, native=True,
+                                     account_observed=True if account_changed and settlement else None)
+                    continue
+                if details.active_close_intent_id is None and (details.exit_policy_override or details.spec.exit_policy).overnight == 'REVIEW_DAILY':
+                    targets[key] = state.execution_target
                 if renew_fences:
                     await self.renew(identity)
                 if review_changed:
@@ -596,10 +712,11 @@ class GuardianRuntime:
             for target in targets.values():
                 self.refresh(target)
 
-    async def sync_notified(self, keys=None, *, refresh=False, recover=False, renew_fences=False, review_changed=False, account_changed=False):
+    async def sync_notified(self, keys=None, *, refresh=False, recover=False, renew_fences=False, review_changed=False,
+                            account_changed=False, financial_keys=()):
         try:
             await self.sync(keys, refresh=refresh, recover=recover, renew_fences=renew_fences, review_changed=review_changed,
-                account_changed=account_changed)
+                account_changed=account_changed, financial_keys=financial_keys)
             self.ready.set()
             return True
         except asyncio.CancelledError:
@@ -634,7 +751,8 @@ class GuardianRuntime:
                                 for topic, _ in hints),
                             review_changed=reset or any(topic in {'risk.options.command', 'risk.options.budget',
                                 'orders.options.facts', 'runner.options.financial', 'runner.options.context'} for topic, _ in hints),
-                            account_changed=any(topic == 'options.account' for topic, _ in hints))
+                            account_changed=any(topic == 'options.account' for topic, _ in hints),
+                            financial_keys={subject for topic, subject in hints if topic == 'orders.options.facts'})
                         require(recovered, 'GUARDIAN_RECOVERY_PENDING', 'Resume protection from committed state.')
             except asyncio.CancelledError:
                 raise
@@ -647,6 +765,9 @@ class GuardianRuntime:
 
     async def drop(self, identity):
         self.details.pop(identity, None)
+        self.market_paused.discard(identity)
+        self.market_checking.discard(identity)
+        self.native_pending.discard(identity)
         self.price_dirty.discard(identity)
         price = self.price_tasks.get(identity)
         if price is not None:

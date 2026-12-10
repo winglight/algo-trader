@@ -27,9 +27,9 @@ async def prepare_perpetual_order(client, request, target):
         market_rows = await client.market_data_objects_v1(
             "okx-perpetual-demo-market-1"
         )
+        reconciliation = await client.reconcile_v2(target)
         risk_rows = await client.position_risk_v1(target)
         funding_rows = await client.funding_ledger_v1(target)
-        reconciliation = await client.reconcile_v2(target)
         if str(reconciliation.get("executionTargetId") or "") != target:
             raise ValueError("perpetual reconciliation target mismatch")
         funding_entries = [

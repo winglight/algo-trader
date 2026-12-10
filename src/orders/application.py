@@ -260,7 +260,6 @@ def _build_registration_metadata(settings: OrdersServiceSettings) -> dict[str, s
         channels={
             "status": settings.redis_status_channel,
             "fills": settings.redis_fill_channel,
-            "sync": settings.redis_sync_channel,
         },
     )
     config_metadata = ServiceConfigMetadata(rest=rest_config, redis=redis_config)
@@ -651,7 +650,7 @@ def create_app(
                 publish=service._publish_cached_spec_daily_metrics,
                 changes=option_changes,
                 order_channels=tuple(service._channel(channel) for channel in (
-                    settings.redis_status_channel, settings.redis_fill_channel, settings.redis_sync_channel,
+                    settings.redis_status_channel, settings.redis_fill_channel,
                 )),
             ), name="orders.spec-daily-snapshot"))
         app.state.order_repository = repository_obj

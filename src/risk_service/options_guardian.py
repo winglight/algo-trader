@@ -320,7 +320,7 @@ class OptionGuardian:
             await self.repository.clear_exit_session_wait(state.protection_session_id, state.execution_target,
                 owner=self.instance_id, epoch=state.guardian_epoch)
 
-    async def enforce_expiry_deadline(self, details):
+    async def enforce_expiry_deadline(self, details, *, market_closed=False):
         state = details.session
         if EXIT_EXPIRY_SETTLEMENT_PENDING in getattr(details, 'health_reasons', ()):
             return details
@@ -338,6 +338,8 @@ class OptionGuardian:
                     owner=self.instance_id, epoch=state.guardian_epoch, reason=EXIT_EXPIRY_SETTLEMENT_PENDING)
             if self._runtime is not None:
                 self._runtime.schedule(state.protection_session_id, 'expiry_cutoff', cutoff)
+        if market_closed:
+            return details
         if details.active_close_intent_id is not None and details.close_reason not in {'USER', 'PROFIT_STAGE'}:
             return details
         if due is None:
@@ -547,9 +549,10 @@ class OptionGuardian:
                 return
             after = targets[-1][0]
 
-    async def advance(self, details, *, refresh_account=True, observe=True, observation_only=False, account_observed=None):
+    async def advance(self, details, *, refresh_account=True, observe=True, observation_only=False, account_observed=None,
+                      market_closed=False):
         kwargs = dict(refresh_account=refresh_account, observe=observe,
-            observation_only=observation_only, account_observed=account_observed)
+            observation_only=observation_only, account_observed=account_observed, market_closed=market_closed)
         if details.active_close_intent_id is not None and any(leg.signed_contracts for leg in details.session.actual_legs):
             from ati_shared_sdk.common.options.account_evidence import account_key
             key = account_key(details.session.execution_target)
@@ -562,7 +565,8 @@ class OptionGuardian:
                 return await self._advance_current(details, **kwargs)
         return await self._advance_current(details, **kwargs)
 
-    async def _advance_current(self, details, *, refresh_account=True, observe=True, observation_only=False, account_observed=None):
+    async def _advance_current(self, details, *, refresh_account=True, observe=True, observation_only=False, account_observed=None,
+                               market_closed=False):
         state = details.session
         if state.guardian_owner != self.instance_id or state.lease_expires_at is None or utc_datetime(state.lease_expires_at) <= datetime.now(timezone.utc):
             return
@@ -571,7 +575,7 @@ class OptionGuardian:
             # Publish a known wait before quote or Account reads can fail.
             # Continue processing genuine financial changes and cancellations.
             waiting_for_session = False
-            if (details.active_close_intent_id is not None and details.close_authorization is None
+            if (not market_closed and details.active_close_intent_id is not None and details.close_authorization is None
                     and state.active_close_group_id is None and any(leg.signed_contracts for leg in state.actual_legs)):
                 owned = {leg.leg_id for leg in state.actual_legs if leg.signed_contracts}
                 legs = [leg for leg in details.spec.legs if leg.leg_id in owned]
@@ -594,8 +598,8 @@ class OptionGuardian:
                         None if account_observed is False else ACCOUNT_UNOBSERVED)
                 current = await self.observe(current, **kwargs)
             if current.orders_evidence is None:
-                return current if waiting_for_session else await self.evaluate(current, observation_only=observation_only)
-            current = await self.enforce_expiry_deadline(current)
+                return current if waiting_for_session or market_closed else await self.evaluate(current, observation_only=observation_only)
+            current = await self.enforce_expiry_deadline(current, market_closed=market_closed)
             authority = current.close_authorization
             if (authority is not None and utc_datetime(authority.command.expires_at) <= datetime.now(timezone.utc)
                     and all(item.order_group.order_group_id != authority.command.order_group.order_group_id
@@ -660,7 +664,7 @@ class OptionGuardian:
             if current.session.status == "FLAT_PENDING_RECONCILE":
                 await self.finalize(current)
                 return
-            canceled_group = current.close_cancel_group_id
+            canceled_group = getattr(current, 'close_cancel_group_id', None)
             if canceled_group is not None:
                 prior = next((item for item in current.orders_evidence.groups
                               if item.order_group.order_group_id == canceled_group), None)
@@ -676,7 +680,7 @@ class OptionGuardian:
             if waiting_for_session:
                 return current
             settling = EXIT_EXPIRY_SETTLEMENT_PENDING in getattr(current, 'health_reasons', ())
-            if not settling and (current.residual_exit or current.session.status == "RESIDUAL_EXPOSURE") and any(
+            if not market_closed and not settling and (current.residual_exit or current.session.status == "RESIDUAL_EXPOSURE") and any(
                     leg.signed_contracts for leg in current.session.actual_legs):
                 await self.reduce_residual(current)
                 return
@@ -689,7 +693,7 @@ class OptionGuardian:
             # trigger evaluation. Observe fills above, then spend the short
             # quote window on the actual close/replacement input checks below.
             # Partial/managed exits still evaluate every remaining leg's rules.
-            if not closing_all and not settling:
+            if not market_closed and not closing_all and not settling:
                 current = await self.evaluate(current, observation_only=observation_only)
             previous_id=current.session.active_close_group_id or (current.close_authorization.command.order_group.order_group_id
                 if current.close_authorization is not None else None)
@@ -698,7 +702,7 @@ class OptionGuardian:
             if prior is not None and prior.order_group.action in {'CLOSE','REDUCE_RESIDUAL'} and prior.order_group.status=='FILLED':
                 await self.complete_partial_close(current,previous_id)
                 return
-            if settling:
+            if market_closed or settling:
                 return
             if prior is not None and prior.order_group.action=='REDUCE_RESIDUAL' and getattr(current,'managed_leg_exits',False) and not getattr(current,'selected_leg_ids',None) and prior.order_group.status in {'CANCELED','REJECTED','EXPIRED'}:
                 await self.reduce_residual(current)

@@ -1821,34 +1821,3 @@ async def cancel_matching_exit_orders(
             for adapter_order_id, reason in result.failed
         ],
     }
-
-
-@router.post("/orders/sync", summary="Synchronize order status with IB")
-async def sync_orders(request: Request) -> dict[str, Any]:
-    service = _get_service(request)
-    request_id = getattr(request.state, "request_id", None)
-    try:
-        job_id, started = await service.start_manual_sync_with_broker(
-            lookback=timedelta(minutes=30),
-            match_window=timedelta(minutes=20),
-            include_stale=True,
-            trigger="api",
-            request_id=request_id,
-        )
-    except Exception as exc:
-        LOGGER.exception("orders.sync.enqueue_failed", exc_info=exc)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Unable to schedule orders synchronisation",
-        ) from exc
-
-    sync_state = "running" if started else "already_running"
-    return {
-        "accepted": True,
-        "job_id": job_id,
-        "started": started,
-        "status": sync_state,
-        "received_at": datetime.now(timezone.utc).isoformat(),
-    }
-
-

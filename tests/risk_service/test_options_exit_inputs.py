@@ -61,12 +61,16 @@ async def test_confirmed_closed_session_retains_exit_without_preparing_or_resend
             clock[0] = before_open + timedelta(seconds=elapsed)
             with pytest.raises(OptionDomainError,match='EXIT_SESSION_CLOSED'):
                 await guardian.close(exit_scope)
+            assert guardian.exit_calendar.market_boundary(exit_scope, exit_scope.spec.legs,
+                now=clock[0]) == (True, opening)
         market.calendar.assert_awaited_once()
         market.snapshot.assert_not_awaited()
         repository.authorize_close.assert_not_awaited()
         orders.submit_group.assert_not_awaited()
         guardian._runtime.schedule.assert_called_with('session','exit_session',opening)
         clock[0] = opening
+        assert guardian.exit_calendar.market_boundary(exit_scope, exit_scope.spec.legs, now=clock[0]) == (
+            False, datetime(2026, 12, 3, 21, 15, tzinfo=timezone.utc))
         exit_scope.session.lease_expires_at = utc_string(opening+timedelta(seconds=30))
         exit_scope.health_reasons = ['EXIT_SESSION_CLOSED']
         assert await guardian.close(exit_scope) == 'accepted'

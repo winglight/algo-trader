@@ -11,6 +11,8 @@ from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.models import ExecutionTarget
 from ati_shared_sdk.common.options.quote_bindings import frozen_quote_bindings
+from ati_shared_sdk.common.options.schedule import ny_date
+from src.risk_service.options_exit_session import CloseWindow, ExitCalendar
 from src.risk_service.options_runtime import GuardianRuntime
 from tests.orders.test_options_journal_push import until
 from tests.orders.test_options_groups_mariadb import inputs
@@ -698,6 +700,7 @@ async def test_quote_qualification_cannot_change_frozen_account_or_contract(chan
 async def test_financial_events_coalesce_account_collection_and_never_refresh_on_its_own_result():
     actor = runtime()
     target = ExecutionTarget(broker='ALPACA', environment='PAPER', account_id='account', profile_id='profile', expected_generation=1)
+    actor.details['active'] = N(session=N(execution_target=target), health_reasons=[])
     started, release = asyncio.Event(), asyncio.Event()
     async def collect(*args, **kwargs):
         started.set()
@@ -715,5 +718,62 @@ async def test_financial_events_coalesce_account_collection_and_never_refresh_on
         for _ in range(20):
             await asyncio.sleep(0)
         assert actor.guardian.account.snapshot.await_count == 2
+    finally:
+        await actor.close()
+
+
+@pytest.mark.asyncio
+async def test_closed_market_pauses_guardian_and_native_facts_still_wake_it():
+    actor = runtime()
+    now = datetime.now(timezone.utc)
+    target = ExecutionTarget(broker='ALPACA', environment='PAPER', account_id='account', profile_id='profile', expected_generation=1)
+    from ati_shared_sdk.common.options.account_evidence import account_key
+    identity = 'held'
+    state = N(protection_session_id=identity, execution_target=target, guardian_epoch=4,
+              guardian_owner='guardian', lease_expires_at=utc_string(now+timedelta(minutes=2)),
+              status='EXIT_WORKING', resource_version=5, actual_legs=[])
+    legs = [N(contract=N(contract_id='contract', expiry=ny_date(now+timedelta(days=7))))]
+    policy = N(overnight='FORBID', due_at=utc_string(now+timedelta(hours=2)))
+    spec = N(legs=legs, exit_policy=policy)
+    details = N(session=state, spec=spec, health_reasons=[], entry_authorization=None, close_authorization=None,
+                active_close_intent_id='original-close', overnight_approval=None, effective_due_at=None,
+                exit_policy_override=None)
+    calendar = ExitCalendar(None)
+    actor.guardian.exit_calendar = calendar
+    actor.guardian.repository.active.return_value = [details]
+    actor.guardian.repository.get.return_value = details
+    actor.watch = Mock()
+    opening = now+timedelta(minutes=30)
+    closing = now+timedelta(hours=7)
+    key = calendar._key(details, legs, now)
+    calendar.windows[key] = CloseWindow(now+timedelta(seconds=15),
+                                       market_opens_at=opening, market_closes_at=closing)
+    try:
+        await actor.sync(renew_fences=True, refresh=True, review_changed=True)
+        await until(lambda: identity in actor.market_paused)
+        assert actor.timers[(identity, 'market_session')][0] == opening
+        assert set(actor.timers) == {(identity, 'market_session')}
+        await actor.sync(renew_fences=True, refresh=True, account_changed=True)
+        actor.quote_changed(identity)
+        await actor.deadline(identity, 'lease_renewal')
+        await actor.process(identity)
+        actor.watch.assert_not_called()
+        actor.guardian.heartbeat.assert_not_awaited()
+        actor.guardian.advance.assert_not_awaited()
+        actor.guardian.account.snapshot.assert_not_awaited()
+
+        await actor.sync(financial_keys={account_key(target)})
+        await actor.process(identity)
+        actor.guardian.advance.assert_awaited_once_with(details, refresh_account=False, observe=True,
+            observation_only=True, account_observed=None, market_closed=True)
+        actor.guardian.heartbeat.assert_not_awaited()
+
+        calendar.windows[key] = CloseWindow(now+timedelta(seconds=15),
+                                           market_opens_at=now-timedelta(seconds=1), market_closes_at=closing)
+        await actor.check_market_session(identity)
+        assert identity not in actor.market_paused
+        actor.watch.assert_called_once_with(identity, spec, model=False)
+        assert (identity, 'lease_renewal') in actor.timers
+        assert actor.timers[(identity, 'market_session')][0] == closing
     finally:
         await actor.close()

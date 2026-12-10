@@ -460,15 +460,11 @@ class OrderExecutionService:
         )
         self._ib_time_zone = _IB_DEFAULT_TIMEZONE
         self._market_cancel_exhausted: set[int] = set()
-        self._market_cancel_sync_attempted: set[int] = set()
         self._inflight_submission_ids: set[int] = set()
         self.active_submissions = 0
         self._zombie_monitor_task: asyncio.Task[None] | None = None
         self._ib_warmup_task: asyncio.Task[None] | None = None
-        self._startup_reconcile_task: asyncio.Task[None] | None = None
-        self._manual_sync_task: asyncio.Task[None] | None = None
-        self._manual_sync_job_id: str | None = None
-        self._manual_sync_lock = asyncio.Lock()
+        self._restore_market_timeouts_task: asyncio.Task[None] | None = None
         self._ib_connection_listener_client: Any | None = None
         configured_zombie_age_threshold = getattr(
             settings,
@@ -1556,10 +1552,10 @@ class OrderExecutionService:
             self._zombie_monitor_task = asyncio.create_task(
                 self._monitor_zombie_orders(), name="zombie_order_monitor"
             )
-        if self._startup_reconcile_task is None or self._startup_reconcile_task.done():
-            self._startup_reconcile_task = asyncio.create_task(
-                self._reconcile_market_timeouts_on_startup(),
-                name="orders_startup_reconcile",
+        if self._restore_market_timeouts_task is None or self._restore_market_timeouts_task.done():
+            self._restore_market_timeouts_task = asyncio.create_task(
+                self._restore_market_timeouts_on_startup(),
+                name="orders_restore_market_timeouts",
             )
 
     async def backfill_missing_trade_attributions(
@@ -1604,21 +1600,12 @@ class OrderExecutionService:
                 await warmup_task
             except asyncio.CancelledError:
                 pass
-        reconcile_task = self._startup_reconcile_task
-        self._startup_reconcile_task = None
-        if reconcile_task is not None:
-            reconcile_task.cancel()
+        timeout_task = self._restore_market_timeouts_task
+        self._restore_market_timeouts_task = None
+        if timeout_task is not None:
+            timeout_task.cancel()
             try:
-                await reconcile_task
-            except asyncio.CancelledError:
-                pass
-        manual_sync_task = self._manual_sync_task
-        self._manual_sync_task = None
-        self._manual_sync_job_id = None
-        if manual_sync_task is not None:
-            manual_sync_task.cancel()
-            try:
-                await manual_sync_task
+                await timeout_task
             except asyncio.CancelledError:
                 pass
         task = self._flush_task
@@ -4042,93 +4029,6 @@ class OrderExecutionService:
                 )
 
         return BrokerExitCleanupResult(cancelled=cancelled, failed=failures)
-
-    async def start_manual_sync_with_broker(
-        self,
-        *,
-        lookback: timedelta | None = None,
-        match_window: timedelta | None = None,
-        include_stale: bool = False,
-        trigger: str = "api",
-        request_id: str | None = None,
-    ) -> tuple[str, bool]:
-        """Schedule a broker sync task and return ``(job_id, started)``."""
-
-        async with self._manual_sync_lock:
-            existing = self._manual_sync_task
-            if existing is not None and not existing.done():
-                job_id = self._manual_sync_job_id or existing.get_name()
-                return job_id, False
-
-            job_id = uuid4().hex
-            task = asyncio.create_task(
-                self._run_manual_sync_task(
-                    job_id,
-                    lookback=lookback,
-                    match_window=match_window,
-                    include_stale=include_stale,
-                    trigger=trigger,
-                    request_id=request_id,
-                ),
-                name=f"orders-manual-sync-{job_id}",
-            )
-            task.add_done_callback(self._handle_manual_sync_task_done)
-            self._manual_sync_task = task
-            self._manual_sync_job_id = job_id
-            return job_id, True
-
-    def _handle_manual_sync_task_done(self, task: asyncio.Task[None]) -> None:
-        try:
-            task.result()
-        except asyncio.CancelledError:
-            return
-        except Exception:
-            LOGGER.exception("orders.sync.background_failed")
-
-    async def _run_manual_sync_task(
-        self,
-        job_id: str,
-        *,
-        lookback: timedelta | None,
-        match_window: timedelta | None,
-        include_stale: bool,
-        trigger: str,
-        request_id: str | None,
-    ) -> None:
-        started_at = datetime.now(timezone.utc)
-        updated: list[OrderRecord] = []
-        status = "succeeded"
-        error_text: str | None = None
-
-        try:
-            updated = await self.sync_with_broker(
-                lookback=lookback,
-                match_window=match_window,
-                include_stale=include_stale,
-            )
-        except asyncio.CancelledError:
-            status = "cancelled"
-            raise
-        except Exception as exc:
-            status = "failed"
-            error_text = str(exc)
-            LOGGER.exception("orders.sync.failed")
-        finally:
-            completed_at = datetime.now(timezone.utc)
-            await self._publish_sync_completion(
-                job_id=job_id,
-                status=status,
-                updated_count=len(updated),
-                started_at=started_at,
-                completed_at=completed_at,
-                trigger=trigger,
-                request_id=request_id,
-                error=error_text,
-            )
-            async with self._manual_sync_lock:
-                if self._manual_sync_job_id == job_id:
-                    self._manual_sync_task = None
-                    self._manual_sync_job_id = None
 
     async def sync_with_broker(
         self,
@@ -9130,16 +9030,6 @@ class OrderExecutionService:
             if (record.filled_quantity or 0.0) > 0:
                 self._market_cancel_exhausted.discard(order_id)
                 return
-            if order_id not in self._market_cancel_sync_attempted:
-                with contextlib.suppress(Exception):
-                    await self.sync_with_broker(
-                        lookback=timedelta(minutes=5),
-                        match_window=timedelta(minutes=10),
-                    )
-                self._market_cancel_sync_attempted.add(order_id)
-                refreshed = await self._repository.get_by_id(order_id)
-                if refreshed is not None:
-                    record = refreshed
             if (
                 record.status in _TERMINAL_STATUSES
                 or (record.filled_quantity or 0.0) > 0
@@ -9865,14 +9755,8 @@ class OrderExecutionService:
             else:
                 self._maybe_schedule_market_timeout(updated)
 
-    async def _reconcile_market_timeouts_on_startup(self) -> None:
+    async def _restore_market_timeouts_on_startup(self) -> None:
         try:
-            try:
-                await self.sync_with_broker(
-                    lookback=timedelta(minutes=5), match_window=timedelta(minutes=10)
-                )
-            except Exception:
-                pass
             open_orders = await self._repository.list_open_orders()
         except Exception:
             return
@@ -11800,45 +11684,6 @@ class OrderExecutionService:
             self._channel(self._settings.redis_fill_channel), payload
         )
         await self._publish_spec_daily_metrics(record, event_time)
-
-    async def _publish_sync_completion(
-        self,
-        *,
-        job_id: str,
-        status: str,
-        updated_count: int,
-        started_at: datetime,
-        completed_at: datetime,
-        trigger: str,
-        request_id: str | None,
-        error: str | None,
-    ) -> None:
-        if not self._publisher:
-            return
-        duration_ms = max(
-            int((completed_at - started_at).total_seconds() * 1000),
-            0,
-        )
-        payload: dict[str, Any] = {
-            "event": "orders.sync.completed",
-            "job_id": job_id,
-            "status": status,
-            "updated_count": int(updated_count),
-            "started_at": started_at.isoformat(),
-            "completed_at": completed_at.isoformat(),
-            "duration_ms": duration_ms,
-            "trigger": trigger,
-        }
-        if request_id:
-            payload["request_id"] = request_id
-        if error:
-            payload["error"] = error
-        try:
-            await self._publisher.publish(
-                self._channel(self._settings.redis_sync_channel), payload
-            )
-        except Exception:
-            LOGGER.exception("orders.sync.publish_failed")
 
     def _serialise_record(
         self, record: OrderRecord, event_time: datetime

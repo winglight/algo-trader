@@ -31,6 +31,9 @@ class CloseWindow:
     closes_at: datetime | None = None
     closed_day: bool = False
     protection_at: datetime | None = None
+    market_opens_at: datetime | None = None
+    market_closes_at: datetime | None = None
+    market_closed_day: bool = False
 
     def resume_at(self, now):
         local = now.astimezone(NY)
@@ -65,6 +68,20 @@ class ExitCalendar:
 
     async def preload(self, details, legs, *, now):
         await self._window(details, legs, now=now, refresh=True)
+
+    def market_boundary(self, details, legs, *, now):
+        """Return the verified market pause and its next boundary, if available."""
+        window = self.windows.get(self._key(details, legs, now))
+        if window is None:
+            return None, now
+        if window.market_closed_day or window.market_closes_at is not None and now >= window.market_closes_at:
+            tomorrow = now.astimezone(NY).date() + timedelta(days=1)
+            return True, datetime.combine(tomorrow, time.min, NY).astimezone(timezone.utc)
+        if window.market_opens_at is not None and now < window.market_opens_at:
+            return True, window.market_opens_at
+        if window.market_closes_at is not None:
+            return False, window.market_closes_at
+        return None, window.checked_until
 
     async def dispatch_wait(self, details, legs, *, now, cached_only=False):
         require_exit_not_expired(details)
@@ -140,7 +157,9 @@ class ExitCalendar:
             if utc_datetime(native.calendar['observed_at']) <= now < min(checked_until, envelope_expires):
                 if any(not row['is_trading_day'] and set(row.get('reason_codes', ())) <= _CLOSED_DAY_REASONS
                        for row in sessions):
-                    window = CloseWindow(checked_until, closed_day=True)
+                    window = CloseWindow(checked_until, closed_day=True, market_closed_day=reasons <= _CLOSED_DAY_REASONS and all(
+                        not row['is_trading_day'] and set(row.get('reason_codes', ())) <= _CLOSED_DAY_REASONS
+                        for row in sessions))
                 elif reasons <= {'ENTRY_WINDOW_CLOSED'} and sessions and all(row['is_trading_day'] and not row.get('reason_codes')
                        and row.get('session_open_at') and row.get('session_close_at') and row.get('broker_close_cutoff_at')
                        for row in sessions):
@@ -151,7 +170,9 @@ class ExitCalendar:
                         for row in sessions for key, buffer in (('session_close_at', query.close_buffer_seconds),
                                                                ('broker_close_cutoff_at', query.broker_buffer_seconds))))
                     window = CloseWindow(checked_until, opens, closes, closed_day=opens >= closes,
-                        protection_at=protection if opens < closes and not reasons else None)
+                        protection_at=protection if opens < closes and not reasons else None,
+                        market_opens_at=min(utc_datetime(row['session_open_at']) for row in sessions),
+                        market_closes_at=max(utc_datetime(row['session_close_at']) for row in sessions))
         except (TimeoutError, ConnectionError, OSError):
             pass
         except OptionDomainError as error:
@@ -161,10 +182,15 @@ class ExitCalendar:
             # and Orders evidence checks still apply if this read is unavailable.
         if client is not self.market:
             return CloseWindow(now)
-        if previous is not None and previous.protection_at is not None and window.opens_at is None and not window.closed_day:
-            # Keep a previously verified same-day time trigger during a source
-            # outage; it cannot itself authorize a native send.
-            window = previous if now < previous.checked_until else CloseWindow(window.checked_until, protection_at=previous.protection_at)
+        if previous is not None and window.opens_at is None and not window.closed_day:
+            # Retain the verified market hours through an outage. Stale
+            # calendar evidence still cannot authorize a new order.
+            if now < previous.checked_until:
+                window = previous
+            else:
+                window = CloseWindow(window.checked_until, protection_at=previous.protection_at,
+                    market_opens_at=previous.market_opens_at, market_closes_at=previous.market_closes_at,
+                    market_closed_day=previous.market_closed_day)
         self.windows[key] = window
         self.windows.move_to_end(key)
         if len(self.windows) > 256:
