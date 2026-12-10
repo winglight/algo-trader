@@ -218,6 +218,35 @@ async def test_live_sweep_uses_clock_after_reading_new_position(monkeypatch, at_
 
 
 @pytest.mark.asyncio
+async def test_session_supervisor_does_not_liquidate_fill_ahead_of_observation():
+    from datetime import timedelta
+
+    risk, _, orders = await service()
+    rec = risk._spec_runtime_registry.records()[0]
+    opened_at = datetime(2026, 11, 27, 16, tzinfo=timezone.utc)
+
+    async def strategy_positions(symbol):
+        return {"schemaVersion": "strategy-positions.v1", "positions": [{
+            "account": "DU1", "symbol": symbol, "contractId": 123,
+            "ownerId": "spec-deployment:10", "workflowId": rec.workflow_id,
+            "specHash": rec.spec_hash, "side": "LONG", "quantity": 1,
+            "avgCost": 20000, "strategyName": "Synthetic session strategy",
+            "positionId": "new-position", "openedAt": opened_at.isoformat(),
+            "entryLinks": [{"order_id": "1", "quantity": "1"}],
+        }]}
+
+    orders.strategy_positions = strategy_positions
+    await risk.enforce_no_overnight_positions(opened_at - timedelta(seconds=1))
+    await risk.enforce_no_overnight_positions(opened_at + timedelta(seconds=1))
+    assert not orders.submissions
+
+    # Existing positions must still flatten at the actual exchange cutoff.
+    await risk.enforce_no_overnight_positions(NOW)
+    assert len(orders.submissions) == 1
+    assert "position must be flattened by its exchange session cutoff" in orders.submissions[0].notes
+
+
+@pytest.mark.asyncio
 async def test_fixed_clock_liquidates_without_broker_calendar_or_price():
     risk, account, orders = await service()
     rec = risk._spec_runtime_registry.records()[0]
