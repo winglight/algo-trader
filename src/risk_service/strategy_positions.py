@@ -16,6 +16,10 @@ class RecentOwnershipFailure(OrdersClientResponseError):
     """Reuse a recent negative observation without treating the account as flat."""
 
 
+class PositionProjectionPending(ValueError):
+    """Orders and Account have not yet converged on the same net position."""
+
+
 _MISSING_BOUNDARY = "strategy_position_flat_boundary_unavailable"
 _TRANSIENT_OWNERSHIP_READ_ERRORS = {
     "ACCOUNT_SCOPE_UNAVAILABLE": {"UPSTREAM_UNAVAILABLE", "PROVIDER_TIMEOUT"},
@@ -127,9 +131,11 @@ async def contexts(service: Any, context: PositionRiskContext, *, refresh: bool 
         quantities = [float(row["quantity"]) * (1 if row["side"] == "LONG" else -1) for row in rows]
         if any(row.get("issues") for row in rows):
             raise ValueError("strategy_position_native_evidence_incomplete")
-        if (any(not math.isfinite(value) for value in quantities)
-                or abs(sum(quantities) - context.quantity) > service._exit_position_epsilon):
+        net_quantity = sum(quantities)
+        if not math.isfinite(net_quantity) or not math.isfinite(context.quantity):
             raise ValueError("strategy_position_projection_not_converged")
+        if abs(net_quantity - context.quantity) > service._exit_position_epsilon:
+            raise PositionProjectionPending("strategy_position_projection_not_converged")
         # Native netting accounts cannot execute a reduction of a logical lot
         # in the opposite direction without increasing the broker's exposure.
         if any(value * context.quantity <= 0 for value in quantities):
