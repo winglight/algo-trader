@@ -1,6 +1,6 @@
 """Normal option group admission; broker dispatch is a separate durable step."""
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, BackgroundTasks, Request
 from pydantic import ValidationError
 
 from ati_shared_sdk.common.options.canonical import strict_json_loads
@@ -12,7 +12,7 @@ router = APIRouter(prefix="/internal/options/v1/order-groups", tags=["option-gro
 
 
 @router.post("/confirmed-open", status_code=202)
-async def confirmed_open(request: Request):
+async def confirmed_open(request: Request, background: BackgroundTasks):
     from ati_shared_sdk.common.options.confirmed_open import ConfirmedOptionOpen
     auth = getattr(request.app.state, "options_service_auth", None)
     require(auth is not None, "SERVICE_AUTH_UNCONFIGURED", "Opening commands require service authentication.")
@@ -24,7 +24,7 @@ async def confirmed_open(request: Request):
         raise OptionDomainError("ORDER_COMMAND_INVALID", "A confirmed direct option plan is required.") from exc
     service = getattr(request.app.state, "option_group_service", None)
     require(service is not None, "ORDER_STORAGE_UNAVAILABLE", "Group storage is unavailable.")
-    return await service.accept_confirmed_open(command)
+    return await service.accept_confirmed_open(command, background=background)
 
 
 @router.post('/prove-unaccepted-close')
@@ -90,7 +90,7 @@ async def cancel(group_id: str, request: Request):
 
 
 @router.post("/{group_id}/confirmed-reprice/{operation}")
-async def confirmed_reprice(group_id: str, operation: str, request: Request):
+async def confirmed_reprice(group_id: str, operation: str, request: Request, background: BackgroundTasks):
     from ati_shared_sdk.common.options.reprice import OptionReplaceRequest
     from ..options_reprice import finish_confirmed_open
     auth = getattr(request.app.state, "options_service_auth", None)
@@ -107,7 +107,8 @@ async def confirmed_reprice(group_id: str, operation: str, request: Request):
     require(service is not None, "ORDER_STORAGE_UNAVAILABLE", "Group storage is unavailable.")
     return await finish_confirmed_open(service.repository, getattr(terminal, "ownership", None),
         group_id, command, adapter=service._adapter_identity,
-        abandon=operation == "abandon")
+        abandon=operation == "abandon",
+        on_admitted=lambda admitted: background.add_task(service.dispatch_admitted_open, admitted))
 
 
 @router.post("/authorize-dispatch")

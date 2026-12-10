@@ -114,7 +114,7 @@ def check_instruction(instruction, group_id, request, issuer="options"):
         "IDEMPOTENCY_CONFLICT", "Replacement ID already has another price instruction.")
 
 
-async def finish_confirmed_open(repository, ownership, group_id, request, *, adapter, abandon=False):
+async def finish_confirmed_open(repository, ownership, group_id, request, *, adapter, abandon=False, on_admitted=None):
     from ati_shared_sdk.common.options.confirmed_open import ConfirmedOptionOpen
     from ati_shared_sdk.common.options.contract import content_hash
     from ati_shared_sdk.common.options.protection import require_terminal_orders
@@ -208,6 +208,8 @@ async def finish_confirmed_open(repository, ownership, group_id, request, *, ada
             confirmed_open=True, confirmed_reprice=(group_id, request))
         await session.execute("""UPDATE option_reprice_request SET phase='REPLACED',successor_group_id=:successor
             WHERE account_key=:key AND command_id=:id""", {**args, "successor": successor})
+        if on_admitted is not None:
+            session.after_commit(lambda: on_admitted(command))
         return result("ACCEPTED", successor_group_id=successor)
 
     async with repository.sessions() as session:

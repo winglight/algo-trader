@@ -53,18 +53,22 @@ async def ibkr_order_cutoff(adapter, scope, bindings, timeout, *, closing=False)
             session_open_at=utc_string(start) if start else None, session_close_at=utc_string(cutoff) if cutoff else None))
 
 
-async def direct_open_quote_deadline(adapter, scope, capabilities, spec, bindings):
+async def direct_open_quote_deadline(adapter, scope, capabilities, spec, bindings, *, signed_limit=None):
     policy = spec.entry_policy
     bindings = tuple(bindings)
-    timeout = policy.max_quote_age_ms / 1000
+    max_age_ms = min(policy.max_quote_age_ms, 1000)
+    timeout = min(0.8, max_age_ms / 1000)
     cutoff = await ibkr_order_cutoff(adapter, scope, bindings, timeout) if spec.execution_target.broker == 'IBKR' else None
     try:
         # Protection reads require executable BBO without waiting for models or Greeks.
         query = SnapshotRequest(**dataclass_to_payload(scope), bindings=bindings,
             feed=select_option_feed(capabilities), purpose='PROTECTION',
-            max_age_ms=policy.max_quote_age_ms, max_leg_skew_ms=policy.max_leg_skew_ms)
+            max_age_ms=max_age_ms, max_leg_skew_ms=policy.max_leg_skew_ms)
         async with asyncio.timeout(timeout):
-            snapshot = await adapter.option_snapshot(query)
+            cached = getattr(adapter, 'option_cached_executable_snapshot', None)
+            snapshot = await cached(query) if cached is not None else None
+            if snapshot is None:
+                snapshot = await adapter.option_snapshot(query)
         require(isinstance(snapshot, OptionMarketSnapshot), 'ENTRY_QUOTE_UNAVAILABLE', '开仓前的盘口回报格式无效。')
         validate_read_response(query, snapshot)
     except (TimeoutError, OptionDomainError, BrokerCapabilityError, BrokerConnectionError, BrokerContractError) as exc:
@@ -75,7 +79,7 @@ async def direct_open_quote_deadline(adapter, scope, capabilities, spec, binding
     require(snapshot.complete and not snapshot.missing_contract_ids and snapshot.quotes and observed <= now,
         'ENTRY_QUOTE_UNAVAILABLE', '开仓前的逐腿盘口尚未核实，请重新核对。')
     clocks = [utc_datetime(quote.quote_at) for quote in snapshot.quotes]
-    deadline = min(clocks) + timedelta(milliseconds=policy.max_quote_age_ms)
+    deadline = min(clocks) + timedelta(milliseconds=max_age_ms)
     require(max(clocks) <= observed and now < deadline and snapshot.max_leg_skew_ms <= policy.max_leg_skew_ms
         and max(clocks) - min(clocks) <= timedelta(milliseconds=policy.max_leg_skew_ms),
         'ENTRY_QUOTE_UNAVAILABLE', '开仓前的逐腿盘口已过期或时间不同步，请重新核对。')
@@ -121,4 +125,9 @@ async def direct_open_quote_deadline(adapter, scope, capabilities, spec, binding
                     for leg in spec.legs])
         raise EntryPreflightError('ENTRY_PROTECTION_ALREADY_TRIGGERED',
             '当前可执行盘口已触发本组合的退出保护，开仓委托未发送。', evidence)
+    if signed_limit is not None and len(spec.legs) == 1:
+        # Debit and credit use the same signed ordering. The persisted exact
+        # order is allowed at the current executable price or a better limit.
+        require(decimal_value(signed_limit) <= entry, 'ENTRY_LIMIT_AWAY_FROM_BOOK',
+            f'当前可执行价 {decimal_string(entry)} 优于已确认限价 {signed_limit}，开仓未发送，请重新核对。')
     return min(deadline, cutoff) if cutoff else deadline

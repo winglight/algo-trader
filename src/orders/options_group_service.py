@@ -163,11 +163,11 @@ class OptionGroupService:
         require(self.guard is not None, "ORDERS_CONTEXT_UNAVAILABLE", "A current Runner guard is required.")
         target = command.order_group.execution_target
         if command.order_group.action == "OPEN":
-            await self.guard.guard(target)
-            approval = await self.dispatches.authorize_confirmed_open(command)
-        else:
-            _, (details, permit, _) = await _read_close_checks(self.guard.guard(target), self._authority(command))
-            approval = await self.dispatches.authorize(command, details, permit)
+            # Only the authenticated Runner calls this route. Its adapter gate
+            # verifies the same account before and after this DB authorization.
+            return await self.dispatches.authorize_confirmed_open(command)
+        _, (details, permit, _) = await _read_close_checks(self.guard.guard(target), self._authority(command))
+        approval = await self.dispatches.authorize(command, details, permit)
         await self.guard.guard(target)
         return approval
 
@@ -255,7 +255,7 @@ class OptionGroupService:
             if not recover:
                 if (group.action == 'OPEN' and group.reservation_id is None
                         and getattr(exc, 'code', None) in {'BROKER_OPTIONS_CONTRACT_INVALID', 'ACCOUNT_HALTED',
-                            'ENTRY_QUOTE_UNAVAILABLE', 'ENTRY_PROTECTION_ALREADY_TRIGGERED',
+                            'ENTRY_QUOTE_UNAVAILABLE', 'ENTRY_PROTECTION_ALREADY_TRIGGERED', 'ENTRY_LIMIT_AWAY_FROM_BOOK',
                             'ENTRY_SESSION_CLOSED', 'ENTRY_SESSION_UNAVAILABLE'}):
                     from ati_shared_sdk.common.options.cancel import OptionCancelRequest
                     current = await self.repository.details(group.execution_target, group.order_group_id)
@@ -426,7 +426,20 @@ class OptionGroupService:
                 'REPLACEMENT_EVIDENCE_INVALID', 'The current permit and retained reconciliation differ.')
         return replacement
 
-    async def accept_confirmed_open(self, request):
+    async def dispatch_admitted_open(self, command):
+        if self.runner is None or self._dispatch_slots.locked():
+            return
+        async with self._dispatch_slots:
+            try:
+                await self.dispatch(command)
+            except OptionDomainError as error:
+                if error.code != 'DISPATCH_NOT_PENDING':
+                    LOGGER.warning('Admitted option open awaits native recovery group=%s reason=%s',
+                        command.order_group.order_group_id,error.code)
+            except Exception:
+                LOGGER.exception('Admitted option open awaits native recovery group=%s',command.order_group.order_group_id)
+
+    async def accept_confirmed_open(self, request, *, background=None):
         from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim
         target = request.spec.execution_target
         require(self.guard is not None, "ORDERS_CONTEXT_UNAVAILABLE", "A current Runner guard is required.")
@@ -440,7 +453,9 @@ class OptionGroupService:
         receipt = await self.repository.accepted(command)
         if receipt is not None:
             return receipt
-        await self.guard.guard(target)
-        return await self.repository.accept(command, request.spec, issuer="options",
+        receipt = await self.repository.accept(command, request.spec, issuer="options",
             guardian_instance_id=lease.guardian_instance_id, adapter_id=await self._confirmed_price(request.spec, command.order_group.signed_limit),
             confirmed_open=True)
+        if background is not None:
+            background.add_task(self.dispatch_admitted_open,command)
+        return receipt

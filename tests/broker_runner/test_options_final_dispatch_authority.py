@@ -79,7 +79,8 @@ async def test_final_native_boundary_preserves_fixed_limits_and_checks_authority
     async def resolve(target, adapter, native, symbol):
         orders.authorize_option.assert_not_awaited()
         return resolved[native]
-    async def read_open_quote(*_):
+    async def read_open_quote(*_, signed_limit):
+        assert signed_limit == command.order_group.signed_limit
         repository.begin.assert_not_awaited()
         if failure == 'direct_stop':
             raise OptionDomainError('ENTRY_PROTECTION_ALREADY_TRIGGERED','Synthetic stop hit')
@@ -166,14 +167,16 @@ async def test_final_native_boundary_preserves_fixed_limits_and_checks_authority
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('bid,ask,quality,age,before_open,reason', [
-    ('2.89','2.92','EXECUTABLE',0,False,None),
-    ('1.19','1.2','EXECUTABLE',0,False,'ENTRY_PROTECTION_ALREADY_TRIGGERED'),
-    ('2.89','2.92','RESEARCH_ONLY',0,False,'ENTRY_QUOTE_UNAVAILABLE'),
-    ('2.89','2.92','EXECUTABLE',4000,False,'ENTRY_QUOTE_UNAVAILABLE'),
-    ('1.19','1.2','EXECUTABLE',0,True,'ENTRY_SESSION_CLOSED'),
+@pytest.mark.parametrize('bid,ask,quality,age,before_open,reason,limit,cached', [
+    ('2.89','2.92','EXECUTABLE',0,False,None,'2.92',False),
+    ('2.89','2.92','EXECUTABLE',0,False,None,'2.90',True),
+    ('3.63','3.68','EXECUTABLE',0,False,'ENTRY_LIMIT_AWAY_FROM_BOOK','4.06',True),
+    ('1.19','1.2','EXECUTABLE',0,False,'ENTRY_PROTECTION_ALREADY_TRIGGERED',None,False),
+    ('2.89','2.92','RESEARCH_ONLY',0,False,'ENTRY_QUOTE_UNAVAILABLE',None,False),
+    ('2.89','2.92','EXECUTABLE',4000,False,'ENTRY_QUOTE_UNAVAILABLE',None,False),
+    ('1.19','1.2','EXECUTABLE',0,True,'ENTRY_SESSION_CLOSED',None,False),
 ])
-async def test_opening_guard_requires_fresh_book_and_respects_absolute_stop(bid, ask, quality, age, before_open, reason):
+async def test_opening_guard_requires_fresh_book_and_respects_absolute_stop(bid, ask, quality, age, before_open, reason, limit, cached):
     target = ExecutionTarget(account_id='fixture', broker='IBKR', environment='PAPER',
                              profile_id='fixture', expected_generation=1)
     spec, _ = inputs(target)
@@ -200,10 +203,12 @@ async def test_opening_guard_requires_fresh_book_and_respects_absolute_stop(bid,
         (OptionCalendarSource('https://example.com', utc_string(now), utc_string(now), ends, 'fixture'),),
         (OptionTradingSession(binding.canonical_id, day, True, starts, ends, ends, ends, None, ()),))
     adapter = N(option_snapshot=AsyncMock(return_value=snapshot), option_calendar=AsyncMock(return_value=calendar))
+    if cached:
+        adapter.option_cached_executable_snapshot = AsyncMock(return_value=snapshot)
     feed = {'default_feed':'IBKR_LIVE','feeds':['IBKR_LIVE']}
     if reason:
         with pytest.raises(OptionDomainError,match=reason) as failure:
-            await direct_open_quote_deadline(adapter,scope,feed,spec,[binding])
+            await direct_open_quote_deadline(adapter,scope,feed,spec,[binding],signed_limit=limit)
         if before_open:
             assert failure.value.evidence.session_open_at == starts
             adapter.option_snapshot.assert_not_awaited()
@@ -220,8 +225,11 @@ async def test_opening_guard_requires_fresh_book_and_respects_absolute_stop(bid,
             assert (trigger.leg_id, trigger.price_side, trigger.price, trigger.threshold) == (leg.leg_id, 'BID', bid, '2.13')
             assert restored.evidence.quotes[0].quote_at == quote.quote_at
     else:
-        assert await direct_open_quote_deadline(adapter,scope,feed,spec,[binding]) == now+timedelta(seconds=3)
-    assert adapter.option_snapshot.await_args.args[0].purpose == 'PROTECTION'
+        assert await direct_open_quote_deadline(adapter,scope,feed,spec,[binding],signed_limit=limit) == now+timedelta(seconds=1)
+    read = adapter.option_cached_executable_snapshot if cached else adapter.option_snapshot
+    assert read.await_args.args[0].purpose == 'PROTECTION'
+    if cached:
+        adapter.option_snapshot.assert_not_awaited()
 
 
 @pytest.mark.asyncio
