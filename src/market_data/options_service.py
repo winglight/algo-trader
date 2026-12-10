@@ -118,7 +118,7 @@ class OptionMarketService:
                     continue
                 # Preserve broker IV for chain-only research. Frozen sides
                 # have no exchange clock and cannot become pricing evidence.
-                quote = replace(quote, bid=None, ask=None, bid_size=None, ask_size=None)
+                quote = replace(quote, bid=None, ask=None, bid_size=None, ask_size=None, quote_at=quote.received_at)
             key = self._chain_observation_key(scope, request.feed, bindings[quote.canonical_id])
             existing = self.chain_observations.cached(key, valid=lambda _: True)
             if existing and existing[0].iv_decimal is not None and quote.iv_decimal is None:
