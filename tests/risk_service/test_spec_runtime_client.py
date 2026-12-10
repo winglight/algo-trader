@@ -367,3 +367,66 @@ async def test_isolated_snapshot_coalesces_without_losing_owner_diagnostics():
     assert len(calls) == 1
     assert registry.records()[0].metadata['deploymentId'] == 8
     assert service.unavailable_deployments['QQQ'][0]['deploymentId'] == 9
+
+
+@pytest.mark.asyncio
+async def test_committed_spec_registration_bypasses_only_stale_endpoint_cache():
+    import asyncio
+
+    from ati_shared_sdk.common.change_signals import RESYNC_TOPIC
+    from src.risk_service.spec_replay import run_spec_replay
+
+    discovery = SimpleNamespace(get_service=AsyncMock(return_value=None))
+    calls = []
+    lookup = resolver(discovery)
+    # Make the absence deterministic until a forced refresh, regardless of
+    # runtime load where this test is running.
+    lookup.endpoint._refresh_interval = 3600
+    service = client(lookup, SpecRiskRuntimeRegistry(), lambda req: (
+        calls.append((req.method, req.url.host, req.url.path)) or httpx.Response(200)))
+    queue = asyncio.Queue()
+    outcomes = asyncio.Queue()
+    signals = SimpleNamespace(open=AsyncMock(return_value=SimpleNamespace(wait=queue.get)))
+
+    async def replay(_subjects, *, fresh_discovery=False):
+        try:
+            await service.reload(fresh_discovery=fresh_discovery)
+        except RuntimeError:
+            outcomes.put_nowait((fresh_discovery, "missing"))
+            raise
+        else:
+            outcomes.put_nowait((fresh_discovery, "ok"))
+
+    worker = asyncio.create_task(run_spec_replay(signals, replay))
+    try:
+        # Cold start caches absence. A plain resync does not use the event
+        # bypass, nor does an unrelated service registry publication.
+        assert await asyncio.wait_for(outcomes.get(), 1) == (False, "missing")
+        cold_start_lookups = discovery.get_service.await_count
+        discovery.get_service.return_value = ServiceInstance("strategy-spec", "http://fixture-host:8114")
+        queue.put_nowait([("service.registry", "orders"), (RESYNC_TOPIC, "*")])
+        assert await asyncio.wait_for(outcomes.get(), 1) == (False, "missing")
+        assert discovery.get_service.await_count == cold_start_lookups
+        assert not calls
+
+        # A coalesced resync and committed SPEC registration must not drop
+        # the only new evidence or cause two replays.
+        queue.put_nowait([(RESYNC_TOPIC, "*"), ("service.registry", "strategy-spec-service")])
+        assert await asyncio.wait_for(outcomes.get(), 1) == (True, "ok")
+        assert discovery.get_service.await_count == cold_start_lookups + 1
+        assert calls == [("POST", "fixture-host", "/internal/runtime/risk-spec/reload")]
+
+        # A later ordinary full resync uses the now valid cached endpoint.
+        queue.put_nowait([(RESYNC_TOPIC, "*")])
+        assert await asyncio.wait_for(outcomes.get(), 1) == (False, "ok")
+        assert discovery.get_service.await_count == cold_start_lookups + 1
+        assert len(calls) == 2
+
+        # Even a matching event should not refresh a still-valid cached URL.
+        queue.put_nowait([("service.registry", "strategy-spec")])
+        assert await asyncio.wait_for(outcomes.get(), 1) == (True, "ok")
+        assert discovery.get_service.await_count == cold_start_lookups + 1
+        assert len(calls) == 3
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
