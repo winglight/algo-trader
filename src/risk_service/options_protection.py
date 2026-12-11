@@ -24,6 +24,7 @@ from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, Pro
 from ati_shared_sdk.common.options.protection import partial_user_close_pending
 from ati_shared_sdk.common.options.residual import close_selection
 from ati_shared_sdk.common.options.trail_mode import ProtectionTrailToggle, change_trail_mode
+from ati_shared_sdk.common.options.profit_target_trail import ProfitTargetTrail, supports_profit_target_trail
 from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
 from ati_shared_sdk.common.options.market import OptionMarketEvidence
 from ati_shared_sdk.common.options.close_authorization import build_close_authorization
@@ -119,14 +120,16 @@ def partial_quote_progress(details):
     state = details.session
     return (details.active_close_intent_id, details.close_reason, details.requested_groups, details.selected_leg_ids,
             state.highwater_value, state.effective_stop_value, details.trailing_active, details.leg_stops,
-            details.leg_targets, details.underlying_stop, details.trail_mode)
+            details.leg_targets, details.underlying_stop, details.trail_mode, details.profit_target_trail)
 
 
 def protection_progress(details):
     state = details.session
     trail = (details.leg_stops, details.leg_targets, details.trail_mode.net_distance, state.effective_stop_value) if details.trail_mode is not None else None
+    delayed = details.profit_target_trail
     return (state.status, state.actual_legs, state.active_close_group_id, details.active_close_intent_id,
-            details.close_reason, details.requested_groups, trail, details.trail_activation_pending)
+            details.close_reason, details.requested_groups, trail, details.trail_activation_pending,
+            (delayed.enabled, delayed.distance, delayed.stop) if delayed is not None else None)
 
 
 def same_protection(before, after):
@@ -338,7 +341,8 @@ class OptionProtectionRepository:
                 lease_expires_at=lease.expires_at, active_close_group_id=None, orders_checkpoint=orders.checkpoint,
                 account_checkpoint='ACCOUNT_OBSERVATION_PENDING', resource_version=1), spec=spec, reservation_id=None,
                 health_reasons=["PROTECTION_INPUTS_REQUIRED"], active_close_intent_id=None,
-                close_reason=None, requested_groups=None, trail_activation_pending=request.trail_stop_enabled)
+                close_reason=None, requested_groups=None, trail_activation_pending=request.trail_stop_enabled,
+                profit_target_trail=ProfitTargetTrail(enabled=True) if request.profit_target_trail_enabled else None)
             result = await self._save(session, details, "PROTECTION_TRACKING_STARTED", create=True)
             notify_committed(session, 'risk.options.command', account_key(target))
             return result
@@ -420,10 +424,32 @@ class OptionProtectionRepository:
             require(state.status not in {'CLOSED', 'FLAT_PENDING_RECONCILE'}, 'TRAIL_HOLDING_UNAVAILABLE',
                     'A closed position has no trailing rule to change.')
             active = bool(details.trail_mode and details.trail_mode.enabled)
-            if request.enabled == (active or details.trail_activation_pending):
-                return details.model_dump(mode='json')
-            changes = change_trail_mode(details, enabled=False, quotes=()) if not request.enabled and active else {}
-            changes.update(trail_activation_pending=request.enabled, trail_revision=details.trail_revision + 1)
+            delayed = details.profit_target_trail
+            if request.kind == 'AFTER_PROFIT_TARGET':
+                if request.enabled == bool(delayed and delayed.enabled):
+                    return details.model_dump(mode='json')
+                if request.enabled:
+                    policy = details.exit_policy_override or details.spec.exit_policy
+                    require(not active and not details.trail_activation_pending and not details.managed_leg_exits
+                            and supports_profit_target_trail(policy), 'PROFIT_TARGET_TRAIL_UNAVAILABLE',
+                            'After-target trailing requires a fixed take-profit and no other trailing rule.')
+                    require(not details.active_close_intent_id and not state.active_close_group_id and not details.recovery
+                            and not details.residual_exit and state.status in {'PREPARED', 'ARMED'},
+                            'TRAIL_EXIT_IN_PROGRESS', 'Protection is not available for a rule change.')
+                    require(await self._now(session) < utc_datetime(details.effective_due_at or policy.due_at),
+                            'TRAIL_EXIT_DEADLINE_REACHED', 'The exit deadline has passed.')
+                changes = dict(profit_target_trail=ProfitTargetTrail(enabled=request.enabled,
+                    stop=delayed.stop if delayed else None), trailing_active=False)
+                if request.enabled:
+                    changes.update(trail_mode=None, leg_targets={})
+            else:
+                if request.enabled == (active or details.trail_activation_pending):
+                    return details.model_dump(mode='json')
+                require(not request.enabled or not (delayed and delayed.enabled), 'PROFIT_TARGET_TRAIL_UNAVAILABLE',
+                        'Turn off after-target trailing before enabling Trail Stop.')
+                changes = change_trail_mode(details, enabled=False, quotes=()) if not request.enabled and active else {}
+                changes.update(trail_activation_pending=request.enabled)
+            changes.update(trail_revision=details.trail_revision + 1)
             return (await self._save(session, self._change(details, **changes), 'TRAIL_MODE_CHANGED')).model_dump(mode='json')
 
         body = {'session_id': identity, 'request': request.model_dump(mode='json')}
@@ -454,6 +480,9 @@ class OptionProtectionRepository:
                      else request.expected_version <= state.resource_version),
                     "VERSION_CONFLICT", "Protection version changed.")
             if model is ProtectionTighten:
+                require(not (request.price_revision or request.exit_policy is not None) or
+                        not (details.profit_target_trail and details.profit_target_trail.enabled),
+                        'PROFIT_TARGET_TRAIL_UNAVAILABLE', 'Turn off after-target trailing before replacing exit prices.')
                 require(not request.rule_revision or (user_revision and request.exit_policy is not None),
                         'EXIT_RULE_INVALID', 'A rule change requires an explicit direct user revision.')
                 if request.exit_policy is not None:
@@ -494,6 +523,8 @@ class OptionProtectionRepository:
                     if details.trail_mode is not None or details.trail_activation_pending:
                         checkpoints.update(trail_mode=None, trail_activation_pending=False,
                                            trail_revision=details.trail_revision + 1)
+                    if details.profit_target_trail is not None:
+                        checkpoints.update(profit_target_trail=None, trail_revision=details.trail_revision + 1)
                 details = self._change(details, **checkpoints)
             else:
                 require(request.requested_groups is None or request.requested_groups <= details.spec.groups,
@@ -505,6 +536,8 @@ class OptionProtectionRepository:
                     now = await self._now(session)
                     renewed = ny_date(requested_at) == ny_date(now) and requested_at <= now + timedelta(seconds=5)
                 if request.selected_leg_ids:
+                    require(not (details.profit_target_trail and details.profit_target_trail.enabled),
+                            'PROFIT_TARGET_TRAIL_UNAVAILABLE', 'Turn off after-target trailing before closing one leg.')
                     policy=details.exit_policy_override or details.spec.exit_policy
                     require(policy.rule is not None and policy.rule.mode in {'any','trailLeg'},
                         'SELECTED_CLOSE_RULE_UNSUPPORTED','Selected exits require per-leg guards.')
@@ -1012,6 +1045,8 @@ class OptionProtectionRepository:
             trail_updates = dict(trail_mode=trail, trailing_active=decision.state.trailing_active,
                 leg_stops={key: decimal_string(value) for key, value in decision.state.leg_stops.items()},
                 leg_targets={key: decimal_string(value) for key, value in decision.state.leg_targets.items()})
+            if decision.state.profit_target_trail is not None:
+                trail_updates['profit_target_trail'] = decision.state.profit_target_trail
             if (details.trail_activation_pending and value is not None and decision.action == 'HOLD'
                     and not payload['active_close_intent_id'] and not details.residual_exit):
                 checkpoint = details.model_copy(update={**trail_updates, 'session':details.session.model_copy(update=updates)})

@@ -13,6 +13,8 @@ from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.models import ExecutionTarget, ProtectionSession
 from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionDetails
+from ati_shared_sdk.common.options.profit_target_trail import ProfitTargetTrail
+from ati_shared_sdk.common.options.trail_mode import ProtectionTrailToggle
 from src.risk_service.options_protection import OptionProtectionRepository
 from tests.orders.test_options_groups_mariadb import inputs
 
@@ -84,6 +86,43 @@ def test_validation_cache_has_a_fixed_bound():
     for i in range(40):
         repository._remember(str(i), row['payload_hash'], row['payload'], original)
     assert len(repository._validated) == 32
+
+
+@pytest.mark.asyncio
+async def test_after_target_switch_on_working_open_and_held_position_uses_same_revision():
+    repository, _, current, target, now = fixture()
+    policy = current.spec.exit_policy.model_copy(update={'take_profit_value': '3',
+        'due_at': utc_string(now + timedelta(hours=1))})
+    current = repository._change(current, exit_policy_override=policy)
+
+    async def command(_, __, ___, body, callback):
+        return await callback(None)
+
+    async def save(_, details, kind):
+        nonlocal current
+        current = details
+        return details
+
+    repository._command = command
+    repository._save = save
+    repository._read = AsyncMock(side_effect=lambda *args: current)
+    repository._now = AsyncMock(return_value=now)
+
+    request = dict(context=target, command_id='toggle-on', expected_revision=0, enabled=True)
+    opened = await repository.set_trail('session', ProtectionTrailToggle(**request, kind='AFTER_PROFIT_TARGET'))
+    assert opened.profit_target_trail.enabled and opened.trail_revision == 1
+    assert not opened.trail_activation_pending
+    with pytest.raises(OptionDomainError, match='TRAIL_REVISION_CHANGED'):
+        await repository.set_trail('session', ProtectionTrailToggle(**request))
+    with pytest.raises(OptionDomainError, match='PROFIT_TARGET_TRAIL_UNAVAILABLE'):
+        await repository.set_trail('session', ProtectionTrailToggle(**{**request, 'expected_revision': 1}))
+
+    current = repository._change(current, session={'status': 'ARMED', 'effective_stop_value': '2.5'},
+        profit_target_trail=ProfitTargetTrail(enabled=True, stop='2.5', distance='0.7', peak='3.2'))
+    stopped = await repository.set_trail('session', ProtectionTrailToggle(context=target, command_id='toggle-off',
+        expected_revision=1, enabled=False, kind='AFTER_PROFIT_TARGET'))
+    assert stopped.trail_revision == 2 and stopped.session.effective_stop_value == '2.5'
+    assert stopped.profit_target_trail.stop == '2.5' and stopped.profit_target_trail.distance is None
 
 
 @pytest.mark.asyncio
@@ -165,7 +204,7 @@ async def test_identical_evaluation_is_skipped_but_a_real_exit_trigger_is_journa
         now + timedelta(seconds=2), now + timedelta(seconds=2)])
     repository._save = AsyncMock(side_effect=save)
     exit_state = N(effective_stop=Decimal('1'), highwater=None, trailing_active=False,
-        leg_stops={}, leg_targets={}, underlying_stop=None)
+        leg_stops={}, leg_targets={}, underlying_stop=None, profit_target_trail=None)
     decision = N(action='HOLD', reason=None, state=exit_state)
     monkeypatch.setattr('src.risk_service.options_protection.evaluate_protection',
         lambda *args, **kwargs: (decision, '1', None, []))
