@@ -7,8 +7,9 @@ from uuid import uuid4
 from weakref import WeakValueDictionary
 
 from ati_shared_sdk.common.options.schedule import within_entry_window
-from ati_shared_sdk.common.options.canonical import utc_datetime, utc_string
+from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value, utc_datetime, utc_string
 from ati_shared_sdk.common.options.allocation_reconciliation import ALLOCATION_CHANGED
+from ati_shared_sdk.common.options.economics import conservative_limit, quote_value
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim, WriterLeaseRenew
 from ati_shared_sdk.common.options.protection import (
@@ -20,6 +21,7 @@ from ati_shared_sdk.common.options.cancel import OptionCancelRequest
 from ati_shared_sdk.common.options.residual import close_selection
 from src.copilot_notifications import CopilotNotifications
 from .options_exit_session import EXIT_EXPIRY_SETTLEMENT_PENDING, EXIT_SESSION_CLOSED, EXIT_SESSION_EXPIRED, EXIT_SESSION_WAIT, ExitCalendar
+from .options_protection import URGENT_CLOSE_REASONS, working_close
 
 LOGGER = logging.getLogger(__name__)
 ACCOUNT_READ = object()
@@ -421,6 +423,43 @@ class OptionGuardian:
         async with self._exit_locks.setdefault(key, asyncio.Lock()):
             return await self._replace_close_current(details)
 
+    async def cancel_stale_protective_close(self, details, prior):
+        group, spec = prior.order_group, details.spec
+        if sum(item.dispatch_attempted for item in details.orders_evidence.groups
+                if item.order_group.intent_id == group.intent_id) >= spec.order_policy.max_attempts:
+            return
+        market = await self.protection_quote(details)
+        now = datetime.now(timezone.utc)
+        if (market is None or not market.executable or market.execution_shape is None
+                or not utc_datetime(market.observed_at) <= now < utc_datetime(market.expires_at)):
+            return
+        shape = market.execution_shape
+        tick = shape.get('net_tick')
+        if shape.get('route') != 'NATIVE' or tick is None:
+            return
+        quote = quote_value(spec.legs, market.quotes, now=now, purpose='LIQUIDATION',
+            max_age_ms=spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms,
+            allowed_sources=frozenset({(group.execution_target.broker, market.feed)}), execution_target=group.execution_target)
+        if quote.value is None or quote.reasons:
+            return
+        crossing = conservative_limit(decimal_string(-quote.value), tick)
+        if crossing == 0 and not shape.get('zero_net_price'):
+            if len(spec.legs) == 1 or not shape.get('native_combo'):
+                return
+            # The existing close builder uses one favorable tick on venues
+            # that cannot route a zero-priced combo.
+            crossing = -decimal_value(tick)
+        if crossing <= decimal_value(group.signed_limit):
+            return
+        await self.require_exit_window(details, spec.legs)
+        if datetime.now(timezone.utc) >= utc_datetime(market.expires_at):
+            return
+        # Orders fences cancellation by the current writer and native group
+        # version. Only a later terminal receipt may authorize a successor.
+        await self._orders().cancel_group(group.order_group_id, OptionCancelRequest(
+            context=group.execution_target, command_id=f'protect-reprice-{group.order_group_id}-{prior.resource_version}',
+            expected_version=prior.resource_version, reason='PROTECTION_REPRICE'))
+
     async def _replace_close_current(self, details):
         state = details.session
         legs = self.exit_legs(details)
@@ -716,6 +755,11 @@ class OptionGuardian:
             if prior is not None and prior.order_group.action == "CLOSE" and prior.order_group.status in {"CANCELED", "REJECTED", "EXPIRED"}:
                 await self.replace_close(current)
                 return
+            if closing_all and current.close_reason in URGENT_CLOSE_REASONS:
+                working = working_close(current)
+                if working is not None:
+                    await self.cancel_stale_protective_close(current, working)
+                    return
             if current.active_close_intent_id and current.session.active_close_group_id is None and any(
                     leg.signed_contracts for leg in current.session.actual_legs):
                 await self.close(current)

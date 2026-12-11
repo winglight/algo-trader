@@ -206,6 +206,7 @@ class GuardianRuntime:
                     if latest is not None and latest.session.resource_version < current.session.resource_version:
                         self.details[identity] = current
                     if (details.active_close_intent_id != current.active_close_intent_id
+                            or details.close_reason != current.close_reason
                             or details.requested_groups != current.requested_groups
                             or details.selected_leg_ids != current.selected_leg_ids):
                         self.enqueue(identity, observe=True)

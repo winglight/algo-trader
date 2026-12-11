@@ -32,7 +32,8 @@ from ati_shared_sdk.common.options.schedule import intraday_exit_day, ny_date, r
 from .exposure_repository import AccountScope
 from .options_exit_session import EXIT_EXPIRY_SETTLEMENT_PENDING, EXIT_SESSION_EXPIRED, EXIT_SESSION_WAIT, require_exit_not_expired
 
-EXIT_PRIORITY = {"RESIDUAL": 0, "ASSIGNMENT": 0, "GLOBAL_HALT": 0, "TIME": 1, "USER": 2, "STOP": 3, "TAKE_PROFIT": 4, 'PROFIT_STAGE':5}
+EXIT_PRIORITY = {"RESIDUAL": 0, "ASSIGNMENT": 0, "GLOBAL_HALT": 0, "TIME": 1, "STOP": 2, "USER": 3, "TAKE_PROFIT": 4, 'PROFIT_STAGE':5}
+URGENT_CLOSE_REASONS = frozenset({'STOP', 'TIME', 'GLOBAL_HALT'})
 # Internal absence marker, never a snapshot or a wire value. None remains an
 # explicit failed/unavailable Account observation and clears that source.
 ACCOUNT_UNOBSERVED = object()
@@ -64,6 +65,21 @@ PROTECTION_OBSERVATIONS = frozenset({
 })
 
 
+def working_close(details):
+    """Find the current native close that still holds the round's close slot."""
+    state, orders = details.session, details.orders_evidence
+    group_id = getattr(state, 'active_close_group_id', None)
+    if (state.status != 'EXIT_WORKING' or group_id is None or orders is None or not details.active_close_intent_id
+            or getattr(details, 'close_cancel_group_id', None) is not None
+            or EXIT_SESSION_EXPIRED in getattr(details, 'health_reasons', ())):
+        return None
+    return next((item for item in orders.groups if item.order_group.order_group_id == group_id
+        and item.order_group.action == 'CLOSE' and item.order_group.status in {'ACKNOWLEDGED', 'PARTIALLY_FILLED'}
+        and item.active_close and item.order_group.intent_id == details.active_close_intent_id
+        and item.reprice_request is None and not item.progress_reasons
+        and group_id not in orders.ownership.unresolved_order_refs), None)
+
+
 def quote_rule_eligible(details):
     state = details.session
     if details.active_close_intent_id is None:
@@ -81,6 +97,8 @@ def quote_rule_eligible(details):
     if owned != Counter({leg.leg_id:leg.signed_contracts for leg in state.actual_legs}):
         return False
     if partial_user_close_pending(details):
+        return True
+    if not details.managed_leg_exits and working_close(details) is not None:
         return True
     # Selected-leg exits can protect only independently guarded owned legs.
     # Retain the normal short-cover protection when determining what this
@@ -501,7 +519,7 @@ class OptionProtectionRepository:
                 # The accepted intent survives retries, competing triggers and owner changes.
                 # It grants no dispatch permission or authority to invent owned quantities.
                 reason = request.reason if details.close_reason is None or EXIT_PRIORITY[request.reason] < EXIT_PRIORITY[details.close_reason] else details.close_reason
-                if renewed and reason == 'TIME':
+                if renewed and reason in {'TIME', 'STOP'}:
                     reason = 'USER'
                 requested = None if details.active_close_intent_id and (details.requested_groups is None or request.requested_groups is None) else max(details.requested_groups or 0, request.requested_groups or 0) or None
                 health = set(details.health_reasons) | {'EXIT_RECONCILIATION_REQUIRED'}
@@ -947,6 +965,11 @@ class OptionProtectionRepository:
             if time_only and now < due and not global_halt:
                 return details
             evaluation_scope = details if due == configured_due else details.model_copy(update={'effective_due_at':utc_string(due)})
+            if (not time_only and details.close_reason == 'USER' and not details.managed_leg_exits
+                    and working_close(details) is not None):
+                # A working manual limit still leaves owned contracts exposed.
+                # Evaluate their rules while retaining the committed exit intent.
+                evaluation_scope = evaluation_scope.model_copy(update={'close_reason': None})
             decision, value, premium, reasons = evaluate_protection(evaluation_scope, market, now=now, global_halt=global_halt,
                 underlying=underlying, observation_only=observation_only)
             partial_quote = armed_only and details.active_close_intent_id is not None
@@ -963,7 +986,7 @@ class OptionProtectionRepository:
                 if reason=='PROFIT_STAGE' and payload['close_reason']=='PROFIT_STAGE':
                     payload['requested_groups']=(details.exit_policy_override or details.spec.exit_policy).profit_gate.stage_close_groups
                     payload['profit_stage_intent_id']=payload['active_close_intent_id']
-                elif reason != "USER":
+                elif reason != "USER" and payload["close_reason"] == reason:
                     payload["requested_groups"] = None
                     payload["selected_leg_ids"] = None
                 # Persist the trigger; actual quantities/UNKNOWN and active Orders
