@@ -59,7 +59,7 @@ async def ibkr_order_cutoff(adapter, scope, bindings, timeout, *, closing=False,
             session_open_at=utc_string(start) if start else None, session_close_at=utc_string(cutoff) if cutoff else None))
 
 
-async def direct_open_quote_deadline(adapter, scope, capabilities, spec, bindings, *, signed_limit=None):
+async def direct_open_quote_deadline(adapter, scope, capabilities, spec, bindings):
     policy = spec.entry_policy
     bindings = tuple(bindings)
     max_age_ms = min(policy.max_quote_age_ms, 1000)
@@ -130,9 +130,4 @@ async def direct_open_quote_deadline(adapter, scope, capabilities, spec, binding
                     for leg in spec.legs])
         raise EntryPreflightError('ENTRY_PROTECTION_ALREADY_TRIGGERED',
             '当前可执行盘口已触发本组合的退出保护，开仓委托未发送。', evidence)
-    if signed_limit is not None and len(spec.legs) == 1:
-        # Debit and credit use the same signed ordering. The persisted exact
-        # order is allowed at the current executable price or a better limit.
-        require(decimal_value(signed_limit) <= entry, 'ENTRY_LIMIT_AWAY_FROM_BOOK',
-            f'当前可执行价 {decimal_string(entry)} 优于已确认限价 {signed_limit}，开仓未发送，请重新核对。')
     return deadline

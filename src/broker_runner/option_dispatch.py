@@ -398,8 +398,9 @@ class GuardedOptionDispatch:
             if group.action == 'OPEN' and self.trading_gate is not None:
                 await self.trading_gate(group.execution_target.profile_id, active.adapter_id)
             if group.action == 'OPEN' and group.reservation_id is None:
-                open_quote_deadline = await direct_open_quote_deadline(active, scope, caps, approval.spec, bindings.values(),
-                    signed_limit=group.signed_limit)
+                # The fresh book validates protection. The original native
+                # limit remains the price bound on any broker execution.
+                open_quote_deadline = await direct_open_quote_deadline(active, scope, caps, approval.spec, bindings.values())
                 check()
             await self.repository.begin(command, approval, native)
             started = True

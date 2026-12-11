@@ -56,9 +56,12 @@ async def test_final_native_boundary_preserves_fixed_limits_and_checks_authority
     if early:
         wire = command.model_dump(mode='json')
         wire['order_group']['legs'] = wire['order_group']['legs'][:1]
+        wire['order_group']['signed_limit'] = '7.24'
         wire['bindings'] = wire['bindings'][:1]
         command = rehash(wire)
-        spec = spec.model_copy(update={'legs':spec.legs[:1], 'bindings':spec.bindings[:1]})
+        policy = spec.exit_policy.model_copy(update={'initial_stop_value':'5.29', 'take_profit_value':'10.14',
+            'due_at':utc_string(datetime.now(timezone.utc)+timedelta(minutes=10))})
+        spec = spec.model_copy(update={'legs':spec.legs[:1], 'bindings':spec.bindings[:1], 'exit_policy':policy})
     if action == 'CLOSE':
         command, _ = closing(command, target)
         if failure in {'debit', 'off_tick', 'zero_limit'}:
@@ -88,9 +91,10 @@ async def test_final_native_boundary_preserves_fixed_limits_and_checks_authority
     async def resolve(target, adapter, native, symbol):
         orders.authorize_option.assert_not_awaited()
         return resolved[native]
-    async def read_open_quote(*_, signed_limit):
-        assert signed_limit == command.order_group.signed_limit
+    async def read_open_quote(adapter, scope, capabilities, approved_spec, bindings):
         repository.begin.assert_not_awaited()
+        if early:
+            return await direct_open_quote_deadline(adapter, scope, vars(capabilities), approved_spec, bindings)
         if failure == 'direct_stop':
             raise OptionDomainError('ENTRY_PROTECTION_ALREADY_TRIGGERED','Synthetic stop hit')
         return datetime.now(timezone.utc) + timedelta(seconds=3)
@@ -115,6 +119,14 @@ async def test_final_native_boundary_preserves_fixed_limits_and_checks_authority
     repository = N(receipt=AsyncMock(return_value=None), begin=AsyncMock(), finish=AsyncMock(), retain_native=AsyncMock())
     active = N(adapter_id='alpaca_paper', bind_option_account=Mock(), option_capabilities=AsyncMock(return_value=caps),
         option_snapshot=AsyncMock(side_effect=AssertionError('Native send must use the frozen limit')))
+    if early:
+        def better_book(query):
+            at = utc_string(datetime.now(timezone.utc))
+            binding, = query.bindings
+            quote = OptionQuote(binding.canonical_id,'6.88','7.05',1,1,at,at,'IBKR',feed,'EXECUTABLE',scope.account,
+                None,None,None,None,None,None,None,None,None)
+            return OptionMarketSnapshot('fixture',(quote,),(),True,0,at)
+        active.option_snapshot.side_effect = better_book
     if native_preparation:
         active.option_native_preparation_version = 1
     sent = []
@@ -170,7 +182,10 @@ async def test_final_native_boundary_preserves_fixed_limits_and_checks_authority
                 repository.retain_native.assert_awaited_once()
             orders.authorize_option.assert_awaited_once_with(command)
             repository.begin.assert_awaited_once()
-        active.option_snapshot.assert_not_awaited()
+        if early:
+            active.option_snapshot.assert_awaited_once()
+        else:
+            active.option_snapshot.assert_not_awaited()
         assert quote_guard.await_count == int(direct)
         if action == 'OPEN' and (direct or failure in {None, 'global_halt', 'late_cancel'}):
             trading_gate.assert_awaited_once_with(target.profile_id, active.adapter_id)
@@ -179,15 +194,14 @@ async def test_final_native_boundary_preserves_fixed_limits_and_checks_authority
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('bid,ask,quality,age,reason,limit,cached', [
-    ('2.89','2.92','EXECUTABLE',0,None,'2.92',False),
-    ('2.89','2.92','EXECUTABLE',0,None,'2.90',True),
-    ('3.63','3.68','EXECUTABLE',0,'ENTRY_LIMIT_AWAY_FROM_BOOK','4.06',True),
-    ('1.19','1.2','EXECUTABLE',0,'ENTRY_PROTECTION_ALREADY_TRIGGERED',None,False),
-    ('2.89','2.92','RESEARCH_ONLY',0,'ENTRY_QUOTE_UNAVAILABLE',None,False),
-    ('2.89','2.92','EXECUTABLE',4000,'ENTRY_QUOTE_UNAVAILABLE',None,False),
+@pytest.mark.parametrize('bid,ask,quality,age,reason,cached', [
+    ('2.89','2.92','EXECUTABLE',0,None,False),
+    ('2.89','2.92','EXECUTABLE',0,None,True),
+    ('1.19','1.2','EXECUTABLE',0,'ENTRY_PROTECTION_ALREADY_TRIGGERED',False),
+    ('2.89','2.92','RESEARCH_ONLY',0,'ENTRY_QUOTE_UNAVAILABLE',False),
+    ('2.89','2.92','EXECUTABLE',4000,'ENTRY_QUOTE_UNAVAILABLE',False),
 ])
-async def test_opening_guard_requires_fresh_book_and_respects_absolute_stop(bid, ask, quality, age, reason, limit, cached):
+async def test_opening_guard_requires_fresh_book_and_respects_absolute_stop(bid, ask, quality, age, reason, cached):
     target = ExecutionTarget(account_id='fixture', broker='IBKR', environment='PAPER',
                              profile_id='fixture', expected_generation=1)
     spec, _ = inputs(target)
@@ -213,7 +227,7 @@ async def test_opening_guard_requires_fresh_book_and_respects_absolute_stop(bid,
     feed = {'default_feed':'IBKR_LIVE','feeds':['IBKR_LIVE']}
     if reason:
         with pytest.raises(OptionDomainError,match=reason) as failure:
-            await direct_open_quote_deadline(adapter,scope,feed,spec,[binding],signed_limit=limit)
+            await direct_open_quote_deadline(adapter,scope,feed,spec,[binding])
         if reason == 'ENTRY_PROTECTION_ALREADY_TRIGGERED':
             from ati_shared_sdk.common.options.option_dispatch import OptionRunnerDispatchClient
             error = failure.value.response('fixture')['error']
@@ -224,7 +238,7 @@ async def test_opening_guard_requires_fresh_book_and_respects_absolute_stop(bid,
             assert (trigger.leg_id, trigger.price_side, trigger.price, trigger.threshold) == (leg.leg_id, 'BID', bid, '2.13')
             assert restored.evidence.quotes[0].quote_at == quote.quote_at
     else:
-        assert await direct_open_quote_deadline(adapter,scope,feed,spec,[binding],signed_limit=limit) == now+timedelta(seconds=1)
+        assert await direct_open_quote_deadline(adapter,scope,feed,spec,[binding]) == now+timedelta(seconds=1)
     read = adapter.option_cached_executable_snapshot if cached else adapter.option_snapshot
     assert read.await_args.args[0].purpose == 'PROTECTION'
     if cached:
