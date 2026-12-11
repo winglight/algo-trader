@@ -22,7 +22,8 @@ from src.copilot_conditional_events import CLOSE_CHANNEL, STATUS_TOPIC
 from src.copilot_entry_protection import STOP_TOUCHED, TARGET_TOUCHED, TOUCH_REVIEW, touched_protection
 from .copilot_conditional_state import (
     ACTIVE, BAR, LIVE_STATES, MAX_FINAL_EVENT_AGE, MAX_LIVE_TRADE_AGE, MAX_RETEST_BARS, TOUCH_STATES, UTC,
-    FinalBar, amount, cap_allows_trigger, entry_cap, expire, first_target, live_release_price, observe_touch_review, step, terminal,
+    FinalBar, amount, cap_allows_trigger, defer_unverified_trade_gap, entry_cap, expire, first_target, live_release_price,
+    observe_touch_review, step, terminal,
 )
 from .copilot_plans import (
     ProtectionChoices, SCHEMA, apply_confirmed_choices, authority,
@@ -569,7 +570,7 @@ async def consume_live_trade(service, operation, identity, trade):
     await notify(service, update)
 
 
-async def abandon_live_entry(service, operation):
+async def abandon_live_entry(service, operation, *, preserve_review=False):
     repository = service.repository
     async with locked(repository, operation, require=False) as acquired:
         if not acquired:
@@ -580,9 +581,13 @@ async def abandon_live_entry(service, operation):
         receipt = _receipt(row)
         if receipt["status"] not in LIVE_STATES:
             return
-        update = expire(receipt, _now())
+        now = _now()
+        update = expire(receipt, now)
         if update is receipt:
-            update = terminal(receipt, "invalidated", "COPILOT_CONDITIONAL_REALTIME_TRADE_UNAVAILABLE")
+            if preserve_review and receipt["status"] in TOUCH_STATES:
+                update = defer_unverified_trade_gap(receipt, now)
+            else:
+                update = terminal(receipt, "invalidated", "COPILOT_CONDITIONAL_REALTIME_TRADE_UNAVAILABLE")
         await persist(repository, update)
     await notify(service, update)
 
@@ -617,7 +622,7 @@ async def expire_waiting_operations(service, now):
         rows = await repository.fetch_all(f"""SELECT operation_id FROM {JOURNAL}
             WHERE state='conditional' AND operation_id > ? AND expires_at <= ?
               AND JSON_UNQUOTE(JSON_EXTRACT(receipt_json,'$.status')) IN
-                  ('waiting_breakout','waiting_retest','waiting_entry','waiting_touch','waiting_review')
+                  ('waiting_breakout','waiting_retest','waiting_entry','waiting_touch','waiting_review','waiting_data_review')
             ORDER BY operation_id LIMIT {SCAN_PAGE_SIZE}""", (cursor, now.timestamp()))
         for row in rows:
             operation = row["operation_id"]

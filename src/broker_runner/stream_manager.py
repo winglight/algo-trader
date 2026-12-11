@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import logging
 import time
 from dataclasses import dataclass
@@ -17,6 +18,7 @@ from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 
 
 LOGGER = logging.getLogger(__name__)
+LAST_REPLAY_CAPACITY = 2048
 
 
 
@@ -30,6 +32,7 @@ class BrokerStreamHandle:
     created_at: datetime | None = None
     heartbeat_timeout_seconds: float | None = None
     activation_required: bool = False
+    replayable: bool = False
 
 
 class BrokerStreamManager:
@@ -56,6 +59,7 @@ class BrokerStreamManager:
         self._stream_types: dict[str, str] = {}
         self._activations: dict[str, asyncio.Event] = {}
         self._metadata: dict[str, Any] = {}
+        self._replay: dict[str, deque[dict[str, Any]]] = {}
 
     def stream_metadata(self, stream_id: str):
         return self._metadata.get(stream_id) if stream_id in self._tasks else None
@@ -88,6 +92,7 @@ class BrokerStreamManager:
         heartbeat_timeout_seconds: float | None = None,
         require_owner_activation: bool = False,
         metadata: Any = None,
+        replayable: bool = False,
     ) -> BrokerStreamHandle:
         stream_id = uuid4().hex
         channel = f"{self._channel_prefix}.stream.{stream_id}"
@@ -111,6 +116,8 @@ class BrokerStreamManager:
         self._metadata[stream_id] = metadata
         self._stream_types[stream_id] = stream_type
         self._sequence[stream_id] = 0
+        if replayable:
+            self._replay[stream_id] = deque(maxlen=LAST_REPLAY_CAPACITY)
         normalized_owner = str(owner_id or "").strip() or None
         normalized_timeout = (
             max(0.05, float(heartbeat_timeout_seconds))
@@ -135,7 +142,15 @@ class BrokerStreamManager:
             created_at=datetime.now(timezone.utc),
             heartbeat_timeout_seconds=normalized_timeout,
             activation_required=activation is not None,
+            replayable=replayable,
         )
+
+    def replay(self, stream_id: str, owner_id: str, first: int, last: int) -> list[dict[str, Any]] | None:
+        events = self._replay.get(stream_id)
+        if (self._owners.get(stream_id) != owner_id or not events or first > last
+                or first < events[0]["sequence"] or last > events[-1]["sequence"]):
+            return None
+        return [event for event in events if first <= event["sequence"] <= last]
 
     def heartbeat(self, stream_id: str, owner_id: str) -> bool:
         expected = self._owners.get(stream_id)
@@ -174,6 +189,7 @@ class BrokerStreamManager:
         self._stream_types.pop(stream_id, None)
         self._activations.pop(stream_id, None)
         self._metadata.pop(stream_id, None)
+        self._replay.pop(stream_id, None)
         return True
 
     async def stop_all(self) -> None:
@@ -261,7 +277,8 @@ class BrokerStreamManager:
                     )
                     if retry_factory is None or permanent:
                         if permanent and isinstance(exc, BrokerError):
-                            LOGGER.info(
+                            log = LOGGER.warning if stream_id in self._replay else LOGGER.info
+                            log(
                                 "Broker stream stopped after permanent broker rejection",
                                 extra={
                                     "stream_id": stream_id,
@@ -310,6 +327,7 @@ class BrokerStreamManager:
                 self._stream_types.pop(stream_id, None)
                 self._activations.pop(stream_id, None)
                 self._metadata.pop(stream_id, None)
+                self._replay.pop(stream_id, None)
                 watchdog = self._watchdogs.pop(stream_id, None)
                 if watchdog is not None and watchdog is not asyncio.current_task():
                     watchdog.cancel()
@@ -343,5 +361,7 @@ class BrokerStreamManager:
             envelope["executionTargetId"] = self._execution_target_id
         if self._market_data_target_id is not None:
             envelope["marketDataTargetId"] = self._market_data_target_id
+        if (retained := self._replay.get(stream_id)) is not None:
+            retained.append(envelope)
         if self._publisher is not None:
             await self._publisher.publish(channel, envelope)

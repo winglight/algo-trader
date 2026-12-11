@@ -195,6 +195,11 @@ class _StreamHeartbeatBody(BaseModel):
     owner_id: str = Field(validation_alias=AliasChoices("owner_id", "ownerId"))
 
 
+class _LastStreamReplayBody(_StreamHeartbeatBody):
+    first: int = Field(gt=0)
+    last: int = Field(gt=0)
+
+
 class _HistoricalNewsBody(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
@@ -2090,6 +2095,16 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             )
         return {"accepted": True, "stream_id": stream_id}
 
+    @app.post("/broker/streams/{stream_id}/last-replay")
+    async def last_stream_replay(stream_id: str, payload: _LastStreamReplayBody) -> dict[str, Any]:
+        events = _stream_manager(app).replay(stream_id, payload.owner_id, payload.first, payload.last)
+        if events is None:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "broker_last_replay_unavailable", "message": "The complete trade range is unavailable"},
+            )
+        return {"events": events}
+
     @app.get("/broker/news/providers")
     async def news_providers() -> dict[str, Any]:
         active = _active_adapter()
@@ -2227,6 +2242,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             owner_id=f"native-last:{uuid4().hex}" if live_last else None,
             heartbeat_timeout_seconds=90.0 if live_last else None,
             require_owner_activation=live_last,
+            replayable=live_last,
         )
         return dataclass_to_payload(handle)
 

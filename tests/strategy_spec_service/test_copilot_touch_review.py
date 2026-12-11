@@ -1,4 +1,5 @@
 """Replay native MNQZ6 trades and the observed paper-account bid/ask for fills."""
+from contextlib import aclosing
 import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -6,6 +7,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from ati_shared_sdk.common.broker import BrokerRunnerClient
+from ati_shared_sdk.common.broker import client as broker_client
 from ati_shared_sdk.common.ee_engine import EEMarketSnapshot, evaluate_ee
 from ati_shared_sdk.common.risk.engine import PositionRiskContext
 
@@ -15,7 +18,9 @@ from src.risk_service.position_protection import ee_state
 from src.risk_service.spec_runtime import SpecEEStateStore, SpecRuntimeRecord
 from src.strategy_spec_service import copilot_automation, copilot_conditional
 from src.strategy_spec_service.copilot_automation_contract import TradingWindow
-from src.strategy_spec_service.copilot_conditional_state import LiveTrade, expire, observe_touch_review
+from src.strategy_spec_service.copilot_conditional_state import (
+    TRADE_GAP, LiveTrade, defer_unverified_trade_gap, expire, observe_touch_review,
+)
 from src.strategy_spec_service.copilot_order_protection import restore as order_protection
 from tests.strategy_spec_service.test_copilot_automation import config
 from tests.strategy_spec_service.test_copilot_conditional_api import Repository
@@ -96,7 +101,36 @@ async def test_dec_11_mnq_touch_reviews_once_then_reanchors_from_fill(monkeypatc
     assert armed["conditionalPlan"]["fillRiskDistance"] == "102.25"
     assert await observe("20:10:05", "26097.75") == armed
     assert await observe("20:24:59", "26054.75", scope=("MNQ", 42, "MNQH7")) == armed
-    touched = await observe("20:24:59", "26054.75")
+    def event(sequence, stamp, price):
+        return {"stream_id": "mnq-last", "stream_type": "tick_by_tick", "event_kind": "data",
+                "sequence": sequence, "payload": {"time": at(stamp).isoformat(), "price": price, "size": 1}}
+
+    async def messages():
+        yield event(1, "20:24:58", "26055")
+        yield event(3, "20:25:00", "26050.50")
+
+    clock = at("20:25:00.078")
+
+    class ReplayClock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return clock.astimezone(tz)
+
+    monkeypatch.setattr(broker_client, "datetime", ReplayClock)
+    broker = BrokerRunnerClient(object())
+    broker._pubsub = SimpleNamespace(listen=AsyncMock(return_value=messages()))
+    broker._post = AsyncMock(side_effect=[
+        {"stream_id": "mnq-last", "channel": "fixture", "owner_id": "fixture-owner", "replayable": True},
+        {"events": [event(2, "20:24:59", "26054.75")]},
+    ])
+    broker._delete = AsyncMock()
+    async with aclosing(await broker.stream_tick_by_tick_data({"symbol": "MNQ"}, tick_type="Last")) as stream:
+        await copilot_conditional.consume_live_trade(service, operation, identity, LiveTrade.from_native(await anext(stream)))
+        assert await receipt() == armed
+        await copilot_conditional.consume_live_trade(service, operation, identity, LiveTrade.from_native(await anext(stream)))
+        touched = await receipt()
+        await copilot_conditional.consume_live_trade(service, operation, identity, LiveTrade.from_native(await anext(stream)))
+    assert await receipt() == touched
     assert (touched["status"], touched["touchAt"], touched["reviewAt"]) == (
         "waiting_review", at("20:24:59").isoformat(), at("20:30:05").timestamp())
     assert (await copilot_conditional.read_row(mnq_repository, operation))["expires_at"] == at("20:30:08").timestamp()
@@ -164,3 +198,22 @@ def test_touch_cannot_survive_protection_or_next_review(clock, price, status, re
     observed = trade(clock, price)
     receipt = observe_touch_review(touched, observed, observed.time)
     assert receipt["status"] == status and receipt["reason"] == "COPILOT_CONDITIONAL_" + reason
+
+
+@pytest.mark.parametrize("already_touched", [False, True])
+def test_unrecoverable_trade_gap_preserves_only_the_original_mnq_review(already_touched):
+    review = at("20:30:05").timestamp()
+    armed = dict(status="waiting_touch", revision=1, armedAt=at("20:00:16").timestamp(),
+                 expiresAt=at("20:35:00").timestamp(), reviewAnchorAt=at("12:30:05").timestamp(),
+                 reviewIntervalSeconds=600, conditionalPlan={"breakoutPrice": "26054.75",
+                     "stopLossPrice": "26156", "takeProfitPrice": "25849.25"})
+    first = trade("20:24:59", "26054.75")
+    if already_touched:
+        armed = observe_touch_review(armed, first, first.time)
+    blocked = defer_unverified_trade_gap(armed, at("20:25:02"))
+    assert blocked["status"] == "waiting_data_review" and blocked["reason"] == TRADE_GAP
+    assert blocked["reviewAt"] == review and blocked["expiresAt"] == review + 3
+    rebound = trade("20:30:05", "26106")
+    assert observe_touch_review(blocked, rebound, rebound.time) is blocked
+    expired = expire(blocked, at("20:30:08"))
+    assert expired["status"] == "expired" and expired["reason"] == TRADE_GAP

@@ -143,7 +143,8 @@ class LiveEntryMonitor:
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            LOGGER.warning("Copilot native Last stream unavailable (%s)", type(error).__name__)
+            LOGGER.warning("Copilot native Last unavailable | symbol=%s contract_id=%s code=%s",
+                           symbol, contract_id, getattr(error, "code", None) or type(error).__name__)
         finally:
             for waiter in watch.admission_waiters:
                 if not waiter.done():
@@ -153,7 +154,7 @@ class LiveEntryMonitor:
                 if not self.closing:
                     for operation in tuple(watch.operations):
                         try:
-                            await self.on_unavailable(operation)
+                            await self.on_unavailable(operation, preserve_review=True)
                         except Exception as error:
                             LOGGER.warning("Copilot live stream failure receipt unavailable (%s)", type(error).__name__)
 

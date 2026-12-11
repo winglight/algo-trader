@@ -41,6 +41,34 @@ async def _permanent_market_data_error() -> AsyncIterator[dict[str, Any]]:
 
 
 @pytest.mark.asyncio
+async def test_last_replay_keeps_complete_ordered_ranges_only_for_current_owner(monkeypatch):
+    from src.broker_runner import stream_manager
+    monkeypatch.setattr(stream_manager, "LAST_REPLAY_CAPACITY", 2)
+    published = asyncio.Event()
+    release = asyncio.Event()
+
+    async def trades():
+        for price in (26055.75, 26031.25, 26045.00):
+            yield {"price": price}
+        published.set()
+        await release.wait()
+
+    manager = BrokerStreamManager(adapter_id="ibkr_paper", channel_prefix="broker_runner", publisher=_Publisher())
+    handle = await manager.start_stream("tick_by_tick", trades(), replayable=True, owner_id="mnq-owner")
+    try:
+        await asyncio.wait_for(published.wait(), 1)
+        assert handle.replayable
+        assert manager.replay(handle.stream_id, "different-owner", 2, 3) is None
+        assert manager.replay(handle.stream_id, "mnq-owner", 1, 3) is None
+        assert manager.replay(handle.stream_id, "mnq-owner", 2, 4) is None
+        assert [item["payload"]["price"] for item in manager.replay(handle.stream_id, "mnq-owner", 2, 3)] == [
+            26031.25, 26045.00]
+    finally:
+        await manager.stop_stream(handle.stream_id)
+    assert manager.replay(handle.stream_id, "mnq-owner", 2, 3) is None
+
+
+@pytest.mark.asyncio
 async def test_unknown_business_error_never_calls_retry_factory():
     async def rejected():
         raise BrokerError('permission or invalid request',code='arbitrary_business_code')

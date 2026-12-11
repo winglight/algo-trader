@@ -14,8 +14,9 @@ MAX_LIVE_TRADE_AGE = timedelta(seconds=5)
 MAX_RETEST_BARS = 3
 TOUCH_STATES = frozenset({"waiting_touch", "waiting_review"})
 LIVE_STATES = TOUCH_STATES | {"waiting_entry"}
-ACTIVE = LIVE_STATES | {"waiting_breakout", "waiting_retest"}
+ACTIVE = LIVE_STATES | {"waiting_breakout", "waiting_retest", "waiting_data_review"}
 EXIT_TOUCHED = "COPILOT_CONDITIONAL_EXIT_LEVEL_ALREADY_TOUCHED"
+TRADE_GAP = "COPILOT_CONDITIONAL_TRADE_GAP_UNVERIFIED"
 
 
 def from_iso(value):
@@ -155,7 +156,7 @@ def terminal(receipt, status, reason):
 
 def expire(receipt, now):
     if receipt["status"] in ACTIVE and now.timestamp() >= receipt["expiresAt"]:
-        reason = {"waiting_review": "COPILOT_CONDITIONAL_TOUCH_REVIEW_EXPIRED",
+        reason = {"waiting_review": "COPILOT_CONDITIONAL_TOUCH_REVIEW_EXPIRED", "waiting_data_review": TRADE_GAP,
                   "waiting_touch": "COPILOT_CONDITIONAL_ENTRY_NOT_TOUCHED"}.get(
                       receipt["status"], "COPILOT_CONDITIONAL_EXPIRED")
         return terminal(receipt, "expired", reason)
@@ -169,6 +170,15 @@ def confirmed_setup(advanced):
 def next_touch_review(anchor, interval, after):
     """The next scheduled slot, strictly after the first observed touch."""
     return anchor + max(0, (after - anchor) // interval + 1) * interval
+
+
+def defer_unverified_trade_gap(receipt, now):
+    review = receipt.get("reviewAt")
+    if review is None:
+        review = next_touch_review(receipt["reviewAnchorAt"], receipt["reviewIntervalSeconds"], now.timestamp())
+    deadline = min(receipt["expiresAt"], review + REVIEW_GRACE.total_seconds())
+    result = terminal(receipt, "waiting_data_review", TRADE_GAP)
+    return {**result, "reviewAt": review if review < deadline else None, "expiresAt": deadline}
 
 
 def touch_review_protection(plan, price):
@@ -219,7 +229,7 @@ def observe_touch_review(receipt, trade, now):
 def step(receipt, bar, now):
     """Accept a single exact, fresh finalized slot. Return original object on no-op."""
     expired = expire(receipt, now)
-    if expired is not receipt or receipt["status"] not in ACTIVE or receipt["status"] in TOUCH_STATES:
+    if expired is not receipt or receipt["status"] not in ACTIVE or receipt["status"] in TOUCH_STATES | {"waiting_data_review"}:
         return expired
     plan = receipt["conditionalPlan"]
     if not matches_source(plan, bar):
