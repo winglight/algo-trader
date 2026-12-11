@@ -110,7 +110,7 @@ def test_invalid_limitations_receive_bounded_validation_repair():
 def pending_breakout_snapshot():
     now = datetime(2026, 11, 23, 13, 42, tzinfo=timezone.utc)
     slot = now.replace(minute=40)
-    prices = [(108, 98, 103), (130, 102, 115), (118, 105, 108), (115, 102, 106),
+    prices = [(114, 110, 112)] * 4 + [(108, 98, 103), (130, 102, 115), (118, 105, 108), (115, 102, 106),
               (116, 110, 114), (114, 111, 113), (115, 112, 114), (114, 111.5, 113),
               (115, 110.5, 113), (115, 113, 114), (114.75, 112, 113.5)]
     bars = [dict(timestamp=(slot - timedelta(minutes=5*(len(prices) - i))).isoformat(),
@@ -128,6 +128,21 @@ def pending_breakout_snapshot():
                      parts=parts, evidenceRefs=[part['id'] for part in parts], missingInputs=[])
 
 
+def candidate_for_side(candidates, side='buy'):
+    return next(candidate for candidate in candidates if candidate['proposal']['side'] == side)
+
+
+def assert_protection(plan, ratio='2'):
+    trigger, stop, limit, target = [Decimal(value) for value in (
+        plan['entryPrice'], plan['stopLossPrice'], plan['entryPriceBoundary'], plan['takeProfitPrices'][0])]
+    direction = 1 if plan['side'] == 'buy' else -1
+    assert direction * (limit - trigger) == Decimal('1')
+    risk = direction * (limit - stop)
+    assert Decimal(plan['atr']) * 2 <= risk < Decimal(plan['atr']) * 2 + Decimal('.25')
+    excess = direction * (target - limit) - Decimal(ratio) * risk
+    assert 0 <= excess < Decimal('.25')
+
+
 @pytest.mark.parametrize('endorsed', [True, False])
 def test_qualified_plan_is_reviewed_before_breakout_after_a_generic_hold(monkeypatch, endorsed):
     now, context = pending_breakout_snapshot()
@@ -137,8 +152,8 @@ def test_qualified_plan_is_reviewed_before_breakout_after_a_generic_hold(monkeyp
     async def complete(**kwargs):
         prompt = json.loads(kwargs['prompt'])
         prompts.append(prompt)
-        candidate, = prompt['nearbyConditionalCandidates']
-        assert candidate['distanceFromTrade'] == '2'
+        candidate = candidate_for_side(prompt['nearbyConditionalCandidates'])
+        assert candidate['distanceFromTrade'] == '1'
         assert float(prompt['conditionalDistanceLimit']) >= 2
         if 'validationFeedback' not in prompt or not endorsed:
             return dict(answer='Wait for a confirmed breakout.', recommendation='HOLD')
@@ -154,8 +169,9 @@ def test_qualified_plan_is_reviewed_before_breakout_after_a_generic_hold(monkeyp
         return
     assert result['recommendation'] == 'CONDITIONAL' and result['executionAuthority'] is False
     plan, = result['tradePlans']
-    assert (plan['entryPrice'], plan['stopLossPrice'], plan['takeProfitPrices']) == ('116', '110.5', ['130'])
-    assert plan['entryPriceBoundary'] == '117'
+    assert plan['entryPrice'] == '115'
+    assert_protection(plan)
+    assert plan['entryPriceBoundary'] == '116'
     assert plan['adviceValidUntil'] > now.timestamp()
     assert 'Review the plan now' in result['answer'] and 'Volume so far 417.00' in result['answer']
     assert '1 point beyond the trigger' in result['answer']
@@ -183,55 +199,38 @@ def test_entry_window_uses_nearest_target_and_accepts_exactly_four_ticks(side, s
     assert not narrow.qualifies and narrow.available == Decimal('.75')
 
 
-def test_model_proposal_cannot_bypass_minimum_entry_room():
+def test_conditional_proposal_uses_atr_protection_instead_of_model_price_facts():
     now, context = pending_breakout_snapshot()
     ratio = Decimal('1.5')
-    candidate, = nearby_candidates(context, conditional_market(context)[0], minimum_reward_risk=ratio)
-    context['parts'][0]['data']['items'][1]['high'] = 125
-    rejected = {}
-    assert not nearby_candidates(context, conditional_market(context)[0], rejected=rejected, minimum_reward_risk=ratio)
-    assert rejected['buy']['COPILOT_ADVICE_NO_ENTRY_ROOM']['available'] == Decimal('.25')
-    proposed = dict(answer='Await the close.', recommendation='CONDITIONAL',
-                    facts=candidate['facts'], tradePlans=[candidate['proposal']])
+    candidate = candidate_for_side(nearby_candidates(context, conditional_market(context)[0], minimum_reward_risk=ratio))
+    proposed = dict(answer='Await the close.', recommendation='CONDITIONAL', facts=candidate['facts'],
+                    tradePlans=[dict(candidate['proposal'], stopFact='ignored', targetFacts=['ignored'])])
     result = validate_answer(proposed, context, user='Give a nearby conditional trade plan.', now=now, minimum_reward_risk=ratio)
-    assert result['adviceReason'] == 'COPILOT_ADVICE_NO_ENTRY_ROOM'
-    assert result['tradePlans'] == []
-    assert 'at most 0.25 points' in result['answer']
+    plan, = result['tradePlans']
+    assert plan['stopLossPrice'] == candidate['stopLossPrice']
+    assert plan['takeProfitPrices'] == [candidate['takeProfitPrice']]
+    assert_protection(plan, str(ratio))
 
 
 def test_shortlist_uses_actual_trade_distance_and_the_forming_bar_range():
     _, context = pending_breakout_snapshot()
     too_far = deepcopy(context)
-    too_far['parts'][1]['data']['price'] = 102
+    too_far['parts'][1]['data']['price'] = 80
     assert nearby_candidates(too_far, conditional_market(too_far)[0]) == []
     touched_stop = deepcopy(context)
-    touched_stop['parts'][2]['data']['low'] = 109
-    assert nearby_candidates(touched_stop, conditional_market(touched_stop)[0]) == []
+    touched_stop['parts'][2]['data']['low'] = 80
+    assert all(candidate['proposal']['side'] != 'buy'
+               for candidate in nearby_candidates(touched_stop, conditional_market(touched_stop)[0]))
 
 
 @pytest.mark.parametrize('question, expected', [
-    ('Give a nearby conditional trade plan.', (
-        'The forming bar low (opened 2026-11-23 13:40 UTC) was 62.00, below the stop threshold of 94.00.',
-        'The completed bar high (opened 2026-11-23 13:35 UTC) was 158.00, above the stop threshold of 154.00.',
-        'Earlier swings provide no target strictly below 94.00.',
-        '84.00 points (2 × the median true range of the last 6 completed bars)', 'at least 2.25:1',
-    )),
-    ('请给出一个条件交易计划。', (
-        '形成中 K 线低点（2026-11-23 13:40 UTC 开盘）为 62.00，低于止损阈值 94.00。',
-        '完结 K 线高点（2026-11-23 13:35 UTC 开盘）为 158.00，高于止损阈值 154.00。',
-        '此前的摆动点没有提供严格低于 94.00 的目标。', '最多 84.00 点', '至少 2.25:1',
-    )),
+    ('Give a nearby conditional trade plan.', ('forming bar low', 'forming bar high', 'at least 2.25:1')),
+    ('请给出一个条件交易计划。', ('形成中 K 线低点', '形成中 K 线高点', '至少 2.25:1')),
 ])
 def test_hold_explains_each_side_with_source_and_active_thresholds(monkeypatch, question, expected):
     now, context = pending_breakout_snapshot()
     monkeypatch.setattr('src.copilot_service.chat.datetime', SimpleNamespace(now=lambda _: now))
-    historical, quote, live = (part['data'] for part in context['parts'])
-    prices = [(199, 131, 137), (184, 123, 162), (164, 134, 148), (155, 104, 115), (139, 100, 116),
-              (164, 94, 141), (150, 111, 147), (154, 109, 127), (145, 108, 136), (158, 102, 110)]
-    historical['items'] = [dict(row, high=high, low=low, close=close)
-                          for row, (high, low, close) in zip(historical['items'][-len(prices):], prices)]
-    quote['price'] = 85
-    live.update(open=110, high=140, low=62, close=90)
+    context['parts'][2]['data'].update(high=200, low=50)
 
     async def complete(**kwargs):
         assert 'nearbyConditionalCandidates' not in json.loads(kwargs['prompt'])
@@ -239,24 +238,22 @@ def test_hold_explains_each_side_with_source_and_active_thresholds(monkeypatch, 
 
     result = asyncio.run(answer_chat(complete, request_id='screen', user=question, messages=[], constraints={},
                                      context=context, minimum_reward_risk=Decimal('2.25')))
-    assert result['adviceReason'] == 'COPILOT_ADVICE_INVALIDATED_STRUCTURE'
+    assert result['adviceReason'] == 'COPILOT_CONDITIONAL_PRE_ARM_STOP_TOUCHED'
     assert result['tradePlans'] == result['contingencyPlans'] == [] and result['executionAuthority'] is False
     assert all(fragment in result['answer'] for fragment in expected)
 
 
-def test_hold_distinguishes_a_touched_target_from_a_broken_stop(monkeypatch):
+def test_hold_distinguishes_a_touched_target_from_a_broken_stop():
     now, context = pending_breakout_snapshot()
-    monkeypatch.setattr('src.copilot_service.chat.datetime', SimpleNamespace(now=lambda _: now))
-    context['parts'][1]['data']['price'] = 116
-    context['parts'][2]['data']['high'] = 130
-
-    async def complete(**kwargs):
-        return dict(answer='Wait.', recommendation='HOLD')
-
-    result = asyncio.run(answer_chat(complete, request_id='target-touch', user='Give a nearby conditional trade plan.',
-                                     messages=[], constraints={}, context=context))
+    candidate = candidate_for_side(nearby_candidates(context, conditional_market(context)[0]))
+    target = Decimal(candidate['takeProfitPrice'])
+    context['parts'][2]['data']['high'] = float(target)
+    result = validate_answer(dict(answer='Await the close.', recommendation='CONDITIONAL',
+                                  facts=candidate['facts'], tradePlans=[candidate['proposal']]),
+                             context, now=now)
     assert result['tradePlans'] == []
-    assert '130.00, equal to the target threshold of 130.00' in result['answer']
+    assert result['adviceReason'] == 'COPILOT_CONDITIONAL_PRE_ARM_TARGET_TOUCHED'
+    assert f'{target:.2f}, equal to the target threshold of {target:.2f}' in result['answer']
 
 
 @pytest.mark.parametrize('cache, broker, recommendation', [
@@ -302,7 +299,7 @@ def test_plan_request_recovers_recent_closed_bars_from_broker(monkeypatch, cache
         if recommendation == 'HOLD':
             assert 'nearbyConditionalCandidates' not in prompt
             return dict(answer='No plan available.', recommendation='HOLD')
-        candidate, = prompt['nearbyConditionalCandidates']
+        candidate = candidate_for_side(prompt['nearbyConditionalCandidates'])
         return dict(answer='Pending breakout.', recommendation='CONDITIONAL',
                     tradePlans=[candidate['proposal']], facts=candidate['facts'])
 
@@ -331,7 +328,7 @@ def test_plan_request_recovers_recent_closed_bars_from_broker(monkeypatch, cache
         assert 'MARKET_RECENT_CLOSED_BARS_UNAVAILABLE' in result['missingInputs']
         assert 'Neither the market cache nor the broker history supplied' in result['answer']
     else:
-        assert result['tradePlans'][0]['entryPrice'] == '116'
+        assert result['tradePlans'][0]['entryPrice'] == '115'
         assert bars['id'] in result['evidenceRefs']
 
 
@@ -376,7 +373,7 @@ def test_plan_capture_recovers_once_when_history_cutoff_crosses_a_five_minute_cl
         if not next_close_available:
             assert 'nearbyConditionalCandidates' not in prompt
             return dict(answer='Wait.', recommendation='HOLD')
-        candidate, = prompt['nearbyConditionalCandidates']
+        candidate = candidate_for_side(prompt['nearbyConditionalCandidates'])
         return dict(answer='Pending breakout.', recommendation='CONDITIONAL',
                     tradePlans=[candidate['proposal']], facts=candidate['facts'])
 
@@ -417,7 +414,7 @@ def test_latest_closed_edge_can_be_monitored_without_an_extra_bar(monkeypatch, f
         context['missingInputs'] = ['MARKET_CURRENT_BAR_UNAVAILABLE']
 
     async def complete(**kwargs):
-        candidate, = json.loads(kwargs['prompt'])['nearbyConditionalCandidates']
+        candidate = candidate_for_side(json.loads(kwargs['prompt'])['nearbyConditionalCandidates'])
         return dict(answer='Pending breakout.', recommendation='CONDITIONAL',
                     tradePlans=[candidate['proposal']], facts=candidate['facts'])
 
@@ -425,17 +422,14 @@ def test_latest_closed_edge_can_be_monitored_without_an_extra_bar(monkeypatch, f
                                      messages=[], constraints={}, context=context))
     assert result['recommendation'] == 'CONDITIONAL'
     plan, = result['tradePlans']
-    assert (plan['entryPrice'], plan['stopLossPrice'], plan['takeProfitPrices']) == ('117', '110.5', ['133'])
+    assert plan['entryPrice'] == '117'
+    assert_protection(plan)
     assert plan['entryPriceBoundary'] == '118'
     assert result['executionAuthority'] is False
 
 
-@pytest.mark.parametrize('minimum_reward_risk, recommendation, reason', [
-    ('2', 'HOLD', 'COPILOT_OUTPUT_PLAN_QUALITY'),
-    ('1.4', 'HOLD', 'COPILOT_ADVICE_NO_ENTRY_ROOM'),
-    ('1.39', 'CONDITIONAL', None),
-])
-def test_mnq_pullback_uses_saved_reward_risk_for_shortlist_and_validation(monkeypatch, minimum_reward_risk, recommendation, reason):
+@pytest.mark.parametrize('minimum_reward_risk', ['2', '1.4', '1.39'])
+def test_mnq_pullback_uses_saved_reward_risk_for_shortlist_and_validation(monkeypatch, minimum_reward_risk):
     _, context = pending_breakout_snapshot()
     now = datetime(2026, 11, 24, 1, 27, 20, tzinfo=timezone.utc)
     monkeypatch.setattr('src.copilot_service.chat.datetime', SimpleNamespace(now=lambda _: now))
@@ -447,6 +441,7 @@ def test_mnq_pullback_uses_saved_reward_risk_for_shortlist_and_validation(monkey
         (27020, 26892.5, 27013.75), (27035.75, 26958, 26990.25),
         (27003.25, 26942.25, 26946), (26979.25, 26941.25, 26952),
     ]
+    prices = [prices[0]] * 3 + prices
     context['capturedAt'] = now.isoformat()
     slot = now.replace(minute=25, second=0)
     context['parts'][0]['data'].update(windowEnd=now.isoformat(), items=[
@@ -462,29 +457,17 @@ def test_mnq_pullback_uses_saved_reward_risk_for_shortlist_and_validation(monkey
     async def complete(**kwargs):
         prompt = json.loads(kwargs['prompt'])
         assert any(f'at least {minimum_reward_risk}:1 gross reward/risk' in rule for rule in prompt['rules'])
-        if recommendation == 'CONDITIONAL':
-            candidate, = prompt['nearbyConditionalCandidates']
-            return dict(answer='Pending breakout.', recommendation='CONDITIONAL',
-                        tradePlans=[candidate['proposal']], facts=candidate['facts'])
-        assert 'nearbyConditionalCandidates' not in prompt
-        return dict(answer='No plan available.', recommendation='HOLD')
+        candidate = candidate_for_side(prompt['nearbyConditionalCandidates'], 'sell')
+        return dict(answer='Pending breakout.', recommendation='CONDITIONAL',
+                    tradePlans=[candidate['proposal']], facts=candidate['facts'])
 
     result = asyncio.run(answer_chat(complete, request_id='mnq-pullback', user='Give a nearby conditional trade plan.',
                                      messages=[], constraints={}, context=context,
                                      minimum_reward_risk=Decimal(minimum_reward_risk)))
-    assert result['recommendation'] == recommendation
-    if recommendation == 'CONDITIONAL':
-        plan, = result['tradePlans']
-        assert plan['side'] == 'sell'
-        assert result['executionAuthority'] is False
-        return
-    assert result['adviceReason'] == reason
-    assert result['tradePlans'] == []
-    if reason == 'COPILOT_OUTPUT_PLAN_QUALITY':
-        assert '134.00 points of potential reward for 94.50 points of structural risk' in result['answer']
-        assert '1.42:1' in result['answer']
-    else:
-        assert 'at most 0.5 points' in result['answer']
+    assert result['recommendation'] == 'CONDITIONAL' and result['executionAuthority'] is False
+    plan, = result['tradePlans']
+    assert plan['side'] == 'sell'
+    assert_protection(plan, minimum_reward_risk)
     assert 'The forming bar is unavailable.' in result['answer']
 
 
@@ -521,9 +504,9 @@ def test_worker_rechecks_slow_chart_reply_once_and_persists_the_answer_evidence(
     if state != 'stale_trade':
         fresh['parts'][1]['data'].update(price=114.25, timestamp=at.isoformat())
     if state == 'invalidated':
-        fresh['parts'][2]['data'].update(low=109)
+        fresh['parts'][2]['data'].update(low=50, high=200)
     if state == 'changed_terms':
-        fresh['parts'][0]['data']['items'][1]['high'] = 131
+        fresh['parts'][0]['data']['items'][-10]['high'] = 142
     repository = SimpleNamespace(session=AsyncMock(return_value=dict(scope_json=json.dumps(original['scope']))),
                                  history=AsyncMock(return_value=[]), save_context=AsyncMock(),
                                  finish=AsyncMock(return_value=True))
@@ -532,7 +515,7 @@ def test_worker_rechecks_slow_chart_reply_once_and_persists_the_answer_evidence(
     async def complete(**kwargs):
         prompt = json.loads(kwargs['prompt'])
         assert prompt['evidenceSnapshot'] == original
-        candidate, = prompt['nearbyConditionalCandidates']
+        candidate = candidate_for_side(prompt['nearbyConditionalCandidates'])
         if state == 'unconfirmed':
             return dict(answer='Wait.', recommendation='HOLD')
         return dict(answer='Pending setup.', recommendation='CONDITIONAL',
@@ -555,14 +538,15 @@ def test_worker_rechecks_slow_chart_reply_once_and_persists_the_answer_evidence(
     assert set(result['evidenceRefs']) <= set(evidence['evidenceRefs'])
     if state == 'approved':
         plan, = result['tradePlans']
-        assert (plan['entryPrice'], plan['stopLossPrice'], plan['takeProfitPrices']) == ('116', '110.5', ['130'])
+        assert plan['entryPrice'] == '115'
+        assert_protection(plan)
         assert result['recommendation'] == 'CONDITIONAL' and result['executionAuthority'] is False
         assert 'Latest trade at capture 114.25' in result['answer']
         return
     assert result['tradePlans'] == [] and result['recommendation'] == 'HOLD'
     assert result['adviceReason'] == {
         'changed_terms': 'COPILOT_ADVICE_MARKET_CHANGED',
-        'invalidated': 'COPILOT_ADVICE_INVALIDATED_STRUCTURE',
+        'invalidated': 'COPILOT_CONDITIONAL_PRE_ARM_STOP_TOUCHED',
         'unconfirmed': 'COPILOT_ADVICE_CANDIDATE_NOT_CONFIRMED',
         'stale_trade': 'COPILOT_ADVICE_FRESH_TRADE_UNAVAILABLE',
         'timed_out': 'COPILOT_ADVICE_SNAPSHOT_EXPIRED',

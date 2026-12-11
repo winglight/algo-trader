@@ -92,7 +92,7 @@ def test_hold_suppresses_low_quality_legacy_contingency_without_repair():
 
 
 @pytest.mark.asyncio
-async def test_low_rr_returns_hold_without_retry_prices_or_execution_action():
+async def test_conditional_without_native_atr_evidence_returns_hold_without_retry_or_execution():
     original, context = proposal()
     calls = []
     async def complete(**kwargs):
@@ -104,7 +104,7 @@ async def test_low_rr_returns_hold_without_retry_prices_or_execution_action():
     assert result["recommendation"] == "HOLD" and result["tradePlans"] == []
     assert result["executionAuthority"] is False
     assert len(calls) == 1
-    assert result["adviceReason"] == "COPILOT_OUTPUT_PLAN_QUALITY"
+    assert result["adviceReason"] == "COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE"
     prompt = json.loads(calls[0]["prompt"])
     assert prompt["evidenceSnapshot"] == context
     assert any("HOLD" in rule and "contingencyPlans" in rule for rule in prompt["rules"])

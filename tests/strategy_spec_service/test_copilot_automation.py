@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from src.copilot_service.automatic_analysis import analyze
-from src.copilot_service.conditional_advice import STOP_TOO_CLOSE
+from src.copilot_service.conditional_advice import POLICY, atr_protection
 from src.copilot_service.repository import CopilotError
 from src.copilot_entry_protection import STOP_TOUCHED
 from src.strategy_spec_service.copilot_automation import Automation, crossed
@@ -389,15 +389,21 @@ def test_one_compact_inference_returns_typed_watches():
     assert "factPrefix" not in prompt and "full-hash" not in prompt
 
 
-@pytest.mark.parametrize(('last', 'reason', 'detail'), [
-    (26103.75, STOP_TOUCHED, '26103.75'),
-    (26078.75, STOP_TOO_CLOSE, '46.00'),
+@pytest.mark.parametrize(('side', 'stop', 'target'), [
+    ('buy', '26147.75', '26423.75'),
+    ('sell', '26145.75', '25869.75'),
 ])
-def test_mnq_dec_11_review_withholds_the_original_conditional_plan(last, reason, detail, monkeypatch):
-    from src.copilot_service import automatic_analysis
+def test_conditional_prices_use_twice_atr_then_twice_risk(side, stop, target):
+    trigger = Decimal('26238.75' if side == 'buy' else '26054.75')
+    assert atr_protection(side, trigger, Decimal('46'), '.25', Decimal('2')) == (Decimal(stop), Decimal(target))
 
-    # 04:00 Beijing review. The lower quote in the second case isolates the
-    # volatility guard with the original stop and the same real closed bars.
+
+@pytest.mark.parametrize('last', [26103.75, 26156.00])
+def test_mnq_dec_11_review_derives_protection_from_closed_bars(last, monkeypatch):
+    from fastapi import HTTPException
+    from src.copilot_service import automatic_analysis
+    from src.strategy_spec_service.copilot_plans import owned_plan
+
     now = datetime(2026, 12, 10, 20, 0, 5, tzinfo=UTC)
 
     class Clock(datetime):
@@ -408,6 +414,14 @@ def test_mnq_dec_11_review_withholds_the_original_conditional_plan(last, reason,
     monkeypatch.setattr(automatic_analysis, 'datetime', Clock)
     candles = [
         ('18:40', 26082.50, 26125.00, 26054.75, 26102.50),
+        ('18:45', 26103.25, 26132.25, 26082.00, 26108.50),
+        ('18:50', 26108.75, 26163.50, 26105.00, 26139.25),
+        ('18:55', 26139.50, 26159.25, 26098.25, 26111.75),
+        ('19:00', 26111.25, 26132.00, 26069.50, 26095.25),
+        ('19:05', 26095.00, 26122.50, 26069.25, 26105.75),
+        ('19:10', 26106.50, 26115.00, 26066.50, 26072.00),
+        ('19:15', 26072.25, 26098.25, 26060.25, 26079.25),
+        ('19:20', 26079.25, 26136.00, 26075.50, 26128.75),
         ('19:25', 26128.00, 26176.25, 26123.25, 26135.00),
         ('19:30', 26135.25, 26182.75, 26117.00, 26169.50),
         ('19:35', 26169.50, 26174.50, 26130.00, 26152.25),
@@ -421,24 +435,40 @@ def test_mnq_dec_11_review_withholds_the_original_conditional_plan(last, reason,
         start = datetime.fromisoformat(f'2026-12-10T{clock}:00+00:00')
         rows.append(dict(timestamp=start.isoformat(), end=(start + timedelta(minutes=5)).isoformat(),
                          is_closed=True, open=opened, high=high, low=low, close=close))
-    context = dict(scope=dict(instrument='MNQ', timeframe='5m'), capturedAt=now.isoformat(),
-        evidenceRefs=['bars', 'risk', 'daily', 'last'], missingInputs=[], parts=[
+    context = dict(contextHash='frozen', scope=dict(instrument='MNQ', timeframe='5m'), capturedAt=now.isoformat(),
+        evidenceRefs=['bars', 'last'], missingInputs=[], parts=[
             dict(id='bars', kind='market.bars', source='market-data', nativePath='/market/historical',
                  data=dict(symbol='MNQ', timeframe='5m', windowEnd=rows[-1]['end'], items=rows)),
-            dict(id='risk', kind='market.bars.extra', source='market-data', nativePath='/market/historical',
-                 data=dict(items=[dict(open=26079.25)])),
-            dict(id='daily', kind='market.bars.daily', source='market-data', nativePath='/market/historical',
-                 data=dict(items=[dict(low=25996.75)])),
             dict(id='last', kind='market.price', source='market-data', nativePath='/market/price/latest',
                  data=dict(symbol='MNQ', timestamp=now.isoformat(), price_source='last', price=last)),
         ])
+    # Replay a model still returning the old prices. The authored plan uses its trigger only.
     complete = AsyncMock(return_value=dict(reason='MNQ review', proposal=dict(side='sell',
         trigger='close_break_retest', entryPrice=26054.75, stopLossPrice=26079.25, takeProfitPrices=[25996.75])))
     result = asyncio.run(analyze({'request_id': 'mnq-dec-11'},
         dict(text='核对 MNQ 条件计划', _minimumRewardRisk='2', _automation={}), context, complete))
-    assert result['tradePlans'] == [] and result['recommendation'] == 'OBSERVATION'
-    assert result['analysisNotes'] == [reason]
-    assert '26079.25' in result['answer'] and detail in result['answer']
+    if last == 26156:
+        assert result['tradePlans'] == [] and result['recommendation'] == 'OBSERVATION'
+        assert result['analysisNotes'] == [STOP_TOUCHED]
+        return
+
+    plan, = result['tradePlans']
+    assert result['advicePolicy'] == POLICY
+    assert Decimal(plan['atr']).quantize(Decimal('.01')) == Decimal('51.10')
+    assert plan['entryPrice'] == '26054.75' and plan['entryPriceBoundary'] == '26053.75'
+    assert plan['stopLossPrice'] == '26156' and plan['takeProfitPrices'] == ['25849.25']
+    assert '51.10' in result['answer']
+
+    row = dict(session_id='fixture', feature='chat', input_json='{"_minimumRewardRisk":"2"}',
+               result_json=json.dumps(dict(result, contextHash='frozen')), payload_json=json.dumps(context))
+    repo = SimpleNamespace(fetch_one=AsyncMock(return_value=row))
+    checked, _ = asyncio.run(owned_plan(repo, 'owner', 'turn', plan['id']))
+    assert checked['stopLossPrice'] == '26156' and checked['takeProfitPrices'] == ['25849.25']
+    plan['takeProfitPrices'] = ['25996.75']
+    row['result_json'] = json.dumps(dict(result, contextHash='frozen'))
+    with pytest.raises(HTTPException) as failure:
+        asyncio.run(owned_plan(repo, 'owner', 'turn', plan['id']))
+    assert failure.value.detail['code'] == 'COPILOT_PLAN_REVALIDATION_FAILED'
 
 
 def test_market_analysis_survives_a_suggestion_without_executable_snapshot_prices():

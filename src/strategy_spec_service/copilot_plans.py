@@ -12,9 +12,11 @@ from ati_shared_sdk.common.copilot.authorization import ProductAuthority
 from ati_shared_sdk.common.copilot.contracts import canonical
 from ati_shared_sdk.common.copilot.contracts import CopilotError
 from ati_shared_sdk.common.copilot.trade_plans import (
-    MINIMUM_RECOMMENDATION_REWARD_RISK, PlanProposal, confirmed_execution_plan, resolve_plans,
+    CONDITIONAL_TRIGGERS, MINIMUM_RECOMMENDATION_REWARD_RISK, PlanProposal, confirmed_execution_plan, resolve_plans,
 )
 from ati_shared_sdk.common.orders_api import OrderServiceError, OrderServiceResponseError
+from ati_shared_sdk.common.pricing_defaults import resolve_min_price_increment
+from src.copilot_service.conditional_advice import LEGACY_POLICY, POLICY, conditional_entry_window, conditional_market, price_conditional
 
 router = APIRouter(tags=['copilot-plans'])
 SCHEMA = '''CREATE TABLE IF NOT EXISTS strategy_copilot_plan_executions (
@@ -74,6 +76,7 @@ async def owned_plan(repository, owner, turn_id, plan_id, *, enforce_disposition
     lane, raw = matches[0]
     recommendation = result.get('recommendation')
     trigger = raw.get('trigger')
+    policy = result.get('advicePolicy')
     if enforce_disposition and (
         row['feature'] != 'chat'
         or lane != 'tradePlans'
@@ -81,7 +84,7 @@ async def owned_plan(repository, owner, turn_id, plan_id, *, enforce_disposition
         or trigger == 'immediate' and recommendation != 'IMMEDIATE'
         or trigger in {'close_break', 'close_break_retest'} and (
             recommendation != 'CONDITIONAL'
-            or result.get('advicePolicy') != 'near_term_confirmed_bars.v1'
+            or policy not in (LEGACY_POLICY, POLICY)
             or type(raw.get('adviceValidUntil')) not in (int, float)
             or not math.isfinite(raw['adviceValidUntil'])
             or raw['adviceValidUntil'] <= 0
@@ -91,8 +94,19 @@ async def owned_plan(repository, owner, turn_id, plan_id, *, enforce_disposition
     try:
         inputs = json.loads(row['input_json'])
         minimum_reward_risk = Decimal(inputs.get('_minimumRewardRisk', MINIMUM_RECOMMENDATION_REWARD_RISK))
-        plan = resolve_plans([{key:raw[key] for key in PlanProposal.model_fields}], result['facts'], context,
-                             minimum_reward_risk=minimum_reward_risk)[0]
+        if trigger in CONDITIONAL_TRIGGERS and policy == POLICY:
+            market, _ = conditional_market(context)
+            if market is None:
+                raise ValueError('ATR evidence unavailable')
+            plan = price_conditional(raw, result['facts'], context, market, minimum_reward_risk)
+            window = conditional_entry_window(plan['side'], plan['entryPrice'], plan['stopLossPrice'],
+                plan['takeProfitPrices'], resolve_min_price_increment(plan['symbol'], 'FUT'), minimum_reward_risk)
+            if (not window.qualifies or Decimal(raw['entryPriceBoundary']) != window.boundary
+                    or any(raw.get(key) != value for key, value in plan.items())):
+                raise ValueError('conditional terms changed')
+        else:
+            plan = resolve_plans([{key:raw[key] for key in PlanProposal.model_fields}], result['facts'], context,
+                                 minimum_reward_risk=minimum_reward_risk)[0]
     except (CopilotError, KeyError, TypeError, InvalidOperation, ValueError):
         raise HTTPException(409,detail={'code':'COPILOT_PLAN_REVALIDATION_FAILED'}) from None
     if enforce_disposition and trigger in {'close_break', 'close_break_retest'}:

@@ -14,7 +14,7 @@ import httpx
 from ati_shared_sdk.common.http_security import create_access_token
 from ati_shared_sdk.common.workflow_timeframes import normalize_workflow_timeframe_token, require_fixed_bar_timeframe_seconds
 from .chart_live import CURRENT_BAR_PATH, PRICE_PATH, project_current_bar
-from .conditional_advice import (BAR, HISTORICAL_BAR_PATH, VERIFIED_BAR_PATH, closed_bar_boundary,
+from .conditional_advice import (ATR_PERIOD, BAR, HISTORICAL_BAR_PATH, VERIFIED_BAR_PATH, closed_bar_boundary,
                                  conditional_chart, conditional_chart_request, recent_closed_sequence, stamp)
 from .generation import canonical
 from .hold_rationale import LOOKBACK as CHART_LOOKBACK
@@ -289,7 +289,7 @@ class NativeContextClient:
                 # Anchor concurrent requests to the same last closed slot. The
                 # native endpoint shares in-flight reads for identical ranges.
                 end = closed_bar_boundary(cutoff)
-                start = end - CHART_LOOKBACK * BAR
+                start = end - max(CHART_LOOKBACK, ATR_PERIOD + 1) * BAR
                 try:
                     verified = await asyncio.wait_for(read(VERIFIED_BAR_PATH, dict(
                         symbol=symbol_key, timeframe=timeframe, start=start.isoformat(), end=end.isoformat())), timeout=8)
@@ -364,7 +364,7 @@ class NativeContextClient:
                                selection=f'last_{retain}_conservatively_closed_bars',windowEnd=cutoff.isoformat(),
                                completionCheck='Native finalized bar end or timestamp plus fixed interval must be within the data window. May omit session-specific closed bars.')
                     if not closed:packet['missingInputs'].append(code+'_EMPTY' if supplemental else 'CLOSED_BARS_MISSING')
-                    if not supplemental and len(closed)<(CHART_LOOKBACK if path == VERIFIED_BAR_PATH else 64):
+                    if not supplemental and len(closed)<(max(CHART_LOOKBACK, ATR_PERIOD + 1) if path == VERIFIED_BAR_PATH else 64):
                         packet['missingInputs'].append('BAR_LOOKBACK_PARTIAL')
                 if name.startswith('market.indicators'):
                     supplemental=name!='market.indicators'
