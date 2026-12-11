@@ -310,6 +310,8 @@ class GuardianRuntime:
         if closed:
             self.market_paused.add(identity)
             self.stop_market_work(identity)
+            if calendar.closed_exit_reason(details, now=now):
+                self.enqueue(identity, observe=True, native=True)
         elif closed is False or not was_paused:
             self.market_paused.discard(identity)
             if initial or was_paused:
@@ -585,7 +587,12 @@ class GuardianRuntime:
             await self.track(details)
             identity = details.session.protection_session_id
             if identity in self.details:
-                self.enqueue(identity, observe=self.details[identity].orders_evidence is None)
+                current = self.details[identity]
+                if self.market_blocked(identity):
+                    if self.guardian.exit_calendar.closed_exit_reason(current, now=datetime.now(timezone.utc)):
+                        self.enqueue(identity, observe=True, native=True)
+                else:
+                    self.enqueue(identity, observe=current.orders_evidence is None)
 
         self.spawn(start())
 
@@ -691,8 +698,10 @@ class GuardianRuntime:
                 if self.market_blocked(identity):
                     cancel = getattr(details, 'close_cancel_group_id', None)
                     settlement = EXIT_EXPIRY_SETTLEMENT_PENDING in details.health_reasons
+                    calendar = getattr(self.guardian, 'exit_calendar', None)
+                    expired = calendar and calendar.closed_exit_reason(details, now=datetime.now(timezone.utc))
                     if (key in financial_keys or '*' in financial_keys or account_changed and settlement
-                            or cancel is not None and cancel != getattr(previous, 'close_cancel_group_id', None)):
+                            or expired or cancel is not None and cancel != getattr(previous, 'close_cancel_group_id', None)):
                         self.enqueue(identity, observe=True, native=True,
                                      account_observed=True if account_changed and settlement else None)
                     continue

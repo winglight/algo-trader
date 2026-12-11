@@ -611,6 +611,11 @@ class OptionGuardian:
             return
         current = details
         try:
+            if market_closed:
+                reason = self.exit_calendar.closed_exit_reason(details, now=datetime.now(timezone.utc))
+                if reason is not None:
+                    current = await self.repository.input_failure(state.protection_session_id, state.execution_target,
+                        owner=self.instance_id, epoch=state.guardian_epoch, reason=reason)
             # Publish a known wait before quote or Account reads can fail.
             # Continue processing genuine financial changes and cancellations.
             waiting_for_session = False

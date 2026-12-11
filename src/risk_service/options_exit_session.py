@@ -24,6 +24,15 @@ def require_exit_not_expired(details):
             'The intraday exit expired. A new exit must be confirmed for the current session.')
 
 
+def terminal_exit_reason(details, legs, *, day):
+    if any(leg.contract.expiry < day for leg in legs):
+        return EXIT_EXPIRY_SETTLEMENT_PENDING
+    exit_day = intraday_exit_day(details)
+    if exit_day is not None and exit_day < day:
+        return EXIT_SESSION_EXPIRED
+    return None
+
+
 @dataclass(frozen=True)
 class CloseWindow:
     checked_until: datetime
@@ -83,31 +92,40 @@ class ExitCalendar:
             return False, window.market_closes_at
         return None, window.checked_until
 
+    def closed_exit_reason(self, details, *, now):
+        """Classify an outstanding exit using the verified market boundary, without source IO."""
+        if not details.active_close_intent_id:
+            return None
+        owned = {leg.leg_id for leg in details.session.actual_legs if leg.signed_contracts}
+        if not owned:
+            return None
+        legs = [leg for leg in details.spec.legs if leg.leg_id in owned]
+        day = now.astimezone(NY).date()
+        window = self.windows.get(self._key(details, details.spec.legs, now))
+        if window and (window.market_closed_day or window.market_closes_at is not None and now >= window.market_closes_at):
+            day += timedelta(days=1)
+        reason = terminal_exit_reason(details, legs, day=day.isoformat())
+        return reason if reason not in details.health_reasons else None
+
     async def dispatch_wait(self, details, legs, *, now, cached_only=False):
         require_exit_not_expired(details)
         if not legs:
             return None
-        expiry = min(leg.contract.expiry for leg in legs)
-        day = now.astimezone(NY).date().isoformat()
-        exit_day = intraday_exit_day(details)
-
-        def checked_resume(resume):
-            if expiry < day or (resume is not None and expiry < resume.astimezone(NY).date().isoformat()):
-                raise OptionDomainError(EXIT_EXPIRY_SETTLEMENT_PENDING,
+        def require_current(at):
+            reason = terminal_exit_reason(details, legs, day=at.astimezone(NY).date().isoformat())
+            if reason == EXIT_EXPIRY_SETTLEMENT_PENDING:
+                raise OptionDomainError(reason,
                     'A closing leg is past its last broker trading window. Reconcile the original exposure with the native lifecycle.')
-            if exit_day is not None and (exit_day < day or
-                    (resume is not None and exit_day < resume.astimezone(NY).date().isoformat())):
-                raise OptionDomainError(EXIT_SESSION_EXPIRED,
-                    'The intraday exit expired. A new exit must be confirmed for the current session.')
-            return resume
+            if reason == EXIT_SESSION_EXPIRED:
+                raise OptionDomainError(reason, 'The intraday exit expired. A new exit must be confirmed for the current session.')
 
-        checked_resume(None)
+        require_current(now)
         window = self.windows.get(self._key(details, legs, now)) if cached_only else await self._window(details, legs, now=now)
         if window is None:
             return EXIT_SESSION_UNAVAILABLE, max(now + timedelta(seconds=1), self.refresh_at(details, legs, now=now))
         now = max(now, datetime.now(timezone.utc))
-        day = now.astimezone(NY).date().isoformat()
-        resume = checked_resume(window.resume_at(now))
+        resume = window.resume_at(now)
+        require_current(resume or now)
         if resume is not None:
             return EXIT_SESSION_CLOSED, resume
         if window.opens_at is None or window.closes_at is None or now >= window.checked_until:

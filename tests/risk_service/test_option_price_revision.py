@@ -157,15 +157,15 @@ async def test_freeze_does_not_need_market_and_cannot_overwrite_a_pending_close(
     enable = request.model_copy(update={'command_id': 'enable', 'expected_revision': 4, 'enabled': True})
     repo.value = repo._change(frozen, active_close_intent_id='close-triggered',
                              session={'status':'EXIT_REQUESTED'})
-    requested = await repo.set_trail(identity, enable)
-    assert requested.trail_activation_pending and requested.trail_revision == 5
-    assert requested.active_close_intent_id == 'close-triggered'
-    assert requested.leg_stops == stops and requested.leg_targets == targets
-    disabled = await repo.set_trail(identity, request.model_copy(update={
-        'command_id':'withdraw-enable','expected_revision':5}))
-    assert not disabled.trail_activation_pending and not disabled.trail_mode.enabled
-    assert disabled.active_close_intent_id == 'close-triggered'
-    assert disabled.trail_revision == 6
+    for kind in ['IMMEDIATE', 'AFTER_PROFIT_TARGET']:
+        with pytest.raises(OptionDomainError, match='TRAIL_EXIT_IN_PROGRESS'):
+            await repo.set_trail(identity, enable.model_copy(update={'kind':kind}))
+    assert repo.value.trail_revision == 4
+    repo.value = repo._change(repo.value, health_reasons=['EXIT_SESSION_EXPIRED'], trail_activation_pending=True)
+    with pytest.raises(OptionDomainError, match='TRAIL_EXIT_DEADLINE_REACHED'):
+        await repo.set_trail(identity, enable.model_copy(update={'kind':'AFTER_PROFIT_TARGET'}))
+    disabled = await repo.set_trail(identity, request.model_copy(update={'expected_revision':4}))
+    assert not disabled.trail_activation_pending and disabled.active_close_intent_id == 'close-triggered'
 
 
 @pytest.mark.asyncio

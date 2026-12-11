@@ -107,6 +107,37 @@ async def test_intraday_exit_cannot_resume_in_the_next_broker_session(exit_scope
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('expiry, expected', [('2026-12-03','EXIT_EXPIRY_SETTLEMENT_PENDING'),
+    ('2026-12-11','EXIT_SESSION_EXPIRED')])
+async def test_paused_guardian_marks_exit_at_verified_close_without_dispatch(exit_scope, expiry, expected):
+    from src.risk_service.options_exit_session import CloseWindow
+
+    now = datetime(2026, 12, 3, 21, 1, tzinfo=timezone.utc)
+    exit_scope.session.lease_expires_at = utc_string(now+timedelta(minutes=1))
+    exit_scope.session.actual_legs = [N(leg_id='L1', signed_contracts=1)]
+    exit_scope.spec.exit_policy.due_at = '2026-12-03T20:45:00Z'
+    legs = exit_scope.spec.legs = [N(leg_id='L1', contract=N(contract_id='call', expiry=expiry))]
+    exit_scope.active_close_intent_id = 'old-exit'
+    exit_scope.orders_evidence = None
+    exit_scope.health_reasons = ['EXIT_SESSION_CLOSED']
+    updated = N(**{**vars(exit_scope), 'health_reasons':[expected]})
+    repository = N(get=AsyncMock(return_value=exit_scope), input_failure=AsyncMock(return_value=updated))
+    orders, market = N(submit_group=AsyncMock()), N(snapshot=AsyncMock(), calendar=AsyncMock())
+    guardian = OptionGuardian(repository, orders=orders, market=market, instance_id='guardian')
+    calendar = guardian.exit_calendar
+    calendar.windows[calendar._key(exit_scope, legs, now)] = CloseWindow(now+timedelta(minutes=1),
+        market_opens_at=now-timedelta(hours=6), market_closes_at=now-timedelta(minutes=1))
+    with patch('src.risk_service.options_guardian.datetime', wraps=datetime) as clock:
+        clock.now.return_value = now
+        assert await guardian.advance(exit_scope, market_closed=True, observe=False) is updated
+    repository.input_failure.assert_awaited_once_with('session', exit_scope.session.execution_target,
+        owner='guardian', epoch=2, reason=expected)
+    orders.submit_group.assert_not_awaited()
+    market.snapshot.assert_not_awaited()
+    market.calendar.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_close_uses_preloaded_contract_window_without_waiting_for_market(exit_scope):
     from src.risk_service.options_exit_session import CloseWindow, ExitCalendar
 

@@ -777,3 +777,32 @@ async def test_closed_market_pauses_guardian_and_native_facts_still_wake_it():
         assert actor.timers[(identity, 'market_session')][0] == closing
     finally:
         await actor.close()
+
+
+@pytest.mark.asyncio
+async def test_market_close_wakes_expiring_exit_while_market_work_is_paused():
+    actor = runtime()
+    now = datetime.now(timezone.utc)
+    target = ExecutionTarget(broker='ALPACA', environment='PAPER', account_id='account',
+                             profile_id='profile', expected_generation=1)
+    state = N(protection_session_id='held', execution_target=target, guardian_epoch=4, guardian_owner='guardian',
+              resource_version=5, status='EXIT_REQUESTED', lease_expires_at=utc_string(now+timedelta(minutes=2)),
+              actual_legs=[N(leg_id='L1', signed_contracts=1)])
+    legs = [N(leg_id='L1', contract=N(contract_id='contract', expiry=ny_date(now+timedelta(days=7))))]
+    details = N(session=state, spec=N(legs=legs, exit_policy=N(overnight='DENY', due_at=utc_string(now))),
+                active_close_intent_id='old-exit', intraday_close_requested_at=None, exit_policy_override=None,
+                effective_due_at=None, health_reasons=[], entry_authorization=None, close_authorization=None)
+    calendar = actor.guardian.exit_calendar = ExitCalendar(None)
+    calendar.windows[calendar._key(details, legs, now)] = CloseWindow(now+timedelta(minutes=1),
+        market_closes_at=now-timedelta(seconds=1))
+    actor.details['held'] = details
+    actor.guardian.repository.get.return_value = details
+    try:
+        await actor.check_market_session('held')
+        assert 'held' in actor.market_paused
+        await actor.process('held')
+        actor.guardian.advance.assert_awaited_once_with(details, refresh_account=False, observe=True,
+            observation_only=True, account_observed=None, market_closed=True)
+        actor.guardian.market.snapshot.assert_not_awaited()
+    finally:
+        await actor.close()

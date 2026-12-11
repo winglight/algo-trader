@@ -41,21 +41,26 @@ ACCOUNT_UNOBSERVED = object()
 LOGGER = logging.getLogger(__name__)
 
 
+def _close_orders_unresolved(details):
+    state = details.session
+    referenced = {state.active_close_group_id, details.close_cancel_group_id} - {None}
+    if details.close_authorization is not None:
+        referenced.add(details.close_authorization.command.order_group.order_group_id)
+    orders = details.orders_evidence
+    groups = [item for item in orders.groups if item.order_group.action != 'OPEN'] if orders is not None else []
+    unresolved = set(orders.ownership.unresolved_order_refs) if orders is not None else set()
+    terminal = {'FILLED', 'CANCELED', 'REJECTED', 'EXPIRED'}
+    confirmed = {item.order_group.order_group_id for item in groups if item.order_group.status in terminal
+                 and not item.progress_reasons and item.order_group.order_group_id not in unresolved}
+    return not referenced.issubset(confirmed) or len(confirmed) != len(groups)
+
+
 def _expired_exit_allows_price_revision(details):
     state = details.session
-    if EXIT_SESSION_EXPIRED not in details.health_reasons or state.status in {
-            'CLOSED', 'FLAT_PENDING_RECONCILE', 'RESIDUAL_EXPOSURE'}:
-        return False
-    previous = state.active_close_group_id
-    if previous is None and details.close_authorization is not None:
-        previous = details.close_authorization.command.order_group.order_group_id
-    orders = details.orders_evidence
-    groups = {item.order_group.order_group_id: item.order_group.status for item in orders.groups
-              if item.order_group.action != 'OPEN'} if orders is not None else {}
-    terminal = {'FILLED', 'CANCELED', 'REJECTED', 'EXPIRED'}
-    return (any(leg.signed_contracts for leg in state.actual_legs)
-            and (previous is None or groups.get(previous) in terminal)
-            and all(status in terminal for status in groups.values()))
+    return (EXIT_SESSION_EXPIRED in details.health_reasons
+            and EXIT_EXPIRY_SETTLEMENT_PENDING not in details.health_reasons
+            and state.status not in {'CLOSED', 'FLAT_PENDING_RECONCILE', 'RESIDUAL_EXPOSURE'}
+            and any(leg.signed_contracts for leg in state.actual_legs) and not _close_orders_unresolved(details))
 
 
 # Bound only the optional on-demand quote read. Journal replay and the final
@@ -425,27 +430,37 @@ class OptionProtectionRepository:
                     'A closed position has no trailing rule to change.')
             active = bool(details.trail_mode and details.trail_mode.enabled)
             delayed = details.profit_target_trail
+            delayed_enabled = bool(delayed and delayed.enabled)
+            enabled = delayed_enabled if request.kind == 'AFTER_PROFIT_TARGET' else active or details.trail_activation_pending
+            if request.enabled == enabled:
+                return details.model_dump(mode='json')
+            if EXIT_EXPIRY_SETTLEMENT_PENDING in details.health_reasons and not _close_orders_unresolved(details):
+                raise OptionDomainError(EXIT_EXPIRY_SETTLEMENT_PENDING, 'Wait for the broker to settle the expired position.')
+            require(_expired_exit_allows_price_revision(details) or not (
+                details.active_close_intent_id or details.close_cancel_group_id
+                or state.status in {'EXIT_REQUESTED', 'EXIT_WORKING'} or _close_orders_unresolved(details)),
+                'TRAIL_EXIT_IN_PROGRESS', 'Wait for the active exit and its broker receipts before changing trailing protection.')
+            require(not details.recovery and not details.residual_exit and state.status != 'RESIDUAL_EXPOSURE'
+                    and EXIT_EXPIRY_SETTLEMENT_PENDING not in details.health_reasons,
+                    'TRAIL_PROTECTION_PENDING', 'Protection is being reconciled.')
+            policy = details.exit_policy_override or details.spec.exit_policy
+            if request.enabled:
+                require(not {EXIT_SESSION_EXPIRED, EXIT_EXPIRY_SETTLEMENT_PENDING}.intersection(details.health_reasons)
+                        and await self._now(session) < utc_datetime(details.effective_due_at or policy.due_at),
+                        'TRAIL_EXIT_DEADLINE_REACHED', 'The exit deadline has passed.')
             if request.kind == 'AFTER_PROFIT_TARGET':
-                if request.enabled == bool(delayed and delayed.enabled):
-                    return details.model_dump(mode='json')
                 if request.enabled:
-                    policy = details.exit_policy_override or details.spec.exit_policy
                     require(not active and not details.trail_activation_pending and not details.managed_leg_exits
                             and supports_profit_target_trail(policy), 'PROFIT_TARGET_TRAIL_UNAVAILABLE',
                             'After-target trailing requires a fixed take-profit and no other trailing rule.')
-                    require(not details.active_close_intent_id and not state.active_close_group_id and not details.recovery
-                            and not details.residual_exit and state.status in {'PREPARED', 'ARMED'},
-                            'TRAIL_EXIT_IN_PROGRESS', 'Protection is not available for a rule change.')
-                    require(await self._now(session) < utc_datetime(details.effective_due_at or policy.due_at),
-                            'TRAIL_EXIT_DEADLINE_REACHED', 'The exit deadline has passed.')
+                    require(state.status in {'PREPARED', 'ARMED'}, 'TRAIL_PROTECTION_PENDING',
+                            'Protection is not available for a rule change.')
                 changes = dict(profit_target_trail=ProfitTargetTrail(enabled=request.enabled,
                     stop=delayed.stop if delayed else None), trailing_active=False)
                 if request.enabled:
                     changes.update(trail_mode=None, leg_targets={})
             else:
-                if request.enabled == (active or details.trail_activation_pending):
-                    return details.model_dump(mode='json')
-                require(not request.enabled or not (delayed and delayed.enabled), 'PROFIT_TARGET_TRAIL_UNAVAILABLE',
+                require(not request.enabled or not delayed_enabled, 'PROFIT_TARGET_TRAIL_UNAVAILABLE',
                         'Turn off after-target trailing before enabling Trail Stop.')
                 changes = change_trail_mode(details, enabled=False, quotes=()) if not request.enabled and active else {}
                 changes.update(trail_activation_pending=request.enabled)
@@ -468,8 +483,9 @@ class OptionProtectionRepository:
                 details.spec.confirmation.manual_override_reason == 'USER_FIXED_PER_LEG_LIMIT_PRICES')
             if model is ProtectionTighten and (request.price_revision or request.exit_policy is not None):
                 armed = (state.status == 'ARMED' and not details.active_close_intent_id
-                         and (not request.price_revision or not state.active_close_group_id))
-                require(not details.recovery and not details.residual_exit and (
+                         and (not request.price_revision or not _close_orders_unresolved(details)))
+                require(not details.recovery and not details.residual_exit
+                    and EXIT_EXPIRY_SETTLEMENT_PENDING not in details.health_reasons and (
                     armed or request.price_revision and request.reason == 'USER' and _expired_exit_allows_price_revision(details)),
                     'EXIT_AMENDMENT_UNAVAILABLE', 'Amendment requires a held position without a working exit.')
             # A close is a persistent reduction intent, not an order derived
