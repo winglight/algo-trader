@@ -496,9 +496,8 @@ class OptionProtectionRepository:
                      else request.expected_version <= state.resource_version),
                     "VERSION_CONFLICT", "Protection version changed.")
             if model is ProtectionTighten:
-                require(not (request.price_revision or request.exit_policy is not None) or
-                        not (details.profit_target_trail and details.profit_target_trail.enabled),
-                        'PROFIT_TARGET_TRAIL_UNAVAILABLE', 'Turn off after-target trailing before replacing exit prices.')
+                delayed = details.profit_target_trail
+                keep_delayed = bool(delayed and delayed.enabled)
                 require(not request.rule_revision or (user_revision and request.exit_policy is not None),
                         'EXIT_RULE_INVALID', 'A rule change requires an explicit direct user revision.')
                 if request.exit_policy is not None:
@@ -515,6 +514,8 @@ class OptionProtectionRepository:
                             user_revision=user_revision, rule_revision=request.rule_revision)
                     else:
                         policy = amend_exit_policy(previous, request.exit_policy, checkpoint)
+                    require(not keep_delayed or supports_profit_target_trail(policy), 'PROFIT_TARGET_TRAIL_UNAVAILABLE',
+                            '止盈后追踪需要固定止盈。切换到其他退出规则前，请先关闭止盈后追踪。')
                     require(policy.initial_stop_value == request.new_stop_value, 'EXIT_RULE_INVALID', 'Amended stop differs from the submitted stop.')
                     details = self._change(details, exit_policy_override=policy.model_dump(mode='json'),
                         leg_stops={leg.leg_id: leg.stop for leg in policy.rule.leg_prices} if policy.rule else details.leg_stops,
@@ -533,13 +534,20 @@ class OptionProtectionRepository:
                 stop = (decimal_value(request.new_stop_value) if request.price_revision else
                         tighten_stop(ExitState(decimal_value(state.effective_stop_value)), request.new_stop_value).effective_stop)
                 checkpoints = dict(session={"effective_stop_value": decimal_string(stop)})
+                if keep_delayed and delayed.stop is not None:
+                    # A price edit can tighten the established trail while its
+                    # peak, fixed distance and quote chronology are retained.
+                    stop = max(stop, decimal_value(state.effective_stop_value), decimal_value(delayed.stop))
+                    checkpoints['session']['effective_stop_value'] = decimal_string(stop)
+                    checkpoints['profit_target_trail'] = delayed.model_copy(update={'stop': decimal_string(stop)})
                 if user_revision:
-                    checkpoints['session']['highwater_value'] = None
-                    checkpoints.update(leg_targets={}, trailing_active=False)
+                    if not (keep_delayed and delayed.distance is not None):
+                        checkpoints['session']['highwater_value'] = None
+                        checkpoints.update(leg_targets={}, trailing_active=False)
                     if details.trail_mode is not None or details.trail_activation_pending:
                         checkpoints.update(trail_mode=None, trail_activation_pending=False,
                                            trail_revision=details.trail_revision + 1)
-                    if details.profit_target_trail is not None:
+                    if delayed is not None and not keep_delayed:
                         checkpoints.update(profit_target_trail=None, trail_revision=details.trail_revision + 1)
                 details = self._change(details, **checkpoints)
             else:

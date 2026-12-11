@@ -11,8 +11,8 @@ from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_string
 from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.errors import OptionDomainError
-from ati_shared_sdk.common.options.models import ExecutionTarget, ProtectionSession
-from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionDetails
+from ati_shared_sdk.common.options.models import ExecutionTarget, OptionExecutionSpec, ProtectionSession
+from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionDetails, ProtectionTighten
 from ati_shared_sdk.common.options.profit_target_trail import ProfitTargetTrail
 from ati_shared_sdk.common.options.trail_mode import ProtectionTrailToggle
 from src.risk_service.options_protection import OptionProtectionRepository
@@ -123,6 +123,50 @@ async def test_after_target_switch_on_working_open_and_held_position_uses_same_r
         expected_revision=1, enabled=False, kind='AFTER_PROFIT_TARGET'))
     assert stopped.trail_revision == 2 and stopped.session.effective_stop_value == '2.5'
     assert stopped.profit_target_trail.stop == '2.5' and stopped.profit_target_trail.distance is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('peak,active_stop,expected_stop', [
+    (None, None, '1.1'),
+    ('1.85', '1.05', '1.1'),
+    ('2.4', '1.6', '1.6'),
+])
+async def test_revising_sl_tp_retains_opted_in_after_target_trail(peak, active_stop, expected_stop):
+    repository, _, original, target, now = fixture()
+    raw = original.spec.model_dump(mode='json')
+    raw['confirmation']['manual_override_reason'] = 'USER_FIXED_PER_LEG_LIMIT_PRICES'
+    raw['exit_policy']['rule'] = dict(mode='any', underlying_direction=None, underlying_stop=None, keep_take_profit=True,
+        leg_prices=[dict(leg_id=raw['legs'][0]['leg_id'], entry='2', stop='1.8', take_profit='2.2'),
+                    dict(leg_id=raw['legs'][1]['leg_id'], entry='0.7', stop='0.8', take_profit='0.5')])
+    spec = OptionExecutionSpec.model_validate(raw)
+    tracking = peak is not None
+    delayed = ProfitTargetTrail(enabled=True, distance='0.8' if tracking else None,
+        peak=peak, stop=active_stop,
+        quote_times={spec.legs[0].contract.contract_id: utc_string(now)} if tracking else {})
+    current = repository._change(original, spec=spec, profit_target_trail=delayed, trailing_active=tracking,
+        session=dict(status='ARMED', plan_hash=content_hash('OptionExecutionSpec', spec.model_dump(mode='json')),
+                     effective_stop_value=active_stop or '1', highwater_value=delayed.peak))
+    repository._read = AsyncMock(return_value=current)
+    repository._save = AsyncMock(side_effect=lambda _, details, __: details)
+
+    async def command(_, __, ___, ____, apply):
+        return await apply(object())
+
+    repository._command = command
+    revised = spec.exit_policy.model_dump(mode='json')
+    revised.update(initial_stop_value='1.1', take_profit_value='1.9')
+    revised['rule']['leg_prices'][0].update(stop='1.9', take_profit='2.4')
+    result = await repository.change('session', ProtectionTighten(context=target, command_id='revise-protection',
+        expected_version=current.session.resource_version, reason='USER', new_stop_value='1.1', exit_policy=revised,
+        price_revision=True, rule_revision=True))
+
+    assert result.exit_policy_override.take_profit_value == '1.9'
+    assert result.exit_policy_override.rule.leg_prices[0].take_profit == '2.4'
+    assert result.session.effective_stop_value == expected_stop
+    assert result.session.highwater_value == delayed.peak
+    assert result.trailing_active == tracking
+    assert result.trail_revision == current.trail_revision
+    assert result.profit_target_trail == delayed.model_copy(update={'stop': expected_stop if tracking else None})
 
 
 @pytest.mark.asyncio
