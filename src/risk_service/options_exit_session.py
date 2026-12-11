@@ -43,11 +43,15 @@ class CloseWindow:
     market_opens_at: datetime | None = None
     market_closes_at: datetime | None = None
     market_closed_day: bool = False
+    early_open_at: datetime | None = None
+    early_close_at: datetime | None = None
 
     def resume_at(self, now):
         local = now.astimezone(NY)
         if self.closed_day or self.closes_at is not None and self.closes_at <= now:
             return datetime.combine(local.date() + timedelta(days=1), time(), NY).astimezone(timezone.utc)
+        if self.early_open_at is not None and now < self.early_close_at:
+            return self.early_open_at if now < self.early_open_at else None
         return self.opens_at if self.opens_at is not None and now < self.opens_at else None
 
 
@@ -63,14 +67,16 @@ class ExitCalendar:
 
     def refresh_at(self, details, legs, *, now):
         local = now.astimezone(NY)
-        premarket = datetime.combine(local.date(), time(8), NY).astimezone(timezone.utc)
+        early_contract = details.session.execution_target.broker == 'IBKR' and len(legs) == 1
+        refresh_time = time(7, 30) if early_contract else time(8)
+        premarket = datetime.combine(local.date(), refresh_time, NY).astimezone(timezone.utc)
         if now < premarket:
             return premarket
         window = self.windows.get(self._key(details, legs, now))
         if window is None:
             return now
         if window.closed_day or window.closes_at is not None and now >= window.closes_at:
-            return datetime.combine(local.date() + timedelta(days=1), time(8), NY).astimezone(timezone.utc)
+            return datetime.combine(local.date() + timedelta(days=1), refresh_time, NY).astimezone(timezone.utc)
         if window.opens_at is None:
             return max(now, window.checked_until)
         return max(now, window.checked_until - timedelta(seconds=15))
@@ -86,6 +92,8 @@ class ExitCalendar:
         if window.market_closed_day or window.market_closes_at is not None and now >= window.market_closes_at:
             tomorrow = now.astimezone(NY).date() + timedelta(days=1)
             return True, datetime.combine(tomorrow, time.min, NY).astimezone(timezone.utc)
+        if window.early_open_at is not None and now < window.early_close_at:
+            return (True, window.early_open_at) if now < window.early_open_at else (False, window.early_close_at)
         if window.market_opens_at is not None and now < window.market_opens_at:
             return True, window.market_opens_at
         if window.market_closes_at is not None:
@@ -187,10 +195,13 @@ class ExitCalendar:
                     protection = max(opens, min(utc_datetime(row[key]) - timedelta(seconds=buffer)
                         for row in sessions for key, buffer in (('session_close_at', query.close_buffer_seconds),
                                                                ('broker_close_cutoff_at', query.broker_buffer_seconds))))
+                    early = sessions[0].get('early_session') if target.broker == 'IBKR' and len(sessions) == 1 else None
                     window = CloseWindow(checked_until, opens, closes, closed_day=opens >= closes,
                         protection_at=protection if opens < closes and not reasons else None,
                         market_opens_at=min(utc_datetime(row['session_open_at']) for row in sessions),
-                        market_closes_at=max(utc_datetime(row['session_close_at']) for row in sessions))
+                        market_closes_at=max(utc_datetime(row['session_close_at']) for row in sessions),
+                        early_open_at=utc_datetime(early['open_at']) if early else None,
+                        early_close_at=utc_datetime(early['close_at']) if early else None)
         except (TimeoutError, ConnectionError, OSError):
             pass
         except OptionDomainError as error:
@@ -208,7 +219,8 @@ class ExitCalendar:
             else:
                 window = CloseWindow(window.checked_until, protection_at=previous.protection_at,
                     market_opens_at=previous.market_opens_at, market_closes_at=previous.market_closes_at,
-                    market_closed_day=previous.market_closed_day)
+                    market_closed_day=previous.market_closed_day, early_open_at=previous.early_open_at,
+                    early_close_at=previous.early_close_at)
         self.windows[key] = window
         self.windows.move_to_end(key)
         if len(self.windows) > 256:

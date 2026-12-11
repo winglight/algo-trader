@@ -264,6 +264,7 @@ class OptionExecutionRequest(OptionScope):
     tif: Literal["DAY"]
     max_slippage: str
     legs: tuple[OptionLegIntent, ...]
+    outside_rth: Literal[True] | None = field(default=None, kw_only=True, metadata={"omit_if_none": True})
 
     def __post_init__(self):
         OptionScope.__post_init__(self)
@@ -276,6 +277,9 @@ class OptionExecutionRequest(OptionScope):
         decimal_wire(self.max_slippage, nonnegative=True)
         timestamp(self.valid_until)
         check(1 <= len(self.legs) <= 4, "Expected one to four option legs")
+        if self.outside_rth:
+            check(len(self.legs) == 1 and self.legs[0].binding.adapter_id == "ibkr_paper",
+                  "Extended execution requires the IB single-option route")
         check(len({leg.leg_id for leg in self.legs}) == len(self.legs), "Duplicate leg ID")
         check(len({leg.binding.canonical_id for leg in self.legs}) == len(self.legs), "Duplicate economic contract")
         check(len({leg.binding.broker_contract_id for leg in self.legs}) == len(self.legs), "Duplicate broker contract")

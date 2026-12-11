@@ -1,6 +1,6 @@
 """Scoped calendar facts. Broker limits and ATI policy buffers stay separate."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from zoneinfo import ZoneInfo
 import re
@@ -45,6 +45,16 @@ class OptionCalendarSource(OptionDTO):
 
 
 @dataclass(frozen=True, slots=True)
+class OptionEarlySession(OptionDTO):
+    open_at: str
+    close_at: str
+
+    def __post_init__(self):
+        OptionDTO.__post_init__(self)
+        check(timestamp(self.open_at) < timestamp(self.close_at), "Invalid early option session interval")
+
+
+@dataclass(frozen=True, slots=True)
 class OptionTradingSession(OptionDTO):
     canonical_id: str
     trade_date: str
@@ -55,6 +65,7 @@ class OptionTradingSession(OptionDTO):
     broker_close_cutoff_at: str | None
     exercise_cutoff_at: str | None
     reason_codes: tuple[str, ...]
+    early_session: OptionEarlySession | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
@@ -76,6 +87,12 @@ class OptionTradingSession(OptionDTO):
                       "Exercise cutoff must belong to the same market day")
         if not self.reason_codes:
             check(self.is_trading_day and all(value is not None for value in times[:4]), "Usable calendar requires all entry/close facts")
+        if self.early_session is not None:
+            early_open, early_close = map(timestamp, (self.early_session.open_at, self.early_session.close_at))
+            check(self.is_trading_day and self.session_open_at is not None
+                  and early_close <= timestamp(self.session_open_at)
+                  and early_open.astimezone(ZoneInfo("America/New_York")).date().isoformat() == self.trade_date,
+                  "Early option session must precede the regular session on the same market day")
 
 
 @dataclass(frozen=True, slots=True)

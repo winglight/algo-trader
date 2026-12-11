@@ -354,16 +354,19 @@ class GuardedOptionDispatch:
                 (frozen.provider_contract_id, frozen.local_symbol, frozen.exchange), "CONTRACT_BINDING_CHANGED", "The frozen native contract binding changed.")
             bindings[item.canonical_id] = item.binding
         require(set(bindings) == {leg.contract_id for leg in group.legs}, "CONTRACT_BINDING_CHANGED", "Native qualification is incomplete.")
+        session_cutoff, outside_rth = None, None
+        if group.execution_target.broker == 'IBKR':
+            session_cutoff, outside_rth = await ibkr_order_cutoff(active, scope, tuple(bindings.values()), 2,
+                closing=closing, allow_early=closing or group.reservation_id is None)
         native = OptionExecutionRequest(**dataclass_to_payload(scope), command_id=group.command_id,
             client_order_id=client_order_reference(group.execution_target, group.order_group_id), plan_hash=group.plan_hash,
             authorization_ref=(group.reservation_id or command.payload_hash) if group.action == "OPEN" else group.close_permit_id,
             quote_snapshot_ref=command.quote_snapshot_hash,
             valid_until=command.expires_at, capability_revision=caps.revision, groups=group.groups, order_type="LMT",
-            signed_limit=group.signed_limit, tif=group.time_in_force, max_slippage="0",
+            signed_limit=group.signed_limit, tif=group.time_in_force, max_slippage="0", outside_rth=outside_rth,
             legs=tuple(OptionLegIntent(leg.leg_id, bindings[leg.contract_id], leg.side, leg.position_intent.split("_TO_")[1], leg.ratio_qty) for leg in group.legs))
         started, not_sent = False, False
         open_quote_deadline = None
-        session_cutoff = None
         native_preparation = getattr(active, "option_native_preparation_version", None) == 1
 
         def check():
@@ -401,8 +404,6 @@ class GuardedOptionDispatch:
             await self.repository.begin(command, approval, native)
             started = True
         try:
-            if group.execution_target.broker == 'IBKR' and (closing or group.reservation_id is not None):
-                session_cutoff = await ibkr_order_cutoff(active, scope, tuple(bindings.values()), 2, closing=closing)
             native_options = {}
             if isinstance(self.context, RunnerOptionContext):
                 async def unconsumed():

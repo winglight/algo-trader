@@ -17,9 +17,7 @@ from ati_shared_sdk.common.options.exit_evaluator import ExitState, evaluate_exi
 from ati_shared_sdk.common.options.market_reads import select_option_feed
 
 
-async def ibkr_order_cutoff(adapter, scope, bindings, timeout, *, closing=False):
-    # The native IBKR combo has outsideRth=False. Its live feed can still
-    # publish quotes outside the regular session.
+async def ibkr_order_cutoff(adapter, scope, bindings, timeout, *, closing=False, allow_early=False):
     now = datetime.now(timezone.utc)
     query = OptionCalendarQuery(**dataclass_to_payload(scope), bindings=bindings,
         trade_date=now.astimezone(ZoneInfo('America/New_York')).date().isoformat())
@@ -43,12 +41,20 @@ async def ibkr_order_cutoff(adapter, scope, bindings, timeout, *, closing=False)
             cutoff = min(utc_datetime(getattr(session, field)) for session in calendar.sessions
                          for field in (cutoff_field, 'session_close_at'))
             if start <= now < cutoff:
-                return cutoff
+                return cutoff, None
+            if allow_early and len(calendar.sessions) == 1:
+                early = calendar.sessions[0].early_session
+                if early is not None:
+                    early_open, early_close = map(utc_datetime, (early.open_at, early.close_at))
+                    if now < early_open:
+                        start, cutoff = early_open, early_close
+                    elif now < early_close:
+                        return early_close, True
     except (TimeoutError, OptionDomainError, BrokerCapabilityError, BrokerConnectionError, BrokerContractError) as exc:
-        raise OptionDomainError(unavailable, '未能核实 IBKR 常规交易时段，请重新核对。') from exc
+        raise OptionDomainError(unavailable, '未能核实 IBKR 委托交易时段，请重新核对。') from exc
     if closing:
-        raise OptionDomainError('EXIT_SESSION_CLOSED', '当前不在 IBKR 组合委托的常规交易时段，平仓未发送。')
-    raise EntryPreflightError('ENTRY_SESSION_CLOSED', '当前不在 IBKR 组合委托的常规交易时段，开仓未发送。',
+        raise OptionDomainError('EXIT_SESSION_CLOSED', '当前 IBKR 委托交易时段未开放，平仓未发送。')
+    raise EntryPreflightError('ENTRY_SESSION_CLOSED', '当前 IBKR 委托交易时段未开放，开仓未发送。',
         EntryPreflightEvidence(reason='SESSION_CLOSED', checked_at=utc_string(now),
             session_open_at=utc_string(start) if start else None, session_close_at=utc_string(cutoff) if cutoff else None))
 
@@ -58,7 +64,6 @@ async def direct_open_quote_deadline(adapter, scope, capabilities, spec, binding
     bindings = tuple(bindings)
     max_age_ms = min(policy.max_quote_age_ms, 1000)
     timeout = min(0.8, max_age_ms / 1000)
-    cutoff = await ibkr_order_cutoff(adapter, scope, bindings, timeout) if spec.execution_target.broker == 'IBKR' else None
     try:
         # Protection reads require executable BBO without waiting for models or Greeks.
         query = SnapshotRequest(**dataclass_to_payload(scope), bindings=bindings,
@@ -130,4 +135,4 @@ async def direct_open_quote_deadline(adapter, scope, capabilities, spec, binding
         # order is allowed at the current executable price or a better limit.
         require(decimal_value(signed_limit) <= entry, 'ENTRY_LIMIT_AWAY_FROM_BOOK',
             f'当前可执行价 {decimal_string(entry)} 优于已确认限价 {signed_limit}，开仓未发送，请重新核对。')
-    return min(deadline, cutoff) if cutoff else deadline
+    return deadline

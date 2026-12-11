@@ -8,12 +8,12 @@ import pytest
 from algo_trader_broker_sdk import dataclass_to_payload
 from algo_trader_broker_sdk.errors import BrokerConnectionError, BrokerContractError, BrokerCapabilityError
 from algo_trader_broker_sdk.options import BrokerOptionBinding, OptionContractKey, OptionMarketSnapshot, OptionQuote
-from algo_trader_broker_sdk.options_calendar import OptionCalendar, OptionCalendarSource, OptionTradingSession
+from algo_trader_broker_sdk.options_calendar import OptionCalendar, OptionCalendarSource, OptionEarlySession, OptionTradingSession
 from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.models import ExecutionTarget, OptionExitRule, OptionLegPricePlan
 from src.broker_runner.option_dispatch import GuardedOptionDispatch
-from src.broker_runner.option_open_quote import direct_open_quote_deadline
+from src.broker_runner.option_open_quote import direct_open_quote_deadline, ibkr_order_cutoff
 from src.broker_runner.options_context import RunnerOptionContext
 from tests.orders.test_options_groups_mariadb import inputs, closing, confirmed_open, rehash
 
@@ -43,14 +43,22 @@ async def test_option_dispatch_maps_pre_send_connection_errors_to_options_envelo
     for failure in (None, 'denied', 'changed_contract', 'early_check', 'late_cancel')
 ] + [('OPEN', failure, False) for failure in ('global_halt', 'direct_clear', 'direct_stop')]
   + [('CLOSE', failure, True) for failure in (
-    None, 'debit', 'off_tick', 'zero_limit', 'expired_authority', 'closed_session')])
+    None, 'debit', 'off_tick', 'zero_limit', 'expired_authority', 'closed_session')]
+  + [('OPEN', 'early_direct', True)])
 async def test_final_native_boundary_preserves_fixed_limits_and_checks_authority(action, failure, native_preparation):
     target = ExecutionTarget(account_id='fixture', broker='IBKR' if native_preparation else 'ALPACA', environment='PAPER',
                              profile_id='fixture', expected_generation=1)
     spec, command = inputs(target)
-    direct = failure in {'direct_clear','direct_stop'}
+    early = failure == 'early_direct'
+    direct = failure in {'direct_clear','direct_stop','early_direct'}
     if direct:
         command = confirmed_open(command)
+    if early:
+        wire = command.model_dump(mode='json')
+        wire['order_group']['legs'] = wire['order_group']['legs'][:1]
+        wire['bindings'] = wire['bindings'][:1]
+        command = rehash(wire)
+        spec = spec.model_copy(update={'legs':spec.legs[:1], 'bindings':spec.bindings[:1]})
     if action == 'CLOSE':
         command, _ = closing(command, target)
         if failure in {'debit', 'off_tick', 'zero_limit'}:
@@ -70,7 +78,8 @@ async def test_final_native_boundary_preserves_fixed_limits_and_checks_authority
              quotes=N(status='TEMPORARILY_UNAVAILABLE' if is_close else 'IMPLEMENTED'), revision='cap')
     resolved = {}
     for frozen, leg in zip(command.bindings, spec.legs):
-        binding = BrokerOptionBinding(adapter_id='alpaca_paper', adapter_version='fixture', environment='paper',
+        binding = BrokerOptionBinding(adapter_id='ibkr_paper' if native_preparation else 'alpaca_paper',
+            adapter_version='fixture', environment='paper',
             account_scope=target.account_id, canonical_id=frozen.contract_id, broker_contract_id=frozen.provider_contract_id,
             local_symbol=frozen.local_symbol, exchange=frozen.exchange, qualified_at=frozen.qualified_at,
             metadata_version='fixture')
@@ -87,7 +96,7 @@ async def test_final_native_boundary_preserves_fixed_limits_and_checks_authority
         return datetime.now(timezone.utc) + timedelta(seconds=3)
 
     quote_guard = AsyncMock(side_effect=read_open_quote)
-    session_guard = AsyncMock(return_value=datetime.now(timezone.utc)+timedelta(seconds=30),
+    session_guard = AsyncMock(return_value=(datetime.now(timezone.utc)+timedelta(seconds=30), True if early else None),
         side_effect=OptionDomainError('EXIT_SESSION_CLOSED', 'Native market is closed')
         if failure == 'closed_session' else None)
     approval = N(spec=spec, market=N(feed=feed, capability_revision='previous-feed' if is_close else 'cap',
@@ -152,7 +161,10 @@ async def test_final_native_boundary_preserves_fixed_limits_and_checks_authority
             # The native acknowledgement is a synthetic fixture, never broker evidence.
             assert await service.submit(command) is receipt
             assert len(sent) == 1
-            assert [leg.position_effect for leg in sent[0].legs] == [action, action]
+            assert [leg.position_effect for leg in sent[0].legs] == [action] * (1 if early else 2)
+            assert sent[0].outside_rth is (True if early else None)
+            if early:
+                assert session_guard.await_args.kwargs == {'closing':False, 'allow_early':True}
             assert sent[0].order_type == 'LMT' and sent[0].signed_limit == command.order_group.signed_limit
             if native_preparation:
                 repository.retain_native.assert_awaited_once()
@@ -167,16 +179,15 @@ async def test_final_native_boundary_preserves_fixed_limits_and_checks_authority
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('bid,ask,quality,age,before_open,reason,limit,cached', [
-    ('2.89','2.92','EXECUTABLE',0,False,None,'2.92',False),
-    ('2.89','2.92','EXECUTABLE',0,False,None,'2.90',True),
-    ('3.63','3.68','EXECUTABLE',0,False,'ENTRY_LIMIT_AWAY_FROM_BOOK','4.06',True),
-    ('1.19','1.2','EXECUTABLE',0,False,'ENTRY_PROTECTION_ALREADY_TRIGGERED',None,False),
-    ('2.89','2.92','RESEARCH_ONLY',0,False,'ENTRY_QUOTE_UNAVAILABLE',None,False),
-    ('2.89','2.92','EXECUTABLE',4000,False,'ENTRY_QUOTE_UNAVAILABLE',None,False),
-    ('1.19','1.2','EXECUTABLE',0,True,'ENTRY_SESSION_CLOSED',None,False),
+@pytest.mark.parametrize('bid,ask,quality,age,reason,limit,cached', [
+    ('2.89','2.92','EXECUTABLE',0,None,'2.92',False),
+    ('2.89','2.92','EXECUTABLE',0,None,'2.90',True),
+    ('3.63','3.68','EXECUTABLE',0,'ENTRY_LIMIT_AWAY_FROM_BOOK','4.06',True),
+    ('1.19','1.2','EXECUTABLE',0,'ENTRY_PROTECTION_ALREADY_TRIGGERED',None,False),
+    ('2.89','2.92','RESEARCH_ONLY',0,'ENTRY_QUOTE_UNAVAILABLE',None,False),
+    ('2.89','2.92','EXECUTABLE',4000,'ENTRY_QUOTE_UNAVAILABLE',None,False),
 ])
-async def test_opening_guard_requires_fresh_book_and_respects_absolute_stop(bid, ask, quality, age, before_open, reason, limit, cached):
+async def test_opening_guard_requires_fresh_book_and_respects_absolute_stop(bid, ask, quality, age, reason, limit, cached):
     target = ExecutionTarget(account_id='fixture', broker='IBKR', environment='PAPER',
                              profile_id='fixture', expected_generation=1)
     spec, _ = inputs(target)
@@ -196,30 +207,18 @@ async def test_opening_guard_requires_fresh_book_and_respects_absolute_stop(bid,
         None,None,None,None,None,None,None,None,None)
     snapshot = OptionMarketSnapshot('fixture',(quote,),(),True,0,utc_string(now))
     scope = RunnerOptionContext.scope(target)
-    day = now.astimezone(ZoneInfo('America/New_York')).date().isoformat()
-    starts = utc_string(now+timedelta(minutes=5 if before_open else -5))
-    ends = utc_string(now+timedelta(minutes=30))
-    calendar = OptionCalendar(scope, day, 'America/New_York', utc_string(now), ends, 'fixture',
-        (OptionCalendarSource('https://example.com', utc_string(now), utc_string(now), ends, 'fixture'),),
-        (OptionTradingSession(binding.canonical_id, day, True, starts, ends, ends, ends, None, ()),))
-    adapter = N(option_snapshot=AsyncMock(return_value=snapshot), option_calendar=AsyncMock(return_value=calendar))
+    adapter = N(option_snapshot=AsyncMock(return_value=snapshot))
     if cached:
         adapter.option_cached_executable_snapshot = AsyncMock(return_value=snapshot)
     feed = {'default_feed':'IBKR_LIVE','feeds':['IBKR_LIVE']}
     if reason:
         with pytest.raises(OptionDomainError,match=reason) as failure:
             await direct_open_quote_deadline(adapter,scope,feed,spec,[binding],signed_limit=limit)
-        if before_open:
-            assert failure.value.evidence.session_open_at == starts
-            adapter.option_snapshot.assert_not_awaited()
-            from src.broker_runner.option_open_quote import ibkr_order_cutoff
-            with pytest.raises(OptionDomainError,match='EXIT_SESSION_CLOSED'):
-                await ibkr_order_cutoff(adapter,scope,(binding,),2,closing=True)
-            return
         if reason == 'ENTRY_PROTECTION_ALREADY_TRIGGERED':
             from ati_shared_sdk.common.options.option_dispatch import OptionRunnerDispatchClient
             error = failure.value.response('fixture')['error']
-            restored = OptionRunnerDispatchClient('https://example.com', service_token='fixture')._service_error(error, 422)
+            client = OptionRunnerDispatchClient('https://example.com', service_token='fixture', client=Mock())
+            restored = client._service_error(error, 422)
             assert restored.evidence == failure.value.evidence
             trigger, = restored.evidence.triggers
             assert (trigger.leg_id, trigger.price_side, trigger.price, trigger.threshold) == (leg.leg_id, 'BID', bid, '2.13')
@@ -230,6 +229,46 @@ async def test_opening_guard_requires_fresh_book_and_respects_absolute_stop(bid,
     assert read.await_args.args[0].purpose == 'PROTECTION'
     if cached:
         adapter.option_snapshot.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('clock,allow_early,closing,expected,cutoff', [
+    ('07:29:59', True, False, 'ENTRY_SESSION_CLOSED', '07:30:00'),
+    ('08:42:55', True, False, True, '09:25:00'),
+    ('08:42:55', True, True, True, '09:25:00'),
+    ('08:42:55', False, False, 'ENTRY_SESSION_CLOSED', '09:30:00'),
+    ('09:25:00', True, False, 'ENTRY_SESSION_CLOSED', '09:30:00'),
+    ('09:29:59', True, True, 'EXIT_SESSION_CLOSED', None),
+    ('09:30:00', True, False, None, '16:15:00'),
+])
+async def test_ibkr_native_order_windows_keep_the_early_and_regular_sessions_separate(clock, allow_early, closing, expected, cutoff):
+    target = ExecutionTarget(account_id='fixture', broker='IBKR', environment='PAPER', profile_id='fixture', expected_generation=1)
+    spec, _ = inputs(target)
+    day = '2026-12-11'
+    def at(time):
+        return datetime.fromisoformat(f'{day}T{time}').replace(tzinfo=ZoneInfo('America/New_York'))
+
+    now = at(clock)
+    scope = RunnerOptionContext.scope(target)
+    binding = BrokerOptionBinding(adapter_id='ibkr_paper', adapter_version='fixture', environment='paper',
+        account_scope=scope.account, canonical_id=spec.legs[0].contract.contract_id, broker_contract_id='fixture',
+        local_symbol='fixture', exchange='SMART', qualified_at=utc_string(now), metadata_version='fixture')
+    observed, expires = utc_string(now), utc_string(now+timedelta(minutes=5))
+    start, end = utc_string(at('09:30:00')), utc_string(at('16:15:00'))
+    early = OptionEarlySession(utc_string(at('07:30:00')), utc_string(at('09:25:00')))
+    calendar = OptionCalendar(scope, day, 'America/New_York', observed, expires, 'fixture',
+        (OptionCalendarSource('https://example.com', observed, observed, expires, 'fixture'),),
+        (OptionTradingSession(binding.canonical_id, day, True, start, end, end, end, None, (), early),))
+    adapter = N(option_calendar=AsyncMock(return_value=calendar))
+    with patch('src.broker_runner.option_open_quote.datetime', wraps=datetime) as runner_clock:
+        runner_clock.now.return_value = now
+        if type(expected) is str:
+            with pytest.raises(OptionDomainError, match=expected) as failure:
+                await ibkr_order_cutoff(adapter, scope, (binding,), 2, closing=closing, allow_early=allow_early)
+            if not closing:
+                assert failure.value.evidence.session_open_at == utc_string(at(cutoff))
+        else:
+            assert await ibkr_order_cutoff(adapter, scope, (binding,), 2, closing=closing, allow_early=allow_early) == (at(cutoff), expected)
 
 
 @pytest.mark.asyncio
